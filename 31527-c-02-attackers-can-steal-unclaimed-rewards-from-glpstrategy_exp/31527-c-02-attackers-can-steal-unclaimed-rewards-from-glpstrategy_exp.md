@@ -70,6 +70,63 @@ The attacker deposits 9,000 sGLP and withdraws 9,450. 450 sGLP of rewards that h
 
 Include GMX-claimable rewards, valued in GLP, in `_currentBalance` before shares are minted. Harvesting after the mint is safe only if that balance already contained what the harvest will realize.
 
+## Fix
+
+**Count rewards still claimable on GMX in the strategy's pending rewards.** `pendingRewards()`
+now adds `gmx.claimable(address(this))` to the harvested-but-unswapped bucket, so
+`_currentBalance()` (sGLP on hand plus `pendingRewards()`) already contains the rewards that a
+deposit's harvest is about to pull in. No other line of code changes: storage layout and the
+external interface are the same. This is where Tapioca put the fix: `pendingRewards()` gained
+`sbfGMX.claimable(address(this))` and `fGLP.claimable(address(this))`
+([commit cd188af](https://github.com/westonnelson/tapioca-yieldbox-strategies/commit/cd188aff5ab0c8be41bbda64afc0cd3fea2243e5)).
+
+```diff
+     function pendingRewards() public view returns (uint256) {
+-        return harvestedUnswapped;
++        return harvestedUnswapped + gmx.claimable(address(this)); // FIX: add rewards still claimable on GMX
+     }
+```
+
+The two comment lines above `_currentBalance()` that said GMX claimable is not counted are
+updated to match.
+
+**Why it stops the exploit.** The attack needs the deposit to be priced against the short
+1,000 sGLP balance while 500 sGLP of rewards wait on GMX. With the fix the balance reads 1,500
+before the deposit, so 9,000 sGLP mints 6,000 shares instead of 9,000 and redeems exactly 9,000.
+The PoC's exploit checks that it sees the short balance first, so the replayed run reverts with
+`balance already includes GMX`: no shares are minted and the existing depositor can still redeem
+1,500 sGLP.
+
+**Provenance.** The Pashov report (C-02) recommends including the rewards still locked in GMX in
+`_currentBalance`. Tapioca fixed it inside `pendingRewards()` in commit cd188af, which is part of
+the fixes-review commit `38752fc` listed in the report. The original
+`Tapioca-DAO/tapioca-yieldbox-strategies` repository is no longer public; the link points to a
+public mirror with the same history. The real code values the claimable WETH in GLP through an
+oracle and takes a 0.5% slippage haircut. In this model GMX pays rewards directly as sGLP
+(`harvest()` mints the claimable amount 1:1), so the claimable amount is added as it is. Later
+Tapioca commits that drop the harvested-WETH term belong to removing `shouldBuyGLP` (M-02) and
+are not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol](patch/src/test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol);
+[test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy_patch.sol](test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_mints_against_undercounted_rewards` (control, original code) | PASS: 9,000 shares minted for 9,000 sGLP, 9,450 withdrawn, existing depositor left with 1,050 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `balance already includes GMX`; balance 1,500, no shares minted, existing depositor at 1,500; the same 9,000 deposit made directly mints 6,000 shares and withdraws 9,000 |
+| `test_patched_depositWithdrawAndHarvestKeepSharePrice` (functionality) | PASS: 1:1 deposits with nothing claimable, claimable counted before harvest, harvest leaves the balance at 3,000, a later 1,500 deposit gets 1,000 shares and 1,500 back, the first holder redeems 3,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops in `pendingRewards()`, where the
+500 sGLP still on GMX is added to the share price.
+
 ## How to reproduce
 
 ```bash

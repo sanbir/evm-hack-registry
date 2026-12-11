@@ -1,0 +1,17 @@
+--- a/test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol
++++ b/test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol
+@@ -86,9 +86,11 @@
+             return (s.totalWithdraw * w.vaultShares) / s.totalVaultShares;
+         } else {
+             (int256 rate, /* */) = trading.getOraclePrice(redeem, borrow);
+-            // @> VULN: redemption decimals are not converted into borrow decimals, so the share value is 1e12 too large
+-            return (s.totalWithdraw * rate.toUint() * w.vaultShares) /
+-                (s.totalVaultShares * EXCHANGE_RATE_PRECISION);
++            // FIX (Notional PR #102): convert from the redemption token's precision into the borrow token's
++            uint256 borrowPrecision = 10 ** MiniToken(borrow).decimals();
++            uint256 redeemPrecision = 10 ** MiniToken(redeem).decimals();
++            return (s.totalWithdraw * rate.toUint() * w.vaultShares * borrowPrecision) /
++                (s.totalVaultShares * EXCHANGE_RATE_PRECISION * redeemPrecision);
+         }
+     }
+ 

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Raise the base asset's target weight by the share owed to pending redeems",
+  "summary": "The weight check now compares the base asset's quoted weight with a target that also covers the assets reserved for pending redeems, as Cove did in `_isTargetWeightMet`. The 600 redeem moves the target from 10 to 15.4 percent, the deviation is 60 bps instead of 600, and the rebalance pays the redeemer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Storm-Labs-Inc/cove-contracts-core/commit/6496eeb84bb3f6c1f06c97f2158200cf36d08149",
+    "note": "Pashov H-02 recommends considering the total redeem request in _isTargetWeightMet. Cove fixed it in commit 6496eeb (PR #197, \"fix(PASHOV-H02): modify _isTargetWeightMet to consider pending redeems\"): for a basket with pending redeems the base asset's target becomes (remainingSupply * target / 1e4 + pendingRedeems) * 1e4 / totalSupply and the other weights are scaled by remainingSupply / totalSupply. The PoC has one asset and a 1:1 quote, so the patch applies the base-asset formula in value terms (totalValue for supply, pendingRedeem for pending shares). The PoC's own BasketFixed control takes a different route (subtract the redeem from the quote); the patch follows the shipped fix instead."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57954-h-02-the-target-weight-check-does-not-account-for-redeem-req.sol",
+      "patched": "patch/src/test/57954-h-02-the-target-weight-check-does-not-account-for-redeem-req.sol"
+    }
+  ],
+  "test": "test/57954-h-02-the-target-weight-check-does-not-account-for-redeem-req_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rebalance was allowed",
+    "label": "Reverts with rebalance was allowed: the redeem-adjusted check passes and pays the 600, so the run's assertion that the redeem stayed locked fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 66,
+    "title": "Fix: the base target includes the pending redeem",
+    "text": "With 600 of the 10000 book owed to the redeemer, the base target becomes (9400 * 10% + 600) / 10000 = 15.4 percent, 1540 bps, instead of the configured 1000. The quoted weight is still 1600 bps because the redeem has not left yet, so the deviation is 60 bps, inside the 500 bps cap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same run: queue a 600 redeem",
+      "text": "run() starts as before. The basket holds 1000 of base in a 10000 book; the redeem mints 600 more into that balance and records it as pending."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The quote still includes the redeem (unchanged)",
+      "text": "afterTradeWeight is 1600 of 10000, 1600 bps. The fix does not change the quote; it changes what the quote is compared with."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Fix: the target covers the redeem",
+      "text": "The base target is raised by the redeem's share of the book: (9400 * 10% + 600) / 10000 = 1540 bps."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Deviation is 60 bps",
+      "text": "1600 against 1540 is 60 bps, inside the 500 bps cap, so the rebalance goes ahead."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The redeemer is paid 600",
+      "text": "pendingRedeem is cleared, baseBalance drops back to 1000 and the 600 is transferred to the redeemer."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The basket holds 1000, the run reverts",
+      "text": "The basket is back to its free 1000; the 600 went to the redeemer. The run then requires the rebalance to have been rejected. It was accepted, so require(rebalanceOk == false) reverts with rebalance was allowed."
+    }
+  ]
+}

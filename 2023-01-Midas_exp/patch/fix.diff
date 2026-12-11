@@ -1,0 +1,36 @@
+--- a/contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol
++++ b/contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol
+@@ -91,10 +91,24 @@
+     }
+ 
+     require(minPx != type(uint256).max, "No minimum underlying token price found.");
+-    return (minPx * ICurvePool(pool).get_virtual_price()) / 1e18; // Use min underlying token prices
++    return (minPx * _virtualPrice(pool)) / 1e18; // Use min underlying token prices
+   }
+ 
+   /**
++   * @dev Curve V2 (crypto) pools compute get_virtual_price() from the stored D and the live LP totalSupply.
++   * remove_liquidity burns the LP and sends the coins (native MATIC included) before it lowers D, so a
++   * callback reads an inflated value (read-only reentrancy). Those pools also store `virtual_price`, which
++   * only changes after a completed operation: use it. Stable pools have no such getter: get_virtual_price().
++   */
++  function _virtualPrice(address pool) internal view returns (uint256) {
++    try ICurveCryptoPoolVirtualPrice(pool).virtual_price() returns (uint256 storedVirtualPrice) {
++      return storedVirtualPrice;
++    } catch {
++      return ICurvePool(pool).get_virtual_price();
++    }
++  }
++
++  /**
+    * @dev Register the pool given LP token address and set the pool info.
+    * @param _lpToken LP token to find the corresponding pool.
+    * @param _pool Pool address.
+@@ -119,3 +133,7 @@
+     return underlyingTokens[lpToken];
+   }
+ }
++
++interface ICurveCryptoPoolVirtualPrice {
++  function virtual_price() external view returns (uint256);
++}

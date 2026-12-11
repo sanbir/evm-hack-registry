@@ -82,6 +82,71 @@ Every token held by the proxy can be taken by the first caller who supplies an i
 
 Require the caller to be the stored admin. Keep `upgradeAndCall` internal, as the report recommends.
 
+## Fix
+
+**Make the factory's upgrade functions internal.** `upgrade` and `upgradeAndCall` change from
+`public payable` to `internal`, as Zokyo recommended for this finding. Only access-checked code
+built on the factory can now replace a proxy's implementation. The function bodies, the storage
+layout and `VaultProxy` are unchanged.
+
+```diff
+-    function upgrade(address proxy, address implementation) public payable {
++    function upgrade(address proxy, address implementation) internal {
+         upgradeAndCall(proxy, implementation, "");
+     }
+ 
+-    function upgradeAndCall(address proxy, address implementation, bytes memory data) public payable {
+-        // @> VULN: the proxy admin is not checked; anyone may replace the implementation
++    function upgradeAndCall(address proxy, address implementation, bytes memory data) internal {
++        // FIX: internal: only the caller's own access-checked code can replace the implementation
+         VaultProxy(payable(proxy)).upgradeTo(implementation);
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `upgradeAndCall(address,address,bytes)`
+calldata. It goes through a one-function interface, because the patched factory no longer
+declares that function externally:
+
+```diff
+-        factory.upgradeAndCall(address(proxy), address(evil), abi.encodeWithSelector(EvilLogic.drain.selector, address(this)));
++        IERC1967FactoryV1(address(factory)).upgradeAndCall(address(proxy), address(evil), abi.encodeWithSelector(EvilLogic.drain.selector, address(this)));
+```
+
+**Why it stops the exploit.** The attack relies on any caller reaching `upgradeTo` through the
+factory, the one address the proxy accepts. With the fix, the factory has no external function for
+that selector and no fallback, so the call reverts with empty data and `run()` reverts with it.
+The proxy's implementation stays unset, the proxy keeps all **1000** tokens and the attacker gets
+**0**.
+
+**Provenance.** The fix is the recommendation in the
+[Zokyo Curra report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-Curra.md):
+make `upgradeAndCall` private or internal and `upgrade` internal. The report marks the finding
+Resolved but does not say how, and no public Curra fix commit was found, so this is the
+recommendation rather than a confirmed shipped change. `payable` is dropped because internal
+functions cannot be payable. The report's related low finding says Curra's factory functions are
+internal and access is checked outside the contract; the functionality test models that with an
+admin-gated contract built on the patched factory. An admin check inside the factory (the
+Remediation above) would also block this PoC, since the `Exploit` sets the admin to `0xbeef`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol](patch/src/test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol);
+[test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo_patch.sol](test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_anyone_upgrades_and_drains` (control, original code) | PASS: implementation replaced, 1000 tokens drained, proxy balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; implementation unset, proxy keeps 1000 tokens, attacker 0 |
+| `test_patched_untrustedCallerCannotUpgrade` | PASS: direct calls to the old `upgrade` and `upgradeAndCall` selectors fail; implementation unchanged, 1000 tokens stay |
+| `test_patched_adminUpgradeStillWorks` | PASS: an admin-gated contract built on the patched factory upgrades the proxy to a v2 logic and runs a call through it (10 tokens paid out, 990 left); a non-admin is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops in the factory, where the call finds
+no matching function and reverts.
+
 ## How to reproduce
 
 ```bash

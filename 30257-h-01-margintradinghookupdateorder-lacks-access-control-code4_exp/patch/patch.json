@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the order to belong to the caller's position in updateOrder",
+  "summary": "`updateOrder` now checks `order.initPosId == initPosId`, the same ownership check `cancelOrder` already performs. Owning some position is no longer enough: a caller can only update orders created by their own position, so Bob's call on Alice's order reverts with `INVALID_INPUT`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-01-init-capital-invitational",
+    "note": "Code4rena H-01 (sashik_eth) recommends `_require(order.initPosId == initPosId, Errors.INVALID_INPUT)` in updateOrder, mirroring cancelOrder; INIT confirmed the issue (https://github.com/code-423n4/2024-01-init-capital-invitational-findings/issues/34) and the report links no fix commit. INIT's published MarginTradingHook (https://github.com/init-capital/init-capital-contracts/blob/715c82e053b942b11f84a3c3b29076b2353d7f8b/contracts/hook/MarginTradingHook.sol) has no updateOrder: it offers cancelAndCreateNewOrder, which runs cancelOrder's identical ownership check and then creates a fresh order (that redesign also re-validates tokenOut, the separate H-02). The patch adds that one check in place, keeping updateOrder, the layout and the interface; the comment lines above it are rewritten so line numbers stay stable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol",
+      "patched": "patch/src/test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol"
+    }
+  ],
+  "test": "test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_INPUT",
+    "label": "Reverts with INVALID_INPUT: Bob cannot touch Alice's order, its trigger, payout token and collateral stay hers"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol",
+    "line": 90,
+    "title": "Fix: the order must belong to the caller's position",
+    "text": "Bob's _posId resolves to his own initPosId (2), but Alice's order records initPosId 1. require(order.initPosId == initPosId) fails, so updateOrder reverts with INVALID_INPUT before any of the four field writes. The revert unwinds Bob's call and the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: Alice opens her position and creates a stop-loss order",
+      "text": "run() starts exactly as before. Alice opens position 1 and places a stop-loss: trigger 1500e18, limit 1350e18, 10,000e18 collateral, payout in WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Bob opens his own, unrelated position",
+      "text": "Bob opens his own position, which gets initPosId 2. It has nothing to do with Alice's order."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Bob calls updateOrder with his own posId and Alice's orderId",
+      "text": "Bob passes his own _posId together with Alice's orderId and the forged values: trigger 1, payout token 0xdead, collateral 1."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol",
+      "line": 84,
+      "title": "Bob owns a position: this check still passes",
+      "text": "initPosIds[Bob][1] is 2, not zero. On the vulnerable code this was the only check between Bob and the writes."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol",
+      "line": 90,
+      "title": "Fix: the ownership check rejects Bob",
+      "text": "The order belongs to initPosId 1, Bob's position is 2, so the call reverts with INVALID_INPUT. Alice's trigger price, limit, collateral amount and payout token are never written."
+    }
+  ]
+}

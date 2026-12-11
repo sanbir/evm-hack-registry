@@ -379,6 +379,103 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Zap only the fee the vault paid, not the minter's whole balance.** `mintFor` passes `feeSum`
+(the CAKE it just pulled from the vault) to the zap instead of `IBEP20(flip).balanceOf(address(this))`,
+and the zap helpers build the HUNNY-BNB LP only from the HUNNY and WBNB the fee was swapped into
+(balance deltas), not from everything the minter holds. A zero mint is skipped. The mint is still
+sized from the value of that LP, which now comes from the fee alone. No storage variable, constructor
+or external function changes. These lines come from the repaired `HunnyMinter` that PancakeHunny
+published after the incident ([HunnyFinance/hunny, `HunnyMinter.sol` L141-161](https://github.com/HunnyFinance/hunny/blob/2f833bab1858e4475e2669ee70f46e83318e4c1d/contracts/hunny/legacy/HunnyMinter.sol#L141-L161)
+and [`PancakeSwap.sol`](https://github.com/HunnyFinance/hunny/blob/2f833bab1858e4475e2669ee70f46e83318e4c1d/contracts/hunny/legacy/PancakeSwap.sol)).
+
+```diff
+     function mintFor(address flip, uint _withdrawalFee, uint _performanceFee, address to, uint) override external onlyMinter {
+         uint feeSum = _performanceFee.add(_withdrawalFee);
+         IBEP20(flip).safeTransferFrom(msg.sender, address(this), feeSum);
+ 
+-        uint hunnyBNBAmount = tokenToHunnyBNB(flip, IBEP20(flip).balanceOf(address(this)));
++        uint hunnyBNBAmount = tokenToHunnyBNB(flip, feeSum);
+         address flipToken = hunnyBNBFlipToken();
+         IBEP20(flipToken).safeTransfer(hunnyPool, hunnyBNBAmount);
+         IStakingRewards(hunnyPool).notifyRewardAmount(hunnyBNBAmount);
+ 
+         uint contribution = helper.tvlInBNB(flipToken, hunnyBNBAmount).mul(_performanceFee).div(feeSum);
+         uint mintHunny = amountHunnyToMint(contribution);
+-        mint(mintHunny, to);
++        if (mintHunny > 0) {
++            mint(mintHunny, to);
++        }
+```
+
+```diff
+     function _cakeToHunnyBNBFlip(uint amount) private returns(uint flipAmount) {
++        uint256 hunnyBefore = IBEP20(_hunny).balanceOf(address(this));
++        uint256 wbnbBefore = IBEP20(_wbnb).balanceOf(address(this));
++
+         swapToken(cake, amount.div(2), _hunny);
+         swapToken(cake, amount.sub(amount.div(2)), _wbnb);
+ 
+-        flipAmount = generateFlipToken();
++        uint256 hunnyBalance = IBEP20(_hunny).balanceOf(address(this)).sub(hunnyBefore);
++        uint256 wbnbBalance = IBEP20(_wbnb).balanceOf(address(this)).sub(wbnbBefore);
++
++        flipAmount = generateFlipToken(hunnyBalance, wbnbBalance);
+     }
+ ...
+-    function generateFlipToken() private returns(uint liquidity) {
+-        uint amountADesired = IBEP20(_hunny).balanceOf(address(this));
+-        uint amountBDesired = IBEP20(_wbnb).balanceOf(address(this));
+-
++    function generateFlipToken(uint256 amountADesired, uint256 amountBDesired) private returns(uint liquidity) {
+```
+
+`_flipToHunnyBNBFlip` (the path for LP fees from the other Hives) gets the same treatment: it
+snapshots both token balances before `removeLiquidity` and swaps and adds only the deltas (see
+[patch/fix.diff](patch/fix.diff)).
+
+**Why it stops the exploit.** The attack needs the 59.88 CAKE it sent to the minter to be zapped
+and valued as if it were the performance fee. With the fix, `mintFor` zaps only the 95,068 wei of
+CAKE the vault paid; the donation is never swapped and stays in the minter. The zap makes 107,187 wei
+of HUNNY-BNB LP (the vulnerable run made 67.54 LP), the fee is valued at 5,170 wei of BNB, and the
+staker is minted 16,544,000 wei (1.65e-11) HUNNY, exactly what the same harvest mints without the
+donation. In the vulnerable run it was 10,420.33 HUNNY. Because the zap now uses balance deltas,
+HUNNY or WBNB parked in the minter cannot inflate the LP either.
+
+**Provenance.** PancakeHunny's repository (first commit 2021-07-01, after the 3 June 2021
+incident) contains the repaired minter. Its `mintFor` zaps `feeSum`, skips a zero mint, and its
+zap helpers use balance deltas; those lines are taken verbatim. Its `mintFor` also values the
+reward as `HELPER.tvlInBNB(flip, _performanceFee)` (the fee itself, not the LP). That line is not
+used here: for CAKE it prices through Chainlink feeds (`StrategyHelperV1.cakePriceInBNB()`) that are
+not in this PoC's offline fork snapshot, so it reverts in the replay. Called on a BSC archive node at
+the fork block it returns 4,550 wei of BNB for the 95,068-wei fee, the same dust-sized reward as the
+LP valuation kept here. The rest of that repository file is a later upgradeable rewrite (constants,
+an initializer, BANANA paths) and is not taken. This goes beyond Remediation item 1 above
+(`feeSum` only), which would still let HUNNY and WBNB parked in the minter inflate the LP.
+
+**Verified with Foundry.** The patched source ([patch/src/HunnyMinter.sol](patch/src/HunnyMinter.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`HunnyMinter` at the fork block ([patch/runtime/](patch/runtime/0x109ea28dbdea5e6ec126fbc8c33845dfe812a300.hex)).
+[test/PancakeHunny_patch.sol](test/PancakeHunny_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-06-PancakeHunny_exp --match-path test/PancakeHunny_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_donationInflatesMint` (control, original code) | PASS: 10,420.33 HUNNY minted to the staker, HUNNY supply +11,983.38 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 16,544,000 wei HUNNY minted, equal to the same harvest without the donation; the 59.88 CAKE stays unused in the minter |
+| `test_patched_honestHarvestUnchanged` (harvest still works) | PASS: an honest harvest mints the same 16,544,000 wei HUNNY and pays the same CAKE as the original minter; 107,187 wei LP goes to `hunnyPool` |
+| `test_patched_hunnyWbnbDonationIgnored` (zap uses deltas) | PASS: with 1,000 HUNNY and 10 WBNB parked in the minter the mint is still 16,544,000 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed minter. "Go to the fix" stops on the `tokenToHunnyBNB(flip, feeSum)`
+line; the harvest completes and mints dust instead of 10,420 HUNNY.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

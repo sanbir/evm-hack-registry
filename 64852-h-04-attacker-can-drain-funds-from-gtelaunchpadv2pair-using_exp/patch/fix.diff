@@ -1,0 +1,37 @@
+--- a/test/64852-h-04-attacker-can-drain-funds-from-gtelaunchpadv2pair-using.sol
++++ b/test/64852-h-04-attacker-can-drain-funds-from-gtelaunchpadv2pair-using.sol
+@@ -102,18 +102,18 @@
+             require(to != _token0 && to != _token1, "INVALID_TO");
+             if (amount0Out > 0) _safeTransfer(_token0, to, amount0Out);
+             if (amount1Out > 0) _safeTransfer(_token1, to, amount1Out);
+-            balance0 = MockERC20(_token0).balanceOf(address(this));
+-            balance1 = MockERC20(_token1).balanceOf(address(this));
++            balance0 = MockERC20(_token0).balanceOf(address(this)) - accruedLaunchpadFee0; // FIX: fees are not liquidity
++            balance1 = MockERC20(_token1).balanceOf(address(this)) - accruedLaunchpadFee1; // FIX: fees are not liquidity
+         }
+-        // @> VULN: balance includes accrued fees; reserve excludes them → phantom amountIn
++        // balance now excludes accrued fees, like the reserve → no phantom amountIn
+         uint256 amount0In = balance0 > _reserve0 - amount0Out ? balance0 - (_reserve0 - amount0Out) : 0;
+-        // @> VULN: same phantom amountIn on token1 side
++        // same on the token1 side
+         uint256 amount1In = balance1 > _reserve1 - amount1Out ? balance1 - (_reserve1 - amount1Out) : 0;
+         // FIX: use (balance - accruedFee) when inferring amountIn
+         require(amount0In > 0 || amount1In > 0, "INSUFFICIENT_INPUT_AMOUNT");
+ 
+         {
+-            // K check — balances inflated by fees so free drain can still pass with small haircut
++            // K check on fee-exclusive balances (FIX: accrued fees no longer inflate it)
+             uint256 balance0Adjusted = balance0 * 1000 - amount0In * 3;
+             uint256 balance1Adjusted = balance1 * 1000 - amount1In * 3;
+             require(
+@@ -122,8 +122,8 @@
+             );
+ 
+             // same-block: fees remain accrued
+-            reserve0 = uint112(balance0) - accruedLaunchpadFee0;
+-            reserve1 = uint112(balance1) - accruedLaunchpadFee1;
++            reserve0 = uint112(balance0); // FIX: balance0 already excludes accruedLaunchpadFee0
++            reserve1 = uint112(balance1); // FIX: balance1 already excludes accruedLaunchpadFee1
+         }
+     }
+ }

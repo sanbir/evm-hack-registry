@@ -1,0 +1,10 @@
+--- a/contracts/connectors/ConnectorDeleverageParaswap.sol
++++ b/contracts/connectors/ConnectorDeleverageParaswap.sol
+@@ -109,6 +109,7 @@
+     }
+ 
+     function flashloanReq(bool _opt, address[] memory debtTokens, uint256[] memory debtAmounts, uint256[] memory debtRateMode, address[] memory collateralTokens, uint256[] memory collateralAmounts, bytes[] memory swapData) external {
++        if (IDoughIndex(doughIndex).getOwnerOfDoughDsa(msg.sender) == address(0)) revert CustomError("DSA not found");
+         bytes memory data = abi.encode(_opt, msg.sender, collateralTokens, collateralAmounts, swapData);
+         IPool(address(POOL)).flashLoan(address(this), debtTokens, debtAmounts, debtRateMode, address(this), data, 0);
+     }

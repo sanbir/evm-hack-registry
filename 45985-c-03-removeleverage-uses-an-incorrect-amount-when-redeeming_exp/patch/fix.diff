@@ -1,0 +1,13 @@
+--- a/test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol
++++ b/test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol
+@@ -117,8 +117,8 @@
+         if (_borrowAmtNeededToSwap > 0) {
+             _podAmtRemaining =
+                 _swapPodForBorrowToken(address(pod), address(pair), _podAmtReceived, _borrowAmtNeededToSwap);
+-            // @> VULN: redeem is given the leftover pod amount, not the lending-pair shares the swap just minted
+-            _podAmtRemaining = pair.redeem(_podAmtRemaining, address(this), address(this));
++            // FIX: redeem every lending-pair share the swap minted; _podAmtRemaining keeps the leftover pods
++            pair.redeem(pair.balanceOf(address(this)), address(this), address(this));
+         }
+     }
+ 

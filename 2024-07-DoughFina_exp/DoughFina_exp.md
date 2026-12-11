@@ -440,6 +440,73 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only a registered Dough DSA may call flashloanReq.** `flashloanReq()` now reverts with
+`CustomError("DSA not found")` unless `msg.sender` is a DSA in DoughIndex's
+`getOwnerOfDoughDsa` registry, the same registry check `AaveActions.executeAaveAction` already
+runs for DSA-initiated actions. One line is added; storage layout, immutables and the external
+interface are unchanged.
+
+```diff
+     function flashloanReq(bool _opt, address[] memory debtTokens, uint256[] memory debtAmounts, uint256[] memory debtRateMode, address[] memory collateralTokens, uint256[] memory collateralAmounts, bytes[] memory swapData) external {
++        if (IDoughIndex(doughIndex).getOwnerOfDoughDsa(msg.sender) == address(0)) revert CustomError("DSA not found");
+         bytes memory data = abi.encode(_opt, msg.sender, collateralTokens, collateralAmounts, swapData);
+         IPool(address(POOL)).flashLoan(address(this), debtTokens, debtAmounts, debtRateMode, address(this), data, 0);
+     }
+```
+
+**Why it stops the exploit.** The theft needs the connector to run the attacker's `swapData`
+inside its own flash-loan callback, where `deloopAllCollaterals()` turns each entry into a call
+made with the connector's authority: first the victim DSA's `executeAction` (which only checks
+that the caller is connector 22), then `WETH.transferFrom(victimDSA, attacker, 596.74 WETH)`.
+The only way to get `swapData` into that callback is `flashloanReq()`, and the callback stores
+`msg.sender` as the DSA it serves. With the fix, only a registered DSA can start it; in the
+intended path a DSA calls it from `doughCall(22, ...)`, which `DoughDsa` restricts to the
+deleverage automation. The exploit contract is not a DSA, so `flashloanReq()` reverts before any
+flash loan, and the revert also rolls back the attacker's 938,566.83 USDC debt repayment. The
+victim DSA keeps its 596.84 aWETH and its USDC debt; the attacker gets 0 WETH (vulnerable run:
+596.744648055377423623 WETH).
+
+**Provenance.** CertiK ([incident analysis](https://www.certik.com/blog/dough-finance-incident-analysis))
+and Verichains ([post-mortem](https://blog.verichains.io/p/dough-finance-lack-of-input-data))
+name the cause: unvalidated caller input reaching the `paraSwapContract.call()` in the connector's
+deloop chain, entered through the public `flashloanReq()`. Dough's response was operational:
+connector 22 was deregistered in DoughIndex (`getDoughConnector(22)` returns the connector at
+block 20,288,622 and `address(0)` at block 20,300,000). We found no fixed connector or fix
+commit, so the code change is ours. It closes the public entry point rather than adding a router
+allowlist: the verified source does not pin which ParaSwap contract Dough used, and the swap call
+is meant to be arbitrary router calldata. Items 2-5 of the Remediation section above are further
+hardening, not part of this patch.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/connectors/ConnectorDeleverageParaswap.sol](patch/src/contracts/connectors/ConnectorDeleverageParaswap.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live connector at the fork block
+([patch/runtime/](patch/runtime/0x9f54e8eaa9658316bb8006e03fff1cb191aafbe6.hex)).
+[test/DoughFina_patch.sol](test/DoughFina_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-07-DoughFina_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsDsaCollateral` (control, original code) | PASS: attacker ends with 596.744648055377423623 WETH; victim aWETH 596.844643 → 0.099995 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `DSA not found`; attacker 0 WETH; victim keeps 596.844643 aWETH and its USDC debt |
+| `test_patched_registeredDsaCanStillDeleverage` (functionality) | PASS: the registered victim DSA calls `flashloanReq` itself (as `deloopDebtPositions` does) with a stand-in swap router: its 938,566.80 USDC debt is repaid, 330 WETH of collateral is sold, 266.84 aWETH stays and the 470.22 USDC left over is supplied back to it |
+
+The functionality test restores the victim's DoughIndex registry entry (mapping slot 18, owner
+`0x99eA…0950` on mainnet) because `anvil_state.json` only holds the storage the attack touched,
+and it calls `flashloanReq` from the DSA directly because the outer `doughCall` step reads Aave
+contracts that are not in the snapshot.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed connector. "Go to the fix" jumps to the new check in
+`flashloanReq()`, where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

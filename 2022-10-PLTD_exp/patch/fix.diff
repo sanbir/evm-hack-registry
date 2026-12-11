@@ -1,0 +1,15 @@
+--- a/PLTD.sol
++++ b/PLTD.sol
+@@ -446,9 +446,9 @@
+         }
+         uint256 brone = _bron;
+         if(brone > 0){
+-           _bron = 0 ;
+-           _bronTransfer(uniswapV2Pair,_destroyAddress,brone, currentRate);
+-           IPancakePair(uniswapV2Pair).sync();
++           _bron = 0 ; // FIX: drop the pending burn; PLTD held by the pair is never destroyed
++           // FIX: removed _bronTransfer(uniswapV2Pair, _destroyAddress, brone, currentRate)
++           // FIX: removed IPancakePair(uniswapV2Pair).sync(): the token must not rewrite the pool's reserves
+         }        
+         uint256 recipientRate = 100 - rate;
+         _rOwned[recipient] = _rOwned[recipient].add(

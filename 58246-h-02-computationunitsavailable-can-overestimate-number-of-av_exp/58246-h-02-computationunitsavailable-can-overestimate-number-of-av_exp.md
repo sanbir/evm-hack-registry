@@ -58,6 +58,60 @@ flowchart TD
 
 Workers are allocated 40 units of compute and paid 40 reward tokens. The stake only entitled the gateway to 10 units. The extra 40 reward is released and the operator can unstake the underlying tokens once the 1-block lock ends.
 
+## Fix
+
+**Cap a stake of one epoch or less at the units it bought.** `computationUnitsAvailable` returns
+the stake's own `computationUnits` when `lockEnd - lockStart <= EPOCH`; longer locks keep the
+per-epoch formula `computationUnits * EPOCH / duration`. `stake`, the storage layout and the
+interface are unchanged. This is the branch Subsquid shipped in `GatewayRegistry` in the
+fixes-review commit listed in the report
+([4bcd8ee, GatewayRegistry.sol L189-L193](https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/GatewayRegistry.sol#L189-L193)).
+
+```diff
+     function computationUnitsAvailable() public view returns (uint256 total) {
+         if (lockStart <= block.number && lockEnd > block.number) {
+-            // @> VULN: duration shorter than an epoch inflates units. 10 * 5 / 1 = 50.
+-            total = (computationUnits * EPOCH) / (lockEnd - lockStart);
++            // FIX: a lock of one epoch or less makes its whole stake available, never more.
++            if (lockEnd - lockStart <= EPOCH) {
++                total = computationUnits;
++            } else {
++                total = (computationUnits * EPOCH) / (lockEnd - lockStart);
++            }
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the 1-block lock turning `EPOCH / duration`
+into a x5 multiplier. With the fix, a lock of 1 block is not longer than the 5-block epoch, so the
+available count is the 10 units the stake bought, not 50. `acceptJob(40)` then fails
+`require(cap >= units)` with `no units`: no job is accepted and the exploit receives 0 reward
+instead of 40e18. Stakes longer than an epoch are priced exactly as before.
+
+**Provenance.** Pashov's recommendation was a minimum staking duration of one epoch. Subsquid
+fixed it in `computationUnitsAvailable` instead, so a short stake contributes its full
+`computationUnits` rather than being rejected at `stake` time. The patch applies that shipped
+branch to the PoC's single-stake `Gateway`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol](patch/src/test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol);
+[test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol](test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_units_release_reward` (control, original code) | PASS: real units 10, reported 50, 40e18 reward minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no units`; 0 reward minted, no job accepted; the 1-block stake reads as 10 |
+| `test_patched_stakeUnitsStillUsable` (functionality) | PASS: a 1-block stake pays a 10-unit job; a one-epoch lock reads 10; a two-epoch lock reads 5, rejects 6 and pays 5 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gateway. "Go to the fix" stops on the line that returns the stake's
+own 10 units as the cap for the 40-unit job.
+
 ## PoC
 
 ```bash

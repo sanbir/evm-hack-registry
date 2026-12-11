@@ -1,0 +1,20 @@
+--- a/project/contracts/LpdFi.sol
++++ b/project/contracts/LpdFi.sol
+@@ -295,7 +295,7 @@
+             for(uint256 i = start; i < end; ++i) {
+                 Order memory order = orders[account][i];
+                 if(order.status == OrderStatus.Active){
+-                    uint256 interest = order.interestRate * order.uAmount * (issue - order.lastIssue) / BASE;
++                    uint256 interest = order.interestRate * Math.min(order.uAmount, order.tokenAmount * token.price() / 1e18) * (issue - order.lastIssue) / BASE;
+                     if(order.interestClaimable + order.interestClaimed + interest >= order.interestTop){
+                         order.interestClaimable = order.interestTop - order.interestClaimed;
+                     }
+@@ -321,7 +321,7 @@
+         Order memory order = orders[account][orderId];
+         uint64 issue = getIssue();
+         if(order.status == OrderStatus.Active){
+-            uint256 interest = order.interestRate * order.uAmount * (issue - order.lastIssue) / BASE;
++            uint256 interest = order.interestRate * Math.min(order.uAmount, order.tokenAmount * token.price() / 1e18) * (issue - order.lastIssue) / BASE;
+             if(order.interestClaimable + order.interestClaimed + interest >= order.interestTop){
+                 order.interestClaimable = order.interestTop - order.interestClaimed;
+             }

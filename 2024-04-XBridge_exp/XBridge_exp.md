@@ -395,6 +395,66 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to list a token that already belongs to another lister.** Before `listToken()` writes
+anything, it works out which token's global `_tokenOwner` entry the listing would set (the same
+branch logic as the existing assignment further down) and reverts with `TOKEN_ALREADY_OWNED` if
+that entry already holds a different address. An empty slot can still be claimed, and the current
+owner can still list its token under more chain pairs. Nothing else changes: no storage-layout,
+interface or constructor change.
+
+```diff
+         require(tokenToTokenWithChainId[baseToken.chain][correspondingToken.chain][_baseToken] == address(0) && tokenToTokenWithChainId[baseToken.chain][correspondingToken.chain][_correspondingToken] == address(0), "THIS_PAIR_ALREADY_LISTED");
++        address _ownedToken = (_baseToken == _correspondingToken || _baseToken.code.length > 0) ? _baseToken : _correspondingToken;
++        require(_tokenOwner[_ownedToken] == address(0) || _tokenOwner[_ownedToken] == msg.sender, "TOKEN_ALREADY_OWNED");
+ 
+         isMintableWithChainId[baseToken.chain][correspondingToken.chain][_baseToken][_correspondingToken] = _isMintable;
+```
+
+**Why it stops the exploit.** The attack's key step is `listToken(STC/85936, STC/95838)`: the
+unused chain pair passes `THIS_PAIR_ALREADY_LISTED`, and the old code then overwrote
+`_tokenOwner[STC]`, the only check `withdrawTokens()` makes. With the fix, `_tokenOwner[STC]` still
+holds the real lister `0xfe6b…2fcd` at the fork block, so the listing reverts with
+`TOKEN_ALREADY_OWNED` before any state is written. The whole attack transaction reverts: the
+attacker never becomes STC's owner, pays no fee, and the bridge keeps all 482,589,886.903032631
+STC. A direct `withdrawTokens()` call from the attacker is still rejected with
+`ONLY_TOKEN_LISTER_CAN_WITHDRAW`.
+
+**Provenance.** No post-mortem from XBridge with a code fix was found. On chain, the hacked proxy
+was put into maintenance (`setMaintenance`, block 19,724,792) and its implementation was never
+upgraded. On 2024-05-10 XBridge redeployed the bridge (proxy `0xd4e67d…ac86`,
+[implementation `0xb8edd7…3d60`](https://etherscan.io/address/0xb8edd75957f0becaa211eb4b323a8172dfa43d60#code)).
+The only change to `listToken()` there is a `CHAIN_NOT_SUPPORTED` check: one side of the pair must
+be the current chain and the other a supported chain. That rejects this transaction's made-up
+chain IDs, but `listToken()` still overwrites `_tokenOwner[token]` unconditionally. Anyone can
+still take over a token by listing it against a supported chain it is not yet listed for. The
+patch here is ours: it removes that root cause (remediation items 1 and 4 above) rather than
+restricting which chain IDs may be passed.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/XBridge4.sol](patch/src/contracts/XBridge4.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x354cca2f55dde182d36fe34d673430e226a3cb8c.hex)).
+[test/XBridge_patch.sol](test/XBridge_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-XBridge_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStc` (control, original code) | PASS: `_tokenOwner[STC]` becomes the attacker, attacker gets 482,589,886.903032631 STC, bridge STC 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TOKEN_ALREADY_OWNED`; owner is still the real lister, attacker STC 0, bridge keeps 482,589,886.903032631 STC |
+| `test_patched_newListingDepositWithdraw` (functionality) | PASS: a new token is listed, 600 deposited and 100 withdrawn by its lister; a second user's re-listing under other chain IDs reverts |
+| `test_patched_ownerCanRelistAndWithdraw` (functionality) | PASS: the real STC lister can list STC under a new chain pair and withdraw 1,000 STC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `listToken()`. "Go to the fix" jumps to the new
+`TOKEN_ALREADY_OWNED` check, where the attack reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

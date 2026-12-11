@@ -1,0 +1,22 @@
+--- a/test/2026-07-BonzoLend.sol
++++ b/test/2026-07-BonzoLend.sol
+@@ -95,13 +95,18 @@
+ 
+     error BLSInvalidPublicKeyorSignaturePoints();
+     error BLSIncorrectInputMessaage();
++    error BLSCommitteeKeyNotRegistered(); // FIX
++    error BLSIdentitySignature(); // FIX
+ 
+-    /// @dev BUG: no zero-point rejection before pairing.
++    /// @dev FIX: reject an unregistered (all-zero) committee key and the identity signature before pairing.
+     function requireHashVerified_V2(
+         bytes32 message,
+         uint256[2] calldata signature,
+         uint256 committeeId
+     ) public view {
++        uint256[4] memory pk = committeePublicKey[committeeId];
++        if ((pk[0] | pk[1] | pk[2] | pk[3]) == 0) revert BLSCommitteeKeyNotRegistered(); // FIX: no default-zero key
++        if ((signature[0] | signature[1]) == 0) revert BLSIdentitySignature(); // FIX: no point-at-infinity signature
+         bool callSuccess;
+         bool checkSuccess;
+         (checkSuccess, callSuccess) = VulnerableBLS.verifySingle(

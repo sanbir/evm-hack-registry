@@ -1,0 +1,25 @@
+--- a/contracts/MinterProxyV2.sol
++++ b/contracts/MinterProxyV2.sol
+@@ -692,7 +692,7 @@
+     ) external payable nonReentrant whenNotPaused {
+         _checkVaultOut(tokenAddr, amount, order);
+         require(
+-            target != address(this) && target != address(0),
++            swapTargets[target] && target != address(this),
+             "MP: target is invalid"
+         );
+         require(callData.length > 0, "MP: calldata is empty");
+@@ -1081,5 +1081,13 @@
+         bytes memory b
+     ) public pure returns (bool) {
+         return keccak256(a) == keccak256(b);
++    }
++
++    // Routers/aggregators that swap() may call. swap() holds users' standing
++    // approvals, so it must never call an arbitrary address (e.g. a token).
++    mapping(address => bool) public swapTargets;
++
++    function setSwapTarget(address target, bool allowed) external onlyOwner {
++        swapTargets[target] = allowed;
+     }
+ }

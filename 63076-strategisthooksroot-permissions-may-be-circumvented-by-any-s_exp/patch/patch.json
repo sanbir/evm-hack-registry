@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept global hook proofs only for strategies without their own hooks root",
+  "summary": "`validateHook` now tries the global root only when `_strategyData[strategy].managerHooksRoot` is zero. A strategy with its own hooks root is sandboxed to that root, so the strategist's global proof for `transferErc20` is ignored, the empty strategy proof fails and the vault refuses the transfer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/superform-xyz/v2-periphery/blob/dev/audits/2025.06.30-cantinacode.pdf",
+    "note": "Spearbit (finding 5.2.1) recommends disallowing global proofs when a strategy hooks root exists. Superform addressed the issue (Linear SUP-14317) differently in v2-periphery PR #14 (commit 6dbf11d): the main strategist can ban individual global leaves with changeGlobalLeavesStatus, and _validateSingleHook rejects a banned global leaf. That deny-list only bites after the main strategist bans the leaf, a step this PoC's scenario (a strategy root that leaves transferErc20 out) does not contain, so it would not block the unchanged attack. The patch applies the recommendation as a one-line condition on the global branch of the vulnerable validateHook; the file's own SuperVaultAggregatorFixed control is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63076-strategisthooksroot-permissions-may-be-circumvented-by-any-s.sol",
+      "patched": "patch/src/test/63076-strategisthooksroot-permissions-may-be-circumvented-by-any-s.sol"
+    }
+  ],
+  "test": "test/63076-strategisthooksroot-permissions-may-be-circumvented-by-any-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HOOK_NOT_PERMITTED",
+    "label": "Reverts with HOOK_NOT_PERMITTED: the vault refuses the transfer hook, the attacker gets 0 STOLEN-USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 181,
+    "title": "Fix: no global proofs for a sandboxed strategy",
+    "text": "The global branch now also requires that the strategy has no hooks root of its own. This strategist's vault has one (hooks A and B only), so the valid global proof for `transferErc20` is never checked. The strategy branch gets an empty proof, `validateHook` returns false and the vault reverts with HOOK_NOT_PERMITTED.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 376,
+      "title": "Same attack: a global proof and an empty strategy proof",
+      "text": "run() is unchanged. The global hooks root lists the `transferErc20` hook (to the attacker, 1000 STOLEN-USDC); the strategy's own root lists only hooks A and B. The strategist calls executeTransferHook with a valid global proof for the transfer and an empty strategy proof."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 161,
+      "title": "The leaf is built as before",
+      "text": "validateHook hashes the hook address and its (attacker, 1000 STOLEN-USDC) arguments into the Merkle leaf. The veto and empty-proof checks pass as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 181,
+      "occurrence": 3,
+      "title": "Fix: the global branch is skipped",
+      "text": "The strategy has its own hooks root, so the global proof is not accepted. In the vulnerable code this branch verified the global proof and returned true."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 189,
+      "title": "Strategy branch: no proof, validateHook returns false",
+      "text": "The strategy proof is empty, so the strategy branch is skipped too and validateHook returns false. The vault's require(ok) reverts with HOOK_NOT_PERMITTED and the whole run is rolled back: the vault keeps its tokens and the attacker gets 0 STOLEN-USDC."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/contracts/bridge/QBridgeHandler.sol
++++ b/contracts/bridge/QBridgeHandler.sol
+@@ -125,6 +125,7 @@
+         (option, amount) = abi.decode(data, (uint, uint));
+ 
+         address tokenAddress = resourceIDToTokenContractAddress[resourceID];
++        require(tokenAddress != ETH, "QBridgeHandler: use depositETH for ETH");
+         require(contractWhitelist[tokenAddress], "provided tokenAddress is not whitelisted");
+ 
+         if (burnList[tokenAddress]) {

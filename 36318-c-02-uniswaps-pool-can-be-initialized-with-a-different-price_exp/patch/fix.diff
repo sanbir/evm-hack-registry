@@ -1,0 +1,23 @@
+--- a/test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol
++++ b/test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol
+@@ -134,13 +134,13 @@
+     ///      whatever price is currently live -- never checking that price
+     ///      against the protocol's intended target.
+     function createPoolAndAddLiquidity() external returns (uint256 tokenUsed, uint256 wethUsed) {
+-        // @> VULN: only initializes the pool if it does not already exist. If an
+-        // attacker pre-created and initialized the pool at a DIFFERENT price,
+-        // this silently accepts and adds liquidity at THAT price instead of the
+-        // protocol's intended one -- with no check that the two match.
+-        if (!pool.initialized()) {
+-            pool.initialize(NORMAL_PRICE);
+-        }
++        // FIX (C-02): no "only if it does not already exist" branch. The market
++        // always initializes the pool itself, at its own NORMAL_PRICE. If anyone
++        // initialized the pool first, initialize() reverts ("AI") and the whole
++        // call reverts, so the market's liquidity is never added at a price it
++        // did not set. (The audit pairs this with creating the token inside the
++        // launch via create2 + salt, so nobody can pre-compute its pool first.)
++        pool.initialize(NORMAL_PRICE);
+         token.approve(address(pool), tokenAmount);
+         weth.approve(address(pool), ethAmount);
+         (tokenUsed, wethUsed) = pool.mint(address(this), tokenAmount, ethAmount);

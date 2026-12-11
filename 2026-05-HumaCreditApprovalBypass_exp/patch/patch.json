@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Leave credit lines that were never approved out of _updateDueInfo()",
+  "summary": "`_updateDueInfo()` now returns the record unchanged when the line is `Deleted` or `Requested` (state below `Approved`), so `refreshAccount()` can no longer bill a line the Evaluation Agent never approved and promote it to `GoodStanding`. The attacker's line stays `Requested` and `drawdown()` reverts with `creditLineNotInStateForDrawdown()`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.cryptotimes.io/2026/05/11/huma-finance-v1-exploit-on-polygon-drains-101k-in-usdc/",
+    "note": "Blockaid's analysis, as reported by the press, traces the loss to refreshAccount() in the V1 BaseCreditPool promoting a Requested credit line to GoodStanding without an approval check. Huma's response was operational: it paused all remaining V1 contracts. No fix commit or patched V1 redeploy was published (the V1 contracts repo is not public; V2 on Solana is a rewrite). The code fix is ours: it adds the missing state check at the top of _updateDueInfo(), which is the routine that writes GoodStanding, so every caller (refreshAccount, triggerDefault, changeCreditLine, _initiateCredit, _makePayment) is covered. Approved, GoodStanding, Delayed and Defaulted lines behave exactly as before, including the first drawdown from Approved."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+      "chainId": 137,
+      "contractName": "BaseCreditPool",
+      "files": ["contracts/BaseCreditPool.sol"]
+    }
+  ],
+  "test": "test/HumaCreditApprovalBypass_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "creditLineNotInStateForDrawdown()",
+    "label": "drawdown() reverts with creditLineNotInStateForDrawdown(): the line is still Requested, the native-USDC pool keeps its 82,315.57 USDC"
+  },
+  "fix": {
+    "contract": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+    "file": "contracts/BaseCreditPool.sol",
+    "line": 811,
+    "title": "Fix: an unapproved line is left as it is",
+    "text": "refreshAccount() reaches _updateDueInfo() with the attacker's fresh line in state Requested. The new check returns the record untouched because the state is below Approved: no due date, no billing, and above all no `cr.state = GoodStanding` at the end of the function. Only approveCredit(), which requires the Evaluation Agent, can now make the line drawable."
+  },
+  "story": [
+    {
+      "contract": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+      "file": "contracts/BaseCreditPool.sol",
+      "line": 285,
+      "title": "Same attack: open a line at the pool's ceiling",
+      "text": "requestCredit(10,000,000 USDC, 1 day, 10 periods) is still open to anyone, exactly as in the vulnerable run. The fix does not change who can request credit."
+    },
+    {
+      "contract": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+      "file": "contracts/BaseCreditPool.sol",
+      "line": 562,
+      "title": "The line is only Requested",
+      "text": "Without an Evaluation Agent approval the new record is written with state = Requested. That is still the case after the patch."
+    },
+    {
+      "contract": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+      "file": "contracts/BaseCreditPool.sol",
+      "line": 811,
+      "title": "Fix: refreshAccount() leaves the line alone",
+      "text": "refreshAccount() calls _updateDueInfo(), which now returns at once for a line below Approved. Before the patch this call set a due date and flipped the line from Requested to GoodStanding; now the stored state stays Requested."
+    },
+    {
+      "contract": "0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c",
+      "file": "contracts/BaseCreditPool.sol",
+      "line": 422,
+      "title": "drawdown() refuses a Requested line",
+      "text": "_checkDrawdownEligibility() accepts only GoodStanding or Approved. The attacker's line is neither, so drawdown(82,315.571243 USDC) reverts with creditLineNotInStateForDrawdown() and no USDC leaves the pool."
+    }
+  ]
+}

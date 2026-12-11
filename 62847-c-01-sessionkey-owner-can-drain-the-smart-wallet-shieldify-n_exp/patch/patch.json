@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept a session key's approve only when the spender is the module",
+  "summary": "_validateSingleCall no longer returns true for every ERC-20 `approve`: it calls `_validateApproveCall`, which requires 68-byte calldata whose spender is the `CredibleAccountModule` itself, as Etherspot shipped. The session key can no longer approve itself, so the wallet's `execute` reverts and nothing can be pulled with `transferFrom`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/c82e4a1a6ae093492ffc96793a0b06040f2480a5",
+    "note": "Shieldify recommended checking that the approve's spender is the CredibleAccountModule; Etherspot's audit-fix commit c82e4a1 added `_validateApproveCall` (calldata length must be 68 and spender == address(this)) to both _validateSingleCall and _validateBatchCall, simplified to a calldata-only signature in 240eef0. This PoC's module has only the single-call path, so the patch adds the same helper there. The unused `amount` is left unnamed to avoid a compiler warning. Etherspot did not add an amount check; the locked amounts are enforced by claim() in the real module."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol",
+      "patched": "patch/src/test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol"
+    }
+  ],
+  "test": "test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "session",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"session\" on the first approve: the session key gets no USDC and the wallet keeps every token"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 75,
+    "title": "Fix: the approve's spender is not the module, so the call is rejected",
+    "text": "_validateApproveCall decodes the spender from the approve calldata. The session key named itself, not the CredibleAccountModule, so the check returns false. validate() returns false, Wallet.execute reverts with \"session\", and the whole run() is rolled back before a single token moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same setup: the wallet holds 1,000 USDC outside the lock",
+      "text": "run() starts exactly as before. The lock records 100 USDT and 1 WETH; the wallet is also funded with USDC, WETH and WBTC."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The session key asks the wallet to approve USDC to itself",
+      "text": "The same call as in the vulnerable run: approve(sessionKey, type(uint256).max) on USDC, sent through Wallet.execute."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 60,
+      "title": "The caller is a registered session key",
+      "text": "validate() still accepts the session key itself. The fix does not change who may use the module, only what an approve may do."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 66,
+      "title": "The approve selector no longer returns true on its own",
+      "text": "Instead of `return true`, an approve is handed to _validateApproveCall, which reads its arguments."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 75,
+      "title": "Fix: spender must be the module",
+      "text": "The spender is the session key, not address(this), so the call is invalid. Wallet.execute reverts with \"session\" and run() is rolled back: no allowance, no transferFrom, 0 USDC to the session key."
+    }
+  ]
+}

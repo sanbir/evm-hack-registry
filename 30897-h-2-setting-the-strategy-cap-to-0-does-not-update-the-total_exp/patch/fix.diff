@@ -1,0 +1,28 @@
+--- a/test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol
++++ b/test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol
+@@ -140,6 +140,8 @@
+             // If the operator has allocations, queue them for exit.
+             if (currentShareDetails.allocation > 0) {
+                 _queueOperatorStrategyExit(operatorId, currentShareDetails.allocation);
++                assetRegistry.decreaseSharesHeldForAsset(currentShareDetails.allocation); // FIX: exited shares leave sharesHeld
++                currentShareDetails.allocation = 0; // FIX: the operator no longer holds them (Rio PR #14)
+             }
+             // (utilizationHeap.removeByID(operatorId) — omitted, not relevant to this bug)
+         } else if (currentShareDetails.cap == 0 && newCap > 0) {
+@@ -148,12 +150,10 @@
+             // (utilizationHeap.updateUtilizationByID — omitted, not relevant to this bug)
+         }
+ 
+-        // @> VULN: the operator's cap is updated and its EigenLayer exit is
+-        // queued above, but assetRegistry.decreaseSharesHeldForAsset() is NEVER
+-        // called for the shares just queued for exit. `sharesHeld` (which
+-        // RioLRTCoordinator.requestWithdrawal() reads to compute
+-        // `availableShares`) stays exactly as inflated as before this call.
+-        // OperatorRegistryV1Admin.sol:L231-270 (no decreaseSharesHeldForAsset call).
++        // FIX: the shares queued for exit above were removed from `sharesHeld`,
++        // so RioLRTCoordinator.requestWithdrawal() no longer counts them as
++        // `availableShares` and cannot promise them to a user a second time.
++        // OperatorRegistryV1Admin.sol:L231-270 (now with the decrease).
+         currentShareDetails.cap = newCap;
+     }
+ 

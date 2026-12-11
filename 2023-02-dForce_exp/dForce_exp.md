@@ -444,6 +444,90 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to price Curve LP collateral while the Curve pool's reentrancy lock is held.**
+`_getPrice()` in dForce's Curve LP aggregator (`LPCurveGaugeAggregatorModel`,
+[`0x9a0B57…`](https://arbiscan.io/address/0x9a0B57024Ff206A658e46ffE9F60C7c14cF30b80)) now checks the
+pool's `@nonreentrant('lock')` before it reads `get_virtual_price()`, and reverts if the lock is
+held. Nothing else changes: same storage (the aggregator has none), same interface, same price
+outside a Curve call.
+
+```diff
+         IiToken _coin = IiToken(_pool.coins(0));
+         if (_coin == ETH) _coin = iETH;
+ 
++        // Read-only reentrancy guard: get_virtual_price() is only consistent while
++        // the pool's @nonreentrant('lock') is free. dForce reads prices through
++        // STATICCALL, so probe a locked function by STATICCALL: with the lock free
++        // it reaches the lock write, which a static call forbids, and burns all the
++        // probe's gas; with the lock held it reverts at the lock check and does not.
++        uint256 _gasBefore = gasleft();
++        (bool _ok, ) = address(_pool).staticcall{gas: 10000}(
++            abi.encodeWithSignature("remove_liquidity(uint256,uint256[2])", 0, [uint256(0), 0])
++        );
++        require(!_ok && _gasBefore - gasleft() >= 10000, "LPCurve: pool is locked");
++
+         return
+             _priceOracle.getUnderlyingPrice(_coin).mul(
+                 _pool.get_virtual_price()
+```
+
+**Why it stops the exploit.** The attack needs one price read from inside Curve's
+`remove_liquidity`, after the pool has sent ETH to the attacker's `fallback()` but before it has
+finished its accounting. Curve holds its reentrancy lock for that whole window. With the fix, the
+first price request from the callback (`liquidateCalculateSeizeTokens` → `PriceOracleV2` →
+aggregator) finds the lock held and reverts with `LPCurve: pool is locked`. The revert unwinds the
+liquidation, `remove_liquidity` and the whole flash-loan stack: the real victim keeps its
+1,048.37 `VWSTETHCRVGAUGE` and the attacker ends with 0 WETH instead of 1,217.87 WETH. Earlier in
+the same transaction, when the attacker's helper borrows 2,080,000 USX, the pool is idle and the
+check passes.
+
+**Provenance.** The post-mortems ([rekt.news](https://rekt.news/dforce-network-rekt), BlockSec,
+SlowMist, PeckShield, linked below) all name the cause: the oracle read Curve's
+`get_virtual_price()` from inside a `remove_liquidity` callback. dForce's response was operational:
+it paused the vaults and the attacker returned the funds. We found no published code fix, and
+`PriceOracleV2` still points this asset at the same aggregator. The code fix is ours. It applies
+the workaround Curve published for this bug class (quoted in the rekt.news article; see also
+[ChainSecurity](https://chainsecurity.com/curve-lp-oracle-manipulation-post-mortem/)): call a
+pool method that takes the nonreentrant lock, such as `remove_liquidity` of 0. dForce's controller
+reads prices through `STATICCALL`, where any lock-taking call fails, so a plain call cannot tell the
+two states apart. The patch uses the gas-capped static probe that Balancer's
+`VaultReentrancyLib` uses for its vault. With the lock free, the probe reaches the lock write,
+which a static call forbids, and uses up all 10,000 gas. With the lock held, it reverts at the lock
+check after a few hundred gas. This is a read-path guard. Remediation item 2 above, a lock inside
+`PriceOracle.getUnderlyingPrice` itself, would not catch this attack, because the oracle is not
+re-entered. Curve is.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol](patch/src/contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol))
+is compiled with the on-chain contract's exact compiler settings (bytecode reproduced), immutables
+carried over, and etched over the live aggregator at the fork block
+([patch/runtime/](patch/runtime/0x9a0b57024ff206a658e46ffe9f60c7c14cf30b80.hex)).
+[test/dForce_patch.sol](test/dForce_patch.sol) runs the PoC's attack, as a standalone contract,
+against both versions. It applies the same exact live runtime code overrides as the Playground
+([patch/fork-code-overrides.json](patch/fork-code-overrides.json)). `anvil_state.json` stores
+extra trailing bytes after each contract's code, which breaks contracts that read their own
+immutables:
+
+```bash
+_shared/run_poc.sh 2023-02-dForce_exp --match-path test/dForce_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitStealsCollateral` (control, original code) | PASS: attacker ends with 1,217.87 WETH; victim's `VWSTETHCRVGAUGE` 1,048.37 → 28.79 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LPCurve: pool is locked`; victim keeps 1,048.37 `VWSTETHCRVGAUGE` and its debt; attacker 0 WETH |
+| `test_patched_priceUnchangedOutsideCurveCalls` (oracle still works) | PASS: `VWSTETHCRVGAUGE` price 1,562.26 before and after the patch, via both `CALL` and `STATICCALL` |
+| `test_patched_honestSupplyAndBorrowWorks` (lending still works) | PASS: an honest user adds 10 ETH to Curve, stakes, supplies the gauge token and borrows 5,000 USX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed aggregator. "Go to the fix" stops on the lock check that reverts
+inside the attacker's `fallback()`. Earlier in the same run, the same line passes when the helper
+borrows.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** via the shared harness, which serves the fork from the bundled

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep withdrawals open for a 30-day grace period after full unlock",
+  "summary": "`ongoingWithdrawals` now closes at `claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD` (30 days) instead of at the full-unlock timestamp itself. A user who misses that exact second can still withdraw the fully unlocked balance, so the 100 TKO claim is paid out instead of staying in the vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/16596",
+    "note": "Taiko fixed Code4rena 2024-03 H-03 in taiko-mono PR #16596 (merge commit bc542d8): a WITHDRAWAL_GRACE_PERIOD = 30 days constant added to the upper bound of ongoingWithdrawals. The warden recommended the same buffer idea. The patch applies that change verbatim to this PoC's ERC20Airdrop2; the constant takes the blank line before the error declaration so the rest of the file keeps its line numbers. Taiko later removed ERC20Airdrop2 altogether."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol",
+      "patched": "patch/src/test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol"
+    }
+  ],
+  "test": "test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw must revert",
+    "label": "Reverts with withdraw must revert: withdraw now pays the user the full 100 TKO, so the run's check that the claim is stuck fails and nothing is left locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 64,
+    "title": "Fix: the window closes 30 days after full unlock",
+    "text": "The upper bound is now claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD = 2000 + 2592000 = 2594000. The block timestamp 1000000 is past full unlock but inside the grace period, so the modifier no longer reverts and withdraw goes on to pay the claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same run: the block is past full unlock",
+      "text": "claimEnd is 1000 and the window is 1000, so full unlock was timestamp 2000. The block timestamp is 1000000. windowClosed() still reports the unlock window as over; the fix does not change it."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The user is recorded as claimed for 100 TKO",
+      "text": "The vault holds the 100 TKO and has approved the airdrop. claimedAmount is 100 and withdrawnAmount is 0, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The user calls withdraw",
+      "text": "The modifier runs before getBalance and the transferFrom."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "Fix: the window check passes",
+      "text": "claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD is 2594000, above the block timestamp 1000000. The modifier lets the call through."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 92,
+      "title": "The full claim is unlocked",
+      "text": "getBalance caps the elapsed time at the window end, so timeBasedAllowance is 100 * 1000 / 1000 = 100 TKO. Nothing was withdrawn before, so all 100 is withdrawable."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "The vault pays the user 100 TKO",
+      "text": "transferFrom moves the 100 TKO from the vault to the user. The claim is no longer stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "The stuck-claim check fails",
+      "text": "withdraw succeeded, so require(withdrawReverted) reverts with withdraw must revert and the run is rolled back. On the same state the patch test withdraws the full 100 TKO to the user and leaves the vault at 0."
+    }
+  ]
+}

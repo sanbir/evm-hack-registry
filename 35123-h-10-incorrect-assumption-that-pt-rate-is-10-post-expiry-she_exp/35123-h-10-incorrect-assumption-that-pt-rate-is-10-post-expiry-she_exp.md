@@ -93,6 +93,63 @@ PT collateral is marked at the weETH price instead of the eETH-sized redemption 
 
 After expiry, keep using Pendle's PT-to-SY rate (or an explicit PT-to-accounting-asset rate). Do not substitute `ptDecimals`. For this market that rate is `959800281700000000`, not `1e18`.
 
+## Fix
+
+**Use Pendle's PT rate after expiry instead of hardcoding 1.0.** `latestAnswer()` drops the
+`expiry <= block.timestamp ? ptDecimals : _getPTRate()` shortcut and always calls `_getPTRate()`.
+The outdated "hardcode the PT oracle price to 1" comment goes with it. Storage, constructor and
+interface are unchanged. This is the fix Notional shipped in
+[leveraged-vaults PR #98](https://github.com/notional-finance/leveraged-vaults/pull/98).
+
+```diff
+-        // Past expiration, hardcode the PT oracle price to 1. It is no longer tradable and
+-        // is worth 1 unit of the underlying SY at expiration.
+-        // @> VULN: post-expiry rate is ptDecimals (1.0), not Pendle's 0.9598002817 PT-to-SY rate
+-        int256 ptRate = expiry <= block.timestamp ? ptDecimals : _getPTRate();
++        // A matured PT redeems 1 unit of the accounting asset (eETH), not 1 SY (weETH),
++        // so its rate is not 1.0. Pendle's oracle keeps returning the PT-to-SY rate.
++        // FIX: no post-expiry shortcut to ptDecimals; always use Pendle's PT rate
++        int256 ptRate = _getPTRate();
+ 
+         answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * ptDecimals);
+```
+
+**Why it stops the exploit.** The attack relies on the expired market skipping Pendle's oracle
+and pricing 1 PT at `ptDecimals`, as if it were 1 weETH. With the fix the expired PT goes through
+`_getPTRate()`, which returns `getPtToSyRate` = `959800281700000000`. The answer is
+`3445683011303000000000` instead of `3590000000000000000000`. 1 PT can then borrow at most
+`3445683011` USDC units, not `3590000000`. The PoC's `run()` requires the hardcoded 1.0 price, so
+it reverts with `hardcoded 1.0 price`. The deposit and the borrow are rolled back and the vault
+keeps all `10000000000` USDC units.
+
+**Provenance.** On issue #69, Sherlock records that Notional fixed it in PR #98, and the Lead
+Senior Watson signed off on the fix. The PR's net change to `PendlePTOracle` replaces the ternary
+with `int256 ptRate = _getPTRate();` and deletes the old comment. The same PR also changes the
+divisor from `ptDecimals` to `rateDecimals`. That part fixes the separate decimal-precision finding
+(Sherlock #66, AuditVault 35122), so the patch leaves it out. With an 18-decimal PT both divisors
+are `1e18`, and this run would be the same either way. The patch swaps the three comment lines
+for three new ones, so no line numbers move.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol](patch/src/test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol);
+[test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she_patch.sol](test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_post_expiry_rate_overborrows` (control, original code) | PASS: price `3590000000000000000000`, 1 PT borrows `3590000000` USDC units |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `hardcoded 1.0 price`; the vault keeps `10000000000` USDC units; patched price `3445683011303000000000`, max borrow `3445683011` |
+| `test_patched_expiredPtBorrowsAtRealRate` (borrowing still works) | PASS: a user deposits 2 expired PT and borrows `6891366022` USDC units, twice the fair amount |
+| `test_patched_priceContinuousAcrossExpiry` (pre-expiry path unchanged) | PASS: the same PT is priced `3445683011303000000000` before, at and after maturity |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the `getPtToSyRate` call that the
+expired market now reaches.
+
 ## How to reproduce
 
 ```bash

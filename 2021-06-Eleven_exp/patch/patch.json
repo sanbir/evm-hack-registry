@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the caller's vault shares in emergencyBurn()",
+  "summary": "`emergencyBurn()` now calls `_burn(msg.sender, balan)` before it pays out `balan` LP, exactly as `withdraw()` burns before paying. The emergency exit then consumes the shares it redeems, so there is nothing left for a second `withdrawAll()` payout.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://peckshield.medium.com/eleven-finance-incident-root-cause-analysis-123b5675fa76",
+    "note": "PeckShield's root-cause analysis (also rekt.news, https://rekt.news/11-rekt) names the cause: emergencyBurn() paid out the deposit without burning the vault shares. No Eleven Finance fix commit, patched redeploy or official post-mortem describing a code fix was found; the one-line _burn, mirroring withdraw(), is our code fix of that named cause. Storage layout, interface and reward accounting are unchanged (emergencyBurn still forfeits pending rewards, as before)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x27dd6e51bf715cfc0e2fe96af26fc9ded89e4be8",
+      "chainId": 56,
+      "contractName": "ElevenNeverSellVault",
+      "files": [
+        "ElevenNeverSellVault.sol"
+      ]
+    }
+  ],
+  "test": "test/Eleven_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ds-math-sub-underflow",
+    "label": "Reverts with ds-math-sub-underflow: the attacker has only its own 411,515 LP to unwind, the flash loan rolls back and the vault keeps its 419,649 LP"
+  },
+  "fix": {
+    "contract": "0x27dd6e51bf715cfc0e2fe96af26fc9ded89e4be8",
+    "file": "ElevenNeverSellVault.sol",
+    "line": 1129,
+    "title": "Fix: the emergency exit burns the shares it pays out",
+    "text": "emergencyBurn() now calls `_burn(msg.sender, balan)` before it sends `balan` LP, the same burn `withdraw()` does. The attacker gets its 411,515 LP back and its 411,515 vault shares are gone, so there is no second claim left on the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same attack: flash-borrow 953,869 BUSD",
+      "text": "`run()` takes the same 953,869.63 BUSD flash swap from the ApeSwap NRV/BUSD pair as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Mint ~411,515 cake_LP",
+      "text": "Part of the BUSD is swapped to NRV and paired back into PancakeSwap liquidity, minting about 411,515 cake_LP, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Deposit: 411,515 shares minted 1:1",
+      "text": "`depositAll()` stakes the LP in MasterMind and mints 411,515 `11nrvbusd` shares. The patch does not touch `deposit()`."
+    },
+    {
+      "contract": "0x27dd6e51bf715cfc0e2fe96af26fc9ded89e4be8",
+      "file": "ElevenNeverSellVault.sol",
+      "line": 1129,
+      "title": "Fix: emergencyBurn burns the shares first",
+      "text": "`_burn(msg.sender, balan)` removes the attacker's 411,515 shares before the 411,515 LP is paid out. The emergency exit is now a normal one-for-one redemption."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "withdrawAll() finds nothing to redeem",
+      "text": "The attacker's share balance is 0, so `withdrawAll()` burns 0 shares and pays 0 LP. The other depositors' LP stays in the MasterMind stake."
+    },
+    {
+      "contract": "0x401479091d0f7b8ae437ee8b054575cd33ea72bd",
+      "file": "PancakePair.sol",
+      "line": 159,
+      "occurrence": 15,
+      "title": "The 2x unwind reverts",
+      "text": "`removeLiquidity` asks for 823,030 cake_LP, twice the position, but the attacker holds only its own 411,515. The LP balance subtraction underflows (`ds-math-sub-underflow`) and the whole transaction, flash loan included, reverts: no profit, and the vault keeps its 419,649 LP."
+    }
+  ]
+}

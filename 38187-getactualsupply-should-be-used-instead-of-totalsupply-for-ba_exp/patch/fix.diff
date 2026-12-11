@@ -1,0 +1,25 @@
+--- a/test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol
++++ b/test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol
+@@ -141,17 +141,17 @@
+     function depositIntoBalancerPool(uint256 _wethAmount, uint256 _alcxAmount) external returns (uint256) {
+         (uint256 reserve0, uint256 reserve1) = balancerVault.getPoolTokens();
+ 
+-        // @> VULN: uses totalSupply() instead of the Balancer-recommended
+-        // getActualSupply() -- totalSupply() excludes accrued-but-unminted
+-        // protocol fees, understating the pool's true supply.
++        // FIX: use the Balancer-recommended getActualSupply() -- unlike
++        // totalSupply() it includes accrued-but-unminted protocol fees, so the
++        // slippage floor is computed from the pool's true supply.
+         uint256 bptAmountOut = _calcBptOutGivenExactTokensIn(
+             reserve0,
+             reserve1,
+             _wethAmount,
+             _alcxAmount,
+-            balancerPool.totalSupply()
++            balancerPool.getActualSupply()
+         );
+-        // FIX: balancerPool.getActualSupply()
++        // (was: balancerPool.totalSupply(), which understated the floor)
+ 
+         return balancerVault.joinPool(_wethAmount, _alcxAmount, bptAmountOut);
+     }

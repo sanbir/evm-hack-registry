@@ -1,0 +1,17 @@
+--- a/contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol
++++ b/contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol
+@@ -124,10 +124,10 @@
+   }
+ 
+   function beforeDeposit() external virtual override {
+-    if (harvestOnDeposit) {
+-      require(msg.sender == vault, "!vault");
+-      _harvest(tx.origin);
+-    }
++    // Always realize pending rewards before the vault prices new shares
++    // (harvestOnDeposit now only selects the withdrawal fee).
++    require(msg.sender == vault, "!vault");
++    _harvest(tx.origin);
+   }
+ 
+   function harvest() external virtual {

@@ -1,0 +1,38 @@
+--- a/contracts/swap/MixedSwapRouter.sol
++++ b/contracts/swap/MixedSwapRouter.sol
+@@ -47,7 +47,7 @@
+ 
+     //Gap
+     uint256[46] private __gap;
+-
++    bytes32 private v3CallbackDataHash; // keccak256 of the SwapCallbackData the router sent to the pool it is calling
+     function _authorizeUpgrade(address) internal override onlyOwner {
+         
+     }
+@@ -153,7 +153,7 @@
+             data.pool
+         );
+         bool zeroForOne = tokenA < tokenB;
+-
++        v3CallbackDataHash = keccak256(abi.encode(data));
+         (int256 amount0, int256 amount1) = IUniswap(data.pool).swap(
+             recipient,
+             zeroForOne,
+@@ -192,6 +192,8 @@
+         require(amount0Delta > 0 || amount1Delta > 0, "Invalid amount"); // swaps entirely within 0-liquidity regions are not supported
+         SwapCallbackData memory data = abi.decode(_data, (SwapCallbackData));
+         require(msg.sender == data.pool, "Invalid caller");
++        require(keccak256(_data) == v3CallbackDataHash, "Invalid callback data"); // only the data the router itself sent
++        delete v3CallbackDataHash;
+         (address tokenIn, address tokenOut, ) = data.path.decodeFirstPool();
+         _validatePoolTokens(
+             tokenIn,
+@@ -323,7 +325,7 @@
+             data.pool
+         );
+         bool zeroForOne = tokenA < tokenB;
+-
++        v3CallbackDataHash = keccak256(abi.encode(data));
+         (int256 amount0Delta, int256 amount1Delta) = IUniswap(data.pool).swap(
+                 recipient,
+                 zeroForOne,

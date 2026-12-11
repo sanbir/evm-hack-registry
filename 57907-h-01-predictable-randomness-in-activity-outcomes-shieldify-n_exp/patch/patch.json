@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Roll the activity from a VRF word delivered after the request, not from the caller's salt",
+  "summary": "`doActivity` no longer computes `keccak256(penguinId, block.timestamp, salt)`; it only records a randomness request. The roll and the payout happen in `rawFulfillRandomWords`, which only the VRF coordinator can call, in a later transaction, so a caller who previews a winning salt gets a pending request and no reward.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/PenguinGotchi-Security-Review.md",
+    "note": "Shieldify H-01 recommends Chainlink VRF, or signature expiry to make the attack harder. The team answered \"Fixed\" (fix review commit dc13e67 of WebitLabs/pengu-sc), but that repository is private (GitHub returns 404), so the shipped code could not be read. The patch follows the VRF recommendation as a request/fulfill split: the request is recorded in place of VRFCoordinator.requestRandomWords (the synthetic chain has no coordinator code), and the callback accepts only the Chainlink VRF v2 Ethereum coordinator address. Signature expiry alone is not adopted: within the validity window the caller still picks the salt. The old storage layout and doActivity's signature are unchanged; the request state is appended."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol",
+      "patched": "patch/src/test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol"
+    }
+  ],
+  "test": "test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward was not paid",
+    "label": "Reverts with reward was not paid: the winning salt only opens a VRF request, the caller receives 0 FISH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 64,
+    "title": "Fix: doActivity only requests randomness",
+    "text": "doActivity no longer hashes penguinId, block.timestamp and the caller's salt. It records request 1 for the caller and returns 0. The roll is made later in rawFulfillRandomWords from a word only the VRF coordinator can deliver, so the salt the attacker previewed decides nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: fund the 1000 activity reward",
+      "text": "run() starts as before. The game is minted 1000 FISH."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Authorize the caller",
+      "text": "The standing signature check is unchanged: the caller is authorized and the 4 byte blob still passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Keep the first salt the old code would pay",
+      "text": "The attacker still hashes penguin id, timestamp and salt and keeps the first preview under 50. That preview no longer matches anything the game computes."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Submit that salt",
+      "text": "doActivity is called once with the chosen salt and the standing signature, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "Fix: a request instead of a roll",
+      "text": "The game records request 1 for the caller and penguin 1. No roll is made and no FISH moves in this call: the outcome waits for the coordinator's word."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "No reward, the run reverts",
+      "text": "doActivity returned 0, so require(paid == REWARD) reverts with reward was not paid. The whole run is rolled back and the attacker holds 0 FISH."
+    }
+  ]
+}

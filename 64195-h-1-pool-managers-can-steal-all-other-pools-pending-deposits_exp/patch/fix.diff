@@ -1,0 +1,44 @@
+--- a/test/64195-h-1-pool-managers-can-steal-all-other-pools-pending-deposits.sol
++++ b/test/64195-h-1-pool-managers-can-steal-all-other-pools-pending-deposits.sol
+@@ -76,11 +76,12 @@
+     function callback(uint256 poolId, bytes calldata payload) external;
+ }
+ 
+-/// @dev AsyncRequestManager — on approvedDeposits, moves funds from globalEscrow
+-///      to the pool's escrow (the attacker's pool in the exploit).
++/// @dev AsyncRequestManager — on approvedDeposits, releases the deposits reserved
++///      in the pool's own escrow (patched: no shared globalEscrow to pull from).
+ contract AsyncRequestManager is IRequestManager {
+     GlobalEscrow public immutable globalEscrow;
+     mapping(uint256 => address) public poolEscrow; // poolId => escrow recipient
++    mapping(uint256 => uint256) public reserved; // FIX: poolId => pending deposits held in that pool's escrow
+ 
+     constructor(GlobalEscrow g) {
+         globalEscrow = g;
+@@ -90,6 +91,14 @@
+         poolEscrow[poolId] = esc;
+     }
+ 
++    /// FIX: a deposit goes straight to the pool's own escrow and is reserved for that pool.
++    function requestDeposit(uint256 poolId, uint256 assetAmount) external {
++        address esc = poolEscrow[poolId];
++        require(esc != address(0), "no escrow");
++        require(globalEscrow.asset().transferFrom(msg.sender, esc, assetAmount), "xfer");
++        reserved[poolId] += assetAmount;
++    }
++
+     function callback(uint256 poolId, bytes calldata payload) external {
+         // payload = abi.encode(assetAmount) for approvedDeposits
+         uint256 assetAmount = abi.decode(payload, (uint256));
+@@ -99,8 +108,9 @@
+     function approvedDeposits(uint256 poolId, uint256 assetAmount) public {
+         address esc = poolEscrow[poolId];
+         require(esc != address(0), "no escrow");
+-        // Note deposit and transfer from global escrow into the pool escrow
+-        globalEscrow.authTransferTo(esc, assetAmount);
++        // FIX: no transfer out of a shared escrow. Only release what was reserved for this pool.
++        require(reserved[poolId] >= assetAmount, "InsufficientReserve");
++        reserved[poolId] -= assetAmount;
+     }
+ }
+ 

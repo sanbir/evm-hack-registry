@@ -1,0 +1,102 @@
+--- a/test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol
++++ b/test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol
+@@ -65,7 +65,7 @@
+     }
+ 
+     function _executeWeth(
+-        address from,
++        address refundAddress,
+         address target,
+         uint256 amount,
+         bytes memory callPayload
+@@ -76,16 +76,16 @@
+         (bool success,) = target.call(callPayload);
+ 
+         if (!success) {
+-            weth.transfer(from, amount); // @> VULN: refunds `from` = SOURCE-chain adapter address, not the user
++            weth.transfer(refundAddress, amount); // FIX: refund the user's destination refund address, not `from`
+             return;
+         }
+ 
+         uint256 remainingAfterCall = amount - (balanceBefore - weth.balanceOf(address(this)));
+-        weth.transfer(from, remainingAfterCall);
++        weth.transfer(refundAddress, remainingAfterCall);
+     }
+ 
+     function execute(
+-        address from,
++        address refundAddress,
+         address target,
+         bool deliverEth,
+         uint256 amount,
+@@ -94,10 +94,10 @@
+         weth.transferFrom(msg.sender, address(this), amount);
+ 
+         if (!gasCurrencyIsEth || !deliverEth) {
+-            _executeWeth(from, target, amount, callPayload);
++            _executeWeth(refundAddress, target, amount, callPayload);
+         } else {
+             // ETH path omitted in this reduction (same refund bug).
+-            _executeWeth(from, target, amount, callPayload);
++            _executeWeth(refundAddress, target, amount, callPayload);
+         }
+     }
+ }
+@@ -108,13 +108,15 @@
+ 
+     function buildPayload(
+         address _toAddress,
++        address _refundAddress,
+         bool deliverEth,
+         bytes memory additionalPayload
+     ) external view returns (bytes memory payload) {
+         payload = abi.encode(
+             MT_ETH_TRANSFER_WITH_PAYLOAD,
+-            msg.sender, // @> VULN: source BridgeAdapter encoded as refund `from` (wrong on dest)
++            msg.sender, // `from` stays the source sender; it is no longer used for refunds
+             _toAddress,
++            _refundAddress, // FIX: explicit refund address chosen by the user, valid on the destination
+             deliverEth,
+             additionalPayload
+         );
+@@ -129,12 +131,12 @@
+         sourceRouter = DecentEthRouterSource(_sourceRouter);
+     }
+ 
+-    function makePayload(address to, bool deliverEth, bytes memory extra)
++    function makePayload(address to, address refund, bool deliverEth, bytes memory extra)
+         external
+         view
+         returns (bytes memory)
+     {
+-        return sourceRouter.buildPayload(to, deliverEth, extra);
++        return sourceRouter.buildPayload(to, refund, deliverEth, extra);
+     }
+ }
+ 
+@@ -159,11 +161,11 @@
+ 
+     function run() external {
+         // 1) Source adapter builds cross-chain payload — encodes itself as `from`.
+-        bytes memory payload = sourceAdapter.makePayload(address(target), false, bytes(""));
++        bytes memory payload = sourceAdapter.makePayload(address(target), user, false, bytes(""));
+ 
+         // 2) Destination decodes the payload the same way onOFTReceived does.
+-        (uint8 msgType, address _from, address _to, bool deliverEth, bytes memory callPayload) =
+-            abi.decode(payload, (uint8, address, address, bool, bytes));
++        (uint8 msgType, address _from, address _to, address _refundAddress, bool deliverEth, bytes memory callPayload) =
++            abi.decode(payload, (uint8, address, address, address, bool, bytes));
+         msgType;
+         require(_from == address(sourceAdapter), "from is source adapter");
+         require(_to == address(target), "to is failing target");
+@@ -176,8 +178,8 @@
+         uint256 phantomBefore = weth.balanceOf(address(sourceAdapter));
+         uint256 userBefore = weth.balanceOf(user);
+ 
+-        // 4) Target call fails → refund goes to `_from` (source adapter address on dest).
+-        executor.execute(_from, _to, deliverEth, AMOUNT, callPayload);
++        // 4) Target call fails → refund goes to `_refundAddress` (the user), no longer to `_from`.
++        executor.execute(_refundAddress, _to, deliverEth, AMOUNT, callPayload);
+ 
+         // Harm: full transfer amount permanently misdirected to a phantom address.
+         require(weth.balanceOf(address(sourceAdapter)) == phantomBefore + AMOUNT, "refund to phantom");

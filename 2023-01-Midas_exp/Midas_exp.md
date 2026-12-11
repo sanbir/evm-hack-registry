@@ -418,6 +418,107 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price Curve V2 LP tokens from the pool's stored virtual_price, not get_virtual_price().** In the
+leaf oracle `CurveLpTokenPriceOracleNoRegistry` (implementation `0x3803527d…` behind the proxy
+`0xaCF3E1C6…`), `_price()` now multiplies by `_virtualPrice(pool)`, which returns the pool's stored
+`virtual_price` and falls back to `get_virtual_price()` for pools that do not have that getter
+(stable pools). Nothing else changes: no storage variable, no external function, no constructor.
+
+```diff
+     require(minPx != type(uint256).max, "No minimum underlying token price found.");
+-    return (minPx * ICurvePool(pool).get_virtual_price()) / 1e18; // Use min underlying token prices
++    return (minPx * _virtualPrice(pool)) / 1e18; // Use min underlying token prices
+   }
+ 
+   /**
++   * @dev Curve V2 (crypto) pools compute get_virtual_price() from the stored D and the live LP totalSupply.
++   * remove_liquidity burns the LP and sends the coins (native MATIC included) before it lowers D, so a
++   * callback reads an inflated value (read-only reentrancy). Those pools also store `virtual_price`, which
++   * only changes after a completed operation: use it. Stable pools have no such getter: get_virtual_price().
++   */
++  function _virtualPrice(address pool) internal view returns (uint256) {
++    try ICurveCryptoPoolVirtualPrice(pool).virtual_price() returns (uint256 storedVirtualPrice) {
++      return storedVirtualPrice;
++    } catch {
++      return ICurvePool(pool).get_virtual_price();
++    }
++  }
++
++  /**
+    * @dev Register the pool given LP token address and set the pool info.
+ ...
+ }
++
++interface ICurveCryptoPoolVirtualPrice {
++  function virtual_price() external view returns (uint256);
++}
+```
+
+**Why it stops the exploit.** The WMATIC/stMATIC pool is a Curve V2 crypto pool (implementation
+`0x5bcA7dDF…`, Vyper 0.3.1). Its `remove_liquidity` burns the caller's LP, sends the coins (the
+WMATIC leg as native MATIC when `use_eth` is true, which is what fires the attacker's `receive()`),
+and only then lowers the stored `D`; `get_virtual_price()` divides that stale `D` by the already
+reduced LP supply, so inside the callback it read ~10× the real value and the oracle priced the
+stMATIC-f collateral at 10 instead of 1. The stored `virtual_price` is not written by
+`remove_liquidity` at all, so with the patch the oracle still returns 1.002154932761615338 inside
+the callback. The comptroller then rejects the fJCHF, fJEUR and fAGEUR borrows (`Failure(3, 16, 4)`:
+comptroller rejection, insufficient liquidity); only the 50,000 jGBP borrow, which the honest
+collateral covers, goes through. The attack's `liquidate()` step then has no jCHF to fund its
+helper and the whole transaction reverts with `ERC20: transfer amount exceeds balance`. The four
+markets keep their cash (fJCHF 296,187.58 jCHF, fJEUR 533,395.10 jEUR) and the attacker ends with
+0 WMATIC instead of 663,101.30.
+
+**Provenance.** Derived; Midas did not ship a code fix for this oracle. Its response was
+operational: the Comptroller was changed to refuse operations on the four drained markets
+([commit 615087b](https://github.com/Midas-Protocol/contracts/commit/615087b774caccbb22ad871809668120f2fd7b00)),
+and `CurveLpTokenPriceOracleNoRegistry.sol` still calls `get_virtual_price()` on Midas's
+`development` branch. The fix follows Midas's own Curve V2 oracle, which already existed when the
+exploit happened:
+[`CurveV2LpTokenPriceOracleNoRegistry`](https://github.com/Midas-Protocol/contracts/blob/8e1d33b076e1744d61788b706ee4f6bbf0ed61a5/contracts/oracles/default/CurveV2LpTokenPriceOracleNoRegistry.sol)
+prices Curve V2 LP tokens with the pool's `lp_price()`, which is built from the stored
+`virtual_price`. The stMATIC pool had been registered with the stable-pool oracle instead. The
+patch keeps the vulnerable oracle's formula and swaps only the virtual-price read. Curve's usual
+read-only-reentrancy guard (calling a `nonreentrant` pool function first) does not fit here,
+because the oracle is reached through `view` calls (staticcall), where that call always reverts.
+Stable pools still use `get_virtual_price()`; a stable pool that pays out native tokens would
+need its own guard. One correction to the sections above: the third argument of the pool's
+`remove_liquidity` is `use_eth` (pay the WMATIC leg as native MATIC), not `donate_dust`; the name
+comes from the PoC's interface declaration.
+
+**Verified with Foundry.** The oracle implementation is not verified on Polygonscan, and the
+Playground has no source for it. Its source is Midas's public repository file
+(`Midas-Protocol/contracts` at
+[43381328](https://github.com/Midas-Protocol/contracts/blob/43381328f7c572558e24b40aa441792e735fa002/contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol),
+copied with its imports to [patch/original/](patch/original/)).
+[patch/build-runtime.py](patch/build-runtime.py) checks that this source recompiles byte-for-byte
+to the on-chain runtime (solc 0.8.10, optimizer 200 runs, no metadata hash), then compiles the
+patched copy [patch/src/contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol](patch/src/contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol)
+into `patch/runtime/0x3803527dcd92ac3e72a0a164db82734daba47fac.hex`, which
+[test/Midas_patch.sol](test/Midas_patch.sol) etches over the implementation before running the
+same attack contract (`ContractTest` from [test/Midas_exp.sol](test/Midas_exp.sol)). The test's
+`setUp()` first drops the spurious trailing zero bytes that `anvil_state.json` appends to every
+contract's code (the same correction the Playground applies); without it the Curve Vyper contracts
+revert, which is also why `testExploit` in `test/Midas_exp.sol` fails on the raw dump.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2023-01-Midas_exp --match-path test/Midas_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMarkets` (control, original code) | PASS: collateral price 1 → 10 in the callback; attacker nets 663,101.300538356351191162 WMATIC; fJCHF cash 296,187.58 → 22,214.07, fJEUR 533,395.10 → 165,337.60 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: price stays 1 in the callback; reverts with `ERC20: transfer amount exceeds balance`; all four markets' cash unchanged, attacker 0 WMATIC and no fJCHF debt |
+| `test_patched_priceUnchangedOutsideReentrancy` (functionality) | PASS: outside a callback the patched price equals the original, 1.002154932761615338 (stored and computed virtual price agree) |
+| `test_patched_depositAndBorrowStillWork` (functionality) | PASS: an honest user adds 20,000 WMATIC to the pool (9,787.78 stMATIC-f), supplies it as collateral and borrows 1,000 jEUR |
+
+The EVM Playground above has no **Patched** mode for this hack: the oracle that has the bug has no
+verified source, so the Playground cannot show or recompile it.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline through the shared harness; the fork is served from a local

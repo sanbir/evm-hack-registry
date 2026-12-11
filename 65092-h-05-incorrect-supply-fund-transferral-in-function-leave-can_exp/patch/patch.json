@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the genesis balance from supplySource, not collateralSource",
+  "summary": "On a pre-bootstrap `leave()`, the leaver's `genesisBalance` is now paid back with `supplySource.transferFunds` (the ERC20 supply token it was locked in), as `preRelease()` does. The attacker gets its own 10 SUP back instead of 10 ETH of other validators' collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/commit/475c9068d0bd6f253b8572d35087542713dc791c",
+    "note": "The Code4rena finding recommends replacing s.collateralSource.transferFunds(..., genesisBalance) with s.supplySource.transferFunds(..., genesisBalance) in leave(); Recall confirmed it. The C4 report lists no fix PR. Upstream IPC, the codebase the Recall subnet actor comes from, shipped exactly that one-line change in consensus-shipyard/ipc#1336 (commit 475c906, 'fix: leave subnet and relevant supply account correctly'); the same commit also moved preRelease's transfer after its balance check, which is not part of this bug and not adopted. The patch swaps the asset at the PoC's reduced leave() line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol",
+      "patched": "patch/src/test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol"
+    }
+  ],
+  "test": "test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stolen ETH",
+    "label": "Reverts with stolen ETH: leave() refunds the 10 SUP in SUP, the attacker gains no ETH and the actor keeps the other validators' 20 ETH"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 126,
+    "title": "Fix: the genesis refund is paid in the supply token",
+    "text": "leave() now calls supplySource.transferFunds(msg.sender, genesisBal). The 10e18 the attacker pre-funded is returned as 10 SUP, the ERC20 it was locked in, instead of 10 ETH taken from the native collateral other validators staked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same run: 20 ETH of other validators' collateral in the actor",
+      "text": "run() starts as before. The subnet actor holds 20 ETH of native collateral that backs other validators' stakes."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Attacker pre-funds 10 SUP, joins with 1 wei, leaves",
+      "text": "The attack is unchanged: preFund(10e18) locks 10 SUP as genesis balance, join() stakes 1 wei of ETH, then leave() before bootstrap."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 126,
+      "title": "Fix: genesis refunded via supplySource",
+      "text": "supplySource.transferFunds sends the 10 SUP back to the attacker. No ETH leaves the actor for the genesis balance."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 133,
+      "title": "Stake refunded in ETH (unchanged)",
+      "text": "The collateral leg is as before: the attacker's 1 wei stake comes back via collateralSource. The actor still holds the other 20 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "No ETH gained: the run reverts",
+      "text": "The exploit requires the attacker to end with 10 ETH more than it started. It has exactly its 1 wei back, so require reverts with stolen ETH and the whole run is rolled back."
+    }
+  ]
+}

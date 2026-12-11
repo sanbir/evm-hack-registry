@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call executeCallback only when the collection is not native to this chain",
+  "summary": "`triggerOwnershipUpdate` now computes `isNative` (the current chain is the collection's base chain) and runs `_shadow.executeCallback(guid)` only when it is false. On the native chain `shadowAddress` is the NFT itself, so the callback that reverted and rolled back the owner write is skipped and the new owner is stored.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/NFTMirror-security-review_2024-12-30.md",
+    "note": "Pashov H-01 recommends `if (!isNative) _shadow.executeCallback(guid);`. Guardian's Yuga Labs NFT Shadows review reports the same bug (H-01, Beacon.sol:595) with the same recommendation and marks it resolved in commit cc3f87a; the Pashov report lists fixes-review commit 4929802. The yuga-labs/NFTMIrror repository is not public, so the shipped code could not be read; the patch applies the recommendation. The real Beacon derives isNative from the collection's registered base chain id; the synthetic Beacon has no collection config, so the native chain is a file-level constant (1, Ethereum, the chain the PoC runs on)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol",
+      "patched": "patch/src/test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol"
+    }
+  ],
+  "test": "test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "native update did not revert",
+    "label": "Reverts with native update did not revert: the new owner is stored on the native chain, so the old owner never pulls the 1000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 58,
+    "title": "Fix: the native chain skips executeCallback",
+    "text": "isNative is true (the run is on chain 1, the collection's base chain), so the Beacon does not call executeCallback on the NFT. Nothing reverts, and the setOwner write above stays: the NFT's owner is now the new owner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same run: fund the native NFT with 1000",
+      "text": "run() starts as before. The exploit is the NFT's current owner and would like to keep pulling this 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Trigger the ownership update",
+      "text": "The exploit asks the patched Beacon to move ownership of the native NFT to the new owner."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "The new owner is written (unchanged)",
+      "text": "setOwner stores the new owner on the NFT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "The Beacon checks where it is running",
+      "text": "block.chainid is 1, the collection's native chain, so isNative is true: shadowAddress is the NFT itself, not an NFTShadow."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 58,
+      "title": "Fix: no callback on the native NFT",
+      "text": "executeCallback is skipped, so the NFT's reverting callback never runs and the owner write is kept."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The new owner is stored",
+      "text": "ownerAfter is the new owner, not the exploit. The update was not rolled back."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The run reverts before any pull",
+      "text": "The exploit needs the update to have been blocked. It was not, so require(updateBlocked) reverts with native update did not revert and the old owner pulls nothing."
+    }
+  ]
+}

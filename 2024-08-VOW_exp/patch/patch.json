@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to mint vUSD when the VOW rate is above the vUSD/VOW market price",
+  "summary": "`tokensReceivedVOW()` now reads the reserves of the protocol's own vUSD/VOW pool and requires `numVSC / numVOW <= vUSD reserve / VOW reserve` before minting. A `usdRate` that values VOW above the market (here 100 vUSD per VOW against a pool price of about 0.83) can no longer be turned into vUSD, so the burn-mint-sell loop has nothing to gain.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Vowcurrency/status/1823407231658025300",
+    "note": "DeFiHackLabs classifies the incident as a misconfiguration and links Vow's statement on X (above); the statement could not be retrieved here (HTTP 402), and no fix commit or patched redeploy of VSCTokenManager was found. On-chain the cause is clear: VOW's usdRate was [1, 100] (1 VOW = $100) while the pools priced VOW at about $0.33 (VOW/USDT) or 0.83 vUSD (vUSD/VOW), and the public burn-and-mint path minted at that rate with no check. The code fix is ours: a one-sided sanity check of the rate against the vUSD/VOW pool, the only market where minted vUSD can be sold. The merchant lock path (registered MVDs only, minting 5x by design) is left unchanged. No storage, constructor or interface change; one private constant and a minimal interface are added at the end of the file."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x184497031808f2b6a2126886c712cc41f146e5dc",
+      "chainId": 1,
+      "contractName": "VSCTokenManager",
+      "files": ["VSCTokenManager.sol"]
+    }
+  ],
+  "test": "test/VOW_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VOW rate above market",
+    "label": "Reverts with \"VOW rate above market\": no vUSD minted, the flash swap unwinds, the VOW/WETH and VOW/USDT pools keep 185.53 WETH and 640,706.57 USDT"
+  },
+  "fix": {
+    "contract": "0x184497031808f2b6a2126886c712cc41f146e5dc",
+    "file": "VSCTokenManager.sol",
+    "line": 2765,
+    "title": "Fix: the mint is checked against the vUSD/VOW market",
+    "text": "Before minting, tokensReceivedVOW() compares the rate from usdRate (100 vUSD per VOW) with the vUSD/VOW pool, which holds about 74.0M vUSD against 89.7M VOW (0.83 vUSD per VOW). The rate is 120 times the market, so the require fails with \"VOW rate above market\". The revert unwinds the burn, the VOW transfer, the attacker's callback and the flash swap: no vUSD is minted and no pool is touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: flash-borrow ~1.49M VOW",
+      "text": "run() swaps almost the entire VOW balance out of the VOW/WETH pair, exactly as in the vulnerable run. The callback must repay it before the swap returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Send the borrowed VOW to VSCTokenManager",
+      "text": "transferFrom(attacker -> VSCTokenManager) fires the ERC777 tokensReceived hook. The attacker is not a registered merchant, so the plain burn-and-mint path runs."
+    },
+    {
+      "contract": "0x184497031808f2b6a2126886c712cc41f146e5dc",
+      "file": "VSCTokenManager.sol",
+      "line": 2762,
+      "title": "The misconfigured rate is still there",
+      "text": "getVOWVSCRate() still returns numVOW = 1, numVSC = 100 from the two usdRate slots: the patch does not touch the rate or who sets it."
+    },
+    {
+      "contract": "0x184497031808f2b6a2126886c712cc41f146e5dc",
+      "file": "VSCTokenManager.sol",
+      "line": 2764,
+      "title": "Read the market price",
+      "text": "The manager reads the vUSD/VOW pool reserves: about 74.0M vUSD and 89.7M VOW, so the market pays about 0.83 vUSD per VOW."
+    },
+    {
+      "contract": "0x184497031808f2b6a2126886c712cc41f146e5dc",
+      "file": "VSCTokenManager.sol",
+      "line": 2765,
+      "title": "Fix: 100 vUSD per VOW is above the market, the mint reverts",
+      "text": "100 x 89.7M > 1 x 74.0M, so the require fails with \"VOW rate above market\". Nothing is minted; the revert unwinds the whole flash swap, and the 148.66M vUSD mint never happens."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only adjust the allowance of entities the transferring party belongs to",
+  "summary": "`_updateEntityAllowance` now also receives the transfer party (`from` on the sender path, `to` on the receiver path) and skips any entity of the group's catalyst that this party is not a member of (`_isPartOf`). A transfer from InvestorA can then only touch EntityA and EntityC, so co-group catalyst InvestorB no longer drags EntityB and EntityD into it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/63781-updating-the-entity-allowance-when-the-individual-belongs-to.md",
+    "note": "Cyfrin (Remora Dynamic Tokens v2.1, 2025-10-22) recommended not updating the allowances of entities that `from` or `to` are not part of. Remora acknowledged the finding without a code change, saying groups should be treated as one individual so a member's transfer may affect every entity tied to the group; no fix commit exists. The patch implements the recommendation as a per-entity membership check inside `_updateEntityAllowance`; the helper `_isPartOf` is appended after it so no vulnerable line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63781-updating-the-entity-allowance-when-the-individual-belongs-to.sol",
+      "patched": "patch/src/test/63781-updating-the-entity-allowance-when-the-individual-belongs-to.sol"
+    }
+  ],
+  "test": "test/63781-updating-the-entity-allowance-when-the-individual-belongs-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no corruption",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"no corruption\": EntityB's allowance stays at 1,000,000 and no corrupted-allowance marker is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 170,
+    "occurrence": 23,
+    "title": "Fix: EntityB is skipped because InvestorA is not part of it",
+    "text": "InvestorB is EntityB's catalyst, so the old code added 2000 to EntityB's allowance during InvestorA's transfer. The patched loop also asks `_isPartOf(from, EntityB)`; InvestorA belongs only to EntityA and EntityC, so it returns false and the loop continues without touching EntityB."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 119,
+      "occurrence": 1,
+      "title": "Same attack: one transfer from InvestorA",
+      "text": "run() configures the finding's table exactly as before (EntityB starts at 1,000,000) and calls canTransfer(InvestorA, neutral receiver, 1000). InvestorA's group holds InvestorA and InvestorB, both catalysts."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 120,
+      "occurrence": 1,
+      "title": "The group loop now passes `from`",
+      "text": "The loop still calls `_updateEntityAllowance` for every catalyst in the group, InvestorB included, but each call now carries the transferring party `from` (InvestorA)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 170,
+      "occurrence": 23,
+      "title": "Fix: EntityB is skipped",
+      "text": "InvestorA's own entity EntityC and EntityA (InvestorA is a member, InvestorB its catalyst) each get their 2000 as before. For EntityB, `_isPartOf(InvestorA, EntityB)` returns false, so the loop continues without crediting it."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 170,
+      "occurrence": 29,
+      "title": "EntityD is skipped too",
+      "text": "EntityD, the other entity InvestorB is catalyst of without InvestorA, fails the same membership check and is left at 1,000,000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 166,
+      "occurrence": 19,
+      "title": "No corruption: the run reverts",
+      "text": "canTransfer returns true having credited only EntityA and EntityC. EntityB's allowance is still 1,000,000, so the PoC's own check `entityB_after > entityB_before` fails with \"no corruption\" and nothing is minted to the harm probe."
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+--- a/PolynomialZap.sol
++++ b/PolynomialZap.sol
+@@ -1,3 +1,7 @@
++/**
++ *Submitted for verification at Optimistic.Etherscan.io on 2022-09-30
++*/
++
+ // Sources flattened with hardhat v2.9.6 https://hardhat.org
+ 
+ // File @rari-capital/solmate/src/tokens/ERC20.sol@v6.4.0
+@@ -374,6 +378,7 @@
+     using SafeTransferLib for ERC20;
+ 
+     address public constant ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
++    address internal constant ONEINCH_ROUTER = 0x1111111254760F7ab3F16433eea9304126DCd199; // FIX: the only approved swapTarget
+ 
+     function swapAndDeposit(
+         address user,
+@@ -384,13 +389,14 @@
+         uint256 amount,
+         bytes memory swapData
+     ) external payable nonReentrant {
++        require(swapTarget == ONEINCH_ROUTER, "INVALID_SWAP_TARGET"); // FIX: no arbitrary call targets
+         uint256 msgValue;
+ 
+         if (token == ETH) {
+             msgValue = address(this).balance;
+             require(msgValue == amount, "INVALID_BALANCE");
+         } else {
+-            ERC20(token).safeTransfer(msg.sender, amount);
++            ERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+             ERC20(token).safeApprove(swapTarget, amount);
+         }
+ 
+--- a/PolynomialZap.sol
++++ b/PolynomialZap.sol
+@@ -378,6 +378,7 @@
+     using SafeTransferLib for ERC20;
+ 
+     address public constant ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
++    address internal constant ONEINCH_ROUTER = 0x1111111254760F7ab3F16433eea9304126DCd199; // FIX: the only approved swapTarget
+ 
+     function swapAndDeposit(
+         address user,
+@@ -388,6 +389,7 @@
+         uint256 amount,
+         bytes memory swapData
+     ) external payable nonReentrant {
++        require(swapTarget == ONEINCH_ROUTER, "INVALID_SWAP_TARGET"); // FIX: no arbitrary call targets
+         uint256 msgValue;
+ 
+         if (token == ETH) {

@@ -1,0 +1,13 @@
+--- a/test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol
++++ b/test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol
+@@ -55,8 +55,8 @@
+     function getRewards(address receiver, StrategyStruct memory _strategyBalance) public view returns (uint256) {
+         uint256 balance_strategy =
+             _strategyBalance.valueDeposited + _strategyBalance.rewardsEarned - _strategyBalance.valueWithdrawn;
+-        // @> VULN: balance * convertToAssets(1e18) is 1e18 times too large because the rate is not divided back out
+-        uint256 assetBalance = token.balanceOf(receiver) * SDai(address(token)).convertToAssets(1e18);
++        // FIX: convertToAssets(1e18) is a rate scaled by 1e18, so divide it back out to keep the balance in 18 decimals
++        uint256 assetBalance = token.balanceOf(receiver) * SDai(address(token)).convertToAssets(1e18) / 1e18;
+         if (assetBalance > balance_strategy) {
+             return assetBalance - balance_strategy;
+         } else {

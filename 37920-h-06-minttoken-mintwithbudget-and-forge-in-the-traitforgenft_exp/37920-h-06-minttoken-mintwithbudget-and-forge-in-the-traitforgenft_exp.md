@@ -72,6 +72,52 @@ flowchart TD
 
 Users cannot mint, mint against a budget, or forge once a generation is full. With a cap of 1 that is immediate: all three entry points revert and the collection cannot issue the next token. This is a liveness break of the core issuance functions, not a token profit, so the Playground profit is 0.
 
+## Fix
+
+**Let the NFT contract (allowedCaller) call initializeAlphaIndices.** `initializeAlphaIndices` is
+guarded by `onlyAllowedCaller` instead of `onlyOwner`. That is the only code change: `onlyOwner`
+still guards `setAllowedCaller`, and the storage layout and interface are as before (the other
+changed line only rewrites the `// @> VULN` comment on `onlyOwner`).
+
+```diff
+-    function initializeAlphaIndices() public whenNotPaused onlyOwner {
++    function initializeAlphaIndices() public whenNotPaused onlyAllowedCaller { // FIX: the NFT contract (allowedCaller) may call it
+         initialized = true;
+     }
+```
+
+**Why it stops the exploit.** The harm is that the call from `TraitForgeNft._incrementGeneration`
+reverts, so every mint that fills a generation fails. With the fix, `msg.sender` (the NFT contract)
+is the `allowedCaller`, the check passes and `initialized` is set. In the same run the first
+`mintToken` succeeds and opens generation 2, so the run's check that it failed
+(`require(!mintOk, ...)`) reverts with `mintToken should revert` and the run is rolled back. Called
+again on the patched contracts, `mintToken`, `mintWithBudget` and `forge` all succeed: 0 failed
+mints and the generation goes from 1 to 4 (the cap is 1 token per generation).
+
+**Provenance.** The Code4rena 2024-07 TraitForge report, H-06
+([issue #213](https://github.com/code-423n4/2024-07-traitforge-findings/issues/213), sponsor
+confirmed), recommends replacing `onlyOwner` with `onlyAllowedCaller` on `initializeAlphaIndices`.
+The issue links no fix PR, so this patch is that recommendation, applied as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol](patch/src/test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol);
+[test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft_patch.sol](test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mint_budget_and_forge_revert` (control, original code) | PASS: 3 failed mints, generation stays 1, indices not initialized |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `mintToken should revert`; afterwards `mintToken`, `mintWithBudget` and `forge` succeed, 0 failed mints, generation 4, `initialized` true |
+| `test_patched_onlyAllowedCallerMayInitialize` (functionality) | PASS: the owner and an outsider get `onlyAllowedCaller`, the NFT contract may initialize; `setAllowedCaller` is still `onlyOwner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contracts. "Go to the fix" stops on the `onlyAllowedCaller` check that
+now lets the NFT contract through.
+
 ## How to reproduce
 
 ```bash

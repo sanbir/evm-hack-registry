@@ -1,0 +1,41 @@
+--- a/contracts/core/Vault.sol
++++ b/contracts/core/Vault.sol
+@@ -25,16 +25,16 @@
+ 
+     address public controller;
+ 
+-    uint256 private assetDecimal;
++    uint256 public maxDeposit;
+ 
+     uint256 public maxWithdraw;
+ 
+-    uint256 public maxDeposit;
++    bool public paused;
+ 
++    // v4 additions go after the v3 slots (maxDeposit, maxWithdraw, paused) so no stored
++    // value changes meaning on upgrade; assetDecimal is no longer stored (see assetsPerShare).
+     address public whiteList;
+ 
+-    bool public paused;
+-
+     event Deposit(address indexed asset, address indexed caller, address indexed owner, uint256 assets, uint256 shares);
+ 
+     event Withdraw(
+@@ -77,7 +77,7 @@
+         __Ownable_init();
+         __ReentrancyGuard_init();
+         asset = _asset;
+-        assetDecimal = _assetDecimal;
++        // _assetDecimal is ignored: assetsPerShare() uses a fixed 1e24 precision.
+         maxDeposit = type(uint256).max;
+         maxWithdraw = type(uint256).max;
+ 
+@@ -177,7 +177,7 @@
+     }
+ 
+     function assetsPerShare() internal view returns (uint256) {
+-        return (IController(controller).totalAssets(false) * assetDecimal * 1e18) / totalSupply();
++        return (IController(controller).totalAssets(false) * 1e24) / totalSupply();
+     }
+ 
+     function totalAssets() public view virtual returns (uint256) {

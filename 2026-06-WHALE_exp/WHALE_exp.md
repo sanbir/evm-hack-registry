@@ -497,6 +497,81 @@ flowchart LR
    should not be triggerable in a way that lets an attacker isolate their own
    mint's LP delta for over-credit.
 
+## Fix
+
+**Never stage the pair itself as the LP source.** `_stagePending()` (Layer 8c) now returns before
+writing the Method-B stage when the WHALE transfer comes from the pair. WHALE's bootstrap staging
+(Layer 3) already has this rule (`if (to == pair && from != pair) lastTransfer = from;`); the
+patch applies it to the post-bootstrap stage too. Nothing else changes: same storage layout, same
+external interface, same `usdtBalance` handed to Layer 9.
+
+```diff
+     ) internal returns (uint256 usdtBalance) {
+         usdtBalance = USDT.balanceOf(pair);
++        // The pair is never an LP source (`pair.skim(pair)` moves WHALE pair -> pair).
++        // Layer 8 skips the pair, so WHALE never syncs its hashrate `userIndex`: crediting
++        // it would back-pay the whole static accumulator on its first harvest.
++        if (from == pair) return usdtBalance;
+ 
+         // Compute `expectedLp` BEFORE writing any stage. Both Router and non-Router
+```
+
+**Why it stops the exploit.** The payout does not come from the attacker's own hashrate. In the
+vulnerable run, `pair.skim(WHALE_USDT_PAIR)` ([WHALE_exp.sol:207](test/WHALE_exp.sol#L207)) moves
+the pair's excess WHALE from the pair to the pair. That transfer runs `_stagePending()` with
+`from == pair` and sets `lastTransfer = pair`. The settle that follows credits the **pair** with the
+10,434,499 hWHALE of the attacker's LP mint. WHALE's Layer 8 never harvests for the pair ("pair
+holds no hashrate by construction"), so the pair's `userIndex` in `WHALEHashrate` was never synced.
+The forced harvest (`hashrate.transferFrom(pair, DEAD, 0)`) then pays that hashrate times the
+whole static accumulator (`staticAccPerShare`; the pair's index is still 0): 293,639 WHALE minted
+into the pair, which the attacker swaps out. With
+the fix the skim does not touch the stage, which still names the attacker's contract. The settle
+credits that contract, whose index is current, so the hashrate earns nothing in the same block.
+The pair holds no hashrate and the harvest mints nothing. The final swap returns
+20,621,583 USDT (11,328 less than before). The attacker repays the Infinity Vault but is 7,867 USDT
+short of Moolah's 7,772,960 USDT pull, so the transaction reverts with `transferFrom reverted`. The
+pair keeps its 3,496 USDT.
+
+**Provenance.** Derived. No post-mortem with a fix and no patched WHALE redeploy were found: the
+only public analysis is the audit_911 X post, and web searches turned up nothing else. The "Root
+cause" and "The vulnerable code" sections above attribute the drain to `notifyCredit()` valuing LP at
+the post-mint spot USDT reserve. That valuation sets the size of the credit, but it does not by
+itself pay anything out in the same transaction. The instant payout comes from the hashrate going
+to the pair (via the self-skim) and the pair's never-synced reward index. The patch removes that
+cause. The spot-reserve valuation, which the WHALE source documents as an accepted trade-off, is
+left as is: the attacker's own contract still receives the inflated hashrate. To earn anything
+from it, the attacker would have to leave the 15M+ USDT in the pool across blocks, so a flash loan
+no longer funds the attack. Remediation item 1 above (a stage-time or TWAP valuation) is a further
+hardening step, not what this patch does.
+
+**Verified with Foundry.** The patched source ([patch/src/src/WHALE.sol](patch/src/src/WHALE.sol))
+is compiled with the on-chain contract's compiler settings (solc 0.8.35, via-IR, 1000 runs,
+cancun), immutables carried over, and etched over the live `WHALE` at the fork block
+([patch/runtime/](patch/runtime/0xabc79b7c5a0f1fe0ac55fcb7e659d5817e530123.hex)).
+[test/WHALE_patch.sol](test/WHALE_patch.sol) runs the PoC's own `WHALEExploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-06-WHALE_exp --match-path test/WHALE_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker +3,460.42 USDT, pair credited 10,434,499 hWHALE, pair loses 3,461.93 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; pair keeps 3,496.29 USDT and its WHALE, pair hashrate 0, no hashrate minted, attacker gains nothing |
+| `test_patched_skimToPairDoesNotStagePair` (the fixed path) | PASS: after an honest WHALE transfer stages bob, `pair.skim(pair)` leaves `lastTransfer == bob` |
+| `test_patched_addLiquidityEarnsHashrate` (functionality) | PASS: a USDT-first liquidity add gets 206.51 LP, matching `registeredLp`, 925.92 hWHALE (2 × LP share of the USDT reserve), and mines 0.652 WHALE after one day |
+
+The test deploys the exploit with CREATE2 because `anvil_state.json` already has code at the test
+contract's first CREATE address. For the same reason the PoC's own `testExploit` fails with
+`CreateCollision` before the attack starts, with or without this patch. The functionality test adds liquidity by direct
+transfers and `pair.mint` because the fork state has no PancakeFactory `getPair` entry for the
+Router to use.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `WHALE`. "Go to the fix" stops on the `pair.skim` call that no longer
+stages the pair; "View the fix" shows the new guard in `_stagePending()`.
+
 ---
 
 ## How to reproduce

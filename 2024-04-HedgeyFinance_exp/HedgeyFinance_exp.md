@@ -364,6 +364,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Grant the token locker an allowance only at claim time, for the amount claimed.**
+`createLockedCampaign()` no longer approves `claimLockup.tokenLocker` for the whole campaign
+amount up front; `claimTokens()` approves the locker for exactly `claimAmount` right before the
+locker's `createPlan()` pulls it. One line moves; storage layout, constructor and external
+interface are unchanged. This is the fix Hedgey shipped the day after the attack
+([commit de28fd4](https://github.com/hedgey-finance/Locked_VestingTokenPlans/commit/de28fd48338ff80dba1312d9e97c680f6abe6b13)).
+
+```diff
+     claimLockups[id] = claimLockup;
+-    SafeERC20.safeIncreaseAllowance(IERC20(campaign.token), claimLockup.tokenLocker, campaign.amount);
+     campaigns[id] = campaign;
+     emit ClaimLockupCreated(id, claimLockup);
+     emit CampaignStarted(id, campaign);
+...
+       uint256 start = c.start == 0 ? block.timestamp : c.start;
++      SafeERC20.safeIncreaseAllowance(IERC20(campaign.token), c.tokenLocker, claimAmount);
+       if (campaign.tokenLockup == TokenLockup.Locked) {
+         ILockupPlans(c.tokenLocker).createPlan(msg.sender, campaign.token, claimAmount, start, c.cliff, rate, c.period);
+       } else {
+```
+
+**Why it stops the exploit.** The attack needs the escrow to approve the attacker's contract and
+then forget about it: create a campaign with `tokenLocker = attacker`, cancel it to get the
+deposit back, and spend the leftover allowance. With the fix, creating a campaign grants no
+allowance at all, so after `cancelCampaign()` refunds the 1,305,000 USDC deposit the escrow's
+allowance for the attacker is still 0. The final `USDC.transferFrom(ClaimCampaigns, attacker,
+1,303,910.12 USDC)` reverts with `ERC20: transfer amount exceeds allowance`, which rolls back the
+whole transaction, flash loan included. An approval is now only ever issued for an amount that
+`claimTokens()` has just deducted from the campaign, and it is spent at once by the locker's
+`createPlan()`, so a locker (honest or not) can never pull more than the campaign's own claimed
+tokens.
+
+**Provenance.** Hedgey's "fix exploit" commit of 20 April 2024 to
+`contracts/Periphery/ClaimCampaigns.sol`, applied verbatim to the verified source (the moved line
+shifts the lines between `createLockedCampaign()` and `claimTokens()` by one). Two days later
+Hedgey also added a whitelist of token-locker contracts
+([commit 88cf517](https://github.com/hedgey-finance/Locked_VestingTokenPlans/commit/88cf517205255856c82c32735461ee001b7a94ed)), which is
+remediation item 1 above. That part needs new state set in the constructor, so it is not in
+this patch, which is etched over the deployed contract; the allowance move alone already removes
+the dangling approval (remediation item 2) and caps every approval at the amount being claimed.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Periphery/ClaimCampaigns.sol](patch/src/contracts/Periphery/ClaimCampaigns.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`ClaimCampaigns` at the fork block
+([patch/runtime/](patch/runtime/0xbc452fdc8f851d7c5b72e1fe74dfb63bb793d511.hex)).
+[test/HedgeyFinance_patch.sol](test/HedgeyFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-04-HedgeyFinance_exp --match-path test/HedgeyFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_escrowDrained` (control, original code) | PASS: escrow 1,303,910.12 USDC → 0; the attacker receives 1,303,910.12 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds allowance`; escrow keeps 1,303,910.12 USDC; create + cancel alone leaves a 0 allowance |
+| `test_patched_lockedCampaignClaimAndCancel` (functionality) | PASS: a 1,000 USDC locked campaign gets no up-front allowance; a 400 USDC claim lets the locker pull exactly 400 USDC; cancel refunds the remaining 600 USDC and other campaigns' USDC is untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to `createLockedCampaign()` where the
+approval used to be; the walkthrough follows the attack until the drain reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

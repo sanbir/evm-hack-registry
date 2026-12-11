@@ -1,0 +1,15 @@
+--- a/test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol
++++ b/test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol
+@@ -29,10 +29,10 @@
+ 
+     function transferFrom(address src, address dst, uint256 wad) external virtual returns (bool) {
+         require(balanceOf[src] >= wad, "balance");
+-        if (src != msg.sender && allowance[src][msg.sender] != 0) {
++        if (src != msg.sender && allowance[src][msg.sender] != type(uint256).max) {
++            require(allowance[src][msg.sender] >= wad, "allowance"); // FIX: WETH9's check, a zero allowance reverts
+             allowance[src][msg.sender] -= wad;
+         }
+-        // @> VULN: zero allowance skips the branch and src is still debited
+         balanceOf[src] -= wad;
+         balanceOf[dst] += wad;
+         return true;

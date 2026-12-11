@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to let a refunded player re-join the same game",
+  "summary": "joinGame() now reverts with `AlreadyRefunded` when `hasRefunded[gameId][player]` is already set, before any fee is taken. A player who left a rescheduled game can no longer pay a second entry fee that `refundCancelledGame` would later refuse to return.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Engage-Protocol/engage-protocol/commit/3ac565495df69ba8936be9d3d91a77eeb639b366",
+    "note": "Cyfrin recommended clearing hasRefunded in _payEntryFee so a re-joined player could be refunded again. Majestic Games instead shipped a check in joinGame() that blocks refunded players from re-joining the same game (commit 3ac5654, verified by Cyfrin). The patch applies that shipped one-line check to the PoC's SessionManager."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65375-impossible-for-user-to-get-refund-after-re-joining-a-resched.sol",
+      "patched": "patch/src/test/65375-impossible-for-user-to-get-refund-after-re-joining-a-resched.sol"
+    }
+  ],
+  "test": "test/65375-impossible-for-user-to-get-refund-after-re-joining-a-resched_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AlreadyRefunded(0x38F38379fBde8656B3A5871dE3596013eBEA73b2, 1)",
+    "label": "Re-join reverts with AlreadyRefunded: no second fee is taken, so nothing can be locked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 109,
+    "occurrence": 2,
+    "title": "Fix: a refunded player cannot re-join",
+    "text": "joinGame() checks hasRefunded before taking the entry fee. The player was refunded when it left the rescheduled game, so the re-join reverts with AlreadyRefunded and no second 10 USDC ever reaches SessionManager. There is nothing left for the later cancel to lock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Same attack: the player joins",
+      "text": "run() creates the game and the player pays the 10 USDC entry fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 109,
+      "occurrence": 1,
+      "title": "The new check passes on the first join",
+      "text": "hasRefunded is false for a first-time player, so joinGame() goes on to take the fee as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "Reschedule, then leave with a refund",
+      "text": "After the creator reschedules, leaveRescheduledGame() refunds the 10 USDC and sets hasRefunded for this player and game (unchanged)."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "The player tries to re-join",
+      "text": "In the vulnerable run this paid a second 10 USDC fee while hasRefunded stayed true."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 109,
+      "occurrence": 2,
+      "title": "Fix: the re-join reverts",
+      "text": "require(!hasRefunded[...]) fails with AlreadyRefunded before _payEntryFee runs. No second fee is taken, so the later cancel cannot strand any of the player's funds."
+    }
+  ]
+}

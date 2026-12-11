@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the updated stable index first to calcBorrowBalance",
+  "summary": "`calcStableBorrowBalance` now calls `calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex)`, the same order `updateLoanBorrowInterests` uses. A year at 100 percent turns 100 of principal into 200 instead of 50, so the liquidity check no longer sees headroom that is not there.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/xchain-contracts/commit/919b2ece3b6ebe05c37bf71189db568a45eba239",
+    "note": "Folks Finance fixed Immunefi Boost report 34122 in xchain-contracts commit 919b2ec (PR #220, \"fix: stable borrow balance increases\"), which swaps the two index arguments in UserLoanLogic.calcStableBorrowBalance. This matches the report's recommendation. The patch applies the same one-line swap to the PoC's LoanManager; the PoC's correctOrder control branch is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol",
+      "patched": "patch/src/test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol"
+    }
+  ],
+  "test": "test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "over",
+    "label": "Reverts with over: the debt reads as 200, so 200 + 80 does not fit under 150 of collateral and the pool keeps its 200 USD"
+  },
+  "fix": {
+    "contract": "0x6550dccfaf57fdd4d16a816ec64cbcb11d03517a",
+    "line": 104,
+    "occurrence": 4,
+    "title": "Fix: the updated index is passed first",
+    "text": "calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex) multiplies the debt by new/old = 2e18/1e18. Inside borrow() the 100 of principal reads as 200, so the check 150 >= 200 + 80 fails."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same attack: the stable debt is read first",
+      "text": "run() starts as before. The loan was opened a year ago with 100 principal, index 1e18 and a 100 percent rate. Collateral is 150."
+    },
+    {
+      "contract": "0x6550dccfaf57fdd4d16a816ec64cbcb11d03517a",
+      "line": 29,
+      "title": "The updated index is 2e18 (unchanged)",
+      "text": "A stored year of 100 percent interest doubles the index, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x6550dccfaf57fdd4d16a816ec64cbcb11d03517a",
+      "line": 104,
+      "title": "The debt now reads as 200",
+      "text": "With the updated index as the first argument, debtOf returns 200, the same value trueDebtOf computes, instead of 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The attacker still asks for 80 more",
+      "text": "borrow(80) recomputes the debt with the fixed order before it checks collateral."
+    },
+    {
+      "contract": "0x6550dccfaf57fdd4d16a816ec64cbcb11d03517a",
+      "line": 104,
+      "occurrence": 4,
+      "title": "Fix: borrow() sees the true debt",
+      "text": "borrow() calls debtOf again. calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex) multiplies 100 by 2e18/1e18, so the debt it checks is 200, not 50."
+    },
+    {
+      "contract": "0x6550dccfaf57fdd4d16a816ec64cbcb11d03517a",
+      "line": 121,
+      "title": "The collateral check reverts",
+      "text": "150 >= 200 + 80 is false, so borrow reverts with over. The revert rolls back run(): no USD leaves the pool, which keeps its 200, and the loan stays at 100 principal against 150 of collateral, open to liquidation."
+    }
+  ]
+}

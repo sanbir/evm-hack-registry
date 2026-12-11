@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Do not count a zero-value transfer out of the pair as a purchase",
+  "summary": "EXgirl's `_update` now enters the \"buy\" branch only when `value > 0`. A zero-value `transferFrom(pair, …, 0)` needs no allowance, so anyone could fire it to re-credit the pair's donated balance-vs-reserve drift into `purchasedAmount`; a non-zero transfer out of the pair needs the pair's allowance, which it never grants, so only the pair's own swaps reach the purchase accounting.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/1795648617530995130",
+    "note": "No post-mortem with a fix, fix commit or patched redeploy of EXgirl was found: DeFiHackLabs links only SlowMist's alert (linked here; its text could not be retrieved). The patch is the minimal guard on the root cause the write-up names (its remediation item 3: require value > 0 in the buy accounting). It changes one condition on one line; no storage, interface, immutable or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb1de93dae1cddf429eec9db30b78759d17495758",
+      "chainId": 56,
+      "contractName": "EXgirl",
+      "files": [
+        "contracts/EXgirl.sol"
+      ]
+    }
+  ],
+  "test": "test/EXcommunity_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "8435449728862413195",
+    "label": "No gain from the bug: the 8.42 BNB shown is the Playground's free 25,380.99 EXboy seed sold back, which alone sells for 8.44 BNB with no attack (the real attacker paid 30 BNB for it)"
+  },
+  "fix": {
+    "contract": "0xb1de93dae1cddf429eec9db30b78759d17495758",
+    "file": "contracts/EXgirl.sol",
+    "line": 189,
+    "occurrence": 5,
+    "title": "Fix: a zero-value transfer out of the pair is not a buy",
+    "text": "The first transferFrom(pair, attacker, 0) reaches _update as before, but the \"buy\" branch now also requires `value > 0`. With value 0 the branch is skipped, so the 399,000 BUSDT drift between the pair's balance and its stale reserve0 is never added to purchasedAmount. The same happens on all 290 calls; purchasedAmount stays at the ~3,208 BUSDT of real buys."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same attack: flash-borrow 400,000 BUSDT",
+      "text": "run() borrows 400,000 BUSDT from the PancakeSwap-V3 pool exactly as in the vulnerable run, and swaps 1 BUSDT for a little EXgirl. That small swap is a real buy, so the patched EXgirl still credits it."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Donate 399,000 BUSDT to the pair",
+      "text": "The donation still opens a 399,000 BUSDT gap between the pair's BUSDT balance and its cached reserve0. The fix does not stop donations; it stops them from being counted as purchases."
+    },
+    {
+      "contract": "0xb1de93dae1cddf429eec9db30b78759d17495758",
+      "file": "contracts/EXgirl.sol",
+      "line": 189,
+      "occurrence": 5,
+      "title": "Fix: the zero-value transferFrom is not a buy",
+      "text": "transferFrom(pair, attacker, 0) needs no allowance and still runs _update, but the buy branch now requires value > 0. The drift is not added to purchasedAmount, on this call or on any of the 290."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "skim() returns the donation",
+      "text": "Pair.skim() hands the 399,000 BUSDT back, as before. This time purchasedAmount was never inflated, so there is nothing to cash in."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The auto-dump is only the normal rebalance",
+      "text": "The plain transfer still runs _distribute(), but it now sells a fraction of the ~3,208 BUSDT of genuine prior buys (hundreds of EXgirl, not 18.74M). The pool keeps its BUSDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Selling EXboy returns only the seed's value",
+      "text": "EXboy's BNB reserve was not inflated, so the 25,380.99 EXboy the Playground pre-seeded for free sell back for roughly what they are worth on their own. The real attacker paid 30 BNB for them."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The loan is repaid; no gain from the bug",
+      "text": "The flash loan is repaid as before. The 8.42 BNB on the scoreboard is less than the 8.44 BNB the free EXboy seed sells for with no attack at all."
+    }
+  ]
+}

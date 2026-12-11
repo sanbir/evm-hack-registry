@@ -1,0 +1,22 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -483,15 +483,10 @@
+         if(!isWhiteListed(sender) && !isWhiteListed(recipient)){
+             
+             uint256 fee = calculationFeeNum(amount,_feeRatio);
+-            //sell
+-            if(recipient == uniswapV2Pair){
+-                require(senderBalance >= amount.add(fee), "ERC20: There are not enough charges for the account balance");
+-                unchecked {
+-                    _balances[sender] -= fee;
+-                }
+-            }else{
+-                actualAmount = amount - fee;
+-            }
++            //the fee comes out of `amount` on every transfer, sells included:
++            //never debit the sender more than `amount` (a pair skim()ing to
++            //uniswapV2Pair would otherwise lose reserve tokens it never sent)
++            actualAmount = amount - fee;
+             uint256 destroyNum = calculationFeeNum(amount,_destroyRatio);
+             _balances[address(1)] += destroyNum;
+             uint256 poolNum = calculationFeeNum(amount,_poolRatio);

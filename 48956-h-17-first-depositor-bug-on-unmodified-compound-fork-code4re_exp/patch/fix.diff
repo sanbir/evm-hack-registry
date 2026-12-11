@@ -1,0 +1,18 @@
+--- a/test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol
++++ b/test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol
+@@ -97,9 +97,13 @@
+ 
+         // Compound Exp: mintTokens = actualMintAmount * 1e18 / exchangeRateMantissa
+         // (div_ of Exp). With initial 2e26: mint(2e8) → 1 token.
+-        // @> VULN: no dead-share floor; when rate is inflated mintTokens rounds to 0
++        // FIX: the first mint locks a dead-share floor, so the rate cannot be inflated cheaply
+         uint256 mintTokens = (actualMintAmount * 1e18) / exchangeRateMantissa; // @> VULN
+-        // FIX: if (totalSupply == 0) { totalSupply = 1000; accountTokens[address(0)] = 1000; mintTokens -= 1000; }
++        if (totalSupply == 0) {
++            totalSupply = 1000; // FIX: 1000 dead shares, owned by address(0), never redeemable
++            accountTokens[address(0)] = 1000;
++            mintTokens -= 1000; // FIX: the first minter pays for them (reverts below 1000 shares)
++        }
+ 
+         totalSupply = totalSupply + mintTokens;
+         accountTokens[msg.sender] = accountTokens[msg.sender] + mintTokens;

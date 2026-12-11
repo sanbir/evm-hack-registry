@@ -1,0 +1,11 @@
+--- a/leveragedPool.sol
++++ b/leveragedPool.sol
+@@ -1212,7 +1212,7 @@
+     function sellHedge2(uint256 amount,uint256 minAmount,uint256 deadLine,bytes calldata /*data*/) external payable{
+         _sell(hedgeCoin, amount,minAmount,deadLine,false);
+     }
+-    function delegateCallSwap(bytes memory data) public returns (bytes memory) {
++    function delegateCallSwap(bytes memory data) internal returns (bytes memory) {
+         (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);
+         assembly {
+             if eq(success, 0) {

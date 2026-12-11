@@ -86,6 +86,58 @@ Lenders cannot seize the 1000 RAAC, and the borrower cannot withdraw it. The ada
 
 Reject `depositAsset` while `underLiquidation` is set, as the report suggests with `DepositsDisabledDuringLiquidation`. Do not require an exact balance that the borrower can change in the same window.
 
+## Fix
+
+**Reject deposits while the position is under liquidation.** `LendingPool.depositAsset` reverts
+with `DepositsDisabledDuringLiquidation` when `underLiquidation[msg.sender]` is set. Only the
+pool changes (one error declaration, one check). The adapter, the storage layout and the
+external interface stay as they were.
+
+```diff
+     error VaultPositionNotOpened();
++    error DepositsDisabledDuringLiquidation();
+ 
+     function depositAsset(address adapter_, bytes calldata data) external {
+         if (!vaultOpened[msg.sender]) revert VaultPositionNotOpened();
++        if (underLiquidation[msg.sender]) revert DepositsDisabledDuringLiquidation(); // FIX: no balance changes once liquidation has begun
+         require(adapter_ == address(adapter), "adapter");
+         IAssetAdapter(adapter_).deposit(msg.sender, data);
+     }
+```
+
+**Why it stops the exploit.** The attack needs one deposit after `initiateLiquidation` so that
+`_balances[user]` moves from 1000 RAAC to 1000 RAAC + 1 wei and no longer equals the amount in
+the liquidator's data. With the fix that 1 wei deposit reverts with
+`DepositsDisabledDuringLiquidation()`, which rolls back `run()`: the adapter ends with 0 RAAC.
+Stepping through the same flow in the patched test, the balance stays exactly 1000 RAAC and
+`validateLiquidationData(user, 1000)` stays true, so the liquidator's data check passes.
+
+**Provenance.** This is the recommendation of Pashov Audit Group's H-28 (Regnum Aurum review of
+2025-05-06), which checks `position.isUnderLiquidation` in `depositAsset`. The PoC's pool keeps
+that flag in `underLiquidation[user]`, so the check reads the mapping. No fix commit could be
+checked: the report is no longer in `pashov/audits`, and the protocol's contracts repository is
+not public.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol](patch/src/test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol);
+[test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol](test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_wei_deposit_locks_1000_collateral` (control, original code) | PASS: liquidation and withdraw revert, the adapter holds 1000000000000000000001 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DepositsDisabledDuringLiquidation()`; the adapter holds 0 RAAC and no balance is recorded |
+| `test_patched_balanceStaysLiquidatable` (liquidation still works) | PASS: the 1 wei deposit is rejected, the balance stays 1000 RAAC, the liquidation data matches and the 1000 RAAC is seized (from the pool address, since the model's `seize` is `onlyLendingPool`) |
+| `test_patched_depositsWorkOutsideLiquidation` (deposits still work) | PASS: deposits of 100 and 200 RAAC accumulate to 300 RAAC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the check in `depositAsset` that
+rejects the 1 wei deposit.
+
 ## How to reproduce
 
 ```bash

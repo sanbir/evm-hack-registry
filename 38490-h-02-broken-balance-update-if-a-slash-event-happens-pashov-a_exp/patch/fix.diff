@@ -1,0 +1,15 @@
+--- a/test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol
++++ b/test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol
+@@ -82,7 +82,11 @@
+     }
+ 
+     function transferToSlashStore(uint256 amount) external {
+-        node.withdraw(address(slashStore), amount); // @> VULN: creditedNodeETH is not decreased by the slash
++        node.withdraw(address(slashStore), amount);
++        // FIX: credit cannot exceed the ETH left on the node after the slash
++        if (eth.balanceOf(address(node)) < creditedNodeETH) {
++            creditedNodeETH = eth.balanceOf(address(node));
++        }
+     }
+ 
+     function startSnapshot() external returns (uint256 nodeBalanceWei) {

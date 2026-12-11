@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the redundant / veMax * veMax round-trip from claimableFlux",
+  "summary": "`getClaimableFlux` now computes `(bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul`. Without the division by `veMax` and the multiplication back, the remainder of `(bpt * veMul) % veMax` is no longer thrown away, so a claim for 10 ether of tokenData credits the full 3e16 FLUX instead of 3e16 minus 8,292,000 wei.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31326-sc-high-precision-loss-causes-minor-loss-of-flux-when-c...",
+    "note": "The Immunefi report (Alchemix boost, marchev; AuditVault #38185) identifies the division by veMax followed by the multiplication by the same veMax as unnecessary; it gives no code, and the fix is removing both operations, as in the write-up's Remediation. No protocol fix was found: FluxToken.sol line 224 is unchanged on alchemix-v2-dao main (last FluxToken commit 9e14da8, 2024-04-19) and on every other branch that has the formula. The patch changes only that one assignment; the now-unused veMax local is left in place so the line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol",
+      "patched": "patch/src/test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol"
+    }
+  ],
+  "test": "test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: dust loss must occur",
+    "label": "Reverts with harm not demonstrated: the claim credits the full 3e16 FLUX, no dust is lost"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 91,
+    "title": "Fix: claimableFlux no longer divides and re-multiplies by veMax",
+    "text": "The formula is now (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul. bpt * veMul = 8e16 is no longer divided by veMax (31,536,000) and multiplied back, so its remainder of 22,112,000 is kept and the only rounding left is the final division. For 10 ether of tokenData the claim is exactly 3e16 FLUX."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same claim: the NFT owner calls nftClaim",
+      "text": "run() starts as before. The Exploit owns patron NFT 1 with tokenData 10 ether and calls nftClaim(), which calls getClaimableFlux(tokenData)."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 91,
+      "title": "Fix: no round-trip through veMax",
+      "text": "bpt = 4e16, so bpt * veMul = 8e16. The patched formula multiplies on without dividing by veMax: 8e16 * 15000 / 10000 / 4 = 3e16 FLUX, nothing truncated along the way."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 104,
+      "title": "The full amount is credited",
+      "text": "balanceOf[msg.sender] += amount credits 30,000,000,000,000,000 wei of FLUX, not the 29,999,999,991,708,000 the vulnerable formula gave."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The Exploit reads its FLUX balance",
+      "text": "actualFlux is 3e16, the same value the round-trip-free formula the Exploit computes next gives."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "No shortfall: the run reverts",
+      "text": "require(actualFlux < expectedFlux) fails: the claimant got exactly what the formula owes. The run reverts with harm not demonstrated: dust loss must occur, and the claim is rolled back."
+    }
+  ]
+}

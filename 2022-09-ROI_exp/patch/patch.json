@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the onlyOwner guard on transferOwnership",
+  "summary": "`transferOwnership()` gets the `onlyOwner` modifier that `renounceOwnership()`, `lock()` and every setter already carry. A stranger can no longer make itself owner, so it never reaches `setTaxFeePercent(99)`, `excludeFromReward` or `includeInReward`, and the reflection mint cannot start.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://immunebytes.com/blog/?p=8601",
+    "note": "ImmuneBytes' incident analysis names the missing onlyOwner on ROIToken.transferOwnership() as the cause and says applying the modifier would have prevented the breach; the BlockSec and CertiK alerts cited by the PoC point at the same broken access control. No ROI team post-mortem, fix commit or patched redeploy was found, so the code change is ours: it adds the token's own existing onlyOwner modifier to transferOwnership() and changes nothing else (no storage layout or interface change). The includeInReward() _rOwned/_tOwned asymmetry is owner-only and is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c",
+      "chainId": 56,
+      "contractName": "ROIToken",
+      "files": [
+        "ROIToken.sol"
+      ]
+    }
+  ],
+  "test": "test/ROI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": ownership stays with the ROI deployer, the BUSD/ROI pool keeps its BUSD"
+  },
+  "fix": {
+    "contract": "0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c",
+    "file": "ROIToken.sol",
+    "line": 181,
+    "title": "Fix: only the owner can hand over ownership",
+    "text": "transferOwnership() now runs the onlyOwner modifier first. The caller is the exploit contract, not the ROI owner, so the call reverts with \"Ownable: caller is not the owner\". Without ownership the attacker cannot set the 99% tax or toggle reward exclusion, and the revert also unwinds the 5 BNB seed buy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: seed buy 5 BNB -> ROI",
+      "text": "run() starts exactly as before: swapETHForExactTokens routes 5 BNB through WBNB -> BUSD -> ROI and buys 111,291.83 ROI as the foothold."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Try to seize ownership",
+      "text": "The exploit calls ROI.transferOwnership(address(this)), the call that made it owner in the vulnerable run."
+    },
+    {
+      "contract": "0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c",
+      "file": "ROIToken.sol",
+      "line": 181,
+      "title": "Fix: transferOwnership is owner-only",
+      "text": "The onlyOwner modifier checks _owner == msg.sender. The exploit contract is not the owner, so the call reverts with \"Ownable: caller is not the owner\". The revert unwinds the whole run(): the seed buy is undone, ownership and fees stay as they were and no BNB leaves the BUSD/ROI pool."
+    }
+  ]
+}

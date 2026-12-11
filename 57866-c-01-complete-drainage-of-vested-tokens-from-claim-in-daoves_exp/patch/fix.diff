@@ -1,0 +1,62 @@
+--- a/test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol
++++ b/test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol
+@@ -43,6 +43,20 @@
+         balanceOf[to] += amount;
+         return true;
+     }
++
++    mapping(address => mapping(address => uint256)) public allowance;
++
++    function approve(address spender, uint256 amount) external returns (bool) {
++        allowance[msg.sender][spender] = amount;
++        return true;
++    }
++
++    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
++        allowance[from][msg.sender] -= amount;
++        balanceOf[from] -= amount;
++        balanceOf[to] += amount;
++        return true;
++    }
+ }
+ 
+ contract DaosVesting {
+@@ -81,8 +95,8 @@
+ 
+     function claim(address dao, address user, uint256 index) external {
+         IDaosLive daosLive = IDaosLive(dao);
+-        // @> VULN: dao is not checked. token() and the contribution amount come from that contract, and the transfer pays them out of this vesting pot.
+-        address token = daosLive.token();
++        // FIX: the token is the one this dao locked here, not whatever dao.token() reports.
++        address token = lockedToken[dao];
+ 
+         uint256 maxPercent = getClaimablePercent(dao, index);
+         if (maxPercent > DENOMINATOR) revert InvalidCalculation();
+@@ -96,12 +110,27 @@
+             uint256 amount = maxAmount - claimedAmounts[dao][user];
+ 
+             if (amount > 0) {
++                // FIX: a dao can only be paid out of the tokens it locked itself, whatever amount it reports.
++                if (amount > lockedAmounts[dao] - totalClaimeds[dao]) revert ExceedsLocked();
+                 claimedAmounts[dao][user] += amount;
+                 totalClaimeds[dao] += amount;
+                 TransferHelper.safeTransfer(token, user, amount);
+             }
+         }
+     }
++
++    // FIX: each dao's tokens are held for that dao alone. claim pays from this record.
++    error ExceedsLocked();
++
++    mapping(address => address) public lockedToken;
++    mapping(address => uint256) public lockedAmounts;
++
++    function lock(address token, uint256 amount) external {
++        if (lockedToken[msg.sender] == address(0)) lockedToken[msg.sender] = token;
++        else if (lockedToken[msg.sender] != token) revert InvalidCalculation();
++        lockedAmounts[msg.sender] += amount;
++        DaoToken(token).transferFrom(msg.sender, address(this), amount);
++    }
+ }
+ 
+ /// Fake IDaosLive. Reports the vesting contract's whole token balance as the caller's contribution.

@@ -1,0 +1,12 @@
+--- a/test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol
++++ b/test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol
+@@ -121,8 +121,8 @@
+     function handleRepayment(address user, address onBehalfOf, uint256 amount) external {
+         user;
+         onBehalfOf;
+-        // @> VULN: repayment does not return the tokens to the vault, so the depositor cannot withdraw
+         _underlyingAmount = _underlyingAmount + amount;
++        IERC20(_underlyingAsset).safeTransfer(address(vault), amount); // FIX: refill the vault, as Cod3x's _rebalance(0)
+     }
+ }
+ 

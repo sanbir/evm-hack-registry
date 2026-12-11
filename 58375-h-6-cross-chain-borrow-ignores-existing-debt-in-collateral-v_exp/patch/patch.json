@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the remaining borrowing capacity, not the raw collateral",
+  "summary": "`borrowCrossChain` now keeps the `borrowed` return value and sends `collateral - borrowed` to the destination. With 600 already borrowed against 800, the payload is 200, so the destination's `Insufficient collateral` check refuses the 700 borrow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/341",
+    "note": "Sherlock H-6 mitigation: send the net available borrowing capacity (collateral minus existing borrows) instead of the raw collateral value. The protocol team says it fixed the issue in tenfinance/Lend-V2 commit 573e9dd, but that repository is not public, so the shipped code could not be checked; the patch implements the recommendation. When existing debt already exceeds the collateral, the capacity floors at 0 instead of underflowing, so the destination check refuses any borrow. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v.sol",
+      "patched": "patch/src/test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v.sol"
+    }
+  ],
+  "test": "test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient collateral",
+    "label": "Reverts with Insufficient collateral: the payload is 200 of capacity, so the 700 borrow is refused and no USDT is paid out"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 69,
+    "title": "Fix: the payload is collateral minus existing debt",
+    "text": "borrowCrossChain now keeps both return values: 600 borrowed and 800 collateral. It sends 800 - 600 = 200, the borrowing capacity that is actually left, instead of the raw 800. The destination compares its new 700 borrow against that 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same attack: the destination pool holds 700 USDT",
+      "text": "run() starts exactly as before. The source position already owes 600 against 800 of borrowing power."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The user asks to borrow 700 on the other chain",
+      "text": "borrowCrossChain is called with 700, as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 68,
+      "title": "Both return values are kept",
+      "text": "getHypotheticalAccountLiquidityCollateral returns 600 borrowed and 800 collateral. The patched call keeps the borrowed figure instead of discarding it."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 69,
+      "title": "Fix: the payload is the remaining capacity, 200",
+      "text": "collateral becomes 800 - 600 = 200. That is what sentCollateral records and what the destination receives."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 85,
+      "title": "The destination refuses: 200 < 700",
+      "text": "destBorrowed is the new 700 borrow. The require on the next line compares it with the 200 payload and fails with Insufficient collateral (via-IR maps the check and its revert to this line). The revert unwinds the whole run: no USDT is paid out and no new debt is created.",
+      "occurrence": 11
+    }
+  ]
+}

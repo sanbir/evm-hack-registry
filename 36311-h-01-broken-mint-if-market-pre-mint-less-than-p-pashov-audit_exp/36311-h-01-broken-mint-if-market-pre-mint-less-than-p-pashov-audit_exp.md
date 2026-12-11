@@ -87,6 +87,63 @@ The buyer cannot mint 50 tokens that the curve prices at 0. The free region betw
 
 Compare `totalSupply + amount` to `p` decoded from the curve parameters, not to `_marketParams.premint`. Spawn should also reject a stored premint that is not equal to `p`, so the two values cannot drift.
 
+## Fix
+
+**Compare the mint to the curve's free prefix p, not the stored premint.** `mint` decodes `p`
+from the market's curve parameters and the trade-size guard compares `totalSupply + amount` to
+`p`. Nothing else changes: `checkParameters` and `spawn` still accept a premint below `p`, and the
+storage layout and interface are as before. The decode line takes the place of the comment inside
+the condition, so line numbers are unchanged.
+
+```diff
+         (gross, net) = getBuyPrice(tokenId, amount);
+         require(msg.value >= gross, "underpaid");
++        uint256 p = _marketParams.priceCurve.decodeP(_marketParams.curveParameters); // FIX: the curve's free prefix
+         if (
+-            // @> VULN: stored premint can be below the curve's free p, so a still-free mint reverts
+-            totalSupply[tokenId] + amount > _marketParams.premint && (amount < MINIMUM_TRADE_SIZE || net == 0)
++            totalSupply[tokenId] + amount > p && (amount < MINIMUM_TRADE_SIZE || net == 0) // FIX: compare to p, not the stored premint
+         ) {
+             revert TradeSizeOutOfRange();
+         }
+```
+
+**Why it stops the exploit.** The harm is the revert of a buy the curve prices at 0: 50 tokens
+from supply 0, with a stored premint of 10 and `p = 100`. With the fix the guard evaluates
+`50 > 100`, which is false, so `TradeSizeOutOfRange` does not fire and the buyer receives the
+50 tokens for 0 ETH. The PoC's run checks that the free mint reverted (`require(!mintOk)`), so on
+the patched code the run itself reverts with `free mint should revert` and is rolled back. The same
+spawn and mint on the patched market then leave the buyer with 50 tokens and supply at 50. A
+dust trade past `p` is still rejected.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01: decode `p` from the curve parameters
+and compare `totalSupply + amount` to it
+([report](https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review-april.md)).
+The report's H-01 section records no status, and its fixes-review commit is in the private
+`moleculeprotocol/desci-ecosystem` repository, so the code Molecule shipped could not be checked.
+The report decodes `p` with `decodeParameters`; this PoC's curve exposes the same value through
+`decodeP`. The Remediation above also suggests making spawn reject a premint different from `p`;
+the report does not ask for that, and the patch leaves spawn unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol](patch/src/test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol);
+[test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit_patch.sol](test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_free_premint_above_stored_premint_reverts` (control, original code) | PASS: the 50-token mint reverts; the buyer holds 0, supply 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `free mint should revert`; the same spawn (premint 10, `p = 100`) and `mint(1, 50 ether)` then return gross 0 and the buyer holds 50 tokens |
+| `test_patched_paidAndDustTradesStillGuarded` (functionality) | PASS: the free prefix up to `p` mints for 0; 5 tokens past `p` cost the curve price and underpaying reverts; a 0.5-token trade past `p` reverts with `TradeSizeOutOfRange`; a market with premint equal to `p` mints and prices as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed market. "Go to the fix" stops on the guard that now compares 50 to
+`p = 100` and lets the free mint through.
+
 ## How to reproduce
 
 ```bash

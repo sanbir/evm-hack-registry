@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the debited State back to the owner, not the spender",
+  "summary": "`transferFrom` now stores the debited `fromState` in `userStates[from]` instead of `userStates[msg.sender]`. The spender's own State is no longer overwritten with the owner's high `ethBacked`, so it cannot redeem its ABOND at someone else's rate.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/636",
+    "note": "The Sherlock report's Mitigation: update the State of `from` and not of `msg.sender`. Sherlock's bot recorded that the protocol team fixed the issue in Autonomint/Blockchain PR #15, but that repository is private, so the shipped diff could not be checked; the patch applies the report's one-line change. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol",
+      "patched": "patch/src/test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol"
+    }
+  ],
+  "test": "test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "state not duplicated onto attacker",
+    "label": "Reverts with \"state not duplicated onto attacker\": account2 keeps its own 1e18 ethBacked, redeems nothing extra, and the Treasury keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 119,
+    "title": "Fix: the debited State goes back to `from`",
+    "text": "After `Colors._debit`, the State is written to `userStates[from]` (account1, now 100e18 - 1 wei ABOND at 2e18 ethBacked). account2, the spender, is not written at all, so it keeps its own 10e18 ABOND at 1e18 ethBacked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Same attack: account1 approves 1 wei",
+      "text": "run() starts as before: the Treasury gets 50 ETH, account1 holds 100e18 ABOND at 2e18 ethBacked, account2 10e18 at 1e18. account1 approves account2 for 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "account2 calls transferFrom",
+      "text": "account2 moves 1 wei of account1's ABOND to account3, hoping to inherit account1's rich State."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 119,
+      "title": "Fix: the debited State goes back to `from`",
+      "text": "userStates[from] = fromState: account1's State loses the 1 wei. account2's State is not written, so its ethBacked stays 1e18 instead of becoming 2e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "occurrence": 2,
+      "title": "The attacker checks its State",
+      "text": "run() reads account2's ethBacked to confirm the duplication. It is 1e18, its own rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 248,
+      "occurrence": 3,
+      "title": "No duplicated State: the run reverts",
+      "text": "require(ethBacked2After == RICH_ETH_BACKED) fails with \"state not duplicated onto attacker\". The whole run is rolled back before any redemption: account2 receives 0 ETH instead of the 20 ETH of the vulnerable run (10 ETH would have been honest)."
+    }
+  ]
+}

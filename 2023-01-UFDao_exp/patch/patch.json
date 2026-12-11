@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse public-offer sales priced below the LP's treasury backing",
+  "summary": "`buyPublicOffer()` now requires the offer `rate` to cover the DAO's balance of the offer currency per LP token (`rate * lp.totalSupply() >= balance * 1e18`) before it takes payment and mints. `LP.burn()` redeems a share of the whole treasury, so an offer below that backing lets a buyer redeem more than they paid; such an offer now reverts instead of selling.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2023/README.md#20230111---ufdao---incorrect-parameter-setting",
+    "note": "DeFiHackLabs, citing BlockSec's analysis, classifies the incident as an incorrect parameter setting: the UF DAO's public offer sold UFT at 1 USDC while each UFT already redeemed about 13,235 USDC of treasury. No post-mortem with a code fix and no patched redeploy were found; the Shop/LP/Dao code is XDAO's (github.com/xdao-app/xdao-evm-contracts), whose Shop.sol has no change after 2021. BlockSec's thread itself could not be read (x.com returned 402). The patch is ours: an on-chain sanity check in buyPublicOffer() that makes a mis-set rate unusable (the write-up's remediation items 1 and 3). It only knows the offer currency's balance, so it is a lower bound of the backing when the treasury holds other tokens too. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xca49ecf7e7bb9bbc9d1d295384663f6ba5c0e366",
+      "chainId": 56,
+      "contractName": "Shop",
+      "files": ["contracts/core/Shop.sol"]
+    }
+  ],
+  "test": "test/UFDao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Shop: offer rate below LP backing",
+    "label": "Reverts with \"Shop: offer rate below LP backing\": no UFT minted, the UF DAO keeps its ~90,000.67 USDC"
+  },
+  "fix": {
+    "contract": "0xca49ecf7e7bb9bbc9d1d295384663f6ba5c0e366",
+    "file": "contracts/core/Shop.sol",
+    "line": 155,
+    "title": "Fix: the 1:1 offer is below the UFT backing, so the sale reverts",
+    "text": "Before taking payment, buyPublicOffer() compares the offer rate with the DAO's USDC per UFT. 6.8 UFT back ~90,000.67 USDC, about 13,235 USDC each, while the offer sells UFT at exactly 1 USDC (rate = 1e18). rate * totalSupply is far below balance * 1e18, so the call reverts with \"Shop: offer rate below LP backing\". No UFT is minted, so there is nothing to burn against the treasury."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: fund with USDC via a WBNB swap",
+      "text": "run() swaps 0.4 BNB for ~111.62 USDC through PancakeSwap, exactly as in the vulnerable run. The swap is not affected by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The attacker tries to buy a controlling UFT share",
+      "text": "shop.buyPublicOffer(UF, 111.62e18) asks for 111.62 UFT at the 1:1 offer. In the vulnerable run this minted 94% of all UFT for 111.62 USDC."
+    },
+    {
+      "contract": "0xca49ecf7e7bb9bbc9d1d295384663f6ba5c0e366",
+      "file": "contracts/core/Shop.sol",
+      "line": 154,
+      "title": "The Shop reads how much UFT backs the treasury",
+      "text": "The patched buyPublicOffer() reads UFT's totalSupply (6.8 UFT) before it moves any USDC."
+    },
+    {
+      "contract": "0xca49ecf7e7bb9bbc9d1d295384663f6ba5c0e366",
+      "file": "contracts/core/Shop.sol",
+      "line": 155,
+      "title": "Fix: the sale reverts",
+      "text": "The offer rate (1 USDC per UFT) is below the DAO's ~13,235 USDC per UFT, so the require fails with \"Shop: offer rate below LP backing\". The whole run() reverts: no UFT is minted, no burn happens, and the DAO keeps all its USDC."
+    }
+  ]
+}

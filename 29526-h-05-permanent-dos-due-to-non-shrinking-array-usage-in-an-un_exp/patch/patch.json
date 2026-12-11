@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep only the highest bid per token and refund the outbid bidder at once",
+  "summary": "participateToAuction no longer pushes every bid onto `auctionInfoData`: it stores the new highest bid and bidder in two mappings and refunds the previous leader immediately. `returnHighestBid`, `returnHighestBidder` and `claimAuction` become O(1), so no number of dust bids can make the claim run out of gas.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/6529-Collections/nextgen/blob/73c09d1c07e405ddb9ccdd462283ab98ea68f903/smart-contracts/NextGenAuctions.sol",
+    "note": "The finding (Hound bot report, confirmed by the sponsor) gives no mitigation and no fix commit is linked. NextGen's shipped auction contract, NextGenAuctions.sol in 6529-Collections/nextgen, drops the bid array: it keeps auctionHighestBid/auctionHighestBidder per token, refunds the previous highest bidder inside participateToAuction and settles claimAuction without a loop. The patch applies that design to the PoC's reduced AuctionDemo. Deviations: the new state is written before the refund (NextGenAuctions refunds first), the refund keeps the original contract's non-reverting call plus Refund event instead of NextGenAuctions' require(success), and the min-increment/extension features of NextGenAuctions are left out. The unused auctionInfoData declaration stays so the storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29526-h-05-permanent-dos-due-to-non-shrinking-array-usage-in-an-un.sol",
+      "patched": "patch/src/test/29526-h-05-permanent-dos-due-to-non-shrinking-array-usage-in-an-un.sol"
+    }
+  ],
+  "test": "test/29526-h-05-permanent-dos-due-to-non-shrinking-array-usage-in-an-un_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated",
+    "label": "Reverts with inflated: the 40 dust bids leave no bid list behind (bidCount 0), and claimAuction no longer loops over bids"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 91,
+    "title": "Fix: the bid replaces the highest bid instead of growing a list",
+    "text": "participateToAuction writes the new bid into auctionHighestBid and auctionHighestBidder. Nothing is pushed onto auctionInfoData, so 40 or 50,000 dust bids leave the same two storage slots behind, and returnHighestBid and claimAuction read them in constant gas."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Same attack: 40 increasing dust bids",
+      "text": "run() opens the auction and starts bidding 1, 2, 3, ... wei, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 102,
+      "title": "The highest bid is one storage read",
+      "text": "The bid check calls returnHighestBid, which now returns auctionHighestBid[tokenId] instead of looping over every bid ever placed."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 91,
+      "title": "Fix: the bid overwrites the leader",
+      "text": "The new bid becomes the highest bid and bidder. No entry is appended to auctionInfoData."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 95,
+      "title": "The outbid bidder is refunded at once",
+      "text": "From the second bid on, the previous leader's bid is sent back immediately (here the exploit's own 1 wei). The escrow only ever holds the current highest bid, so claimAuction has no list of losers to refund."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The bid list stays empty",
+      "text": "After 40 bids, bidCount returns 0: the array the vulnerable contract grew to 40 entries is never written."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The run stops: nothing to inflate",
+      "text": "require(bidLen == SAMPLE, \"inflated\") fails, so the run reverts before it can measure a growing claim cost. In the forge test the patched claim costs the same 58,817 gas at 40 and at 400 bids."
+    }
+  ]
+}

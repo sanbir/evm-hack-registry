@@ -1,0 +1,15 @@
+--- a/test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol
++++ b/test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol
+@@ -90,9 +90,9 @@
+     function withdraw(uint256, address, address recipient) external returns (uint256 withdrawn, uint256 stillPending) {
+         require(msg.sender == manager, "manager");
+         uint256[] memory requestsToClaim = pending;
+-        // @> VULN: last index is requestsToClaim.length + 1, not getLastCheckpointIndex()
+-        uint256[] memory hints = queue.findCheckpointHints(requestsToClaim, 1, requestsToClaim.length + 1);
+-        // FIX: queue.findCheckpointHints(requestsToClaim, 1, queue.getLastCheckpointIndex())
++        // FIX: the search ends at the queue's last checkpoint index (Balmy pull 113)
++        uint256[] memory hints = queue.findCheckpointHints(requestsToClaim, 1, queue.getLastCheckpointIndex());
++        // was: queue.findCheckpointHints(requestsToClaim, 1, requestsToClaim.length + 1)
+         queue.claimWithdrawalsTo(requestsToClaim, hints, recipient);
+         withdrawn = 1 ether;
+         stillPending = 0;

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit a token's FLUX at most once per epoch in accrueFlux",
+  "summary": "`accrueFlux` now records, per token, the 2-week epoch it last credited (`fluxAccrued[tokenId][epochStart]`) and returns without crediting again in the same epoch. Repeated `Voter.poke` calls can no longer stack `claimableFlux` into `unclaimedFlux`, so only one epoch's 1 FLUX is claimable.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/31386-sc-critical-malicious-user-can-steal-flux-token-by-abusing-...",
+    "note": "The finding (Immunefi Alchemix Boost #31386, AuditVault 38196) has no recommended mitigation and no protocol response. The alchemix-v2-dao repository has no commit after the audited f1007439 (2024-04-29), so no shipped fix exists to adopt. Other Boost reports on the same bug suggest adding Voter's onlyNewEpoch check to poke; this PoC's Voter is a double, and an onlyNewEpoch poke would also make the admin's same-epoch pokeTokens revert. The patch instead removes the stated root cause in FluxToken: accrueFlux credits claimableFlux once per epoch, with the epoch computed as Voter.onlyNewEpoch computes it ((block.timestamp / 2 weeks) * 2 weeks). A repeat call returns silently so legitimate vote/poke/reset paths keep working. One mapping is appended after unclaimedFlux; the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
+      "patched": "patch/src/test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol"
+    }
+  ],
+  "test": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no over-mint occurred",
+    "label": "Reverts with no over-mint occurred: 3 pokes credit 1 FLUX, not 3, so the attacker keeps no extra FLUX"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
+    "line": 129,
+    "occurrence": 2,
+    "title": "Fix: the second poke in the epoch credits nothing",
+    "text": "accrueFlux finds fluxAccrued[1][epochStart] already set by the first poke of this epoch and returns before reading claimableFlux. unclaimedFlux stays at 1 FLUX; the third poke returns the same way."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 342,
+      "title": "Same attack: the fair entitlement is 1 FLUX",
+      "text": "run() starts as before. claimableFlux for token 1 is 2 ether of voting power at 50%: 1 FLUX for the epoch."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
+      "line": 132,
+      "title": "First poke credits the epoch's 1 FLUX",
+      "text": "The first poke reaches accrueFlux, marks this epoch as accrued for token 1 and adds claimableFlux: unclaimedFlux becomes 1 FLUX."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
+      "line": 129,
+      "occurrence": 2,
+      "title": "Fix: the second poke credits nothing",
+      "text": "The epoch is already marked for token 1, so accrueFlux returns before reading claimableFlux. The third poke does the same."
+    },
+    {
+      "contract": "exploit",
+      "line": 349,
+      "title": "unclaimedFlux is 1 FLUX, not 3",
+      "text": "After three pokes the exploit reads getUnclaimedFlux: 1 FLUX, one epoch's worth."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol",
+      "line": 154,
+      "title": "claimFlux mints only the fair 1 FLUX",
+      "text": "The claim spends the 1 FLUX balance and mints 1 FLUX to the veALCX owner, the attacker EOA."
+    },
+    {
+      "contract": "exploit",
+      "line": 358,
+      "title": "No over-mint: the run reverts",
+      "text": "attackerMinted (1 FLUX) is not above the fair 1 FLUX, so require reverts with no over-mint occurred and the whole run is rolled back: 0 FLUX minted."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update totalExcludedSupply on every excluded account's balance change",
+  "summary": "The token hook now subtracts `amount` from `totalExcludedSupply` when an excluded account sends or burns and adds it when an excluded account receives or is minted to. Burning the excluded whale's 1,000,000e18 takes the tracked figure to 0, so `configureEpoch()` computes 100,000e18 - 0 instead of underflowing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Strong-DAO-Spearbit-Security-Review-December-2025.pdf",
+    "note": "Spearbit finding 5.1.3 (High). Buck Labs fixed it in commit 8105ffb; Spearbit's fix verification states that src/rewards/RewardsEngine.sol now subtracts amount from totalExcludedSupply in _handleOutflow when s.excluded and adds amount in _handleInflow when s.excluded. The Buck Labs repository is not public, so the patch applies that described change to the PoC's RewardsEngine (the two hook handlers, one added line each); layout and interface are unchanged. It matches the audit recommendation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64666-totalexcludedsupply-drifts-from-reality-spearbit-none-buck-l.sol",
+      "patched": "patch/src/test/64666-totalexcludedsupply-drifts-from-reality-spearbit-none-buck-l.sol"
+    }
+  ],
+  "test": "test/64666-totalexcludedsupply-drifts-from-reality-spearbit-none-buck-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected DoS: configureEpoch must revert",
+    "label": "Reverts with expected DoS: configureEpoch must revert: the epoch configures with 100,000e18 eligible supply, so the 50,000e18 reward pool is not frozen and no LOCKED-USDC is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 170,
+    "title": "Fix: the excluded whale's burn leaves totalExcludedSupply",
+    "text": "_handleOutflow now checks s.excluded and subtracts the burned 1,000,000e18 from totalExcludedSupply before cutting the balance mirror. The tracked excluded supply drops to 0, in step with the token's totalSupply dropping to 100,000e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 317,
+      "title": "Same run: the whale is excluded",
+      "text": "run() starts as before: 1,000,000e18 minted to the whale, 100,000e18 to Alice, then the whale is excluded, so totalExcludedSupply is 1,000,000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 325,
+      "title": "The whale's tokens are burned",
+      "text": "The token burns all 1,000,000e18 of the whale's balance and calls the engine's onBalanceChange hook. totalSupply falls to 100,000e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 170,
+      "title": "Fix: the burn leaves the excluded supply",
+      "text": "The sender is excluded, so _handleOutflow subtracts 1,000,000e18 from totalExcludedSupply: it is now 0 instead of staying at 1,000,000e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 182,
+      "title": "configureEpoch no longer underflows",
+      "text": "currentEligibleSupply = 100,000e18 - 0 = 100,000e18, Alice's balance. The epoch is configured and the 50,000e18 reward pool can be distributed."
+    },
+    {
+      "contract": "exploit",
+      "line": 342,
+      "title": "The DoS never happens",
+      "text": "The run requires configureEpoch to have reverted. It did not, so require(configureReverted) reverts with expected DoS: configureEpoch must revert and the whole run is rolled back: no LOCKED-USDC is marked at the sink."
+    }
+  ]
+}

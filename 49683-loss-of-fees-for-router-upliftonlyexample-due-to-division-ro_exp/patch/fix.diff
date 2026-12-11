@@ -1,0 +1,11 @@
+--- a/test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol
++++ b/test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol
+@@ -52,7 +52,7 @@
+                 // FIX: multiply before dividing
+                 adminCut = hookFee * quantAMMFeeTake / WAD;
+             } else {
+-                adminCut = hookFee / (WAD / quantAMMFeeTake); // @> VULN: denominator floors, so a 60% take becomes 100%
++                adminCut = hookFee * quantAMMFeeTake / WAD; // FIX: multiply before dividing, so a 60% take is 60%
+             }
+             ownerCut = hookFee - adminCut;
+         }

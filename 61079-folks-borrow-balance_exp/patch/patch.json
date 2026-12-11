@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Grow the stable borrow balance by the accrued interest in getLoanLiquidity",
+  "summary": "Folks Finance's fix passes the updated interest index first to `calcBorrowBalance` in `calcStableBorrowBalance`, so the borrow balance used by the liquidation check grows with interest instead of shrinking. In the reduced model the patched `getLoanLiquidity` returns `principal + interest` (125) instead of the bare `principal` (100).",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/xchain-contracts/commit/919b2ece3b6ebe05c37bf71189db568a45eba239",
+    "note": "The report (Immunefi Boost, Folks Finance 34122) recommends calling calcBorrowBalance with the updated stable interest index first and the old one second, as updateLoanBorrowInterests already does. Folks Finance shipped exactly that one-line argument swap in xchain-contracts commit 919b2ec (\"fix: stable borrow balance increases (#220)\"). The reduced model has no interest indexes: it stores the principal (100) and the interest accrued since the last update (25), and the bug is modelled as getLoanLiquidity returning the principal alone. The patch makes it return principal + interest, the balance the corrected index ratio gives. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61079-folks-borrow-balance.sol",
+      "patched": "patch/src/test/61079-folks-borrow-balance.sol"
+    }
+  ],
+  "test": "test/61079-folks-borrow-balance_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: getLoanLiquidity reports 125 (principal + interest), not the bare 100, so success stays false (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 6,
+    "title": "Fix: the borrow balance includes the interest",
+    "text": "`bug.getLoanLiquidity()` now returns `principal + interest`, 125. On the original code it returned the bare principal, 100: in the real `calcStableBorrowBalance` the new and old interest indexes were passed to `calcBorrowBalance` in the wrong order, so the stable borrow balance shrank instead of growing with interest."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same single statement as in the vulnerable run: work out what the loan owes, then compare it with the borrow balance the liquidation check would use."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 1,
+      "title": "Read the accrued interest",
+      "text": "Solidity evaluates the right-hand side first: the exploit calls `bug.interest()`, which returns 25."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Read the principal",
+      "text": "Next `bug.principal()` returns 100. The loan owes `100 + 25 = 125`."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 6,
+      "title": "Fix: the balance grows with interest",
+      "text": "`bug.getLoanLiquidity()` returns 125, principal plus the accrued interest. In the real code this is `calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex)`: the balance scaled by new index over old index."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 8,
+      "title": "No under-reported balance",
+      "text": "The exploit checks whether the reported balance is below what is owed. 125 is not below 125, so `success` stays false. A loan whose collateral covers the principal but not the interest is now seen as liquidatable, so `prepareLiquidation` no longer reverts with `OverCollateralizedLoan`."
+    }
+  ]
+}

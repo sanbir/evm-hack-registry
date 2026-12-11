@@ -1,0 +1,84 @@
+--- a/test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol
++++ b/test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol
+@@ -76,6 +76,12 @@
+     MockAlETH public immutable ALETH_TOKEN;
+     uint256 public reserveWeth;
+     uint256 public reserveAleth;
++    // FIX (oracle): reserves as of the first trade of the block, standing in for the
++    //      manipulation-resistant price oracle a real pool exposes (Curve's EMA
++    //      price_oracle(), a Uniswap TWAP). Trades inside the block cannot move it.
++    uint256 public oracleBlock;
++    uint256 public oracleReserveWeth;
++    uint256 public oracleReserveAleth;
+ 
+     constructor(MockWETH weth, MockAlETH aleth, uint256 initialWeth, uint256 initialAleth) {
+         WETH_TOKEN = weth;
+@@ -92,9 +98,22 @@
+         return (reserveWeth * dx) / (reserveAleth + dx);
+     }
+ 
++    /// @notice alETH per WETH (1e18 fixed point) as of the start of the current block.
++    function priceOracle() public view returns (uint256) {
++        if (oracleBlock == block.number) return (oracleReserveAleth * 1e18) / oracleReserveWeth;
++        return (reserveAleth * 1e18) / reserveWeth;
++    }
++
++    function _updateOracle() internal {
++        if (oracleBlock != block.number) {
++            (oracleBlock, oracleReserveWeth, oracleReserveAleth) = (block.number, reserveWeth, reserveAleth);
++        }
++    }
++
+     /// @notice Swap WETH -> alETH. Caller must have approved/pre-funded this
+     ///         contract with `dx` WETH (transferFrom mimics a real router).
+     function swapWethToAleth(uint256 dx, uint256 minDy) external returns (uint256 dy) {
++        _updateOracle();
+         dy = getDyWethToAleth(dx);
+         require(dy >= minDy, "slippage");
+         WETH_TOKEN.transferFrom(msg.sender, address(this), dx);
+@@ -105,6 +124,7 @@
+ 
+     /// @notice Swap alETH -> WETH (the back-run direction).
+     function swapAlethToWeth(uint256 dx, uint256 minDy) external returns (uint256 dy) {
++        _updateOracle();
+         dy = getDyAlethToWeth(dx);
+         require(dy >= minDy, "slippage");
+         ALETH_TOKEN.transferFrom(msg.sender, address(this), dx);
+@@ -118,6 +138,8 @@
+ contract RevenueHandler {
+     MockWETH public immutable WETH_TOKEN;
+     Pool public immutable POOL_ADAPTER;
++    uint256 public constant BPS = 10_000;
++    uint256 public constant SLIPPAGE_BPS = 9_900; // FIX: accept at most 1% below the oracle rate
+ 
+     constructor(MockWETH weth, Pool poolAdapter) {
+         WETH_TOKEN = weth;
+@@ -132,22 +154,12 @@
+         uint256 revenueTokenBalance = WETH_TOKEN.balanceOf(address(this));
+         if (revenueTokenBalance == 0) return 0;
+ 
+-        /*
+-            minimumAmountOut == inputAmount
+-            Here we are making the assumption that the price of the alAsset will always be at or below the price of the revenue token.
+-            This is currently a safe assumption since this imbalance has always held true for alUSD and alETH since their inceptions.
+-        */
+-        // @> VULN: revenueTokenBalance is used as BOTH the amount in AND the
+-        //          minimumAmountOut -- assuming a 1:1 WETH:alETH rate. A
+-        //          manipulated pool can return an amount just barely above
+-        //          this trivial threshold, far below the pool's UN-
+-        //          manipulated (fair) rate, with the difference captured by
+-        //          whoever manipulated the price.
+-        return POOL_ADAPTER.swapWethToAleth(revenueTokenBalance, revenueTokenBalance);
+-        // FIX: derive minimumAmountOut from an external fair-price oracle
+-        //      (e.g. Chainlink WETH/alETH or a TWAP) with a bounded slippage
+-        //      tolerance, not from the naive assumption that the swap rate
+-        //      is always >= 1:1.
++        // FIX: minimumAmountOut is the amount the pool's manipulation-resistant
++        //      oracle rate would pay, minus a bounded tolerance -- not the input
++        //      amount (the old 1:1 assumption, which a sandwich can push the
++        //      swap down to).
++        uint256 minimumAmountOut = (revenueTokenBalance * POOL_ADAPTER.priceOracle() / 1e18) * SLIPPAGE_BPS / BPS;
++        return POOL_ADAPTER.swapWethToAleth(revenueTokenBalance, minimumAmountOut);
+     }
+ }
+ 

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Measure revenue as the value of the vault shares the manager owns",
+  "summary": "`_computeNewRevenue` and every `lastTotalAssets` baseline now use `vault.previewRedeem(vault.balanceOf(address(this)))`, the value of the manager's own shares, instead of the vault's raw `totalAssets()`. A third party's direct deposit mints that party its own shares and leaves the manager's share value unchanged, so it is no longer booked as revenue and the collector cannot withdraw it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/tenbinlabs/tenbin-contracts/blob/d04a30df7e3cc7e3fbed6a125435eab87f53493b/src/CollateralManager.sol#L427-L448",
+    "note": "Spearbit marks the finding fixed in Tenbin commit d04a30df. At that commit CollateralManager computes revenue and every lastTotalAssets baseline with _totalAssets(vault) = vault.convertToAssets(vault.balanceOf(address(this))), i.e. the value of protocol-owned shares. The public repository's history starts after the fix, so the patch reproduces that measure rather than a published diff. The PoC's vault double has previewRedeem (the call Spearbit's recommendation uses; equal to convertToAssets for a vault without withdrawal fees) and no convertToAssets, so the patch uses previewRedeem. Spearbit's sample changed only _computeNewRevenue; the patch also changes the two baseline writes, as Tenbin's code does, so revenue and baseline are measured the same way."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64975-direct-vault-deposits-incorrectly-counted-as-revenue-leading.sol",
+      "patched": "patch/src/test/64975-direct-vault-deposits-incorrectly-counted-as-revenue-leading.sol"
+    }
+  ],
+  "test": "test/64975-direct-vault-deposits-incorrectly-counted-as-revenue-leading_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExceedsPendingRevenue()",
+    "label": "Reverts with ExceedsPendingRevenue: revenue is 0, the manager keeps its 1000 collateral and the sink gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 201,
+    "title": "Fix: revenue is the value of the manager's own shares",
+    "text": "`_computeNewRevenue` now reads `previewRedeem(balanceOf(this))`: the manager's 1000 shares in a vault holding 2000 collateral against 2000 shares are worth 1000, the same as the baseline. The third party's 1000 deposit bought its own 1000 shares, so new revenue is 0 instead of 1000."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 196,
+      "title": "Baseline: the manager's shares are worth 1000",
+      "text": "During setup the manager deposits 1000 collateral and records `lastTotalAssets` as the value of the shares it owns (1000), the same measure the revenue check now uses."
+    },
+    {
+      "contract": "exploit",
+      "line": 362,
+      "title": "Same attack: a third party deposits 1000 into the vault",
+      "text": "As before, 1000 collateral is deposited straight into the vault with `THIRD_PARTY` as receiver. The vault's `totalAssets()` doubles to 2000, but the new 1000 shares belong to the third party."
+    },
+    {
+      "contract": "exploit",
+      "line": 371,
+      "title": "The collector asks for 1000 of revenue",
+      "text": "The collector calls `withdrawRevenue(collateral, 1000)`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 201,
+      "title": "Fix: only the manager's shares count",
+      "text": "`previewRedeem(balanceOf(this))` = 1000 * 2000 / 2000 = 1000, equal to the baseline, so `_computeNewRevenue` returns 0 and `pendingRevenue` stays 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 222,
+      "title": "The withdrawal is rejected",
+      "text": "1000 > 0, so `withdrawRevenue` reverts with `ExceedsPendingRevenue`. The whole run unwinds: the manager keeps its 1000 collateral reserve and the sink receives nothing."
+    }
+  ]
+}

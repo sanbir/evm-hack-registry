@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let transfers trigger at most one tax-to-GVC conversion per block",
+  "summary": "The `_transfer` hook now runs `swapAndLiquifyV3/V1` only if no conversion has run in the current block (`lastSwapBlock`, a new slot appended after the last state variable), and both functions become `private`. An outsider can no longer make SEAMAN market-buy GVC 20 times inside one transaction, so the pump that paid for the attacker's GVC round trip shrinks to a single conversion.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/CertiKAlert/status/1597513374841044993",
+    "note": "CertiK's alert and Coinspect's case study (https://www.coinspect.com/learn-evm-attacks/cases/seaman/) name the cause: transfers to the SEAMAN pair trigger SEAMAN-to-GVC conversions with no price check, and the profit grows with the number of transfers. No fix commit, fixed redeploy or project post-mortem was found (PeckShield and Beosin only report the tx). The code fix is ours: it removes the outsider-repeatable trigger. A price check on the conversion would need an independent price source that SEAMAN does not have."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6bc9b4976ba6f8c9574326375204ee469993d038",
+      "chainId": 56,
+      "contractName": "SEAMAN",
+      "files": ["SEAMAN.sol"]
+    }
+  ],
+  "test": "test/SEAMAN_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "7450000000000000000",
+    "label": "Profit falls from 7,781.78 to 7.45 USDT: one forced GVC buy instead of 20, so the round trip on 500,000 USDT barely breaks even"
+  },
+  "fix": {
+    "contract": "0x6bc9b4976ba6f8c9574326375204ee469993d038",
+    "file": "SEAMAN.sol",
+    "line": 1384,
+    "occurrence": 8,
+    "title": "Fix: the second 1-wei transfer no longer converts",
+    "text": "The second `SEAMAN.transfer(pair, 1)` reaches the same trigger, but `lastSwapBlock < block.number` is now false: a conversion already ran in this block. The transfer goes through and SEAMAN buys no GVC. The same happens on the remaining 18 transfers, so SEAMAN force-sells 9,480,988.98 SEAMAN of tax instead of 160,990,310.28."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: flash-borrow 800,000 USDT from DODO",
+      "text": "run() takes the same DODO flash loan as in the vulnerable run; the callback has to repay it by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Front-run: buy 485,907 GVC for 500,000 USDT",
+      "text": "The exploit buys the same dominant GVC position in the thin USDT/GVC pool, betting that SEAMAN's forced buys will pump the price before it sells."
+    },
+    {
+      "contract": "0x6bc9b4976ba6f8c9574326375204ee469993d038",
+      "file": "SEAMAN.sol",
+      "line": 1391,
+      "title": "The first 1-wei transfer still converts, once",
+      "text": "The first `transfer(pair, 1)` passes the trigger as before and SEAMAN sells one 9,480,988.98 SEAMAN chunk of tax into GVC. The patch records `lastSwapBlock = block.number` here."
+    },
+    {
+      "contract": "0x6bc9b4976ba6f8c9574326375204ee469993d038",
+      "file": "SEAMAN.sol",
+      "line": 1384,
+      "occurrence": 8,
+      "title": "Fix: the next 19 transfers convert nothing",
+      "text": "From the second 1-wei transfer on, `lastSwapBlock < block.number` is false, so the conversion is skipped. The USDT/GVC pool gets one forced buy of about 510 USDT instead of twenty (about 8,586 USDT)."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Dump: 485,907 GVC now return only 500,007 USDT",
+      "text": "Without the 19 extra forced buys the GVC price barely moved, so the sale returns 500,007.45 USDT instead of 507,781.78."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Repay: 7.45 USDT left instead of 7,781.78",
+      "text": "The 800,000 USDT loan is repaid and the exploit keeps 7.45 USDT. That is the value of sandwiching a single conversion, which any trader could also do around an honest sell's conversion; the outsider-repeatable pump is gone."
+    }
+  ]
+}

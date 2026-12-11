@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put the reentrancy lock back on Solady's own guard slot",
+  "summary": "The deployed copy of Solady's `ReentrancyGuard` stored its lock at `0x0221…928d`, which is exactly `keccak256(abi.encode(attackContract, 17))`, the storage word of `rewards[attackContract]`. The patch restores upstream Solady's 9-byte slot `0x929eee149b4bd21268`, which no mapping entry can hit, so `nonReentrant` no longer writes its `0xffffffffffffff` sentinel into a reward balance.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Vectorized/solady/blob/main/src/utils/ReentrancyGuard.sol",
+    "note": "No post-mortem or fixed redeploy of ATOHook was found; the only public report is the SlowMist alert (https://x.com/SlowMist_Team/status/2063576945552462201). The root cause is in the vendored library: its `_REENTRANCY_GUARD_SLOT` is not Solady's value (`uint72(bytes9(keccak256(\"_REENTRANCY_GUARD_SLOT\")))` = `0x929eee149b4bd21268`) but a full 32-byte word equal to the attack contract's `rewards` slot. The patch changes that one constant (and its comment) back to upstream and keeps the modifier's sentinel and exit values as deployed. ATOHook's sequential storage, constructor, immutables and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "chainId": 1,
+      "contractName": "ATOHook",
+      "files": [
+        "lib/solady/src/utils/ReentrancyGuard.sol"
+      ]
+    }
+  ],
+  "test": "test/ATOHook_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "15749",
+    "label": "15749 wei instead of 14.41 ETH: only the stale codesize the old guard left in rewards[attack] is paid, once"
+  },
+  "fix": {
+    "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+    "file": "lib/solady/src/utils/ReentrancyGuard.sol",
+    "line": 33,
+    "title": "Fix: the lock sentinel goes to Solady's own slot",
+    "text": "nonReentrant still writes 0xffffffffffffff on entry, but now into slot 0x929eee149b4bd21268. That is a 9-byte number; a mapping entry's slot is a keccak256 hash, so no address can make rewards[address] land there. rewards[attackContract] is no longer touched by the guard."
+  },
+  "story": [
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "lib/solady/src/utils/ReentrancyGuard.sol",
+      "line": 33,
+      "occurrence": 1,
+      "title": "Same attack: the first getReward() takes the lock",
+      "text": "The attack contract calls getReward() exactly as before. nonReentrant still writes 0xffffffffffffff, but into slot 0x929eee149b4bd21268. The word at keccak256(attackContract, 17), rewards[attackContract], is not touched."
+    },
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "src/ATOHook.sol",
+      "line": 376,
+      "occurrence": 1,
+      "title": "earned() reads rewards[attackContract]: 15,749 wei",
+      "text": "With no stake weight, earned() is just rewards[attackContract]. On the fork that word still holds 15,749, the codesize() the original guard wrote on its last unlock. That stale value is all getReward() can pay, and it zeroes it."
+    },
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "lib/solady/src/utils/ReentrancyGuard.sol",
+      "line": 45,
+      "occurrence": 1,
+      "title": "The unlock also goes to Solady's slot",
+      "text": "On the way out the guard stores codesize() into 0x929eee149b4bd21268. rewards[attackContract] stays 0, so nothing is waiting for the next call."
+    },
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "lib/solady/src/utils/ReentrancyGuard.sol",
+      "line": 33,
+      "occurrence": 2,
+      "title": "Second claim: the lock misses rewards[] again",
+      "text": "The attack loop calls getReward() again. The sentinel lands in the guard's own slot; the attacker's reward balance is still 0."
+    },
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "src/ATOHook.sol",
+      "line": 376,
+      "occurrence": 7,
+      "title": "earned() now returns 0",
+      "text": "No weight and no stored reward: earned() is 0, so getReward() sends nothing. In the vulnerable run this was 0.072057594 ETH per call."
+    },
+    {
+      "contract": "0xa10de71ddb4e0d51938ef6e0118822e157a62888",
+      "file": "lib/solady/src/utils/ReentrancyGuard.sol",
+      "line": 45,
+      "occurrence": 200,
+      "title": "200 claims later: 15,749 wei in total",
+      "text": "The loop finishes its 200 calls and withdraw() forwards what the attack contract got: 15,749 wei instead of 14.4115 ETH. ATOHook keeps its 21.498 ETH minus those 15,749 wei."
+    }
+  ]
+}

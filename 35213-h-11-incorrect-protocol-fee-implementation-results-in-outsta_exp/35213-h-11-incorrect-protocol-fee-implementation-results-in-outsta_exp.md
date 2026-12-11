@@ -74,6 +74,62 @@ The pool is short 20 YIELD on the loan that was not liquidated. `sumApr` for tha
 
 Pass the loan's protocol fee into `loanLiquidation` instead of 0, the same fraction `validateOffer` used when it added `sumApr`.
 
+## Fix
+
+**Pass the loan's protocol fee to loanLiquidation instead of 0.** `_handleLoanManagerCall` forwards
+the 2,000 bps fee the loans were originated at, where it passed a hardcoded `0`. That is the only
+change: the storage layout, the function signatures and the `Exploit` are as before.
+
+```diff
+     function _handleLoanManagerCall(Tranche calldata _tranche, uint256 _sent) external {
+         require(_tranche.lender == address(pool), "loan manager");
+-        // @> VULN: protocol fee is hardcoded to 0. Origination added the post-fee APR.
+-        pool.loanLiquidation(_tranche.loanId, _tranche.principalAmount, _tranche.aprBps, _tranche.accruedInterest, 0, _sent, _tranche.startTime);
+-        // FIX: pass the loan's protocol fee instead of 0.
++        // FIX: pass the loan's protocol fee, the fee origination used to add the post-fee APR.
++        pool.loanLiquidation(_tranche.loanId, _tranche.principalAmount, _tranche.aprBps, _tranche.accruedInterest, Terms.FEE, _sent, _tranche.startTime);
++        // In this reduction every loan is originated at the protocol fee Terms.FEE (the real code passes _loan.protocolFee).
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the pool subtracting the gross 1,000 bps APR
+for a loan that was booked at the net 800 bps. With the fee forwarded, `loanLiquidation` records
+`lastProtocolFee = 2000`, computes net APR 800 and removes 800,000 units from `sumApr`, the amount
+origination added. 800,000 units are left for the open loan (80 YIELD a year), the closed loan is
+paid its 80 YIELD, the write-off branch is not taken and the pool keeps 80 YIELD. The run's check
+that the pool saw fee 0 (`require(pool.lastProtocolFee() == 0, "fee")`) reverts with `fee`, so
+nothing is written off.
+
+**Provenance.** This is the fix Gondi shipped: the mitigation round lists H-11 as "Passing protocol
+fee" (florida-contracts PR #378), and the mitigation reviews
+([bin2chen](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/12),
+[oakcobalt](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/89),
+[minhquanym](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/59)) confirm that
+`_loan.protocolFee` is now threaded from `distribute` into `_handleLoanManagerCall` and passed to
+`loanLiquidation`. It is also the Code4rena recommendation. This reduction has no `Loan` struct and
+the exploit calls `_handleLoanManagerCall` directly, so the patch passes `Terms.FEE`: the fee both
+loans were originated with (`validateOffer(..., Terms.FEE)`) and the fee the reduced `Pool` already
+treats as the loan's fee. The signature stays unchanged so the same run can be replayed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol](patch/src/test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol);
+[test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta_patch.sol](test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_liquidation_writes_off_pool_yield` (control, original code) | PASS: `sumApr` 600,000 units left, pool holds 60 YIELD, 20 YIELD written off |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee`; 0 YIELD written off. Replaying the same liquidation leaves `sumApr` at 800,000 units, the pool with 80 YIELD and the closed loan with 80 |
+| `test_patched_liquidatingEveryLoanClosesTheBooks` (functionality) | PASS: liquidating both loans brings `sumApr` and principal to 0, pays 80 YIELD per closed loan, writes off nothing; a non-pool lender is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed distributor. "Go to the fix" stops on the `loanLiquidation` call that
+now passes the protocol fee.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,22 @@
+--- a/test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol
++++ b/test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol
+@@ -59,16 +59,14 @@
+         circSupplyA = initialCirc;
+     }
+ 
+-    /// Quoted execBottomUpMsgs. Call value is skipped.
++    /// Quoted execBottomUpMsgs, patched: Call value is debited like any other.
+     function execBottomUpMsgs(IpcEnvelope[] calldata msgs) external {
+         uint256 totalValue;
+         uint256 crossMsgLength = msgs.length;
+         for (uint256 i; i < crossMsgLength;) {
+             seenKind = uint8(msgs[i].kind);
+-            // @> VULN: Call messages with value are omitted from totalValue
+-            if (msgs[i].kind != IpcMsgKind.Call) {
+-                totalValue += msgs[i].value;
+-            }
++            // FIX: every message's value is debited, Call included (ipc #1353)
++            totalValue += msgs[i].value;
+             unchecked {
+                 ++i;
+             }

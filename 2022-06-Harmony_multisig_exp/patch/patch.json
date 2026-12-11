@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require confirmations from at least 4 of every 5 multisig owners before a transaction executes",
+  "summary": "`MultiSigWallet.isConfirmed()` keeps its stored `required` check and adds a floor in code: the confirmation count must also reach 4/5 of `owners.length`. The two stolen owner keys (2 of the 4 owners at the fork block) no longer make a quorum, so the `unlockToken` call is never executed.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.merklescience.com/blog/hack-track-analysis-of-harmonys-horizon-bridge-exploit",
+    "note": "Harmony attributed the theft to compromised private keys of the bridge multisig owners and, after the incident, 'upgraded the Ethereum side of the Horizon bridge to a 4-of-5 MultiSig' (Harmony's statement as quoted by Merkle Science; Harmony's own update post at medium.com/harmony-one/harmonys-horizon-bridge-hack-1e8d283b6d66 was not reachable from here). That response was a change of owners and threshold, not a code change; the bridge was later moved off the multisig to LayerZero's validation layer. This patch is ours: the code form of the 4-of-5 response, a constant floor inside isConfirmed so the stored `required` can no longer sit at 2. It raises the number of keys an attacker must steal; it does not make key theft harmless. No storage, constructor or interface change (the constants are internal)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "chainId": 1,
+      "contractName": "MultiSigWallet",
+      "files": [
+        "MultiSigWallet.sol"
+      ]
+    }
+  ],
+  "test": "test/Harmony_multisig_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Both owner calls succeed, but 2 confirmations are below the 4-of-5 floor: the unlock is never executed and the attacker gets 0 USDT"
+  },
+  "fix": {
+    "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+    "file": "MultiSigWallet.sol",
+    "line": 278,
+    "occurrence": 7,
+    "title": "Fix: 2 confirmations no longer reach the 4-of-5 floor",
+    "text": "On owner #2's confirmation the loop reaches the second confirmed owner and count becomes 2, which meets the stored `required` of 2. On the original code isConfirmed returned true right here. The patched check also needs `count * 5 >= owners.length * 4`: with the 4 owners at the fork block that is 10 >= 16, false, so the loop runs on, finds no more confirmations and isConfirmed returns false."
+  },
+  "story": [
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 189,
+      "title": "Same attack: owner #1 submits the malicious unlock",
+      "text": "Compromised owner #1 calls submitTransaction(ERC20EthManager, 0, unlockToken-payload), exactly as in the vulnerable run. addTransaction stores proposal 21107: unlockToken(USDT, 9,981,000 USDT, attacker, fresh receiptId)."
+    },
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 201,
+      "title": "Submit auto-confirms: confirmation 1",
+      "text": "submitTransaction confirms on the submitter's behalf, so confirmations[21107][owner #1] = true. The patch does not touch this; every owner key still signs as before."
+    },
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 278,
+      "title": "One confirmation: nothing executes",
+      "text": "executeTransaction asks isConfirmed(21107). With 1 confirmation the count is below the stored `required` of 2, so it returns false, the same as on the original code."
+    },
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 201,
+      "occurrence": 4,
+      "title": "Owner #2 confirms: confirmation 2",
+      "text": "Compromised owner #2 calls confirmTransaction(21107) and confirmations[21107][owner #2] = true. Two of the wallet's 4 owners have now confirmed, which was a quorum on the original code."
+    },
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 278,
+      "occurrence": 7,
+      "title": "Fix: the 4-of-5 floor fails",
+      "text": "count reaches 2 and meets `required`, but the patched check also needs 4 of every 5 owners: 2 * 5 = 10 is below 4 * 4 = 16. isConfirmed does not return true here, and no later owner has confirmed, so it returns false."
+    },
+    {
+      "contract": "0x715cdda5e9ad30a0ced14940f9997ee611496de6",
+      "file": "MultiSigWallet.sol",
+      "line": 226,
+      "occurrence": 4,
+      "title": "The unlock is never sent",
+      "text": "Back in executeTransaction, `if (isConfirmed(transactionId))` is false: no external_call to ERC20EthManager, no unlockToken, no USDT transfer. Proposal 21107 stays pending with 2 confirmations, the manager keeps its 9,981,499.53 USDT and the attacker gets 0."
+    }
+  ]
+}

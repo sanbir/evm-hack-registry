@@ -102,6 +102,58 @@ delete _outstandingValues;
 
 That is the change Gondi shipped for H-07. The control above runs it. The recycled fraction is 0, the new queue is paid nothing, and queue 2 still receives 20 USDC.
 
+## Fix
+
+**Delete the recycled slot's queue accounting in deployWithdrawalQueue.** `deployWithdrawalQueue`
+now runs `delete _queueAccounting[lastQueueIndex]` between the two deletes it already does, so
+the slot that becomes the new pending queue starts with `thisQueueFraction` 0. This is the fix
+Gondi shipped for H-07 (florida-contracts PR #372, confirmed in the
+[Code4rena mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/47)).
+Nothing else changes: same storage layout, same interface.
+
+```diff
+         _queueOutstandingValues[pendingQueueIndex] = _outstandingValues;
+         /// @dev We clear values of the new pending queue.
+         delete _queueOutstandingValues[lastQueueIndex];
++        delete _queueAccounting[lastQueueIndex]; // FIX: the recycled slot starts with no queue accounting
+         delete _outstandingValues;
+-        // FIX: delete _queueAccounting[lastQueueIndex];
+ 
+         _updateLoanLastIds();
+```
+
+**Why it stops the exploit.** The attack depends on the third deploy handing index 0 to a new
+queue while index 0 still carries the first cohort's `thisQueueFraction` of `4e19`. With the fix
+that deploy clears it, so `queueClaimAll` skips index 0: queue 2 still receives its 20 USDC
+slice, the recycled queue receives 0, and the other 80 USDC stays in the pool. The attacker's
+8-share receipt withdraws 0 USDC, so the exploit's `require(attackerGot == UNEARNED)` reverts
+with `unearned`.
+
+**Provenance.** Gondi's mitigation adds exactly this line in this position; it is also
+bin2chen's recommended mitigation. The patched copy drops the `// FIX:` placeholder comment
+the reduction had below the deletes (so no line moves) and rewords the `VULN` marker comment
+in `_updatePendingWithdrawalWithQueue`, which no longer describes the patched code. The PoC's
+`GondiPoolFixed` control contract is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol](patch/src/test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol);
+[test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas_patch.sol](test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_accounting_pays_32_unearned` (control, original code) | PASS: recycled queue paid 32 USDC, attacker withdraws 32, index 0 fraction still `4e19` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unearned`; replayed without the final check, index 0 fraction 0, recycled queue paid 0, queue 2 paid 20, attacker 0, 168 USDC left in the pool |
+| `test_patched_queueRotationAndClaimsStillWork` (functionality) | PASS: deploys record 40% and 25% cohorts, a 100 USDC repayment pays 40 and 15, receipts withdraw 80 and 30, the wrap to index 0 starts with fraction 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new `delete` in the third
+`deployWithdrawalQueue`, the one that recycles index 0.
+
 ## How to reproduce
 
 ```bash

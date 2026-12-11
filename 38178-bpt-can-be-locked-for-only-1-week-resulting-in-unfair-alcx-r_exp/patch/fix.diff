@@ -1,0 +1,23 @@
+--- a/test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol
++++ b/test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol
+@@ -56,13 +56,13 @@
+     function createLock(uint256 _value, uint256 _lockDuration, uint256 nowTs) external returns (uint256 tokenId) {
+         uint256 unlockTime = ((nowTs + _lockDuration) / WEEK) * WEEK;
+ 
+-        // @> VULN: both sides round down to a WEEK boundary. As nowTs
+-        //          approaches the next epoch boundary, the RHS stops
+-        //          advancing while the actual _lockDuration needed to
+-        //          satisfy the check keeps shrinking.
+-        require(unlockTime >= (((nowTs + EPOCH) / WEEK) * WEEK), "Voting lock must be 1 epoch");
+-        // FIX: require(_lockDuration >= EPOCH, "Voting lock must be 1 epoch");
+-        //      (check the DURATION directly, not a rounded absolute timestamp)
++        // FIX: compare the ROUNDED unlock time with the UNROUNDED minimum
++        //      (nowTs + EPOCH). Only the left-hand side is rounded down, so
++        //      the lock really lasts at least one full epoch, wherever nowTs
++        //      sits within its week.
++        require(unlockTime >= nowTs + EPOCH, "Voting lock must be 1 epoch");
++        //      (the lock period actually served, unlockTime - nowTs, is
++        //      checked, not the requested _lockDuration before rounding)
+ 
+         tokenId = nextTokenId++;
+         lockDuration[tokenId] = _lockDuration;

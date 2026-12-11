@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the already-realized PnL before paying out a decrease",
+  "summary": "`prepareCallbackValues` now computes `existingPnlCollateral` as the mark-to-market PnL minus the trade's `realizedPnlCollateral`, and the decrease consumes the closed slice's share of that realized PnL. A decrease pays only PnL that has not been withdrawn yet, so the same PnL cannot be paid twice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md",
+    "note": "Pashov's recommendation: consider realizedPnlCollateral when calculating values.existingPnlCollateral. The report lists a fixes-review commit (6af8860) in GainsNetwork-org/gTrade-contracts, but that repository is private (404), so the shipped code could not be checked. The subtraction is the recommendation as written; scaling down the stored realizedPnlCollateral by the closed fraction is our addition, needed in this model so a second partial decrease does not subtract the same realized PnL again."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol",
+      "patched": "patch/src/test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol"
+    }
+  ],
+  "test": "test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy payout mismatch",
+    "label": "Reverts with \"buggy payout mismatch\": the decrease pays 150e18 instead of 200e18, the already-realized 50e18 is not paid again"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 268,
+    "title": "Fix: the realized PnL is subtracted",
+    "text": "existingPnlCollateral is now the mark-to-market PnL (100e18 at +20% and 5x) minus the 50e18 the trader already realized, so it is 50e18. The full decrease pays 100e18 collateral + 50e18 PnL = 150e18 instead of 200e18."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 412,
+      "title": "Same attack: the full decrease is priced",
+      "text": "run() opens the same 100e18-collateral 5x long that already realized 50e18 of PnL, then fully decreases it at 1200e10 (+20%). executeDecreasePositionSizeMarket hands it to prepareCallbackValues as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 260,
+      "title": "Mark-to-market PnL is computed",
+      "text": "At +20% and 5x the position's mark-to-market PnL is +100% of collateral, 100e18. Of that, 50e18 was already withdrawn on earlier operations."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 268,
+      "title": "Fix: the realized 50e18 is subtracted",
+      "text": "existingPnlCollateral is now 100e18 - realizedPnlCollateral (50e18) = 50e18: only the PnL the trader has not taken out yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 279,
+      "title": "The payout is 150e18, not 200e18",
+      "text": "collateralSentToTrader = 100e18 returned collateral + 50e18 remaining PnL = 150e18. The vulnerable code paid 200e18 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 424,
+      "occurrence": 13,
+      "title": "The closed slice's realized PnL is used up",
+      "text": "The stored realizedPnlCollateral shrinks by the closed fraction of the position (all of it here), so a later decrease cannot subtract it, or pay it, again."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 420,
+      "occurrence": 4,
+      "title": "Only 150e18 leaves the diamond",
+      "text": "The diamond pays the trader 150e18 from its reserve. Back in run(), the PoC's own check require(buggyPayout == 200e18) fails with \"buggy payout mismatch\" and the whole run reverts: no PnL is paid twice."
+    }
+  ]
+}

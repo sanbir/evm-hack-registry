@@ -1,0 +1,17 @@
+--- a/test/59402-redeeming-does-not-discount-tokens-of-removed-artists-leadin.sol
++++ b/test/59402-redeeming-does-not-discount-tokens-of-removed-artists-leadin.sol
+@@ -63,12 +63,8 @@
+     }
+ 
+     function redeem(address artist, address user) external {
+-        bool live = _verifiedArtists[artist];
+-        // verified artists are discounted; removed artists are not
+-        if (live) {
+-            _calcSinceLastPosition(artist, _stake[artist][user].amount, false);
+-        }
+-        if (!live) skippedRedeem += _stake[artist][user].amount; // @> VULN:
++        // FIX: the redeemed stake is discounted whether or not the artist is still verified
++        _calcSinceLastPosition(artist, _stake[artist][user].amount, false);
+         _stake[artist][user].amount = 0;
+     }
+ 

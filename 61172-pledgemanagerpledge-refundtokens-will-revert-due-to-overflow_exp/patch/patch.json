@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Widen one operand to uint256 before multiplying in pledge and refundTokens",
+  "summary": "`pledge` now computes `uint256(pricePerToken) * numTokens` and `refundTokens` computes `uint256(numTokens) * pricePerToken`, so the product is evaluated in uint256 instead of uint32. A $5,000 pledge (5e9 units) no longer panics, and its refund is booked and paid.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.md",
+    "note": "Cyfrin (Remora Pledge v2.0, July 2025) recommends casting one operand to uint256 (its diff shows pledge; the finding names refundTokens too). Remora reports it fixed in commits a0b277f and ced21ba and Cyfrin verified, but remora-projects/remora-smart-contracts is not public (GitHub returns 404) and Cyfrin's published PDF is an abbreviated summary without finding text, so the shipped diff could not be checked. The patch applies the recommended cast to both multiplications in place; Cyfrin's other suggestion (wider uint128 parameter types) would change the interface and is not needed to remove the uint32 product."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol",
+      "patched": "patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol"
+    }
+  ],
+  "test": "test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "large pledge must revert",
+    "label": "Reverts with large pledge must revert: the $5,000 pledge and its refund both go through, so the run's check for the denial fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 55,
+    "occurrence": 4,
+    "title": "Fix: the $5,000 pledge is priced in uint256",
+    "text": "uint256(pricePerToken) * numTokens widens the price before the multiply, so 1000000 * 5000 is computed in uint256 and gives 5000000000 instead of panicking at the uint32 cap of 4294967295. transferFrom then moves the 5,000 USDC into the manager."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same run: the pledger approves the manager",
+      "text": "run() starts as before. The wallet holds 5,004 USDC: 5,000 for the large pledge and 4 for the small one."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 55,
+      "occurrence": 1,
+      "title": "The 4-token pledge (unchanged result)",
+      "text": "1000000 * 4 = 4000000, the same amount the vulnerable code computed. Small pledges behave exactly as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 55,
+      "occurrence": 4,
+      "title": "Fix: the 5,000-token pledge is computed in uint256",
+      "text": "uint256(pricePerToken) * numTokens = 5000000000. It is above type(uint32).max, but the multiply now happens in uint256, so nothing panics and the 5,000 USDC is transferred in."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The $5,000 pledge returns normally",
+      "text": "pledge returns 5000000000 to the try block, so the catch branch that recorded the denial never runs: largeReverted stays false.",
+      "occurrence": 4
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 62,
+      "title": "The refund is booked too",
+      "text": "uint256(numTokens) * pricePerToken = 5000000000. pledgedOf drops by 5e9 and the 5,000 USDC is sent back to the pledger."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The denial the PoC checks for never happens",
+      "text": "userLeft reads the wallet after the refund came back. The next line, require(largeReverted), fails with large pledge must revert: the pledge and the refund both worked. The whole run is rolled back, so the wallet ends with the 5,004 USDC it started with and the manager holds nothing.",
+      "occurrence": 1
+    }
+  ]
+}

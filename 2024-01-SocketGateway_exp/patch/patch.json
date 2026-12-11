@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Build the wrap/unwrap calldata in the route instead of forwarding the caller's swapExtraData",
+  "summary": "performAction() and performActionWithIn() now call `withdraw(amount)` / `deposit()` on the wrapped token with calldata the route builds itself, instead of forwarding the caller's `swapExtraData`. The gateway can no longer be made to send an arbitrary call such as `transferFrom(victim, attacker, balance)`, so standing approvals to it cannot be spent by the route.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://sockettech.notion.site/Socket-Incident-Report-16-Jan-9aba3bbf08814fc49e4f2ffb58284912",
+    "note": "Socket's incident report names the cause: the WrappedTokenSwapperImpl module made a call to external contracts with both fromToken and swapExtraData taken from user input, and a pre-review build of the module was attached to the gateway by mistake. The response was operational (route 406 disabled on all chains within 14 minutes); the post-review module was never published (SocketDotTech/bungee-contracts-public still holds the vulnerable call). The code fix is ours: pin the call to the two functions a wrap helper needs, built from `amount`, at all four call sites. swapExtraData stays in the signature so the route interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcc5fda5e3ca925bd0bb428c8b2669496ee43067e",
+      "chainId": 1,
+      "contractName": "WrappedTokenSwapperImpl",
+      "files": [
+        "src/swap/wrappedTokenSwapper/swapWrappedImpl.sol"
+      ]
+    }
+  ],
+  "test": "test/SocketGateway_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SwapFailed()",
+    "label": "Reverts with SwapFailed(): USDC has no withdraw(), the victim keeps its 656,424.98 USDC"
+  },
+  "fix": {
+    "contract": "0xcc5fda5e3ca925bd0bb428c8b2669496ee43067e",
+    "file": "src/swap/wrappedTokenSwapper/swapWrappedImpl.sol",
+    "line": 71,
+    "title": "Fix: the route sends withdraw(amount), not the caller's bytes",
+    "text": "The unwrap call is now `fromToken.call(abi.encodeWithSelector(WrappedToken.withdraw.selector, amount))`. The attacker's `swapExtraData` (a `transferFrom(victim, attacker, 656424984436)` payload) is ignored. With fromToken = USDC the gateway calls `USDC.withdraw(0)`, which USDC does not have, so the call fails and the route reverts with `SwapFailed()`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: executeRoute(406, routeData)",
+      "text": "run() fires the same permissionless call as in the vulnerable run. SocketGateway delegatecalls route 406 with fromToken = toToken = USDC and amount = 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The transferFrom payload is still built",
+      "text": "getCallData() encodes USDC.transferFrom(victim, exploit, 656424984436) and packs it into swapExtraData, exactly as before. The patched route never reads it."
+    },
+    {
+      "contract": "0xcc5fda5e3ca925bd0bb428c8b2669496ee43067e",
+      "file": "src/swap/wrappedTokenSwapper/swapWrappedImpl.sol",
+      "line": 71,
+      "title": "Fix: the route calls withdraw(amount) itself",
+      "text": "The gateway now sends `withdraw(0)` to fromToken (USDC) instead of the attacker's bytes. No transferFrom is ever sent, so the victim's approval to the gateway is not touched."
+    },
+    {
+      "contract": "0xcc5fda5e3ca925bd0bb428c8b2669496ee43067e",
+      "file": "src/swap/wrappedTokenSwapper/swapWrappedImpl.sol",
+      "line": 74,
+      "title": "USDC is not a wrapped token: SwapFailed()",
+      "text": "USDC has no withdraw(uint256), so the call fails and the route reverts with SwapFailed(). executeRoute bubbles the revert, run() reverts, and the victim keeps its 656,424.98 USDC."
+    }
+  ]
+}

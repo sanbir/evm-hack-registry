@@ -370,6 +370,70 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Stop acting on the unverified data passed to onERC721Received.** `onERC721Received` no longer
+calls `_pushBasedNftSupply`; it only returns the ERC-721 selector, so a direct caller's
+`from`, `tokenId` and `data` (a forged lien, a fake collection as `msg.sender`) are never decoded
+or acted on. Nothing else changes: same storage layout, same external interface. This is the line
+Particle changed in the implementation it upgraded the proxy to after the attack.
+
+```diff
+         /// where the NFT is matched with an existing lien already. If it proceeds (to supply), this NFT will be tied
+         /// with two liens, which creates divergence.
+         if (!isEntered()) {
+-            _pushBasedNftSupply(from, tokenId, data);
++            // _pushBasedNftSupply(from, tokenId, data);
+         }
+         return this.onERC721Received.selector;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the push-based accept-bid branch twice: the first
+`onERC721Received` call rewrites the free bid from `offerBid` into a lien whose `tokenId` (margin)
+is 50.126827091960426151 ETH, and the second call credits that margin to `accountBalance` at
+line 792. With the fix both calls return without touching state. The lien stays the free bid
+`offerBid` created, `accountBalance(attacker)` stays 0, `withdrawAccountBalance()` returns early on
+the zero balance, and the proxy keeps its 50.126827091960426151 ETH. The attack transaction
+completes with no profit.
+
+**Provenance.** About 1,250 blocks after the attack (block 19,232,698, 15 Feb 2024) Particle
+upgraded the proxy `0x7c5C9AfE…` to a new verified `ParticleExchange` implementation,
+[`0x110e3f8d…`](https://etherscan.io/address/0x110e3f8d23489fc03a44ec29b5adc0c56c99b989#code)
+(the proxy's `Upgraded` event). In that version the call
+`_pushBasedNftSupply(from, tokenId, data);` in `onERC721Received` is commented out. The same upgrade
+also comments out the bodies of nearly every other user entry point (supply/withdraw NFT, sell/buy,
+swap, repay, refinance, bid, accept-bid and auction functions), leaving `withdrawAccountBalance` and
+the admin functions: it winds the contract down. The patch adopts only the `onERC721Received`
+line, verbatim, which is the part that removes this exploit's entry; the other functions stay as
+they were, so bids and NFT supply still work. Remediation items 1–5 above describe broader
+redesigns; Particle did not ship them in this contract.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/protocol/ParticleExchange.sol](patch/src/contracts/protocol/ParticleExchange.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.19), immutables carried
+over, and etched over the logic contract `0xE4764f9c…` behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xe4764f9cd8ecc9659d3abf35259638b20ac536e4.hex)).
+[test/ParticleTrade_patch.sol](test/ParticleTrade_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-02-ParticleTrade_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker withdraws 50.126827091960426151 ETH, the proxy loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker ends with 0 ETH, the proxy keeps 50.126827091960426151 ETH, `accountBalance` 0, the lien is still the free bid |
+| `test_patched_bidCancelAndWithdrawStillWork` (functionality) | PASS: a 1 ETH bid is escrowed, `cancelBid` credits it back and `withdrawAccountBalance` returns it |
+| `test_patched_nftSupplyAndReceiveStillWork` (functionality) | PASS: `supplyNft` / `withdrawNft` move a test ERC-721 in and out, and a plain `safeTransferFrom` into the exchange is still accepted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to `onERC721Received`, which now returns
+the selector without calling `_pushBasedNftSupply`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

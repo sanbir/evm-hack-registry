@@ -1,0 +1,13 @@
+--- a/test/46080-permissionless-route-creation-leads-to-contract-dos-and-toke.sol
++++ b/test/46080-permissionless-route-creation-leads-to-contract-dos-and-toke.sol
+@@ -39,8 +39,8 @@
+ 
+     function route(address _counterparty, bool _incoming, bytes32 _hashlock, uint256 _timelock, address _token, uint256 _amount) external {
+         require(state == State.Init, "init");
+-        counterparty = _counterparty; // @> VULN: any caller can bind the forwarder's tokens
+-        // FIX: require(msg.sender == owner) for outgoing routes, and require(_timelock <= block.timestamp + 2 days)
++        require(msg.sender == owner, "Only owner can set outgoing transfers"); // FIX: only the owner may route the forwarder's tokens
++        counterparty = _counterparty; // reached by the owner only
+         incoming = _incoming;
+         hashlock = _hashlock;
+         timelock = _timelock; // STORY3 no upper bound

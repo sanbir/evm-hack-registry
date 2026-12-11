@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the BPT multiplier by BPS in calculateBPT",
+  "summary": "`calculateBPT` now returns `(_amount * bptMultiplier) / BPS`, so `bptMultiplier = 40` is applied as the documented 0.4% instead of a 40x factor. A patron NFT claim mints the documented FLUX amount, not 10,000x it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31380-sc-high-fluxtokencalculatebpt-uses-wrong-algorithm-caus...",
+    "note": "The reporter (Immunefi Alchemix Boost, report 31380; AuditVault 38191) recommends `bptOut = _amount * bptMultiplier / BPS`. No Alchemix fix was found: the public report shows no team response, and calculateBPT on alchemix-finance/alchemix-v2-dao main (last FluxToken.sol commit 9e14da8, April 2024) still returns `_amount * bptMultiplier`. The patch applies the recommendation on the one line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol",
+      "patched": "patch/src/test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol"
+    }
+  ],
+  "test": "test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: inflation should be ~10000x",
+    "label": "Reverts with harm not demonstrated: the NFT is worth 7.5e14 FLUX, not 7.5e18, and the claim is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 79,
+    "title": "Fix: calculateBPT divides by BPS",
+    "text": "bptOut = (_amount * bptMultiplier) / BPS. For the NFT's 0.25e18 tokenData that is 1e15 (0.4%), not the 1e19 the vulnerable line returns. Everything getClaimableFlux derives from bpt shrinks by the same 10,000x."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same claim: the NFT owner calls nftClaim",
+      "text": "run() starts as before. The Exploit owns patron NFT 1 with 0.25e18 tokenData and calls nftClaim, which calls getClaimableFlux(tokenData) and calculateBPT(tokenData)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "Fix: calculateBPT divides by BPS",
+      "text": "bptOut = (_amount * bptMultiplier) / BPS = 0.25e18 * 40 / 10_000 = 1e15, the documented 0.4%. The vulnerable line returned 1e19."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "getClaimableFlux runs on the 0.4% bpt",
+      "text": "The formula is unchanged. With bpt = 1e15 it gives 749999988558000 FLUX (7.5e14) instead of 7499999999996550000 (7.5e18)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 105,
+      "title": "The claimant is credited the documented amount",
+      "text": "balanceOf[msg.sender] += 749999988558000: the amount the 0.4% ratio is meant to give one patron NFT."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "No 10,000x mint: the run reverts",
+      "text": "The run requires its FLUX balance to be over 9000x the documented amount. It equals the documented amount, so the require reverts with harm not demonstrated and the claim is rolled back: 0 FLUX minted, the NFT unclaimed."
+    }
+  ]
+}

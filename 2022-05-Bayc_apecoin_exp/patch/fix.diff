@@ -1,0 +1,10 @@
+--- a//contracts/AirdropGrapesToken.sol
++++ b//contracts/AirdropGrapesToken.sol
+@@ -101,6 +101,7 @@
+     }
+ 
+     function claimTokens() external whenNotPaused {
++        require(msg.sender == tx.origin, "Claimer must be an EOA");
+         require(block.timestamp >= claimStartTime && block.timestamp < claimStartTime + claimDuration, "Claimable period is finished");
+         require((beta.balanceOf(msg.sender) > 0 || alpha.balanceOf(msg.sender) > 0), "Nothing to claim");
+ 

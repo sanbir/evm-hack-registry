@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct the referrer's reward when an entry fee is refunded",
+  "summary": "`_refundEntryFee` now subtracts the `ticketPrice * REFERRER_FEE` credit that `_payEntryFee` gave the player's referrer. A join followed by a leave nets the referrer's credit to zero, so there is no unbacked reward left to claim out of the pool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Engage-Protocol/engage-protocol/commit/50a1e6bb3a48a6056cbf0678030be0e9424ba052",
+    "note": "Cyfrin (Majority Protocol v2.0 audit, finding by Dacian) recommended deducting the referral reward on refund; Majority Games shipped exactly that one line in commit 50a1e6b and Cyfrin verified it. The patch adds the same line verbatim, in place of the PoC's VULN comment, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol",
+      "patched": "patch/src/test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol"
+    }
+  ],
+  "test": "test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker did not extract expected amount",
+    "label": "Reverts: the referrer's credit is back to 0 after each leave, the claim pays 0 MJT and the pool keeps all 300 MJT of honest deposits"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 178,
+    "occurrence": 1,
+    "title": "Fix: the refund takes back the referral credit",
+    "text": "When the first sock-puppet leaves, `_refundEntryFee` now subtracts `ticketPrice * REFERRER_FEE` (100e18 * 200) from its referrer's `referralRewards`, undoing the credit `_payEntryFee` added on join. The same happens on each of the 5 leaves, so the attacker's referrer ends the loop with a credit of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 365,
+      "title": "Same attack: a game with a 100 MJT ticket",
+      "text": "run() deploys the token, registry and the patched DepositManager and creates game 1, exactly as in the vulnerable run. Three honest players then join and stay, putting 300 MJT in the pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 168,
+      "occurrence": 4,
+      "title": "The first sock-puppet joins (unchanged)",
+      "text": "The first of 5 sock-puppets joins with the attacker's contract as referrer. `_payEntryFee` still credits that referrer `ticketPrice * REFERRER_FEE` and pulls the 100 MJT ticket."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 178,
+      "occurrence": 1,
+      "title": "Fix: leaving removes the credit",
+      "text": "The sock-puppet leaves and is refunded its 100 MJT, and the new line subtracts the same credit from the referrer. Join plus leave now leaves the referrer with nothing; the loop repeats this 5 times."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 184,
+      "title": "The referrer's claim reads 0",
+      "text": "The attacker's referrer calls `claimReferral`. Its `referralRewards` entry is 0, so the reward is 0 and no MJT leaves the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 399,
+      "title": "Nothing stolen: the exploit's own check reverts",
+      "text": "The attacker EOA received 0 instead of the expected 10 MJT, so `run()` reverts with \"attacker did not extract expected amount\". The pool keeps all 300 MJT the honest players deposited."
+    }
+  ]
+}

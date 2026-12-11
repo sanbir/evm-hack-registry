@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the gauge's share before reading what it is owed",
+  "summary": "`_distribute()` now calls `_updateFor(_gauge)` before it reads `claimable[_gauge]` into `_claimable` and resets it. The share `_updateFor` accrues up to the current global index, including a new gauge's first share, is paid on the same call instead of one `distribute()` later.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/31295-sc-high-newly-created-gauge-may-missed-out-on-its-rewards",
+    "note": "The Immunefi report (Alchemix Boost, published as #31295) states the cause but gives no code fix, and the alchemix-v2-dao main branch (f1007439) still has the stale read; no later fix commit was found. The read-before-update order was introduced by Alchemix commit bd0ed0a9 (\"resolves 5.4\"), which moved _updateFor below the read when it added the reset of claimable[_gauge]. The patch restores _updateFor to before the read and keeps the reset, so the gauge is paid once and on time. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol",
+      "patched": "patch/src/test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol"
+    }
+  ],
+  "test": "test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: gauge should receive nothing on its first distribute",
+    "label": "Reverts with the run's own harm check: the new gauge's first distribute() already pays the pool its 100,000 ALCX"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 111,
+    "title": "Fix: the gauge's share is accrued before it is read",
+    "text": "_distribute() now starts with _updateFor(gauge). The gauge has never synced (supplyIndex 0), so this call accrues its whole share, 5000 weight x the index grown by 100,000 ALCX = 100,000 ALCX, into claimable[gauge] before _distribute reads it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same run: a new gauge is created and voted for",
+      "text": "run() starts as before. Gauge A is created for the pool and gets 5000 votes; its supplyIndex has never been synced (still 0)."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "The minter notifies 100,000 ALCX",
+      "text": "notifyRewardAmount grows the global index. Gauge A holds all 5000 of the weight, so its share is the full 100,000 ALCX."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 111,
+      "title": "Fix: _updateFor runs first",
+      "text": "The first distribute() syncs gauge A before reading anything: supplyIndex moves from 0 to the global index and claimable[gauge] becomes 100,000 ALCX."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 113,
+      "title": "The read sees the new share",
+      "text": "_claimable = claimable[gauge] is now 100,000 ALCX, not the stale 0 the vulnerable order read. The storage slot is then reset to 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 122,
+      "title": "Gauge A is paid on its first distribute",
+      "text": "notifyRewardAmount(100,000 ALCX) runs and the pool receives the reward now, not one distribute() later."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The missed payout never happens",
+      "text": "run() requires the first distribute to pay nothing. The pool got 100,000 ALCX, so the require reverts and the whole run is rolled back."
+    }
+  ]
+}

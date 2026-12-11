@@ -1,0 +1,41 @@
+--- a/test/32317-h-06-attacker-can-use-magnetaractionoft-action-of-the-magnet.sol
++++ b/test/32317-h-06-attacker-can-use-magnetaractionoft-action-of-the-magnet.sol
+@@ -133,11 +133,12 @@
+     function burst(MagnetarCall[] calldata actions) external payable {
+         for (uint256 i; i < actions.length; i++) {
+             MagnetarCall calldata a = actions[i];
+-            if (a.id == MagnetarAction.OFT) {
+-                _processOFTOperation(a);
+-            } else if (a.id == MagnetarAction.AssetModule) {
++            if (a.id == MagnetarAction.AssetModule) {
+                 // direct asset-module path still enforces _checkSender
+                 _processAssetModule(a.call);
++            } else {
++                // FIX: the OFT action is removed; an action no branch handles reverts
++                revert("Magnetar_ActionNotValid");
+             }
+         }
+     }
+@@ -148,14 +149,6 @@
+         }
+     }
+ 
+-    /// @dev OFT processor: only checks whitelist of target, NOT the selector.
+-    function _processOFTOperation(MagnetarCall calldata action) internal {
+-        // FIX: require allowed OFT selectors only (send/sendPacket/etc.)
+-        require(cluster.isWhitelisted(0, action.target), "target not whitelisted");
+-        (bool ok, ) = action.target.call{value: action.value}(action.call); // @> VULN: any calldata to whitelisted target
+-        require(ok, "OFT call failed");
+-    }
+-
+     /// @dev Asset module: withdraw collateral for data.user (protected by _checkSender).
+     function withdrawCollateral(address user, address to, uint256 share) external {
+         _checkSender(user);
+@@ -164,6 +157,7 @@
+ 
+     function _processAssetModule(bytes calldata data) internal {
+         (address user, address to, uint256 share) = abi.decode(data, (address, address, uint256));
++        _checkSender(user); // FIX: check the burst caller, as the real module does under delegatecall
+         // Same external entry — when called via OFT self-call, msg.sender is Magnetar
+         // (whitelisted), so _checkSender(user) passes for ANY user.
+         this.withdrawCollateral(user, to, share);

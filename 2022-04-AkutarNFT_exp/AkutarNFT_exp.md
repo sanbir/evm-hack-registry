@@ -418,6 +418,65 @@ flowchart LR
    this as defense-in-depth only — it is insufficient on its own (it can be bypassed from a constructor, it
    breaks smart-wallet composability, and it does nothing for bug #2). Pull-payments remain the real fix.
 
+## Fix
+
+**Credit refunds for bidders to withdraw, and gate the project's claim on the bidder index.** `processRefunds()` no longer sends ETH: it records each bidder's refund in a new `pendingRefunds` mapping, and each bidder pulls it with a new `withdrawRefund()`. `claimProjectFunds()` compares `refundProgress` with `bidIndex` instead of `totalBids`, and sends the project the balance minus the refunds not yet withdrawn. The two new state variables are declared after `akuNFTs`, so the existing storage layout is unchanged; `bid()`, `_bid()` and `emergencyWithdraw()` are untouched.
+
+```diff
++    mapping(address => uint256) public pendingRefunds;
++    uint256 public totalPendingRefunds;
++
++    function withdrawRefund() external {
++        uint256 refund = pendingRefunds[msg.sender];
++        require(refund > 0, "No refund");
++        pendingRefunds[msg.sender] = 0;
++        totalPendingRefunds -= refund;
++        (bool sent, ) = msg.sender.call{value: refund}("");
++        require(sent, "Failed to refund bidder");
++    }
++
+     function processRefunds() external {
+@@
+             allBids[i].finalProcess = 1;
+             if (refund > 0) {
+-                (bool sent, ) = bidData.bidder.call{value: refund}("");
+-                require(sent, "Failed to refund bidder");
++                pendingRefunds[bidData.bidder] += refund;
++                totalPendingRefunds += refund;
+             }
+@@
+     function claimProjectFunds() external onlyOwner {
+         require(block.timestamp > expiresAt, "Auction still in progress");
+-        require(refundProgress >= totalBids, "Refunds not yet processed");
++        require(refundProgress >= bidIndex, "Refunds not yet processed");
+         require(akuNFTs.airdropProgress() >= totalBids, "Airdrop not complete");
+ 
+-        (bool sent, ) = project.call{value: address(this).balance}("");
++        (bool sent, ) = project.call{value: address(this).balance - totalPendingRefunds}("");
+         require(sent, "Failed to withdraw");        
+     }
+```
+
+**Why it stops the exploit.** The attack depends on `processRefunds()` sending ETH to the planted contract and reverting when that transfer fails. The patched loop makes no external call, so the reverting bidder is credited like everyone else and the batch completes: in the same sequence as the PoC (reverting contract bids 3.5 ETH, honest user bids 3.75 ETH, time moves past the end), `refundProgress` reaches `bidIndex` (25), all 75.6 ETH of refunds are recorded, and the honest user withdraws their 4.2 ETH. The attacker's own 2.1 ETH refund is only credited to it, so its reverting fallback now blocks nobody but itself. With refunds done, `refundProgress >= bidIndex` holds even though 36 NFTs were bid (`totalBids`), so the owner can claim the 50.4 ETH of proceeds while the 75.6 ETH of refunds stay in the contract for bidders.
+
+**Provenance.** Akutar never shipped a fix: the deployed contract kept the 11,539 ETH locked and there is no fix commit or redeployed auction. The code above is ours, built from the post-mortems. [calvwang9's post-mortem](https://github.com/calvwang9/akutars-auction-post-mortem) recommends pull payments for refunds and gives the corrected check `require(refundProgress >= bidIndex, ...)`; [BlockSec's analysis](https://blocksec.com/blog/how-akutar-nft-loses-34-m-usd) names the same two bugs and lists letting each user claim their own refund among its fixes. Its other options, allowing only EOAs to bid or paying refunds in WETH, were not used: an EOA-only check rejects smart-contract wallets and, since EIP-7702, an EOA can carry code that reverts on receiving ETH. Subtracting `totalPendingRefunds` in `claimProjectFunds()` is our addition, so the owner's sweep cannot take refunds that bidders have not withdrawn yet.
+
+**Verified with Foundry.** Patched contract: [patch/src/AkuAuction.sol](patch/src/AkuAuction.sol) (the verified original is [patch/verified/AkuAuction.sol](patch/verified/AkuAuction.sol), the full diff [patch/fix.diff](patch/fix.diff)). [patch/build-runtime.py](patch/build-runtime.py) checks that the verified source recompiles to the deployed runtime (solc 0.8.13, optimizer 200 runs; every code byte matches, only the metadata hash differs), compiles the patched copy with the same settings and carries the four immutables over; [test/AkutarNFT_patch.sol](test/AkutarNFT_patch.sol) etches that runtime over `AkuAuction` on the fork.
+
+```bash
+python3 patch/build-runtime.py           # from the PoC folder; writes patch/runtime/<AkuAuction>.hex
+_shared/run_poc.sh 2022-04-AkutarNFT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_refundsBlocked` (control, original code) | PASS: `processRefunds()` reverts with `Failed to refund bidder`, `refundProgress` stays 1, the honest user gets nothing and the auction keeps all 126 ETH |
+| `test_vulnerable_projectFundsLocked` (control, original code) | PASS: with no attacker, refunds complete (`refundProgress` = 24 = `bidIndex`), yet `claimProjectFunds()` reverts with `Refunds not yet processed` because `totalBids` is 35 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `processRefunds()` completes, every bidder slot's refund is recorded (75.6 ETH in total), the honest user withdraws 4.2 ETH |
+| `test_patched_projectCanClaimAfterRefunds` (functionality) | PASS: after refunds the owner claims 50.4 ETH, 75.6 ETH stays for bidders, the honest user withdraws 4.2 ETH once and a second `withdrawRefund()` reverts with `No refund` |
+
+The EVM Playground above has no **Patched** mode for this page: its replay runs at a single block timestamp, so it records only the reverting contract's bid while the auction is live, and the fix is in `processRefunds()` and `claimProjectFunds()`, which run after the auction ends.
+
 ---
 
 ## How to reproduce

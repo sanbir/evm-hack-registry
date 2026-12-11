@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind claim() to the game's token and pay from that token's pool",
+  "summary": "`claim()` now requires `_tokenAddress == game.tokenAddress` and then uses `game.tokenAddress` for both the pool it debits and the token it transfers. A game staked in USDC can only be paid out of the USDC pool, so claiming it against the WETH pool reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Abster-Freefall-Security-Review.md",
+    "note": "Shieldify's recommendation for H-01: add require(_tokenAddress == game.tokenAddress, \"Invalid token for claim\") and always use game.tokenAddress for the pool and the transfer. The team answered \"Fixed\" and the report names fix-review commit b919089, but the Gaply-Labs/freefall-contract repository is deleted (404), so the shipped code cannot be checked. The patch applies the recommendation verbatim inside the PoC's claim(): the game is loaded first, the check follows, and the pool and transfer use game.tokenAddress. The reordered lines take the slots of the old ones, so no other line moves; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol",
+      "patched": "patch/src/test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol"
+    }
+  ],
+  "test": "test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid token for claim",
+    "maxProfitWei": "0",
+    "label": "Reverts with Invalid token for claim: the USDC game cannot be paid from the WETH pool, which keeps its 100 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 128,
+    "title": "Fix: the claim token must be the game's token",
+    "text": "claim() loads the game first and compares the caller's _tokenAddress (WETH) with game.tokenAddress (USDC, the token the 1-unit bet was placed in). They differ, so it reverts with Invalid token for claim before any pool is debited. The revert unwinds the whole run: the WETH pool keeps its 100 WETH and the attacker receives nothing."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 95,
+      "occurrence": 5,
+      "title": "Same attack: the WETH pool is seeded with 100 WETH",
+      "text": "run() starts exactly as before. addLiquidity puts 5,000 into the USDC pool and 100 WETH into the large WETH pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 104,
+      "title": "The player bets 1 USDC",
+      "text": "createGame records game.tokenAddress = USDC. The game then resolves at 100x (1,000,000 basis points), so the payout is 100 units of the game's token. The attacker never wagers any WETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 128,
+      "title": "Fix: WETH is not the game's token, the claim reverts",
+      "text": "The attacker calls claim(WETH, \"attacker-game\") as before. The patched claim() loads the game first and requires _tokenAddress == game.tokenAddress; WETH is not USDC, so it reverts with Invalid token for claim. No pool is debited and no WETH is sent; the whole run is rolled back, so the WETH pool keeps all 100 WETH."
+    }
+  ]
+}

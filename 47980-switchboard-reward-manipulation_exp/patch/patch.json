@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a reward larger than the enclave's funded balance",
+  "summary": "`updateEnclave()` now records the ETH it is funded with in `enclaveBalance`, and `addReward()` reverts when the reward would exceed that balance. An enclave updated while the reward was 0 can no longer carry a raised reward of 1000 that nothing paid for, so the attack reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/47980.md",
+    "note": "OtterSec's Switchboard EVM report (finding 47980, Woosun Song) recommends preventing reward payouts in failEnclave and validateEnclave when the reward amount is larger than the enclave balance, and says the issue was fixed in commits a58f237 and a937a28. Those commits are not in Switchboard's public GitHub repositories (evm-on-demand does not contain them), so the shipped diff could not be checked. The reduced model has no queue, no payout and no enclave balance: `rewards` stands for the reward a verifier would be paid and `updateEnclave()` for the funding step. The patch therefore gives the model the enclave balance the recommendation compares against (funded through `updateEnclave()`, which becomes payable) and applies the same comparison where the model's reward grows. Storage is appended after the last variable (`enclaveBalance`, slot 2); the interface gains only the `enclaveBalance` getter and `updateEnclave()` accepting ETH."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47980-switchboard-reward-manipulation.sol",
+      "patched": "patch/src/test/47980-switchboard-reward-manipulation.sol"
+    }
+  ],
+  "test": "test/47980-switchboard-reward-manipulation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward exceeds enclave balance",
+    "label": "Reverts with \"reward exceeds enclave balance\": the unfunded enclave's reward stays 0 instead of 1000"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 4,
+    "title": "Fix: the reward raise above the enclave balance reverts",
+    "text": "The exploit's `bug.addReward(1000)` comes back reverted. It targeted an enclave updated without any ETH, so `enclaveBalance` is 0; the patched `addReward` checks `rewards + amount <= enclaveBalance` (1000 > 0) and reverts with \"reward exceeds enclave balance\". The revert unwinds the whole `attack()`, so `rewards` stays 0 and `success` is never set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs exactly as in the vulnerable run against the patched contract, which the exploit deployed in its constructor."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Update the enclave without funding it",
+      "text": "`bug.updateEnclave()` is called with no ETH, as before. The patched function now records the funding it receives: `enclaveBalance` stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Raise the reward to 1000",
+      "text": "`bug.addReward(1000)` is called as before, trying to attach a reward of 1000 to an enclave whose balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Fix: the unfunded reward is refused",
+      "text": "The new check in `addReward` sees 1000 > 0 and reverts with \"reward exceeds enclave balance\". The revert rolls back `attack()` entirely, including the enclave update, and the `rewards() == 1000` success check is never reached."
+    }
+  ]
+}

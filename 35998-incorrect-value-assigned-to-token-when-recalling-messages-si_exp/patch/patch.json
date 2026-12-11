@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the token named in CanonicalERC20.addr, not the user word",
+  "summary": "`onMessageRecalled` now decodes the `CanonicalERC20` struct and takes `token` from `ctoken.addr`, as Taiko did in PR 15582. The recall matches the real token, so the 1000 is refunded to the message owner instead of staying in the vault.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15582",
+    "note": "Sigma Prime (TKO-03) recommended assigning token from CanonicalERC20.addr; Taiko implemented it in PR 15582 (merge commit dc46b27), decoding `(CanonicalERC20 memory ctoken,,, uint256 amount)` and using `ctoken.addr` for the mint/transfer and the event. The patch applies the same decode change to this PoC's model of ERC20Vault.onMessageRecalled; the rest of the model is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol",
+      "patched": "patch/src/test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol"
+    }
+  ],
+  "test": "test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user",
+    "label": "Reverts with user: the recall decodes the real token and refunds the 1000, so nothing is left stuck in the vault"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 48,
+    "title": "Fix: decode the CanonicalERC20 struct and take its addr",
+    "text": "The recall now decodes the payload as (ctoken,,, amount) and sets token = ctoken.addr on the next line. The second word of the payload, the user, is skipped, so token is the real token address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same run: the vault holds 1000 of the real token",
+      "text": "run() starts as before. 1000 of the real token is minted into the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Recall the message",
+      "text": "The payload is still receiveToken(ctoken, user, user, 1000)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 48,
+      "title": "Fix: decode the struct, not the user word",
+      "text": "The tuple is still (CanonicalERC20, address, address, uint256), but the recall keeps the struct and reads token from ctoken.addr. The user word is skipped."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "token is the real token",
+      "text": "decoded is the real token address, not the user. The refund branch is taken."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The 1000 is refunded",
+      "text": "token matches the real token, so the vault transfers the 1000 to the message owner. refunded is 1000 and lost is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "No stuck refund to show",
+      "text": "The run requires the decoded token to be the user. It is the real token, so require(decoded == address(this)) reverts with user and the run is rolled back: no 1000 is left stuck in the vault."
+    }
+  ]
+}

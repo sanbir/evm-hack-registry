@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject the zero address in setRouter instead of requiring it",
+  "summary": "`setRouter` now checks `require(_router != address(0), \"ZA\")` instead of `== address(0)`. The owner can install a working router, and the one value that bricks `launchPool` (address(0)) can no longer be set.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BlackHoleDEX/Contracts/blob/0aa8e51483c147e03bfa0cbf62c2cfed2ac85083/contracts/GenesisPoolManager.sol#L424-L427",
+    "note": "Code4rena's recommended mitigation flips the comparison to `!=`. Blackhole fixed it in commit 9ee840a of its (private) SmartContracts repo, listed in the 2025-06 mitigation review (https://github.com/code-423n4/2025-06-blackhole-mitigation) and confirmed by three wardens; the public BlackHoleDEX/Contracts deployment (Avalanche mainnet, commit 0aa8e51) ships `require(_router != address(0), \"ZA\")`. The patch applies that one-line change to the PoC's reduced GenesisPoolManager and updates its doc comment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol",
+      "patched": "patch/src/test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol"
+    }
+  ],
+  "test": "test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "valid router should have been rejected",
+    "label": "Reverts with valid router should have been rejected: the new router is accepted, the router is never zeroed and no ETH is locked"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 77,
+    "title": "Fix: setRouter rejects address(0), not every real router",
+    "text": "The check is now `_router != address(0)`. The owner's call with the new valid MockRouter passes it and the router is updated. The same check would reject `setRouter(address(0))` with \"ZA\", so the router a pool launch depends on can no longer be cleared."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: fund the GenesisPool with 1 ETH",
+      "text": "run() starts as before: 1 ETH goes into the pool, waiting to be launched as liquidity through the manager's router."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Owner sets a new valid router",
+      "text": "The owner calls setRouter with the new MockRouter, the call that the vulnerable code always rejected with \"ZA\"."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 77,
+      "title": "Fix: the non-zero router passes the check",
+      "text": "require(_router != address(0)) holds for a real router address, so the setter no longer reverts."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 79,
+      "title": "The new router is stored",
+      "text": "router now points at the new valid MockRouter: the owner can repair or upgrade the router used by pool launches."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The bricking path never starts",
+      "text": "The run expected the valid router to be rejected. It was accepted, so require(setValidFailed) reverts and everything is rolled back: the router is never cleared to address(0), no launch is bricked and the 1 ETH goes back to the caller."
+    }
+  ]
+}

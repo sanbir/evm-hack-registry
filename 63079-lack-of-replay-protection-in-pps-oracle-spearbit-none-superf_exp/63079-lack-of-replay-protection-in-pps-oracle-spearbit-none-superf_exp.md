@@ -88,6 +88,74 @@ The redeemer receives **200 ASSET** for 100 shares. The fair amount at PPS 1 eth
 
 Include a nonce in the signed payload and increment it when the signature is accepted. A repeated submission then recovers a different signer and reverts.
 
+## Fix
+
+**Sign the PPS update over chain id, oracle address and a nonce, and consume the nonce.**
+`update` now hashes `block.chainid`, `address(this)` and the oracle's `nonce` together with the
+price fields, and increments `nonce` when it accepts a signature. The new `nonce` variable is
+appended after `uses`, so the existing slots and the external interface are unchanged. This is
+the fix Superform shipped in `ECDSAPPSOracle`
+([EIP-712 domain, commit 6f736c8](https://github.com/superform-xyz/v2-periphery/commit/6f736c8188e1ec96591d7abd8ae90487118f5188),
+[nonce, commit 46d3988](https://github.com/superform-xyz/v2-periphery/commit/46d3988f36acf59711391e4a8fc887b17525ef61)).
+
+```diff
+     uint256 public uses;
++    uint256 public nonce; // FIX: consumed by every accepted signature
+ 
+     ) external {
+-        bytes32 messageHash = keccak256(abi.encodePacked(strategy, price, stdev, validator, totalValidators, timestamp));
++        bytes32 messageHash = keccak256(
++            abi.encodePacked(block.chainid, address(this), strategy, price, stdev, validator, totalValidators, timestamp, nonce)
++        );
+         bytes32 ethSigned = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", messageHash));
+         address recovered = ecrecover(ethSigned, v, r, s);
+         require(recovered == signer, "signer");
+-        // @> VULN: nothing consumes a nonce, so this same signature sets the price again
++        // FIX: the digest binds chain id, oracle and nonce, and the nonce is consumed
+         require(recovered == validator, "validator");
+         uses += 1;
++        nonce += 1;
+         pps = price;
+```
+
+**Why it stops the exploit.** The replay works because the second submission hashes to the same
+digest as the first. With the nonce in the digest, the first accepted update moves `nonce` from
+0 to 1, so the same `v`, `r` and `s` checked again recover some other address and
+`require(recovered == signer)` reverts. In the PoC's own run the precomputed signature was made
+over the price fields alone, so the patched oracle already rejects its first use: `run()` reverts
+with `signer`, PPS stays at 1 ether and the redeemer gets 0 ASSET. With a signature made for the
+patched oracle at nonce 0, the first use sets PPS to 2 ether, the replay after the fresh 1 ether
+price reverts, and the 100-share redeem pays the fair 100 ASSET instead of 200. Binding the chain
+id and the oracle's address also stops the same signature being used on another oracle or chain.
+
+**Provenance.** Spearbit's recommendation (finding 5.2.4) was to append `nonces++` to the signed
+payload and to sign over `_domainSeparatorV4()` so that `block.chainid` and `address(this)` are
+covered. Superform shipped both in `ECDSAPPSOracle`: an EIP-712 digest with that domain, and a
+nonce in the struct hash incremented after validation, later refined to a nonce per strategy. The
+PoC's oracle uses an `eth_sign`-style digest and a single validator, so the patch puts the same
+three values into its packed hash instead of importing OpenZeppelin's `EIP712`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol](patch/src/test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol);
+[test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf_patch.sol](test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf_patch.sol)
+runs the same `Exploit` against it and signs fresh updates with the validator's key.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_use_pays_the_stale_price` (control, original code) | PASS: signature used twice, PPS stuck at 2 ether, redeem pays 200 ASSET, off by 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `signer`; PPS 1 ether, no nonce consumed, redeemer paid 0 |
+| `test_patched_replayOfValidSignatureRejected` (replay of a valid patched signature) | PASS: first use sets PPS 2 ether and nonce 1; the replay reverts with `signer`; redeem pays 100 ASSET |
+| `test_patched_sequentialSignedUpdatesWork` (functionality) | PASS: updates at nonce 0 and 1 accepted, PPS 1.5 ether, redeem pays 150 ASSET |
+| `test_patched_signatureBoundToOracle` (functionality) | PASS: a signature for one oracle reverts on another and is accepted by its own |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the new message hash, the digest
+the precomputed signature no longer matches.
+
 ## Sources
 
 - [AuditVault finding 63079](https://github.com/Auditware/AuditVault/blob/main/findings/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.md)

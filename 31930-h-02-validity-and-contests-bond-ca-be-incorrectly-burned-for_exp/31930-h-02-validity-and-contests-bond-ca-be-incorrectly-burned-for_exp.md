@@ -185,6 +185,88 @@ sequenceDiagram
   "confirmed correct" by a guardian still loses their bond, undermining the
   bond-based security model the protocol relies on.
 
+## Fix
+
+**Let the guardian's proof pay back the validity bond of the prover it confirms.** When a
+guardian (top-tier) proof re-proves a parent that already has a prover on record,
+`TaikoL1.proveBlock()` now transfers that prover's `validityBond` back to them before the record
+is overwritten. One internal constant (`TIER_GUARDIAN`) is added; the storage layout, the
+external interface and `verifyBlock()` are unchanged.
+
+```diff
+     MockTko public tko;
+     uint96 public constant LIVENESS_BOND = 1 ether;
++    uint16 internal constant TIER_GUARDIAN = 1000; // top tier (as in the Exploit)
+ 
+         // New prover posts their tier's validity bond.
+         tko.transferFrom(msg.sender, address(this), tierValidityBond);
+ 
+-        // @> VULN (LibProving.sol L387-392): the transition record is
+-        // overwritten UNCONDITIONALLY with the new prover/tier/bond. Whatever
+-        // validityBond amount the PREVIOUS prover posted is simply dropped
+-        // from `_ts` here — it stays locked in this contract's balance with
+-        // no mapping back to the previous prover, even though their proof
+-        // might be the one that is ultimately verified correct later.
++        // FIX (C4 2024-03-taiko #266): a guardian (top-tier) proof of this
++        // parent confirms the transition already on record, so the guardian
++        // path pays the recorded prover's validity bond back before the record
++        // is overwritten, instead of silently dropping that prover's claim.
++        if (tier == TIER_GUARDIAN && _ts.prover != address(0)) {
++            tko.transfer(_ts.prover, _ts.validityBond);
++        }
+         _ts.validityBond = tierValidityBond;
+         _ts.contestBond = 1;
+         _ts.contester = address(0);
+         _ts.prover = msg.sender;
+         _ts.tier = tier;
+-        // FIX: before overwriting, if the transition hash is unchanged (i.e. a
+-        // guardian is merely re-confirming the SAME transition rather than
+-        // proving a genuinely different one), refund the previous prover's
+-        // validityBond to the previous prover instead of discarding the claim.
+     }
+```
+
+**Why it stops the exploit.** The bond was lost at the guardian's re-prove: the overwrite set
+the record to `(prover = Guardian, validityBond = 0)` and nothing remembered Bob's 1000 TKO. With
+the fix, that same guardian call first sends the recorded 1000 TKO back to Bob, and only then
+writes the guardian into the record. `verifyBlock()` then pays the guardian the 1 TKO liveness
+bond, Bob holds his 1000 TKO again and TaikoL1 ends with 0. The PoC's `run()` requires Bob's
+balance to be 0 at the end, so on the patched code it reverts with
+`harm: bob permanently lost his validity bond`.
+
+**Provenance.** The fix follows the recommendation of the Code4rena finding
+([2024-03-taiko #266](https://github.com/code-423n4/2024-03-taiko-findings/issues/266)): let the
+guardian pay back validity and contest bonds in the same way it already pays back liveness bonds.
+Taiko acknowledged the issue and said the behaviour is by design, with the Taiko Foundation
+compensating affected provers off-protocol; the issue links no in-protocol fix. In the
+recommendation the guardian names the bonds to refund in `_proof.data`. This reduction keeps one
+transition per parent and its `proveBlock()` takes no proof data, so the guardian's re-prove is
+itself the confirmation of the transition on record, and the patch refunds the recorded prover on
+a guardian proof. A non-guardian override still replaces the record as before (in the real
+protocol that is the path where a wrong transition is slashed). The recommendation's second part,
+not paying the overridden bond to the guardian as a reward in `_overrideWithHigherProof()`, has
+no counterpart here because the reduction pays no override rewards.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol](patch/src/test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol);
+[test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for_patch.sol](test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bobLosesValidityBond_forTheCorrectTransition` (control, original code) | PASS: Bob ends with 0 TKO, the guardian with 1 TKO, 1000 TKO frozen in TaikoL1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm: bob permanently lost his validity bond`; the same three steps driven directly leave Bob with 1000 TKO, the guardian with 1 TKO and TaikoL1 with 0 |
+| `test_patched_soloProveAndVerifyRefundsProver` (functionality) | PASS: a single proof and verification still refunds the 1000 TKO bond plus the 1 TKO liveness bond |
+| `test_patched_nonGuardianOverrideUnchanged` (functionality) | PASS: a tier-200 override by another prover still replaces the record and is paid its 2000 TKO bond plus the liveness bond |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed TaikoL1. "Go to the fix" stops on the transfer that returns Bob's
+1000 TKO during the guardian's re-prove.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.md

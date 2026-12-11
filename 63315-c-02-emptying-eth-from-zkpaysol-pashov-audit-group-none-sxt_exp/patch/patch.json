@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse the native token as a query payment asset",
+  "summary": "`isSupported()` now returns false for `NATIVE_ADDRESS` with `PaymentType.Query`, and `handleQueryPayment()` loses its NATIVE branch, so a query is only ever credited with the ERC20 tokens that actually arrived. A zero-ETH `query(NATIVE, 10 ETH)` reverts instead of booking a 10 ETH refundable payment.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spaceandtimefdn/sxt-zkpay-contracts/blob/2cf3198c05d6772fbe584d82b264b45919734f42/src/libraries/AssetManagement.sol#L153-L243",
+    "note": "Pashov recommended `require(asset != NATIVE_ADDRESS)` in `ZKPay.query()`. The post-audit ZKPay source (v0.16.1, the first public import after the fixes review) instead makes `AssetManagement.isSupported()` return false for the native token on query payments and drops the NATIVE branch from `handleQueryPayment()`, so native queries revert with `AssetIsNotSupportedForThisMethod`. The fixes-review commit named in the report is not in the public history; the patch applies the change as it appears in v0.16.1 to the PoC's ZKPay."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63315-c-02-emptying-eth-from-zkpaysol-pashov-audit-group-none-sxt.sol",
+      "patched": "patch/src/test/63315-c-02-emptying-eth-from-zkpaysol-pashov-audit-group-none-sxt.sol"
+    }
+  ],
+  "test": "test/63315-c-02-emptying-eth-from-zkpaysol-pashov-audit-group-none-sxt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AssetIsNotSupportedForThisMethod",
+    "label": "Reverts with AssetIsNotSupportedForThisMethod: no query is credited, nothing is withdrawn, ZKPay keeps the 10 ETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 82,
+    "title": "Fix: the support check now refuses NATIVE",
+    "text": "`handleQueryPayment()` asks `isSupported(NATIVE, Query)` first. With the fix (line 58) that answer is false for the native token: `query()` is for ERC20 payments only, so the attacker's 10 ETH query with zero ETH attached is rejected before anything is credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same attack: a 10 ETH NATIVE query with 0 ETH attached",
+      "text": "run() starts as before: it parks 10 ETH of honest funds in ZKPay, then calls `query(NATIVE, 10 ETH)` with `msg.value = 0`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "ZKPay takes the payment request",
+      "text": "`query()` hands `NATIVE_ADDRESS` and `tokenAmount` = 10 ETH to `handleQueryPayment()`. Nothing about the call has changed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Fix: NATIVE is not a query payment asset",
+      "text": "`isSupported()` now returns false for the native token on a query payment (patched line 58). In the vulnerable run it returned true and the NATIVE branch credited 10 ETH that never arrived; that branch no longer exists."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The query reverts, the run unwinds",
+      "text": "`handleQueryPayment()` reverts with `AssetIsNotSupportedForThisMethod`. No escrow is booked, so there is nothing to cancel: `run()` reverts as a whole and ZKPay's 10 ETH stays put."
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+--- a/test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol
++++ b/test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol
+@@ -54,14 +54,15 @@
+         asset.transferFrom(msg.sender, address(this), yieldAmount);
+     }
+ 
+-    /// @dev The missing update. Not called from run().
+-    function updateSharePrice() external {
++    /// @dev Re-derives the index from the current backing. FIX: now run before every share conversion.
++    function updateSharePrice() public {
+         uint256 assets = asset.balanceOf(address(this));
+         if (nETHMinted == 0 || assets == 0) return;
+-        sharePrice = nETHMinted * BASE_POINT / assets;
++        sharePrice = (nETHMinted * BASE_POINT + assets - 1) / assets; // FIX: round up so payouts never exceed the backing
+     }
+ 
+     function _depositETH(address receiver, uint256 _value) internal {
++        updateSharePrice(); // FIX: price the deposit with the yield already counted
+         uint256 nETHShares = (sharePrice * _value) / BASE_POINT; // @> VULN: deposit mints shares from the stale sharePrice
+         ethDeposited += _value;
+         nETHMinted += nETHShares;
+@@ -75,6 +76,7 @@
+ 
+     function messageReceivedL2(uint256 _id, address _receiver, uint256 _value) external {
+         if (_id == 3) {
++            updateSharePrice(); // FIX: price the withdrawal with the yield already counted
+             uint256 _valueUSDCWithdraw = _value * BASE_POINT / sharePrice; // @> VULN: withdrawal pays the stale share price
+             _withdrawFunds(_receiver, _value, _valueUSDCWithdraw);
+         } else {

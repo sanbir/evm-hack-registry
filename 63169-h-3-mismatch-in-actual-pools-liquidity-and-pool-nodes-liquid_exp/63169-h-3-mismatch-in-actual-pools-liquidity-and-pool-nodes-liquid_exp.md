@@ -87,6 +87,63 @@ flowchart TD
 
 Inconsistent fee/liquidity accounting; residual balances in facets; failed maker/taker/remove operations for ranges touching the mismatched node. Critical for any protocol path that trusts node state to match the underlying pool.
 
+## Fix
+
+**Settle the same right leaf that modify marks: `treeTick(highTick) - 1`.** The settle walk
+(`PoolWalker.settle`, inlined in the PoC as `WalkerHost._settle`) now indexes the exclusive
+`highTick` as `treeTick(highTick) - 1`, the leaf `WalkerLib.modify` marks dirty. Only that line
+and the comments around it change; storage layout and interface are unchanged. This is the fix
+Ammplify shipped ([AmmplifyPublic commit 5298c90](https://github.com/itos-finance/AmmplifyPublic/commit/5298c902c523c3e22eac8ccc37bb4f3ddad37221)).
+
+```diff
+-    /// @notice Inlined PoolWalker.settle — WRONG high index (off-by-one vs WalkerLib.modify)
++    /// @notice Inlined PoolWalker.settle — same high index as WalkerLib.modify
+     function _settle(PoolInfo memory pInfo, int24 lowTick, int24 highTick) private {
+         uint24 low = PoolLib.treeTick(pInfo, lowTick);
+-        // FIX: uint24 high = PoolLib.treeTick(pInfo, highTick) - 1;
+-        uint24 high = PoolLib.treeTick(pInfo, highTick); // @> VULN: high uses treeTick(highTick) without -1 — different route than WalkerLib.modify; skips correct right node
++        // highTick is exclusive: its last leaf is treeTick(highTick) - 1, as in WalkerLib.modify.
++        uint24 high = PoolLib.treeTick(pInfo, highTick) - 1; // FIX: walk the same route modify marked dirty
+         Route memory route = RouteImpl.make(pInfo.treeWidth, low, high);
+ 
+-        // Settle dirty nodes on THIS (wrong) route into the actual pool.
++        // Settle dirty nodes on the route modify marked into the actual pool.
+         _settleNode(pInfo, route.leftBase);
+         _settleNode(pInfo, route.rightBase);
+     }
+```
+
+**Why it stops the exploit.** For the maker on `[-150, 150)`, `modify` marks the left leaf 17 and
+the right leaf 46 (ticks `[140, 150)`) with net `1e18`. The vulnerable settle walked leaf 47
+(`[150, 160)`), which nothing had marked, so leaf 46 was never minted into the pool. With the
+fix settle walks leaf 46 and mints `1e18` on `[140, 150)`: node and pool agree. The PoC's
+`require(poolLiqRight != nodeLiqRight)` then reverts with `mismatch: pool != node`, and a later
+maker, taker or removal on that range finds the position it expects.
+
+**Provenance.** Sherlock records the fix as itos-finance/Ammplify PR #14 (a private repository).
+The public mirror carries it as [commit 1749b64](https://github.com/itos-finance/AmmplifyPublic/commit/1749b648a451d6c8ca5d13f1be994c31340a3a77)
+(`RouteImpl.make(pInfo.treeWidth, low, high - 1)`), restyled in commit 5298c90 to
+`uint24 high = pInfo.treeTick(highTick) - 1;`, which is also the audit's recommended mitigation.
+The patch applies that line to the PoC's settle.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol](patch/src/test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol);
+[test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid_patch.sol](test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrongSettleRouteMismatchesLiquidity` (control, original code) | PASS: right node net `1e18`, pool liquidity on `[140, 150)` 0, the follow-up op fails |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `mismatch: pool != node`; settled again, the pool holds `1e18` on `[140, 150)` and nothing on `[150, 160)` |
+| `test_patched_settleMatchesNodeAccounting` (functionality) | PASS: two makers on disjoint ranges; left and right pool positions equal the node net (`1e18`, `2e18`), no node left dirty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed settle. "Go to the fix" stops on the corrected `high` index.
+
 ## Sources
 
 - [AuditVault finding #63169](https://github.com/Auditware/AuditVault/blob/main/findings/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.md)

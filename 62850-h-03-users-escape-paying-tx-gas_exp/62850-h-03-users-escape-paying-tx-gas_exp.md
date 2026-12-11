@@ -68,6 +68,58 @@ flowchart LR
 
 Track a reserved/pending amount per user, block or cap withdrawals while it is nonzero, and clear the reservation atomically only when repayment succeeds. For cross-chain settlement, reserve before execution.
 
+## Fix
+
+**Keep unpaid sponsored gas reserved in the GasTank balance.** `withdraw` now lets a user take
+only the part of the balance not owed for sponsored operations, `balances - unpaid` (0 when the
+debt exceeds the balance). Nothing else changes: same storage layout, same functions, same
+revert string. This is the fix Etherspot shipped in the fixes-review commit
+([`GasTankPaymaster.sol` at 4d4babe](https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/paymaster/GasTankPaymaster.sol)),
+applied to the PoC's model.
+
+```diff
+     function withdraw(uint256 amount) external {
+-        require(balances[msg.sender] >= amount, "insufficient");
+-        // @> VULN: withdrawal ignores unpaid sponsored transactions.
++        uint256 available = balances[msg.sender] > unpaid[msg.sender] ? balances[msg.sender] - unpaid[msg.sender] : 0;
++        require(available >= amount, "insufficient"); // FIX: unpaid sponsored gas stays reserved
+         balances[msg.sender] -= amount;
+     }
+```
+
+**Why it stops the exploit.** The attack is a withdrawal of the full 100 units after `postOp`
+has recorded 80 units of gas owed and before the repayment runs. With the fix only
+100 - 80 = 20 units are free, so `withdraw(100)` reverts with `insufficient` and the run is
+rolled back: the tank keeps the user's 100 units, enough to collect the 80 owed. The user can
+still withdraw the free 20, and everything once nothing is owed.
+
+**Provenance.** Shieldify recommended a per-user `isWithdrawPaused` flag set in `_postOp` and
+cleared in `repaySponsoredTransaction`. Etherspot implemented a finer version: a
+`reservedForRepayment` mapping that `_postOp` increases by the actual token cost,
+`gasTankWithdraw` subtracts from the balance before its check, and `repaySponsoredTransaction`
+reduces. The PoC's `GasTank` already records the owed amount in `unpaid`, so the patch adds the
+withdrawal check against it. The model has no repayment function, so there is no reservation to
+release.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62850-h-03-users-escape-paying-tx-gas.sol](patch/src/test/62850-h-03-users-escape-paying-tx-gas.sol);
+[test/62850-h-03-users-escape-paying-tx-gas_patch.sol](test/62850-h-03-users-escape-paying-tx-gas_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_user_withdraws_before_async_gas_repayment` (control, original code) | PASS: balance 100 to 0 while `unpaid` stays 80 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `insufficient`; replayed step by step, the balance stays 100 against 80 owed |
+| `test_patched_withdrawUnreservedBalance` (withdrawals still work) | PASS: full withdrawal with no debt; with 80 owed, 20 withdrawable and then 1 more rejected; a 50 top-up withdrawable; debt above balance allows nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `GasTank`. "Go to the fix" stops on the `withdraw(100)` call that
+now reverts.
+
 ## How to reproduce
 
 ```bash

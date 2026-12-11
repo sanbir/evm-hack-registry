@@ -1,0 +1,13 @@
+--- a/test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol
++++ b/test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol
+@@ -79,8 +79,8 @@
+     }
+ 
+     function _getBaseWeight(address account) internal view virtual returns (uint256) {
+-        // @> VULN: base weight is the gauge weight, not account's stake, so every staker is weighted the same
+-        return IGaugeController(controller).getGaugeWeight(address(this));
++        // FIX: the base weight is the account's own stake, the unit rewardPerToken is divided by
++        return stakeOf[account];
+     }
+ 
+     function calculateBoost(uint256 veBalance, uint256 totalVeSupply) internal pure returns (uint256) {

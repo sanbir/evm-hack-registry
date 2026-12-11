@@ -1,0 +1,44 @@
+--- a/test/63176-h-10-takers-can-pay-significantly-less-fees-with-makers-losi.sol
++++ b/test/63176-h-10-takers-can-pay-significantly-less-fees-with-makers-losi.sol
+@@ -29,32 +29,32 @@
+     uint256 public correctTotalX;
+     uint256 public correctColXPaid;
+ 
+-    /// @dev Record taker borrow on a node (only updates that node's subtreeBorrowed).
++    /// @dev Record taker borrow on a node's own borrow, then roll the subtree sums up.
+     function addTakerBorrow(bool onParent, uint256 xBorrow, uint256 yBorrow, uint256 tLiq) external {
+         if (onParent) {
+             parent.tLiq += tLiq;
+-            // Source: Liq.sol — only node's own borrow
+-            parent.subtreeBorrowedX += xBorrow;
+-            parent.subtreeBorrowedY += yBorrow;
+             parent.ownBorrowedX += xBorrow;
+             parent.ownBorrowedY += yBorrow;
+         } else {
+             child.tLiq += tLiq;
+-            child.subtreeBorrowedX += xBorrow;
+-            child.subtreeBorrowedY += yBorrow;
+             child.ownBorrowedX += xBorrow;
+             child.ownBorrowedY += yBorrow;
+         }
++        // FIX: walk up like subtreeTLiq: leaf = own borrow, parent = own + children's subtree
++        child.subtreeBorrowedX = child.ownBorrowedX;
++        child.subtreeBorrowedY = child.ownBorrowedY;
++        parent.subtreeBorrowedX = parent.ownBorrowedX + child.subtreeBorrowedX;
++        parent.subtreeBorrowedY = parent.ownBorrowedY + child.subtreeBorrowedY;
+     }
+ 
+-    /// @notice Charge fees on parent update — uses non-propagated subtreeBorrowed.
++    /// @notice Charge fees on parent update — subtreeBorrowed now includes the child.
+     function chargeFeesOnParent(uint256 takerRateX64) external returns (uint256 colXPaid) {
+         // prefix borrows omitted (0) for clarity
+         uint256 totalXBorrows = 0;
+         uint256 totalYBorrows = 0;
+         // Source: Fee.sol fee charge
+-        // FIX: totalXBorrows += parent.ownBorrowedX + child.subtreeBorrowedX (propagate)
+-        totalXBorrows += parent.subtreeBorrowedX; // @> VULN: subtreeBorrowedX is node-only — children's borrows ignored when charging at parent
++        // FIX: parent.subtreeBorrowedX == parent.ownBorrowedX + child.subtreeBorrowedX (rolled up above)
++        totalXBorrows += parent.subtreeBorrowedX; // true subtree sum: the child's borrows are charged too
+         totalYBorrows += parent.subtreeBorrowedY;
+         lastTotalX = totalXBorrows;
+         colXPaid = (totalXBorrows * takerRateX64) >> 64;

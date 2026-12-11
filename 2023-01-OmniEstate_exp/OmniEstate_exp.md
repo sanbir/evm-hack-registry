@@ -473,6 +473,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject unknown staking durations and stop reusing the last staker's reward.** `invest()` gets
+an `else` branch on its existing `end_date` if-chain that reverts with `invalid duration`, and
+`_Check_reward()` sets `total_percent` to 0 before computing, so a stake that matches no reward
+tier earns nothing instead of the previous staker's leftover. This is remediation item 1 above and
+the core of item 2 (no stale value can be returned), in their smallest form: rather than moving
+`total_percent` into memory or reverting when no tier matches, the existing storage variable is
+cleared, so small honest stakes still work and earn 0. No storage layout, constructor or
+interface change.
+
+```diff
+         } else if (end_date == 24) {
+             end_staking[msg.sender] = block.timestamp + 730 days;
+             duration[msg.sender] = 24;
++        } else {
++            revert("invalid duration");
+         }
+         //calculate reward tokens  for further use
+         uint256 check_reward = _Check_reward(duration[msg.sender], qty_ort) /
+```
+
+```diff
+     function _Check_reward(uint256 durations, uint256 balance)
+         internal
+         returns (uint256)
+     {
++        total_percent = 0;
+         total_percent2 = balance / 1 ether;
+         //if user stakes token for 3 months
+         if (durations == 3) {
+```
+
+**Why it stops the exploit.** The attack calls `invest(0, 1)`: `end_date = 0` matches none of the
+3/6/12/24 branches, so the original code stores a stake with `end_staking = 0` (withdrawable at
+once) and a reward equal to the stale `total_percent` of 6,000 ORT. With the patch that call
+reverts with `invalid duration`, which unwinds the whole attack: no stake is created, no ORT is
+minted, and the attacker ends with 0 WBNB of profit instead of 1.120132465266157761 WBNB from a
+1 WBNB seed. The second line closes the other way into the stale value: on the original code even
+a valid `invest(3, 1)` records the stale 6,000 ORT reward (claimable after the 90-day lock); with
+the patch it records 0.
+
+**Provenance.** [BlockSec's alert](https://twitter.com/BlockSecTeam/status/1615232012834705408)
+(linked from the DeFiHackLabs entry, which labels the cause "No Input Parameter Check") attributes
+the exploit to `invest()` not validating `end_date`. OmniEstate shipped no code fix: the proxy's
+EIP-1967 implementation slot on BSC still points at the same `StakingPool` (`0x26bc12…`). The
+code fix is therefore ours: the input check removes the named cause, and resetting the
+`total_percent` scratchpad removes the stale-reward half, which an input check alone would leave
+open. One correction to the walkthrough table above: in step 3a, `changeClaimed` is `false` when
+`_claim` runs, not `true`; `invest` stores `true`, `_withdraw` sets it back to `false`, and
+`_claim` requires `false`.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/staking/StakingPool.sol](patch/src/contracts/staking/StakingPool.sol)) is
+compiled with the on-chain implementation's exact compiler settings (v0.8.10, optimizer 999,999
+runs) and etched over the implementation at the fork block
+([patch/runtime/](patch/runtime/0x26bc1245b8476086e85553e60ee5e3e59fed9be0.hex)), which the
+`OmniStakingPool` proxy delegatecalls into. [test/OmniEstate_patch.sol](test/OmniEstate_patch.sol)
+runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-OmniEstate_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_dustStakeMintsStaleReward` (control, original code) | PASS: 6,000 ORT minted for a 1-wei stake; attacker ends with 1.120132465266157761 WBNB |
+| `test_vulnerable_validDurationDustStakeInheritsStaleReward` (control, original code) | PASS: `invest(3, 1)` records a 6,000 ORT reward |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `invalid duration`; attacker 0 WBNB, ORT supply and the pair's WBNB unchanged, no stake created |
+| `test_patched_threeMonthStakeEarnsTierReward` (functionality) | PASS: a 20,000 ORT 3-month stake records 120 ORT (0.6%), is locked until day 90, then returns 20,120 ORT |
+| `test_patched_belowTierStakeGetsNoStaleReward` (functionality) | PASS: `invest(3, 1)` records 0 reward; the 1 wei principal is withdrawable after the lock |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `StakingPool`. "Go to the fix" jumps to the new `else` branch in
+`invest()`, where `invest(0, 1)` now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs **fully offline** against the bundled `anvil_state.json`; `foundry.toml` does not

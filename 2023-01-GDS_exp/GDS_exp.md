@@ -434,6 +434,100 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay LP mining on LP staked in the token, not on the wallet balance read at settlement.**
+`_settlementLpMining()` sizes the reward by a new `stakedLp[_from]` instead of
+`IERC20(gdsUsdtPair).balanceOf(_from)`. LP enters and leaves that balance only through two new
+functions, `stakeLp()` and `unstakeLp()`, which escrow the LP in the token contract and settle
+before and after the change. The new mapping is appended after the last state variable, so the
+storage layout is unchanged. Nothing else changes.
+
+```diff
+     address private _admin;
+-    
++    mapping(address => uint256) public stakedLp;
+ 
+     function _settlementLpMining(address _from)internal {
+-        uint256 _lpTokenBalance = IERC20(gdsUsdtPair).balanceOf(_from);
++        uint256 _lpTokenBalance = stakedLp[_from];
+         uint256 _lpTokenTotalSupply = IERC20(gdsUsdtPair).totalSupply();
+ 
++    // LP mining pays on LP staked in this contract, not on the pair balance read at
++    // settlement: staked LP cannot be flash-loaned in for one call, nor counted for
++    // several accounts at once.
++    function stakeLp(uint256 _amount) public virtual returns(bool){
++        _refreshEpoch();
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        require(IERC20(gdsUsdtPair).transferFrom(msg.sender,address(this),_amount),"stake error");
++        stakedLp[msg.sender] += _amount;
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        return true;
++    }
++
++    function unstakeLp(uint256 _amount) public virtual returns(bool){
++        _refreshEpoch();
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        stakedLp[msg.sender] -= _amount;
++        if(stakedLp[msg.sender] == 0){
++            lastEpoch[msg.sender] = 0;
++        }
++        require(IERC20(gdsUsdtPair).transfer(msg.sender,_amount),"unstake error");
++        return true;
++    }
+```
+
+**Why it stops the exploit.** The profit comes from LP mining, not from the swaps. Every
+`ClaimReward` clone is registered for LP mining while it briefly holds the attacker's LP
+(`transferToken()`), and after the epoch rolls over each clone's `withdraw()` settles while it
+holds the whole LP position, including the LP minted from flash-loaned USDT. The original
+settlement read that balance, so all 100 clones were paid for the same LP: 18,952,809.94 GDS left
+`lpPoolContract` in the control run (the first clone alone received 194,989.92 GDS in [output.txt](output.txt)). With
+the fix the clones have staked nothing, so they earn nothing. Without that GDS to sell, the
+attacker cannot repay the Saddle flash loan and the transaction reverts with
+`BEP20: transfer amount exceeds balance`.
+
+**Provenance.** Derived. No post-incident GDS code fix was found, and the PeckShield/BlockSec alerts
+cited below could not be retrieved (X requires a login). The root cause is taken from the verified
+source and the trace: the `Reward` events with type 4 (LP mining) emitted inside each clone's
+`withdraw()` carry the payout. This differs from the root cause given above, which blames the spot
+price in `pureUsdtToToken()`: that quote only sets how much GDS each clone burns to `dead` during
+registration, and the fix does not need to touch it. Escrowing the LP (the MasterChef pattern) is
+the standard way to make a reward follow LP that cannot be moved between accounts or borrowed for
+one call. LP that a holder already had in the wallet earns nothing until it is staked.
+
+**Verified with Foundry.** The patched source ([patch/src/GDS.sol](patch/src/GDS.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over the
+live `GDSToken` at the fork block
+([patch/runtime/](patch/runtime/0xc1bb12560468fb255a8e8431bdf883cc4cb3d278.hex)).
+[test/GDS_patch.sol](test/GDS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-GDS_exp --match-path test/GDS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_lpMiningDrainsUsdt` (control, original code) | PASS: attacker ends with 219,748.32 USDT from a 50 BNB seed; 18,952,809.94 GDS of LP mining paid; pair USDT 290,370.25 → 81,247.65 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the flash-loan leg reverts with `BEP20: transfer amount exceeds balance`; attacker USDT 0, pair USDT (302,647.86) and the LP reward pool unchanged |
+| `test_patched_stakedLpEarnsMining` (LP mining still works) | PASS: 34,450.18 staked LP earns 8,280.31 GDS, exactly its pro-rata share of the elapsed epochs; LP only held in a wallet earns nothing; `unstakeLp` returns the LP |
+
+The PoC's own `testExploit` fails on the offline fork with a `CreateCollision` (the state already
+has code at one of the test contract's CREATE addresses), with or without the patch; the control
+test above deploys the same attack with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `GDSToken`. "Go to the fix" stops at the first clone's `withdraw()`
+settlement, where `stakedLp` is 0 and no reward is paid.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline against the bundled `anvil_state.json`. The shared harness boots a local

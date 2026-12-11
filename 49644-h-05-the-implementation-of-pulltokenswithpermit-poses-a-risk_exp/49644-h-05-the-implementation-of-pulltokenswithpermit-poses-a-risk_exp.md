@@ -75,6 +75,69 @@ The victim loses 1000 BAKER. The attacker EOA receives the full amount. The vict
 
 Do not expose a free-standing pull. Bind the permit to the caller's action, or require `msg.sender == owner`, and move the tokens straight into the user's deposit in the same call so they are never a bare router balance.
 
+## Fix
+
+**Remove the permit-based pull from the router.** `VaultRouter.pullTokensWithPermit` is deleted.
+This is the fix BakerFi shipped ([PR-23](https://github.com/baker-fi/bakerfi-contracts/pull/23)):
+the router's `PULL_TOKEN_WITH_PERMIT` command, its handler and the `UsePermitTransfers` mixin were
+removed. Nothing else in the router changes: `sweepTokens`, `deposit` and the storage layout (the
+now unused `pulls` slot stays) are as before.
+
+```diff
+-    function pullTokensWithPermit(address owner, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s)
+-        external
+-    {
+-        pulls = amount;
+-        token.permit(owner, address(this), amount, deadline, v, r, s);
+-        bool ok = token.transferFrom(owner, address(this), amount); // @> VULN: any caller spends the owner's permit and pulls the tokens
+-        require(ok, "pull");
+-    }
++    // FIX: pullTokensWithPermit is removed. A permit signature does not name the caller,
++    // so the router no longer spends one on anybody's behalf.
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `pullTokensWithPermit` calldata. It
+goes through a one-function interface, because the patched router no longer declares that function:
+
+```diff
+-        router.pullTokensWithPermit(VICTIM, AMOUNT, DEADLINE, V, R, S);
++        IVaultRouterV1(address(router)).pullTokensWithPermit(VICTIM, AMOUNT, DEADLINE, V, R, S);
+```
+
+**Why it stops the exploit.** The attack needs the router to apply the victim's permit and pull the
+1000 BAKER for whoever submits the signature, so that `sweepTokens` can hand them to the attacker.
+With the fix, the router has no function for that selector and no fallback. The pull reverts with
+empty data and `run()` reverts with it: the permit is never applied (the victim's nonce stays 0),
+the victim keeps 1000 BAKER, the router holds 0 and the attacker ends with 0. A signature submitted
+straight to the token's `permit` only sets an allowance that no router function spends.
+
+**Provenance.** The Code4rena finding gave no code change, only that the router is not suitable
+for permit-based token input. BakerFi removed the permit command (merge commit
+[67f943e](https://github.com/baker-fi/bakerfi-contracts/commit/67f943e05baf38da14a9def43348ea768cf89dc4)),
+and the mitigation review confirmed it. In this PoC the router's external `pullTokensWithPermit`
+stands in for that command, so the patch deletes it. The Remediation above also suggests
+requiring `msg.sender == owner`; that would stop the theft but not the griefing, because anyone can
+still front-run the signature on the token itself and burn the victim's nonce.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk.sol](patch/src/test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk.sol);
+[test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk_patch.sol](test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_frontrun_permit_steals_1000` (control, original code) | PASS: attacker EOA ends with 1000 BAKER, victim with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; victim keeps 1000 BAKER, router and attacker hold 0, victim nonce 0 |
+| `test_patched_leakedPermitCannotMoveFunds` | PASS: the attacker applies the signature on the token directly, the old pull call fails, `sweepTokens` finds 0; victim keeps 1000 |
+| `test_patched_depositAndSweepStillWork` | PASS: tokens sent to the router are credited as 1000 shares by `deposit()`; `sweepTokens` returns a stray 1000 to its sender |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the permit pull, which now reverts.
+
 ## How to reproduce
 
 ```bash

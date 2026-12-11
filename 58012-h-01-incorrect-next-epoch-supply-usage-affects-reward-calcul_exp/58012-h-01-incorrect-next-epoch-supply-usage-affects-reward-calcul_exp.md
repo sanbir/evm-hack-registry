@@ -88,6 +88,59 @@ The voter who held the whole epoch supply is underpaid by **900 KITTEN**. The sa
 
 Pass `_nextEpochStart + DURATION - 1` to `getPriorSupplyIndex`.
 
+## Fix
+
+**Look up the epoch's supply at its last second, not at the next epoch's start.** `_supplyAt`
+passes `_nextEpochStart + DURATION - 1` to `getPriorSupplyIndex`. That one argument is the only
+change: the storage layout, the interface and `getPriorSupplyIndex` itself are as before.
+
+```diff
+     function _supplyAt(uint256 _nextEpochStart) internal view virtual returns (uint256) {
+         Prev memory _prev;
+-        // @> VULN: _nextEpochStart + DURATION is the next epoch, not the one being paid
+-        _prev._prevSupply = supplyCheckpoints[getPriorSupplyIndex(_nextEpochStart + DURATION)].supply;
++        // FIX: look up the last second of the epoch being paid, before the next epoch starts
++        _prev._prevSupply = supplyCheckpoints[getPriorSupplyIndex(_nextEpochStart + DURATION - 1)].supply;
+         return _prev._prevSupply;
+     }
+```
+
+**Why it stops the exploit.** The underpayment comes from the checkpoint written at the first
+second of the next epoch (supply 1,000) being used for the epoch that just ended. With the fix the
+lookup timestamp is one second earlier, so it stops on the epoch's own checkpoint (supply 100) and
+`earned` is `100 * 1,000 / 100 = 1,000`. The run's check that it was paid the short 100
+(`require(paid == BUGGY_PAY)`) reverts with `paid 100` and the run is rolled back. Replaying the
+same state on the patched bribe pays the voter the whole 1,000 KITTEN and leaves 0 in the bribe
+(900 on the original code). Checkpoints inside the epoch, including one in its last second, still
+count.
+
+**Provenance.** Pashov Audit Group's recommendation (H-01): use `_nextEpochStart + DURATION - 1`.
+The report gives no status or fix commit for this finding, and the KittenSwap repository it
+reviewed is not public. Velodrome, whose V1 bribe the line comes from (Spearbit Velodrome review
+5.1.1), fixed the same boundary in V2: `Reward.earned` reads
+`supplyAt(_currTs + DURATION - 1)` in
+[velodrome-finance/contracts](https://github.com/velodrome-finance/contracts/blob/main/contracts/rewards/Reward.sol).
+The PoC's separate `ExternalBribeFixed` control contract is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol](patch/src/test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol);
+[test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul_patch.sol](test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_next_epoch_supply_underpays` (control, original code) | PASS: lookup hits checkpoint 1, voter paid 100, 900 KITTEN stays in the bribe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid 100`; replaying the same state pays the voter 1,000 and leaves 0 in the bribe |
+| `test_patched_supplyWithinEpochStillCounts` (functionality) | PASS: mid-epoch (200) and last-second (400) checkpoints count, pay 500 then 250; the boundary 1,000 checkpoint is excluded and prices the next epoch (100) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bribe. "Go to the fix" stops on the supply lookup that now reads the
+epoch's last second.
+
 ## Sources
 
 - [AuditVault finding 58012](https://github.com/Auditware/AuditVault/blob/main/findings/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.md)

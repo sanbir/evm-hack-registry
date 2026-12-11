@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the sUSDe median over the Curve EMA prices and the TWAP only",
+  "summary": "`_getPrices()` no longer puts the five Curve `get_p(0)` spot prices into the median set: it now holds the five `price_oracle(0)` EMA prices and the Uniswap V3 TWAP (6 values, median = mean of the middle two). Swaps inside the attack transaction move none of these, so the attacker cannot push sUSDe down to borrow and then up to liquidate its own position.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.quillaudits.com/blog/hack-analysis/uwu-lend-hack",
+    "note": "The QuillAudits post-mortem names the cause: the sUSDe oracle takes the median of 11 prices, 5 of which come from Curve get_p, the instantaneous spot price with no smoothing, and move with a single swap. UwU Lend's response was operational: it paused the market and re-pointed sUSDe to a different getter (a hardcoded CustomPriceGetter, see the UwuLend #2 write-up); it published no code fix of this feed. The code change that removes the named cause, keeping only the EMA legs and the TWAP in the median, is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd252953818bdf8507643c237877020398fa4b2e8",
+      "chainId": 1,
+      "contractName": "sUSDePriceProviderBUniCatch",
+      "files": [
+        "contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol"
+      ]
+    }
+  ],
+  "test": "test/UwuLend_First_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flashLoan failed",
+    "label": "Reverts with \"flashLoan failed\": the self-owned position never goes under water, liquidationCall refuses it, and UwuLend keeps its 481.30 WETH, 17.61 WBTC and 3.52M DAI"
+  },
+  "fix": {
+    "contract": "0xd252953818bdf8507643c237877020398fa4b2e8",
+    "file": "contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol",
+    "line": 111,
+    "occurrence": 1,
+    "title": "Fix: the median set holds only EMA prices and the TWAP",
+    "text": "This is the first sUSDe price read after the attacker dumped ~89.7M USDe into the five Curve pools. The patched `_getPrices()` builds a 6-entry array from the pools' `price_oracle(0)` EMA prices and the Uniswap V3 TWAP and drops the `get_p(0)` spot prices. The EMAs only update with time, not within this block, so the price stays at 1.0304 USD instead of falling to 0.9882."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 478,
+      "title": "Same attack: deploy the helper contracts",
+      "text": "run() deploys ToBeLiquidatedHelper, which will hold the self-owned sUSDe debt position, and BorrowHelper, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 483,
+      "title": "Flash-loan the same >$3.6B war chest",
+      "text": "The same six nested flash loans (Aave x2, Spark, Morpho Blue, Uniswap V3, Balancer, MakerDAO) assemble WETH, WBTC, sUSDe, USDe, DAI, FRAX, USDC and GHO. MakerDAO's flash mint calls back onFlashLoan()."
+    },
+    {
+      "contract": "0xd252953818bdf8507643c237877020398fa4b2e8",
+      "file": "contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol",
+      "line": 111,
+      "occurrence": 1,
+      "title": "Fix: the dump no longer moves the sUSDe price",
+      "text": "After the USDe dump the pool reads sUSDe through the patched feed. Its median now comes from the five Curve EMA prices and the TWAP only, none of which a same-block swap changes, so sUSDe is still priced at 1.0304 USD."
+    },
+    {
+      "contract": "exploit",
+      "line": 500,
+      "title": "The position is opened at the real price",
+      "text": "openBadDebtPosition() still borrows sUSDe up to the maximum LTV, trims the WETH collateral to the liquidation threshold and reverses the five swaps. Because the price never dipped, reversing the swaps does not lift it either: the position ends exactly at the threshold, health factor 1.0, not under water."
+    },
+    {
+      "contract": "exploit",
+      "line": 506,
+      "title": "Self-liquidation is refused",
+      "text": "liquidateAndBorrow() calls liquidationCall() on its own position. The lending pool reverts with error 42 (health factor not below threshold), so no collateral is seized and no liquidation bonus is paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 484,
+      "title": "The whole attack reverts",
+      "text": "The failure unwinds every flash loan and run() reverts with \"flashLoan failed\". The attacker gets nothing; UwuLend's WETH, WBTC and DAI reserves stay where they were."
+    }
+  ]
+}

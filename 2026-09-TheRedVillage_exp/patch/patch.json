@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the public forwarder from relaying admin calls",
+  "summary": "`forwardRequest()` now refuses calldata whose selector is one of the role-gated admin entry points every TRV service inherits (`upgradeTo`, `upgradeToAndCall`, `setCoreRegistry`). The router's own `_authorizeUpgrade` role on `SeasonService` can then no longer be borrowed by any caller, so the proxy cannot be pointed at attacker code.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://polygonscan.com/tx/0xbcc4f570b362d7bea112c573f3b7ab94ce1da652af4a5382e443941b1ecb9015",
+    "note": "No post-mortem was found (the only public source is the DefimonAlerts alert). The protocol's on-chain response, 40,872 blocks after the drain, was to upgrade the router proxy to an unverified 462-byte implementation (0x7babf2638eadd2bc41d62ba632d2948ba1efb8a1) whose only readable string is 'stopped': the router was retired, not fixed. The code fix is ours: it removes the cause named in the write-up's remediation item 1 (a generic forwarder reaching privileged selectors) in the verified router implementation, without new state or interface changes, so ordinary forwarded calls (the users' burnChampions requests) keep working."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
+      "chainId": 137,
+      "contractName": "PolygonTRVRouter",
+      "files": ["contracts/trv_v3.2/polygon/system/router/TRVRouter.sol"]
+    }
+  ],
+  "test": "test/TheRedVillage_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Admin call not forwardable",
+    "label": "Reverts with 'Admin call not forwardable': SeasonService keeps its implementation and the 299 players keep their 31.35 WETH"
+  },
+  "fix": {
+    "contract": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
+    "file": "contracts/trv_v3.2/polygon/system/router/TRVRouter.sol",
+    "line": 29,
+    "title": "Fix: the router refuses to relay upgradeTo",
+    "text": "The forwarded calldata starts with the `upgradeTo(address)` selector. `_isAdminCall()` matches it against the admin entry points the router holds roles for (`upgradeTo`, `upgradeToAndCall`, `setCoreRegistry`) and the `require` reverts before the router calls `SeasonService`. The router's `_authorizeUpgrade` role is never exercised on the attacker's behalf."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: deploy the malicious implementation",
+      "text": "attack() deploys the reconstructed malicious SeasonService implementation, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Encode the upgradeTo(evilImpl) payload",
+      "text": "The attack builds `abi.encodeWithSignature(\"upgradeTo(address)\", evilImpl)`, the UUPS upgrade it wants the router to perform."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Call the public forwardRequest",
+      "text": "attack() calls `PolygonTRVRouter.forwardRequest(\"Season\", \"SeasonService\", upgradeTo(evilImpl))`. The router proxy delegatecalls the patched implementation."
+    },
+    {
+      "contract": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
+      "file": "contracts/trv_v3.2/polygon/system/router/TRVRouter.sol",
+      "line": 27,
+      "title": "The service still resolves",
+      "text": "The registry resolves (\"Season\", \"SeasonService\") to the SeasonService proxy, as before. Routing itself is unchanged."
+    },
+    {
+      "contract": "0xad0c7d70c99a07f99ef24dfbb645dc5e251b0b60",
+      "file": "contracts/trv_v3.2/polygon/system/router/TRVRouter.sol",
+      "line": 29,
+      "title": "Fix: admin calls are not forwarded",
+      "text": "The payload's selector is `upgradeTo`, so `require(!_isAdminCall(...))` reverts with 'Admin call not forwardable'. SeasonService is never called, its implementation slot stays 0x23f1…fCAa, and the drain never starts: the 299 players keep their WETH and ZooKeeper its 0.0756 WETH."
+    }
+  ]
+}

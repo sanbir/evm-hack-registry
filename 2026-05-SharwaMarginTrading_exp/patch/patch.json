@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a Uniswap quote that strays from the USDC.e/USDC peg",
+  "summary": "`getInputPositionValue()` and `getOutputPositionValue()` now revert when the Uniswap V3 quote is more than 2% away from 1:1. This module converts the pegged USDC.e payoff of Hegic options into USDC for Sharwa's collateral check, so a quote far off the peg can only come from a pool that was pushed inside the same transaction; the inflated value is never used.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://t.me/defimon_alerts/2975",
+    "note": "No post-mortem, fix commit or patched redeploy from Sharwa was found; the only public source is the DeFiMon alert. The cause it names (collateral valued from a manipulable Uniswap V3 spot quote) sits in UniswapModuleBase.getInputPositionValue(), which HegicModule.getOptionValue() calls for every margin-ratio check. Sharwa's own answer elsewhere is a Chainlink reference (UniswapModuleWithChainlink), but this module has no feed address and an etched patch cannot add one through the constructor. For the pair it prices, USDC.e -> USDC (same unit, both 6 decimals), the independent reference is the 1:1 peg, so the fix bounds the quote to 2% of par in both directions. The honest pool rate at the fork block is 0.9918, inside the bound. The bound assumes a pegged, equal-decimals path; a module set (via setPath) to a non-pegged pair would need a price feed instead."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x729cf665c09ef112c607290415a566fffa45826f",
+      "chainId": 42161,
+      "contractName": "UniswapModuleWithoutChainlink",
+      "files": [
+        "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol"
+      ]
+    }
+  ],
+  "test": "test/SharwaMarginTrading_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapModule: quote deviates from peg",
+    "label": "Reverts with \"UniswapModule: quote deviates from peg\": nothing borrowed, the flash loan unwinds and the attacker keeps 0 USDC"
+  },
+  "fix": {
+    "contract": "0x729cf665c09ef112c607290415a566fffa45826f",
+    "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+    "line": 213,
+    "occurrence": 1,
+    "title": "Fix: a quote off the peg is rejected",
+    "text": "_checkPegDeviation() requires the quote to stay within 2% of 1:1 in either direction. The pushed pool quotes 1 USDC.e at about 21,846 USDC, so the require fails with \"UniswapModule: quote deviates from peg\". Sharwa's margin-ratio check reads this same function through HegicModule.getOptionValue(), so no borrow can be sized against the inflated value."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: the NFT transfer starts it",
+      "text": "The attacker sends Hegic option #16129 to the exploit; onERC721Received() starts the 22,000 USDC Balancer flash loan exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Push the thin USDC/USDC.e pool",
+      "text": "All 22,000 USDC are swapped for USDC.e, draining the pool's USDC.e side. The patched module does not stop this swap; it stops the pool's price from being used as a value."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Deposit the option as collateral",
+      "text": "createMarginAccount() and provideERC721() still succeed: depositing only checks that the option is active, it does not price it yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Value USDC.e off the pushed pool",
+      "text": "The exploit calls getInputPositionValue(1 USDC.e) on the pricing module, the same function Sharwa's margin-ratio check reaches through HegicModule.getOptionValue() on every borrow and withdrawal."
+    },
+    {
+      "contract": "0x729cf665c09ef112c607290415a566fffa45826f",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+      "line": 86,
+      "title": "The spot quote is still inflated",
+      "text": "The module asks the Quoter as before, and the pushed pool answers about 21,846 USDC for 1 USDC.e, against 0.99 before the push. The original module returned this number as the value."
+    },
+    {
+      "contract": "0x729cf665c09ef112c607290415a566fffa45826f",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+      "line": 87,
+      "title": "New: the quote is checked against the peg",
+      "text": "Before the value is returned, _checkPegDeviation(amountIn, amountOut) compares it with 1:1 for this pegged USDC.e -> USDC path."
+    },
+    {
+      "contract": "0x729cf665c09ef112c607290415a566fffa45826f",
+      "file": "contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol",
+      "line": 213,
+      "title": "Revert: the whole attack unwinds",
+      "text": "The quote is more than 2% off the peg, so the require reverts with \"UniswapModule: quote deviates from peg\". The revert runs back through the flash loan and the NFT transfer: nothing is borrowed, the pool push is undone and the attacker ends with 0 USDC."
+    }
+  ]
+}

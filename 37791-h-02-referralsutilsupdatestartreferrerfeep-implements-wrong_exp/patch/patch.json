@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert only when the start referrer fee is above the cap",
+  "summary": "`updateStartReferrerFeeP` now reverts `AboveMax` when `_value > MAX_START_REFERRER_FEE_P` instead of when `_value <= MAX_START_REFERRER_FEE_P`. Fees in `[0, 50%]` are stored and anything above 50% is rejected, so governance can no longer store 100% and pay the referrer the whole budget.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xa29e17587189a3C03953391D8910880Ec1d6F93C#code",
+    "note": "Pashov recommends changing the comparison to `>`. The audited gTrade repository is private, so the fixes-review commit (7de3969) cannot be read, but the verified GNSReferrals facet that the live gTrade diamond on Arbitrum (0xFF162c694eAA571f685030649814282eA457f169) routes updateStartReferrerFeeP to, 0xa29e17587189a3C03953391D8910880Ec1d6F93C, ships `if (_value > MAX_START_REFERRER_FEE_P) revert IGeneralErrors.AboveMax();` in ReferralsUtils. The patch flips the same operator in the PoC's vulnerable branch; the PoC's own fixedMode branch is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37791-h-02-referralsutilsupdatestartreferrerfeep-implements-wrong.sol",
+      "patched": "patch/src/test/37791-h-02-referralsutilsupdatestartreferrerfeep-implements-wrong.sol"
+    }
+  ],
+  "test": "test/37791-h-02-referralsutilsupdatestartreferrerfeep-implements-wrong_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "the 50% cap was accepted",
+    "label": "Reverts with \"the 50% cap was accepted\": 100% is never stored, the referrer is paid 0 and the pool keeps its 1000 DAI"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 55,
+    "title": "Fix: only a fee above the cap reverts",
+    "text": "The check is now _value > MAX_START_REFERRER_FEE_P. Governance's 5e9 (50%) is equal to the cap, not above it, so the setter does not revert and stores it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same run: governance sets the published 50% cap",
+      "text": "run() starts as before and calls updateStartReferrerFeeP(5e9), the cap itself, on a 1e10 scale."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "Fix: only a fee above the cap reverts",
+      "text": "5e9 > 5e9 is false, so there is no AboveMax. On the original code this value reverted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 58,
+      "title": "startReferrerFeeP becomes 5e9",
+      "text": "The cap is stored. A value of 1e10 (100%) would now take the AboveMax revert instead."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The cap write was accepted, so the run reverts",
+      "text": "The call returned ok, so capRejected is false. The exploit needs the cap to be rejected before it stores 1e10 (100%); require(capRejected) reverts with \"the 50% cap was accepted\" and the whole run is rolled back: no fee is stored, the referrer is paid 0 and the pool keeps 1000 DAI."
+    }
+  ]
+}

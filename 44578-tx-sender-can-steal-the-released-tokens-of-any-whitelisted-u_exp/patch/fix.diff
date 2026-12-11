@@ -1,0 +1,14 @@
+--- a/test/44578-tx-sender-can-steal-the-released-tokens-of-any-whitelisted-u.sol
++++ b/test/44578-tx-sender-can-steal-the-released-tokens-of-any-whitelisted-u.sol
+@@ -37,10 +37,10 @@
+ 
+     function release(address receiver) external returns (uint256 amount) {
+         require(whitelisted[receiver], "whitelist");
++        require(msg.sender == receiver, "not receiver"); // FIX: only the receiver releases its own vesting
+         amount = allocation[receiver] - released[receiver];
+         require(amount > 0, "zero");
+         released[receiver] = allocation[receiver];
+-        // @> VULN: the transfer pays the caller, not the whitelisted receiver.
+         token.transfer(msg.sender, amount);
+     }
+ 

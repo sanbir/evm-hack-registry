@@ -1,0 +1,42 @@
+--- a/test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol
++++ b/test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol
+@@ -130,16 +130,20 @@
+     mapping(address => address) public lTokenToUnderlying;
+     // user => lToken => shares supplied (mirror of what user is owed)
+     mapping(address => mapping(address => uint256)) public totalInvestment;
++    // FIX: lToken => sum of every user's totalInvestment (the shares CoreRouter owes its suppliers)
++    mapping(address => uint256) public totalSupplied;
+ 
+     function setUnderlying(address lToken, address underlying) external {
+         lTokenToUnderlying[lToken] = underlying;
+     }
+ 
+     function seedInvestment(address user, address lToken, uint256 shares) external {
++        totalSupplied[lToken] = totalSupplied[lToken] - totalInvestment[user][lToken] + shares; // FIX: keep the sum
+         totalInvestment[user][lToken] = shares;
+     }
+ 
+     function updateTotalInvestment(address user, address lToken, uint256 amount) external {
++        totalSupplied[lToken] = totalSupplied[lToken] - totalInvestment[user][lToken] + amount; // FIX: keep the sum
+         totalInvestment[user][lToken] = amount;
+     }
+ 
+@@ -193,11 +197,16 @@
+         // Get exchange rate before redeem
+         uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateStored();
+ 
++        // FIX: scale the claim to CoreRouter's actual LToken collateral, so a liquidation loss is shared pro-rata
++        uint256 routerShares = LToken(_lToken).balanceOf(address(this));
++        uint256 totalOwed = lendStorage.totalSupplied(_lToken);
++        uint256 redeemTokens = routerShares < totalOwed ? (_amount * routerShares) / totalOwed : _amount;
++
+         // Calculate expected underlying tokens
+-        uint256 expectedUnderlying = (_amount * exchangeRateBefore) / 1e18; // @> VULN: payout uses only the exchange rate, never CoreRouter's actual remaining collateral in the LToken — a liquidated CoreRouter overpays early redeemers and strands the last one
++        uint256 expectedUnderlying = (redeemTokens * exchangeRateBefore) / 1e18; // FIX: paid on the shares CoreRouter really holds
+ 
+         // Perform redeem
+-        require(LErc20Interface(_lToken).redeem(_amount) == 0, "Redeem failed");
++        require(LErc20Interface(_lToken).redeem(redeemTokens) == 0, "Redeem failed"); // FIX: burn only the scaled shares
+ 
+         // Transfer underlying tokens to the user
+         IERC20(_token).transfer(msg.sender, expectedUnderlying);

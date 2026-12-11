@@ -1,0 +1,21 @@
+--- a/test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol
++++ b/test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol
+@@ -25,12 +25,12 @@
+     }
+ 
+     function CLOCK() public view returns (uint48) {
+-        try IClock(address(token)).CLOCK() returns (uint48 timepoint) {
+-            return timepoint;
+-        } catch {
+-            // @> VULN: the catch returns block.number instead of block.timestamp.
+-            return uint48(block.number);
+-        }
++        // FIX: the escrow token is timestamp-based and has no CLOCK(), so the
++        // governor's clock is block.timestamp itself, as in EYWA's deployed
++        // ProposalManager.clock(). There is no try/catch on the token any more,
++        // so nothing can fall back to block.number.
++        // (votingDelay and votingPeriod are seconds, matching this clock.)
++        return uint48(block.timestamp);
+     }
+ 
+     function propose() external {

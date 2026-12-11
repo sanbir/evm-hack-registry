@@ -1,0 +1,20 @@
+--- a/test/63402-h-02-borrowers-can-avoid-paying-interest-for-lenders-pashov.sol
++++ b/test/63402-h-02-borrowers-can-avoid-paying-interest-for-lenders-pashov.sol
+@@ -138,7 +138,7 @@
+     function borrow(uint256 amount, address adapter, bytes memory data) external {
+         Position storage position = positions[msg.sender];
+ 
+-        (, uint256 underlyingAmount, , ) = IDebtToken(reserve.reserveDebtTokenAddress).mint(msg.sender, msg.sender, amount, reserve.usageIndex, abi.encode(adapter, data));
++        (, uint256 underlyingAmount, uint256 balanceIncrease, ) = IDebtToken(reserve.reserveDebtTokenAddress).mint(msg.sender, msg.sender, amount, reserve.usageIndex, abi.encode(adapter, data));
+ 
+         // We need to update the position index of the user
+         position.positionIndex = reserve.usageIndex;
+@@ -146,7 +146,7 @@
+         // Transfer borrowed amount to user
+         IRToken(reserve.reserveRTokenAddress).transferAsset(msg.sender, amount);
+ 
+-        position.rawDebtBalance += underlyingAmount; // @> only the new principal is added; the accrued interest returned by mint is ignored while positionIndex is reset to usageIndex, collapsing usageIndex/positionIndex to ~1 and wiping all prior interest
++        position.rawDebtBalance += underlyingAmount + balanceIncrease; // FIX: the accrued interest returned by mint is added too, so resetting positionIndex to usageIndex keeps it in the debt
+     }
+ 
+     function positionScaledDebt(address user) external view returns (uint256) {

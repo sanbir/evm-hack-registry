@@ -124,6 +124,59 @@ The taker of the bid loses both assets the report names. Here that is 3 POINT (1
 
 Revert when `_settledPoints != stockInfo.points` before `tillIn`. If partial settlement is meant to work, pay the taker `collateralFee * _settledPoints / stockInfo.points` and do not mark the stock finished until the remaining points are settled.
 
+## Fix
+
+**Reject a partial settleAskTaker before any POINT or collateral moves.** The existing points
+check in `settleAskTaker` is tightened from `<=` to `==`, so a taker must settle the whole stock
+in one call. The check already runs before `tillIn`, so a rejected call moves nothing. The
+collateral branch, the storage layout and the function's interface are unchanged.
+
+```diff
+-     * @notice _settledPoints must be less than or equal to stock points
++     * @notice _settledPoints must equal the stock points (no partial settlement)
+      */
+     function settleAskTaker(address _stock, uint256 _settledPoints) external {
+         require(_stock == stock, "stock");
+         require(!stockFinished, "finished");
+-        require(_settledPoints <= stockPoints, "points");
++        require(_settledPoints == stockPoints, "partial settlement"); // FIX: reject a partial settle before any POINT or collateral moves
+```
+
+**Why it stops the exploit.** The harm needs a partial call to get past the checks, pull the
+taker's POINT and then reach the else branch that credits the full collateral to the bid maker
+and closes the stock. With the fix, `settleAskTaker(stock, 300)` against a 500-point stock
+reverts with `partial settlement` before `tillIn`. The taker keeps all 100 POINT, the bid maker
+receives 0 USDC and 0 POINT, the 6 USDC collateral stays in escrow, and the stock stays open, so
+the taker can still settle all 500 points and get the 6 USDC back.
+
+**Provenance.** The finding's recommendation: if partial settlement is not intended, "revert
+the call immediately if the settlement is partial". No Tadle fix commit or patched redeploy was
+found, so this is the audit recommendation, not a shipped fix. In the audited contract the
+check belongs to the taker's `AskSettling` path. The owner's zero-point call after the
+settlement window, which sends the collateral to the maker when a taker never delivers, is not
+modelled by this synthetic and is not affected. The alternative in the Remediation section
+(pay the taker a pro-rata share and keep the stock open) would support partial fills but is a
+larger change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol](patch/src/test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol);
+[test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h_patch.sol](test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_partial_settle_pays_maker_and_takes_points` (control, original code) | PASS: taker POINT 100e18 to 97e18, taker USDC 0, maker USDC 6e18, maker POINT 3e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `partial settlement`; taker keeps 100e18 POINT, maker USDC 0, escrow still 6e18, stock open |
+| `test_patched_fullSettlementReturnsCollateral` (functionality) | PASS: a partial attempt reverts and moves nothing; the full 500-point settle then pays the maker 5e18 POINT and returns 6e18 USDC to the taker |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the tightened points check that
+now rejects the 300-of-500 settle.
+
 ## How to reproduce
 
 ```bash

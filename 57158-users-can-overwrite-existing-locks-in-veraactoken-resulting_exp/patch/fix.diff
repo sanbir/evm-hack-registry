@@ -1,0 +1,11 @@
+--- a/test/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting.sol
++++ b/test/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting.sol
+@@ -52,7 +52,7 @@
+ 
+     function createLock(address user, uint256 amount, uint256 duration) external returns (uint256 end) {
+         end = block.timestamp + duration;
+-        // @> VULN: createLock overwrites locks[user] and never returns the RAAC already locked
++        require(!locks[user].exists, "lock exists"); // FIX: an unwithdrawn lock cannot be replaced; use increase() or withdraw() first
+         locks[user] = Lock({amount: amount, end: end, exists: true});
+         totalLocked += amount;
+     }

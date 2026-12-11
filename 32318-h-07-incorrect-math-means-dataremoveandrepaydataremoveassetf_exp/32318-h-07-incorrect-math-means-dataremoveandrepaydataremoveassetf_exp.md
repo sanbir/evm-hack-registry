@@ -190,3 +190,89 @@ sequenceDiagram
 - **genome:** precision-loss, specific-token-type, direct-drain, integer-bounds
 - **sector:** governance, lending, token
 - **severity:** high
+
+## Fix
+
+**Convert the withdrawal amount into a Singularity fraction before calling removeAsset.**
+`removeAssetFromSGL` now turns the requested amount into a `totalAsset.base`-denominated fraction
+with a private `_getFractionForAmount` helper and passes that fraction to `removeAsset`, instead of
+raw YieldBox shares. Nothing else changes: Singularity, the storage layout and the
+`removeAssetFromSGL` signature are as before. This is the fix Tapioca shipped
+([tapioca-periph commit a22fdf0](https://github.com/tredesboi/tapioca-periph/commit/a22fdf0efe5a63538e072f4947ed65fd72e029a2),
+linked from [issue #159](https://github.com/code-423n4/2024-02-tapioca-findings/issues/159)).
+
+```diff
+     ) external returns (uint256 share) {
+-        // @> VULN (MagnetarOptionModule.sol L153): computes the (incorrectly
+-        // rounded down) amount of YieldBox shares corresponding to the
+-        // withdrawal AMOUNT the user asked for.
+-        share = yieldBox_.toShare(assetId_, removeAmount, false);
++        // FIX (tapioca-periph a22fdf0): convert the withdrawal AMOUNT into a
++        // totalAsset.base-denominated fraction, using the same pool value
++        // (idle + lent out) that Singularity prices its fractions with.
++        uint256 fraction = _getFractionForAmount(singularity_, removeAmount);
+ 
+-        // @> VULN (MagnetarOptionModule.sol L158-159): passes those raw
+-        // YieldBox shares straight into `removeAsset`'s `fraction` parameter
+-        // -- Singularity interprets this as a fraction of totalAsset.base,
+-        // NOT as YieldBox shares. The two only agree while
+-        // totalAsset.elastic == totalAsset.base (no interest accrued yet).
+-        share = singularity_.removeAsset(user, removeAssetTo, share);
++        // FIX (tapioca-periph a22fdf0): pass that fraction -- the unit
++        // `removeAsset` expects -- instead of raw YieldBox shares.
++        // Singularity scales it back by allShare / totalAsset.base, so the
++        // user gets the shares of the amount they asked for, whether or not
++        // interest has accrued.
++        share = singularity_.removeAsset(user, removeAssetTo, fraction);
+     }
++
++    /// @dev same method from MagnetarHelper (getFractionForAmount),
++    ///      copied here as in tapioca-periph commit a22fdf0.
++    function _getFractionForAmount(Singularity singularity, uint256 amount) private view returns (uint256 fraction) {
++        (uint256 totalAssetShare, uint256 totalAssetBase) = singularity.totalAsset();
++        (uint256 totalBorrowElastic, ) = singularity.totalBorrow();
++        uint256 assetId = singularity.assetId();
++
++        MockYieldBox yieldBox = singularity.yieldBox();
++
++        uint256 share = yieldBox.toShare(assetId, amount, false);
++        uint256 allShare = totalAssetShare + yieldBox.toShare(assetId, totalBorrowElastic, true);
++
++        fraction = allShare == 0 ? share : (share * totalAssetBase) / allShare;
++    }
+```
+
+**Why it stops the exploit.** The withdrawal broke because 1000 raw shares were read as a fraction
+and scaled by `allShare / totalAsset.base` = 5000 / 2000, asking the pool for 2500 shares when it
+held 2000 idle. With the fix, 1000 is first priced against the same pool value:
+fraction = 1000 × 2000 / 5000 = 400. Singularity scales that back to 400 × 5000 / 2000 = 1000
+shares, so the user gets exactly what they asked for and the idle balance goes from 2000 to 1000
+with no underflow. In the PoC's run the Magnetar call now succeeds, so its harm check
+`require(!ok, ...)` reverts and the run is rolled back.
+
+**Provenance.** The audit's mitigation pointed at the unused `getFractionForAmount` helper;
+Tapioca's commit a22fdf0 (PR #208) copies that helper into `MagnetarOptionModule` as
+`_getFractionForAmount`, passes its result to `removeAsset` and keeps the returned share. The
+Tapioca-DAO repository is no longer public, so the commit was read from a public mirror. The patch
+applies the commit as written, with the reduced PoC's types (`uint256` rebase fields,
+`MockYieldBox`). The now-unused `yieldBox_` and `assetId_` parameters stay so the function's
+interface does not change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol](patch/src/test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol);
+[test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf_patch.sol](test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_removeAssetFromSGL_revertsOnceInterestHasAccrued` (control, original code) | PASS: the Magnetar withdrawal of 1000 reverts with 3000 of interest accrued |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with the PoC's harm check; the same withdrawal through Magnetar then pays 1000 shares, burns 400 of fraction, idle 2000 → 1000 |
+| `test_patched_withdrawalsPayRequestedAmount` (functionality) | PASS: 200 with no interest (200 fraction burned), 400 after interest (200 fraction burned), then the whole idle balance with no underflow |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Magnetar. "Go to the fix" stops on the line that converts the 1000
+requested into a fraction of 400.

@@ -79,6 +79,62 @@ The insurance vault is short the second fee: 100 tokens on this 10,000 reborrow,
 
 When `rawDebtBalance` reaches 0, set `position.isInsured` to false, which is the fix the report recommends.
 
+## Fix
+
+**End the insurance when a repay brings the debt to zero.** After the cap, `_repay` checks
+`rawDebtBalance == 0` and then sets `rawInsuredBalance` to 0 and `isInsured` to false. The block
+replaces the PoC's `clearFlagOnFullRepay` switch, so the flag is cleared on every full repay. The
+switch's state variable and constructor argument stay (now unused), so storage layout and
+interface do not change. This is the block RAAC's later `LendingPool` has in the same place
+([LendingPool.sol L617-L626](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/97587ed3688ff62ab67e292719bbd4a33140b264/contracts/core/pools/LendingPool/LendingPool.sol#L617-L626)).
+
+```diff
+         if (position.rawInsuredBalance > position.rawDebtBalance) {
+-            // @> VULN: insured balance is capped to remaining debt, but isInsured stays true
++            // insured balance is capped to remaining debt; a full repay also ends the insurance below
+             position.rawInsuredBalance = position.rawDebtBalance;
+         }
+-        // FIX: if (position.rawDebtBalance == 0) position.isInsured = false;
+-        if (clearFlagOnFullRepay && position.rawDebtBalance == 0) {
++        if (position.rawDebtBalance == 0) { // FIX: no debt left, so the next borrow must insure again
++            position.rawInsuredBalance = 0;
+             position.isInsured = false;
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs the second `borrow` to find `isInsured` still
+true after the 10,000 repay. With the fix the repay leaves the position uninsured, so the second
+`borrow` takes the fee branch and asks for another 100 tokens. The borrower spent its only 100
+on the first fee, so the fee `transferFrom` underflows with `Panic(0x11)` and the whole run is
+rolled back: no loan opens without a fee, and the pool keeps its 20,000. On a patched pool built
+the same way (switch off) with a borrower that can pay, the borrow, full repay, borrow sequence
+charges two fees and the insurance vault holds 200.
+
+**Provenance.** Pashov's H-20 recommends resetting `isInsured` when all debt is repaid. The
+report has no fix log. RAAC's later `LendingPool` (the code published for the Guardian bounty
+contest) clears both `rawInsuredBalance` and `isInsured` when `rawDebtBalance` is 0. The patch
+copies that block.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas.sol](patch/src/test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas.sol);
+[test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas_patch.sol](test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reborrow_skips_insurance_fee` (control, original code) | PASS: one fee, the vault holds 100, `isInsured` still true, the borrower holds the new 10,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; no debt, no fee booked, the pool keeps 20,000. The same sequence with a funded borrower charges 2 fees and the vault holds 200 |
+| `test_patched_partialRepayKeepsInsurance` (insurance still works) | PASS: a 4,000 partial repay keeps the flag and caps the insured balance at 6,000; a top-up borrow pays no new fee; a full repay clears the flag and the next 1,000 loan pays 10 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new branch in `_repay` that
+clears the flag after the full repay.
+
 ## How to reproduce
 
 ```bash

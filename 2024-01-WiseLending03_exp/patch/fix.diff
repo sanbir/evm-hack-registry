@@ -1,0 +1,80 @@
+--- a/contracts/WiseLending.sol
++++ b/contracts/WiseLending.sol
+@@ -224,9 +224,37 @@
+             revert SharePriceDecreased();
+         }
+ 
++        uint256 currentSharePriceMax = _getCurrentSharePriceMax(
++            _poolToken
++        );
++
++        if (lendSharePriceAfter > currentSharePriceMax) {
++            revert SharePriceIncreasedTooMuch();
++        }
++
+         if (borrowSharePriceAfter > _borrowSharePriceBefore) {
+             revert SharePriceIncreased();
+         }
++    }
++
++    /**
++    * @dev Since pool inception share price
++    * increase for both lending and borrow shares
++    * is capped at 500% apr max in between a transaction.
++    */
++    function _getCurrentSharePriceMax(
++        address _poolToken
++    )
++        private
++        view
++        returns (uint256)
++    {
++        uint256 timeDifference = block.timestamp
++            - timestampsPoolData[_poolToken].initialTimeStamp;
++
++        return timeDifference
++            * RESTRICTION_FACTOR
++            + PRECISION_FACTOR_E18;
+     }
+ 
+     /**
+--- a/contracts/WiseLendingDeclaration.sol
++++ b/contracts/WiseLendingDeclaration.sol
+@@ -19,6 +19,7 @@
+ error ZeroSharesAssigned();
+ error SharePriceDecreased();
+ error SharePriceIncreased();
++error SharePriceIncreasedTooMuch();
+ 
+ contract WiseLendingDeclaration is OwnableMaster {
+ 
+@@ -277,6 +278,7 @@
+     struct TimestampsPoolEntry {
+         uint256 timeStamp;
+         uint256 timeStampScaling;
++        uint256 initialTimeStamp;
+     }
+ 
+     struct CoreLiquidationStruct {
+@@ -378,4 +380,9 @@
+     // LASA CONSTANTS -------------------------
+     uint256 internal constant THRESHOLD_SWITCH_DIRECTION = 90 * PRECISION_FACTOR_E16;
+     uint256 internal constant THRESHOLD_RESET_RESONANCE_FACTOR = 75 * PRECISION_FACTOR_E16;
++
++    // APR RESTRICTIONS
++    uint256 internal constant RESTRICTION_FACTOR = 10
++        * PRECISION_FACTOR_E36
++        / PRECISION_FACTOR_YEAR;
+ }
+--- a/contracts/PoolManager.sol
++++ b/contracts/PoolManager.sol
+@@ -217,7 +217,8 @@
+         // Timestamp Pool Data
+         timestampsPoolData[_params.poolToken] = TimestampsPoolEntry({
+             timeStamp: block.timestamp,
+-            timeStampScaling: block.timestamp
++            timeStampScaling: block.timestamp,
++            initialTimeStamp: block.timestamp
+         });
+ 
+         FEE_MANAGER.addPoolTokenAddress(

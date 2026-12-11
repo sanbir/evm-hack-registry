@@ -1,0 +1,31 @@
+--- a/test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol
++++ b/test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol
+@@ -77,12 +77,23 @@
+     function _newAccountSameLocks(address oldAddress, address newAddress) internal {
+         UserData storage oldData = _userData[oldAddress];
+         UserData storage newData = _userData[newAddress];
+-        // @audit => locks from `oldAddress` are appended after the existing locks of the `newAddress`
++        // FIX: merge the locks of `oldAddress` into the locks of `newAddress` ordered by `time`
++        // (both lists are already time-ordered), filling from the back, so a fresh lock that was
++        // already on `newAddress` can never sit in front of an older, matured migrated lock
+         uint16 len = oldData.endInd - oldData.startInd;
+-        for (uint16 i = 0; i < len; ++i) {
+-            // FIX: merge-sort / insert by time so matured locks stay ahead of fresh ones
+-            newData.tokenLockUp[newData.endInd++] =
+-                oldData.tokenLockUp[oldData.startInd + i]; // @> VULN: append-only migration — no reorder by lock time
++        uint16 n = newData.endInd; // `newAddress` entries not yet placed: [startInd, n)
++        uint16 k = n + len; // write cursor, moving from the back
++        newData.endInd = k;
++        while (len > 0) {
++            LockupEntry memory oldEntry = oldData.tokenLockUp[oldData.startInd + len - 1];
++            --k;
++            if (n > newData.startInd && newData.tokenLockUp[n - 1].time > oldEntry.time) {
++                --n;
++                newData.tokenLockUp[k] = newData.tokenLockUp[n]; // FIX: the newer existing lock moves back
++            } else {
++                newData.tokenLockUp[k] = oldEntry; // FIX: the migrated lock lands in time order
++                --len;
++            }
+         }
+         newData.tokensLocked += oldData.tokensLocked;
+         // reset old user data

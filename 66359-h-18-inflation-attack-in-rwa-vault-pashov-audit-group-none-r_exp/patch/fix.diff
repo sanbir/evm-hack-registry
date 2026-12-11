@@ -1,0 +1,33 @@
+--- a/test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol
++++ b/test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol
+@@ -71,6 +71,7 @@
+     VaultAdapter public adapter;
+     mapping(address => uint256) public shares;
+     uint256 public supply;
++    uint256 public constant VIRTUAL_SHARES = 1e3; // FIX: virtual shares (decimals offset 3) for the share math
+ 
+     constructor(ERC20 t, VaultAdapter a) {
+         vaultToken = t;
+@@ -87,17 +88,16 @@
+         uint256 assetsBefore = totalAssets();
+         uint256 supplyBefore = supply;
+         uint256 depositedAssetValue = adapter.deposit(amount, msg.sender);
+-        if (supplyBefore == 0 || assetsBefore == 0) {
+-            sharesMinted = depositedAssetValue;
+-        } else {
+-            sharesMinted = (depositedAssetValue * supplyBefore) / assetsBefore; // @> VULN: donation inflates assetsBefore, so this floors to 0
+-        }
++        // FIX: no 1:1 branch for an empty vault; the offset below prices every deposit, the first one too.
++        // FIX: virtual shares and one virtual asset, so a donation cannot round the next mint to 0.
++        sharesMinted = (depositedAssetValue * (supplyBefore + VIRTUAL_SHARES)) / (assetsBefore + 1);
++        // A donation is now shared with the VIRTUAL_SHARES, so the donor loses most of it.
+         shares[receiver] += sharesMinted;
+         supply += sharesMinted;
+     }
+ 
+     function redeem(uint256 shareAmount, address receiver) external returns (uint256 assets) {
+-        assets = (shareAmount * totalAssets()) / supply; // S6
++        assets = (shareAmount * (totalAssets() + 1)) / (supply + VIRTUAL_SHARES); // S6 FIX: same offset on redeem
+         shares[msg.sender] -= shareAmount;
+         supply -= shareAmount;
+         adapter.pay(receiver, assets);

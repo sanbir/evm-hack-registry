@@ -1,0 +1,24 @@
+--- a/test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol
++++ b/test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol
+@@ -59,11 +59,18 @@
+         collateral[account] += int256(amount);
+     }
+ 
+-    /// validate from InvariantLib — only the guarantee passed in this call.
++    /// validate from InvariantLib — every pending intent plus the one passed in this call.
+     function validate(address account, int256 amount, int256 price) public view returns (int256 health) {
+         int256 pnl = amount * (oraclePrice - price) / 1 ether;
+-        // @> VULN: health adds only this intent's price gap and ignores every other pending intent
+-        health = collateral[account] + pnl;
++        // FIX: add the price gap of every intent still pending on this account
++        int256 pendingAdjustment;
++        for (uint256 i = 0; i < intents.length; i++) {
++            Intent memory intent = intents[i];
++            int256 gap = intent.amount * (oraclePrice - intent.price) / 1 ether;
++            if (intent.taker == account) pendingAdjustment += gap;
++            if (intent.maker == account) pendingAdjustment -= gap;
++        }
++        health = collateral[account] + pendingAdjustment + pnl;
+         require(health >= 0, "health");
+     }
+ 

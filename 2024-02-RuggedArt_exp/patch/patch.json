@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put both targetedPurchase() overloads under the contract's reentrancy lock",
+  "summary": "Both `targetedPurchase()` overloads get the `nonReentrant` modifier that `stake()`, `stakeNFTs()`, `unstake()` and `claimReward()` already carry. While the Universal Router call is in flight the lock is held, so no re-entrant deposit or nested purchase can move the contract's RUGGED balance and fake the purchase payment.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem or fix commit for RuggedArt was found (web search; the DeFiHackLabs entry only cites the attack tx). The proxy was upgraded to 0xc6938b8beb3cf06c15d4a53b497341f214c87c4d 424 blocks after the attack and later to 0x85495e3b410b4bd395ef25b2d7a76e7e3ea9304c, but neither implementation is verified on Etherscan, so their change cannot be used. The patch is remediation item 2 of the write-up (nonReentrant on every state-mutating entry point), using the contract's own OZ v5 ReentrancyGuardUpgradeable (ERC-7201 namespaced storage: no layout change, no new immutable, no interface change). The RUGGED-paid overload is locked too: re-entered from the swap, it lets the outer balance-delta check count its 0.1 RUGGED/NFT fee margin as payment while marketFees books the same margin again (test_vulnerable_nestedRuggedPurchaseInflatesFees)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfe380fe1db07e531e3519b9ae3ea9f7888ce20c6",
+      "chainId": 1,
+      "contractName": "RuggedMarket",
+      "files": [
+        "src/Market.sol"
+      ]
+    }
+  ],
+  "test": "test/RuggedArt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ETH_TRANSFER_FAILED",
+    "label": "Reverts: the re-entrant stake() hits the reentrancy lock, the Universal Router's ETH sweep fails with ETH_TRANSFER_FAILED, and no NFT, RUGGED or WETH moves"
+  },
+  "fix": {
+    "contract": "0xfe380fe1db07e531e3519b9ae3ea9f7888ce20c6",
+    "file": "src/Market.sol",
+    "line": 155,
+    "occurrence": 1,
+    "title": "Fix: the re-entrant stake() hits the lock",
+    "text": "targetedPurchase() now takes the contract's reentrancy lock before it calls the Universal Router. When the router's ETH sweep lands in the attacker's fallback() and that calls stake(), stake()'s own nonReentrant check finds the lock held and reverts with ReentrancyGuardReentrantCall. The 22 RUGGED never enter the contract, so the balance delta cannot be faked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: flash-borrow 22 RUGGED",
+      "text": "run() takes the same 22 RUGGED Uniswap V3 flash loan from the RUGGED/WETH pool as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Pay 1 wei of ETH for 20 NFTs",
+      "text": "The exploit calls targetedPurchase{value: 1} with the same 20 token IDs and the same Universal Router SWEEP command that calls back into it."
+    },
+    {
+      "contract": "0xfe380fe1db07e531e3519b9ae3ea9f7888ce20c6",
+      "file": "src/Market.sol",
+      "line": 277,
+      "title": "Fix: targetedPurchase() takes the lock",
+      "text": "The ETH overload now carries nonReentrant (on its signature, line 280), the same modifier stake(), unstake() and claimReward() already use; the RUGGED-paid overload gets it too. The lock is taken on entry and held for the whole purchase, including the external Universal Router call."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The fallback() tries to stake the borrowed RUGGED",
+      "text": "The router's ETH sweep lands on fallback(), which approves RuggedMarket and calls stake(22 RUGGED), exactly as before."
+    },
+    {
+      "contract": "0xfe380fe1db07e531e3519b9ae3ea9f7888ce20c6",
+      "file": "src/Market.sol",
+      "line": 155,
+      "title": "stake() refuses to run mid-purchase",
+      "text": "stake()'s nonReentrant check sees the lock held by targetedPurchase() and reverts with ReentrancyGuardReentrantCall. The router's sweep turns that into ETH_TRANSFER_FAILED and the whole attack transaction reverts: no NFT leaves RuggedMarket and the pool keeps its WETH."
+    }
+  ]
+}

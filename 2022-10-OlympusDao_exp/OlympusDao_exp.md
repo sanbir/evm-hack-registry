@@ -338,6 +338,79 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Redeem only bond tokens the teller itself deployed.** `redeem()` reads `underlying()` and
+`expiry()` from the supplied token once and requires `token_ == bondTokens[underlying][expiry]`,
+the teller's own registry of the bond-token clones it deployed, before it burns or pays anything.
+The payout then uses the cached `underlying`. This is the check Bond Protocol shipped after the
+incident ([bond-contracts commit `cc252d6`](https://github.com/Bond-Protocol/bond-contracts/commit/cc252d658c1cdab2e56bde6d95cf03c9f357b49d),
+`src/BondFixedExpiryTeller.sol`). Nothing else changes: same storage layout, same interface, and
+the revert reuses the existing `Teller_UnsupportedToken()` error.
+
+```diff
+     function redeem(ERC20BondToken token_, uint256 amount_) external override nonReentrant {
+-        if (uint48(block.timestamp) < token_.expiry())
+-            revert Teller_TokenNotMatured(token_.expiry());
++        // Validate token is issued by this teller
++        ERC20 underlying = token_.underlying();
++        uint48 expiry = token_.expiry();
++
++        if (token_ != bondTokens[underlying][expiry]) revert Teller_UnsupportedToken();
++
++        // Validate token expiry has passed
++        if (uint48(block.timestamp) < expiry) revert Teller_TokenNotMatured(expiry);
++
++        // Burn bond token and transfer underlying
+         token_.burn(msg.sender, amount_);
+-        token_.underlying().transfer(msg.sender, amount_);
++        underlying.transfer(msg.sender, amount_);
+     }
+```
+
+**Why it stops the exploit.** The attack only works because `redeem()` takes the fake token's
+word for which asset to pay out. With the fix, the token's answers (`OHM`, expiry `1`) are only a
+key into the teller's registry, and the teller never deployed a bond token for that pair:
+`bondTokens[OHM][1]` is `address(0)`, which is not the fake token, so `redeem()` reverts with
+`Teller_UnsupportedToken()` before any burn or transfer. The teller keeps all 30,437.077948152
+OHM. A look-alike token reporting a real `(underlying, expiry)` pair fails the same way, because
+the registry holds the address of the teller's own clone.
+
+**Provenance.** Bond Protocol's [incident report](https://medium.com/@Bond_Protocol/bond-protocol-incident-report-e0aa1dfdeab)
+attributes the loss to `redeem()` not validating the bond token; the fixed `redeem()` is in the
+post-audit release of `Bond-Protocol/bond-contracts` (commit `cc252d6`, "add updated contracts
+from zellic and sherlock audits"). The patch applies its validation verbatim to the verified
+on-chain source. The shipped version also switches the payout to `safeTransfer`, which is
+unrelated to this bug and is left out. The Remediation section above sketches the same check
+with a `Teller_UnknownBondToken` error and credits OlympusDAO; the shipped fix reuses the existing
+`Teller_UnsupportedToken()` error and came from Bond Protocol, which operated the teller.
+
+**Verified with Foundry.** The patched source ([patch/src/src/BondFixedExpiryTeller.sol](patch/src/src/BondFixedExpiryTeller.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live teller at the fork block
+([patch/runtime/](patch/runtime/0x007fe7c498a2cf30971ad8f2cbc36bd14ac51156.hex)).
+[test/OlympusDao_patch.sol](test/OlympusDao_patch.sol) runs the same fake-token attack against
+both versions (the fake token is deployed with CREATE2: the fork state already has code at the
+test contract's first CREATE address, which is also why the original `testExploit` fails here
+with `CreateCollision`). The functionality test installs the teller's `ERC20BondToken`
+implementation, which the trimmed fork state lacks, from its verified on-chain runtime.
+
+```bash
+_shared/run_poc.sh 2022-10-OlympusDao_exp --match-path test/OlympusDao_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fakeTokenDrainsTeller` (control, original code) | PASS: attacker receives 30,437.077948152 OHM, teller left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `redeem()` reverts with `Teller_UnsupportedToken()`; teller keeps 30,437.077948152 OHM, attacker gets 0 |
+| `test_patched_genuineBondTokenRedeems` (functionality) | PASS: `deploy` + `create` mint a genuine 100 OHM bond token; `redeem` before expiry reverts with `Teller_TokenNotMatured`, after expiry it burns the tokens and pays back 100 OHM |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `redeem()`. "Go to the fix" stops on the registry check that
+rejects the fake token.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

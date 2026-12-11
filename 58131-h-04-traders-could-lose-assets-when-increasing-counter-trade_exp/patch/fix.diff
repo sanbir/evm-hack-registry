@@ -1,0 +1,16 @@
+--- a/test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol
++++ b/test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol
+@@ -59,11 +59,11 @@
+         public
+         returns (uint256 sent)
+     {
+-        sent = collateralAmount;
++        sent = collateralAmount + counterTradeCollateralToReturn; // FIX: also return the collateral the skew cap set aside
+         if (refundCounter) {
+             sent = collateralAmount + counterTradeCollateralToReturn;
+         }
+-        // @> VULN: sends only the reduced collateralAmount. counterTradeCollateralToReturn stays in the book.
++        // FIX: the refund is the full escrowed collateral (reduced add + counterTradeCollateralToReturn).
+         dai.transfer(user, sent);
+     }
+ }

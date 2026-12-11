@@ -76,6 +76,59 @@ The position owner cannot close the leverage. 980 lending-pair shares, backed by
 
 After the swap, redeem `IERC20(lendingPair).balanceOf(address(this))` instead of `_podAmtRemaining`, and do not overwrite `_podAmtRemaining` with the borrow tokens `redeem` returns. That is the diff in the Peapods report.
 
+## Fix
+
+**Redeem the lending-pair shares the swap minted, not the leftover pods.** After the
+self-lending swap, `_acquireBorrowTokenForRepayment` redeems `pair.balanceOf(address(this))`
+and no longer writes `redeem`'s return value into `_podAmtRemaining`, so that variable keeps
+meaning the pods that were not spent. That is the only change: storage layout and interface are
+as before. This is the fix Peapods shipped in the fixes-review commit
+([LeverageManager.sol at 53ac764](https://github.com/peapodsfinance/contracts/blob/53ac7647c3b64fc8a757145de68ee677510009f5/contracts/lvf/LeverageManager.sol#L383-L387)).
+
+```diff
+         if (_borrowAmtNeededToSwap > 0) {
+             _podAmtRemaining =
+                 _swapPodForBorrowToken(address(pod), address(pair), _podAmtReceived, _borrowAmtNeededToSwap);
+-            // @> VULN: redeem is given the leftover pod amount, not the lending-pair shares the swap just minted
+-            _podAmtRemaining = pair.redeem(_podAmtRemaining, address(this), address(this));
++            // FIX: redeem every lending-pair share the swap minted; _podAmtRemaining keeps the leftover pods
++            pair.redeem(pair.balanceOf(address(this)), address(this), address(this));
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm is the dust redeem: the swap mints 990 shares and only
+the 10 leftover pods' worth is redeemed. With the fix `redeem` burns all 990 shares, the manager
+receives 990 borrow tokens, the 990 debt is cleared and the position owner receives 990. The
+run's check that 980 shares are stuck (`require(stuckShares == 980 ether, "stuck")`) then
+reverts with `stuck` and the run is rolled back. Repeating the same deleverage after the revert
+leaves 0 shares on the manager, a debt of 0 and 990 borrow tokens with the owner.
+
+**Provenance.** Pashov's C-03 recommendation: redeem
+`IERC20(lendingPair).balanceOf(address(this))` and drop the `_podAmtRemaining` assignment.
+Peapods' fixes-review commit `53ac764`, listed in the report, does exactly that. The same commit
+also converts the swap's target amount with `convertToShares`; that is a separate change which
+this PoC's 1:1 lending pair does not need, so the patch adopts only the redeem change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol](patch/src/test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol);
+[test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming_patch.sol](test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_redeem_uses_leftover_pods_and_leaves_debt` (control, original code) | PASS: 980 shares stuck, 10 borrow tokens redeemed, debt 990, owner receives 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stuck`; the same deleverage then leaves 0 shares, debt 0, owner receives 990 |
+| `test_patched_deleverageRedeemsMintedShares` (functionality) | PASS: 500 pods / 300 repay pays 300, then 100 pods / 40 repay pays 40; no shares left, debt 0 each time |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the `redeem` call that now burns the
+whole share balance.
+
 ## How to reproduce
 
 ```bash

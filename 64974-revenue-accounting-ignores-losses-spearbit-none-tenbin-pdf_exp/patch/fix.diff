@@ -1,0 +1,35 @@
+--- a/test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol
++++ b/test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol
+@@ -142,20 +142,25 @@
+         lastTotalAssets[collateral] = vault.totalAssets();
+     }
+ 
+-    // --- Verbatim vulnerable revenue calculation ---
+-    function _computeNewRevenue(address collateral, IERC4626 vault) internal view returns (uint256 revenue) {
++    // --- FIX: Tenbin's shipped _getRevenue - revenue is net of vault losses ---
++    /// @dev If a loss is incurred, it will be subtracted from the revenue or zeroed out
++    function _getRevenue(address collateral, IERC4626 vault) internal view returns (uint256 revenue) {
++        uint256 previousRevenue = pendingRevenue[collateral];
+         uint256 totalAssets = vault.totalAssets();
+         uint256 lastTotal = lastTotalAssets[collateral];
+         if (totalAssets > lastTotal) {
+-            unchecked {
+-                revenue = totalAssets - lastTotal;
+-            }
++            uint256 gain = totalAssets - lastTotal;
++            revenue = previousRevenue + gain;
++        } else if (totalAssets < lastTotal) {
++            uint256 loss = lastTotal - totalAssets;
++            revenue = loss >= previousRevenue ? 0 : previousRevenue - loss;
++        } else {
++            revenue = previousRevenue;
+         }
+     }
+ 
+     function _realizeRevenue(address collateral, IERC4626 vault) internal {
+-        uint256 newRevenue = _computeNewRevenue(collateral, vault);
+-        if (newRevenue > 0) pendingRevenue[collateral] += newRevenue; // @> only positive deltas booked; a totalAssets loss is never subtracted from pendingRevenue
++        pendingRevenue[collateral] = _getRevenue(collateral, vault); // FIX: a totalAssets loss now reduces pendingRevenue
+     }
+ 
+     // --- Verbatim vulnerable revenue withdrawal ---

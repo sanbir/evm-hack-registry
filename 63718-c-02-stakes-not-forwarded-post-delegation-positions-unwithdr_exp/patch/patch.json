@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward a new stake to the receiver's surrogate once they have delegated",
+  "summary": "`stake()` now checks `stakers[receiver].governanceDelegatee` and, when it is set, transfers the new `_amount` on to that delegatee's `DelegationSurrogate`. Delegated stake then sits in one place, so the surrogate always holds the full `amountStaked` that `unbond()` and `instantWithdraw()` pull back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/BOB-Staking-security-review_2025-10-18.md",
+    "note": "Pashov Audit Group C-02, marked Resolved; the report's preferred recommendation is to forward `_amount` to the receiver's surrogate in `stake()` when `governanceDelegatee != 0`. The fix-review commit (bob-collective/bob-staking 44842c6) is in a repository that is not public, so the shipped code could not be checked. The patch adds the recommended block after the accounting line; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63718-c-02-stakes-not-forwarded-post-delegation-positions-unwithdr.sol",
+      "patched": "patch/src/test/63718-c-02-stakes-not-forwarded-post-delegation-positions-unwithdr.sol"
+    }
+  ],
+  "test": "test/63718-c-02-stakes-not-forwarded-post-delegation-positions-unwithdr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unbond must revert (position frozen)",
+    "label": "Reverts with unbond must revert (position frozen): the re-stake reaches the surrogate, unbond() returns all 150 and nothing is frozen"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 149,
+    "title": "Fix: the re-stake is forwarded to the surrogate",
+    "text": "The receiver has already delegated to 0xbEEF, so stake() transfers the new 50 tokens from BobStaking on to that delegatee's DelegationSurrogate. The surrogate now holds 150, the same as amountStaked, and BobStaking keeps nothing for this position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "Same run: stake 100",
+      "text": "run() deploys the token and the patched BobStaking and stakes 100 tokens, exactly as before. No delegation yet, so the 100 stays in BobStaking."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 166,
+      "title": "Delegation moves the 100 to the surrogate (unchanged)",
+      "text": "alterGovernanceDelegatee deploys the surrogate for 0xbEEF and transfers the current 100-token stake into it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 145,
+      "occurrence": 2,
+      "title": "The re-stake of 50 is credited",
+      "text": "The second stake() pulls 50 tokens into BobStaking and raises amountStaked to 150, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 149,
+      "title": "Fix: the 50 goes on to the surrogate",
+      "text": "governanceDelegatee is set, so the new 50 tokens are transferred to the surrogate. It now holds 150, matching amountStaked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 175,
+      "title": "unbond() pulls 150 and succeeds",
+      "text": "unbond() pulls the full 150 from the surrogate. On the original code this pull reverted because the surrogate held only 100; now it goes through and the position is unbonded."
+    },
+    {
+      "contract": "exploit",
+      "line": 323,
+      "title": "Nothing is frozen",
+      "text": "The run requires unbond() to have reverted. It did not, so require(unbondReverted) reverts with unbond must revert (position frozen) and the run is rolled back: no LOCKED-STAKE is recorded at the sink."
+    }
+  ]
+}

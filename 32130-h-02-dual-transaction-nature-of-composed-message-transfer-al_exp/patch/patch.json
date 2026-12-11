@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept lzCompose only from the LayerZero endpoint",
+  "summary": "`ASDRouter` now stores the Canto LayerZero endpoint (`cantoLzEndpoint`, a new constructor argument) and `lzCompose` starts with `require(msg.sender == cantoLzEndpoint, \"ASDROUTER: only lz endpoint\")`. Only the endpoint can execute a composed message, so nobody can front-run it with a forged payload and redirect the OFT that is already sitting in the router.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Plex-Engineer/ASD-V2/pull/4",
+    "note": "Canto confirmed the finding (code-423n4/2024-03-canto-findings#5) and merged Plex-Engineer/ASD-V2 PR 4, which adds the cantoLzEndpoint state variable, the _cantoLzEndpoint constructor argument and the endpoint-only require in lzCompose. The three lines are copied verbatim; the rest of the PR (test mocks) is not needed. Deviation: the PR declares cantoLzEndpoint between cantoLzEID and asdUSDC, which moves asdUSDC to a new slot; the patch appends it after asdUSDC so the existing layout is kept. The patched copy re-points the router's three relative imports (./asdOFT.sol, ./asdUSDC.sol, ../ambient/CrocInterfaces.sol) at the unchanged originals so it compiles from patch/src; those lines change no code. In the synthetic file the exploit contract also plays Canto's deployer, so it now passes its MockLZEndpoint to the router's constructor (the same endpoint it already passes to the asD OFT); Exploit.run(), the attack itself, is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/canto/contracts/asd/asdRouter.sol",
+      "patched": "patch/src/src/canto/contracts/asd/asdRouter.sol",
+      "exploitContractName": "ASDRouter"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol",
+      "patched": "patch/src/test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol"
+    }
+  ],
+  "test": "test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ASDROUTER: only lz endpoint",
+    "label": "Reverts with ASDROUTER: only lz endpoint: no asD is minted, and the victim's 100 USDC OFT stays in the router for the endpoint's compose"
+  },
+  "fix": {
+    "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+    "file": "patch/src/src/canto/contracts/asd/asdRouter.sol",
+    "line": 65,
+    "title": "Fix: only the LayerZero endpoint may run lzCompose",
+    "text": "The patched router checks msg.sender against the stored cantoLzEndpoint before decoding anything. The attacker's contract is not the endpoint, so the forged compose reverts here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Attacker front-runs the executor",
+      "text": "As before, the victim's 100 USDC OFT is already in the router and the attacker calls lzCompose first, with a payload whose _dstReceiver is the attacker."
+    },
+    {
+      "contract": "0xc0c8d681bae315275613e941135a9f85a296c87e",
+      "file": "patch/src/src/canto/contracts/asd/asdRouter.sol",
+      "line": 65,
+      "title": "Fix: caller is not the endpoint",
+      "text": "The patched lzCompose requires msg.sender == cantoLzEndpoint. The caller is the attacker's contract, so it reverts with ASDROUTER: only lz endpoint before any deposit, swap or mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "occurrence": 2,
+      "title": "The attack reverts",
+      "text": "The revert propagates out of run(): no asD is minted or sent, and the 100 USDC OFT stays in the router until the endpoint delivers the real composed message to the victim's receiver."
+    }
+  ]
+}

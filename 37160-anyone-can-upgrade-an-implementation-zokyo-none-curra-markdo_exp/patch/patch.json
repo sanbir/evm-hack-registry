@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the factory's upgrade functions internal",
+  "summary": "`upgrade` and `upgradeAndCall` become `internal`, as Zokyo recommended and Curra resolved. Only access-checked code built on the factory can replace a proxy's implementation, so an outside caller's `upgradeAndCall` hits no function and reverts before the proxy is touched.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-Curra.md",
+    "note": "Zokyo: make upgradeAndCall private or internal and upgrade internal; the finding is marked Resolved, but no public Curra fix commit was found, so the patch applies the recommendation. internal functions cannot be payable, so payable is dropped. The patched Exploit reaches the old selector through a one-function interface (IERC1967FactoryV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol",
+      "patched": "patch/src/test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol"
+    }
+  ],
+  "test": "test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the upgradeAndCall call: the implementation is not replaced and the proxy keeps its 1000 tokens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "title": "Fix: the factory has no public upgradeAndCall any more",
+    "text": "The exploit's call arrives with the same `upgradeAndCall(address,address,bytes)` selector as before. In the patched factory `upgrade` and `upgradeAndCall` (lines 73 and 77) are `internal`, so the dispatcher finds no matching external function and, with no fallback, reverts with empty data. `upgradeTo` never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: call upgradeAndCall",
+      "text": "The caller is not the admin recorded on the factory (0xbeef). It sends the same selector and arguments as in the vulnerable run: point the proxy at EvilLogic, then call drain(attacker)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "Fix: no function matches the selector",
+      "text": "`upgradeAndCall` is now internal, so the factory exposes no external entry point for it. The call reverts before `upgradeTo` can write the proxy's implementation."
+    },
+    {
+      "contract": "exploit",
+      "occurrence": 14,
+      "line": 123,
+      "title": "The revert reaches run()",
+      "text": "The failed call reverts `run()` too. The proxy's implementation stays unset and the proxy keeps all 1000 tokens; the attacker gets 0."
+    }
+  ]
+}

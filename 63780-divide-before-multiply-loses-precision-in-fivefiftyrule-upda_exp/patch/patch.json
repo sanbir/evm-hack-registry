@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Multiply by the denominator before dividing by equity in the allowance update",
+  "summary": "`_updateEntityAllowance` now computes `REMORA_PERCENT_DENOMINATOR * amount / equity` instead of `(REMORA_PERCENT_DENOMINATOR / equity) * amount`. With equity 333_334 the delta for 1_500_000 tokens is 4_499_991 instead of 3_000_000, so the entity's allowance shrinks by the full amount its buy uses up.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/remora-projects/remora-dynamic-tokens/commit/de9a89a5eca6a5c9089bc07904662b8a64556dea",
+    "note": "Cyfrin's recommendation is to reorder the operators; Remora fixed it in commit de9a89a and Cyfrin verified it as \"first multiply then divide\". The repository is not public, so the commit's diff could not be read; the patch applies the reorder Cyfrin describes to the one vulnerable line of this PoC's FiveFiftyRule, with a uint256 cast so the product cannot overflow. The buggyDelta/correctDelta helpers the PoC uses for comparison are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63780-divide-before-multiply-loses-precision-in-fivefiftyrule-upda.sol",
+      "patched": "patch/src/test/63780-divide-before-multiply-loses-precision-in-fivefiftyrule-upda.sol"
+    }
+  ],
+  "test": "test/63780-divide-before-multiply-loses-precision-in-fivefiftyrule-upda_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowance not inflated vs correct math",
+    "label": "Reverts with allowance not inflated vs correct math: the entity's allowance is reduced by the exact 4_499_991, not the truncated 3_000_000"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 62,
+    "title": "Fix: multiply first, then divide by equity",
+    "text": "delta = 1_000_000 * 1_500_000 / 333_334 = 4_499_991. The vulnerable order computed 1_000_000 / 333_334 = 2 first and then 2 * 1_500_000 = 3_000_000, so 1_499_991 of used-up allowance was never taken off."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Same run: the entity receives 1_500_000 tokens",
+      "text": "run() sets the 10% cap, creates the entity with equity 333_334 and an allowance of 2_999_994_000_011, then calls entityReceive, which reduces the allowance (add == false)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 62,
+      "title": "Fix: the delta is computed without truncation",
+      "text": "delta = 1_000_000 * 1_500_000 / 333_334 = 4_499_991, where the vulnerable code computed (1_000_000 / 333_334) * 1_500_000 = 3_000_000."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 68,
+      "title": "The allowance drops by the full delta",
+      "text": "allowance -= 4_499_991, leaving 2_999_989_500_020: the correct residual."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "No inflated allowance is left",
+      "text": "The run requires the remaining allowance to be higher than the correct residual. It is equal (2_999_989_500_020), so the require reverts with allowance not inflated vs correct math and the whole run is rolled back."
+    }
+  ]
+}

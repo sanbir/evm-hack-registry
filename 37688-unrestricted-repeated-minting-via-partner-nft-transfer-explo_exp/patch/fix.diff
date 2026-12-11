@@ -1,0 +1,53 @@
+--- a/test/37688-unrestricted-repeated-minting-via-partner-nft-transfer-explo.sol
++++ b/test/37688-unrestricted-repeated-minting-via-partner-nft-transfer-explo.sol
+@@ -45,18 +45,18 @@
+     PartnerNFT public partner;
+     Reward public reward;
+     uint256 public minted;
+-    mapping(address => uint256) public lastMinted;
++    mapping(uint256 => uint256) public lastMinted;
+ 
+     constructor(PartnerNFT partner_, Reward reward_) {
+         partner = partner_;
+         reward = reward_;
+     }
+ 
+-    function partnerFreeMint(address to) external {
+-        require(partner.balanceOf(msg.sender) > 0, "partner");
+-        require(lastMinted[msg.sender] == 0 || block.timestamp >= lastMinted[msg.sender] + 1 days, "24h");
+-        // @> VULN: lastMinted is per wallet, so the partner token id is never checked
+-        lastMinted[msg.sender] = block.timestamp == 0 ? 1 : block.timestamp;
++    function partnerFreeMint(address to, uint256 partnerTokenId) external {
++        require(partner.ownerOf(partnerTokenId) == msg.sender, "partner");
++        require(lastMinted[partnerTokenId] == 0 || block.timestamp >= lastMinted[partnerTokenId] + 1 days, "24h");
++        // FIX: the 24h limit is keyed by the partner token id, so a new holder of the same id must wait
++        lastMinted[partnerTokenId] = block.timestamp == 0 ? 1 : block.timestamp;
+         minted += 1;
+         reward.transfer(to, 1 ether);
+     }
+@@ -93,8 +93,8 @@
+         partner.transfer(to, id);
+     }
+ 
+-    function mint(address loot) external {
+-        collection.partnerFreeMint(loot);
++    function mint(address loot, uint256 partnerTokenId) external {
++        collection.partnerFreeMint(loot, partnerTokenId);
+     }
+ }
+ 
+@@ -122,11 +122,11 @@
+     }
+ 
+     function run() external {
+-        collection.partnerFreeMint(address(this));
++        collection.partnerFreeMint(address(this), 1);
+         partner.transfer(address(second), 1);
+-        second.mint(address(this));
++        second.mint(address(this), 1);
+         second.give(address(third), 1);
+-        third.mint(address(this));
++        third.mint(address(this), 1);
+         mintedCount = collection.minted();
+         lootBalance = reward.balanceOf(address(this));
+         require(mintedCount == 3, "three mints");

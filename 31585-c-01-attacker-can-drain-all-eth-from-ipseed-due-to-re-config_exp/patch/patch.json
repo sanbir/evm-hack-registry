@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require a non-empty projectId when a token is spawned",
+  "summary": "`spawn` now reverts with `empty project` when `projectId` is empty. The stored `projectId` is then never empty, so the existing `TokenAlreadyExists` check rejects every second spawn of a `tokenId` and the curve parameters can no longer be changed after tokens were minted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review.md",
+    "note": "Pashov Audit Group (C-01) recommends disallowing re-configuration of a tokenId, for example by requiring a non-empty projectId. The report lists a fixes-review commit (0dc2ee3) in moleculeprotocol/desci-ecosystem, but that repository is not public, so the shipped change could not be checked. The patch adds the recommended require in spawn, on the line where the PoC already noted it; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol",
+      "patched": "patch/src/test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol"
+    }
+  ],
+  "test": "test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "empty project",
+    "label": "Reverts with empty project: no tokens are minted for free and the creator gets 0 ETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 82,
+    "title": "Fix: spawn rejects the empty projectId",
+    "text": "require(bytes(projectId).length > 0) fails on the first spawn. A token can only be spawned with a projectId, which is stored with its metadata, so any later spawn of the same tokenId hits TokenAlreadyExists. The revert rolls back the whole run: nothing is minted, no curve parameters are rewritten and no ETH leaves IPSeed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: tokenId is hash(creator, empty string)",
+      "text": "run() starts as before and computes the tokenId for an empty projectId."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Spawn with an empty projectId and zero curve parameters",
+      "text": "The creator asks IPSeed to spawn the token at buy price 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "TokenAlreadyExists check (unchanged)",
+      "text": "Nothing is stored for this tokenId yet, so the existing check passes. It is the new line below that closes the hole."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Fix: the empty projectId is rejected",
+      "text": "require(bytes(projectId).length > 0) reverts with empty project. The free mint, the second spawn at 1 ETH and the sell never run, so the creator gets 0 ETH."
+    }
+  ]
+}

@@ -365,6 +365,86 @@ attacker never re-enters. The manipulation happens entirely *before* the call.
 
 ---
 
+## Fix
+
+**Price the sale from an admin-set WSM/BNB rate instead of a live pool quote.** `fetchPrice()`
+stops calling the Uniswap V3 Quoter. It charges `amountOut * WSMPrice / baseDecimals` plus the
+existing `percent` markup, where `WSMPrice` is a new state variable that only the admin or the
+owner can set (`setWSMPriceInBNB()`), and it reverts with `WSM price not set` while no rate is
+set. `WSMPrice` is appended after the last existing state variable; no other storage, constructor
+or interface change. This is the pricing change the protocol shipped after the exploit in
+`PresaleBSCV6`, without V6's fallback to the pool quote (see Provenance).
+
+```diff
+   mapping(address => uint256) public newUserDeposits;
++  uint256 public WSMPrice;
+```
+
+```diff
+   function fetchPrice(uint256 amountOut) public returns (uint256) {
+-    bytes memory data = abi.encodeWithSelector(quoter.quoteExactOutputSingle.selector, 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c, 0x62694D43Ccb9B64e76e38385d15e325c7712A735, 3000, amountOut, 0);
+-    (bool success, bytes memory result) = address(quoter).call(data);
+-    require(success, 'Call to Quoter failed');
+-    uint256 amountIn = abi.decode(result, (uint256));
++    require(WSMPrice > 0, 'WSM price not set');
++    uint256 amountIn = (amountOut * WSMPrice) / baseDecimals;
+     return amountIn + ((amountIn * percent) / 100);
+   }
+ 
++  function setWSMPriceInBNB(uint256 _priceInWEI) external {
++    require(msg.sender == admin || msg.sender == owner(), 'caller not admin or owner');
++    WSMPrice = _priceInWEI;
++  }
++
+```
+
+**Why it stops the exploit.** The attack needs `buyWithBNB()` to price 2,770,000 WSM off the
+0.3% pool right after the attacker has dumped 5,000,000 WSM into it (2.881 BNB with markup).
+With the fix, what the presale charges does not depend on that pool at all. At the fork block no
+rate is set, so `buyWithBNB()` reverts with `WSM price not set`; the PoC ignores that call's
+result, swaps its 37.344 BNB back into WSM, and cannot repay the 5,050,000 WSM flash loan
+(`BEP20: transfer amount exceeds balance`), so the whole transaction reverts and the presale
+keeps its 2,776,722 WSM. With a rate set to the pre-attack market price (the Quoter's cost of
+buying 2,770,000 WSM before the dump, 0.0000163 BNB per WSM), the same 2,770,000 WSM cost
+49.70 BNB: more than the 37.344 BNB the attacker has, so the sale reverts with `Less payment`
+and the attack fails the same way.
+
+**Provenance.** After the exploit the presale proxy `0xFB07…fa4a` was upgraded to
+`PresaleBSCV6` ([`0xa5b8a342…4ec2`](https://sourcify.dev/server/v2/contract/56/0xa5b8a34219279c7d2a675297c56137adb5e64ec2?fields=sources),
+deployed at block 37,796,621, verified on Sourcify); the proxy's EIP-1967 implementation slot
+points at it today. Its only logic change against `PresaleBSCV5` is the pricing above
+(`WSMPrice`, `setWSMPriceInBNB()`, plus a `setAdmin()` setter that the patch leaves out), and the
+live `WSMPrice` slot holds 0.0000183 BNB per WSM. V6 still falls back to the Quoter's spot quote
+whenever `WSMPrice == 0`, so it stays exploitable until a rate is set; the patch drops that
+fallback and fails closed instead. The existing Remediation list does not mention this shipped
+fix; it is closest to its item 1 (a fixed admin-set price).
+
+**Verified with Foundry.** The patched source ([patch/src/PresaleBSCV5Flat.sol](patch/src/PresaleBSCV5Flat.sol))
+is compiled with the on-chain contract's exact compiler settings (the original recompiles to the
+on-chain bytecode) and etched over the implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xc0afd0e40bb3dcaebd9451aa5c319b745bf792b4.hex)).
+[test/WSM_patch.sol](test/WSM_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-WSM_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_presaleSellsAtCrashedPrice` (control, original code) | PASS: attacker ends with 2,517,438.18 WSM; the presale loses 2,770,000 WSM |
+| `test_patched_exploitBlocked` (same attack, patched code, fork state as-is) | PASS: `fetchPrice` reverts `WSM price not set`; `run()` reverts `BEP20: transfer amount exceeds balance`; presale keeps 2,776,722 WSM, nothing sold |
+| `test_patched_attackFailsAtAdminPrice` (same attack, rate set to the pre-attack market price) | PASS: 2,770,000 WSM cost 49.70 BNB; `run()` reverts, presale keeps its WSM |
+| `test_patched_honestBuyAtAdminPrice` (sale still works) | PASS: 10,000 WSM for 0.1794 BNB (rate + 10% markup), excess refunded, payment wallet paid |
+| `test_patched_onlyAdminOrOwnerSetsPrice` | PASS: any other caller reverts with `caller not admin or owner` |
+
+The original `testExploit` in [test/WSM_exp.sol](test/WSM_exp.sol) still passes in the same run.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed presale. "Go to the fix" stops on the `fetchPrice()` line that now
+refuses to sell, and the walkthrough follows the attack until it cannot repay its flash loan.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project under

@@ -77,6 +77,66 @@ The initiator loses the 10 ETH stake on a tie that should have been a push. The 
 
 If `diff1 == diff2`, refund each deposit and finish the game. Pay the opponent only when `diff2 < diff1`.
 
+## Fix
+
+**Refund both stakes when the two guesses are equally close.** The `else` in `finalize` becomes
+`else if (diff1 > diff2)`, so the opponent is paid only when strictly closer, and a new final arm
+handles `diff1 == diff2` by returning each player's own stake. Nothing else changes: the storage
+layout, the interface and the strictly-closer payouts are as before. This is the fix Xyro shipped
+([xyro-io/smart-contracts commit 3c194f8](https://github.com/xyro-io/smart-contracts/commit/3c194f8164c1842dcf65f30dc1ac3e36cf46f3cf),
+"OneVsOneExactPrice: equal price diff game cancel").
+
+```diff
+         if (diff1 < diff2) {
+             treasury.distribute(g.depositAmount * 2, g.initiator, g.depositAmount, g.fee);
+-        } else {
+-            // @> VULN: a tie (diff1 == diff2) pays the opponent instead of refunding both stakes
++        } else if (diff1 > diff2) {
++            // FIX: the opponent is paid only when strictly closer
+             treasury.distribute(g.depositAmount * 2, g.opponent, g.depositAmount, g.fee);
++        } else {
++            // FIX: a tie (diff1 == diff2) refunds each player's stake
++            treasury.distribute(g.depositAmount, g.initiator, g.depositAmount, 0);
++            treasury.distribute(g.depositAmount, g.opponent, g.depositAmount, 0);
+         }
+```
+
+**Why it stops the exploit.** The attack relies on the tie falling into the opponent's branch.
+With price mark 100 and guesses 90 and 110, `diff1` and `diff2` are both 10, so neither strict
+comparison holds and the tie arm runs. The initiator gets 10 ETH back and the opponent gets 10 ETH
+back. The run's check that the opponent holds 20 ETH (`require(opponentBalance == 20 ether)`)
+reverts with `opponent takes both stakes`, and the whole run is rolled back: each player keeps
+its 10 ETH and the treasury holds 0. The same tie settled on the patched game outside the run
+leaves 10 ETH with each player.
+
+**Provenance.** Zokyo recommended a refund to both players when `diff1 == diff2`. Xyro's commit
+3c194f8 does exactly that: `else if (diff1 > diff2)` for the opponent's win and a final `else`
+that calls `ITreasury.refund(depositAmount, initiator)` and `ITreasury.refund(depositAmount, opponent)`
+and emits `ExactPriceCancelled`. This PoC's model `Treasury` has no `refund` function, so the tie
+arm calls `distribute(depositAmount, player, depositAmount, 0)`, which in the model transfers the
+stake back with no fee, the same effect as Xyro's refund. The event is left out because the model
+contract emits no events.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol](patch/src/test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol);
+[test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in_patch.sol](test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_tie_pays_the_opponent` (control, original code) | PASS: opponent holds 20 ETH, initiator 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `opponent takes both stakes`; each player keeps 10 ETH, treasury 0; the same tie settled outside the run refunds 10 ETH to each |
+| `test_patched_strictlyCloserPlayerStillWins` (functionality) | PASS: initiator 95 vs opponent 110 at mark 100 pays the initiator 20 ETH; 90 vs 105 pays the opponent 20 ETH |
+| `test_patched_tieRefundsBothPlayers` (functionality) | PASS: 300 vs 200 at mark 250 refunds 10 ETH to each, treasury 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the tie arm that refunds the
+initiator's 10 ETH stake.
+
 ## How to reproduce
 
 ```bash

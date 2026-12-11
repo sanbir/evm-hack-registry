@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the share price in the 1e18 unit in both branches",
+  "summary": "The non-zero-supply branch of `getPricePerFullShare` now scales the 6-decimal USDT balance by `10 ** (18 - USDT_DECIMALS)`, so it returns the same 1e18 unit as the zero-supply branch. One share backed by 1 USDT is priced 1e18, not 1e6, and `borrow`'s `shares * price / 1e18` pays the full 1e18 credit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2023-06-09-Narwhal%20Finance.md",
+    "note": "Zokyo asks for one unit in both branches, \"either units of 1e18 in both cases or 1e6 in both cases\". Its last sample code takes the 1e6 option (zero supply returns 10**USDT.decimals()); the finding is marked resolved in commit 6d90f9f, which is not public (no Narwhal repository found). This PoC's consumer, borrow, divides by 1e18 and pays an 18-decimal credit, so the 1e18 option is the one that makes the price correct for it with a one-line change at the root cause; the 1e6 option would also need borrow rewritten. The patch scales the live branch in place; storage layout and interface are unchanged. TradingVaultV2Fixed (the PoC's control contract) is left as it is in the patched copy and is not used by the patch test."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol",
+      "patched": "patch/src/test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol"
+    }
+  ],
+  "test": "test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price",
+    "label": "Reverts with price: the share price is 1e18, not the 6-decimal 1e6, so no borrow at the wrong price happens and the vault's credit is untouched"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 55,
+    "title": "Fix: the live price is scaled into the 1e18 unit",
+    "text": "With 1e18 shares and 1e6 raw USDT, the return is 1e6 * 10**12 * 1e18 / 1e18 = 1e18. That is the same unit the zero-supply branch returns, and the value a 1e18-dividing caller expects for 1 USDT per share."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same run: seat one 18-decimal share backed by 1 USDT",
+      "text": "totalSupply is 1e18 and the USDT balance is 1e6, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "Fix: the price comes back as 1e18",
+      "text": "Supply is not zero, so the live branch runs. It now multiplies the 6-decimal balance by 10**(18-6) before dividing: 1e6 * 1e12 * 1e18 / 1e18 = 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The 6-decimal price never appears",
+      "text": "The run requires the price to be the wrong 1e6. It got 1e18, so require(price == WRONG_PRICE) reverts with price and the whole run is rolled back: no credit is minted or borrowed, and nobody is paid 1e6 for a share worth 1e18."
+    }
+  ]
+}

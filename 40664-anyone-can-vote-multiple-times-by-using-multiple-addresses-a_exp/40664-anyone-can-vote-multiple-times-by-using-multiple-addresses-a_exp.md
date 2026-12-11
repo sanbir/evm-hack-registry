@@ -90,6 +90,64 @@ One holder with one token and a second address doubles their side of a challenge
 
 On transfer, subtract the moved amount from the sender's counted power before the recipient can snapshot it. Removing the ability to turn private mode off also closes the path, which is the fix Goat recorded, but only if transfers stay disabled.
 
+## Fix
+
+**Remove private mode so DToken can never be transferred.** `DToken.transfer` now always
+reverts with `non-transferable`. This is the fix Goat recorded in the
+[Cantina report](https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf)
+(finding 3.1.1, "Fixed by removing the _privateMode completely"). `Voting`, the transfer hook,
+the storage layout and the function signatures are unchanged. In this model the `privateMode` slot and
+`setPrivateMode` stay because the PoC's deploy code calls the setter, but nothing reads the flag.
+
+```diff
+-    function transfer(address to, uint256 amount) external returns (bool) {
+-        require(!privateMode, "private");
+-        _beforeTokenTransfer(msg.sender, to, amount);
+-        balanceOf[msg.sender] -= amount;
+-        balanceOf[to] += amount;
+-        return true;
++    function transfer(address, uint256) external returns (bool) {
++        // FIX: private mode is gone and DToken can no longer be transferred at all.
++        // The transfer hook still does not move voting power, but a balance that was
++        // counted as votes can never reach a second address to be counted again.
++        // (privateMode and setPrivateMode stay for layout and interface; nothing reads the flag.)
++        revert("non-transferable");
+     }
+```
+
+**Why it stops the exploit.** The attack needs the token Voter A already counted to reach
+Voter B, so B can snapshot it again. With the fix, `transfer(B, 1)` reverts with
+`non-transferable` before any balance moves. `run()` reverts and A's first snapshot is rolled
+back with it: `attackerPower` is 0, the counted-vote balance on `Voting` is 0, A still holds
+the only DToken and the distributor is never called. Each holder can still vote with their own
+balance.
+
+**Provenance.** Goat's response in the Cantina report is the only public record of the fix; no
+fix commit was found (the contest fork at `ab6e963` still has the switch). The patch applies it
+as stated: with the switch gone, DToken transfers are disabled outright, the only reading that
+closes the path. The finding's alternative, moving voting power in the transfer hook, was not
+adopted. The synthetic `updatePower` adds the live balance on every call. The real
+`Voting._addVoter` first removes the caller's previous power. That gap is a simplification of
+this model, not part of this finding, and the patch leaves it alone.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a.sol](patch/src/test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a.sol);
+[test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a_patch.sol](test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_token_counts_as_two_votes` (control, original code) | PASS: 1 DToken, votes 1 after the first snapshot and 2 after the transfer and second snapshot |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `non-transferable`; `attackerPower` 0, counted votes 0, A keeps the token, supply 1 |
+| `test_patched_eachHolderVotesWithOwnBalanceOnly` (voting still works) | PASS: A's 1 token and B's 2 tokens give 3 votes for a supply of 3; moving A's counted token reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed DToken. "Go to the fix" stops on the `transfer` that now reverts.
+
 ## How to reproduce
 
 ```bash

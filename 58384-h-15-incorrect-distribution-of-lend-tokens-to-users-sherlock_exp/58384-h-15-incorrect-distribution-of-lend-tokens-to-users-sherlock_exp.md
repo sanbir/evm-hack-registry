@@ -80,6 +80,60 @@ The borrower receives 100 LEND that did not accrue. The protocol mints 200 inste
 
 Call `distributeBorrowerLend` before `updateCrossChainCollateral` or `addCrossChainCollateral`, which is the order the Sherlock report asks for. `LendStorageFixed.handleBorrow` mints first.
 
+## Fix
+
+**Distribute borrower LEND before the new principal is stored.** `handleBorrowCrossChainRequest`
+calls `distributeBorrowerLend` before it writes the updated collateral row, instead of after.
+That is the only change: the storage layout, the interface and the `Exploit` are as before.
+
+```diff
+         bool found = rows.length > 0;
++        paid = distributeBorrowerLend(lToken, sender); // FIX: pay LEND on the principal open during the window, before the new borrow is stored
+         if (found) {
+             uint256 newPrincipleWithAmount = (rows[index].principle * INDEX) / rows[index].borrowIndex;
+             rows[index].principle = newPrincipleWithAmount + amount;
+             rows[index].borrowIndex = INDEX;
+             collaterals[sender][lToken][index] = rows[index];
+         }
+-        // @> VULN: distributeBorrowerLend runs after the new principal is stored, so the reward includes principal that was not borrowed during this window
+-        paid = distributeBorrowerLend(lToken, sender);
++        // FIX: distributeBorrowerLend moved above the principal update (Sherlock issue 773 mitigation)
+     }
+```
+
+**Why it stops the exploit.** The overpayment comes from `borrowWithInterest` reading a row that
+already holds the new borrow. With the fix it reads the row while it still holds the 100 that was
+open, so 100 LEND is minted, and only then is the principal written as 200. The run's check that
+it was paid 200 (`require(paid == OPEN + MORE)`) reverts with `reward on the new principal`, the
+run is rolled back and no LEND is minted. Calling the patched handler for the same borrow outside
+the exploit's checks pays 100 LEND and leaves a stored principal of 200.
+
+**Provenance.** The mitigation in
+[Sherlock issue 773](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/773):
+distribute LEND first, then update the `crossChainCollaterals` mapping. The sponsor confirmed the
+issue and Sherlock lists fix commit `8df0853` in `tenfinance/Lend-V2`, but that repository is not
+public, so the shipped code could not be checked. The patch implements the recommendation in this
+PoC's model of the handler.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol](patch/src/test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol);
+[test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock_patch.sol](test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reward_includes_the_new_principal` (control, original code) | PASS: 200 LEND minted on a principal of 100 open during the window |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reward on the new principal`; 0 LEND minted, row still 100; the same borrow outside the exploit pays 100 LEND and stores 200 |
+| `test_patched_repeatBorrowsPayOpenPrincipalAndRecordDebt` (functionality) | PASS: borrows of 50 then 25 on 100 pay 100 then 150 LEND, principal 150 then 175; a borrower with no open row is paid 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `LendStorage`. "Go to the fix" stops on the distribution call that now
+runs before the row is updated.
+
 ## How to reproduce
 
 ```bash

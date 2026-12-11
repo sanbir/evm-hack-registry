@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give updateLidoValues the same tolerance check as getBaseAprWithUpdate",
+  "summary": "`updateLidoValues()` now calls `_updateLidoValues` only when `block.timestamp - lastTs > getLidoUpdateTolerance`. A call seconds after the last sample, before stETH has rebased, no longer annualizes a flat share rate into `aprBps = 0`, so the stored 1000 bps survives and the pool keeps quoting it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.md",
+    "note": "Code4rena 2024-06 Gondi H-01 (oakcobalt) recommends running _updateLidoValues() from updateLidoValues() only when block.timestamp - lidoData.lastTs > getLidoUpdateTolerance; Gondi (0xend) confirmed the issue. No fix commit could be found: the findings issue (code-423n4/2024-06-gondi-findings#9) and the 2024-06 audit repo are not publicly reachable, and the finding records no mitigation PR. The patch applies the recommendation verbatim in one line (same strict > as getBaseAprWithUpdate), keeping line numbers, storage layout and interface unchanged; the other changed lines are comments."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol",
+      "patched": "patch/src/test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol"
+    }
+  ],
+  "test": "test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "apr",
+    "label": "Reverts with apr: updateLidoValues skips the 12-second-old sample, the stored APR stays 1000 bps and the pool can still quote it"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 78,
+    "title": "Fix: updateLidoValues skips a sample inside the tolerance",
+    "text": "updateLidoValues now checks block.timestamp - lastTs > getLidoUpdateTolerance before sampling, as getBaseAprWithUpdate does. The last sample is seconds old and the tolerance is 1 day, so the check fails and _updateLidoValues never runs: no flat window is annualized and aprBps keeps its 1000 bps."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: the base APR quote is 1000 bps",
+      "text": "run() starts as before. getBaseAprWithUpdate returns the stored 1000 bps; the last sample is inside the 1 day tolerance, so it does not recompute."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Anyone calls updateLidoValues",
+      "text": "No role is required, and stETH has not rebased. On the vulnerable code this call stored aprBps 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 78,
+      "title": "Fix: the tolerance check fails, nothing is sampled",
+      "text": "block.timestamp - lastTs is a few seconds, not more than the 1 day getLidoUpdateTolerance. _updateLidoValues is skipped, so the flat share rate is never divided into a 0 APR."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The stored APR is still 1000",
+      "text": "getLidoData.aprBps reads 1000 bps, with the same share rate and lastTs as before the call."
+    },
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "The run expected APR_AFTER = 0 and reverts",
+      "text": "require(aprAfter == Terms.APR_AFTER) on line 142 compares the stored 1000 bps with this constant 0 and fails with \"apr\". The whole run is rolled back before the pool is asked; a pool quote at this point would return 1000 bps instead of reverting InvalidAprError."
+    }
+  ]
+}

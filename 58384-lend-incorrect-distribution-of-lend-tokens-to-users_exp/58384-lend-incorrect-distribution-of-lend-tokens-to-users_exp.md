@@ -95,3 +95,67 @@ cd 58384-lend-incorrect-distribution-of-lend-tokens-to-users_exp && forge test -
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: the buggy update-then-distribute order runs the verbatim `distributeBorrowerLend` on the inflated balance and over-credits the borrower `1000e18` LEND versus the correct distribute-then-update order. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Distribute the borrower's LEND before adding the new borrow to the collateral record.** The
+existing `lendStorage.distributeBorrowerLend(...)` call moves, unchanged, from the end of
+`_handleBorrowCrossChainRequest` to just before the branch that updates or adds the borrower's
+`crossChainCollaterals` entry (after the borrow is disbursed). Nothing else changes: the storage
+layout, the interface and the update/add logic are as before.
+
+```diff
+         // Execute the borrow on destination chain
+         CoreRouter(coreRouter).borrowForCrossChain(payload.sender, payload.amount, payload.destlToken, destUnderlying);
++
++        // Distribute LEND rewards on destination chain
++        lendStorage.distributeBorrowerLend(payload.destlToken, payload.sender); // FIX: distribute BEFORE crossChainCollaterals gets payload.amount, so the reward is paid on the pre-borrow balance only
+ 
+         /**
+          * @dev If existing cross-chain collateral, update it. Otherwise, add new collateral.
+         ...
+ 
+         // Track borrowed asset
+         lendStorage.addUserBorrowedAsset(payload.sender, payload.destlToken);
+-
+-        // Distribute LEND rewards on destination chain
+-        lendStorage.distributeBorrowerLend(payload.destlToken, payload.sender); // @> VULN: distribution runs AFTER crossChainCollaterals is updated with payload.amount, so borrowWithInterest reads the inflated balance and over-credits LEND (must distribute BEFORE updating the mapping)
+     }
+```
+
+**Why it stops the exploit.** The over-credit came from `borrowWithInterest` reading the entry
+after `payload.amount` had been added to it. With the fix, `distributeBorrowerLend` reads the
+1000e18 principle the borrower held while the LEND index moved from 1e36 to 2e36, credits
+1000e18 LEND and checkpoints the borrower at 2e36; only then is the principle raised to 2000e18,
+so the new 1000e18 earns LEND from the moment it was borrowed. The attacker accrues 1000e18, the
+same as the correct-order reference borrower, so the run's `require(attackerAccrued >
+referenceAccrued)` reverts with `no over-distribution`, the run is rolled back and the sink
+holds 0 LEND.
+
+**Provenance.** The Sherlock finding ([issue #773](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/773))
+recommends distributing LEND first and updating the `crossChainCollaterals` mapping afterwards.
+Sherlock's issue thread lists a protocol fix commit (`tenfinance/Lend-V2@8df0853`), but that
+repository is not public, so the shipped change could not be checked; the patch implements the
+recommendation. Placing the call after the disbursement and before the record update is the
+order Lend's same-chain `CoreRouter.borrow` already uses (`distributeBorrowerLend`, then
+`updateBorrowBalance`). Because the call now precedes both branches, a first cross-chain borrow
+(new entry) is also no longer rewarded for the period before it existed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol](patch/src/test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol);
+[test/58384-lend-incorrect-distribution-of-lend-tokens-to-users_patch.sol](test/58384-lend-incorrect-distribution-of-lend-tokens-to-users_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_incorrectLendDistribution_overCredits` (control, original code) | PASS: attacker accrues 2000e18 LEND vs 1000e18 for the correct order; 1000e18 over-credited to the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `no over-distribution`; 0 LEND at the sink; replaying the same borrow on the patched router credits 1000e18 LEND and still records the 2000e18 principle |
+| `test_patched_crossChainBorrowStillAccruesLend` (functionality) | PASS: first borrow of 1000e18 earns 0 back-dated LEND; after one more index period a 500e18 borrow credits 1000e18 LEND and the principle becomes 1500e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the `distributeBorrowerLend` call that
+now runs before the collateral record is updated.

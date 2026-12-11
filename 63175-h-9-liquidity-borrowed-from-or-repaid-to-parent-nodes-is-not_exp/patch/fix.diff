@@ -1,0 +1,59 @@
+--- a/test/63175-h-9-liquidity-borrowed-from-or-repaid-to-parent-nodes-is-not.sol
++++ b/test/63175-h-9-liquidity-borrowed-from-or-repaid-to-parent-nodes-is-not.sol
+@@ -19,6 +19,7 @@
+     int128 preBorrow;
+     int128 preLend;
+     bool dirty;
++    bool sibDirty; // FIX: set when this node borrows from its parent: its sibling must be settled too
+ }
+ 
+ /// @dev Mock pool liquidity per range key.
+@@ -71,7 +72,7 @@
+         _solveLiq(KEY_R, KEY_L, KEY_P);
+     }
+ 
+-    /// @notice solveLiq — borrow from parent marks sibling preBorrow (vulnerable).
++    /// @notice solveLiq — borrow from parent marks sibling preBorrow and flags it for the settle walk.
+     function _solveLiq(bytes32 nodeKey, bytes32 siblingKey, bytes32 parentKey) internal {
+         LiqNode storage node = nodes[nodeKey];
+         int128 netLiq = (node.borrowed + node.mLiq) - (node.tLiq + node.lent);
+@@ -88,16 +89,16 @@
+         parent.dirty = true;
+         node.borrowed += borrow;
+         node.dirty = true;
+-        // FIX: also ensure sibling is on settle route / mint sibling Uniswap liq
+-        sibling.preBorrow += borrow; // @> VULN: sibling preBorrow set but sibling not on settle route — Uniswap liq never minted for sibling
++        node.sibDirty = true; // FIX: tells the settle walk to visit our sibling
++        sibling.preBorrow += borrow; // settled by _settleSibling on the settle walk
+         sibling.dirty = true;
+     }
+ 
+-    /// @dev Settle only the route for right-node op: R and P (NOT sibling L).
++    /// @dev Settle the route for right-node op: R and P, plus sibling L when R borrowed from P.
+     function settleRouteRight() external {
+         _settleNode(KEY_R);
++        _settleSibling(KEY_R, KEY_L); // FIX: also visit the sibling that solveLiq dirtied
+         _settleNode(KEY_P);
+-        // KEY_L never visited — preBorrow not applied to pool
+     }
+ 
+     function _settleNode(bytes32 k) internal {
+@@ -121,6 +122,18 @@
+         delta;
+     }
+ 
++    /// @dev FIX: settle a sibling that is off the route but received preBorrow from the parent.
++    /// Apply its preBorrow to borrowed (the protocol's LiqWalkerLite.solveSibLiq), then mint/burn its pool liq.
++    function _settleSibling(bytes32 nodeKey, bytes32 sibKey) internal {
++        LiqNode storage node = nodes[nodeKey];
++        if (!node.sibDirty) return;
++        node.sibDirty = false;
++        LiqNode storage sib = nodes[sibKey];
++        sib.borrowed += sib.preBorrow;
++        sib.preBorrow = 0;
++        _settleNode(sibKey);
++    }
++
+     function poolLiqOf(bytes32 k) external view returns (int128) {
+         return pool.poolLiq(k);
+     }

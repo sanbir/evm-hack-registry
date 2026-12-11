@@ -1,0 +1,19 @@
+--- a/contracts/core/Shop.sol
++++ b/contracts/core/Shop.sol
+@@ -149,6 +149,16 @@
+ 
+         require(publicOffer.isActive, "Shop: this offer is disabled");
+ 
++        // LP.burn() redeems a share of the DAO's WHOLE balance, so never sell
++        // LP below the treasury it already backs: rate >= balance per LP.
++        uint256 lpSupply = IERC20(IDao(_dao).lp()).totalSupply();
++        require(
++            lpSupply == 0 ||
++                publicOffer.rate * lpSupply >=
++                IERC20(publicOffer.currency).balanceOf(_dao) * 1e18,
++            "Shop: offer rate below LP backing"
++        );
++
+         IERC20(publicOffer.currency).safeTransferFrom(
+             msg.sender,
+             _dao,

@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the vTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens = redeemAmount / exchangeRate` up whenever the division truncates, as upstream Venus does. A redeem can no longer pay out more underlying than the burned dLINK are worth, so the attacker cannot pull the 11,500 LINK donation back out while the borrows are still open.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e",
+    "note": "DualPools never published a post-mortem or a fixed redeploy (no project response was found; the Lunaray analysis gives no fix). DualPools is a Venus fork, and upstream Venus added this exact round-up to `_redeemFresh` in isolated-pools commit aa96690 (\"Code4Rena Fixes\", 2023-05-25). We port that check into DualPools' `redeemFresh` (0.5.16, CarefulMath style). Venus skips the round-up when the truncated amount is 0 (it then reverts on zero redeemTokens); this patch rounds that case up to 1 vToken instead, so a dust redeem can never burn 0 vTokens."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfffed596edcc9c557f67222c9aff0fd1a27c5b66",
+      "chainId": 56,
+      "contractName": "VBep20Delegate",
+      "files": [
+        "VToken.sol"
+      ]
+    }
+  ],
+  "test": "test/DualPools_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the 11,500 LINK donation stays locked as dLINK collateral, so the Venus LINK loan cannot be repaid; nothing is taken from DualPools"
+  },
+  "fix": {
+    "contract": "0xfffed596edcc9c557f67222c9aff0fd1a27c5b66",
+    "file": "VToken.sol",
+    "line": 658,
+    "title": "Fix: redeemTokens is rounded up from 1 to 2",
+    "text": "`redeemUnderlying(11,499.99… LINK)` divides by the inflated exchange rate 5.75e39: 1.99999… truncates to 1 dLINK. The patched code multiplies back (1 × 5.75e39 = 5,750 LINK), sees that this is less than the 11,500 LINK requested, and charges 2 dLINK, which is the attacker's whole position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: mint 2 wei of dLINK",
+      "text": "After the flash loans and the Venus side-loop, `dLINK.mint(2)` opens a 2-share position in the empty dLINK market, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Donate 11,500 LINK",
+      "text": "The plain `LINK.transfer()` still inflates the exchange rate to 5.75e39. The fix does not change this: the 2 dLINK really are backed by all 11,500 LINK in the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Borrow the other markets",
+      "text": "The five borrows still pass: 11,500 LINK at 40% collateral factor covers ~$41.9K of debt. So far this is an over-collateralized loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Try to take the donation back",
+      "text": "`redeemUnderlying(11,499.99… LINK)` is the step that turned the loan into a theft: it used to burn only 1 of the 2 dLINK."
+    },
+    {
+      "contract": "0xfffed596edcc9c557f67222c9aff0fd1a27c5b66",
+      "file": "VToken.sol",
+      "line": 658,
+      "title": "Fix: the redeem costs both dLINK",
+      "text": "The truncated 1 dLINK is worth only 5,750 LINK, less than the 11,500 LINK asked for, so `redeemTokens` is rounded up to 2."
+    },
+    {
+      "contract": "0xfffed596edcc9c557f67222c9aff0fd1a27c5b66",
+      "file": "VToken.sol",
+      "line": 665,
+      "title": "The comptroller refuses the redeem",
+      "text": "Burning both dLINK would leave the ~$41.9K of borrows with no collateral, so `redeemAllowed` rejects it and `redeemFresh` returns an error code. No LINK leaves the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The flash-loan chain cannot close",
+      "text": "The attacker gave its 11,500 LINK to dLINK and got none back, so `vLINK.repayBorrow(11,500 LINK)` fails with `BEP20: transfer amount exceeds balance` and the whole transaction reverts, borrows included."
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a zero block hash before writing the checkpoint",
+  "summary": "The child checkpoint now runs `require(blockHash != bytes32(0), \"zero hash\")` before `blockHashs[blockNumber] = blockHash`. A permissionless send can no longer replace a real checkpoint with zero, so the stored hash still matches the claimer's proof.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/pheasant-network/0b120935-78d1-45a1-88c4-f770c8e5fa52/index.html",
+    "note": "Quantstamp recommended refusing to process a message in OptimismChildCheckpointManager._processMessageFromRoot() (and the Polygon child) when the block hash is zero. Pheasant marked the finding Fixed in commit b88f59fae84ff99aa34302deef7514668cd3fcc2, but its contracts repository is not public, so the shipped code could not be inspected. In this one-chain model the root send and the child's _processMessageFromRoot are the same function, optimismSendBlockInfo, so the check goes there, right before the store. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol",
+      "patched": "patch/src/test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol"
+    }
+  ],
+  "test": "test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero hash",
+    "label": "Reverts with zero hash: the real checkpoint is never overwritten and the 250 bUSD escrow stays claimable"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "occurrence": 2,
+    "title": "Fix: the zero block hash is rejected",
+    "text": "optimismSendBlockInfo(42, 0) now hits require(blockHash != bytes32(0)) before the store. The call reverts with zero hash, so blockHashs[42] keeps the real hash and the proof for it still matches. The revert rolls back the whole run, deposit included."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same run: mint 250 bUSD for the exit",
+      "text": "run() starts as before. N = 250 bUSD is what a valid checkpoint proof should release from the child escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Escrow the 250 bUSD",
+      "text": "The tokens move into the child checkpoint, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Publish the real block hash",
+      "text": "The first message carries keccak256 of the block. It is non-zero, so the new check passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "The real hash is stored (unchanged)",
+      "text": "The first call writes blockHashs[42] = real hash and counts the write (writes = 1). A claim with that hash would release the 250 bUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Anyone sends a zero hash",
+      "text": "optimismSendBlockInfo(42, 0) is called again, as in the vulnerable run. The function is still permissionless."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 2,
+      "title": "Fix: the zero hash reverts",
+      "text": "require(blockHash != bytes32(0)) fails with zero hash. Nothing is written, so the real checkpoint is never replaced; the revert unwinds run(), and the claim of a zeroed checkpoint never happens."
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap a stake of one epoch or less at the units it bought",
+  "summary": "`computationUnitsAvailable` now returns the stake's own `computationUnits` when the lock is no longer than one epoch, and keeps `computationUnits * EPOCH / duration` only for longer locks. A 1-block stake of 10 units reads as 10 instead of 50, so the 40-unit job fails the cap check and no reward is minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/GatewayRegistry.sol#L189-L193",
+    "note": "Pashov recommended a minimum staking duration of one epoch. Subsquid's fixes-review commit 4bcd8ee (listed in the report) instead changed computationUnitsAvailable: if lockEnd - lockStart <= epochLength the stake contributes its full computationUnits, otherwise the old per-epoch formula. The patch applies that shipped branch to the PoC's single-stake Gateway; stake, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol",
+      "patched": "patch/src/test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol"
+    }
+  ],
+  "test": "test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no units",
+    "label": "Reverts with no units: the 1-block stake reads as 10 available units, the 40-unit job is rejected and no reward is minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 41,
+    "occurrence": 2,
+    "title": "Fix: a stake no longer than an epoch is capped at its own units",
+    "text": "The lock is 1 block and the epoch is 5, so lockEnd - lockStart <= EPOCH and computationUnitsAvailable returns computationUnits, 10, instead of 10 * 5 / 1 = 50. acceptJob uses that 10 as its cap for the 40-unit job."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: stake 10 units for 1 block",
+      "text": "run() starts exactly as before. stake is unchanged: computationUnits is 10 and the lock covers only the current block."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Available units are read",
+      "text": "The exploit reads computationUnitsAvailable, which in the vulnerable run returned 50."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 41,
+      "title": "The short lock returns its own 10 units",
+      "text": "The lock (1 block) is not longer than the epoch (5), so the patched branch returns computationUnits, 10. The epoch / duration multiplier is no longer applied."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The 40-unit job is submitted",
+      "text": "The exploit asks the gateway to accept a 40-unit job, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "Fix bites: cap 10 is below 40, the job reverts",
+      "text": "require(cap >= units) fails with no units. No job is accepted and reward.mint never runs, so the exploit ends with 0 reward instead of 40e18."
+    }
+  ]
+}

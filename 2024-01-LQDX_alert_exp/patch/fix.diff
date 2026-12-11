@@ -1,0 +1,18 @@
+--- a//contracts/LiquidXv2Zap.sol
++++ b//contracts/LiquidXv2Zap.sol
+@@ -395,6 +395,7 @@
+   }
+ 
+   function deposit(address account, address token, address tokenM, swapPath calldata path, address token0, address token1, uint256[3] calldata amount, uint256 basketId) public payable returns(uint256) {
++    require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: FORBIDDEN");
+     address pair = ILiquidXv2Factory(factory).getPair(token0, token1);
+     require(pair != address(0), "LiquidXv2Zap: no pair");
+ 
+@@ -440,6 +441,7 @@
+   }
+ 
+   function withdraw(address account, address token0, address token1, uint256 amount, address tokenOut, uint256 basketId, address tokenM, swapPath calldata wpath, uint256[3] memory amountMin) public returns(uint256) {
++    require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: FORBIDDEN");
+     address pair = ILiquidXv2Factory(factory).getPair(token0, token1);
+     require(pair != address(0), "LiquidXv2Zap: no pair");
+ 

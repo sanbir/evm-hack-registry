@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict Well upgrades to the Well's owner",
+  "summary": "`_authorizeUpgrade` gets the `onlyOwner` modifier, the fix Basin shipped in PR #138. `upgradeTo` from anyone but the Well's owner now reverts before the implementation slot is written, so the unrelated third party can no longer swap the live Well's logic.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Basin/commit/4eca74c1e15e08e15b3d30a44f82368fb8df53f0",
+    "note": "Basin commit 4eca74c (PR #138, 'Add access control to authorizeUpgrade', merged 2024-08-21) adds `onlyOwner` to `_authorizeUpgrade`, matching the warden's recommendation. The real WellUpgradeable inherits OwnableUpgradeable (OpenZeppelin 4.9.3) and records its owner in `init`; the PoC's reduced WellUpgradeable has no initializer, so the patch emulates `onlyOwner` with the same revert string and an owner recorded at deployment (the account that deployed the implementation and the proxy, here the Exploit contract). The attacker in the PoC is a separate contract (RandomAttacker), so it is not the owner."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol",
+      "patched": "patch/src/test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol"
+    }
+  ],
+  "test": "test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the proxy keeps its legitimate implementation"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol",
+    "line": 173,
+    "title": "Fix: onlyOwner rejects the third party",
+    "text": "`_authorizeUpgrade` now runs `onlyOwner` first. The caller seen through the proxy and clone delegatecalls is RandomAttacker, while the Well's owner is the Exploit contract that deployed it, so the call reverts with \"Ownable: caller is not the owner\" before any of the four sanity checks run and before the implementation slot is written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Same attack: the Well is live on its legitimate implementation",
+      "text": "run() starts exactly as before. The proxy points at well1Clone, the legitimately-bored implementation, and the Well's owner is the Exploit contract that deployed it."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "An unrelated third party calls upgradeTo",
+      "text": "RandomAttacker, which holds no role, calls proxy.upgradeTo(well2Clone), an implementation it is allowed to bore through the permissionless Aquifer."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol",
+      "line": 128,
+      "title": "_authorizeUpgrade now carries onlyOwner",
+      "text": "upgradeTo calls `_authorizeUpgrade` as before. The patched function has the `onlyOwner` modifier, which runs before the checks on the new implementation."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol",
+      "line": 173,
+      "title": "Fix: the caller is not the owner",
+      "text": "msg.sender is RandomAttacker, not the Well's owner, so the require fails with \"Ownable: caller is not the owner\". The revert unwinds upgradeTo and run(): the proxy still runs well1Clone."
+    }
+  ]
+}

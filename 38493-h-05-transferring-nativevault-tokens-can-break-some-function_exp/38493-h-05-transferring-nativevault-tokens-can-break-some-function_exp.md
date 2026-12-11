@@ -52,3 +52,59 @@ The quoted line is `node.totalRestakedETH - convertToAssets(balanceOf(nodeOwner)
 ## Impact
 
 100 ETH that backs the transferred shares is slashed. The recipient keeps the shares and the shares are worth 0.
+
+## Fix
+
+**Disallow transfers of NativeVault shares.** The vault's share transfer, `transferShares`, now
+reverts with `NotImplemented()`. This is the fix Karak shipped: its `NativeVault` overrides
+`transfer` and `transferFrom` with `revert NotImplemented()`
+([NativeVault.sol in the Code4rena 2024-07 scope](https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol#L536-L551)).
+The slash formula, `deposit`, the storage layout and the other functions are unchanged. The error
+is declared at the end of the file so no line moves.
+
+```diff
+-    function transferShares(address to, uint256 shares) external {
+-        balanceOf[msg.sender] -= shares;
+-        balanceOf[to] += shares;
++    function transferShares(address to, uint256 shares) external pure {
++        to = to; shares = shares; // to suppress warnings, as in Karak's override
++        revert NotImplemented(); // FIX: shares stay with the node owner whose totalRestakedETH backs them
+     }
+```
+
+```diff
++
++// FIX: Karak's NativeVault reverts share transfers with this error.
++error NotImplemented();
+```
+
+**Why it stops the exploit.** The over-slash needs `balanceOf(owner)` to fall while
+`totalRestakedETH[owner]` stays at 100 ETH. The only way to make that happen was the share
+transfer, which now reverts. The exploit's `transferShares(buyer, 100 ETH)` call fails with
+`NotImplemented()` and `run()` reverts with it: no slash runs, 0 ETH is charged, 0 MIS-SLASH is
+minted and the caller keeps its 100 ETH. Done by hand, the owner keeps all 100 shares and the
+slash computes 100 - 100 = 0, so the vault keeps its 100 ETH backing.
+
+**Provenance.** Pashov's June review (H-05) recommended overriding `transfer` and `transferFrom`
+to disallow transfers of the token. Karak's later `NativeVault` does exactly that. This PoC's
+model has a single transfer function, `transferShares`, so the patch makes that one revert the
+same way.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol](patch/src/test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol);
+[test/38493-h-05-transferring-nativevault-tokens-can-break-some-function_patch.sol](test/38493-h-05-transferring-nativevault-tokens-can-break-some-function_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_transfer_then_slash_takes_the_backing` (control, original code) | PASS: slash charges 100 ETH, vault balance 0, the buyer's 100 shares convert to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotImplemented()`, the 100 ETH never leaves; by hand the transfer reverts, the owner keeps 100 shares, slash charges 0, vault keeps 100 ETH |
+| `test_patched_depositAndSlashStillWork` (functionality) | PASS: two owners deposit 100 and 60 ETH, shares mint 1:1, both slashes charge 0, the shares are still worth 100 and 60 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on `transferShares`, which now reverts
+before any share moves.

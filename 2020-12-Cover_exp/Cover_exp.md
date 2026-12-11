@@ -423,6 +423,74 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Re-read the pool after updatePool() before settling the deposit.** `deposit()` now reloads
+`pool = pools[_lpToken]` right after `updatePool()`, the same way `withdraw()` and
+`claimRewards()` read the pool. The reward settlement and the new `rewardWriteoff` then use the
+accumulator that a later claim will read. The change replaces the blank line after
+`updatePool()`, so no other line moves. Storage layout, interface and `updatePool()` are
+unchanged.
+
+```diff
+     require(pool.lastUpdatedAt > 0, "Blacksmith: pool does not exists");
+     require(IERC20(_lpToken).balanceOf(msg.sender) >= _amount, "Blacksmith: insufficient balance");
+     updatePool(_lpToken);
+-
++    pool = pools[_lpToken]; // re-read: updatePool() just changed accRewardsPerToken
+     Miner storage miner = miners[_lpToken][msg.sender];
+     BonusToken memory bonusToken = bonusTokens[_lpToken];
+     _claimCoverRewards(pool, miner);
+```
+
+**Why it stops the exploit.** The mint came from the gap between the stale accumulator used for
+the deposit's writeoff (~3.37e9) and the fresh one a claim reads (~2.64e27). With the re-read,
+the writeoff on line 130 is computed from the fresh ~2.64e27 value, so the 15,255.55 BPT stake
+starts with nothing pending. `claimRewards()` in the same block then computes
+`amount × acc / 1e12 − rewardWriteoff` = 0 and mints nothing. `updatePool()` still divides the
+period's emission by the 1 wei staked before the deposit. That 1 wei belongs to the attacker
+(`miners(BPT, attacker).amount` = 1 at the fork block) and was the pool's only stake, so it
+earned the pool's whole emission since the last update. Settling it against the fresh value
+pays 0.002642721455708858 COVER, the amount `viewMined()` reports before the attack. The original
+code paid this stake 0 and then minted 40,316,176,729,922,452,045.196567183920954062 COVER in
+the claim. With the patch, total COVER supply goes from 84,891.587085950491625446 to
+84,891.589728671947334304.
+
+**Provenance.** Cover's [12/28 post-mortem](https://coverprotocol.medium.com/12-28-post-mortem-34c5f9f718d4)
+names the pre-update `Pool memory pool = pools[_lpToken];` snapshot in `deposit()` as the cause.
+Cover's response was operational: it removed Blacksmith's COVER minting rights, stopped shield
+mining and relaunched the token. We found no fixed Blacksmith source or redeploy. The
+[cover-token-mining](https://github.com/CoverProtocol/cover-token-mining) repository has no
+commit after its 2020-12-09 audit report. So the code fix here is ours: it removes the cause the
+post-mortem names, using the read order `withdraw()` and `claimRewards()` already have. The
+Remediation section above and the closing reference line say that a patched `deposit()`
+"shipped". We could not confirm that, and Cover's documented response did not include it.
+Remediations 2 and 3 (a minimum staked total, a mint cap) are defence in depth and are not
+needed to close this bug.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Blacksmith.sol](patch/src/contracts/Blacksmith.sol))
+compiles with the on-chain contract's exact settings (solc 0.7.4, optimizer 200 runs; the
+original source reproduces the deployed bytecode). It is etched over `Blacksmith` at
+`0xE0B9…AeD5` ([patch/runtime/](patch/runtime/0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5.hex)).
+[test/Cover_patch.sol](test/Cover_patch.sol) runs the PoC's deposit and claim calls against both
+versions at fork block 11,542,309:
+
+```bash
+_shared/run_poc.sh 2020-12-Cover_exp --match-path test/Cover_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_infiniteMint` (control, original code) | PASS: 40,316,176,729,922,452,045.196567183920954062 COVER minted to the attacker against a supply of 84,891.59 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 0.002642721455708858 COVER minted, equal to the attacker's 1-wei stake's pending reward before the attack; supply rises by exactly that; writeoff = stake × fresh acc / 1e12; nothing left pending |
+| `test_patched_depositEarnsAndWithdraws` (functionality) | PASS: a new 1,000 BPT miner has 0 pending right after depositing, claims 2.718227783 COVER after one day (its pro-rata share of the pool's 2.718227783014825606 COVER daily emission), and withdraws its 1,000 BPT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the re-read on line 122 during the
+deposit, right after `updatePool()` has raised the accumulator.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

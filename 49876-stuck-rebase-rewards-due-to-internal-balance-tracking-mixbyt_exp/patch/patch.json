@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track shares of the vault's balance instead of raw deposit amounts",
+  "summary": "`deposit` mints `amount * totalSupply / cash` shares (1:1 for the first deposit) and `withdraw` burns the shares `amount` is worth at the current balance, rounded up. A rebase raises what each share is worth, so the 25 rebase units belong to the depositor and can be withdrawn instead of sitting above `userSupply`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Enjoyoors/EVM%20Vaults/README.md#2-stuck-rebase-rewards-due-to-internal-balance-tracking",
+    "note": "MixBytes recommendation 1: track user shares instead of absolute amounts and pay withdrawals as a share of the total balance. Enjoyoors did not change the code: their commentary says the protocol won't support rebasing tokens and a note would be added to the docs; the commit the report lists as the status (a72a9bf) only renames a function in EnjoyoorsWithdrawalApprover, and _deposit on main still adds the raw amount. The patch converts the synthetic Deposits' userSupply/totalSupply to shares in place (same mappings, same interface) and adds a zero-shares guard so a deposit can never be recorded as nothing."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49876-stuck-rebase-rewards-due-to-internal-balance-tracking-mixbyt.sol",
+      "patched": "patch/src/test/49876-stuck-rebase-rewards-due-to-internal-balance-tracking-mixbyt.sol"
+    }
+  ],
+  "test": "test/49876-stuck-rebase-rewards-due-to-internal-balance-tracking-mixbyt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply cleared",
+    "label": "Reverts with supply cleared: the 100 withdrawal burns 80 of 100 shares, so the depositor still owns the 25 rebase units; nothing is stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: withdraw burns shares at the post-rebase price",
+    "text": "withdraw converts the requested 100 into shares at the current balance: (100 * 100 + 124) / 125 = 80. The depositor's 100 shares are no longer a hard ceiling of 100 tokens; after the rebase they are worth 125, and the 20 shares left after this withdrawal are a claim on the 25 still in the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same run: deposit 100",
+      "text": "run() starts exactly as before and deposits 100 into the patched vault, which holds nothing yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "userSupply records 100 shares",
+      "text": "The vault was empty, so the first deposit mints shares 1:1. userSupply now counts shares of the vault's balance, not tokens, so the run's check of 100 still passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The token rebases 25 onto the vault",
+      "text": "The vault holds 125 against 100 shares. Each share is now worth 1.25 tokens; no extra bookkeeping is needed."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Withdraw 100, as before",
+      "text": "The run asks for the 100 it deposited."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: 100 tokens cost 80 shares",
+      "text": "(100 * 100 + 124) / 125 = 80 shares are burned. The depositor is paid 100 and keeps 20 shares, worth the 25 left in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The 25 is not stuck: the run reverts",
+      "text": "The run requires userSupply to be 0, i.e. no claim left on the 25 in the vault. The depositor still holds 20 shares, so require(..., \"supply cleared\") reverts and the whole run is rolled back. Withdrawing 25 more would empty the vault."
+    }
+  ]
+}

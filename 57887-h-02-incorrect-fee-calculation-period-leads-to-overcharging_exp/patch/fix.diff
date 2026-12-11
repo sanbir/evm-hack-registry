@@ -1,0 +1,23 @@
+--- a/test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol
++++ b/test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol
+@@ -55,6 +55,11 @@
+     }
+ 
+     function deposit(uint256 amount, uint256 whenDeposited) external {
++        // FIX: the fee clocks start when funds first arrive, not at vault setup
++        if (nav == 0) {
++            lastHarvestManagementFeeTime = whenDeposited;
++            lastHarvestPerformanceFeeTime = whenDeposited;
++        }
+         nav = amount;
+         depositTime = whenDeposited;
+         token.mint(address(this), amount);
+@@ -63,7 +68,7 @@
+     // fundContract.sol _calculateManagementFeeAmount
+     function _calculateManagementFeeAmount(uint256 timestamp, uint256 navAmount) public returns (uint256) {
+         uint256 perSecondRate = (managementFeeRate * 1e12) / YEAR + 1;
+-        // @> VULN: period runs from vault setup, not from the moment funds were deposited
++        // period runs from the first deposit: deposit() now sets lastHarvestManagementFeeTime
+         chargedPeriod = timestamp - lastHarvestManagementFeeTime;
+         // FIX: subtract the first-deposit timestamp instead of the setup timestamp
+         return (navAmount * perSecondRate * chargedPeriod) / 1e14;

@@ -79,6 +79,55 @@ WETH's from-balance is 0 rather than 30. The account's margin is 30 too low, and
 
 Read `initialMarginInUsdFromBalance * initialMargin / initialMarginInUsd` into the consumed amount before assigning 0.
 
+## Fix
+
+**Read the consumed amount before zeroing the from-balance.** In the branch of `update` that
+empties a position's from-balance, the consumed amount is now computed first and the storage is
+set to 0 second. The two lines swap places; the storage layout, the interface and the other
+branch are unchanged.
+
+```diff
+                 if (position.initialMarginInUsdFromBalance <= addBorrowMarginInUsd) {
+-                    position.initialMarginInUsdFromBalance = 0;
+-                    // @> VULN: change amount is read after the storage was set to 0
++                    // FIX: read the consumed amount before the storage is set to 0
+                     lastChange = position.initialMarginInUsdFromBalance * position.initialMargin / position.initialMarginInUsd;
++                    position.initialMarginInUsdFromBalance = 0;
+                 } else {
+```
+
+**Why it stops the exploit.** The harm comes from SOL consuming 0 of the -110 because its
+from-balance is read after it was cleared. With the fix SOL consumes 50 * 100 / 100 = 50, so only
+-60 reaches WETH. WETH's 60 is below its 90, the `else` branch subtracts it, and WETH keeps 30.
+`borrowShortfall` finds no shortfall and lends 0. The run's own check that the change was read as
+0 (`require(book.lastChange() == 0)`) then reverts with `zero change`, and nothing moves. Applied
+directly to the same book, the -110 update leaves SOL at 0, WETH at 30, and the book keeps its 30.
+
+**Provenance.** The Sherlock finding ([issue 36](https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/36))
+recommends exactly this reorder. Sherlock records that ELFi fixed it in
+`0xCedar/elfi-perp-contracts` PR #15 and that the Lead Senior Watson signed off on the fix, but
+that repository is private, so the shipped diff could not be checked. The patch applies the
+recommendation to the PoC's `Margin.update`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol](patch/src/test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol);
+[test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am_patch.sol](test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_weth_margin_is_0_instead_of_30_and_30_is_borrowed` (control, original code) | PASS: last change 0, WETH left 0, 30 borrowed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `zero change`; the account gets 0; the same -110 update leaves WETH at 30, last change 60, 0 borrowed, the book keeps 30 |
+| `test_patched_updateMatchesFairAccounting` (functionality) | PASS: for -110, -30, -140 and -200 the patched `update` gives the same from-balances as `updateFair`; -30 takes SOL from 50 to 20 and leaves WETH at 90 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the line that now reads SOL's 50 before
+the from-balance is cleared.
+
 ## How to reproduce
 
 ```bash

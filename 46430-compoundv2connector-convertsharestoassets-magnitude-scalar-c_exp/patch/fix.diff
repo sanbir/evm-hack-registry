@@ -1,0 +1,17 @@
+--- a/test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol
++++ b/test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol
+@@ -60,10 +60,10 @@
+     }
+ 
+     function _convertSharesToAssets(uint256 shares) public view returns (uint256) {
+-        uint256 underlyingTokenDecimals = _max(assetDecimals, 8);
+-        uint256 magnitude = (10 + underlyingTokenDecimals);
+-        // @> VULN: magnitude is 10 + decimals (28 for DAI) instead of 18, so the cToken is worth 1e10 too little
+-        return shares * exchangeRate / (10 ** magnitude);
++        // FIX: exchangeRate is the underlying per cToken scaled by 1e18, whatever the underlying's decimals
++        // (here 2e28: 2e10 DAI-wei per cToken-wei, times 1e18). Divide by 1e18, as Balmy's fix does,
++        // not by 10 ** (10 + decimals), which priced an 18-decimal underlying 1e10 too low.
++        return shares * exchangeRate / 1e18;
+     }
+ 
+     function liquidate(address to) external returns (uint256 seizedUnderlying) {

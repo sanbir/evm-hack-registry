@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep each pool's pending deposits reserved in its own escrow instead of a shared one",
+  "summary": "`AsyncRequestManager.approvedDeposits` no longer moves assets out of the shared `globalEscrow`: a deposit goes to the pool's own escrow and is reserved for that pool, and approving it only releases that reservation. A pool manager who fires a fraudulent approval for their own pool finds nothing reserved there and the call reverts, whichever request manager is installed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/centrifuge/protocol/commit/9adc8e519aebe9378f502b5678c7e3815cd85db3",
+    "note": "Sherlock lists centrifuge/protocol-internal PR #36 as the fix; it is public as centrifuge/protocol commit 9adc8e5 'fix: Remove GlobalEscrow (Issues 227, 319, 320) (#36)', shipped in v3.1.0. Centrifuge did not adopt the finding's recommendation (governance whitelists of request managers) and left Spoke.requestCallback unchanged; instead deposits now land in the pool's PoolEscrow and are reserved per reserver/reason, and approvedDeposits calls balanceSheet.unreserve on that pool's escrow (reverting InsufficientReserve) instead of globalEscrow.authTransferTo. The patch models that in the reduction: a per-pool `reserved` ledger in AsyncRequestManager, a requestDeposit that sends the deposit to the pool's escrow and reserves it, and approvedDeposits releasing only that reservation. GlobalEscrow stays in the file but the request manager no longer moves funds out of it, so the Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64195-h-1-pool-managers-can-steal-all-other-pools-pending-deposits.sol",
+      "patched": "patch/src/test/64195-h-1-pool-managers-can-steal-all-other-pools-pending-deposits.sol"
+    }
+  ],
+  "test": "test/64195-h-1-pool-managers-can-steal-all-other-pools-pending-deposits_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientReserve",
+    "label": "Reverts with InsufficientReserve: the 1000 USDC of pending deposits stay in escrow, the attacker's pool gets nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 179,
+    "title": "Fix: the approval callback finds nothing reserved for the attacker's pool",
+    "text": "Spoke.requestCallback still calls the current manager, AsyncRequestManager, and this is where that call comes back reverted. The patched approvedDeposits (line 112 of this file) no longer pulls from a shared escrow: it can only release deposits reserved for the pool, and pool 999 has 0 reserved. require(reserved[poolId] >= 1000 USDC) fails with InsufficientReserve and the whole run reverts, so the 1000 USDC of other investors' pending deposits never move.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "Same attack: install the malicious request manager",
+      "text": "run() starts exactly as before. As manager of pool 999 the attacker sets MaliciousRequestManager on the Spoke."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "The fraudulent deposit request still passes",
+      "text": "The malicious manager calls spoke.request for 1000 USDC. It is the current manager, so the Spoke accepts it, as before. No asset was deposited for pool 999."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Swap to AsyncRequestManager",
+      "text": "The attacker installs AsyncRequestManager on pool 999 so the approval callback reaches approvedDeposits."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 177,
+      "title": "requestCallback still uses the current manager (unchanged)",
+      "text": "Centrifuge left this line as it was: the Spoke reads requestManager[999] = AsyncRequestManager and forwards the approval of 1000 USDC."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 179,
+      "title": "Fix: approvedDeposits reverts InsufficientReserve",
+      "text": "The patched AsyncRequestManager has no shared escrow to drain. It may only release what was reserved for pool 999, which is 0, so the callback comes back reverted with InsufficientReserve. The revert unwinds requestCallback and run(); the 1000 USDC stay where they were.",
+      "occurrence": 3
+    }
+  ]
+}

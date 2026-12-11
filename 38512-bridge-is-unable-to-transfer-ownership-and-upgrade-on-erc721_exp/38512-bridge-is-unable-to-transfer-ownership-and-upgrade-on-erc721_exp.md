@@ -86,6 +86,70 @@ A compromised or retired bridge cannot be removed as the collection owner, and i
 
 Add `collectionTransferOwnership` and `collectionUpgrade` on the L1 bridge, gated by the bridge admin, matching the L2 `collection_transfer_ownership` and `collection_upgrade` entry points. `collectionUpgrade` should call `upgradeToAndCall` on the collection proxy.
 
+## Fix
+
+**Give the L1 bridge admin forwarders to transfer and upgrade its collections.** `Starklane` gains
+`collectionTransferOwnership` and `collectionUpgrade`, both gated by the bridge's existing
+`onlyOwner`. They call `transferOwnership` and `upgradeToAndCall` on an `ERC721Bridgeable` the
+bridge owns. The fallback still reverts every other selector. The storage layout and the existing
+functions are unchanged.
+
+```diff
+-    // FIX: function collectionTransferOwnership(address collection, address newOwner) external onlyOwner {
+-    //          ERC721Bridgeable(collection).transferOwnership(newOwner);
+-    //      }
++    // FIX: admin forwarders for the collections this bridge owns, as L2 has them.
++    function collectionTransferOwnership(address _collection, address _newOwner) external onlyOwner {
++        ERC721Bridgeable(_collection).transferOwnership(_newOwner);
++    }
+ 
++    function collectionUpgrade(address _collection, address _newImpl, bytes calldata _data) external onlyOwner {
++        ERC721Bridgeable(_collection).upgradeToAndCall(_newImpl, _data);
++    }
++
+     fallback() external payable {
+-        // @> VULN: collectionTransferOwnership and collectionUpgrade are not implemented, so the call reverts.
++        // Unknown selectors still revert; the two admin calls above no longer reach here.
+         revert NotSupportedError();
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the hand-off failing: the admin's
+`collectionTransferOwnership(collection, 0xB0B)` fell into the fallback, the old bridge stayed the
+collection owner, and it minted 5 NFTs to itself. On the patched bridge the selector exists, the
+bridge forwards `transferOwnership(0xB0B)` as the collection owner, and the owner becomes `0xB0B`.
+The run's check that the transfer reverted (`require(transferReverted)`) then fails with
+`ownership transfer must revert`, and nothing is minted. When the test makes the same hand-off
+outside the run, each of the old bridge's 5 `mintToSelf` calls reverts with
+`OwnableUnauthorizedAccount(bridge)`. Its balance stays 0, and `0xB0B` can mint.
+
+**Provenance.** This is the report's recommendation: add `collectionTransferOwnership` and
+`collectionUpgrade` to the L1 bridge, mirroring L2's `collection_transfer_ownership` and
+`collection_upgrade`. No shipped fix was found. As of 2026-12, the Ethereum sources in
+[ArkProjectNFTs/bridge](https://github.com/ArkProjectNFTs/bridge/tree/main/apps/blockchain/ethereum/src)
+have no such functions on the `main`, `dev` or `fix/audit` branches. The forwarders take the place
+of the PoC's `FIX` comment. The parameters are named `_collection` and `_newOwner`, as in the
+recommendation, so they do not shadow the bridge's `collection` variable.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol](patch/src/test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol).
+[test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721_patch.sol](test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_transfer_reverts_and_old_owner_mints` (control, original code) | PASS: transfer reverted, owner is still the bridge, 5 NFTs minted to the old owner |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `ownership transfer must revert`, 0 minted. After the hand-off the owner is `0xB0B` and all 5 old-bridge mints revert, so its balance stays 0 |
+| `test_patched_adminForwardersAndMintStillWork` (functionality) | PASS: the bridge still mints while it is the owner, and non-admins cannot use either forwarder. `collectionUpgrade` calls `upgradeToAndCall` with the given arguments, and unknown selectors still revert `NotSupportedError`. After a hand-off the new bridge mints |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bridge. "Go to the fix" stops where the bridge forwards
+`transferOwnership` to the collection, at the point where the vulnerable run hit the reverting fallback.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make deliver() owner-only",
+  "summary": "`deliver()` gets the token's own `onlyOwner()` modifier. A stranger can no longer shrink `_rTotal` at will, so it cannot inflate the SHOCO/WETH pair's `balanceOf` above its cached `reserve0` and has no phantom SHOCO to sell back for WETH. Shoco's ownership is renounced at the fork block, so on the live token this closes `deliver()` to everyone.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Autosaida/DeFiHackAnalysis/blob/master/analysis/2023/230119_SHOCO.md",
+    "note": "No Shoco team post-mortem, fix commit or patched redeploy was found (Shoco is an abandoned meme token; its source says ownership was to be renounced after launch, and owner() is address(0) at the fork block). The incident reference is the DeFiHackAnalysis write-up, which names the cause (the pair is not excluded from reflections, and the pair's _rOwned exceeds rTotal - rExcluded) and deliver() as the lever, but proposes no code fix. The code change is ours: remediation item 2 of the registry write-up, adding the contract's existing onlyOwner() modifier to deliver(); nothing else changes (no storage layout or interface change). This matches the fix used for the same-class 2023-01-TINU and 2023-01-BEVO pages. Excluding the pair (excludeAccount(pair)) is an owner transaction on live state, not a code change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x31a4f372aa891b46ba44dc64be1d8947c889e9c6",
+      "chainId": 1,
+      "contractName": "Shoco",
+      "files": [
+        "Shoco.sol"
+      ]
+    }
+  ],
+  "test": "test/SHOCO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the SHOCO buy unwinds and the SHOCO/WETH pair keeps its 4.30 WETH"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 131,
+    "title": "Fix: deliver() is owner-only, so this call reverts",
+    "text": "Shoco's deliver() now runs the contract's own onlyOwner() modifier first (Shoco.sol line 952 in the patched source). The exploit contract is not the owner (ownership was renounced, so nobody is), so the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's SHOCO balanceOf never rises above its reserve0, and the revert unwinds the SHOCO buy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same attack: read Shoco's reflection accounting",
+      "text": "run() derives rAmountOut from Shoco's public views exactly as before, to size the SHOCO buy. Views are not affected by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Buy nearly all sellable SHOCO from the pair",
+      "text": "The exploit sends wethAmountIn WETH to the pair and calls swap() for shocoAmountOut SHOCO. Ordinary transfers are not affected by the patch, so the buy goes through as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "deliver() now reverts: the caller is not the owner",
+      "text": "On the original code this call shrinks _rTotal and makes the pair's SHOCO balance jump about 100,000x above its cached reserve0. With the patch, onlyOwner() checks _owner == _msgSender(); the exploit contract is not the owner, so deliver() reverts with \"Ownable: caller is not the owner\". The revert unwinds run(): no phantom SHOCO, no WETH sell, and the pair keeps its WETH."
+    }
+  ]
+}

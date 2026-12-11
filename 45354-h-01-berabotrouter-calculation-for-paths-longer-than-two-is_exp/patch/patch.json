@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Feed each hop's amountOut into the next hop's input",
+  "summary": "`_executeV2Swap` keeps a running `_amountIn`, quotes every hop with it and sets `_amountIn = amountOut` after each pair swap. Hop 2 is priced with the DOGE that actually arrived, so the router asks the DOGE/DAI pair for the full chained output instead of dust.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Berabot-Security-Review.md",
+    "note": "Shieldify's Berabot review (H-01) recommends a `_amountIn` local, passing it to `_calculateAmountOut` and setting `_amountIn = amountOut` after the swap. The team marked the issue Fixed, but the report's Fixes Review Commit Hash is empty and the berabot-product/contract repository is not public, so the shipped code cannot be checked. The patch applies the recommendation verbatim; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol",
+      "patched": "patch/src/test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol"
+    }
+  ],
+  "test": "test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dust out",
+    "label": "Reverts with dust out: the swap paid the full 1949.209 DAI, so the run's dust check fails; the trader keeps 1 WETH and the first pair still holds 100 WETH"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 135,
+    "occurrence": 4,
+    "title": "Fix: hop 2 is quoted with the DOGE that arrived",
+    "text": "On hop 2 `_amountIn` is the hop-1 output, 1974.316 DOGE, not the original 1 WETH. Against the 200000/200000 DOGE/DAI reserves the quote is 1949209071948685202240 wei of DAI, the same as the chained `quote()`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Same run: a chained quote is about 1949 DAI",
+      "text": "run() starts as before. WETH to DOGE to DAI, 1 WETH in, each hop feeding the previous output forward: 1949.209 DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "The three-token swap is sent",
+      "text": "Path length is 3, so the loop body runs twice."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 146,
+      "title": "1 WETH is paid into the first pair (unchanged)",
+      "text": "Only the original input is transferred. The router now tracks how much each later hop really receives."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 140,
+      "occurrence": 1,
+      "title": "Fix: hop 1's output becomes the next input",
+      "text": "After the WETH/DOGE swap, `_amountIn = amountOut` stores the 1974.316 DOGE that hop 1 sent to the second pair."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 135,
+      "occurrence": 4,
+      "title": "Fix: hop 2 is quoted with the DOGE that arrived",
+      "text": "`_amountIn` is 1974.316 DOGE, set from hop 1's amountOut. The DOGE/DAI pair is asked for 1949.209 DAI, not the 0.997 DAI the vulnerable router asked for."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 148,
+      "title": "The trader is paid the full output",
+      "text": "The router forwards 1949209071948685202240 wei of DAI, exactly the chained quote.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 227,
+      "title": "No dust, so the run reverts",
+      "text": "The run requires the payout to be under 0.1% of the fair quote. It got the full quote, so require reverts with dust out and everything is rolled back: the trader keeps its 1 WETH and the first pair keeps 100 WETH."
+    }
+  ]
+}

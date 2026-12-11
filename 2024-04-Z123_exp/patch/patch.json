@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let update() burn only the caller's own Z123, never the pair's",
+  "summary": "`update(pair, amount)` now requires `pair == _msgSender()`, so a minter can still burn its own tokens but can no longer move Z123 out of the liquidity pair. The router's post-sell `update(pair, 2850e18)` + `sync()` can no longer delete one side of the pool, so the sell loop has nothing to exploit.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/PeckShieldAlert/status/1782322484911784385",
+    "note": "The only public reference is a PeckShield alert (the DeFiHackLabs entry, which calls the incident price manipulation); no post-mortem, fix commit or redeploy of SesameCloudToken was found, and the project router 0x6125...dC8 that calls update() is unverified. The fix implements remediation item 1 of the write-up in the verified token: update() may no longer debit an address other than the caller. Storage layout, constructor and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb000f121a173d7dd638bb080fee669a2f3af9760",
+      "chainId": 56,
+      "contractName": "SesameCloudToken",
+      "files": ["SesameCloudToken.sol"]
+    }
+  ],
+  "test": "test/Z123_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "update: can only burn the caller's own tokens",
+    "label": "Reverts with \"update: can only burn the caller's own tokens\": the first sell through the router fails, the flash loan unwinds, the pair keeps its 169,648 USDT"
+  },
+  "fix": {
+    "contract": "0xb000f121a173d7dd638bb080fee669a2f3af9760",
+    "line": 414,
+    "title": "Fix: update() refuses to burn the pair's Z123",
+    "text": "The project router calls `update(pair, 2850e18)` right after the first sell. `pair` is the Z123/USD pair, not the caller (the router), so the new `require(pair == _msgSender())` reverts. No Z123 leaves the pair, the following `sync()` never runs, and the pool's reserves keep matching the AMM's own swap math."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: flash-loan 18,000,000 USDT",
+      "text": "run() flash-loans 18,000,000 BSC-USD from the PancakeSwap V3 USD/WBNB pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Buy Z123 through the normal router",
+      "text": "The loan is swapped for Z123 through the normal router. This leg does not touch update() and works as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "First sell through the project router",
+      "text": "The attacker sells 7,125 Z123 through the project router. The honest swap leg runs, then the router calls `Z123.update(pair, 2850e18)` to burn Z123 out of the pair."
+    },
+    {
+      "contract": "0xb000f121a173d7dd638bb080fee669a2f3af9760",
+      "line": 414,
+      "title": "Fix: update() refuses to burn the pair's Z123",
+      "text": "`pair` is not the caller, so the require reverts. The pair's Z123 is never sent to the dead address and the router never reaches `sync()`. The revert unwinds the sell, the buy and the flash loan: the attacker gains nothing and the pool keeps its reserves."
+    }
+  ]
+}

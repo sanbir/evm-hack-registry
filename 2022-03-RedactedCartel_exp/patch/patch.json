@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Spend the caller's own allowance in transferFrom",
+  "summary": "`FrozenToken.transferFrom()` now reads `allowance(sender, msg.sender)` instead of `allowance(sender, recipient)` before writing the caller's new allowance, exactly as OpenZeppelin's `ERC20.transferFrom()` does. A zero-amount call can no longer copy someone else's approval into the caller's slot, so Bob never gets an allowance over Alice's tokens.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://immunefi.com/blog/bug-fix-reviews/redacted-cartel-custom-approval-logic-bugfix-review/",
+    "note": "Immunefi's bugfix review names the cause (the custom transferFrom's _approve reads the recipient's allowance) and the shipped fix: a new wxBTRFLY version that removed the FrozenToken contract and relies on OpenZeppelin's ERC-20 transferFrom. That redeploy changes the storage layout and drops the freeze gate, so it cannot be etched over the old token. The in-place code fix is ours: the override's allowance read becomes the OpenZeppelin one (`msg.sender` instead of `recipient`), keeping the onlyAuthorisedOperators gate, the storage layout and the interface. One line changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "chainId": 1,
+      "contractName": "wxBTRFLY",
+      "files": [
+        "wxBTRFLY.sol"
+      ]
+    }
+  ],
+  "test": "test/RedactedCartel_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds allowance",
+    "label": "The drain reverts with \"ERC20: transfer amount exceeds allowance\": Bob's allowance stays 0, Alice keeps her 89.01 wxBTRFLY"
+  },
+  "fix": {
+    "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+    "file": "wxBTRFLY.sol",
+    "line": 834,
+    "occurrence": 1,
+    "title": "Fix: transferFrom spends the caller's own allowance",
+    "text": "The new allowance is computed from `allowance(sender, msg.sender)`, the caller's own approval, as in OpenZeppelin's ERC20. When Bob calls transferFrom(Alice, AliceContract, 0), this reads allowance(Alice, Bob) = 0 and writes 0 back. Alice's 89.01 wxBTRFLY approval to AliceContract is no longer copied into Bob's slot."
+  },
+  "story": [
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 810,
+      "title": "Same setup: the owner unfreezes the token",
+      "text": "As in the vulnerable run, the owner calls unFreezeToken(). With isTokenFrozen = false, onlyAuthorisedOperators lets anyone call transfer and transferFrom."
+    },
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 499,
+      "title": "Alice approves her own contract",
+      "text": "Alice approves AliceContract for her full 89.01 wxBTRFLY balance. This is the allowance the attack tried to copy."
+    },
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 832,
+      "occurrence": 1,
+      "title": "Bob calls transferFrom(Alice, AliceContract, 0)",
+      "text": "Same call as before: amount 0, so _transfer moves nothing. In the original code the next line copied Alice's approval to AliceContract into Bob's allowance."
+    },
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 834,
+      "occurrence": 1,
+      "title": "Fix: the caller's own allowance is read",
+      "text": "The patched line reads allowance(Alice, Bob), which is 0, subtracts 0 and writes 0 back to allowance(Alice, Bob). Alice's approval to AliceContract is not touched and Bob gets nothing."
+    },
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 832,
+      "occurrence": 5,
+      "title": "Bob tries to drain Alice anyway",
+      "text": "Bob calls transferFrom(Alice, Bob, 89011248549237373700). _transfer debits Alice first, as in the original code, and then the allowance is checked."
+    },
+    {
+      "contract": "0x186e55c0bebd2f69348d94c4a27556d93c5bd36c",
+      "file": "wxBTRFLY.sol",
+      "line": 834,
+      "occurrence": 6,
+      "title": "The allowance check reverts",
+      "text": "allowance(Alice, Bob) is still 0, so .sub(89011248549237373700) reverts with \"ERC20: transfer amount exceeds allowance\". The revert undoes the debit: Alice keeps all 89.01 wxBTRFLY and Bob's balance does not change."
+    }
+  ]
+}

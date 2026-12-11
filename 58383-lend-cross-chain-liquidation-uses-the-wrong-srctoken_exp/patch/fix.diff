@@ -1,0 +1,28 @@
+--- a/test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol
++++ b/test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol
+@@ -100,6 +100,8 @@
+     mapping(address => mapping(address => Borrow[])) public crossChainCollaterals;
+     // lToken => underlying (Chain B side)
+     mapping(address => address) public lTokenToUnderlying;
++    // FIX: Chain B underlying => source-chain eid => Chain A underlying, as LEND's LendStorage.crossChainAssetMap
++    mapping(address => mapping(uint256 => address)) public crossChainAssetMap;
+ 
+     function setLTokenToUnderlying(address lToken, address underlying) external {
+         lTokenToUnderlying[lToken] = underlying;
+@@ -107,6 +109,7 @@
+ 
+     function addCrossChainCollateral(address user, address underlying, Borrow memory newCollateral) external {
+         crossChainCollaterals[user][underlying].push(newCollateral);
++        crossChainAssetMap[underlying][newCollateral.srcEid] = newCollateral.srcToken; // FIX: model stand-in for the owner's market pairing
+     }
+ 
+     function getCrossChainCollaterals(address user, address token) external view returns (Borrow[] memory) {
+@@ -191,7 +194,7 @@
+             currentEid, // srcEid is current chain
+             0, // We don't know destEid yet, but we can match on other fields
+             payload.destlToken,
+-            payload.srcToken // @> VULN: passes the destination chain's borrowed token as srcToken; the stored record's srcToken is the SOURCE chain token, so the match fails and the liquidation reverts
++            lendStorage.crossChainAssetMap(payload.srcToken, currentEid) // FIX: translate Chain B's borrowed token to the Chain A token the record stores as srcToken
+         );
+ 
+         require(found, "Borrow position not found");

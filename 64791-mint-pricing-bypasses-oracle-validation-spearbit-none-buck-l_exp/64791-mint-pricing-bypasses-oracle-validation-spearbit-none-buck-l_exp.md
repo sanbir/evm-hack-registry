@@ -87,6 +87,81 @@ The payer spends 100 USDC and receives 100 CAP. At the oracle price of 2e18 thos
 
 Do not price mints off the first fresh feed. Compare Redstone and Pyth and use a price that cannot undercut the higher fresh feed, which is what `OracleAdapterChecked.latestPrice` does. The review's other option is a view that reverts when the feeds diverge. Either one stops this mint at 50 CAP.
 
+## Fix
+
+**Cross-check Redstone against Pyth before the view path returns a price.** `_fetchPriceView`
+now reads both feeds. When both are fresh, they must agree within `MAX_DEVIATION_BPS` (2%) before
+Redstone is returned; otherwise `latestPrice` reverts with `ORACLE_DIVERGENCE`. When only one feed
+is fresh, the fallback order is unchanged. The patch adds one constant and changes no storage
+variable, no interface and nothing in `LiquidityWindow`.
+
+```diff
+     function _tryRedstone() internal view returns (uint256 price, uint256 updatedAt, bool fresh) {
+-        return (redstonePrice, block.timestamp, true); // @> VULN: first fresh oracle, no Pyth cross-check
++        return (redstonePrice, block.timestamp, true);
+     }
+ 
+     function _tryPyth() internal view returns (uint256 price, uint256 updatedAt, bool fresh) {
+         return (pythPrice, block.timestamp, true);
+     }
+ 
++    /// @dev FIX: two fresh feeds must agree within this tolerance before either is used.
++    uint256 internal constant MAX_DEVIATION_BPS = 200;
++
+     function _fetchPriceView() internal view returns (uint256 price, uint256 updatedAt) {
+         (uint256 redstonePx, uint256 redstoneTime, bool redstoneFresh) = _tryRedstone();
+-        if (redstoneFresh) return (redstonePx, redstoneTime);
+         (uint256 pythPx, uint256 pythTime, bool pythFresh) = _tryPyth();
++        if (redstoneFresh && pythFresh) {
++            (uint256 lo, uint256 hi) = redstonePx < pythPx ? (redstonePx, pythPx) : (pythPx, redstonePx);
++            require((hi - lo) * 10_000 <= hi * MAX_DEVIATION_BPS, "ORACLE_DIVERGENCE"); // FIX: cross-check Pyth
++        }
++        if (redstoneFresh) return (redstonePx, redstoneTime);
+         if (pythFresh) return (pythPx, pythTime);
+         return (lastGoodPrice, lastGoodPriceTime);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `mint` to divide by Redstone's 1e18 while Pyth, also
+fresh, says 2e18. The patched view reads Pyth before returning anything: the gap is 1e18, 50% of
+the higher price, far above the 2% tolerance, so `latestPrice` reverts with `ORACLE_DIVERGENCE`.
+The revert unwinds the whole run: 0 CAP is minted (100 on the original code) and no USDC
+reaches the window. With feeds that agree, mint works as before.
+
+**Provenance.** Spearbit recommended a view validation that compares Redstone and Pyth and returns a
+safe price without relying on a latched circuit breaker, or else calling `refreshPrice` in the mint
+path with a breaker that can latch in its own transaction. Buck Labs fixed the finding in commit
+`f40ce28`, which is not public. Per the fix review it replaced the V4 adapter with
+`OracleAdapterV5`
+([buck-v2 `src/oracle/OracleAdapterV5.sol`](https://github.com/buck-labs/buck-v2/blob/master/src/oracle/OracleAdapterV5.sol)):
+one Redstone, then internal price, then `lastGoodPrice` path, with no Pyth feed and no circuit
+breaker. That fix removes the second feed instead of validating against it, so in this two-feed
+model it would still mint 100 CAP. The patch follows the recommendation instead: when the feeds
+disagree, the safe answer is no price, which holds for mints and refunds alike. The 2% tolerance is
+ours, because the V4 divergence threshold is not public; any tolerance below 50% blocks this gap.
+The Remediation section above calls a reverting view the review's other option; the review's
+second option is actually the latched `refreshPrice` circuit breaker.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol](patch/src/test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol);
+[test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l_patch.sol](test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_view_path_mints_more_than_the_oracle_allows` (control, original code) | PASS: 100 USDC mints 100 CAP; the oracle price allows 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ORACLE_DIVERGENCE`; 0 CAP minted, the window holds 0 USDC |
+| `test_patched_mintWorksWhenFeedsAgree` (functionality) | PASS: Redstone 1e18, Pyth 1.01e18; price 1e18, 100 USDC mints 100 CAP |
+| `test_patched_mintAtOraclePrice` (functionality) | PASS: both feeds at 2e18; 100 USDC mints 50 CAP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops on the divergence check that reverts.
+
 ## How to reproduce
 
 ```bash

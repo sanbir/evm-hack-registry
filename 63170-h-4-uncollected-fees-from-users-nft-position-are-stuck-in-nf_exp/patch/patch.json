@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle decompose residuals through NFTManager's tokenRequestCB and forward them to the user",
+  "summary": "The decomposer no longer just transfers the collected fees to its caller: it settles them with `RFTLib.settle` (pay, then call `tokenRequestCB`), and `NFTManager.tokenRequestCB` forwards whatever the decomposer reports to `_currentTokenRequester`, the user who called `decomposeAndMint`. The 100 + 100 uncollected fees reach the user instead of staying in NFTManager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/b347813eb5695508b57de5080f654257b655a434",
+    "note": "Ammplify fixed Sherlock issue #238 in PR #38 (itos-finance/Ammplify#38, branch 238-ForwardDecomposeDust; commit b347813 'Forward the collected dust from Decomposer to NFTMan to caller', visible in the public mirror itos-finance/AmmplifyPublic). UniV3Decomposer replaced `TransferHelper.safeTransfer(token, caller, residual)` with one `RFTLib.settle(caller, tokens, residuals, \"\")`, and NFTManager.tokenRequestCB gained a branch that forwards negative requests from the DECOMPOSER to `_currentTokenRequester`. This is the finding's second suggested mitigation ('use RFTPayer interface from decomposer to NFTManager'). The patch applies the same change to the PoC's model: the decomposer double's sweep line calls a minimal double of Itos Commons RFTLib.settle (transfer, then tokenRequestCB if the payer advertises IRFTPayer via ERC165), and NFTManager gets tokenRequestCB plus the ERC165 supportsInterface that the real NFTManager already inherits from RFTPayer/ERC721 but the synthetic double did not model. The model has no MakerFacet, so the callback accepts only the decomposer. Two now-stale comments in decomposeAndMint are updated; storage layout and the decomposeAndMint interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63170-h-4-uncollected-fees-from-users-nft-position-are-stuck-in-nf.sol",
+      "patched": "patch/src/test/63170-h-4-uncollected-fees-from-users-nft-position-are-stuck-in-nf.sol"
+    }
+  ],
+  "test": "test/63170-h-4-uncollected-fees-from-users-nft-position-are-stuck-in-nf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user unexpectedly received fees",
+    "label": "Reverts with \"user unexpectedly received fees\": the user got its 100 + 100 fees, NFTManager kept none, so no LOCKED-FEES are marked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 230,
+    "occurrence": 1,
+    "title": "Fix: NFTManager forwards the decomposer's residual to the user",
+    "text": "The decomposer now pays the collected fees to NFTManager through RFTLib.settle, which then calls NFTManager.tokenRequestCB with the amount as a negative request. tokenRequestCB checks that the caller is the DECOMPOSER and transfers that amount on to _currentTokenRequester, the user who called decomposeAndMint. By the time decomposeAndMint goes on to mint the NFT, the user already holds 100e18 FEE0 and 100e18 FEE1 and NFTManager holds none."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 201,
+      "title": "The user calls decomposeAndMint, as before",
+      "text": "Same run: the user's position 42 has 100e18 FEE0 and 100e18 FEE1 of uncollected fees. NFTManager records the user as _currentTokenRequester and hands the position to the decomposer, which collects the fees."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 230,
+      "occurrence": 1,
+      "title": "Fix: the fees go on to the user",
+      "text": "The decomposer settled each token's residual with NFTManager: transfer, then tokenRequestCB with a negative request. tokenRequestCB forwarded both amounts to _currentTokenRequester. NFTManager is left with nothing, so the exploit's check that the user received no fees fails with \"user unexpectedly received fees\" and the whole run reverts: 0 LOCKED-FEES at the sink."
+    }
+  ]
+}

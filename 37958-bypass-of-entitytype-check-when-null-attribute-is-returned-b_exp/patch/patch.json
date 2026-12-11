@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a null Quadrata business attribute before checking the entity type",
+  "summary": "verifyEligibility() now requires `businessAttribute != bytes32(0)` right after reading it. A missing attribute can no longer be read as \"not a business\", so an account with no business attestation is refused instead of passing the Individual-only check and being paid the allocation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.md",
+    "note": "Spearbit (Cergyk) recommended validating that businessAttribute.value is not bytes32(0). Tradable fixed it in PR 23 and Spearbit confirmed: \"Verification now reverts for null attributes.\" The Tradable repository and PR 23 are not public, so the code is ours: it applies that shipped behaviour to the business attribute of this reduction (the DID attribute was already rejected when null). The revert string matches the PoC's own control contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol",
+      "patched": "patch/src/test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol"
+    }
+  ],
+  "test": "test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "null attribute",
+    "label": "Reverts with \"null attribute\": no DEAL is minted and the account is not marked eligible"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 84,
+    "title": "Fix: a null business attribute is rejected",
+    "text": "verifyEligibility() now checks the business attribute it just read. businessOf(account) is bytes32(0), so require(businessAttribute != bytes32(0)) reverts with \"null attribute\" before isBusiness is ever computed. The revert unwinds run(): no DEAL is minted and eligible[account] stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same attack: DID set, business attribute left null",
+      "text": "run() starts as before. The account gets a DID and businessOf stays bytes32(0), Quadrata's value for a missing attribute."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "verifyEligibility is called for the Individual deal",
+      "text": "The deal requires EntityType.Individual. On the original code this call paid 1,000 DEAL."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "The verifier reads the null business attribute",
+      "text": "The DID check passed. businessOf(account) returns bytes32(0): no business or individual attestation exists."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 84,
+      "title": "Fix: the null attribute fails closed",
+      "text": "require(businessAttribute != bytes32(0)) reverts with \"null attribute\". The isBusiness flag is never computed, so a missing value cannot be read as \"not a business\". Nothing is minted and the account is not marked eligible."
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the CREATE-based createProxy from the proxy factory",
+  "summary": "The factory loses `createProxy`, which deployed proxies with plain `CREATE`, so a proxy's address depended only on the factory's nonce and anyone could re-create someone else's address with their own setup. Only `createProxyWithNonce` / `createProxyWithCallback` remain; they use `CREATE2` with a salt that hashes the initializer, so an address is bound to its setup data.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/safe-global/safe-smart-account/blob/main/CHANGELOG.md",
+    "note": "Safe v1.4.0 removed `createProxy` from the proxy factory: 'This method uses the CREATE opcode, which is not counterfactual for a specific deployment. This caused user errors and lost/stuck funds and is now removed.' The patch applies that removal to the deployed ProxyFactory 1.1.1 and changes nothing else. The incident analysis (https://rekt.news/wintermute-rekt) describes the cause: Wintermute's 2020 mainnet Safe came from this CREATE-based factory, the address had no contract on Optimism, and the attacker deployed proxies through the same factory on Optimism until its nonce reached Wintermute's address, setting itself as owner. Safe 1.4.0 also added createChainSpecificProxyWithNonce (chain id in the salt); it is not needed to stop this attack and is not part of the patch."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b", "chainId": 10, "contractName": "ProxyFactory", "files": ["ProxyFactory.sol"] }
+  ],
+  "test": "test/Optimism_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first createProxy call: no proxy is created, the factory nonce stays at 8749 and Wintermute's address stays empty"
+  },
+  "fix": {
+    "contract": "0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b",
+    "file": "ProxyFactory.sol",
+    "line": 64,
+    "occurrence": 2,
+    "title": "Fix: the factory has no createProxy any more",
+    "text": "The loop sends the same `createProxy(masterCopy, \"0x\")` call (selector 0x61b69abd). The patched factory's dispatcher compares it against its five remaining functions; none matches and there is no fallback, so the call reverts with empty data. No `CREATE` runs, so the factory's nonce stays at 8749 and can never be walked up to the nonce that produces Wintermute's address."
+  },
+  "story": [
+    {
+      "contract": "0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b",
+      "file": "ProxyFactory.sol",
+      "line": 64,
+      "occurrence": 1,
+      "title": "Same attack: the first createProxy call arrives",
+      "text": "The burner EOA starts the same 136-call loop as in the vulnerable run: `createProxy(masterCopy, \"0x\")` on the replayed ProxyFactory, which sits at nonce 8749."
+    },
+    {
+      "contract": "0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b",
+      "file": "ProxyFactory.sol",
+      "line": 64,
+      "occurrence": 2,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "`createProxy` was removed, as in Safe v1.4.0. The selector matches nothing, the factory reverts with empty data and no proxy is deployed. The only deploy paths left are `createProxyWithNonce` and `createProxyWithCallback`, whose CREATE2 salt hashes the initializer."
+    },
+    {
+      "contract": "0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b",
+      "file": "ProxyFactory.sol",
+      "line": 64,
+      "occurrence": 3,
+      "title": "The 136th call reverts too: Wintermute's address stays empty",
+      "text": "Every later call reverts the same way, so the nonce never moves and the last call creates nothing at 0x4f3a12…. Nobody can deploy a contract there with their own setup; in the real incident that is how the attacker took control of the 20M OP sent to that address."
+    }
+  ]
+}

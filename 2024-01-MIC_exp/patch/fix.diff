@@ -1,0 +1,66 @@
+--- a/MICToken.sol
++++ b/MICToken.sol
+@@ -1374,16 +1374,19 @@
+         if(blackListed[_addr] && blackListSwitch) {
+             return;
+         }
+-        uint256 balance = IUniswapV2Pair(uniswapPair).balanceOf(_addr);
++        _updateLPFee();
++        uint256 balance = lpStaked[_addr];
+         if(amountLPFee>=1*(10**18) && balance>0){ 
+-            uint256 total = IUniswapV2Pair(uniswapPair).totalSupply();
+-            uint256 fee = amountLPFee.mul(balance).div(total);
++            uint256 total = accLPFeePerLP.mul(balance).div(1e18);
++            uint256 fee = total > lpFeeDebt[_addr] ? total - lpFeeDebt[_addr] : 0;
+             if(fee>=1*(10*13)){
++                lpFeeDebt[_addr] = total;
+                 uint256 initialCAKEBalance = IERC20(usdt).balanceOf(address(this));
+                 swapTokensForCake(fee);
+                 uint256 newBalance = (IERC20(usdt).balanceOf(address(this))).sub(initialCAKEBalance);
+                 IERC20(usdt).transfer(_addr, newBalance);
+                 amountLPFee = amountLPFee.sub(fee);
++                amountLPFeeAllocated = amountLPFeeAllocated.sub(fee);
+                 emit swapAndSendLPFeeEvent(_addr, fee);
+             }
+             
+@@ -1424,5 +1427,40 @@
+ 
+     function setlimitation() public onlyOwner{
+         limitation = true;
++    }
++
++    // LP-fee claim ledger: LP earns the LP fee only while escrowed here, so the
++    // same LP tokens cannot be presented by several holders.
++    mapping (address => uint256) public lpStaked;
++    mapping (address => uint256) public lpFeeDebt;
++    uint256 public totalLPStaked;
++    uint256 public accLPFeePerLP;
++    uint256 public amountLPFeeAllocated;
++
++    function _updateLPFee() private {
++        if(amountLPFee > amountLPFeeAllocated) {
++            // fees that accrue while nothing is staked are credited to no one
++            if(totalLPStaked > 0) accLPFeePerLP = accLPFeePerLP.add((amountLPFee - amountLPFeeAllocated).mul(1e18).div(totalLPStaked));
++            amountLPFeeAllocated = amountLPFee;
++        }
+     }
++
++    function stakeLP(uint256 _amount) external {
++        _updateLPFee();
++        IERC20(uniswapPair).transferFrom(msg.sender, address(this), _amount);
++        lpStaked[msg.sender] = lpStaked[msg.sender].add(_amount);
++        totalLPStaked = totalLPStaked.add(_amount);
++        lpFeeDebt[msg.sender] = lpFeeDebt[msg.sender].add(accLPFeePerLP.mul(_amount).div(1e18));
++    }
++
++    function unstakeLP(uint256 _amount) external {
++        _updateLPFee();
++        swapping = true;
++        swapAndSendLPFee(msg.sender);
++        swapping = false;
++        lpStaked[msg.sender] = lpStaked[msg.sender].sub(_amount);
++        totalLPStaked = totalLPStaked.sub(_amount);
++        lpFeeDebt[msg.sender] = accLPFeePerLP.mul(lpStaked[msg.sender]).div(1e18);
++        IERC20(uniswapPair).transfer(msg.sender, _amount);
++    }
+ }

@@ -1,0 +1,19 @@
+--- a/test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol
++++ b/test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol
+@@ -47,14 +47,8 @@
+     function requestWithdrawal(uint256 shares) external {
+         require(balanceOf[msg.sender] >= shares, "shares");
+         uint256 assets = shares * (liquid + position) / totalShares;
+-        if (assets > liquid) {
+-            uint256 received = position * 75 / 100;
+-            // @> VULN: the withdrawal closes the position and the haircut is lost collateral
+-            loss = position - received;
+-            position = 0;
+-            liquid += received;
+-            asset.mint(address(this), received);
+-        }
++        // FIX: a withdrawal must fit in liquid cash; it never closes the position
++        require(assets <= liquid, "liquidity");
+         uint256 pay = assets;
+         liquid -= pay;
+         asset.transfer(msg.sender, pay);

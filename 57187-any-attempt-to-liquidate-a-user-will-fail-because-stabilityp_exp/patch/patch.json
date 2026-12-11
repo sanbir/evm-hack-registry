@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the liquidation shortfall from the reserve instead of requiring the StabilityPool to hold crvUSD",
+  "summary": "`liquidateBorrower` now uses the pool's own crvUSD first and pulls the shortfall from `reserveRTokenAddress`, where `LendingPool.deposit` sends crvUSD, reverting `InsufficientBalance` only if the reserve cannot cover it. The Reserve gets an RToken-style `transferAsset` that only its registered pool (the StabilityPool, set once in `initialize`) can call, so the 1000 crvUSD debt is covered and the borrower is liquidated.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp.md",
+    "note": "The finding (Codehawks RAAC Core Contracts, 2025-02) recommends letting StabilityPool pull the funds from reserveRTokenAddress. No fix commit for this finding is published. RAAC's later code (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest @97587ed, LiquidationStrategyProxy.liquidateBorrower L69-L79) does the same thing differently: when the pool's crvUSD is short it calls lendingPool.withdraw(shortfall), redeeming its own rTokens for crvUSD out of the reserve. This PoC's reduced model has no rTokens or stability deposits, so the patch follows the recommendation: the pool pulls the shortfall straight from the reserve through an RToken.transferAsset-style function. Pulling only the shortfall and checking the reserve can cover it first follows RAAC's later code. The Reserve's pool is registered once in StabilityPool.initialize (same deployment transaction) because the unchanged Exploit cannot call a setter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp.sol",
+      "patched": "patch/src/test/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp.sol"
+    }
+  ],
+  "test": "test/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: liquidation should fail",
+    "label": "Reverts with harm not demonstrated: the liquidation now succeeds (1000 crvUSD pulled from the reserve, debt closed), so the run's check that it failed reverts"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 129,
+    "title": "Fix: the shortfall is pulled from the reserve",
+    "text": "The StabilityPool holds 0 crvUSD, so the shortfall is the full 1000e18 debt. The reserve holds the 10_000e18 deposits, so the check above passes and transferAsset moves 1000e18 from the reserve to the pool. The old balanceOf(this) < debt revert is gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same run: deposits land in the reserve",
+      "text": "run() starts as before: 10_000 crvUSD goes through the lending pool into reserveRTokenAddress. The StabilityPool still holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Liquidation attempt",
+      "text": "The owner calls liquidateBorrower on the borrower with 1000e18 debt, as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 126,
+      "title": "Shortfall is computed, not reverted on",
+      "text": "The pool's own crvUSD is 0, so shortfall = 1000e18. The vulnerable code reverted InsufficientBalance here."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 129,
+      "title": "Fix: 1000 crvUSD pulled from the reserve",
+      "text": "The reserve covers the shortfall (10_000e18 >= 1000e18), so transferAsset moves 1000e18 to the StabilityPool. The reserve keeps 9000e18."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 133,
+      "title": "Liquidation is finalized",
+      "text": "The pool approves 1000e18 to the lending pool and finalizeLiquidation closes the debt: the borrower now owes 0 and is marked liquidated."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "The bricked liquidation never happens",
+      "text": "run() requires the liquidation to have failed. It succeeded, so the require reverts with harm not demonstrated and the run is rolled back.",
+      "occurrence": 3
+    }
+  ]
+}

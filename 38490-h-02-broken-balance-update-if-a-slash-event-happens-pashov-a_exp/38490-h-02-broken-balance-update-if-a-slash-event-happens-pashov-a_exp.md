@@ -79,6 +79,61 @@ The slash store correctly holds 3 ETH. The other 7 ETH is frozen: the only withd
 
 Subtract the slashed amount from `creditedNodeETH` inside `_transferToSlashStore`, before any snapshot reads the pair.
 
+## Fix
+
+**Cap creditedNodeETH at the node balance after the slash transfer.** After the node pays the
+slash store, `transferToSlashStore` lowers `creditedNodeETH` to the node's remaining balance if
+the slash left less ETH than is credited. That is the only change: the storage layout, the
+interface and `startSnapshot` / `withdrawRemaining` are as before. This is the check Karak
+shipped in `NativeVault._transferToSlashStore` after the review
+([NativeVault.sol L441-L445](https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol#L441-L445)).
+
+```diff
+     function transferToSlashStore(uint256 amount) external {
+-        node.withdraw(address(slashStore), amount); // @> VULN: creditedNodeETH is not decreased by the slash
++        node.withdraw(address(slashStore), amount);
++        // FIX: credit cannot exceed the ETH left on the node after the slash
++        if (eth.balanceOf(address(node)) < creditedNodeETH) {
++            creditedNodeETH = eth.balanceOf(address(node));
++        }
+     }
+```
+
+**Why it stops the exploit.** The 3 ETH slash leaves 7 ETH on the node against 8 ETH of credit.
+With the fix, credit drops to 7 in the same call, so the snapshot computes `7 - 7 = 0` instead of
+underflowing. The run's check that credit is stuck at 8 (`require(... == 8 ether, "credited stuck")`)
+reverts and the whole run is rolled back. Replaying the same state (10 ETH, credit 8, slash 3),
+`startSnapshot` returns 0 and `withdrawRemaining` moves all 7 ETH out of the node.
+
+**Provenance.** Pashov's recommendation is to update `creditedNodeETH` in `_transferToSlashStore`.
+Karak's post-review `NativeVault` (the code audited by Code4rena in July 2024, which lists the June
+Pashov review as a previous audit) does this by capping the credited ETH (renamed
+`withdrawableCreditedNodeETH`) at the node balance after the sweep. The patch applies that cap and
+keeps this PoC's variable name. The write-up's TL;DR and the PoC's `NativeVaultFixed` control
+subtract the slash amount instead (credit 5, snapshot 2). The shipped cap gives credit 7 and
+snapshot 0, and it does not underflow when a slash is larger than the credit (credit 2, slash 9
+leaves credit 1).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol](patch/src/test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol);
+[test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a_patch.sol](test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_slash_freezes_the_remaining_eth` (control, original code) | PASS: withdraw reverts, node holds 7 ETH, store 3 ETH, credit stuck at 8 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `credited stuck`; replayed state has credit 7, snapshot 0, `withdrawRemaining` pays out 7 ETH, node left with 0 |
+| `test_patched_slashOfUnattributedEthKeepsCredit` (functionality) | PASS: credit 5 on 10 ETH, slash 3: credit stays 5, snapshot 2, withdraw pays 7 |
+| `test_patched_slashLargerThanCreditStillWorks` (functionality) | PASS: credit 2 on 10 ETH, slash 9: credit capped at 1, snapshot 0, withdraw pays 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that lowers credit to the 7 ETH
+left on the node.
+
 ## How to reproduce
 
 ```bash

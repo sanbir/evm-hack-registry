@@ -75,6 +75,62 @@ The put locker cannot withdraw 1000 buyToken. Those tokens were pulled into the 
 
 Do not pay a call from buyToken that is locked for puts. Spend only `balance - locked`, and swap unlocked underlying when that is short. Do not treat `totalRewards` as idle inventory.
 
+## Fix
+
+**Pay a call only from buyToken that is not locked for puts.** `_payout` now measures the buyToken
+it may spend as `balanceOf(pool) - lockedBuy` instead of `totalRewards`, still asks the swap for
+any shortfall, and then requires the unlocked balance to cover `pnl` before the transfer. Two lines
+change; the storage layout and the external interface stay the same.
+
+```diff
+     function _payout(uint8 opType, uint256 pnl) internal returns (uint256) {
+-        uint256 availablePayoutToken = totalRewards;
++        uint256 availablePayoutToken = token.balanceOf(address(this)) - lockedBuy;
+         if (opType == CALL && availablePayoutToken < pnl) {
+             uint256 swapOut = pnl - availablePayoutToken;
+             _swapAssetToAsset(swapOut);
+         }
+         poolAmount = poolAmount - pnl;
+-        // @> VULN: pnl is paid from pool buyToken, which includes funds locked for puts.
++        require(token.balanceOf(address(this)) - lockedBuy >= pnl, "payout exceeds unlocked buyToken");
+         token.transfer(msg.sender, pnl);
+         return pnl;
+     }
+```
+
+**Why it stops the exploit.** The attack needs `token.transfer` to send `pnl` out of a balance that
+is entirely the put lock. With the fix the unlocked balance is 1000 - 1000 = 0, the swap adds no
+buyToken, and the `require` reverts with `payout exceeds unlocked buyToken` before the transfer.
+The call holder receives nothing, the 1000 stays in the pool, and the locker then withdraws the
+full 1000. A call that fits in the unlocked balance is still paid.
+
+**Provenance.** Pashov's H-04 recommends tracking available and locked buyToken separately and
+swapping the underlying instead of treating `totalRewards` as free liquidity
+([report](https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md)).
+The report states its fixes review was not completed, and the Hyperhyperfi/protocol repository is
+not public, so no shipped fix could be checked. The patch applies that recommendation in this
+model. It reverts when the unlocked balance is short; the PoC's control (`PoolSafe`) instead caps
+the payout at the free balance, which would silently underpay the call holder.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol](patch/src/test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol);
+[test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin_patch.sol](test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pulls_locked_funds_into_the_call` (control, original code) | PASS: call paid 1000 from the lock, locker withdraws 0, `lockedBuy` still 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` and `exerciseCall(1000)` revert with `payout exceeds unlocked buyToken`; call holder gets 0, locker withdraws 1000 |
+| `test_patched_callPaidFromUnlockedBalance` (functionality) | PASS: with 1000 locked and 500 free, a 300 call is paid, a 201 call reverts, a 200 call is paid, exactly 1000 is left |
+| `test_patched_lockerWithdrawsPut` (functionality) | PASS: the locker withdraws its 1000 put |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the `require` that now reverts the call payout.
+
 ## How to reproduce
 
 ```bash

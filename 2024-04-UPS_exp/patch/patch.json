@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning UPS out of the pair on sells",
+  "summary": "The sell branch of `UPS._update()` no longer calls `_swapBurn(amount - fee)`, so a transfer into the pair never burns the pair's own UPS or force-syncs its reserves. A sell still pays the 5% node fee and forwards the rest to the pair; the reserves only change through the pair's own `swap`/`mint`/`burn`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/UPS_exp.sol",
+    "note": "We found no post-mortem from UtopiaSphere and no fixed redeploy of UPS; the DeFiHackLabs entry only names the cause (a transfer to the pair does not change what the pair ends up holding). The fix is ours: it removes the call that burns the pair's UPS and syncs it, the first remediation in the write-up. No storage, constructor, interface or immutable change; `_swapBurn` stays in the file but is no longer called."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3da4828640ad831f3301a4597821cc3461b06678",
+      "chainId": 56,
+      "contractName": "UPS",
+      "files": [
+        "UPS.sol"
+      ]
+    }
+  ],
+  "test": "test/UPS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientBalance",
+    "label": "Reverts with ERC20InsufficientBalance: the sell+skim loop leaves the UPS reserve at 1,589,826,007, the attacker has only 467.7M UPS for its first dust swap, and the whole flash loan unwinds; the pair keeps its 30,278.80 USDT"
+  },
+  "fix": {
+    "contract": "0x3da4828640ad831f3301a4597821cc3461b06678",
+    "file": "UPS.sol",
+    "line": 903,
+    "occurrence": 1,
+    "title": "Fix: a sell only forwards the seller's UPS, nothing is burned from the pair",
+    "text": "The sell branch takes the 5% node fee and forwards the other 95% to the pair, and that is all. `_swapBurn(amount - fee)`, which burned that much UPS out of the pair's own balance and called `sync()`, is no longer called. On the attacker's first sell (781,100,330 UPS) the pair's recorded UPS reserve stays at 1,589,826,007 instead of dropping to 847,780,693, so the UPS just sent is pure excess that `skim()` hands back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-borrow 3,500,000 USDT",
+      "text": "run() borrows 3.5M USDT from the PancakeSwap V3 pool, exactly as in the vulnerable run. The callback has to repay it plus the 1,750 USDT fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Donate 2,000,000 USDT and sync()",
+      "text": "The pair's USDT reserve goes from 30,278.80 to 2,030,278.80. This step does not touch UPS and still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Buy ~781,100,330 UPS",
+      "text": "The router buy works as before (it also opens UPS's `canBuy` gate). The pair's UPS reserve is now 1,589,826,007."
+    },
+    {
+      "contract": "0x3da4828640ad831f3301a4597821cc3461b06678",
+      "file": "UPS.sol",
+      "line": 903,
+      "occurrence": 1,
+      "title": "Fix: the sell no longer burns the pair's UPS",
+      "text": "The first sell-into-pair pays 39,055,016 UPS of node fees and forwards 742,045,313 UPS. Nothing is burned from the pair and nothing is synced, so the UPS reserve stays at 1,589,826,007."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "skim() only returns the attacker's own UPS",
+      "text": "skim() sends back the 742,045,313 UPS the attacker just deposited, because that is the only excess over the unchanged reserve. Each sell+skim cycle now just costs the attacker the 5% node fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The dust swap needs UPS the attacker no longer has",
+      "text": "After ten cycles the UPS reserve is still 1,589,826,007 and the attacker holds 467.7M UPS (5% gone per pass). Sending the pair's balance reverts with ERC20InsufficientBalance, which unwinds the donation, the buy and the flash loan. The pair keeps its 30,278.80 USDT."
+    }
+  ]
+}

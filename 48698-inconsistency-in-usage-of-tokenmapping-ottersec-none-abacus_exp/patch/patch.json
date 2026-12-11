@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the include key in remove, after the factory's existence check",
+  "summary": "`Vault.remove` now clears `tokenMapping[id << 160 | nft]`, the key `includeNft` and `getHeldTokenExistence` use, and does it after `Factory.updateNftInUse` has checked existence. A removed NFT is really gone, so it cannot be signed and removed again to push `nftRemoved` up to `nftsInPool` and close the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.md",
+    "note": "OtterSec OS-ABC-ADV-02 (https://osec.io/reports/d8d3097b-0974-469d-b8cc-b59f905c9704) recommends one key encoding for every tokenMapping access and updating tokenMapping after updateNftInUse. The report says Abacus switched to a single `nft << 95 | id` encoding in commit c48c3cb; that commit is not linked and could not be retrieved, so the patch keeps the vault's existing include encoding (`id << 160 | nft`) for remove as well, and applies the ordering half of the recommendation. Only Vault.remove changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol",
+      "patched": "patch/src/test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol"
+    }
+  ],
+  "test": "test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slot still true",
+    "label": "Reverts with \"slot still true\": the first remove clears the NFT for real, so the pool stays open and no loan is left behind"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "occurrence": 5,
+    "title": "Fix: remove clears the include key once the factory's check is done",
+    "text": "tempStorage is now includeKey(nft, id), the slot includeNft set. updateNftInUse has just returned: it saw the NFT still held and counted one removal (nftRemoved = 1). Back in remove, tokenMapping[id << 160 | nft] is set to false, so getHeldTokenExistence returns false from here on. (The compiler attributes the slot write to the call line.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same setup: two NFTs are included",
+      "text": "nftsInPool is 2. The attacker owns id 1 and another owner holds id 2. Both are stored under id << 160 | nft."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The attacker borrows 100 USD against id 1",
+      "text": "getHeldTokenExistence is true and the pool is open, so Lend books a 100e18 debt and transfers the tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The attacker signs id 1",
+      "text": "signMultiAssetVault checks the include key, which is set, and records the signature. Unchanged so far."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 117,
+      "title": "updateNftInUse counts one removal",
+      "text": "The patched remove calls the factory before touching the mapping, so the existence check passes and nftRemoved becomes 1 of 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "occurrence": 5,
+      "title": "Fix: the real slot is cleared",
+      "text": "Back from updateNftInUse, remove zeroes tokenMapping[id << 160 | nft], the key includeNft wrote. The NFT is no longer held, so it cannot be signed a second time and nftRemoved cannot reach nftsInPool on one NFT."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The attack cannot continue",
+      "text": "The exploit needs the slot to stay true to sign again. getHeldTokenExistence is false, so require(..., \"slot still true\") reverts. The whole run rolls back: the pool stays open, nothing is borrowed and no debt is stranded."
+    }
+  ]
+}

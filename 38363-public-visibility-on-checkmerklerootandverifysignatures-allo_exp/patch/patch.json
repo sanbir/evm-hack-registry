@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the batcher run the signature check that debits user balances",
+  "summary": "`checkMerkleRootAndVerifySignatures` gets the `onlyBatcher` gate that `createNewTask` already has, the effect of Aligned Layer's PR 801 (which made the check private, reachable only from the batcher's `createNewTask`). An outside caller can no longer replay a user's signature with a `feePerProof` of its choosing, so the 500 ETH balance is never debited.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yetanotherco/aligned_layer/pull/801",
+    "note": "ConsenSys Diligence recommended adjusting the function's visibility and argument checks. Aligned Layer's PR 801 (merged 2024-08-19) renamed it to _checkMerkleRootAndVerifySignatures and made it private, so the only path to the debit is createNewTask, which is onlyBatcher and whenNotPaused. This reduction has no createNewTask, and its control contract BatcherPaymentServiceFixed overrides the public entry point (so the function cannot be removed without changing that contract), so the patch applies the same effect in place: the entry point carries onlyBatcher. The fee is still not bound into the signed hash, as in the shipped fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38363-public-visibility-on-checkmerklerootandverifysignatures-allo.sol",
+      "patched": "patch/src/test/38363-public-visibility-on-checkmerklerootandverifysignatures-allo.sol"
+    }
+  ],
+  "test": "test/38363-public-visibility-on-checkmerklerootandverifysignatures-allo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only Batcher can call this function",
+    "label": "Reverts with \"Only Batcher can call this function\": the signer's 500 ETH balance is never debited and the nonce is not burned"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 52,
+    "title": "Fix: only the batcher may run the check",
+    "text": "checkMerkleRootAndVerifySignatures now runs the onlyBatcher modifier first. The caller is the exploit contract, not the batcher, so the require fails before any signature is verified: no 500 ETH fee is subtracted and the user's nonce stays at 0, so the batcher's real submission would still go through. The revert unwinds the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same attack: the signature recovers the depositor",
+      "text": "run() starts exactly as before. ecrecover of keccak256(leaf, nonce 0) returns the user; feePerProof is still not part of that hash."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "User has 500 ETH prepaid",
+      "text": "The signer is credited 500 ETH, the same accounting as receive() on a prior deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Call the check with fee = balance",
+      "text": "The exploit passes the user's in-flight signature and sets feePerProof to the full 500 ETH, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 52,
+      "title": "Fix: the caller is not the batcher",
+      "text": "onlyBatcher compares msg.sender (the exploit) with the batcher and reverts \"Only Batcher can call this function\". The 500 ETH balance and nonce 0 are untouched, and the run is rolled back."
+    }
+  ]
+}

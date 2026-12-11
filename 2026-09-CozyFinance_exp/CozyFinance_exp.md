@@ -144,6 +144,102 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require Cozy governance to confirm a settled YES before the trigger pays out.** `UMATrigger.priceSettled`
+no longer moves the trigger to TRIGGERED when the UMA request settles with YES (`1e18`): the market
+stays FROZEN. A new function, `confirmAffirmativeAnswer(bool)`, callable only by the Cozy owner
+(`manager.owner()`) and only once the request has settled YES, either triggers the market (and pays
+the settlement reward, as the old callback did) or rejects the answer, which returns the market to
+ACTIVE and resubmits the query, as after a NO answer. Nothing else changes: same storage layout and
+immutables, the existing interface is untouched, and the same patch applies to both attacked
+triggers (market 5 and market 0 run the same verified source).
+
+```diff
+     if (_answer == AFFIRMATIVE_ANSWER) {
+-      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
+-      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
+-      _updateTriggerState(MarketState.TRIGGERED);
++      // An undisputed YES only shows that nobody disputed the proposal in time.
++      // The market stays FROZEN until Cozy governance has checked that the event
++      // really happened (`confirmAffirmativeAnswer`).
+     } else {
+       // If the answer was not affirmative, i.e. "Yes, the protocol was hacked",
+       // the trigger should return to the ACTIVE state. And we need to resubmit
+```
+
+```diff
+     // If the request settled as a result of this call, trigger.state will have
+     // been updated in the priceSettled callback.
++    return state;
++  }
++
++  /// @notice Cozy governance's check of a settled YES answer. If the queried event
++  /// really happened the market is triggered; otherwise it returns to ACTIVE and the
++  /// query is resubmitted, exactly as after a NO answer.
++  function confirmAffirmativeAnswer(bool _eventHappened) external returns (MarketState) {
++    if (msg.sender != manager.owner()) revert Unauthorized();
++    OptimisticOracleV2Interface.Request memory _umaRequest =
++      oracle.getRequest(address(this), queryIdentifier, requestTimestamp, bytes(query));
++    if (!_umaRequest.settled || _umaRequest.resolvedPrice != AFFIRMATIVE_ANSWER) revert Unsettleable();
++
++    if (_eventHappened) {
++      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
++      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
++      return _updateTriggerState(MarketState.TRIGGERED);
++    }
++    _updateTriggerState(MarketState.ACTIVE);
++    _submitRequestToOracle();
++    emit QueryResubmitted();
+     return state;
+   }
+ }
+```
+
+**Why it stops the exploit.** The attack never proves that Aave v2 or Curve was hacked. It only
+relies on nobody disputing its own YES proposal for 432,000 s, after which `runProgrammaticCheck()`
+settled the request and the old callback triggered the market. With the patch, that settlement
+still happens, but both markets stay FROZEN, and the attacker cannot call `confirmAffirmativeAnswer`
+(it reverts with `Unauthorized()`). TX2's `Set.claim()` therefore reverts with `InvalidState()`, and
+the whole drain is rolled back. In the test the Set goes from 162,312.703663 USDC.e to
+164,944.467846 USDC.e (the 2,631.76 USDC.e of premiums the attacker paid in TX1 stay in the Set),
+and the attacker EOA's USDC.e balance stays at 7,520.680496.
+
+**Provenance.** No Cozy post-mortem, fix commit or patched trigger redeploy was found. Cozy's public
+response (per the [Nexus Mutual roundup](https://nexusmutual.io/blog/onchain-security-roundup-aug-31-sep-6))
+was operational: the affected Sets were paused for deposits and purchases and a full account was
+promised; Cozy attributed the loss to the unchallenged UMA answer rather than to a contract bug. The
+code fix is ours. It implements remediation item 2 above (a second, guardian signal before payout).
+A proposer allowlist in `priceProposed` would not hold, because `OptimisticOracleV2.proposePriceFor`
+lets any caller name an arbitrary proposer. Snapshotting CPT at proposal time (item 1) would need a
+change to the Set, whose logic contract is not verified. The patch requires confirmation for every
+YES, including one upheld by a UMA DVM vote; that trades payout speed for safety on a market that
+nobody watches.
+
+**Verified with Foundry.** The patched source ([patch/src/UMATrigger.sol](patch/src/UMATrigger.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.16), immutables carried
+over, and etched over both triggers at the fork block
+([patch/runtime/](patch/runtime/0xeb6613fac35fed17c276e3fe45d67da67685f1ef.hex)).
+[test/CozyFinance_patch.sol](test/CozyFinance_patch.sol) runs the same attack against both versions.
+Like the PoC, it forks Optimism through the `optimism` RPC alias in `foundry.toml`:
+
+```bash
+_shared/run_poc.sh 2026-09-CozyFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSet` (control, original code) | PASS: both triggers TRIGGERED, Set drained 158,148.088467 USDC.e, attacker EOA +168,198.088467 USDC.e |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: TX2 reverts with `InvalidState()`; after settlement both markets stay FROZEN; the attacker's `confirmAffirmativeAnswer(true)` reverts with `Unauthorized()`; Set keeps 164,944.467846 USDC.e, attacker EOA unchanged at 7,520.680496 |
+| `test_patched_confirmedEventStillPaysOut` (functionality) | PASS: confirming before settlement reverts with `Unsettleable()`; after the owner confirms, both markets are TRIGGERED and the protection pays out 160,779.852650 USDC.e |
+| `test_patched_rejectedYesReactivatesMarkets` (functionality) | PASS: the owner's rejection returns trigger and Set market 5 to ACTIVE and resubmits the query with a new request timestamp |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed triggers. "Go to the fix" stops in `priceSettled`, where the settled
+fake YES no longer triggers the market; the replay then reverts at `claim()`.
+
+---
+
 ## How to reproduce
 
 ```bash

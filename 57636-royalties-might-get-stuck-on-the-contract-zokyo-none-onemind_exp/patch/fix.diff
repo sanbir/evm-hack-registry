@@ -1,0 +1,13 @@
+--- a/test/57636-royalties-might-get-stuck-on-the-contract-zokyo-none-onemind.sol
++++ b/test/57636-royalties-might-get-stuck-on-the-contract-zokyo-none-onemind.sol
+@@ -81,8 +81,8 @@
+         bool sent = _currencyTransfer(receiver, royalty);
+         lastRoyalty = royalty;
+         lastSent = sent;
+-        // @> VULN: royalty is subtracted from price even though it was not transferred
+-        price -= royalty;
++        // FIX: subtract the royalty only when it was actually transferred
++        if (sent) price -= royalty;
+         lastProceeds = price;
+         return price;
+     }

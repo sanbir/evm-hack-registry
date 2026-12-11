@@ -1,0 +1,29 @@
+--- a/test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol
++++ b/test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol
+@@ -73,9 +73,9 @@
+         return lidoData.aprBps;
+     }
+ 
+-    /// @notice Triggger update. Permissionless. The tolerance check is not here.
++    /// @notice Triggger update. Permissionless. Samples only after getLidoUpdateTolerance, as getBaseAprWithUpdate does.
+     function updateLidoValues() external {
+-        _updateLidoValues(getLidoData);
++        if (block.timestamp - getLidoData.lastTs > getLidoUpdateTolerance) _updateLidoValues(getLidoData);
+     }
+ 
+     function _currentShareRate() private view returns (uint256) {
+@@ -84,12 +84,12 @@
+ 
+     function _updateLidoValues(LidoData memory _lidoData) private {
+         uint256 shareRate = _currentShareRate();
+-        // @> VULN: no getLidoUpdateTolerance check, so a flat share rate over a short window writes aprBps 0.
++        // Both callers sample only after getLidoUpdateTolerance, so a flat window between rebases is never stored.
+         _lidoData.aprBps = uint16(
+             (_BPS * _SECONDS_PER_YEAR * (shareRate - _lidoData.shareRate)) / _lidoData.shareRate
+                 / (block.timestamp - _lidoData.lastTs)
+         );
+-        // FIX: only call _updateLidoValues when block.timestamp - lastTs > getLidoUpdateTolerance.
++        // FIXED: updateLidoValues (line 78) now has the same tolerance check as getBaseAprWithUpdate.
+         _lidoData.shareRate = uint144(shareRate);
+         _lidoData.lastTs = uint96(block.timestamp);
+         getLidoData = _lidoData;

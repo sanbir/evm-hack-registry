@@ -81,6 +81,57 @@ For a newly whitelisted token, every maker refund reverts until an outside calle
 
 Before the pull, if allowance is 0, call `capitalPool.approve(token)`, which is what `TokenManagerFixed.withdraw` does. The control then pays the full refund.
 
+## Fix
+
+**Have the capital pool approve TokenManager before withdraw pulls the refund.** In the ERC20
+branch of `withdraw`, TokenManager reads its allowance on the capital pool and, when it is 0,
+calls `capitalPool.approve(token)` before `_safe_transfer_from`. The blamed call itself is
+unchanged; the storage layout and the interface are as before.
+
+```diff
+         } else {
+-            _safe_transfer_from(_tokenAddress, pool, msg.sender, claimAbleAmount); // @> VULN: ERC20 withdraw skips the allowance check and capitalPool.approve // S5
+-            // FIX: if (IERC20(token).allowance(capitalPoolAddr, address(this)) == 0) ICapitalPool(capitalPoolAddr).approve(token);
++            if (ERC20Mini(_tokenAddress).allowance(pool, address(this)) == 0) CapitalPool(pool).approve(_tokenAddress); // FIX: get the pool's approval first
++            _safe_transfer_from(_tokenAddress, pool, msg.sender, claimAbleAmount); // S5
+         }
+         userTokenBalanceMap[msg.sender][_tokenAddress][_tokenBalanceType] = 0;
+```
+
+**Why it stops the exploit.** The refund got stuck because `transferFrom(pool, maker, 1200000
+tokens)` ran with an allowance of 0. With the fix, the first withdraw of a fresh token sees the 0
+allowance, has the pool approve TokenManager for the maximum, and the pull then pays the maker the
+full 1200000 tokens and clears the claimable balance. The run's check that the refund is stuck
+(`require(!withdrew && stuck)`) reverts with `not stuck`. Replaying the same steps after that
+revert, the maker receives 1200000 tokens and the pool is left with 0.
+
+**Provenance.** The finding's recommendation (p0wd3r, CodeHawks Tadle, August 2024): check
+`allowance(capitalPoolAddr, address(this))` in `withdraw` and call
+`ICapitalPool(capitalPoolAddr).approve(token)` when it is 0. No public Tadle fix commit was found;
+only the contest snapshot ([Cyfrin/2024-08-tadle](https://github.com/Cyfrin/2024-08-tadle)) and
+auditor forks are on GitHub. The patch passes the token address to `approve`, as
+`CapitalPool.approve` expects; the contest's `_transfer` helper passes `address(this)` there,
+which is a separate finding.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol](patch/src/test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol);
+[test/38072-token-withdrawal-fails-until-someone-manually-approves-spend_patch.sol](test/38072-token-withdrawal-fails-until-someone-manually-approves-spend_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_reverts_until_allowance` (control, original code) | PASS: withdraw fails, the pool keeps 1200000 tokens, the maker gets 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `not stuck`; the same steps replayed pay the maker 1200000 tokens, the pool ends at 0 and TokenManager's allowance is the maximum |
+| `test_patched_withdrawPaysEachMakerOnce` (functionality) | PASS: two makers are paid 100 and 200 tokens, the second reusing the approval; a repeat withdraw and a zero-balance withdraw pay nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed TokenManager. "Go to the fix" stops on the allowance check that has the
+pool approve TokenManager before the pull.
+
 ## How to reproduce
 
 ```bash

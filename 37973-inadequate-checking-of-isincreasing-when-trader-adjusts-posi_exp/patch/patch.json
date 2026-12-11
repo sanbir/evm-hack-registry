@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count a position flip that ends larger on the other side as an increase",
+  "summary": "`isIncreasing` now returns true when the position is opened or its absolute size grows (`_abs(size + sizeDelta) > _abs(size)`), the rule Zaros shipped as `isNotionalValueIncreasing`. Flipping a long of 1 into a short of 2 is an increase, so the disabled-market guard and the initial margin apply to it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cyfrin/2025-01-zaros-part-2/blob/35deb3e92b2a32cd304bf61d27e6071ef36e446d/src/perpetuals/leaves/Position.sol#L150-L175",
+    "note": "The finding (Codehawks, Zaros July 2024) recommends adding a `size + sizeDelta` sign check to each same-direction clause. Zaros instead replaced the helper with `Position.isNotionalValueIncreasing`, which returns `size == 0 || |size + sizeDelta| > |size|`, and SettlementBranch._fillOrder uses it for both the disabled-market check and the maintenance-margin choice (code as published for the January 2025 Zaros part-2 Codehawks contest). The patch applies that rule in place to the PoC's isIncreasing, using the contract's existing _abs helper; the function name, interface and layout are unchanged. Unlike the audit recommendation, the shipped rule treats a flip that ends smaller on the other side (long 1 to short 0.5) as a reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37973-inadequate-checking-of-isincreasing-when-trader-adjusts-posi.sol",
+      "patched": "patch/src/test/37973-inadequate-checking-of-isincreasing-when-trader-adjusts-posi.sol"
+    }
+  ],
+  "test": "test/37973-inadequate-checking-of-isincreasing-when-trader-adjusts-posi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "market disabled",
+    "label": "Reverts with market disabled: the long stays at 1 and the escrow receives nothing of the 2,000 USDC"
+  },
+  "fix": {
+    "contract": "0x82bf64f11e51ab42d66ac0e6327954a67ebc992d",
+    "line": 72,
+    "occurrence": 4,
+    "title": "Fix: the flip is classified as an increase",
+    "text": "Inside fillOrder, isIncreasing compares absolute sizes: the long is 1 and the new size would be a short of 2, and 2 is larger than 1, so it returns true. The disabled-market require on the increase path then runs and reverts with market disabled, before any margin check or transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: LP funds of 2,000 USDC sit in the engine",
+      "text": "run() starts exactly as before. The trader is long 1 unit with 150 USDC of collateral, and the market and settlement are both disabled."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The trader asks whether sizeDelta -3 is an increase",
+      "text": "A close would be sizeDelta -1. -3 does not reduce the long: it would open a short of 2."
+    },
+    {
+      "contract": "0x82bf64f11e51ab42d66ac0e6327954a67ebc992d",
+      "line": 72,
+      "title": "The patched check answers yes",
+      "text": "The new size would be -2. Its absolute value, 2, is larger than the open size of 1, so isIncreasing returns true instead of false."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The trader submits the flip anyway",
+      "text": "fillOrder is called with sizeDelta -3, the same order that filled on the vulnerable engine."
+    },
+    {
+      "contract": "0x82bf64f11e51ab42d66ac0e6327954a67ebc992d",
+      "line": 72,
+      "occurrence": 4,
+      "title": "Fix: fillOrder sees an increase",
+      "text": "The same absolute-size comparison runs inside fillOrder and returns true, so the order takes the increase path."
+    },
+    {
+      "contract": "0x82bf64f11e51ab42d66ac0e6327954a67ebc992d",
+      "line": 79,
+      "title": "The increase path rejects the flip",
+      "text": "increasing is true, so fillOrder enters the increase branch, whose require(marketEnabled) fails: the call reverts with market disabled. No margin check, no transfer: the long stays at 1 and the escrow holds 0 of the 2,000 USDC."
+    }
+  ]
+}

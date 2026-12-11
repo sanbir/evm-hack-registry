@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hash newInstance, the chain id and the verifier into the addInstances signature",
+  "summary": "`addInstances` now recovers the signer from `keccak256(abi.encode(\"ADD_INSTANCES\", block.chainid, address(this), newInstance, extraInstances))`. The old instance must sign the exact replacement address, so a signature over an empty extra list no longer installs whatever `newInstance` the caller passes.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15514",
+    "note": "Sigma Prime recommended hashing newInstance and adding domain separation (address(this), block.chainid). Taiko PR 15514 (merged 2024-01-18) changed the digest to abi.encode(\"ADD_INSTANCES\", ITaikoL1(taikoL1).getConfig().chainId, address(this), newInstance, extraInstances). The PoC's reduced verifier has no TaikoL1 to resolve, so block.chainid stands in for the config chain id. Only the digest line changes (plus two comments); storage layout and interface are unchanged. The PR's other changes (VERIFY_PROOF domain tag, caller restriction on verifyProof) touch code this PoC does not contain. The PoC's signedHash(address[]) view helper, which the exploit uses to check the digest it holds, is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35997-insufficient-signature-hashing-for-sgx-addinstances-sigmapri.sol",
+      "patched": "patch/src/test/35997-insufficient-signature-hashing-for-sgx-addinstances-sigmapri.sol"
+    }
+  ],
+  "test": "test/35997-insufficient-signature-hashing-for-sgx-addinstances-sigmapri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SGX_INVALID_INSTANCE()",
+    "label": "Reverts with SGX_INVALID_INSTANCE(): the attacker is not installed and claims 0 TKO"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "occurrence": 3,
+    "title": "Fix: the signed hash names newInstance",
+    "text": "The digest is now keccak256 of ADD_INSTANCES, the chain id, this verifier's address, newInstance and the extra list. The embedded signature was made over ADD_INSTANCES and an empty list only, so it is not a signature over this digest, and the address it recovers is not instance 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: instance 1 is the known SGX signer",
+      "text": "run() starts as before. The verifier's slot 1 is seeded with 0xf39F…2266, whose 65-byte signature covers ADD_INSTANCES and an empty extra list, nothing else."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The same signature is submitted with the attacker as newInstance",
+      "text": "addInstances(1, attacker, [], SIG) is called exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "occurrence": 3,
+      "title": "Fix: the digest includes newInstance",
+      "text": "The patched verifier hashes the chain id, its own address and newInstance (the attacker) together with the empty list. The signer never signed this digest."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 105,
+      "title": "ecrecover returns an unrelated address",
+      "text": "Recovering the old signature against the new digest gives some address that is not 0xf39F…2266."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: the instance check fails and the call reverts",
+      "text": "The recovered address is not instanceOf(1), so addInstances reverts with SGX_INVALID_INSTANCE(). The whole run is rolled back: slot 1 is never overwritten, claim is never reached, and the attacker gets 0 of the 1,000 TKO."
+    }
+  ]
+}

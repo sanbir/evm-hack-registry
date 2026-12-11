@@ -1,0 +1,20 @@
+--- a/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol
++++ b/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol
+@@ -47,7 +47,7 @@
+ // ---------------------------------------------------------------------------
+ contract DividendManager {
+     struct HolderStatus {
+-        uint64 calculatedPayout; // @> BUG: uint64 cannot hold an 18-decimal payout
++        uint128 calculatedPayout; // FIX: widened from uint64; holds an 18-decimal payout
+     }
+ 
+     struct PayoutInfo {
+@@ -70,7 +70,7 @@
+         uint256 payoutAmount = (tokenBalance[holder] * pInfo.amount) / pInfo.totalSupply;
+ 
+         HolderStatus storage holderStatus_ = holderStatus[holder];
+-        holderStatus_.calculatedPayout += SafeCast.toUint64(payoutAmount); // @> reverts: 20e18 > uint64.max
++        holderStatus_.calculatedPayout += SafeCast.toUint128(payoutAmount); // FIX: was toUint64, which reverted on 20e18
+         return payoutAmount;
+     }
+ }

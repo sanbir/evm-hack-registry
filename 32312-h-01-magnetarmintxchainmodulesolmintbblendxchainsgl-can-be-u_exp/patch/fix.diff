@@ -1,0 +1,14 @@
+--- a/test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol
++++ b/test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol
+@@ -120,9 +120,9 @@
+     function mintBBLendXChainSGL(address /*initiator*/, DepositAndSendForLockingData memory lendData)
+         external
+     {
+-        // FIX: require(lendData.user == msg.sender, "user mismatch");
++        require(lendData.user == msg.sender, "Magnetar_UserMismatch"); // FIX: compose user must be the caller
+         // Cross-chain compose delivery (same-chain simulation via USDO).
+-        usdo.deliverCompose(lendData); // @> VULN: compose data.user not bound to initiator
++        usdo.deliverCompose(lendData); // compose data.user is now bound to the caller (line 123)
+     }
+ }
+ 

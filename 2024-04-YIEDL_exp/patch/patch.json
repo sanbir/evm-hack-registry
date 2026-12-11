@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap what a redemption's swaps may take from the vault at the redeemer's share",
+  "summary": "redeem() now snapshots every portfolio balance before running the caller's 1inch calldata and, after the swap loop, requires each balance to have dropped by at most `balance * sharesToRedeem / totalSupply`. Swaps that pull the vault's USDC/BTCB/ETH out to the caller's own recipient then revert with `r1`; with `sharesToRedeem = 0` nothing may leave at all.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1782966566042181957",
+    "note": "No YIEDL post-mortem, fix commit or patched SpotVault redeploy could be found (yiedl.ai has no incident page; the Phalcon alert and the DeFiHackLabs entry only classify it as input validation). The fix is ours: the native-asset branch of redeem() already bounds its swap to `balance * sharesToRedeem / totalSupply`, and the patch enforces the same pro-rata bound on every portfolio asset after the caller-supplied router calls. That removes the root cause (redeem's swaps were not tied to the shares being redeemed) and also covers the write-up's remediation item 1 (zero shares) and item 4 (pro-rata input). No storage, interface or immutable changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "chainId": 56,
+      "contractName": "SpotVault",
+      "files": [
+        "SpotVault.sol"
+      ]
+    }
+  ],
+  "test": "test/YIEDL_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "r1",
+    "label": "All 20 redeem(0, …) calls revert with r1: the attacker gets 0 BNB and the vault keeps its USDC, BTCB and ETH"
+  },
+  "fix": {
+    "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+    "file": "SpotVault.sol",
+    "line": 681,
+    "occurrence": 11,
+    "title": "Fix: an asset that lost more than the redeemed share reverts the redeem",
+    "text": "After the caller's router calls, redeem() compares every portfolio balance with its snapshot and requires the drop to be at most `balance * sharesToRedeem / totalSupply`. With `sharesToRedeem = 0` the allowed drop is 0. BNB (asset 0) is unchanged and passes; BTCB (asset 1) is 0.0161 BTCB below its snapshot, pulled out by the attacker's `unoswapTo(attacker, …)` calldata, so `require(..., \"r1\")` reverts and the revert undoes all three swaps."
+  },
+  "story": [
+    {
+      "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "file": "SpotVault.sol",
+      "line": 310,
+      "title": "Same attack: redeem(0, BUSD, 0, dataList, false)",
+      "text": "The attacker calls redeem() with sharesToRedeem = 0 and the same 11-entry dataList, exactly as in the vulnerable run. Nothing is burned and the pro-rata BUSD accumulator starts at 0."
+    },
+    {
+      "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "file": "SpotVault.sol",
+      "line": 316,
+      "title": "Fix: every portfolio balance is snapshotted",
+      "text": "Before any router call, the patched redeem() records the vault's balance of each portfolio asset."
+    },
+    {
+      "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "file": "SpotVault.sol",
+      "line": 325,
+      "title": "The attacker's swap calldata still runs",
+      "text": "Inside the loop the vault still hands each dataList entry to the 1inch router, exactly as before: the embedded unoswapTo(attacker, …) calls pull USDC, BTCB and ETH from the vault through its standing approval and pay BNB to the attacker. Nothing is checked yet."
+    },
+    {
+      "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "file": "SpotVault.sol",
+      "line": 334,
+      "title": "Fix: the outflow is checked against the redeemed share",
+      "text": "After the loop, _requireProRataOutflow reads every portfolio balance again and compares it with its snapshot. The allowed drop for each asset is balance * 0 / totalSupply = 0."
+    },
+    {
+      "contract": "0x4edda16ab4f4cc46b160abc42763ba63885862a4",
+      "file": "SpotVault.sol",
+      "line": 681,
+      "occurrence": 11,
+      "title": "BTCB is short: revert r1",
+      "text": "BNB passes the check, but the vault's BTCB is 0.0161 BTCB below its snapshot, more than the 0 the redeemer is entitled to, so require(..., \"r1\") reverts. The revert undoes the USDC, BTCB and ETH swaps: the attacker receives no BNB and nothing leaves the vault. The other 19 calls revert the same way."
+    }
+  ]
+}

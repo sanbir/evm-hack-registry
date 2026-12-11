@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the deposit's slippage floor from getActualSupply() instead of totalSupply()",
+  "summary": "`depositIntoBalancerPool` now prices the join's minimum BPT with `balancerPool.getActualSupply()`, which counts protocol fees accrued but not yet minted. The floor rises from 200 to the fair 210 BPT, so a sandwiched join that would pay only 204 BPT reverts instead of going through.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.md",
+    "note": "The reporter's recommendation (Immunefi #38187): use getActualSupply instead of totalSupply, as Balancer's docs advise. No protocol fix was found: RewardsDistributor.sol on alchemix-v2-dao main (last change 9e14da88, 2024-04-19) and on every other public branch still pass IERC20(balancerPool).totalSupply(). The patch swaps that one argument in the PoC's reduced RewardsDistributor and rewrites the two comments around it; line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol",
+      "patched": "patch/src/test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol"
+    }
+  ],
+  "test": "test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#208: bptAmountOut below minimum",
+    "label": "Reverts with BAL#208: the sandwiched join (204 BPT) is below the 210 BPT floor, so the depositor gets nothing at the degraded price and the pool is untouched"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 152,
+    "title": "Fix: the floor uses getActualSupply()",
+    "text": "The minimum BPT for the join is now computed from getActualSupply() = 2000 minted + 100 pending protocol fees = 2100, so the floor for 100 WETH + 100 ALCX is 210 BPT, not 200. The sandwiched join can only pay 204, so the vault rejects it with BAL#208 and the whole deposit reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Same scenario: the fair output is 210 BPT",
+      "text": "run() starts exactly as before. At the pool's true supply (2100, including 100 BPT of unminted protocol fees) the deposit of 100 WETH + 100 ALCX is worth 210 BPT."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Attacker front-runs the pending deposit",
+      "text": "The attacker's swap skews the pool, so the join would now execute about 2.5% worse: 204 BPT instead of 210."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "RewardsDistributor deposits",
+      "text": "depositIntoBalancerPool(100, 100) computes its minimum BPT before joining, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 152,
+      "title": "Fix: the floor is computed from the true supply",
+      "text": "getActualSupply() returns 2100 instead of totalSupply()'s 2000, so the slippage floor is 210 BPT instead of 200."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 156,
+      "title": "The sandwiched join is rejected",
+      "text": "joinPool is called with minimumBptOut = 210. The sandwiched output is 204, so the vault reverts with BAL#208: bptAmountOut below minimum. The revert unwinds the deposit and the attacker's front-run: no BPT is minted at the degraded price."
+    }
+  ]
+}

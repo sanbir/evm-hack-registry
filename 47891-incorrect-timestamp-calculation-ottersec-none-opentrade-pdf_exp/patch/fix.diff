@@ -1,0 +1,14 @@
+--- a/test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol
++++ b/test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol
+@@ -66,9 +66,9 @@
+         earlyRedeemRequestClosingTimestamp =
+             accrualStartTimestamp +
+             (settings.durationDays -
+-            // @> VULN: transferInWindowDurationDays is subtracted here and again on the next line, so the deadline is 3 days late
++            // FIX: subtract the transfer-in window once and the transfer-out window once, as OpenTrade's shipped Loan does
+             settings.transferInWindowDurationDays -
+-            settings.transferInWindowDurationDays) *
++            settings.transferOutWindowDurationDays) *
+             (1 days);
+         // FIX: subtract transferOutWindowDurationDays instead of the second transferInWindowDurationDays
+     }

@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the rounded unlock time to be a full epoch after the lock starts",
+  "summary": "`createLock` now requires `unlockTime >= nowTs + EPOCH`, the rounded-down unlock time against the unrounded minimum, instead of against `((nowTs + EPOCH) / WEEK) * WEEK`. A lock is accepted only if it really lasts two weeks, so Bob's lock created 7 days + 1 second before the boundary reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/alchemix-finance/alchemix-v2-dao/commit/7a1cbee980e7f2c62cb7423f00d268166120f18e",
+    "note": "The Immunefi report (Alchemix Boost #31276) has no recommendation and no recorded protocol response; alchemix-v2-dao main still has the rounded check. Alchemix's own check before commit 7a1cbee (\"min epoch lock\", Nov 2023) was `unlockTime >= block.timestamp + EPOCH`; that commit rounded the right-hand side down, which introduced the bug. The patch restores the unrounded minimum. The write-up's suggested `_lockDuration >= EPOCH` would reject Bob's 7 days + 1 s request but not a 2-week request at the same moment, which still rounds down to the same boundary 7 days + 1 s away."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol",
+      "patched": "patch/src/test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol"
+    }
+  ],
+  "test": "test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Voting lock must be 1 epoch",
+    "label": "Reverts with \"Voting lock must be 1 epoch\": Bob's 7-day lock is rejected, no lock is created and Bob gets 0 ALCX"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 63,
+    "occurrence": 5,
+    "title": "Fix: Bob's lock is a week short of the minimum",
+    "text": "Bob's unlockTime still rounds down to the boundary, 1717632000. The patched check compares it with bobNow + EPOCH = 1717027199 + 1209600 = 1718236799, not with that value rounded down to 1717632000. 1717632000 < 1718236799, so createLock reverts with \"Voting lock must be 1 epoch\" and the whole run is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same run: Alice locks for the full 2 weeks",
+      "text": "run() starts as before. Alice creates a lock 2 weeks before the epoch boundary with a 2-week lockDuration."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "occurrence": 1,
+      "title": "Alice's honest lock still passes",
+      "text": "aliceNow = 1716422400 is on a week boundary, so unlockTime = 1717632000 = aliceNow + EPOCH. The patched check accepts it: her lock lasts exactly one epoch."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Bob tries his 7 days + 1 second lock",
+      "text": "Bob creates a lock 7 days + 1 second before the same boundary, with a lockDuration of 7 days + 1 second, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "occurrence": 5,
+      "title": "Fix: the check measures the time actually locked",
+      "text": "unlockTime = 1717632000 is only 604801 seconds after bobNow. The minimum is now bobNow + EPOCH = 1718236799, unrounded, so the check fails and createLock reverts with \"Voting lock must be 1 epoch\". No lock, no reward: Bob gets 0 ALCX."
+    }
+  ]
+}

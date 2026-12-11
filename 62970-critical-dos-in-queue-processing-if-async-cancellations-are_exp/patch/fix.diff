@@ -1,0 +1,33 @@
+--- a/test/62970-critical-dos-in-queue-processing-if-async-cancellations-are.sol
++++ b/test/62970-critical-dos-in-queue-processing-if-async-cancellations-are.sol
+@@ -97,7 +97,7 @@
+     error NoRedeemRequest();
+     error InsufficientAmount();
+     error RedeemRequestWasCancelled();
+-
++    error CancelRedeemRequestFailed(); // FIX: the strategy refused an instant cancel
+     event CancelRedeemRequest(address indexed controller, uint256 requestId, address indexed caller);
+ 
+     IRedeemStrategy public strategy;
+@@ -149,15 +149,13 @@
+         if (state.pendingRedeemRequest == 0) revert NoPendingRedeemRequest();
+         if (state.pendingCancelRedeemRequest) revert CancelRedeemRequestPending();
+ 
+-        state.pendingCancelRedeemRequest = true;
+-
+-        bool canCancel = strategy.onCancelRedeemRequest(address(this), controller); // @> async strategy returns false: flag set true but the queued shares are left UN-REDUCED
+-        if (canCancel) {
+-            uint256 pendingShares = state.pendingRedeemRequest;
++        bool canCancel = strategy.onCancelRedeemRequest(address(this), controller);
++        if (!canCancel) revert CancelRedeemRequestFailed(); // FIX: no async cancels; the flag is never left set with shares queued
+ 
+-            _fulfillCancelRedeemRequest(uint128(requestId), controller);
+-            _reduce(controller, pendingShares);
+-        }
++        uint256 pendingShares = state.pendingRedeemRequest;
++
++        _fulfillCancelRedeemRequest(uint128(requestId), controller);
++        _reduce(controller, pendingShares);
+         emit CancelRedeemRequest(controller, requestId, msg.sender);
+     }
+ 

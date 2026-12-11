@@ -1,0 +1,11 @@
+--- a/test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol
++++ b/test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol
+@@ -60,7 +60,7 @@
+ 
+     function totalFunds() external returns (uint256, uint256) {
+         _getTotalBalancesInETH();
+-        uint256 amount = stakedOut + lpOut + ethOut; // @> VULN: ETH is included. WETH is not.
++        uint256 amount = stakedOut + lpOut + ethOut + weth.balanceOf(address(this)); // FIX: WETH is counted too
+         reported = amount;
+         s3 = s2 + reported;
+         return (amount, block.number);

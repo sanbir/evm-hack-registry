@@ -78,6 +78,75 @@ The seller receives 5 ETH. The buyer holds the NFT and an empty account, and eve
 
 Increment `state` in `installModule` and `executeFromExecutor`. Store the NFT owner at install time and revert `executeFromExecutor` when the current owner is no longer that installer.
 
+## Fix
+
+**Bind each executor to the NFT owner at install time and bump state on install and execute.**
+This is the fix Molecule shipped ([onchainlabs commit ee4592b2](https://github.com/moleculeprotocol/onchainlabs/commit/ee4592b20dde2042d700d8bc45d7a93d2be2a6a0)),
+reduced to this model: `installModule` and `executeFromExecutor` increment `state`,
+`installModule` records the current NFT owner for the module, and `executeFromExecutor` reverts
+with `ExecutorOwnerMismatch` when the owner has changed since the install. The new
+`ownerAtInstall` mapping is appended after `executorInstalled`, so the existing storage layout and
+the external functions are unchanged.
+
+```diff
+     mapping(address => bool) public executorInstalled;
++    mapping(address => address) public ownerAtInstall; // FIX: NFT owner when the executor was installed
++    error ExecutorOwnerMismatch();
+ 
+     function installModule(uint256 moduleType, address module, bytes calldata) external {
+         require(moduleType == MODULE_TYPE_EXECUTOR, "type");
+         require(msg.sender == nftOwner, "owner");
++        state++; // FIX: installing a module is visible in state
+         executorInstalled[module] = true;
++        ownerAtInstall[module] = nftOwner; // FIX: bind the executor to the current owner
+     }
+ 
+     function executeFromExecutor(address to, uint256 value, bytes calldata) external {
++        state++; // FIX: every executor call is visible in state
+         require(executorInstalled[msg.sender], "not executor");
+-        // @> VULN: executeFromExecutor does not bump state and does not check the NFT owner, so a pre-listing executor still drains
++        if (nftOwner != ownerAtInstall[msg.sender]) revert ExecutorOwnerMismatch(); // FIX: owner changed since install
+         asset.transfer(to, value);
+     }
+```
+
+**Why it stops the exploit.** The drain needs the seller's executor to still be authorized after
+the NFT has moved to the buyer. With the fix, `installModule` records the seller as
+`ownerAtInstall` and moves `state` from 5 to 6, so a buyer comparing against the listing snapshot
+would see the install. After `transferNft`, `nftOwner` is the buyer, so the executor's
+`executeFromExecutor` call reverts with `ExecutorOwnerMismatch` before `asset.transfer` runs. The
+revert unwinds `run()`, so the seller receives 0; run step by step, the buyer's lab keeps its
+5 ETH. A new owner can reinstall an executor, which binds it to them.
+
+**Provenance.** Molecule's commit ee4592b2 (verified by Cyfrin) has three parts: `state++` at the
+top of `installModule`, `uninstallModule`, `executeFromExecutor` and `invalidateNonce`;
+`ownerAtInstall = signer()` stored in `ExecutorConfig` and checked in `executeFromExecutor`; and
+moving the trusted-attester set from the per-account registry slot to the beacon. This model has
+no `uninstallModule`, `invalidateNonce` or registry, so the patch applies the state bumps on install
+and execute and the owner binding. The real fix packs `ownerAtInstall` into the existing
+`ExecutorConfig` struct; the model keeps a `bool` mapping, so the binding is a separate mapping
+appended at the end of the layout.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol](patch/src/test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol);
+[test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by_patch.sol](test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_prelisting_executor_drains_buyer` (control, original code) | PASS: the seller holds 5 ETH, the lab is empty, `state` stays 5, the buyer owns the NFT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ExecutorOwnerMismatch`; the seller holds 0 and the install and sale are rolled back |
+| `test_patched_stateMovesAndBuyerKeepsAssets` (same steps one by one) | PASS: the install moves `state` from 5 to 6, the post-sale drain reverts, the buyer's lab keeps 5 ETH |
+| `test_patched_ownerExecutorStillWorks` (functionality) | PASS: the installing owner's executor pays out 2 ETH; after the sale the buyer reinstalls it and it pays out 3 ETH; `state` goes from 5 to 9 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed lab. "Go to the fix" stops on the owner check in
+`executeFromExecutor` that now reverts.
+
 ## How to reproduce
 
 ```bash

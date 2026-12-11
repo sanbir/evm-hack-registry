@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size neededWeth off the WETH reserve",
+  "summary": "`quoteWETH` now computes `neededWeth` as `(wethReserve * lpAmount) / lpTokenSupply` instead of multiplying the RDNT reserve. The quote for 10 LP is the 100 WETH that share is worth, so the zap charges 100 for the 100 it releases and a 10 WETH payment no longer buys it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Radiant-security-review.md",
+    "note": "Pashov H-01 says neededWeth should use the weth reserve instead of rdnt; its sample code also re-derives the amounts from post-swap reserves through router.getAmountIn. This PoC models no swap leg and no router (its zap prices one LP share against fixed reserves), so the patch adopts the reserve correction only, a one-line change. No fix commit was found: the public radiant-capital/v2 repo (last pushed Nov 2023) still has the buggy line, and v2-core, where the review and fix commits live, is not public. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31663-h-01-incorrect-quoteweth-implementation-out-of-scope-pashov.sol",
+      "patched": "patch/src/test/31663-h-01-incorrect-quoteweth-implementation-out-of-scope-pashov.sol"
+    }
+  ],
+  "test": "test/31663-h-01-incorrect-quoteweth-implementation-out-of-scope-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bal",
+    "label": "Reverts with bal: the quote is the fair 100 WETH, the caller holds 10, so nothing is released from the pool's 1000 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 57,
+    "title": "Fix: neededWeth uses the WETH reserve",
+    "text": "neededWeth = (wethReserve * lpAmount) / lpTokenSupply = 1000 * 10 / 100 = 100 WETH, the same value as fair. The vulnerable line multiplied the 100 RDNT reserve and returned 10."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same run: fund the pool with 1000 WETH",
+      "text": "run() starts as before. The pool holds 1000 WETH against 100 RDNT, LP supply 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The caller brings the old quote, 10 WETH",
+      "text": "The caller is funded with the 10 WETH the buggy quote asked for."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Zap 10 LP",
+      "text": "The zap asks quoteWETH for the WETH needed to mint 10 LP."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "Fix: the quote uses the WETH reserve",
+      "text": "neededWeth = 1000 * 10 / 100 = 100 WETH, equal to fair. The RDNT reserve is no longer in the formula."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "The stored quote is 100",
+      "text": "quoted is 100, the WETH value of 10 LP, not 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "The pull of 100 WETH reverts",
+      "text": "The zap pulls the 100 WETH quote from a caller holding 10. The transfer reverts with bal, the run is rolled back and the pool releases nothing."
+    }
+  ]
+}

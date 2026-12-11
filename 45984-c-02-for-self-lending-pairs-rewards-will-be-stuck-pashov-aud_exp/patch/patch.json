@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deposit the swapped borrow token into the lending pair on the non-lpRewardsToken path",
+  "summary": "When the reward token is not `lpRewardsToken`, `_tokenToPairedLpToken` now passes the swapped borrow token to `_depositIntoLendingPair` on a self-lending pod, as Peapods did after the review. The compounder ends up with fTokens, the paired LP token, so the follow-up swap succeeds and the 1,000 rewards compound into pod LP instead of sitting as underlying.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/blob/53ac7647c3b64fc8a757145de68ee677510009f5/contracts/AutoCompoundingPodLp.sol#L265-L270",
+    "note": "Pashov recommended depositing the underlying into the lending pair before returning when _token != _rewardsToken. Peapods shipped exactly that in the fixes-review commit 53ac764 listed in the report: the branch calls _depositIntoLendingPair(_pairedLpToken, _swapOutputTkn, _amountOut) when IS_PAIRED_LENDING_PAIR, and the helper does safeIncreaseAllowance + deposit. The patch adds that branch and helper to the PoC's model (approve stands in for safeIncreaseAllowance). Peapods also moved its existing lpRewardsToken branch onto the helper; that refactor is not part of this bug and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45984-c-02-for-self-lending-pairs-rewards-will-be-stuck-pashov-aud.sol",
+      "patched": "patch/src/test/45984-c-02-for-self-lending-pairs-rewards-will-be-stuck-pashov-aud.sol"
+    }
+  ],
+  "test": "test/45984-c-02-for-self-lending-pairs-rewards-will-be-stuck-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "underlying stuck in the compounder",
+    "label": "Reverts with 'underlying stuck in the compounder': the 1,000 rewards became fTokens and 1,000 pod LP, nothing is stuck"
+  },
+  "fix": {
+    "contract": "0xc71f54e6acef4e178b6b6f414d95fb7e42461b37",
+    "line": 137,
+    "title": "Fix: the swapped underlying is deposited for fTokens",
+    "text": "On a self-lending pod the non-lpRewardsToken branch now calls _depositIntoLendingPair before returning. This line inside the helper deposits the 1,000 borrow tokens from the swap into the lending pair (after approving it), the compounder receives 1,000 fTokens, and _tokenToPairedLpToken returns that fToken amount instead of the underlying amount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Same run: the reward token is not the pod LP reward token",
+      "text": "run() starts as before. Self-lending is on and the compounder holds 1,000 reward tokens that are not lpRewardsToken."
+    },
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "processRewards starts the conversion",
+      "text": "The permissionless harvest asks for paired LP tokens, which for this pod are fTokens."
+    },
+    {
+      "contract": "0xc71f54e6acef4e178b6b6f414d95fb7e42461b37",
+      "line": 121,
+      "title": "The reward is swapped into the borrow token (unchanged)",
+      "text": "The dex turns the 1,000 reward tokens into 1,000 underlying, the lending pair asset."
+    },
+    {
+      "contract": "0xc71f54e6acef4e178b6b6f414d95fb7e42461b37",
+      "line": 137,
+      "title": "Fix: the underlying is deposited into the pair",
+      "text": "The patched branch calls _depositIntoLendingPair, which approves the pair and deposits the 1,000 underlying. The compounder now holds 1,000 fTokens and the function returns 1,000 fTokens."
+    },
+    {
+      "contract": "0xc71f54e6acef4e178b6b6f414d95fb7e42461b37",
+      "line": 145,
+      "title": "The fToken swap succeeds: stakers get pod LP",
+      "text": "The fToken balance check now passes, 1,000 pod LP is minted to the staker and compounded becomes 1,000. Nothing goes to the catch branch."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "No stuck underlying: the run reverts",
+      "text": "The run requires 1,000 underlying to be stuck in the compounder. The balance is 0, so the require reverts with 'underlying stuck in the compounder' and the run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict DcntEth.setRouter to the owner",
+  "summary": "`setRouter` gets the `onlyOwner` modifier, as Decent shipped in decent-bridge commit 8f9e3a6. Only the deployer can choose who may mint and burn DcntEth, so the attacker's `setRouter(self)` reverts and it never gets past `onlyRouter`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/decentxyz/decent-bridge/commit/8f9e3a6327c2c92a24e100579e1028d064e83f1d",
+    "note": "The Code4rena recommendation was to add access control to setRouter; Decent did exactly that in commit 8f9e3a6 (\"access control, set router\"), adding the onlyOwner it inherits from OFTV2/Ownable. A later commit (454b00a) moved it to an AccessControl onlyAdmin role. The PoC's reduced DcntEth does not inherit Ownable, so the patch adds an owner variable (appended after router, set to the deployer) and an onlyOwner modifier with Ownable's revert message."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30559-h-01-anyone-can-update-the-address-of-the-router-in-the-dcnt.sol",
+      "patched": "patch/src/test/30559-h-01-anyone-can-update-the-address-of-the-router-in-the-dcnt.sol"
+    }
+  ],
+  "test": "test/30559-h-01-anyone-can-update-the-address-of-the-router-in-the-dcnt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": no DcntEth minted, the router keeps its 100 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: setRouter rejects the attacker",
+    "text": "setRouter now runs onlyOwner first. The owner is the deployer that wired up the legitimate DecentEthRouter; the Attacker contract is not, so require(msg.sender == owner) fails with \"Ownable: caller is not the owner\". router stays the DecentEthRouter, and the revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same attack: router holds 100 WETH of LP reserves",
+      "text": "run() starts exactly as before. Liquidity was deposited via addLiquidityWeth and DcntEth.router is the legitimate DecentEthRouter, set by the deployer (the DcntEth owner)."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Attacker tries to hijack the router",
+      "text": "The Attacker contract is asked to call setRouter(self), mint 100 DcntEth, approve and redeemWeth(100), the same sequence as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "The Attacker calls setRouter(self)",
+      "text": "Its first step is DcntEth.setRouter(address(attacker)), the call that became the router in the vulnerable run. The function now carries onlyOwner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: setRouter reverts for a non-owner",
+      "text": "onlyOwner checks msg.sender == owner. The caller is the Attacker contract, not the deployer, so the call reverts with \"Ownable: caller is not the owner\". The attacker never becomes the router, nothing is minted and the router keeps its 100 WETH."
+    }
+  ]
+}

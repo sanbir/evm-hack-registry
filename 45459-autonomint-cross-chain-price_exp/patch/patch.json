@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sync the new lastEthPrice to the other chain",
+  "summary": "`setA` now writes the new price to both chains' `lastEthPrice` (`lastEthPriceA` and `lastEthPriceB`). Chain B no longer keeps the stale 100 after chain A moves to 200, so the 100 -> 200 move cannot be counted a second time as CDS gain or loss.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/533",
+    "note": "The finding's mitigation is to sync lastEthPrice with the other chain. The issue is labelled Sponsor Confirmed / Will Fix and the Sherlock bot links Autonomint's fix PR (Autonomint/Blockchain#15), but that repository is private, so the shipped code could not be checked. In the real protocol the price would travel with the omnichain data that already carries cumulativeValue to the other chain; in the reduced model the two chains are lastEthPriceA and lastEthPriceB, so the update writes both. One statement added on the same line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45459-autonomint-cross-chain-price.sol",
+      "patched": "patch/src/test/45459-autonomint-cross-chain-price.sol"
+    }
+  ],
+  "test": "test/45459-autonomint-cross-chain-price_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes but finds no desync: both chains read 200, so success stays false (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: setA(200) updates both chains",
+    "text": "The exploit calls `bug.setA(200)` as before. The patched `setA` writes 200 to `lastEthPriceA` and also to `lastEthPriceB`, the other chain's copy, so the price update is synced instead of staying local to chain A. (The victim is created by the exploit and has no separate source view; its code is the `Vulnerable` contract at the top of this file, line 7.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: both chains start at 100",
+      "text": "`attack()` starts as before. The victim was deployed with `lastEthPriceA` = `lastEthPriceB` = 100: both chains last saw ETH at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Fix: setA(200) also updates chain B",
+      "text": "A CDS action on chain A records the new price: `bug.setA(200)`. The patched `setA` writes 200 to `lastEthPriceA` and to `lastEthPriceB`, so the other chain's copy is synced in the same call instead of staying at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Chain B reads 200, not the stale 100",
+      "text": "`bug.priceB()` returns 200. In the vulnerable run it returned 100, and a chain-B deposit would have re-counted the 100 -> 200 move as a second gain. Now the move is counted once. `priceB() == 100` is false, so `lastEthPriceA()` is not even called (the `&&` short-circuits)."
+    },
+    {
+      "contract": "exploit",
+      "line": 18,
+      "occurrence": 2,
+      "title": "No desync: success stays false",
+      "text": "`attack()` returns normally with `success` = false: both chains hold 200, so the stale-price state the finding describes never exists. No ETH moves in this model, so the profit is 0 either way."
+    }
+  ]
+}

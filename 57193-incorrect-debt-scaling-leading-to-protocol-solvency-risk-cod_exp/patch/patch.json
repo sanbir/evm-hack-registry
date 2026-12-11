@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn the repayment in scaled units at the current usage index",
+  "summary": "`burn` now reads the pool's current normalized debt, converts the repayment with `amount.rayDiv(borrowIndex)` and passes that scaled amount to `_burn`. Repaying 110 against a 121 debt at index 1.1 burns 100 of the 110 scaled units, so 11 of interest stays owed instead of being wiped.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.md",
+    "note": "The CodeHawks finding recommends fetching the usage index inside burn, scaling with it and burning amountScaled. Its sample diff also adds balanceIncrease to the amount burned and keeps writing the removed index parameter; balanceOf already includes the accrued interest, so adding balanceIncrease would charge it twice. The patch adopts the scaling part only. No fix commit for this finding was found: RAAC's later code (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest snapshot of gundam-foundation/contracts) redesigned DebtToken around per-position debt. The external interface, including the now-unused index argument, and the storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol",
+      "patched": "patch/src/test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol"
+    }
+  ],
+  "test": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt not forgiven",
+    "label": "Reverts with debt not forgiven: 11 of the 121 debt is still owed after the 110 repayment, so nothing is forgiven"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "file": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol",
+    "line": 94,
+    "title": "Fix: _burn removes 100 scaled units, not 110",
+    "text": "burn now passes amountScaled to _burn (line 89): the 110 repayment divided by the current index 1.1, which is 100 scaled units. This subtraction takes the borrower's scaled balance from 110 to 10, so balanceOf still shows 11 of interest owed. In the vulnerable code the same line subtracted the raw 110 and zeroed the position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: mint 110 of debt at index 1.0",
+      "text": "run() starts as before. The borrower is minted 110 scaled units while the usage index is 1 RAY."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Index rises 10 percent",
+      "text": "The pool's normalized debt becomes 1.1 RAY. balanceOf is now 121."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Repay the stale 110",
+      "text": "The pool calls burn with the original principal of 110, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol",
+      "line": 73,
+      "title": "burn reads the current index",
+      "text": "borrowIndex is the pool's normalized debt, 1.1 RAY: the same index balanceOf used to show 121."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol",
+      "line": 87,
+      "title": "110 is 100 scaled units",
+      "text": "amountScaled (line 85) is 110 divided by 1.1 = 100. It is not zero, so the repayment goes ahead."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "file": "test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol",
+      "line": 94,
+      "title": "Fix: 100 scaled units are burned",
+      "text": "The scaled balance drops from 110 to 10 and the scaled supply with it. At index 1.1 that is 11 of debt still on the books."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The debt is not forgiven",
+      "text": "debtAfter is 11, not 0. The run's require(debtAfter == 0) reverts with debt not forgiven, so the whole run is rolled back and nothing is forgiven."
+    }
+  ]
+}

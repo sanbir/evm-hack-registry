@@ -496,6 +496,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Settle every transaction slot the rollup proof covers.** `processDepositsAndWithdrawals()` now
+walks every decoded slot that `decodeProof()` hashed into the proof (whole inner-rollup chunks), not
+just the caller-supplied `numRealTxs`. The change is one statement, the settlement bound, plus its
+comment. Storage layout and the external interface are unchanged, and `numRealTxs` still sizes the
+decoded data exactly as before.
+
+```diff
+             proofDataPtr := add(ROLLUP_HEADER_LENGTH, add(_proofData, 0x20))
+ 
+-            // compute the position of proofDataPtr after we iterate through every transaction
+-            end := add(proofDataPtr, mul(_numTxs, TX_PUBLIC_INPUT_LENGTH))
++            // settle every tx slot decodeProof() hashed into the proof (whole inner-rollup chunks), not only _numTxs
++            end := add(add(_proofData, 0x20), mload(_proofData))
+         }
+```
+
+`mload(_proofData)` is the decoded length `decodeProof()` allocated: the rollup header plus
+`ceil(numRealTxs / numTxsPerInnerRollup)` full inner rollups. That is exactly the data the public
+inputs hash covers. Padding slots decode to `publicValue` 0 and the loop skips them, so an honest
+rollup settles exactly the deposits and withdrawals it settled before.
+
+**Why it stops the exploit.** The attack hides a 908.987304627963496632 ETH DEPOSIT in slot 1 and
+declares `numRealTxs = 1`, so the proof covers the deposit (its note is minted on L2) but the old
+loop stopped after slot 0. With the fix, the loop reaches slot 1, checks the shield signature and
+calls `decreasePendingDepositBalance()`. The depositor has no pending ETH deposit, so rollup 13277
+reverts with `INSUFFICIENT_DEPOSIT()` and its state update is undone. The other 13 rollups were
+built on the state 13277 would have produced, so each fails its state-hash check. Nothing is minted
+or withdrawn, and the vault keeps all 908.987304627963496632 ETH.
+
+**Provenance.** Halborn's
+[analysis](https://www.halborn.com/blog/post/explained-the-aztec-connect-hack-june-2026) and
+CertiK's (quoted by [rekt.news](https://rekt.news/aztec-connect-rekt)) give the same cause: the
+transactions the verified proof covers and the ones settled on L1 can differ, because `numRealTxs`
+is not bound by the proof. There is no protocol fix. The deprecated `RollupProcessorV3` has no admin
+keys and was never patched, so this code change is ours. It is Remediation item 2 above ("the two
+loops must walk the same range"), done on the settlement side. Item 1 (making `numRealTxs` a public
+input) would need a new circuit and verification key, not just a contract change.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/core/processors/RollupProcessorV3.sol](patch/src/src/core/processors/RollupProcessorV3.sol))
+is compiled with the on-chain implementation's exact settings (solc 0.8.10, 2000 runs; the bytecode
+match was checked), immutables carried over. It is etched over the implementation
+`0x7d657d…2728` that the proxy delegates to
+([patch/runtime/](patch/runtime/0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728.hex)).
+[test/AztecConnect_patch.sol](test/AztecConnect_patch.sol) replays the 14 captured rollups against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-AztecConnect_exp --match-path test/AztecConnect_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultDrained` (control, original code) | PASS: vault 908.987304627963496632 → 0 ETH, attacker +908.986707307963496632 ETH |
+| `test_patched_exploitBlocked` (same 14 rollups, patched code) | PASS: rollup 13277 reverts `INSUFFICIENT_DEPOSIT()`, 14/14 rollups rejected, vault keeps 908.987304627963496632 ETH, attacker +0 |
+| `test_patched_backedDepositStillSettles` (functionality) | PASS: with a real 908.99 ETH pending L1 deposit for the slot-1 owner, the same rollup (still `numRealTxs = 1`) is accepted and the pending deposit is consumed to 0 |
+| `test_patched_honestCountSameResult` (functionality) | PASS: with the honest `numRealTxs = 2` the result is the same: revert without backing, accepted with it |
+
+The backed-deposit tests write the owner's pending balance directly (and add the ETH to the vault),
+because at this block the deprecated contract is capped and `depositPendingFunds()` reverts with
+`PENDING_CAP_SURPASSED()`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new settlement bound; the
+walkthrough follows rollup 13277 until its slot-1 deposit fails the L1 backing check.
+
+---
+
 ## How to reproduce
 
 This PoC runs fully **offline** via the shared harness, which serves the pinned mainnet state from the

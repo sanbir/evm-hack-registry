@@ -354,6 +354,92 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to price the LP token while the Balancer Vault is mid-operation.** `getPrice()` now
+starts with `checkReentrancy()`, which trips the Balancer Vault's reentrancy guard with a no-op
+`manageUserBalance` call and reverts with `BAL#400` if the Vault is inside a join or exit. The
+price formula, the two immutables (the contract has no storage) and the `view` interface are unchanged. This is the
+check Sentiment shipped in its oracle repository
+([commit 17510cd](https://github.com/sentimentxyz/oracle/commit/17510cd8457cefb15b741ebe30089dfa0e39424e)),
+done here as a `staticcall` so `getPrice()` stays `view` (see Provenance).
+
+```diff
+     function getPrice(address token) external view returns (uint) {
++        checkReentrancy();
+         (
+             address[] memory poolTokens,
+             uint256[] memory balances,
+     ...
+             .mulDown(temp)
+             .divDown(IPool(token).totalSupply());
+     }
++
++    /// @dev Reverts if called while the Balancer Vault is in the middle of an operation
++    /// (e.g. from a callback fired during exitPool), when pool balances and BPT supply
++    /// are out of sync. manageUserBalance() with no ops trips the Vault's reentrancy
++    /// guard; it is staticcalled so getPrice() stays view. Outside a Vault operation the
++    /// call fails without revert data (state write in a static context); inside one, the
++    /// guard reverts first with BAL#400.
++    function checkReentrancy() internal view {
++        (, bytes memory revertData) = address(vault).staticcall{gas: 10_000}(
++            abi.encodeWithSignature("manageUserBalance((uint8,address,uint256,address,address)[])", 0)
++        );
++        require(
++            keccak256(revertData) != keccak256(abi.encodeWithSignature("Error(string)", "BAL#400")),
++            "BAL#400"
++        );
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs one price read from the exit's ETH payout, when
+the BPT is already burned but the reserves have not left the pool. The Vault holds its
+reentrancy guard for the whole `exitPool`, so in that window the `manageUserBalance` probe
+returns `BAL#400` and `getPrice()` reverts instead of returning the ~16x price. The first
+`borrow()` (461,000 USDC) fails its health check, the attacker's `fallback()` reverts, the
+Vault's ETH payout fails with `BAL#420`, and `exitPool`, the flash loan and the whole run unwind.
+The USDC and USDT lending pools keep their 469,442.76 USDC and 365,598.59 USDT. Outside a Vault
+operation the probe fails without revert data and the price is unchanged (0.2201 ETH/BPT at the
+fork block, also through `OracleFacade`).
+
+**Provenance.** Sentiment's fix ("feat: non view oracle (#58)") adds
+`checkReentrancy() { vault.manageUserBalance(new IVault.UserBalanceOp[](0)); }` to `getPrice()`
+and makes `getPrice` non-`view` across its whole `IOracle` interface, which meant redeploying
+`OracleFacade` and its callers too. Only the LP oracle is patched here, and the deployed
+`OracleFacade` and `RiskEngine` still call it with `STATICCALL`, where that state-changing call
+would revert on every read. So the same Vault-guard probe is made the way Balancer recommends for
+`view` code (`VaultReentrancyLib.ensureNotInVaultContext`: a 10,000-gas `staticcall` that fails
+without data outside a Vault operation and with `BAL#400` inside one). The revert reason is the
+same `BAL#400` Sentiment's version produces. This is remediation item 1 above.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/balancer/WeightedBalancerLPOracle.sol](patch/src/src/balancer/WeightedBalancerLPOracle.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live oracle at the fork block
+([patch/runtime/](patch/runtime/0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b.hex)).
+[test/Sentiment_patch.sol](test/Sentiment_patch.sol) runs the same attack against both versions.
+The recorded `anvil_state.json` already holds code at the account factory's next `CREATE`
+address, so the patch test skips that nonce before opening accounts (the same collision makes
+`test/Sentiment_exp.sol` fail in this harness).
+
+```bash
+_shared/run_poc.sh 2023-04-Sentiment_exp --match-path test/Sentiment_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsLendingPools` (control, original code) | PASS: attacker ends with 538,399.33 USDC + 360,000 USDT; the USDC pool lends 461,000 and the USDT pool 361,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BAL#420` (inner `BAL#400`); pools keep 469,442.76 USDC and 365,598.59 USDT, attacker gets 0 USDC |
+| `test_patched_priceUnchangedOutsideVault` (oracle still works) | PASS: same 0.220118561240173415 ETH/BPT directly and through `OracleFacade` |
+| `test_patched_honestBorrowAgainstBptStillWorks` (lending still works) | PASS: an account joins the pool with 50 WETH, borrows 10,000 USDC (9,990 after the 0.1% fee); a 461,000 USDC borrow is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the price read inside the exit,
+where the Vault's guard makes `getPrice()` revert.
+
+---
+
 ## How to reproduce
 
 The PoC runs in this standalone Foundry project (extracted because the umbrella DeFiHackLabs

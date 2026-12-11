@@ -1,0 +1,10 @@
+--- a/UniverseGoldMountain.sol
++++ b/UniverseGoldMountain.sol
+@@ -975,6 +975,7 @@
+     }
+ 
+     function buyMiner(address user,uint256 usdt)public returns (bool){
++        require(user==_msgSender(), "buyMiner: caller is not user");
+         address[]memory token=new address[](2);
+         token[0]=_usdt_token;
+         token[1]=address(this);

@@ -366,6 +366,91 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Record the new borrow before sending the borrowed ETH.** `CToken.borrowFresh()` now writes
+`accountBorrows[borrower]` and `totalBorrows` before `doTransferOut()` hands the ETH to the
+borrower, instead of after (Checks-Effects-Interactions). Nothing else changes: same storage
+layout, same interface, no new guard. This is the `borrowFresh()` hunk of the fix Rari Capital
+wrote on the day of the exploit ([Rari-Capital/compound-protocol PR #9](https://github.com/Rari-Capital/compound-protocol/pull/9),
+"reentrancy fix", commit `78c15b2`), applied verbatim to the verified `CEtherDelegate` source.
+
+```diff
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write the previously calculated values into storage */
++        accountBorrows[borrower].principal = vars.accountBorrowsNew;
++        accountBorrows[borrower].interestIndex = borrowIndex;
++        totalBorrows = vars.totalBorrowsNew;
+ 
+         /*
+          * We invoke doTransferOut for the borrower and the borrowAmount.
+          *  Note: The cToken must handle variations between ERC-20 and ETH underlying.
+          *  On success, the cToken borrowAmount less of cash.
+          *  doTransferOut reverts if anything goes wrong, since we can't be sure if side effects occurred.
+          */
+         doTransferOut(borrower, borrowAmount);
+ 
+-        /* We write the previously calculated values into storage */
+-        accountBorrows[borrower].principal = vars.accountBorrowsNew;
+-        accountBorrows[borrower].interestIndex = borrowIndex;
+-        totalBorrows = vars.totalBorrowsNew;
+-
+         /* We emit a Borrow event */
+         emit Borrow(borrower, borrowAmount, vars.accountBorrowsNew, vars.totalBorrowsNew);
+```
+
+**Why it stops the exploit.** Fuse's `CEther.doTransferOut()` sends ETH with a full-gas `call`, so
+the borrower's `receive()` runs in the middle of `borrowFresh()`. In the original code the debt was
+written only after that call returned, so inside `receive()` the attacker's account showed no fETH
+debt: `exitMarket(fUSDC)` passed its liquidity check and took the 15M USDC out of the collateral
+set, and `redeemUnderlying` then returned it. The 1,977 ETH debt was booked afterwards with nothing
+behind it. With the fix the debt is already recorded when `receive()` runs, so `exitMarket` sees a
+shortfall and returns `REJECTION` (14), fUSDC stays in the market, `redeemUnderlying` is refused with
+`INSUFFICIENT_LIQUIDITY` (1004), and the attacker can hand back only 135M of the 150M USDC flash
+loan. Balancer reverts with `BAL#515` (`INVALID_POST_LOAN_BALANCE`): fETH-127 keeps its 1,977.58 ETH
+and no debt is left behind.
+
+**Provenance.** Rari's PR #9 (opened 30 Apr 2022, still unmerged; Fei paused all Fuse borrowing
+after the exploit) moves the storage writes above `doTransferOut()` in both `borrowFresh()` and
+`redeemFresh()` and switches `CEther.doTransferOut()` to `transfer()`. Only the `borrowFresh()` hunk
+is adopted: it is the step this attack re-enters through. The `redeemFresh()` reorder closes a sibling
+path this PoC does not use, and `transfer()` would also cut off contract wallets that need more than
+2,300 gas. The root cause is this ordering, as
+[CertiK's analysis](https://www.certik.com/resources/blog/revisiting-fei-protocol-incident) describes
+(it also notes that Rari's earlier reentrancy locks did not cover `exitMarket()`). Note that the
+sections above misread the bug as an oracle mis-configuration. It is not a mis-wired oracle:
+the trace's Chainlink answer `352606520000000` is the 18-decimal USDC/ETH feed (1 USDC ≈ 0.000353
+ETH, ETH ≈ \$2,836), which gives the honest USDC price `3.526e26` for a 6-decimal token. 15M USDC is
+genuinely enough collateral for the 1,977 ETH borrow; the theft is in redeeming it while the borrow
+is in flight.
+
+**Verified with Foundry.** The patched source ([patch/src/CToken.sol](patch/src/CToken.sol)) compiles
+with the on-chain `CEtherDelegate`'s exact settings (solc 0.5.17, optimizer 200 runs; the original
+source reproduces the deployed bytecode) and is etched over the implementation `0xd77E…3cbF` that the
+fETH-127 proxy delegatecalls into ([patch/runtime/](patch/runtime/0xd77e28a1b9a9cfe1fc2eee70e391c05d25853cbf.hex)).
+[test/Rari_patch.sol](test/Rari_patch.sol) runs the PoC's attack against both versions at block
+14,684,813:
+
+```bash
+_shared/run_poc.sh 2022-04-Rari_exp --match-path test/Rari_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_borrowWithoutCollateralDrainsPool` (control, original code) | PASS: fETH-127 1,977.58 → 0.58 ETH; attacker keeps 1,977 ETH, owes 1,977 ETH and holds 0 fUSDC collateral |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BAL#515`; fETH-127 stays at 1,977.58 ETH, attacker 0 ETH, no debt |
+| `test_patched_reentrantExitMarketRefused` (same re-entry, no flash loan) | PASS: `exitMarket` inside `receive()` returns 14, `redeemUnderlying` returns 1004, the 1,977 ETH debt stays backed by the 15M USDC |
+| `test_patched_borrowRepayStillWorks` (functionality) | PASS: supply 1M USDC, borrow 10 ETH (debt and `totalBorrows` recorded), repay, exit and redeem all 1M USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `borrowFresh()`. "Go to the fix" jumps to the debt being written before
+the ETH is sent; the walkthrough follows the refused `exitMarket()` to the failed flash-loan repayment.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** via the shared harness, which serves the fork from a local `anvil_state.json` snapshot pinned to block 14,684,813. `createSelectFork` points at the local anvil port (`http://127.0.0.1:8545`), so **no public RPC is required** (none is named in `foundry.toml`):

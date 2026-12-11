@@ -1,0 +1,45 @@
+--- a/test/65199-h-01-function-unlockdeposit-adds-discounted-assets-as-trader.sol
++++ b/test/65199-h-01-function-unlockdeposit-adds-discounted-assets-as-trader.sol
+@@ -161,7 +161,7 @@
+     }
+ 
+     mapping(uint256 => LockedDeposit) public lockedDeposits;
+-
++    uint256 public accDiscountsPerToken; // FIX (appended): 1e18 — socialized locked-deposit discounts, the negative side of accRewardsPerToken
+     constructor(MiniToken asset_) {
+         asset = asset_;
+         lockedDepositNft = new LockedDepositNft();
+@@ -189,7 +189,7 @@
+ 
+     // ── verbatim gToken price model ──
+     function maxAccPnlPerToken() public view returns (uint256) {
+-        return PRECISION_18 + accRewardsPerToken; // PRECISION_18
++        return PRECISION_18 + accRewardsPerToken - accDiscountsPerToken; // PRECISION_18; FIX: discounts lower the rewards side of the price base
+     }
+ 
+     function updateShareToAssetsPrice() internal {
+@@ -248,19 +248,19 @@
+ 
+         require(block.timestamp >= d.atTimestamp + d.lockDuration, "NOT_UNLOCKED");
+ 
+-        // ══════════════ VERBATIM Ostium unlockDeposit block ══════════════
++        // ══════════════ Ostium unlockDeposit block, PATCHED (H-01) ══════════════
+         int256 accPnlDelta = d.assetsDiscount.mulDiv(PRECISION_18, totalSupply(), Math.Rounding.Ceil).toInt256();
+ 
+-        accPnlPerToken += accPnlDelta;
+-        if (accPnlPerToken > maxAccPnlPerToken().toInt256()) {
++        // FIX: trader PnL (accPnlPerToken) is no longer touched; the lowered price base must still cover it
++        if (accPnlDelta + (accPnlPerToken > 0 ? accPnlPerToken : int256(0)) > maxAccPnlPerToken().toInt256()) {
+             revert NotEnoughAssets();
+         }
+ 
+         lockedDepositNft.burn(depositId);
+ 
+-        accPnlPerTokenUsed += accPnlDelta; // @> VULN: socializes the discount into the TRADER-PnL accumulator instead of accRewardsPerToken; when accPnlPerTokenUsed stays <= 0 updateShareToAssetsPrice() leaves the price untouched, so the discount is never priced in -> supply*price > assets (insolvent)
++        accDiscountsPerToken += uint256(accPnlDelta); // FIX: distribute the discount through the rewards side of maxAccPnlPerToken(), which feeds the price unconditionally
+         updateShareToAssetsPrice();
+-        // ══════════════ end verbatim block ══════════════
++        // ══════════════ end patched block ══════════════
+ 
+         totalLockedDiscounts -= d.assetsDiscount;
+         _transfer(address(this), receiver, d.shares);

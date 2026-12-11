@@ -1,0 +1,57 @@
+--- a/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol
++++ b/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol
+@@ -44,6 +44,7 @@
+     Asset public token;
+     uint256 public lockedToken;
+     uint256 public lockedUsd;
++    mapping(address => uint256) public lockedTokenOf; // FIX: call collateral locked per writer (appended)
+ 
+     constructor(Asset _token) {
+         token = _token;
+@@ -51,12 +52,13 @@
+ 
+     function openCall(uint256 sizeUa) external {
+         token.transferFrom(msg.sender, address(this), sizeUa);
++        lockedTokenOf[msg.sender] = lockedTokenOf[msg.sender] + sizeUa; // FIX: record whose collateral it is
+         _lockLiquidity(CALL, sizeUa);
+     }
+ 
+     function _lockLiquidity(uint8 opType, uint256 size) internal {
+         if (opType == CALL) {
+-            // @> VULN: locked underlying has no unlock when payoff is 0 or the window is missed.
++            // FIX: this lock is now paired with _unlockLiquidity (exercise or settle).
+             lockedToken = lockedToken + size;
+         } else if (opType == PUT) {
+             lockedUsd = lockedUsd + size;
+@@ -72,13 +74,30 @@
+ 
+     function exerciseOrLiquidate(uint256 payoff) external returns (uint256 released) {
+         if (!isPayoffAvailable(payoff)) {
+-            return 0;
++            // FIX: an option that is worthless at maturity, or past its window, is settled:
++            // its collateral is unlocked and returned to the writer instead of staying locked.
++            if (block.timestamp < maturity) return 0;
++            uint256 back = lockedTokenOf[msg.sender];
++            lockedTokenOf[msg.sender] = 0;
++            _unlockLiquidity(CALL, back);
++            token.transfer(msg.sender, back);
++            return back;
+         }
+         uint256 out = lockedToken;
+         lockedToken = 0;
++        lockedTokenOf[msg.sender] = 0; // FIX: the exerciser's lock record goes with the unlock
+         token.transfer(msg.sender, out);
+         return out;
+     }
++
++    /// FIX: the unlock that _lockLiquidity was missing.
++    function _unlockLiquidity(uint8 opType, uint256 size) internal {
++        if (opType == CALL) {
++            lockedToken = lockedToken - size;
++        } else if (opType == PUT) {
++            lockedUsd = lockedUsd - size;
++        }
++    }
+ }
+ 
+ contract Exploit {

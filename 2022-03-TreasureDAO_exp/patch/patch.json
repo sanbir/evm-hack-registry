@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject zero-quantity buys in the marketplace",
+  "summary": "`TreasureMarketplace.buyItem` now requires `_quantity > 0` (\"Nothing to buy\") and, for an ERC721, `_quantity == 1`. A buy that pays `pricePerItem * 0 = 0` can no longer reach the NFT transfer, so the router's zero-payment call reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TreasureProject/treasure-marketplace-contracts/commit/cf27ad491276b0a833d229949e3237b5e13506f2",
+    "note": "Treasure's own 'fix 0 quantity bug' commit of 3 Mar 2022, right after the exploit. It rewrote the marketplace (upgradeable, pausable, router merged in, oracle removed); the patch adopts only its two buy-path quantity checks, verbatim, in the verified TreasureMarketplace: `require(_quantity > 0, \"Nothing to buy\")` before the stock check and `require(_quantity == 1, \"Cannot buy multiple ERC721\")` in the ERC721 branch. The router `TreasureMarketplaceBuyer` is left unchanged: it forwards `_quantity` to this function, so the same checks cover it."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2e3b85f85628301a0bce300dee3a6b04195a15ee",
+      "chainId": 42161,
+      "contractName": "TreasureMarketplace",
+      "files": ["contracts/TreasureMarketplace.sol"]
+    }
+  ],
+  "test": "test/TreasureDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Nothing to buy",
+    "label": "Reverts with \"Nothing to buy\": SmolBrain #3557 stays with its seller, the attacker gets 0 NFTs"
+  },
+  "fix": {
+    "contract": "0x2e3b85f85628301a0bce300dee3a6b04195a15ee",
+    "file": "contracts/TreasureMarketplace.sol",
+    "line": 240,
+    "title": "Fix: a zero-quantity buy is rejected",
+    "text": "`buyItem` now checks `_quantity > 0` before anything moves. The router passed `_quantity = 0` (and pulled 0 MAGIC for it), so the marketplace reverts with \"Nothing to buy\" instead of transferring SmolBrain #3557. The revert unwinds the router call, and the listing and the NFT stay with the seller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Same attack: read the seller of #3557",
+      "text": "run() reads the current owner of SmolBrain #3557, the key the listing is stored under, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Call the router with _quantity = 0",
+      "text": "The exploit calls TreasureMarketplaceBuyer.buyItem(SmolBrain, 3557, owner, 0, 6969e18): the exact listed unit price, so the router's price check passes, and a quantity of zero."
+    },
+    {
+      "contract": "0x812cda2181ed7c45a35a691e0c85e231d218e273",
+      "line": 37,
+      "title": "The router still sizes the payment as 6969e18 * 0",
+      "text": "The router is unchanged: `totalPrice` is 0, it pulls 0 MAGIC and approves the marketplace for 0. It then forwards `_quantity = 0` to the marketplace."
+    },
+    {
+      "contract": "0x812cda2181ed7c45a35a691e0c85e231d218e273",
+      "line": 41,
+      "title": "The zero-quantity buy reaches the marketplace",
+      "text": "`marketplace.buyItem(SmolBrain, 3557, owner, 0)`: the listing and ownership modifiers pass as before (the listing is live and the seller still owns the token)."
+    },
+    {
+      "contract": "0x2e3b85f85628301a0bce300dee3a6b04195a15ee",
+      "file": "contracts/TreasureMarketplace.sol",
+      "line": 240,
+      "title": "Fix: \"Nothing to buy\"",
+      "text": "`require(_quantity > 0)` fails. The marketplace never reaches the ERC721 transfer, the revert bubbles up through the router and the exploit, and SmolBrain #3557 stays with its seller."
+    }
+  ]
+}

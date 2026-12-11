@@ -1,0 +1,13 @@
+--- a/test/62969-accountableasyncredeemvaultfulfillcancelredeemrequest-can-de.sol
++++ b/test/62969-accountableasyncredeemvaultfulfillcancelredeemrequest-can-de.sol
+@@ -234,8 +234,9 @@
+     constructor(address _operator) RedeemQueueVaultBase(_operator) {}
+ 
+     function fulfillCancelRedeemRequest(address controller) public override onlyOperatorOrStrategy {
++        uint256 pendingShares = _vaultStates[controller].pendingRedeemRequest; // FIX: cache before _fulfillCancelRedeemRequest zeroes it
+         _fulfillCancelRedeemRequest(_requestIds[controller], controller);
+-        _reduce(controller, _vaultStates[controller].pendingRedeemRequest); // @> pendingRedeemRequest already zeroed -> _reduce(controller,0) no-ops, request left stale in queue
++        _reduce(controller, pendingShares); // FIX: reduce by the cached shares -> request deleted, totalQueuedShares synced
+     }
+ }
+ 

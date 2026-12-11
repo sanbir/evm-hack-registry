@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give addNewTranche its own EIP-712 signature type",
+  "summary": "`addNewTranche` now checks the lender's signature over `AddNewTranche(RenegotiationOffer offer)`, a wrapper type around the offer hash, while `refinanceFull` keeps the plain `RenegotiationOffer` digest. A signature the lender made for a refinance no longer recovers to the lender in `addNewTranche`, and the reverse also fails, so nothing is pulled from the lender.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-04-gondi-findings/issues/13",
+    "note": "The finding recommends a type field in RenegotiationOffer so the two functions sign different digests. Gondi instead shipped a trancheIndex shape check (addNewTranche: trancheIndex == [tranche count]; refinanceFull: trancheIndex.length == tranche count), which the C4 mitigation review ruled unmitigated because on a one-tranche loan a trancheIndex [1] offer passes both (https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/65). The patch implements the recommendation's intent as a distinct EIP-712 type for addNewTranche (the offer struct hash wrapped in AddNewTranche(RenegotiationOffer offer)) instead of a new struct field, so the RenegotiationOffer struct and the refinanceFull digest stay unchanged and existing refinance signatures still settle. Consuming renegotiationId on execution, which the write-up also suggests, is not needed to stop this bug: offer.loanId is signed and every execution deletes that loan id, so the same offer cannot run twice."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol",
+      "patched": "patch/src/test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol"
+    }
+  ],
+  "test": "test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sig",
+    "label": "Reverts with sig: the refinance signature does not authorize addNewTranche, the lender keeps its 1,000 WETH and the loan stays at 1,000 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 317,
+    "title": "Fix: addNewTranche checks its own signature type",
+    "text": "addNewTranche now recovers the signer from the digest of AddNewTranche(RenegotiationOffer offer), not the plain RenegotiationOffer digest that refinanceFull uses. The embedded signature was made over the refinance digest, so ecrecover returns some other address and checkSignature reverts with sig. No tranche is added and no WETH leaves the lender."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 425,
+      "title": "Same attack: a 1,000 WETH loan is open",
+      "text": "run() starts as before. The borrower owes 1,000 WETH against NFT 42, one senior tranche from 0xb0b5, started in this block."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 224,
+      "title": "The loan hash is stored under id 1",
+      "text": "seed records the loan as before. The fix does not touch loan storage."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 213,
+      "title": "The signed refinance would pay the borrower 0",
+      "text": "principalAmount 1,000 WETH, fee 0, no interest. This is the refinance the lender signed, and refinanceFull still accepts that signature on the patched code."
+    },
+    {
+      "contract": "exploit",
+      "line": 431,
+      "title": "The lender wallet holds the 1,000 WETH",
+      "text": "The lender is funded with the offer's principal and approves the loan contract, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 433,
+      "title": "The borrower sends the refinance signature to addNewTranche",
+      "text": "Same offer, same 65-byte LENDER_SIG. On the old code this call drew the 1,000 WETH to the borrower."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 317,
+      "title": "Fix: the signature is checked against the AddNewTranche type",
+      "text": "The digest now wraps the offer hash in AddNewTranche(RenegotiationOffer offer). The lender never signed that, so checkSignature reverts with sig and the whole run() is rolled back: the lender keeps 1,000 WETH, the borrower gets 0 and the loan stays one 1,000 WETH tranche."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- a/test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol
++++ b/test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol
+@@ -81,7 +81,7 @@
+     function unstake(uint256 stakingStoreIndex) external {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+         updateReward(stakingStoreIndex);
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex); // FIX: pay this window's reward, not reward - paidOutReward
+         currentStore.paidOutReward += rewardToSend;
+         currentStore.reward = 0;
+         currentStore.stakingStartTime = uint64(block.timestamp);
+@@ -96,8 +96,8 @@
+     function unstakePrincipal(uint256 stakingStoreIndex) external virtual {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+         updateReward(stakingStoreIndex);
+-        // @> VULN: rewardToSend = currentStore.reward - currentStore.paidOutReward underflows
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
++        // FIX: the window restarts at every claim, so its reward is all unpaid; paidOutReward is only a running total
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex);
+         currentStore.paidOutReward += rewardToSend;
+         uint256 principalToSend = currentStore.principal;
+         currentStore.principal = 0;

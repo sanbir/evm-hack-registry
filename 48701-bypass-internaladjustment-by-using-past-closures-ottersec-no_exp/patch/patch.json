@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop past closures from counting toward adjustmentsMade",
+  "summary": "In `adjustTicketInfo`, a closure whose epoch is before the trader's `startEpoch` now returns `false` without incrementing `adjustmentsMade`; those closures were already counted at purchase. Past ids can no longer stand in for the in-range losses, so the quota of 8 is only reached by adjusting every in-range closure.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.md",
+    "note": "OtterSec recommended removing the `trader.startEpoch > _epochOfClosure` condition from the early return, and Abacus did so in commit e25baa9 (diff reproduced in the OtterSec report). The shipped fix only removes the skip path for past closures; in the real contract they then fall through to internalAdjustment, whose code is not in the PoC. In this reduction the fall-through path increments the counter and applies a zero pnl, so taken verbatim the change would still let past ids fill the quota. The patch keeps the intent (a past closure no longer satisfies an adjustment) and implements it by returning false without counting, the same thing the control vault does. Closures after unlockEpoch still count as no-ops, as in the shipped fix. Line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol",
+      "patched": "patch/src/test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol"
+    }
+  ],
+  "test": "test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "open",
+    "label": "Reverts with open: only 5 of 8 adjustments count, nothing is paid and the vault keeps its 120 LP"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "title": "Fix: the past closure returns without counting",
+    "text": "Closure A's epoch 1 is before startEpoch 6. The patched vault returns false here before adjustmentsMade is touched: past closures were already counted when the position was bought. B and C take the same exit, so the counter stays at 3."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: the trader buys at epoch 6",
+      "text": "run() starts as before. Value is 100 ether, adjustmentsMade is 3 and adjustmentsRequired is 8."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "adjustTicketInfo is called on past closure A",
+      "text": "Epoch 1 is before startEpoch 6, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "Fix: the past id does not count",
+      "text": "The vault returns false without incrementing adjustmentsMade. B and C do the same, so the counter stays at 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Profitable closure G is adjusted",
+      "text": "Epoch 8 is inside the position, so it counts and its pnl is applied, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "Ten ether of profit is added",
+      "text": "H follows the same path. Value is 120 ether, but adjustmentsMade is only 5."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The attacker tries to sell",
+      "text": "D, E and F were never adjusted, and the past ids no longer fill their places."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "sell() reverts with open",
+      "text": "adjustmentsMade is 5, not 8. The whole run is rolled back: no LP is paid and the vault keeps its 120 ether."
+    }
+  ]
+}

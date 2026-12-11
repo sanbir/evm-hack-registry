@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1000 dead shares on the first deposit",
+  "summary": "The first `prefundedDeposit` mints `MIN_SHARES` (1000) shares to `0xdead` and gives the depositor `assets - MIN_SHARES`, as the report recommends (Uniswap V2's `MINIMUM_LIQUIDITY`). Nobody can own the whole supply with 1 wei any more, so a donation can no longer price a 10 WETH deposit at 1 share; the 1-wei opening deposit now mints 0 shares and reverts with `ZeroShares`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-01-napier-judging/issues/94",
+    "note": "Napier marked the issue Won't Fix: the sponsor said OpenZeppelin's virtual share (decimalsOffset 0) mitigates it and that they would deposit a small amount after deployment. The report's first recommendation is to mint shares to a dead address as Uniswap V2 does; the patch applies it on the first deposit (a constructor mint would need assets the synthetic adapter is not given). The second recommendation, tracking assets internally instead of stETH.balanceOf, is not used: the real StEtherAdapter reads the balance to follow stETH rebases."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol",
+      "patched": "patch/src/test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol"
+    }
+  ],
+  "test": "test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroShares()",
+    "label": "Reverts with ZeroShares: the 1-wei opening deposit mints nothing, the victim keeps its 10 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 69,
+    "title": "Fix: the first deposit pays 1000 dead shares",
+    "text": "On an empty adapter previewDeposit now returns assets - MIN_SHARES, and prefundedDeposit mints the 1000 MIN_SHARES to 0xdead. The attacker's 1 wei is below that, so its share count is 0 and ZeroShares reverts. To own a share at all the attacker must deposit 1001 wei, and then 1000 dead shares sit next to its 1: the same 5 stETH donation leaves the victim with 2001 shares and returns the attacker about 0.005 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: 1 wei of WETH into the adapter",
+      "text": "run() starts exactly as before and transfers 1 wei of WETH to the empty adapter."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The opening deposit",
+      "text": "The attacker calls prefundedDeposit to mint the 1 share the 5 stETH donation was meant to price against."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "Deposited WETH is 1 wei",
+      "text": "assets = weth.balanceOf(this) - bufferEth = 1, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: an empty adapter keeps back 1000 shares",
+      "text": "Supply is 0, so previewDeposit returns assets - MIN_SHARES, or 0 when assets is not above 1000. For 1 wei that is 0 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 92,
+      "title": "ZeroShares reverts the whole attack",
+      "text": "The existing zero-share guard now fires on the first deposit. run() reverts: no donation is made, the victim never deposits and keeps its 10 WETH."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count rewards still claimable on GMX in the strategy's pending rewards",
+  "summary": "`pendingRewards()` now adds `gmx.claimable(address(this))` to the harvested-but-unswapped rewards, so `_currentBalance()` already includes the rewards a deposit's harvest is about to pull in. Shares are minted at the true price (9,000 sGLP buys 6,000 shares, not 9,000), and a deposit can no longer take rewards that accrued to existing holders.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/westonnelson/tapioca-yieldbox-strategies/commit/cd188aff5ab0c8be41bbda64afc0cd3fea2243e5",
+    "note": "Pashov recommended including the rewards still locked in GMX in _currentBalance. Tapioca did it inside pendingRewards() (commit cd188af, 'Fixed pendingRewards() to include GMX pending rewards', part of the fixes-review commit 38752fc listed in the Pashov report): it adds sbfGMX.claimable + fGLP.claimable. The original Tapioca-DAO/tapioca-yieldbox-strategies repo is no longer public; the URL is a public mirror with the same commit history. In this model GMX pays rewards directly as sGLP (harvest mints the claimable amount 1:1), so the WETH->GLP oracle conversion and slippage haircut of the real code have no counterpart and are left out. The later commits that drop the harvested-WETH term belong to removing shouldBuyGLP (M-02) and are not adopted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol",
+      "patched": "patch/src/test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol"
+    }
+  ],
+  "test": "test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "balance already includes GMX",
+    "label": "Reverts with \"balance already includes GMX\": the share price already counts the 500 sGLP on GMX, so no inflated shares are minted and the existing depositor keeps 1,500"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 69,
+    "title": "Fix: pending rewards include what GMX still owes",
+    "text": "pendingRewards() returns the harvested-but-unswapped bucket (0) plus gmx.claimable for the strategy (500 sGLP). _currentBalance therefore reads 1,500, not 1,000, before any deposit is priced. The exploit's own check that it sees the short 1,000 balance fails, and the run reverts. Priced at 1,500, the same 9,000 deposit would mint 6,000 shares and redeem exactly 9,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Same attack: GMX still owes the strategy 500 sGLP",
+      "text": "run() starts as before. claimable for the strategy is 500 and the existing depositor's 1,000 shares are the whole supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The attacker reads the accounted balance",
+      "text": "currentBalance is read before the deposit, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "_currentBalance adds pendingRewards to the sGLP on hand",
+      "text": "The 1,000 sGLP the strategy holds is the starting point, as before. What changes is what pendingRewards returns."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: pendingRewards includes the 500 still on GMX",
+      "text": "The harvested-but-unswapped bucket is 0, and gmx.claimable adds 500. The balance is 1,500: the rewards the deposit's harvest would pull in are already part of the share price."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The cheap balance is gone and the run reverts",
+      "text": "The exploit needs the balance to be the short 1,000. It reads 1,500, so require fails with \"balance already includes GMX\". No deposit is made, no shares are minted, and the existing depositor can still redeem 1,500."
+    }
+  ]
+}

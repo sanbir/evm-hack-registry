@@ -1,0 +1,33 @@
+--- a/test/59726-false-accounting-in-position-due-to-downcasting-int256-to-in.sol
++++ b/test/59726-false-accounting-in-position-due-to-downcasting-int256-to-in.sol
+@@ -12,7 +12,7 @@
+         int64 size;
+     }
+ 
+-    mapping(uint32 => mapping(address => int64)) public clientPositions;
++    mapping(uint32 => mapping(address => int256)) public clientPositions; // FIX: positions are stored as int256
+ 
+     function updatePositions(PositionParam[] memory positions) external {
+         if (positions.length > 0) {
+@@ -24,7 +24,7 @@
+         PositionParam memory position;
+         for (uint256 i = 0; i < positions.length; i++) {
+             position = positions[i];
+-            clientPositions[position.contractId][position.client] = int64(int256(clientPositions[position.contractId][position.client]) + int256(position.size)); // @> VULN: downcast truncates 2^63 to int64.min
++            clientPositions[position.contractId][position.client] = clientPositions[position.contractId][position.client] + int256(position.size); // FIX: no int64 downcast, the int256 sum is stored as is
+         }
+     }
+ }
+@@ -71,10 +71,10 @@
+         Ledger.PositionParam[] memory one = new Ledger.PositionParam[](1);
+         one[0] = Ledger.PositionParam({contractId: 1, client: CLIENT, size: SIZE});
+         ledger.updatePositions(one);
+-        int64 mid = ledger.clientPositions(1, CLIENT);
++        int256 mid = ledger.clientPositions(1, CLIENT);
+         require(mid == SIZE, "first write");
+         ledger.updatePositions(one);
+-        int64 endPos = ledger.clientPositions(1, CLIENT);
++        int256 endPos = ledger.clientPositions(1, CLIENT);
+         require(endPos == type(int64).min, "wrapped");
+         marker.mint(SINK, FALSE_MAGNITUDE);
+     }

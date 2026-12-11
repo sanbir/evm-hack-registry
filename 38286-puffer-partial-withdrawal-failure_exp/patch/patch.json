@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the whole withdrawal batch when one request fails",
+  "summary": "In `withdraw(requests)` a failing request now reverts with \"withdraw: request failed, whole batch reverted\" instead of a silent `return`. A batch is all-or-nothing: no request is left half-handled and unreported, and the caller resubmits the batch without the failing request.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0x3b2fdfdefe919dbcce0bc5ac426097d5523b8afa#code",
+    "note": "Immunefi report #29106 (AuditVault 38286, Puffer Finance boost) shows no protocol response or fix. Its recommended claimWithdrawalsFromLido rejects an invalid request with `revert InvalidWithdrawal()` rather than skipping it, and the deployed PufferVaultV5 implementation (linked) claims every Lido request in one transaction where `lidoWithdrawalAmounts.get` reverts on an unknown request ID. The reduced model has none of the real vault's dependencies, so the fix applies that all-or-nothing rule to its loop: the early `return` becomes a revert. The report's other suggestion, comparing expected and received amounts, has nothing to compare in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38286-puffer-partial-withdrawal-failure.sol",
+      "patched": "patch/src/test/38286-puffer-partial-withdrawal-failure.sol"
+    }
+  ],
+  "test": "test/38286-puffer-partial-withdrawal-failure_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw: request failed, whole batch reverted",
+    "label": "Reverts with \"withdraw: request failed, whole batch reverted\": no request is silently left unhandled, processed stays 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: the failing request reverts the whole batch",
+    "text": "The exploit submits requests 1, 2 and 3. Request 1 is processed, then request 2 fails. The patched `withdraw` reverts with \"withdraw: request failed, whole batch reverted\" instead of returning, so request 1's update is rolled back too and request 3 is never silently skipped. `processed` stays 0 and `success` stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: a batch with a failing request in the middle",
+      "text": "`attack()` starts as before and builds the batch [1, 2, 3]. Request 2 models the claim that fails."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Fix: the batch reverts instead of stopping silently",
+      "text": "`bug.withdraw(requests)` reaches request 2 and now reverts with \"withdraw: request failed, whole batch reverted\". The call returns no false success: the whole `attack()` is rolled back, `processed` stays 0, and the caller can resubmit [1, 3]."
+    }
+  ]
+}

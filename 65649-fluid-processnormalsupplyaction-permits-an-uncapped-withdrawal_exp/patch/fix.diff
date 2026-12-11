@@ -1,0 +1,17 @@
+--- a/test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol
++++ b/test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol
+@@ -163,7 +163,13 @@
+             supplyAmount_ = -int256(withdrawAmount_);
+         } else {
+             withdrawAmountRaw_ = (((uint256(-supplyAmount_) * LC.EXCHANGE_PRICES_PRECISION) + 1) / supplyExchangePrice_) + 1; // rounded up so protocol is on the winning side
+-            if (withdrawAmountRaw_ > tokenRawSupply_) withdrawAmountRaw_ = tokenRawSupply_; // @> VULN: caps withdrawAmountRaw_ (used only for storage/health) but never re-caps supplyAmount_, the value actually transferred below
++            if (withdrawAmountRaw_ > tokenRawSupply_) {
++                withdrawAmountRaw_ = tokenRawSupply_; // added this check for safety
++                // FIX: re-derive the paid-out amount from the capped raw supply, as the withdraw-all branch does
++                uint256 withdrawAmount_ = ((tokenRawSupply_ * supplyExchangePrice_) - 1) / LC.EXCHANGE_PRICES_PRECISION;
++                if (withdrawAmount_ > 0) withdrawAmount_ -= 1;
++                supplyAmount_ = -int256(withdrawAmount_); // FIX: LIQUIDITY.operate now pays at most the position's value
++            }
+         }
+ 
+         _verifyAmountLimits(supplyAmount_);

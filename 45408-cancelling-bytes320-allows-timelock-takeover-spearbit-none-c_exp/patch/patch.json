@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hash the operation id into its storage slot",
+  "summary": "The Timelock now derives every operation slot as `keccak256(id || bytes9(_TIMELOCK_SLOT))` instead of `xor(shl(72, id), _TIMELOCK_SLOT)`, as Solady shipped in PR 1231. `cancel(bytes32(0))` then lands on an empty hashed slot and reverts, so the min-delay word is never cleared and `initialize()` cannot be called again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Vectorized/solady/pull/1231",
+    "note": "Spearbit recommended having cancel() take the operation data and hash the id itself. Solady instead kept cancel(bytes32 id) and changed the slot derivation to keccak256(id || bytes9(_TIMELOCK_SLOT)) in propose, cancel, execute, readyTimestamp and operationState (PR 1231, merge commit df3ed40; Spearbit verified it). The patch applies that slot derivation verbatim to the three places this reduction computes an operation slot (cancel, propose, execute). The PR's other changes (mode in the proposal id, predecessor/salt opData, event layout) are left out: they do not touch this bug. The PoC's existing cancelFixed() control is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45408-cancelling-bytes320-allows-timelock-takeover-spearbit-none-c.sol",
+      "patched": "patch/src/test/45408-cancelling-bytes320-allows-timelock-takeover-spearbit-none-c.sol"
+    }
+  ],
+  "test": "test/45408-cancelling-bytes320-allows-timelock-takeover-spearbit-none-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TimelockInvalidOperation",
+    "label": "Reverts with TimelockInvalidOperation(0, 6): the min delay stays 1001, initialize() stays locked, the treasury keeps its 1000 TL"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 113,
+    "title": "Fix: cancel(bytes32(0)) hashes to an empty slot and reverts",
+    "text": "cancel now computes the slot as keccak256(id || bytes9(_TIMELOCK_SLOT)). For id 0 that is a fresh, empty slot, not the word holding not(minDelay). The pending check sees 0 and reverts TimelockInvalidOperation(0, 6) before any sstore. The min-delay word keeps not(1001), so initialize() still refuses to run and the attacker never gains PROPOSER_ROLE or EXECUTOR_ROLE."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Same attack: min delay is the odd value 1001",
+      "text": "run() starts exactly as before. not(1001) still has a clear least-significant bit, which was enough to wipe the delay word on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The caller holds only the canceller role",
+      "text": "CANCELLER_ROLE is true; PROPOSER_ROLE and EXECUTOR_ROLE are false, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "cancel(bytes32(0))",
+      "text": "The canceller passes the zero id again, hoping it still selects the min-delay word."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 113,
+      "title": "Fix: the zero id hashes to an empty slot and reverts",
+      "text": "keccak256(0 || bytes9(_TIMELOCK_SLOT)) is an unused slot holding 0, so the pending check reverts TimelockInvalidOperation(0, 6). Nothing is cleared: minDelay() stays 1001, initialize() stays locked and the treasury keeps all 1000 TL."
+    }
+  ]
+}

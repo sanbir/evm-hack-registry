@@ -366,6 +366,77 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only pay commission on real lock periods and only redeem earned commission.** Two guards
+are added to existing functions. `STAKE()` refuses a lock period the owner has not configured
+(`ApyLock[day] > 0`), and `swapCommision()` redeems at most the caller's own `commisionAmount`
+and debits it. Nothing else changes: no storage layout change, no interface change. Two blank
+lines are removed so the line numbers after each function stay the same.
+
+```diff
+     function STAKE (uint amout ,uint day,uint countryid) public {
+        require( isRegistered(msg.sender) == true);
++       require(ApyLock[day] > 0,"invalid lock period");
+        contractToken.transferFrom(msg.sender, address(this), amout);
+```
+
+```diff
+ function swapCommision (uint amount) public {
+      require( isRegistered(msg.sender) == true,"not registred");
++     require(amount <= commisionAmount[msg.sender],"exceeds earned commission");
++     commisionAmount[msg.sender] -= amount;
+       CommissionContractToken.transferFrom(msg.sender, address(this), amount);
+       uint swapamount = (amount);
+       contractToken.transfer(msg.sender,swapamount);
+-
+-
+ }
+```
+
+**Why it stops the exploit.** The attack mints AKITADEF for free with `day = 0` stakes: such
+a stake ends when it starts, so `withdral()` refunds it a second later, yet `STAKE()` has
+already paid 15% of it as commission to the attacker's own upline. The live contract configures
+only 30-day (APY 24) and 90-day (APY 30) locks, and `ApyLock[0]` is 0. With the patch, the first
+`STAKE(10_000 ether, 0, 1)` reverts with `invalid lock period`, the whole attack unwinds, and
+`INcufi` keeps its 59,643.218325 BUSD. The second guard closes the cash-out. AKITADEF that an
+address did not earn as commission (pulled in from helper contracts, or bought) can no longer
+be swapped 1:1 for the BUSD treasury. Each guard needs the other. With the ledger check alone,
+the attacker's upline contracts earn the farmed commission in the ledger and could redeem it
+themselves. With the lock check alone, bought AKITADEF still redeems 1:1.
+
+**Provenance.** INcufi published no post-mortem, fix commit or patched redeploy. The
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240618-incufi---business-logic-flaw)
+lists the incident as a business logic flaw, and its analysis link is still pending. The patch
+is our own fix: it implements remediation items 1 and 4 above in the smallest form. The ledger
+the check reads, `commisionAmount`, is the one `STAKE()` already maintained and nothing read.
+The `ApyLock` values quoted are the contract's current on-chain configuration.
+
+**Verified with Foundry.** The patched source ([patch/src/INcufi.sol](patch/src/INcufi.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.24) and etched over the live
+`INcufi` at the fork block
+([patch/runtime/](patch/runtime/0x80df77b2ae5828ff499a735ee823d6cd7cf95f5a.hex)).
+[test/INcufi_patch.sol](test/INcufi_patch.sol) runs the original `Exploit` contract from
+[test/INcufi_exp.sol](test/INcufi_exp.sol) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-06-INcufi_exp --match-path test/INcufi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTreasury` (control, original code) | PASS: attacker 50,000 → 109,643.218325 BUSD; `INcufi` BUSD 59,643.218325 → 0 |
+| `test_vulnerable_unearnedAkitadefRedeemed` (control, original code) | PASS: a registered holder of 10,000 unearned AKITADEF swaps it for 10,000 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `invalid lock period`; attacker stays at 50,000 BUSD, `INcufi` keeps 59,643.218325 BUSD and all its AKITADEF |
+| `test_patched_unearnedAkitadefNotRedeemable` (patched code) | PASS: the same 10,000 AKITADEF swap reverts with `exceeds earned commission` |
+| `test_patched_stakeCommissionSwapAndWithdraw` (functionality) | PASS: a `day = 0` stake reverts and a 90-day stake works. The sponsor receives 1,000 AKITADEF commission and swaps 600 + 400 for 1,000 BUSD; a further 401 is refused. The staker gets the 10,000 BUSD principal back after 90 days |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new `STAKE()` guard, where the
+first `day = 0` stake reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

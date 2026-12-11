@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Have the TransferProxy approve the pool manager before the pull",
+  "summary": "Before `transferFrom(proxy, escrow, amount)`, `transferAssets` checks the proxy's allowance for the manager and, if it is 0, has the proxy approve the manager for `type(uint256).max`. The pull then succeeds and the 1,000,000 RWA in the proxy reaches the escrow instead of staying stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/centrifuge/liquidity-pools/commit/7b367a604bcf3bf7de5afb1bcfd956f922669779",
+    "note": "Spearbit recommended setting an allowance for the poolManager in TransferProxy. Centrifuge's response cites commit 5e11282a, which is not in the public centrifuge/liquidity-pools history; the fix landed there as 7b367a6, 'Add fixes from Spearbit review' (#389): TransferProxy.transfer() now calls safeApprove(token, poolManager, type(uint256).max) when allowance(this, poolManager) == 0, then calls poolManager.transferAssets. In this PoC's model the manager's transferAssets is the entry point and the proxy only exposes approve(), so the same approve-if-zero step runs at the top of transferAssets, through the proxy's approve(). One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol",
+      "patched": "patch/src/test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol"
+    }
+  ],
+  "test": "test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pulled",
+    "label": "Reverts with pulled: the pull succeeds, the escrow receives the 1,000,000 RWA and nothing stays in the proxy"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 68,
+    "title": "Fix: the proxy approves the manager before the pull",
+    "text": "transferAssets reads allowance(proxy, manager). It is 0, so it has the proxy call approve(manager, type(uint256).max), the approve-if-zero step Centrifuge added to TransferProxy.transfer(). The transferFrom on the next line now has an allowance to spend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same run: mint 1,000,000 RWA",
+      "text": "run() starts as before. These are the assets a user sends into the transfer proxy."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Send the tokens into TransferProxy",
+      "text": "The proxy holds 1,000,000 RWA and still has no allowance for PoolManager."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "PoolManager.transferAssets is called",
+      "text": "The same call as in the vulnerable run: forward 1,000,000 RWA from the proxy to the escrow."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 68,
+      "title": "Fix: the proxy approves the manager",
+      "text": "The allowance is 0, so the proxy approves PoolManager for type(uint256).max before the pull."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 69,
+      "title": "The pull now succeeds",
+      "text": "transferFrom(proxy, escrow, 1,000,000 RWA) has an allowance to spend and returns true. The proxy drops to 0 and the escrow holds 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The escrow now holds 1,000,000 RWA",
+      "text": "The proxy balance read on the line before is 0 and the escrow balance is the full 1,000,000: the assets were forwarded."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The stuck state never appears",
+      "text": "The run's checks expect a failed pull. pulled is true, so require(pulled == false) reverts with pulled (via-IR attributes the check sequence to this line) and the run is rolled back: no RWA is left stranded in the proxy."
+    }
+  ]
+}

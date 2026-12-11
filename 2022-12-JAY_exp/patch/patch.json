@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put one reentrancy lock on every function that prices JAY",
+  "summary": "`buyJay`, `sell`, `buyJayNoNFT` and `buyNFTs` now share a `nonReentrant` lock (a new `bool` in an appended storage slot). The fake \"ERC721\" `transferFrom` can no longer re-enter `sell()` in the middle of `buyJay`, so `_mint` can never price a buy against a supply and balance that a nested sell has just moved.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.hypernative.io/blog/jaypeggers-exploit",
+    "note": "The Hypernative post-mortem names the cause: buyJay() calls transferFrom on an unvalidated, caller-supplied \"ERC-721\" address, which let the attacker re-enter JAY and sell at a miscalculated price. It describes no code fix, and no fixed JAY redeploy was found (a web search for one could not be completed in this session). The code fix is ours: a reentrancy guard on the four pricing entry points, remediation item 1 of the write-up. It appends one storage slot and changes no external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf2919d1d80aff2940274014bef534f7791906ff2",
+      "chainId": 1,
+      "contractName": "JAY",
+      "files": ["JAY.sol"]
+    }
+  ],
+  "test": "test/JAY_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with ReentrancyGuard: reentrant call: the flash loan unwinds, JAY keeps all its ETH"
+  },
+  "fix": {
+    "contract": "0xf2919d1d80aff2940274014bef534f7791906ff2",
+    "file": "JAY.sol",
+    "line": 1344,
+    "occurrence": 3,
+    "title": "Fix: the nested sell() hits the lock",
+    "text": "buyJay() took the lock on entry and still holds it while it calls the attacker's fake ERC721 transferFrom. When that callback calls sell(), the nonReentrant check finds the lock taken and reverts. The revert unwinds the callback, buyJay, the attacker's receiveFlashLoan and the Balancer flash loan: no JAY is minted at the manipulated price and no ETH leaves the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: flash-loan 72.5 WETH from Balancer",
+      "text": "run() takes the same 72.5 WETH flash loan as in the vulnerable run; Balancer calls back into receiveFlashLoan, which unwraps it to ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "A normal buy still works",
+      "text": "buyJay{22 ETH} with no NFT arrays takes and releases the lock and mints JAY at the honest price, exactly as for any user."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The trigger: this contract listed as the 'ERC721'",
+      "text": "buyJay{50.5 ETH} is called with erc721TokenAddress[0] = the exploit. buyJay takes the lock on entry and keeps it until it returns."
+    },
+    {
+      "contract": "0xf2919d1d80aff2940274014bef534f7791906ff2",
+      "file": "JAY.sol",
+      "line": 1157,
+      "title": "JAY still calls the attacker's transferFrom",
+      "text": "buyJayWithERC721 calls IERC721(attacker).transferFrom(...), as before. The patch does not validate the NFT address; it only makes sure nothing can re-enter the pricing functions from here."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The callback tries to re-enter sell()",
+      "text": "transferFrom calls JAY.sell(balanceOf(this)) to burn JAY and pull ETH before buyJay's _mint, the step that inflated the mint in the vulnerable run."
+    },
+    {
+      "contract": "0xf2919d1d80aff2940274014bef534f7791906ff2",
+      "file": "JAY.sol",
+      "line": 1344,
+      "occurrence": 3,
+      "title": "The lock is taken: the whole attack reverts",
+      "text": "sell()'s nonReentrant check sees the lock buyJay holds and reverts with \"ReentrancyGuard: reentrant call\". Everything unwinds, including the flash loan; the vault keeps its ETH and the attacker gains nothing."
+    }
+  ]
+}

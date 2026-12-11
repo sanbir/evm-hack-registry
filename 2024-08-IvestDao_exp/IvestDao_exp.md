@@ -387,6 +387,63 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop _transfer after a burn donation to address(0).** When `to == address(0)`, `_transfer()`
+now returns right after `__MakeDonation(from, amount, 3)` has burned `amount`, instead of falling
+through into `_tokenTransfer` and debiting the sender a second time. This is remediation item 1
+above, applied to the burn branch only: one added line, no storage layout change, no interface
+change.
+
+```diff
+         //Transfers directly to the burn address will be considered a Burn donation
+         if (to == address(0)){
+             __MakeDonation(from,amount,3);
++            return;
+         }
+```
+
+**Why it stops the exploit.** The attack needs `skim(address(0))` to delete twice the surplus it
+pushes out of the pair, so that `sync()` lowers the iVest reserve while the WBNB reserve stays put.
+With the fix, the pair's `transfer(address(0), 90e9)` burns exactly the 90e9 surplus and stops:
+the pair's balance is back to its reserve, and every one of the four transfer→skim→sync rounds
+leaves the reserve at 283,520,128,050 raw iVest against 1,614.07 WBNB. The attacker only burns
+its own iVest. The final dump of 30,820,994,590 raw iVest then buys 143.52 WBNB instead of
+1,538.9 WBNB, the 1,200.6 WBNB flash-loan repayment fails (WBNB's `transfer` reverts with no
+reason), and the whole transaction unwinds. The pair keeps its 414.07 WBNB.
+
+**Provenance.** Derived. No iVestDAO fix commit or patched redeploy was found; the
+[Ancilia alert](https://x.com/AnciliaInc/status/1822870201698050064) could not be retrieved and
+web search was unavailable while this patch was prepared. The fix removes the fall-through the
+root cause names. Remediation item 1 also suggests returning after the vesting-pool hook
+(`to == _vestingpool`); that branch is not used by this attack and is left unchanged here:
+its donation (`_transferVestingDonation`) reflects the whole amount to holders and credits the
+excluded vesting pool nothing, so the fall-through transfer is what actually pays the pool, and a
+`return` there would change what the pool receives.
+
+**Verified with Foundry.** The patched source ([patch/src/iVESTDAO.sol](patch/src/iVESTDAO.sol))
+is compiled with the token's exact on-chain compiler settings (v0.8.26, 20 optimizer runs; the
+unpatched source reproduces the deployed bytecode) and etched over the live token at the fork
+block ([patch/runtime/](patch/runtime/0x786fcf76dc44b29845f284b81f5680b6c47302c6.hex)).
+[test/IvestDao_patch.sol](test/IvestDao_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-08-IvestDao_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 338.275088869257198253 WBNB; the pair's WBNB falls from 414.07 to 75.19 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; the pair keeps 414.068902363811900310 WBNB and both reserves are unchanged; attacker 0 WBNB |
+| `test_patched_skimToZeroBurnsSurplusOnce` (mechanism) | PASS: a 900,000,000 surplus skimmed to `address(0)` burns 900,000,000 from supply once; the iVest reserve stays at 1,075,613,215,392 after `sync()` |
+| `test_patched_burnDonationDebitsOnce` (burn donations still work) | PASS: sending 500,000,000 to `address(0)` lowers the holder's balance (23,324,441,781 → 22,824,441,781) and the total supply by exactly 500,000,000; ordinary transfers still work |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the new `return` during the first
+`skim(address(0))`; the walkthrough follows the attack until the flash-loan repayment fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

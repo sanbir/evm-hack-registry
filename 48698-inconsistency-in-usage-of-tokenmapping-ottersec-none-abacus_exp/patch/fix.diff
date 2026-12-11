@@ -1,0 +1,15 @@
+--- a/test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol
++++ b/test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol
+@@ -55,9 +55,9 @@
+     }
+ 
+     function remove(address nft, uint256 id) external {
+-        uint256 tempStorage = removeKey(nft, id);
+-        tokenMapping[tempStorage] = false;
+-        Factory(factory).updateNftInUse(nft, id); // @> VULN: the slot cleared above is nft<<160|id, not the includeNft key
++        uint256 tempStorage = includeKey(nft, id); // FIX: the key includeNft and getHeldTokenExistence use
++        Factory(factory).updateNftInUse(nft, id); // FIX: the factory checks existence before the slot is cleared
++        tokenMapping[tempStorage] = false; // FIX: clears the real slot, after updateNftInUse
+     }
+ 
+     function closePool() external {

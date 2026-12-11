@@ -147,6 +147,82 @@ Enforce the once-per-epoch invariant inside the accrual chain itself (e.g. a
 `poke()`), so the number of successful accruals is bounded by elapsed epochs, not by
 how many times a holder chooses to call `poke()`.
 
+## Fix
+
+**Allow one poke per epoch with the Voter's own onlyNewEpoch guard.** `poke()` gets the
+`onlyNewEpoch` modifier that the real Voter already puts on `vote()` and `reset()`, and `_vote()`
+records `lastVoted`, as the real Voter's `_vote()` does. The PoC's reduced Voter had neither, so
+the patch adds the `lastVoted` mapping and the 2-week `DURATION` constant after `flux`. `FluxToken`,
+`VotingEscrow`, the `Exploit` and the existing functions are unchanged; `lastVoted` adds a public
+getter, as in the real Voter.
+
+```diff
+ contract Voter {
+     FluxToken public flux;
++    uint256 internal constant DURATION = 2 weeks; // FIX: epoch length, as in the real Voter
++    mapping(uint256 => uint256) public lastVoted; // FIX: when the token last voted or was poked
+ 
+     constructor(FluxToken _flux) {
+         flux = _flux;
+     }
+ 
+-    function poke(uint256 _tokenId) public {
++    // FIX: the real Voter's once-per-epoch guard, already on vote() and reset()
++    modifier onlyNewEpoch(uint256 _tokenId) {
++        require((block.timestamp / DURATION) * DURATION > lastVoted[_tokenId], "TOKEN_ALREADY_VOTED_THIS_EPOCH");
++        _;
++    }
++
++    function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) {
+         _vote(_tokenId);
+     }
+ 
+-    // @> VULN: _vote unconditionally triggers accrual on every call — there is
+-    //          no per-epoch (or any) cap anywhere in this chain.
++    // FIX: _vote records the vote time, as the real Voter's _vote does
+     function _vote(uint256 _tokenId) internal {
+         flux.accrueFlux(_tokenId);
++        lastVoted[_tokenId] = block.timestamp;
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack relies on calling `poke()` again and again in the same
+block, with each call adding another `claimableFlux` to `unclaimedFlux`. With the fix, the first
+poke passes, accrues the epoch's 1 FLUX and stores `lastVoted`. The second poke fails the epoch
+check with `TOKEN_ALREADY_VOTED_THIS_EPOCH`, and the revert unwinds `run()`. The attacker ends with
+0 FLUX instead of 5, and nothing stays accrued. In the next epoch the position can be poked
+again and earns one more share, so accrual follows elapsed epochs, not the number of calls.
+
+**Provenance.** Django's report (Immunefi Boost [#30650](https://reports.immunefi.com/alchemix/30650-sc-critical-infinite-minting-of-flux-through-voterpoke))
+proposes no fix. Immunefi Boost [#31196](https://reports.immunefi.com/alchemix/31196-sc-critical-voterpoke-does-not-check-lastvoted-resulting-in...)
+reports the same bug and recommends adding the existing `onlyNewEpoch` modifier to `poke()`; the
+patch applies that recommendation. No published fix commit was found:
+[alchemix-v2-dao `main`](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/Voter.sol)
+(last changed in PR #200, April 2024) still has `poke()` without the guard. Because the reduced
+Voter kept no vote timestamp, the patch also adds the `lastVoted` write that the real `_vote()`
+performs.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol](patch/src/test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol);
+[test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix_patch.sol](test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix_patch.sol)
+runs the same `Exploit` against it at the Playground's block timestamp (2024-01-24).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_balanceGrowsUnboundedEachIteration` (control, original code) | PASS: 5 poke+claim cycles mint 5 FLUX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TOKEN_ALREADY_VOTED_THIS_EPOCH`; 0 FLUX minted, 0 accrued |
+| `test_patched_onePokePerEpochStillAccrues` (functionality) | PASS: one poke per epoch accrues and claims 1 FLUX, a repeat in the same epoch reverts, the next epoch brings the total to 2 FLUX |
+| `test_patched_repeatedPokesBoundedToOneAccrual` (functionality) | PASS: 8 poke attempts in one epoch yield exactly 1 FLUX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Voter. "Go to the fix" stops on the epoch check that reverts the
+second poke.
+
 ## How to reproduce
 
 ```bash

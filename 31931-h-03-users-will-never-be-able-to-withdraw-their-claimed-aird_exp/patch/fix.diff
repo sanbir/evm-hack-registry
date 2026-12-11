@@ -1,0 +1,22 @@
+--- a/test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol
++++ b/test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol
+@@ -48,7 +48,7 @@
+     uint64 public withdrawalWindow;
+     mapping(address => uint256) public claimedAmount;
+     mapping(address => uint256) public withdrawnAmount;
+-
++    uint256 public constant WITHDRAWAL_GRACE_PERIOD = 30 days; // FIX: withdrawals stay open after full unlock
+     error WITHDRAWALS_NOT_ONGOING();
+     event Withdrawn(address user, uint256 amount);
+ 
+@@ -60,8 +60,8 @@
+     }
+ 
+     modifier ongoingWithdrawals() {
+-        // @> VULN: equality is the full unlock, and the next timestamp is already too late
+-        if (claimEnd > block.timestamp || claimEnd + withdrawalWindow < block.timestamp) {
++        // FIX: the window closes WITHDRAWAL_GRACE_PERIOD after the full unlock, not at it
++        if (claimEnd > block.timestamp || claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD < block.timestamp) {
+             revert WITHDRAWALS_NOT_ONGOING();
+         }
+         _;

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the payOff fee at the pnl before subtracting it",
+  "summary": "`payOff` now sets `feesUSD = pnl` when the notional-based fee is larger than the pnl, before `netAmount = pnl - feesUSD`. The subtraction can no longer underflow, so the pool exercise commits and the 1,000 collateral is no longer locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group H-06 recommends capping the fee at the pnl: if (feesUSD > pnl) feesUSD = pnl. The report has no fix log or per-finding status (its fixes review was not complete), and the client repository (Hyperhyperfi/protocol) is not public, so no shipped fix could be checked. The patch applies the recommendation verbatim in place of the VULN comment; layout, interface and line numbers after the change are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol",
+      "patched": "patch/src/test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol"
+    }
+  ],
+  "test": "test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payOff did not revert",
+    "label": "Reverts with payOff did not revert: the capped fee lets payOff close the position, so the run's check that the close failed reverts and no collateral stays locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 164,
+    "title": "Fix: the fee is capped at the pnl",
+    "text": "feesUSD is 202 and the pnl is 100, so the cap sets feesUSD to 100. netAmount = 100 - 100 = 0 instead of an underflow, and the pool exercise that released the lock is kept."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Same run: 1,000 assets are posted as collateral",
+      "text": "run() starts as before. The position's backing is minted into the pool and lockedOf(1) is set to 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "The uncapped fee is still 202 against a pnl of 100",
+      "text": "preview uses the same formulas, which the patch does not change. The fee formula still exceeds the pnl."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 160,
+      "title": "payOff tells the pool to exercise",
+      "text": "exerciseOrLiquidatePosition clears the lock and sends the 100 pnl to the treasury, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 164,
+      "title": "Fix: feesUSD is capped at 100",
+      "text": "202 > 100, so feesUSD becomes the pnl. netAmount = 100 - 100 = 0: no underflow, no revert."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 167,
+      "title": "The capped fee is booked",
+      "text": "collectedFees grows by 100. The holder's fair net is 0 and the position is closed."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "payOff succeeded, so the run reverts",
+      "text": "payoffReverted is false, so the next line, require(payoffReverted), reverts with payOff did not revert. Nothing stays locked: the whole run, mint included, is rolled back."
+    }
+  ]
+}

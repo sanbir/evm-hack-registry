@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the new shares before the deposit is added to totalAssets",
+  "summary": "Karak's fix moves `self.totalAssets += assets` after `convertToShares(assets)` and `_mint`, so a balance increase is priced at the exchange rate before it. In the reduced model that halving is `amount / 2`; the patched `increaseBalance` mints the full `amount`, so 100 assets give 100 shares, not 50.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/d803024a494e3cc0566c7676900b965ac879a21e/src/NativeVault.sol#L497-L505",
+    "note": "Pashov H-04 recommends computing the shares and minting them before increasing totalAssets. The report's fixes-review commit (karak-network/karak-restaking 0d59567) is in a private repository, but Karak's later public codebase (the Code4rena 2024-07-karak repo, linked) has exactly that order in NativeVault._increaseBalance: convertToShares, _mint, then totalAssets += assets. The reduced model has no totalAssets or totalSupply: it hard-codes the report's case (vault already 1:1 with as many assets as the deposit), where adding the deposit first halves the shares, as `amount / 2`. Priced at the pre-deposit 1:1 rate the deposit gets `amount` shares, so the patch mints `amount`. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38492-karak-increase-balance-shares.sol",
+      "patched": "patch/src/test/38492-karak-increase-balance-shares.sol"
+    }
+  ],
+  "test": "test/38492-karak-increase-balance-shares_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: the 100-unit balance increase mints 100 shares instead of the halved 50, so success stays false (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: the full 100 shares are minted",
+    "text": "`bug.increaseBalance(100)` now runs `shares += amount`, so the node owner gets 100 shares for 100 assets, the rate before the deposit. On the original code it got `100 / 2 = 50`: in the real vault the deposit was already counted in totalAssets when the shares were priced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same steps as in the vulnerable run: increase the node owner's balance by 100, then read the shares back."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the increase is priced before it counts",
+      "text": "`bug.increaseBalance(100)` mints `amount` shares, 100. In the real `_increaseBalance` this is converting the assets to shares and minting them before `totalAssets += assets`."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "The shares are read back",
+      "text": "The exploit calls `bug.shares()`. It returns 100, not the 50 the original code minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 5,
+      "title": "The halved mint never appears",
+      "text": "The exploit checks for the buggy 50. It got 100, so `success` stays false: the node owner keeps the full value of the increase. In the report's example (32 ETH added to a 32 ETH vault) the original order minted 16e18 shares worth 21.33 ETH, a 10.67 ETH loss."
+    }
+  ]
+}

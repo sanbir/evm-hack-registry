@@ -329,6 +329,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Use SafeMath in `_basicTransfer` so the fee scatter cannot underflow the sender.** The two raw
+`-=` / `+=` in `_basicTransfer` become the token's own SafeMath `sub` / `add`, the same calls every
+other balance update in the contract already uses. Nothing else changes: no storage layout, no
+constructor, no interface, and the line numbers stay the same.
+
+```diff
+      function _basicTransfer(address sender, address recipient, uint256 value) internal returns (bool) {
+-        balanceOf[sender] -= value;
+-        balanceOf[recipient] += value;
++        balanceOf[sender] = balanceOf[sender].sub(value);
++        balanceOf[recipient] = balanceOf[recipient].add(value);
+         emit Transfer(sender, recipient, value);
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The attacking contract holds **0 QIXI**. `_transfer` scatters
+`freeToken / 10` (9.99e27 wei) to each of ten pseudo-random addresses through `_basicTransfer`
+*before* the main SafeMath debit. On the original token the first scatter wraps the sender's
+balance to ~2^256 (the trace shows the attacker's balance slot going `0 → 0xffff…ceb239…`), and
+that conjured balance pays the flash-swap. With the fix, the first scatter fails SafeMath's
+`require(b <= a)`, so `transfer` reverts (empty revert data), `pancakeCall` and `swap()` revert
+with it, and the 6.895371397404556949 WBNB that left the pair is returned. The pair keeps its
+full 6.895371397414556949 WBNB. PancakePair itself is unchanged.
+
+**Provenance.** QIXI was a throwaway BSC tax token: there is no post-mortem, fix commit or
+patched redeploy. The incident's only public reference is the 8olidity alert, which
+[DeFiHackLabs files as "Qixi - Underflow"](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2022/README.md#20220803-qixi---underflow).
+The patch is ours and removes exactly that cause. Note that the trace contradicts parts of the
+sections above: the attacker did **not** hold a pre-minted ~1.15e59 QIXI or use `mmm`. The
+balance slot they cite ([output.txt:50](output.txt)) goes from 0 to ~1.158e77 wei (~1.158e59 QIXI):
+that is the balance *after* the underflow, not before. Capping or removing `mmm` (Remediation
+item 2) would not have prevented this attack; the unchecked `_basicTransfer` is the bug.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.4.25, optimizer 200 runs;
+the original reproduces the on-chain bytecode). It is etched over the live QIXI token at the fork
+block ([patch/runtime/](patch/runtime/0x65f11b2de17c4af7a8f70858d6ccb63aac215697.hex)).
+[test/Qixi_patch.sol](test/Qixi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-08-Qixi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: a 0-QIXI attacker takes 6.895371397404556949 WBNB, the pair keeps 1e7 wei, the attacker's QIXI balance wraps to ~1.158e77 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; pair WBNB stays 6.895371397414556949, attacker gets 0 WBNB and keeps 0 QIXI |
+| `test_patched_holderTransferStillWorks` (functionality) | PASS: a 100-QIXI holder sends 10 QIXI: debited exactly 10, recipient gets the amount minus the 0.01% scatter and 2% burn, supply unchanged; overdrawing or a zero-balance sender reverts |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: 100 QIXI sent to the pair (97.9902 net of fees) swaps for 0.905451457188096037 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the SafeMath debit in
+`_basicTransfer` where the first fee scatter reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

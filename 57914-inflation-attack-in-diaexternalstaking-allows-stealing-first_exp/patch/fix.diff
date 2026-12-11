@@ -1,0 +1,19 @@
+--- a/test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol
++++ b/test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol
+@@ -78,6 +78,9 @@
+             // @> VULN: poolSharesGiven = (amount * totalShareAmount) / totalPoolSize rounds to 0
+             poolSharesGiven = (amount * totalShareAmount) / totalPoolSize;
+         }
++        if (poolSharesGiven == 0) {
++            revert ZeroPoolSharesMinted();
++        }
+         totalPoolSize += amount;
+         totalShareAmount += poolSharesGiven;
+         stakingIndex++;
+@@ -181,3 +184,6 @@
+         require(token.balanceOf(address(victim)) == 0, "victim emptied");
+     }
+ }
++
++// Fix for finding 57914 (DIA commit 95aca80); the real contract declares it in StakingErrorsAndEvents.sol.
++error ZeroPoolSharesMinted();

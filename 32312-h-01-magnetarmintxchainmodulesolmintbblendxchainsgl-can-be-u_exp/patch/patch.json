@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the compose payload's user to be the caller in mintBBLendXChainSGL",
+  "summary": "mintBBLendXChainSGL() now reverts with `Magnetar_UserMismatch` unless `lendData.user` is the account that started the call, as Tapioca shipped in tapioca-periph. A caller can no longer name someone else as the compose user, so the whitelisted USDO never delivers a lend that pulls another user's approved tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Tapioca-DAO/tapioca-periph/pull/223/commits/3d38855c34bac2518bdf58e6a78b64b1c0e78438",
+    "note": "The warden recommended checking that the compose data.user equals the function's data.user; Tapioca shipped exactly that in commit 3d38855 (linked by the sponsor on duplicate issue #124): `if (lendData.user != data.user) revert Magnetar_UserMismatch();`, where data.user has already passed `_checkSender(data.user)`. The reduction has no outer data.user and no _checkSender on the chain-A side, so the check binds lendData.user to msg.sender, the account _checkSender authenticates for a non-whitelisted caller. The custom error becomes a revert string, as the reduction already does for Magnetar_NotAuthorized. The commit's other hunks (withdraw/unwrap receiver checks in other Magnetar modules, for related findings) are left out. The upstream repository is no longer public; the same commit is readable in a fork: https://github.com/tredesboi/tapioca-periph/commit/3d38855c34bac2518bdf58e6a78b64b1c0e78438"
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol",
+      "patched": "patch/src/test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol"
+    }
+  ],
+  "test": "test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Magnetar_UserMismatch",
+    "maxProfitWei": "0",
+    "label": "Reverts with Magnetar_UserMismatch: the victim keeps all 100 tokens and has no forced position"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "file": "test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol",
+    "line": 123,
+    "title": "Fix: the compose user must be the caller, so the call reverts",
+    "text": "mintBBLendXChainSGL() compares the payload's lendData.user (the victim, 0x5151) with msg.sender (the Exploit contract). They differ, so it reverts with Magnetar_UserMismatch before USDO is asked to deliver anything. Magnetar's whitelist check on the other side is never reached, and the victim's allowance is never used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same attack: the victim holds 100 tokens",
+      "text": "run() starts exactly as before. The victim has 100 tokens and has approved Magnetar for all of them."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "mintBBLendXChainSGL with the victim as compose user",
+      "text": "The attacker sends a payload whose user is the victim and whose lendAmount is 100 tokens, as in the vulnerable run."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/32312-h-01-magnetarmintxchainmodulesolmintbblendxchainsgl-can-be-u.sol",
+      "line": 123,
+      "title": "Fix: user mismatch, the call reverts",
+      "text": "lendData.user is the victim but msg.sender is the Exploit, so the new check reverts with Magnetar_UserMismatch. USDO never delivers the compose message, nothing is pulled from the victim and no position is booked in their name. The revert rolls back the whole run."
+    }
+  ]
+}

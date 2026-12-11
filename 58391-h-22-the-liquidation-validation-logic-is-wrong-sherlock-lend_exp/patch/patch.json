@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the liquidation against the account's actual debt, not the seize size",
+  "summary": "`_checkLiquidationValid` now passes 0 instead of `payload.amount` as `borrowAmount`. `payload.amount` is the collateral to seize, not a new borrow, so the check compares the real debt (80) with the collateral (100) and refuses to liquidate the healthy account.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/930",
+    "note": "The issue's Mitigation replaces payload.amount with 0 in the getHypotheticalAccountLiquidityCollateral call. The sponsor confirmed it and Sherlock lists a fix commit (tenfinance/Lend-V2 8df0853), but that repository is not public, so its content could not be checked; the patch applies the recommendation. One argument changes on line 72 (plus its comment); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol",
+      "patched": "patch/src/test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol"
+    }
+  ],
+  "test": "test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not liquidatable",
+    "label": "Reverts with not liquidatable: the 80/100 account is healthy, the router keeps all 100 collateral and the liquidator gets 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 72,
+    "title": "Fix: the check reads the account with no extra borrow",
+    "text": "getHypotheticalAccountLiquidityCollateral is called with redeemTokens 0 and borrowAmount 0. The 30 seize size is no longer added to the debt, so the read returns borrowed 80 and collateral 100. (Earlier entries into this line come from return decoding that via-IR shares with the first read on line 77.)",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same attack: liquidate 30 collateral",
+      "text": "run() sends the same payload as before. The borrower owes 80 against 100 collateral, so the account is healthy."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 80,
+      "title": "The zero-borrow read shows a healthy account (unchanged)",
+      "text": "borrowed 80, collateral 100, so wasHealthy is set to true, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 72,
+      "title": "Fix: the 30 is not added to the borrow",
+      "text": "The liquidation check now passes borrowAmount 0. It gets borrowed 80 and collateral 100, not 110 and 100.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 73,
+      "title": "80 is not greater than 100",
+      "text": "borrowed > collateral is false, so the check returns false: the account is not underwater."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "occurrence": 7,
+      "title": "The liquidation reverts",
+      "text": "require(_checkLiquidationValid(payload)) on line 81 fails with not liquidatable, and the revert comes back through executeLiquidation into run(). No collateral is transferred: the router keeps 100 and the liquidator gets 0."
+    }
+  ]
+}

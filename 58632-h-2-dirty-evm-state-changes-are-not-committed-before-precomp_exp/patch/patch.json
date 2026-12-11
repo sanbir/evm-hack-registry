@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Commit the dirty EVM balance before the staking precompile spends the Cosmos one",
+  "summary": "`stake()` now first runs `commit(msg.sender)`, so the Cosmos ledger sees the same-transaction transfer to `0xdead`, and it debits the EVM balance alongside the Cosmos one, as the precompile's `SubBalance` does. With the 100 ZETA already transferred, the committed Cosmos balance is 0 and the 100 ZETA stake underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-04-zetachain-cross-chain-judging/issues/329",
+    "note": "Sherlock issue 329 (H-2) recommends committing the EVM state changes before the Cosmos SDK precompile code runs, as Evmos does (precompiles/common/precompile.go, stateDB.CommitWithCacheCtx() before the native call). ZetaChain acknowledged the issue without a fix; the AuditVault entry records 'won't be fixed at this time'. In August 2025 ZetaChain replaced Ethermint with the Cosmos EVM module (zeta-chain/node PR 3991), which removed its own stateful-precompile tests and bindings; no targeted fix commit for this issue was found. In this two-ledger model the commit is commit(msg.sender). The second added line debits evmBalance as well: the real precompile already calls stateDB.SubBalance for contract callers, but the model's stake() left it out, and without it an honest stake followed by the end-of-transaction commit would restore the staked coins on the Cosmos side."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol",
+      "patched": "patch/src/test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol"
+    }
+  ],
+  "test": "test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the committed Cosmos balance is 0, so nothing is staked, no shares are minted, and the 100 ZETA is not counted twice"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 47,
+    "title": "Fix: stake commits the dirty EVM balance first",
+    "text": "stake() calls commit(msg.sender) before it touches cosmosBalance. The transfer to 0xdead already set the contract's EVM balance to 0, so the commit writes 0 to its Cosmos balance and 100 to 0xdead's. The subtraction on the next line then has nothing to spend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: the contract is funded with 100 ZETA",
+      "text": "run() starts as before. The EVM balance and the Cosmos bank balance both start at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "All 100 ZETA is transferred to 0xdead",
+      "text": "Only the EVM balance moves, as in the vulnerable run: evmBalance is 0 for the contract and 100 for 0xdead. Cosmos still shows 100 on the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The staking precompile is called for 100",
+      "text": "The same stake(100 ether) call as before, in the same transaction, with the transfer still uncommitted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "Fix: the dirty EVM state is committed first",
+      "text": "stake() runs commit(msg.sender) before it reads the Cosmos balance. The Cosmos ledger now matches the EVM one: 0 on the contract, 100 at 0xdead."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 48,
+      "title": "The 100 ZETA stake underflows",
+      "text": "cosmosBalance[msg.sender] is 0, so subtracting 100 reverts with Panic 0x11. The revert unwinds the transfer and the whole run: no delegation, no shares, and the 100 ZETA is never counted twice."
+    }
+  ]
+}

@@ -86,6 +86,59 @@ flowchart TD
 
 In the proxy's deployment, `approve(poolManager, type(uint256).max)` for each asset `transferAssets` pulls, which is the fix the report asked for.
 
+## Fix
+
+**Have the TransferProxy approve the pool manager before the pull.** `transferAssets` first
+checks the proxy's allowance for the manager; if it is 0, the proxy approves the manager for
+`type(uint256).max`. Then the unchanged `transferFrom(proxy, escrow, amount)` runs. One line
+changes; the storage layout and the interface are as before. This is the step Centrifuge shipped in
+`TransferProxy.transfer()` ([liquidity-pools commit 7b367a6](https://github.com/centrifuge/liquidity-pools/commit/7b367a604bcf3bf7de5afb1bcfd956f922669779),
+"Add fixes from Spearbit review").
+
+```diff
+     function transferAssets(address asset, uint256 amount) external virtual returns (bool pulled) {
+-        // @> VULN: the proxy has no allowance for PoolManager, so the pull cannot succeed
++        if (Asset(asset).allowance(address(proxy), address(this)) == 0) proxy.approve(asset, address(this), type(uint256).max); // FIX: proxy approves the manager first
+         pulled = Asset(asset).transferFrom(address(proxy), address(escrow), amount);
+     }
+```
+
+**Why it stops the exploit.** The tokens got stuck because `transferFrom` had no allowance to
+spend and returned false. With the fix the proxy approves the manager first, so the pull moves
+the 1,000,000 RWA: the proxy drops to 0 and the escrow holds 1,000,000. The run's own check that
+the pull failed (`require(pulled == false)`) then reverts with `pulled`, and the run is rolled
+back. Sending 1,000,000 RWA into the proxy again and calling `transferAssets` forwards all of
+it to the escrow.
+
+**Provenance.** Spearbit recommended setting an allowance for the `poolManager` in
+TransferProxy. Centrifuge's response cites commit `5e11282a`, which is not in the public
+`centrifuge/liquidity-pools` history. The fix is in that repository as commit 7b367a6 (#389):
+`TransferProxy.transfer()` calls `safeApprove(token, poolManager, type(uint256).max)` when
+`allowance(this, poolManager) == 0`, then calls `poolManager.transferAssets`. The approval is
+granted on the first transfer, not when the proxy is deployed, as the Remediation section above
+says. In this PoC's model `PoolManager.transferAssets` is the entry point and the proxy exposes
+only `approve()`, so the same approve-if-zero step runs at the top of `transferAssets` through
+the proxy's `approve()`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol](patch/src/test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol);
+[test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu_patch.sol](test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_leaves_the_assets_in_the_proxy` (control, original code) | PASS: pull returns false, 1,000,000 RWA stuck in the proxy, escrow 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `pulled`; the same 1,000,000 RWA deposit is then forwarded: escrow 1,000,000, proxy 0 |
+| `test_patched_repeatedDepositsAreForwarded` (functionality) | PASS: 40 then 110 RWA pulled from two deposits, escrow 150, approval granted once at max; a pull above the proxy's balance reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the line where the proxy approves
+the manager before the pull.
+
 ## Sources
 
 - [AuditVault finding 35790](https://github.com/Auditware/AuditVault/blob/main/findings/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.md)

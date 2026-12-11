@@ -1,0 +1,46 @@
+--- a/contracts/abstract/dex/BaseUSDTWA.sol
++++ b/contracts/abstract/dex/BaseUSDTWA.sol
+@@ -9,17 +9,17 @@
+         require(USDT < address(this), "vd");
+     }
+ 
+-    function _isAddLiquidity() internal view returns (bool isAdd) {
++    function _isAddLiquidity(uint256 amount) internal view returns (bool isAdd) {
+         IUniswapV2Pair mainPair = IUniswapV2Pair(uniswapV2Pair);
+-        (uint256 r0,,) = mainPair.getReserves();
++        (uint256 r0, uint256 r1,) = mainPair.getReserves();
+         uint256 bal = IUniswapV2Pair(USDT).balanceOf(address(mainPair));
+-        isAdd = bal >= (r0 + 1 ether);
++        isAdd = bal >= (r0 + 1 ether) && (bal - r0 + 1) * r1 >= amount * r0; // FIX: the USDT added must match `amount` at the pool ratio
+     }
+ 
+-    function _isRemoveLiquidity() internal view returns (bool isRemove) {
++    function _isRemoveLiquidity(uint256 amount) internal view returns (bool isRemove) {
+         IUniswapV2Pair mainPair = IUniswapV2Pair(uniswapV2Pair);
+-        (uint256 r0,,) = mainPair.getReserves();
++        (uint256 r0, uint256 r1,) = mainPair.getReserves();
+         uint256 bal = IUniswapV2Pair(USDT).balanceOf(address(mainPair));
+-        isRemove = r0 > bal;
++        isRemove = r0 > bal && (r0 - bal + 1) * r1 >= amount * r0; // FIX: the USDT removed must match `amount` at the pool ratio
+     }
+ }
+--- a/contracts/YSDAO.sol
++++ b/contracts/YSDAO.sol
+@@ -102,7 +102,7 @@
+ 
+         if (uniswapV2Pair == sender) {
+             require(presale, "pre");
+-            if (_isRemoveLiquidity()) {
++            if (_isRemoveLiquidity(amount)) {
+                 //remove liquidity
+                 super._transfer(sender, recipient, amount);
+             } else {
+@@ -127,7 +127,7 @@
+             }
+         } else if (uniswapV2Pair == recipient) {
+             require(presale, "pre");
+-            if (_isAddLiquidity()) {
++            if (_isAddLiquidity(amount)) {
+                 unchecked {
+                     uint256 tFee = (amount * 300) / 10000;
+                     _takeFee(sender, tFee);

@@ -1,0 +1,11 @@
+--- a/BRAToken.sol
++++ b/BRAToken.sol
+@@ -447,7 +447,7 @@
+             BuyTaxTo_ = ConfigBRA(BRA).BuyTaxTo();
+         }
+ 
+-        if(recipient==uniswapV2Pair&&!senderAllowSell){
++        else if(recipient==uniswapV2Pair&&!senderAllowSell){
+             taxAmount = amount.div(10000).mul(SellPer);
+             SellTaxTo_ = ConfigBRA(BRA).SellTaxTo();
+         }

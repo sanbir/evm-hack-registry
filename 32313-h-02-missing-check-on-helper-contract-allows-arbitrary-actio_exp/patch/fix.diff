@@ -1,0 +1,11 @@
+--- a/test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol
++++ b/test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol
+@@ -146,7 +146,7 @@
+         if (bigBang != address(0)) {
+             require(cluster.isWhitelisted(0, bigBang), "Magnetar_TargetNotWhitelisted(bigBang)");
+         }
+-        // FIX: require(cluster.isWhitelisted(0, marketHelper));
++        require(cluster.isWhitelisted(0, marketHelper), "Magnetar_TargetNotWhitelisted(marketHelper)"); // FIX
+ 
+         // Helper builds the payload — attacker-controlled if helper is malicious.
+         (Module[] memory modules, bytes[] memory calls) =

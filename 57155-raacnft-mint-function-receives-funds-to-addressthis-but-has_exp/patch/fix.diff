@@ -1,0 +1,28 @@
+--- a/test/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has.sol
++++ b/test/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has.sol
+@@ -76,19 +76,19 @@
+         uint256 price = raac_hp.tokenToHousePrice(_tokenId);
+         if (price == 0) revert RAACNFT__HousePrice();
+         if (price > _amount) revert RAACNFT__InsufficientFundsMint();
+-        // @> VULN: mint price is pulled to address(this) and nothing in the contract can withdraw or forward it
+-        token.safeTransferFrom(msg.sender, address(this), _amount);
++        // FIX: pull only the price, straight to the receiver. Nothing stays on the NFT, so no refund is needed
++        token.safeTransferFrom(msg.sender, RAAC_RECEIVER, price);
+         _safeMint(msg.sender, _tokenId);
+-        if (_amount > price) {
+-            uint256 refundAmount = _amount - price;
+-            token.safeTransfer(msg.sender, refundAmount);
+-        }
+         emit NFTMinted(msg.sender, _tokenId, price);
+     }
+ 
+     function _safeMint(address to, uint256 tokenId) internal {
+         ownerOf[tokenId] = to;
+     }
++
++    // FIX: where mint payments go (the protocol treasury in a real deployment). A constant,
++    // so the storage layout and the two-argument constructor stay as they were.
++    address public constant RAAC_RECEIVER = address(0xBEEF);
+ }
+ 
+ contract RAACNFTFixed {

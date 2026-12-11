@@ -82,6 +82,69 @@ The caller receives 1,000 tokens that the missing guard was supposed to keep in 
 
 Before `delegatecall`, require `hyvm.code.length != 0`. Do not treat a successful low-level call to an empty account as an executed payload.
 
+## Fix
+
+**Check that hyvm has code before delegatecalling it.** `doDelegateCall` now reverts with
+`AddressNotContract(hyvm)` when `hyvm.code.length == 0`. This is the fix HyVM shipped after the
+review ([commit 7791799, PR #47](https://github.com/oguimbal/HyVM/commit/77917993e4ea40508ee55714d0947f5c3733663e)).
+The patch also declares the `AddressNotContract` error, which the real contract already had. The
+storage layout, the external interface, `run`, the `OnlySelf` guard and the `DelegateFailed`
+path are unchanged.
+
+```diff
+     error OnlySelf();
+     error DelegateFailed();
+-
++    error AddressNotContract(address addr); // FIX: error used by the existence check below
+     constructor(address _hyvm) {
+         hyvm = _hyvm;
+     }
+@@
+     function doDelegateCall(bytes calldata payload) public returns (bytes memory) {
+         if (msg.sender != address(this)) revert OnlySelf();
+-        // @> VULN: hyvm has no code; delegatecall still returns success and the guard payload never executes
+-        // FIX: if (hyvm.code.length == 0) revert EmptyCode();
++        // FIX (HyVM #47): an account with no code makes delegatecall "succeed" without running anything
++        if (hyvm.code.length == 0) revert AddressNotContract(hyvm);
+         (bool success, bytes memory data) = hyvm.delegatecall(payload);
+         if (!success) revert DelegateFailed();
+         return data;
+```
+
+**Why it stops the exploit.** The attack relies on the delegatecall to `0xbeef`, which has no
+code, returning success. With the fix, `doDelegateCall` reverts with
+`AddressNotContract(0x000000000000000000000000000000000000bEEF)` before the delegatecall. The
+revert propagates through `run()` and `Vault.withdraw`, so the open vault never sends its 1,000
+tokens. When a vault is funded with 1,000 and the same withdraw is made against the patched
+runner, the call reverts and the vault still holds 1,000. A hyvm that has code still runs the
+payload and returns its data.
+
+**Provenance.** Trail of Bits recommended a contract existence check before the `delegatecall`.
+HyVM added it in `doDelegateCall` in commit 7791799, and the patch copies that line. The real
+`StaticHyVM` also checks code size in its constructor, but that check predates the fix commit
+and is not added here: it cannot catch a hyvm that is destroyed after deployment, which is the
+case the finding describes. The PoC's `StaticHyVMChecked` control runner is left as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n.sol](patch/src/test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n.sol).
+[test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n_patch.sol](test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_empty_hyvm_delegatecall_releases_vault` (control, original code) | PASS: 1,000 vault tokens released to the caller, control vault keeps 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AddressNotContract(0xbeef)`, nothing stolen. A vault funded with 1,000 keeps all 1,000 when the same withdraw is attempted |
+| `test_patched_hyvmWithCodeStillRuns` (functionality) | PASS: with a hyvm that has code, the payload runs and its data comes back, and an honest withdraw releases 1,000 |
+| `test_patched_failingPayloadAndOnlySelfUnchanged` (functionality) | PASS: a rejecting payload still reverts with `DelegateFailed` and the vault keeps 1,000. A direct `doDelegateCall` still reverts with `OnlySelf` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed StaticHyVM. "Go to the fix" stops on the code-size check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

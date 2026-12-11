@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the deposit guard's price-change threshold at the intended 2%",
+  "summary": "`Clearing.checkPriceChange()` now clamps any configured `priceThreshold` to `MAX_PRICE_THRESHOLD` (102, a 2% move from the TWAP). The vault's stored threshold of 200 (a -50% / +100% band) no longer applies, so a deposit made while the attacker holds the Algebra pool ~27% off its TWAP reverts with `Price change Overflow` instead of minting shares at the skewed spot price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/gamma-strategies/post-mortem-remediation-plan-9a62f10d90f3",
+    "note": "Gamma's post-mortem names the cause: the deposit proxy's price-change threshold was set to allow a -50% / +100% move instead of the intended 2%, through an arithmetic error in Gamma's configuration scripts, and states the vaults would not have been exploitable at 2%. Gamma's response was operational (deposits paused, configurations re-set after an OpenZeppelin review); no public code fix to Clearing was found (GammaStrategies/hypervisor has no Clearing.sol commit after the incident). The code fix is ours: Clearing enforces the intended 2% bound itself, so no stored configuration can widen the band. No storage, constructor or interface change (the new constant is not public)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1f7792ed527a399159583730017cdb5003d57f4f",
+      "chainId": 42161,
+      "contractName": "Clearing",
+      "files": ["contracts/Clearing.sol"]
+    }
+  ],
+  "test": "test/Gamma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Price change Overflow",
+    "label": "Reverts with Price change Overflow on the first deposit: no shares minted, the vault keeps its USDT and USDC.e, no ETH profit"
+  },
+  "fix": {
+    "contract": "0x1f7792ed527a399159583730017cdb5003d57f4f",
+    "file": "contracts/Clearing.sol",
+    "line": 224,
+    "title": "Fix: the vault's 200 threshold is clamped to 102",
+    "text": "The vault's stored config passes priceThreshold = 200 (spot may be half or double the 1-day TWAP). checkPriceChange() now lowers it to MAX_PRICE_THRESHOLD = 102 before comparing. The attacker has just pushed the Algebra pool from tick ~5 to tick -3112, a ~27% price drop against the TWAP, so the comparison on the next line fails and the deposit reverts with Price change Overflow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: flash-loan 3,000,000 USDT",
+      "text": "run() takes the same flash() of 3,000,000 USDT from the WETH/USDT pool as in the vulnerable run. Nothing outside Gamma's Clearing contract is patched."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Flash-loan 2,000,000 USDC.e from Balancer",
+      "text": "Inside the flash callback the exploit borrows 2,000,000 USDC.e from the Balancer Vault, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Skew the Algebra pool's spot price",
+      "text": "The first swap sells USDT into the Algebra USDT/USDC.e pool down to 85.572% of the current sqrt-price, moving the tick from about 5 to -3112. The pool itself still allows this."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The lopsided deposit goes to UniProxy",
+      "text": "UniProxy.deposit(1, 300,000 USDC.e) asks Clearing.clearDeposit() to approve it. At this price the vault's positions hold no USDC.e, so the ratio check is skipped (total1 == 0); the price-change check is the only gate left."
+    },
+    {
+      "contract": "0x1f7792ed527a399159583730017cdb5003d57f4f",
+      "file": "contracts/Clearing.sol",
+      "line": 224,
+      "title": "Fix: the configured band is clamped to 2%",
+      "text": "checkPriceChange() receives the vault's priceThreshold of 200 and lowers it to 102. In the vulnerable run the 200 let the ~27% skew through."
+    },
+    {
+      "contract": "0x1f7792ed527a399159583730017cdb5003d57f4f",
+      "file": "contracts/Clearing.sol",
+      "line": 226,
+      "title": "The deposit reverts",
+      "text": "TWAP price x 100 / spot price is about 136, above 102, so clearDeposit() reverts with Price change Overflow. The revert unwinds the Balancer and Uniswap flash loans: no shares are minted, the vault keeps all its USDT and USDC.e, and the attacker ends with no ETH."
+    }
+  ]
+}

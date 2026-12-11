@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call registered staking services in claimMultipleStaking()",
+  "summary": "`claimMultipleStaking()` now requires `cvgControlTower.isStakingContract()` for every entry of the caller-supplied `claimContracts` array before it calls `claimCvgCvxMultiple()` on it. A self-deployed contract can no longer report a claimable CVG amount, so nothing fabricated reaches `CVG.mintStaking()`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0x394f61d6a6198746abe784590218b4835279a5c9#code",
+    "note": "No official post-mortem could be retrieved. After the exploit Convergence upgraded the distributor proxy to CvxRewardDistributorV2 (0x394f61d6…), which deletes claimMultipleStaking() and all CVG minting from the distributor: the staking allocation had been minted out, so this retired the feature. The audited version of the same contract (github.com/Cvg-Finance/hats-audit, contracts/Staking/Convex/CvxRewardDistributor.sol) validated the claim contracts through cvxStakingPositionManager.checkMultipleClaimCompliance() before calling them; the deployed refactor dropped that check. This patch restores a validation of the callee, with the control tower's own isStakingContract registry check that claimCvgCvxSimple() already applies to msg.sender (write-up Remediation item 1). It replaces a blank line, so every other line number is unchanged; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x47c69e8c909ce626af73c955a5e34a20b7c71f19",
+      "chainId": 1,
+      "contractName": "CvxRewardDistributor",
+      "files": ["contracts/Staking/Convex/CvxRewardDistributor.sol"]
+    }
+  ],
+  "test": "test/Convergence_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOT_STAKING",
+    "label": "Reverts with NOT_STAKING: the fake Mock is not a registered staking service, no CVG is minted and mintedStaking stays at ~1.28M of 60M"
+  },
+  "fix": {
+    "contract": "0x47c69e8c909ce626af73c955a5e34a20b7c71f19",
+    "file": "contracts/Staking/Convex/CvxRewardDistributor.sol",
+    "line": 132,
+    "title": "Fix: the callee must be a registered staking service",
+    "text": "Before calling `claimCvgCvxMultiple()` on an entry of `claimContracts`, the distributor asks the control tower whether that address is a registered staking contract. The attacker's freshly deployed `Mock` is not, so the call reverts with `NOT_STAKING` before the fake service can report any claimable amount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Same attack: deploy the fake staking service",
+      "text": "run() deploys `Mock`, whose `claimCvgCvxMultiple()` would report `type(uint256).max - totalSupply()` as claimable CVG, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Pass only the fake contract",
+      "text": "The `claimContracts` array holds a single entry: the `Mock` address."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Call the distributor",
+      "text": "`claimMultipleStaking([mock], address(this), 1, true, 1)` reaches the patched distributor through its proxy."
+    },
+    {
+      "contract": "0x47c69e8c909ce626af73c955a5e34a20b7c71f19",
+      "file": "contracts/Staking/Convex/CvxRewardDistributor.sol",
+      "line": 121,
+      "title": "The convert check still passes",
+      "text": "`msg.sender == _account`: the exploit claims for itself, so this check passes as before. It never guarded which contracts are called."
+    },
+    {
+      "contract": "0x47c69e8c909ce626af73c955a5e34a20b7c71f19",
+      "file": "contracts/Staking/Convex/CvxRewardDistributor.sol",
+      "line": 132,
+      "title": "Fix: Mock is not a staking contract",
+      "text": "`cvgControlTower.isStakingContract(mock)` is false, so the transaction reverts with `NOT_STAKING`. `claimCvgCvxMultiple()` is never called on the Mock, `CVG.mintStaking()` never runs, and the ~58.72M CVG staking allocation stays unminted."
+    }
+  ]
+}

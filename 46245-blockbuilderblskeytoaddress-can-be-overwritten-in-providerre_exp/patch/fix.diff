@@ -1,0 +1,12 @@
+--- a/test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol
++++ b/test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol
+@@ -65,7 +65,8 @@
+         for (uint256 i = 0; i < numKeys; ++i) {
+             bytes memory key = blsPublicKeys[i];
+             require(key.length == 48, "len");
+-            blockBuilderBLSKeyToAddress[key] = provider; // @> VULN: an existing BLS key is overwritten
++            require(blockBuilderBLSKeyToAddress[key] == address(0), "key taken"); // FIX: a mapped BLS key cannot be claimed again
++            blockBuilderBLSKeyToAddress[key] = provider;
+         }
+         providerStakes[provider] = msg.value;
+         providerRegistered[provider] = true;

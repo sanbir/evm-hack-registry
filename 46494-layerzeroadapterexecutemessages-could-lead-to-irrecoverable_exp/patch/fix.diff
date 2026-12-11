@@ -1,0 +1,26 @@
+--- a/test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol
++++ b/test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol
+@@ -65,8 +65,8 @@
+             n = s_pendingMessagesToExecute.length;
+         }
+         for (uint256 i = 0; i < n; i++) {
+-            // Execute the FIRST pending message.
+-            bytes memory payload = s_pendingMessagesToExecute[0];
++            // FIX: execute the LAST pending message, the one pop() removes below.
++            bytes memory payload = s_pendingMessagesToExecute[s_pendingMessagesToExecute.length - 1];
+             (bool ok,) = address(bridge).call(payload);
+             if (ok) {
+                 // Decode tokenId to clear lock (payload = receiveERC721(to, tokenId)).
+@@ -74,9 +74,9 @@
+                 lockedInBridge[tokenId] = false;
+             }
+ 
+-            // FIX: execute from the last index (swap-and-pop), or assign nonces per msg.
+-            // With [msg1, msg2]: executes msg1 but pop removes msg2 — msg2 irrecoverably lost.
+-            s_pendingMessagesToExecute.pop(); // @> VULN: pops LAST element, not the executed index-0 message
++            // The executed message and the removed message are now the same element:
++            // with [msg1, msg2] the retry runs msg2 and pops msg2; msg1 stays queued.
++            s_pendingMessagesToExecute.pop(); // removes the message executed above
+         }
+     }
+ 

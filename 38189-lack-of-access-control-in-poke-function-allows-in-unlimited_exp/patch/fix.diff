@@ -1,0 +1,11 @@
+--- a/test/38189-lack-of-access-control-in-poke-function-allows-in-unlimited.sol
++++ b/test/38189-lack-of-access-control-in-poke-function-allows-in-unlimited.sol
+@@ -148,7 +148,7 @@
+         _vote(_tokenId, _poolVote, _weights, _boost);
+     }
+ 
+-    function poke(uint256 _tokenId) public { // @> BUG: missing onlyNewEpoch guard (vote()/reset() have it) -> re-accrues FLUX on every call within one epoch
++    function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) { // FIX: same once-per-epoch guard as vote()/reset() -> FLUX accrues at most once per epoch
+         // Previous boost will be taken into account with weights being pulled from the votes mapping
+         uint256 _boost = 0;
+ 

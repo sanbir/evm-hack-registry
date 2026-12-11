@@ -100,6 +100,78 @@ The attacker holds the 10 ETH that the honest buyer deposited. The buyer's token
 
 Reject curves that are not on a protocol whitelist before writing `tokenMeta`. Also cap a sale at the ETH that token actually brought in, so one curve cannot spend another token's deposits.
 
+## Fix
+
+**Pay each sale only from the ETH its own token brought in.** IPSeed gets a per-token
+`reserves` balance, appended after the existing state: `mint` adds the curve's buy price to it,
+and `burn` reverts with `exceeds token reserve` when the curve's sell quote is larger, then
+deducts the sale. Nothing else changes: the curves, `spawn`, the price views and the external
+functions are as before (plus the public `reserves` getter).
+
+```diff
+     function mint(uint256 tokenId, uint256 amount) external payable {
+-        (uint256 gross,,,) = getBuyPrice(tokenId, amount);
++        (uint256 gross, uint256 net,,) = getBuyPrice(tokenId, amount);
+         require(msg.value >= gross, "underpaid");
+         balanceOf[tokenId][msg.sender] += amount;
+         _totalSupply[tokenId] += amount;
++        reserves[tokenId] += net; // FIX: the ETH this token's buyers paid into its curve
+         uint256 refund = msg.value - gross;
+@@
+     function burn(address account, uint256 tokenId, uint256 amount) public {
+         require(account == msg.sender, "not holder");
+-        (, uint256 net,,) = getSellPrice(tokenId, amount);
++        (uint256 gross, uint256 net,,) = getSellPrice(tokenId, amount);
++        require(gross <= reserves[tokenId], "exceeds token reserve"); // FIX: a sale is paid only from this token's own reserve
++        reserves[tokenId] -= gross;
+         balanceOf[tokenId][account] -= amount;
+         _totalSupply[tokenId] -= amount;
+         (bool ok,) = account.call{value: net}("");
+@@
+     receive() external payable {}
++
++    mapping(uint256 => uint256) public reserves; // FIX: per-token ETH reserve (appended; storage layout unchanged)
+ }
+```
+
+**Why it stops the exploit.** The attacker's curve still quotes the whole 10 ETH balance on the
+sell, but that ETH is booked to the lab token's reserve. The evil token was minted for 0 ETH, so
+its reserve is 0 and `burn` reverts with `exceeds token reserve`. The revert rolls back the whole
+`run()`: the attacker gets 0 ETH and the buyer keeps their 10 ETH. Run step by step, the free mint
+still succeeds, its sale reverts, and the buyer's `exit` then pays back the full 10 ETH.
+
+**Provenance.** Pashov Audit Group recommends accepting only whitelisted `IIPSeedCurve`
+implementations ([report, C-02](https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review.md)).
+The report lists a fixes-review commit (`0dc2ee3`) in `moleculeprotocol/desci-ecosystem`, but that
+repository is not public, so the shipped change could not be checked. In this reduction the
+`Exploit` contract deploys IPSeed and both curves, so a deployer-curated whitelist would make the
+attacker its curator, and admitting the published curve would mean editing the exploit. The patch
+therefore applies the second half of the Remediation above, which holds in this model: sales are
+capped at the ETH each token brought in, so an untrusted curve cannot reach other tokens'
+deposits. It does not stop a creator's curve from mispricing its own token for that token's own
+buyers; the recommended whitelist also covers that and belongs on top of this cap in a real
+deployment.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol](patch/src/test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol);
+[test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious_patch.sol](test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_malicious_curve_drains_pool` (control, original code) | PASS: attacker takes the 10 ETH deposit, IPSeed is empty, the buyer still holds the token |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `exceeds token reserve`; attacker 0 ETH, buyer keeps 10 ETH |
+| `test_patched_maliciousCurveCannotSpendOtherDeposits` (same steps, one at a time) | PASS: free mint works, the 10 ETH sell quote reverts, the buyer then sells back for 10 ETH |
+| `test_patched_honestBuyAndSellStillWork` (functionality) | PASS: two holders buy 3 tokens for 30 ETH (5 ETH overpayment refunded) and sell them back for 30 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed IPSeed. "Go to the fix" stops on the reserve check in `burn` that
+now reverts.
+
 ## How to reproduce
 
 ```bash

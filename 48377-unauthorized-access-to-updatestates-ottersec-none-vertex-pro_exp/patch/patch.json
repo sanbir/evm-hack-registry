@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict updateStates to the endpoint and reject a dt of 7 days or more",
+  "summary": "`updateStates` now requires `msg.sender == endpoint`, the `onlyEndpoint` fix Vertex shipped, and `dt < 7 days`, the bound Vertex's `SpotEngine.updateStates` also enforces. A caller can no longer hand the engine a one-year `dt`, so the index cannot be doubled and the other depositor's 1000 USDC stays in the engine.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngine.sol#L395-L397",
+    "note": "OtterSec recommended adding onlyEndpoint to updateStates; the finding records it as fixed in #116 (a private PR). Vertex's published SpotEngine.updateStates is `external onlyEndpoint` and also starts with `require(dt < 7 * SECONDS_PER_DAY, ERR_INVALID_TIME)` (ERR_INVALID_TIME = \"ITI\"). The patch applies both checks; the revert string is spelled out as \"invalid time\". In this synthetic model the Exploit deploys the engine and names itself the endpoint, so the endpoint check alone would pass; the protocol's dt bound is the check that rejects the one-year dt here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol",
+      "patched": "patch/src/test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol"
+    }
+  ],
+  "test": "test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid time",
+    "label": "Reverts with \"invalid time\": the index stays at 1, nothing is withdrawn and the engine keeps both 1000 USDC deposits"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 53,
+    "title": "Fix: the one-year dt is rejected",
+    "text": "updateStates now refuses any dt of 7 days or more, as Vertex's SpotEngine does. 365 days fails the check and the call reverts with \"invalid time\" before the index moves, so run() reverts with it: no withdrawal, and the engine keeps both 1000 USDC deposits."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: the deposit index starts at 1",
+      "text": "run() starts exactly as before. Both the caller and the other depositor hold 1000 USDC of shares at index 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The engine holds 2000 USDC",
+      "text": "1000 from each depositor. The patch changes nothing about deposits."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The caller asks for a one-year dt",
+      "text": "updateStates(365 days) is sent with the same calldata as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 52,
+      "title": "The endpoint check passes in this model",
+      "text": "The Exploit deployed this engine and passed itself as the endpoint, so msg.sender == endpoint holds. In Vertex the endpoint is a separate contract that computes dt from its stored time, and any other caller stops here."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 53,
+      "title": "Fix: dt of 7 days or more reverts",
+      "text": "365 days is not below 7 days, so the call reverts with \"invalid time\". The index stays at 1, no withdrawal happens and the engine keeps its 2000 USDC."
+    }
+  ]
+}

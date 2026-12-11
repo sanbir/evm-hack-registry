@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Translate payload.srcToken to the Chain A token before looking up the borrow",
+  "summary": "`_handleLiquidationSuccess` now passes `lendStorage.crossChainAssetMap(payload.srcToken, currentEid)` to `findCrossChainCollateral` instead of `payload.srcToken`. The payload carries Chain B's borrowed token, the record stores Chain A's token, so the lookup now matches and the settlement repays the debt for the collateral already seized.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/166",
+    "note": "Issue #720 (H-14, Sponsor Confirmed, Will Fix) has an empty Mitigation section. Its duplicates give one: #166 replaces payload.srcToken with lendStorage.crossChainAssetMap(payload.srcToken, currentEid), #374 says to use Chain A's borrowed token instead of payload.srcToken. Sherlock lists fix commit tenfinance/Lend-V2@6730048, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The PoC's LendStorage double had no crossChainAssetMap; the patch adds it (a new mapping appended to LendStorage). In LEND the owner fills it when pairing markets; the model has no admin step, so the patched addCrossChainCollateral records the pair (underlying, srcEid) -> srcToken when it writes a borrow record. The map is read with currentEid as #166 does, which in this model is the record's srcEid (the call already passes currentEid as srcEid). In the real deployment the key is the Chain A eid the LiquidationSuccess message comes from; the eid arguments are separate findings (#352, #979)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol",
+      "patched": "patch/src/test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol"
+    }
+  ],
+  "test": "test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Borrow position not found",
+    "label": "The pipeline's payload (Chain B token) now settles and clears the 1000e18 debt. The run then reverts on its positive-control call, which passes Chain A's token directly and no longer matches, so the whole run rolls back and 0 COLL stays stuck at the sink"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 192,
+    "occurrence": 1,
+    "title": "Fix: the lookup uses the Chain A token",
+    "text": "The settlement looks up the borrow with findCrossChainCollateral. Its last argument is now crossChainAssetMap(payload.srcToken, currentEid): payload.srcToken is Chain B's borrowed token (USDC.b), the map returns the Chain A token (USDC.a) that the record stores as srcToken, so the lookup matches instead of returning false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 305,
+      "title": "Same run: the payload carries Chain B's token",
+      "text": "run() records the 1000e18 cross-chain borrow (srcToken = USDC.a), seizes the borrower's 1000e18 COLL to the sink and builds the settlement payload exactly as before: srcToken = USDC.b, the token the liquidation pipeline forwards."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 192,
+      "occurrence": 1,
+      "title": "Fix: the lookup translates srcToken",
+      "text": "_handleLiquidationSuccess passes crossChainAssetMap(USDC.b, currentEid) = USDC.a to findCrossChainCollateral. Every field of the stored record now matches, so found is true and require(found) passes."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 210,
+      "occurrence": 1,
+      "title": "The located borrow is repaid",
+      "text": "With the record found, the handler reads its srcEid and calls repayCrossChainBorrowInternal with the borrower and the 1000e18 amount, the step the vulnerable run never reached."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 224,
+      "title": "Debt cleared together with the seize",
+      "text": "The repay routine reduces the record's principle by 1000e18 to 0. The collateral seized on Chain A now comes with debt relief, so the try call does not revert."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 192,
+      "occurrence": 2,
+      "title": "The PoC's control call reverts",
+      "text": "run() then calls the handler again with srcToken = USDC.a, its positive control. The fixed lookup expects Chain B's token, maps USDC.a to nothing and reverts with Borrow position not found, so the whole run rolls back and 0 COLL stays at the sink."
+    }
+  ]
+}

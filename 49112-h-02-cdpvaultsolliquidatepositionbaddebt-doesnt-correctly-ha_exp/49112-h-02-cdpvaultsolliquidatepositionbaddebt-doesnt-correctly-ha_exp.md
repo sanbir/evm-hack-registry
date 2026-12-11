@@ -82,6 +82,78 @@ The treasury buffer loses 60 shares instead of 10. LP shares that remain are cla
 
 Pass the principal shortfall as the loss (`debt - repayAmount` when repayment is below principal) and account interest separately. In `repayCreditAccount`, apply a non-zero profit and a non-zero loss independently instead of `else if`.
 
+## Fix
+
+**Pass the accrued interest as profit and book profit and loss independently.** Two edits:
+`liquidatePositionBadDebt` passes `debtData.accruedInterest` as the profit instead of
+`repayAmount - debt`, and `PoolV3.repayCreditAccount` applies a non-zero profit and a non-zero
+loss with two `if`s instead of `else if`. The loss is unchanged (total debt minus repayment), and
+so are the storage layout and the interfaces. This is the fix LoopFi shipped
+([LoopFi/loop-contracts commit 4e5f126](https://github.com/LoopFi/loop-contracts/commit/4e5f126012082a0e0ebad78b7304dc30856ff3be), "fix c4-2").
+
+```diff
+         if (profit > 0) {
+             _mint(treasury, _convertToShares(profit));
+-        } else if (loss > 0) {
++        }
++        if (loss > 0) { // FIX: profit and loss are booked independently, not else-if
+             uint256 sharesToBurn = _convertToShares(loss);
+             uint256 sharesInTreasury = balanceOf[treasury];
+             if (sharesToBurn > sharesInTreasury) sharesToBurn = sharesInTreasury;
+```
+
+```diff
+         uint256 loss = debtData.debt + debtData.accruedInterest - repayAmount;
+-        uint256 profit;
+-        if (repayAmount > debtData.debt) {
+-            profit = repayAmount - debtData.debt;
+-        }
++        uint256 profit = debtData.accruedInterest; // FIX: the accrued interest is passed as profit
+         lastLoss = loss;
+         lastProfit = profit;
+-        // @> VULN: loss is the full 60 shortfall and profit is 0, so the pool burns 60 treasury shares instead of 10
++        // the pool mints shares for the 50 of interest, then burns shares for the 60 loss
+         pool.repayCreditAccount(debtData.debt, profit, loss);
+```
+
+**Why it stops the exploit.** The harm came from charging the treasury the full 60 (principal
+shortfall plus the 50 of interest) with no offsetting profit. With the fix the pool is called with
+`(100, 50, 60)`: it mints 50 treasury shares for the interest (50 × 1000 / 1000), then burns
+63 for the loss (60 × 1050 / 1000). The treasury ends at 87 shares instead of 40 and the supply at
+987 instead of 940, so the LP's 900 shares redeem 911.854103343465045592 instead of
+957.446808510638297872. In the Playground run the exploit's own check that profit was booked as 0
+then fails, so `run()` reverts with `profit` and everything is rolled back.
+
+**Provenance.** The warden's recommendation (pass `debtData.accruedInterest` as profit, split the
+`else if`), which LoopFi applied verbatim in commit 4e5f126; the current `loop-contracts`
+`PoolV3.repayCreditAccount` still has the two `if`s. The patch makes the same two edits in this
+PoC's model and keeps a local `profit` variable only so the model can still record `lastProfit`.
+Because the pool converts the profit and then the loss in sequence (as the shipped `PoolV3` does),
+the treasury's net charge in this model is 13 shares rather than the warden's 10, and the LP is
+paid 911.854103343465045592 rather than the 909.090909090909090909 of the write-up's control. The
+Remediation section above suggests passing only the principal shortfall as the loss; that is the
+PoC's control, not what LoopFi shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol](patch/src/test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol);
+[test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha_patch.sol](test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_treasury_burned_60_and_lp_overpaid` (control, original code) | PASS: treasury left with 40 shares, LP paid 957.446808510638297872 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `profit`; replaying the same calls, loss 60, profit 50, treasury keeps 87 shares, LP paid 911.854103343465045592 |
+| `test_patched_poolBooksProfitAndLossIndependently` (functionality) | PASS: profit alone mints 50 shares, loss alone burns 63, a loss above the buffer is capped at the treasury's 87 shares, the LP then redeems the full 1,000 |
+| `test_patched_liquidationWithPartialInterestCover` (functionality) | PASS: collateral 120 against debt 100 + interest 50: loss 30, profit 50, treasury 118.5 shares, liquidator receives the 120 collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the `repayCreditAccount` call that now
+carries the 50 of interest as profit next to the 60 loss.
+
 ## How to reproduce
 
 ```bash

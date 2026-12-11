@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Carry the division remainder into the next reward claim",
+  "summary": "`_accumulateSecondaryRewardViaClaim` now adds a stored `remainder` to `tokensClaimed * PRECISION` before dividing by the share supply and keeps what the division drops for the next claim. A stream of drips that each round to zero still adds up to the right per-share index, so the shareholder is paid the 9900 units instead of 0.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/61",
+    "note": "Notional labelled the issue Won't Fix (jeffywu, Aug 9 2024), and VaultRewarderLib on notional-finance/leveraged-vaults master still divides each claim on its own. The report's recommendation, making claimRewardTokens permissioned, only lowers how often small claims happen (judges noted ordinary users claiming every block trigger the same loss), and in this reduction the exploit deploys the vault, so an owner check would make the griefer the owner. The patch removes the root cause the report and write-up name, the dropped division remainder, the same way the PoC's VaultRewarderFixed control does, inside the vulnerable function. Only the claim path the PoC exercises is patched; the report's second instance (emission-rate accrual) is not part of this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol",
+      "patched": "patch/src/test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol"
+    }
+  ],
+  "test": "test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"user\": the PoC's own check that the shareholder got 0 fails, because the patched vault pays them 9900"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 82,
+    "occurrence": 5,
+    "title": "Fix: the carried remainder moves the index on the second drip",
+    "text": "The first drip of 99 could not credit a whole index unit, but its 99e8 was kept in remainder instead of dropped. On the second drip scaled is 99e8 + 99e8 = 198e8, and 198e8 / 100e8 adds 1 to accumulated while 98e8 is carried. Every later drip does the same, so after 100 drips the index is 99 and nothing is left over."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same attack: 9900 reward units are funded to the source",
+      "text": "run() starts exactly as before. The 9900 units will arrive as one hundred drips of 99, each standing in for one cheap L2 reward message."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The honest user deposits 100 shares",
+      "text": "totalShares becomes 100e8. A single claim below 100 units still divides to 0, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The griefer calls the permissionless claim",
+      "text": "The loop calls claimRewardTokens 100 times in this transaction. Each call releases a 99-unit drip into the vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "occurrence": 1,
+      "title": "The first drip still rounds to 0, but its value is kept",
+      "text": "scaled is 99 * 1e8 plus a remainder of 0. Divided by 100e8 that is 0, so accumulated does not move yet, and remainder now stores the 99e8 that the original code threw away."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "occurrence": 5,
+      "title": "Fix: the second drip moves the index",
+      "text": "scaled is 99e8 + 99e8 = 198e8. Divided by 100e8 that is 1, so accumulated becomes 1 and 98e8 is carried. After all 100 drips the index is 99 and the remainder is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The honest user claims",
+      "text": "After the loop the vault holds 9900 and the index is 99, where the original vault's index was still 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "The shareholder is owed 9900, so the PoC's check reverts",
+      "text": "owed is 100e8 shares times 99 divided by 1e8 = 9900, and the vault transfers it to the shareholder. Back in run(), require(userGot == 0, \"user\") fails, so the run that asserts the loss reverts with \"user\"."
+    }
+  ]
+}

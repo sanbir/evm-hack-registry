@@ -1,0 +1,56 @@
+--- a/test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol
++++ b/test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol
+@@ -60,6 +60,7 @@
+     bool public cumulativeValueSign = true;
+     uint256 public totalCdsDepositedAmount;
+     uint256 public vaultBal = 1200 ether;
++    uint128 public lastEthPrice; // FIX: one ETH price checkpoint, shared like cumulativeValue
+ 
+     function setCumulative(uint128 value, bool sign) external {
+         cumulativeValue = value;
+@@ -69,6 +70,10 @@
+     function addTotal(uint256 amount) external {
+         totalCdsDepositedAmount += amount;
+     }
++
++    function setLastEthPrice(uint128 price) external {
++        lastEthPrice = price;
++    }
+ }
+ 
+ contract CdsChain {
+@@ -93,6 +98,7 @@
+         treasury = _treasury;
+         omni = _omni;
+         lastEthPrice = _lastEthPrice;
++        if (_omni.lastEthPrice() == 0) _omni.setLastEthPrice(_lastEthPrice); // FIX: seed the shared checkpoint once
+     }
+ 
+     struct CalculateValueResult {
+@@ -189,22 +195,22 @@
+     }
+ 
+     function updateLastEthPrice(uint128 ethPrice) public {
+-        lastEthPrice = ethPrice; // @> VULN: [S3] only this chain's lastEthPrice moves. The other chain still books 3500→4000.
+-        // FIX: write the same lastEthPrice into every chain that shares omni.cumulativeValue.
++        lastEthPrice = ethPrice;
++        omni.setLastEthPrice(ethPrice); // FIX: [S3] the checkpoint moves for every chain that shares omni.cumulativeValue
+     }
+ 
+     function deposit(uint128 ethPrice, uint256 amount) external {
+         require(ethPrice != 0, "price");
+         require(usda.transferFrom(msg.sender, address(treasury), amount), "pull");
+         CalculateValueResult memory result = calculateCumulativeValue(
+-            ethPrice, omni.totalCdsDepositedAmount(), lastEthPrice, omni.vaultBal()
++            ethPrice, omni.totalCdsDepositedAmount(), omni.lastEthPrice(), omni.vaultBal() // FIX: shared checkpoint
+         );
+         (uint128 cumulative, bool sign) = getCumulativeValue(
+             result.currentValue, result.gains, omni.cumulativeValueSign(), omni.cumulativeValue()
+         );
+         omni.setCumulative(cumulative, sign);
+         omni.addTotal(amount);
+-        if (ethPrice != lastEthPrice) {
++        if (ethPrice != omni.lastEthPrice()) { // FIX: compare against the shared checkpoint
+             this.updateLastEthPrice(ethPrice);
+         }
+         accounts[msg.sender] = Account(amount, cumulative, sign, true);

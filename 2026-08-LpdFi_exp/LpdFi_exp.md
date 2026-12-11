@@ -228,6 +228,82 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Accrue interest on what the deposit is worth, not on the notional it claimed.** `getOrder()`
+(and the `accountOrders()` view, which repeats the same formula) now accrues interest on
+`min(uAmount, tokenAmount * token.price() / 1e18)`: the current value of the LPD the order actually
+deposited, capped at the notional. An order bought at the market price is fully backed and earns
+the same interest as before while the LPD price stays at or above its entry price. This is remediation item 2 above (re-mark orders against their deposit),
+applied at the one place interest is computed. Nothing else changes: no storage layout, constructor,
+immutable or interface change; `buy()`, `removeLp()` and `Lpd.price()` are untouched.
+
+```diff
+             for(uint256 i = start; i < end; ++i) {
+                 Order memory order = orders[account][i];
+                 if(order.status == OrderStatus.Active){
+-                    uint256 interest = order.interestRate * order.uAmount * (issue - order.lastIssue) / BASE;
++                    uint256 interest = order.interestRate * Math.min(order.uAmount, order.tokenAmount * token.price() / 1e18) * (issue - order.lastIssue) / BASE;
+                     if(order.interestClaimable + order.interestClaimed + interest >= order.interestTop){
+                         order.interestClaimable = order.interestTop - order.interestClaimed;
+                     }
+ …
+         Order memory order = orders[account][orderId];
+         uint64 issue = getIssue();
+         if(order.status == OrderStatus.Active){
+-            uint256 interest = order.interestRate * order.uAmount * (issue - order.lastIssue) / BASE;
++            uint256 interest = order.interestRate * Math.min(order.uAmount, order.tokenAmount * token.price() / 1e18) * (issue - order.lastIssue) / BASE;
+             if(order.interestClaimable + order.interestClaimed + interest >= order.interestTop){
+                 order.interestClaimable = order.interestTop - order.interestClaimed;
+             }
+```
+
+**Why it stops the exploit.** The drain needs `claimInterest` to pay 0.5% of a 140,324,732 USDC
+notional that was "bought" with 214,171.5 LPD while `price()` was inflated. With the fix the notional
+is capped by what those 214,171.5 LPD are worth when interest is computed: about 36,800 USDC at the
+claim block's price. One issue of interest becomes ~184 USDC instead of 701,623.66 USDC, so
+`removeLp` burns ~442 of LpdFi's 1,678,049 LP tokens instead of all but 0.0056 of them. The attacker
+EOA receives 182.67 USDC (after the attack contract donated ~3,441 USDC to the pair to set the claim
+up) instead of 693,529.79 USDC, and LpdFi keeps 99.97% of its LP. Inflating `price()` at `buy()` time
+no longer pays, because the inflated notional never earns interest.
+
+**Provenance.** Derived: no post-mortem, fix commit or patched redeploy of LpdFi was found; the
+[DefimonAlerts thread](https://x.com/DefimonAlerts/status/2084157533204197380) is the only public
+analysis we have. The fix is ours. We re-mark the order where interest is computed rather than
+changing `buy()`, because the inflated order already exists when the claim runs (the PoC replays only
+the claim), and a claim-time cap neutralises it whatever price `buy()` saw. `price()` is still a spot
+read: re-inflating it at claim time would mean pumping the same pair that `removeLp` pays out of,
+which we did not test. Moving `buy()` and the redemption branch of `claimInterest` (which still
+returns `uAmount / price()` LPD) to a manipulation-resistant price (item 1) remains good hardening.
+Behaviour change for honest users: if the LPD price falls below an order's entry price, the order
+now earns interest on the lower deposit value. `disperseDaily()` still credits the project,
+operation and NFT shares on `investedUAmount`, which includes inflated notionals; those payouts go
+to fixed protocol addresses and Merkle-proven NFT holders and are not part of this exploit.
+
+**Verified with Foundry.** The patched source ([patch/src/project/contracts/LpdFi.sol](patch/src/project/contracts/LpdFi.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.28, via-IR, 200 runs),
+immutables carried over, and etched over the live `LpdFi` at the fork block
+([patch/runtime/](patch/runtime/0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e.hex)).
+[test/LpdFi_patch.sol](test/LpdFi_patch.sol) runs the same claim against both versions; the
+functionality test stubs `Binding.parents()` because the offline fork state does not include the
+referral contract:
+
+```bash
+_shared/run_poc.sh 2026-08-LpdFi_exp --match-path test/LpdFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_claimDrainsProtocolLp` (control, original code) | PASS: attacker gets 693,529.79 USDC; LpdFi LP 1,678,049.36 → 0.0056 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `interestClaimable` 183.92 USDC (deposit worth 36,783 USDC before the donation, vs a 140.3M notional); attacker gets 182.67 USDC; LpdFi LP 1,678,049.36 → 1,677,607.39 |
+| `test_patched_honestOrderEarnsFullInterest` (functionality) | PASS: a 1,000 USDC order bought at the market price accrues 5 USDC (0.5%) after one issue and the claim pays 4.946 USDC (99% of the USDC `removeLp` returns) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same claim against the fixed code. "Go to the fix" jumps to the capped interest line in
+`getOrder()`, where the 140.3M notional shrinks to the deposit's ~37k USDC value.
+
+---
+
 ## How to reproduce
 
 ```bash

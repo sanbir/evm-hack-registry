@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check decimal1, not decimal0, before defaulting decimal1 to 18",
+  "summary": "The second zero-default branch in `decodeWellData` now tests `decimal1 == 0`. Well data `(6, 0)` decodes to `[6, 18]` instead of `[6, 0]`, so token1 reserves are scaled by `10^0` instead of `10^18` and the LP supply is the correct 2e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Basin/commit/0143ccf549b441962f459d370ed889b45c49e7d0",
+    "note": "Basin's \"decimal fix\" commit 0143ccf changes the condition from `decimal0 == 0` to `decimal1 == 0`, the same one-line change the Code4rena warden recommended (H-02, confirmed by the sponsor). The patch applies it to the reduced Stable2 in this PoC; the Stable2Fixed control contract and the Exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36914-h-02-incorrectly-assigned-decimal1-parameter-upon-decoding-c.sol",
+      "patched": "patch/src/test/36914-h-02-incorrectly-assigned-decimal1-parameter-upon-decoding-c.sol"
+    }
+  ],
+  "test": "test/36914-h-02-incorrectly-assigned-decimal1-parameter-upon-decoding-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vuln leaves decimal1 as 0",
+    "label": "Reverts with vuln leaves decimal1 as 0: the patched decoder returns decimal1 = 18, so token1 is never scaled by 1e18 and no 1e36 LP value appears"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 31,
+    "title": "Fix: the default branch checks decimal1",
+    "text": "The condition is now decimal1 == 0. The well data encodes decimal1 as 0, so the branch runs and decimal1 becomes 18, the default the comment above promises. decimal0 (6) is left alone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same run: decode well data (6, 0)",
+      "text": "run() starts as before and asks the Stable2 decoder for the decimals of a well whose data encodes decimal0 = 6 and decimal1 = 0 (0 means \"use 18\")."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 31,
+      "title": "Fix: decimal1 == 0 is checked",
+      "text": "The second branch now tests decimal1 itself. It is 0, so the branch is taken."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 32,
+      "title": "decimal1 is defaulted to 18",
+      "text": "decimal1 = 18. The decoder returns [6, 18], the same as the correct Stable2Fixed decoder."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "decimal1 is not 0: the run reverts",
+      "text": "The run needs the decoder to leave decimal1 at 0. It got 18, so require(dec1Decoded == 0) reverts with vuln leaves decimal1 as 0 before calcLpTokenSupply is ever priced with the wrong decimals."
+    }
+  ]
+}

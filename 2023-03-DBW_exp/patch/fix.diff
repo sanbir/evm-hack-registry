@@ -1,0 +1,13 @@
+--- a/DBW.sol
++++ b/DBW.sol
+@@ -316,6 +316,10 @@
+     function pledge_lp (uint256 count) public{
+         require(!Address.isContract(msg.sender),"the address is contract");
+         require(count > 0,"count > 0");
++        // settle static income at the old LP balance, so the new LP only earns from now on
++        if(!hasRole(VIP_ROLE, msg.sender)){
++           _staticIncome_(msg.sender);
++        }
+         uint256 _spend =IERC20(_lp).allowance(msg.sender,address(this));
+         require(_spend>=count,"lp must be authorized first");
+         uint256 _lpBalance =IERC20(_lp).balanceOf(msg.sender);

@@ -1,0 +1,67 @@
+--- a/test/36354-h-14-incorrect-parameters-bricks-certain-functions-pashov-au.sol
++++ b/test/36354-h-14-incorrect-parameters-bricks-certain-functions-pashov-au.sol
+@@ -87,11 +87,11 @@
+     ///         caller to supply exactly 32 elements, yet the loop reverts once
+     ///         `t == _numTokens` — so a normal (< 32 token) pool can never call it.
+     function setWeightBands(
+-        uint256[MAX_NUM_TOKENS] calldata tokens_, // @> VULN: fixed-size (=32) array param forces 32 args; loop below then reverts at t==_numTokens -> function is unusable
+-        uint256[MAX_NUM_TOKENS] calldata lower_,
+-        uint256[MAX_NUM_TOKENS] calldata upper_
++        uint256[] calldata tokens_, // FIX: dynamic arrays: the caller passes one entry per token it configures, not a forced 32
++        uint256[] calldata lower_,
++        uint256[] calldata upper_
+     ) external {
+-        for (uint256 t = 0; t < MAX_NUM_TOKENS; t++) {
++        for (uint256 t = 0; t < tokens_.length; t++) {
+             if (t >= _numTokens) revert Pool__IndexOutOfBounds();
+             weightBand[tokens_[t]] = WeightBand({lower: lower_[t], upper: upper_[t]});
+         }
+@@ -102,14 +102,14 @@
+     ///         the same reverting loop, so it is bricked identically.
+     function setRamp(
+         uint256 amplification_,
+-        uint256[MAX_NUM_TOKENS] calldata weights_, // @> VULN: fixed-size (=32) array param forces 32 args; loop below reverts at t==_numTokens
++        uint256[] calldata weights_, // FIX: dynamic array: one weight per pool token, not a forced 32
+         uint256 duration_,
+         uint256 start_
+     ) external {
+         amplification = amplification_;
+         rampDuration = duration_;
+         rampStart = start_;
+-        for (uint256 t = 0; t < MAX_NUM_TOKENS; t++) {
++        for (uint256 t = 0; t < weights_.length; t++) {
+             if (t >= _numTokens) revert Pool__IndexOutOfBounds();
+             rampWeight[t] = weights_[t];
+         }
+@@ -161,7 +161,7 @@
+         // 1) setWeightBands with a valid 32-length call -> reverts at t == _numTokens (3)
+         bool wbReverted;
+         bytes memory wbErr;
+-        try pool.setWeightBands(full, full, full) {
++        try IPoolV1(address(pool)).setWeightBands(full, full, full) {
+             wbReverted = false;
+         } catch (bytes memory err) {
+             wbReverted = true;
+@@ -178,7 +178,7 @@
+         // 2) setRamp with a valid 32-length call -> reverts identically
+         bool rampReverted;
+         bytes memory rampErr;
+-        try pool.setRamp(1e18, full, 7 days, block.timestamp) {
++        try IPoolV1(address(pool)).setRamp(1e18, full, 7 days, block.timestamp) {
+             rampReverted = false;
+         } catch (bytes memory err) {
+             rampReverted = true;
+@@ -205,3 +205,13 @@
+         require(marker.balanceOf(SINK) == 2e18, "bricked-function marker mismatch");
+     }
+ }
++
++// The pre-fix fixed-size entry points. The exploit keeps sending the same calldata
++// (same selectors, same 32-element arrays) as in the vulnerable run; the patched Pool
++// takes dynamic arrays instead and no longer exposes these selectors.
++interface IPoolV1 {
++    function setWeightBands(uint256[32] calldata tokens_, uint256[32] calldata lower_, uint256[32] calldata upper_)
++        external;
++    function setRamp(uint256 amplification_, uint256[32] calldata weights_, uint256 duration_, uint256 start_)
++        external;
++}

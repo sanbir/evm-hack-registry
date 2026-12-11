@@ -1,0 +1,76 @@
+--- a/test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol
++++ b/test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol
+@@ -63,13 +63,16 @@
+ 
+     bytes32 internal constant POOL_GUARD_SLOT = 0xA11F11F000000000000000000000000000000000000000000000000000000001;
+     address public attacker;
++    address public immutable factory; // FIX: the Uniswap V3 factory whose pools this deployment accepts
++    uint24 public constant FEE = 3000; // the model's single fee tier
+ 
+     constructor(address attacker_) {
+         attacker = attacker_;
++        factory = address(new UniswapV3FactoryMini()); // stands in for the canonical factory set at deployment
+     }
+ 
+     function newMaker(address pool, int24 tickLower, int24 tickUpper, uint128 liquidity) external {
+-        // No check that `pool` is a pool created by the Uniswap V3 factory.
++        require(IUniswapV3Factory(factory).getPool(IUniswapV3Pool(pool).token0(), IUniswapV3Pool(pool).token1(), FEE) == pool, "UnrecognizedPool"); // FIX: only factory-created pools
+         _mint(pool, tickLower, tickUpper, liquidity);
+     }
+ 
+@@ -135,3 +138,55 @@
+         require(token0.balanceOf(address(maker)) == 0 && token1.balanceOf(address(maker)) == 0, "fees remain");
+     }
+ }
++
++// FIX (model only): a minimal Uniswap V3 factory and pool, so the patched Maker has a canonical
++// factory to check pools against. Appended after the PoC's contracts; only the patched Maker
++// uses them (its constructor creates the factory, newMaker checks pools against it).
++interface IUniswapV3Factory {
++    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address pool);
++}
++
++interface IUniswapV3MintCallback {
++    function uniswapV3MintCallback(uint256 amount0Owed, uint256 amount1Owed, bytes calldata data) external;
++}
++
++contract UniswapV3FactoryMini is IUniswapV3Factory {
++    mapping(address => mapping(address => mapping(uint24 => address))) public getPool;
++
++    function createPool(address tokenA, address tokenB, uint24 fee) external returns (address pool) {
++        (address t0, address t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
++        require(getPool[t0][t1][fee] == address(0), "exists");
++        pool = address(new UniswapV3PoolMini(t0, t1, fee));
++        getPool[t0][t1][fee] = pool;
++        getPool[t1][t0][fee] = pool;
++    }
++}
++
++/// Honest pool: asks for exactly the tokens the minted liquidity needs (1:1 in this model) and
++/// checks it was paid, like UniswapV3Pool.mint.
++contract UniswapV3PoolMini {
++    address public immutable token0;
++    address public immutable token1;
++    uint24 public immutable fee;
++    mapping(address => uint128) public liquidityOf;
++
++    constructor(address t0, address t1, uint24 fee_) {
++        token0 = t0;
++        token1 = t1;
++        fee = fee_;
++    }
++
++    function mint(address recipient, int24, int24, uint128 amount, bytes calldata data)
++        external
++        returns (uint256 amount0, uint256 amount1)
++    {
++        amount0 = amount;
++        amount1 = amount;
++        uint256 b0 = IERC20(token0).balanceOf(address(this));
++        uint256 b1 = IERC20(token1).balanceOf(address(this));
++        IUniswapV3MintCallback(msg.sender).uniswapV3MintCallback(amount0, amount1, data);
++        require(IERC20(token0).balanceOf(address(this)) >= b0 + amount0, "M0");
++        require(IERC20(token1).balanceOf(address(this)) >= b1 + amount1, "M1");
++        liquidityOf[recipient] += amount;
++    }
++}

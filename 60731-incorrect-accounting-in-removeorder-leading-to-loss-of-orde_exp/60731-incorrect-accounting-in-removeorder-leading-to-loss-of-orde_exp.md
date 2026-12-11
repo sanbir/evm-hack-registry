@@ -82,6 +82,71 @@ The maker who cancels the newer **40 TOKEN** order loses access to the older **1
 
 Walk the price list until the id matches the order being removed, and refund that id only.
 
+## Fix
+
+**Remove the canceled order's own id from the price list.** `cancelOrder` now deletes `orderId`
+from `lists[price]` and shifts the later entries down, so the other orders keep their time
+priority, instead of popping the tail and unlinking whichever order sits there. The `_popBack`
+helper, now unused, becomes `_removeId`. Storage layout and the external interface are unchanged.
+This is the fix Talentir shipped
+([commit 29e5bc9a](https://github.com/Talentir/talentir-contracts/commit/29e5bc9a49f3af07714752fc458398b1052e8459)):
+`orderList[price].pop(false)` became `orderList[price].remove(_orderId)`.
+
+```diff
+         token.transfer(msg.sender, o.amount);
+-        // @> VULN: pop(false) drops the tail, not this order id
+-        uint256 removed = _popBack(o.price);
+-        if (removed != orderId) orders[removed].onBook = false;
++        // @> FIX: remove this order id from the price list, not the tail
++        _removeId(o.price, orderId);
+     }
+ 
+-    function _popBack(uint256 price) internal returns (uint256 id) {
++    function _removeId(uint256 price, uint256 id) internal {
+         uint256[] storage list = lists[price];
+-        id = list[list.length - 1];
++        uint256 i;
++        while (list[i] != id) i++;
++        for (; i + 1 < list.length; i++) list[i] = list[i + 1];
+         list.pop();
+     }
+```
+
+**Why it stops the exploit.** The list is `[B, A]` when the maker cancels B. The patched
+`cancelOrder` refunds B's **40 TOKEN** and removes B's id, leaving `[A]`. A is never touched: it
+stays active and on the book, and `getBestOrder` returns A. The PoC's run requires A to have been
+unlinked, so it reverts with `A stayed on the book` and nothing is locked in the market (the
+vulnerable run leaves **100 TOKEN** stranded). In the honest flow, canceling A afterwards returns
+its **100 TOKEN** and the market balance is 0.
+
+**Provenance.** Talentir's commit replaces `pop(false)` with `remove(_orderId)` on its doubly
+linked list. The PoC models that list as an array with push-front and pop-back helpers, so the
+patch replaces the `_popBack` call with an order-preserving removal of the requested id, the array
+equivalent of a linked-list `remove`. This matches Quantstamp's recommendation to walk the list
+until the matching id. The control contract `MarketFixed` in the PoC uses swap-and-pop, which
+also removes the right id but reorders the remaining orders; the patch keeps the time priority
+that `getBestOrder` relies on.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde.sol](patch/src/test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde.sol);
+[test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde_patch.sol](test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cancel_b_locks_order_a` (control, original code) | PASS: 40 TOKEN refunded, 100 TOKEN stuck in the market, best order is the canceled B |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `A stayed on the book`; market holds 0, maker keeps 140 TOKEN |
+| `test_patched_cancelRemovesOnlyTheRequestedOrder` (functionality) | PASS: canceling B leaves A on the book as best order; canceling A returns its 100 TOKEN |
+| `test_patched_middleRemovalKeepsTimePriority` (functionality) | PASS: removing the middle of three orders keeps the oldest first and the next one after it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the `_removeId` call in
+`cancelOrder` that removes only B.
+
 ## Sources
 
 - [AuditVault finding 60731](https://github.com/Auditware/AuditVault/blob/main/findings/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde.md)

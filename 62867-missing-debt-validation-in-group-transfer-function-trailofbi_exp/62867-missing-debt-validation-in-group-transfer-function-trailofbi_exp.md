@@ -97,6 +97,70 @@ The recipient is paid **400 COLL** for a transfer whose groups only moved **3** 
 
 After the group loop, require `debt == 0` before updating the caller's success path, and release collateral only for the amount the groups actually moved.
 
+## Fix
+
+**Revert the group transfer when the live groups cannot cover the amount.** After the group
+loop, `_transferGroups` reverts with `InsufficientBalance(from, available, requested, id)` if
+`debt` is not 0. This is the fix Radius shipped in evmauth-core
+([commit 54a99e3](https://github.com/evmauth/evmauth-core/commit/54a99e37f154844c6c4140f3ad1ed4ad14d7b474)).
+The new error is declared at the end of `GroupVault`, and the stale `@> VULN` comment in
+`settle()` is reworded. Storage layout, the logic of `settle()` and the external interface are unchanged.
+
+```diff
+         _pruneGroups(from, id);
++        // FIX: a transfer the live groups cannot cover reverts before any collateral is released
++        if (debt > 0) revert InsufficientBalance(from, amount - debt, amount, id);
+         this.settle(debt);
+     }
+ 
+     function settle(uint256 debt) external {
+         require(msg.sender == address(this), "self");
+         uint256 left = debt;
+-        // @> VULN: nonzero debt is accepted and the collateral release still runs
++        // debt is always 0 here: _transferGroups reverts on any remaining debt
+         if (left == 0) {
+             debtLeft = 0;
+         } else {
+             debtLeft = left;
+         }
+     }
++
++    error InsufficientBalance(address account, uint256 available, uint256 requested, uint256 id);
+ }
+```
+
+**Why it stops the exploit.** The attack needs a transfer of 4 to finish even though the loop
+can move only Alice's 3 live tokens. With the fix, `debt` is still 1 after the loop, so the call
+reverts with `InsufficientBalance(Alice, 3, 4, 1)` before `transfer()` releases collateral. The
+revert also undoes the ERC1155 credit and the group moves. `run()` reverts, the recipient gets
+0 COLL, and a funded vault keeps all 500 COLL. Transfers the live groups can cover work as before.
+
+**Provenance.** Trail of Bits (TOB-RADIUS-3) recommended checking at the end of
+`_transferGroups` that `debt` equals zero. Radius did that in commit 54a99e3 (PR #39): the
+function, renamed `_transferBalanceRecords`, ends with
+`if (debt > 0) revert InsufficientBalance(from, amount - debt, amount, id);`. The report's Fix
+Review Results mark the finding Resolved in that commit. The patch copies that check and error.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol](patch/src/test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol);
+[test/62867-missing-debt-validation-in-group-transfer-function-trailofbi_patch.sol](test/62867-missing-debt-validation-in-group-transfer-function-trailofbi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_moves_collateral_while_debt_remains` (control, original code) | PASS: 400 COLL released with debt 1 left, pool short 100 COLL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientBalance(Alice, 3, 4, 1)`; the same transfer against a funded vault leaves the 500 COLL, Alice's balance of 5 and her groups intact |
+| `test_patched_liveTransferStillWorks` (functionality) | PASS: a transfer of 3 releases 300 COLL, the recipient's groups back all 3, the expired group is pruned |
+| `test_patched_partialGroupTransfer` (functionality) | PASS: a transfer of 2 splits the live group, 200 COLL released, Alice keeps 1 live token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new debt check, where
+`debt` is still 1.
+
 ## Sources
 
 - [AuditVault finding 62867](https://github.com/Auditware/AuditVault/blob/main/findings/62867-missing-debt-validation-in-group-transfer-function-trailofbi.md)

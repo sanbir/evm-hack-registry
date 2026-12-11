@@ -1,0 +1,21 @@
+--- a/test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol
++++ b/test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol
+@@ -55,6 +55,7 @@
+     uint256 public accumulated;
+     mapping(address => uint256) public shares;
+     mapping(address => uint256) public paid;
++    uint256 public remainder; // FIX: claimed reward (scaled by PRECISION) not yet credited to the index
+ 
+     constructor(RewardToken reward_, RewardSource source_) {
+         reward = reward_;
+@@ -77,7 +78,9 @@
+ 
+     function _accumulateSecondaryRewardViaClaim(uint256 tokensClaimed, uint256 totalVaultSharesBefore) internal {
+         if (tokensClaimed == 0) return;
+-        accumulated += (tokensClaimed * PRECISION) / totalVaultSharesBefore; // @> VULN: drip rounds to zero
++        uint256 scaled = tokensClaimed * PRECISION + remainder; // FIX: add what earlier claims could not credit
++        accumulated += scaled / totalVaultSharesBefore; // FIX: the index moves once the drips add up to one unit
++        remainder = scaled % totalVaultSharesBefore; // FIX: carry the dropped remainder into the next claim
+     }
+ 
+     function claim(address user) external returns (uint256 amount) {

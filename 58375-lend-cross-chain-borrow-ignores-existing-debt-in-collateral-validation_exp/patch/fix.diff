@@ -1,0 +1,15 @@
+--- a/test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation.sol
++++ b/test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation.sol
+@@ -315,9 +315,9 @@
+ 
+         // Get current collateral amount for the LayerZero message
+         // This will be used on dest chain to check if sufficient
+-        (, uint256 collateral) =
+-            lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), 0, 0); // @> VULN: keeps only `collateral`, drops `totalBorrowed`; raw collateral (ignoring existing debt) is shipped to the destination chain
+-
++        (uint256 totalBorrowed, uint256 collateral) =
++            lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), 0, 0); // FIX: keep `totalBorrowed` as well
++        collateral = collateral > totalBorrowed ? collateral - totalBorrowed : 0; // FIX: ship the net borrowing capacity, not the raw collateral
+         // Send message to destination chain with verified sender
+         // borrowIndex of 0 initially - will be set correctly on dest chain
+         _send(

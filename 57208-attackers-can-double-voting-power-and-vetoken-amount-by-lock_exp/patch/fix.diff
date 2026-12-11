@@ -1,0 +1,13 @@
+--- a/test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol
++++ b/test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol
+@@ -57,8 +57,8 @@
+         // Increase lock using LockManager. `amount` is already added.
+         _increaseLock(msg.sender, amount);
+         uint256 userAmount = lockedAmount[msg.sender];
+-        // @> VULN: userAmount already includes `amount`, and amount is added again
+-        uint256 counted = userAmount + amount;
++        // FIX: userAmount already includes `amount`; the bias uses the stored lock once
++        uint256 counted = userAmount;
+         uint256 newPower = counted * MAX_LOCK_DURATION / MAX_LOCK_DURATION;
+         balanceOf[msg.sender] = newPower;
+         votingPower[msg.sender] = newPower;

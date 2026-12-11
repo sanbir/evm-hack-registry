@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give LidoStrategy a withdraw that unwinds stETH back into the vault",
+  "summary": "`LidoStrategy` gains `withdraw(address,address,uint256)`, delegatecalled like `stake`: it burns the vault's stETH and returns the same amount of the ETH token to the vault. The redeem call now succeeds, so the 10 stETH is no longer stuck. `DepositETH` and the storage layout are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group (Nexus H-03) recommends implementing withdrawal functionality in LidoStrategy and DSRStrategy. The report lists a fixes-review commit (df7a1d6) in Nexus-2023/NativeYield, but that repository is not public (GitHub 404), so the shipped code could not be checked and no per-finding fix status is given in the report. In this PoC's model stETH is a mintable token, so withdraw is the inverse of stake (burn stETH, mint the ETH token 1:1); on mainnet it would go through Lido's withdrawal queue or a secondary-market swap, as the recommendation notes. Only LidoStrategy changes; the DSR half of the finding has no contract in this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44983-h-03-lack-of-withdrawal-functionality-in-strategy-contracts.sol",
+      "patched": "patch/src/test/44983-h-03-lack-of-withdrawal-functionality-in-strategy-contracts.sol"
+    }
+  ],
+  "test": "test/44983-h-03-lack-of-withdrawal-functionality-in-strategy-contracts_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw delegatecall should revert",
+    "label": "Reverts with withdraw delegatecall should revert: the redeem now unwinds the 10 stETH into 10 ETH, so the run's check that it failed reverts and the vault ends with 0 stETH stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 59,
+    "title": "Fix: withdraw burns the vault's stETH",
+    "text": "The redeem calldata withdraw(address,address,uint256) now matches a function. Running in the vault's context by delegatecall, it burns the vault's 10 stETH and mints 10 of the ETH token back to the vault, so the delegatecall succeeds instead of reverting CallFailed."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 103,
+      "title": "Same run: the depositor sends 10 ETH into the vault",
+      "text": "run() starts as before. Shares are credited 1:1 and the 10 ETH token sits on DepositETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The executor delegatecalls LidoStrategy.stake",
+      "text": "strategyExecutor is the only caller allowed into executeStrategies. stake is unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 51,
+      "title": "Stake burns the ETH token and mints stETH to the vault (unchanged)",
+      "text": "delegatecall runs in the vault's context: the vault now holds 0 ETH and 10 stETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Redeem delegatecalls withdraw",
+      "text": "The calldata is withdraw(address,address,uint256) for 10 stETH. On the patched LidoStrategy this function exists."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "Fix: withdraw burns the vault's stETH",
+      "text": "The 10 stETH is burned from the vault and 10 of the ETH token is minted back to it. The delegatecall succeeds, so CallFailed is never reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The redeem succeeded, so the run's check reverts",
+      "text": "ok is true, so redeemReverted is false and require(redeemReverted) reverts with withdraw delegatecall should revert (the compiled revert maps to this line). The whole run is rolled back: the vault holds 0 stETH."
+    }
+  ]
+}

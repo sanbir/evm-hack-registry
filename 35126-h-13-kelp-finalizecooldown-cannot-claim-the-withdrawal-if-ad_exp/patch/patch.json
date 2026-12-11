@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the holder's own Lido request id and claim only that request",
+  "summary": "`triggerExtraStep()` now stores the id returned by `lido.requestWithdrawals()` in a new `requestId` slot, and `finalizeCooldown()` checks and claims that request instead of index 0 of `getWithdrawalRequests(holder)`. A dust request someone else opened for the holder can no longer stand in for the real withdrawal, so the real 10 ETH is claimed and paid to the vault.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/105",
+    "note": "The finding's second recommendation: store the requestId in triggerExtraStep and claim only the stored request in the finalize step (its first option, claiming every request, can itself be griefed with more dust requests). Notional's own fix (notional-finance/leveraged-vaults PR #92, commit 5b992da, linked by Sherlock as the fix for this issue) removed the stETH -> Lido withdrawal step entirely and withdraws ETH directly from Kelp's WithdrawManager; this reduction models only the Lido step, so that fix cannot be applied here. The patch adds one storage variable after the last one, changes two lines in finalizeCooldown and one in triggerExtraStep; constructor and external functions are unchanged (requestId adds a public getter)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35126-h-13-kelp-finalizecooldown-cannot-claim-the-withdrawal-if-ad.sol",
+      "patched": "patch/src/test/35126-h-13-kelp-finalizecooldown-cannot-claim-the-withdrawal-if-ad.sol"
+    }
+  ],
+  "test": "test/35126-h-13-kelp-finalizecooldown-cannot-claim-the-withdrawal-if-ad_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: only the dust amount should have been claimed",
+    "label": "Reverts: finalizeCooldown() claimed the real 10 ETH, not the 100-wei dust, so nothing is frozen"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 111,
+    "title": "Fix: finalizeCooldown() checks the holder's own request, not index 0",
+    "text": "finalizeCooldown() reads the status of requestId, the request triggerExtraStep() created (id 2, 10 ETH). The adversary's dust request (id 1) still sits at index 0 of the holder's request list, but that list is no longer read, so the dust cannot be mistaken for the withdrawal."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same attack: a dust request is opened for the holder",
+      "text": "The adversary calls lido.requestWithdrawals(100, holder) before triggerExtraStep(), exactly as before. Request id 1 (100 wei) becomes index 0 of the holder's list."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 99,
+      "title": "triggerExtraStep() records its own request id",
+      "text": "The real 10 ETH request gets id 2 (index 1). The patched holder stores that id in requestId, so it knows which request is its withdrawal regardless of what else is in the list."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Both requests finalize",
+      "text": "Lido processes the queue; the dust request and the real request are both finalized."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 111,
+      "title": "Fix: the stored request is checked, not index 0",
+      "text": "lido.statuses(requestId) looks at request 2, the real 10 ETH withdrawal. It is finalized, so the holder goes on to claim it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 120,
+      "title": "The real 10 ETH is claimed and paid to the vault",
+      "text": "claimWithdrawal(requestId) pays 10 ETH into the holder, which forwards all of it to the vault and reports finalized = true. The dust request is never touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The freeze never happens: the run reverts",
+      "text": "The exploit requires tokensClaimed == 100 (only the dust). It got 10 ETH, so the require fails and the whole run is rolled back: no withdrawal is left stranded on Lido."
+    }
+  ]
+}

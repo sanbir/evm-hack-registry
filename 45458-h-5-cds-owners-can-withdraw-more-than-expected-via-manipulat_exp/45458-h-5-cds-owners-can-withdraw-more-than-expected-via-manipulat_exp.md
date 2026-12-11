@@ -72,6 +72,70 @@ flowchart TD
 
 The withdrawing owner receives 3,000 USDA instead of 2,000. The other owners' 1,000 USDA is gone. Binding the deposit index into the signed payload stops the replay.
 
+## Fix
+
+**Bind the owner and deposit index into the signed withdraw payload.** `_verify` takes the
+deposit index and hashes `(msg.sender, index, excessProfitCumulativeValue, nonce)` instead of
+`(excessProfitCumulativeValue, nonce)`; `withdraw` passes its `index` through. Storage layout and
+the external interface are unchanged; only the signed message changes, so the backend must sign
+the new payload.
+
+```diff
+     function withdraw(uint64 index, uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) external {
+-        if (!_verify(excessProfitCumulativeValue, nonce, signature)) revert NotAdmin();
++        if (!_verify(index, excessProfitCumulativeValue, nonce, signature)) revert NotAdmin();
+         uint256 depositedAmount = deposits[index];
+         uint256 profit = (depositedAmount * (VAL_DIFF - excessProfitCumulativeValue)) / 1e11;
+         uint256 pay = depositedAmount + profit;
+         usda.transfer(msg.sender, pay);
+         paid = pay;
+     }
+ 
+-    function _verify(uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) internal view returns (bool) {
+-        bytes32 hash = keccak256(abi.encode(excessProfitCumulativeValue, nonce)); // @> VULN: deposit index is not in the signed payload, so a smaller excess replays
+-        // FIX: hash = keccak256(abi.encode(index, excessProfitCumulativeValue, nonce));
++    function _verify(uint64 index, uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) internal view returns (bool) {
++        bytes32 hash = keccak256(abi.encode(msg.sender, index, excessProfitCumulativeValue, nonce)); // FIX: the signature binds the owner and the deposit index
++        // A signature issued for one owner's deposit no longer verifies for another (owner, index) pair.
+         require(signature.length == 65, "sig");
+```
+
+**Why it stops the exploit.** The attack reuses a signature over `(excess = 0, nonce = 1)` that
+was never issued for this owner's deposit 1. Under the patched hash `ecrecover` does not return the
+admin, `_verify` returns false and `withdraw` reverts with `NotAdmin()` before any profit is
+computed. The whole `run()` unwinds: nothing is paid instead of the 3,000 USDA. A genuine admin
+signature with excess 0 issued for another owner, or for another of this owner's deposits, is
+rejected the same way, while a signature for this owner's deposit 1 at the current excess of
+`1e11` still pays the honest 2,000 USDA and leaves the other owners' 1,000.
+
+**Provenance.** The Sherlock finding ([issue 469](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/469))
+recommends that one signature can only be used for one CDS owner's specific deposit index. Sherlock
+records that Autonomint fixed it in `Autonomint/Blockchain` PR 15, but that repository is private,
+so the shipped code could not be checked; the patch applies the recommendation. The diff suggested
+under "The vulnerable code" above binds only the index. In the real `CDS` deposit indexes are per
+owner (`cdsDetails[msg.sender].cdsAccountDetails[index]`), so index 1 exists for every owner; the
+patch binds the owner as well.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol](patch/src/test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol);
+[test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat_patch.sol](test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat_patch.sol)
+runs the same `Exploit` against it and signs honest payloads with the Anvil admin key.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_replayed_excess_pays_3000_instead_of_2000` (control, original code) | PASS: owner receives 3,000 USDA, the CDS is left with 0; honest payout is 2,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotAdmin()`; owner and exploit receive 0, `paid` stays 0 |
+| `test_patched_signatureForOtherDepositRejected` (replay of a genuine signature) | PASS: excess-0 signatures for another owner and for another index both revert with `NotAdmin()`; the CDS keeps 3,000 USDA |
+| `test_patched_honestWithdrawPaysCurrentExcess` (functionality) | PASS: a signature for this owner's deposit 1 at excess `1e11` pays 2,000 USDA; 1,000 stays for the other owners |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed CDS. "Go to the fix" stops on the hash in `_verify` that now covers
+the owner and the deposit index.
+
 ## How to reproduce
 
 ```bash

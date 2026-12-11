@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "ZABUFarm 0xf61b4f980a1f34b55bbf3b2ef28213efcc6248c4 is verified on Snowtrace/Routescan (ZABUFarm.sol, solc 0.6.12, optimizer off) but not through the Etherscan V2 API that the Playground bundle and build-poc-patch.mjs use, so the bundle has no source view for it and the builder cannot build an overlay. The verified source (patch/verified/ZABUFarm.sol) recompiles to the deployed runtime except for the metadata hash; patch/build-runtime.py checks that and compiles the patched copy into patch/runtime/<farm>.hex, which the Foundry test etches.",
+  "title": "Credit the SPORE the farm actually received on deposit",
+  "summary": "`deposit()` now measures the pool token's balance before and after `safeTransferFrom` and credits `user.amount` with the difference instead of the requested `_amount`. With SPORE's 6% transfer fee, a deposit of `x` is credited about `0.94x`, so `withdraw(x)` reverts with `withdraw: not good` and the deposit/withdraw churn can no longer drain the farm's SPORE balance (its `lpSupply`) below the sum of the stakes.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/brief-analysis-of-zabu-finance-being-hacked-44243919ea29",
+    "note": "SlowMist's analysis (the source the PoC cites; also summarised by Halborn, https://halborn.com/explained-the-zabu-finance-hack-september-2021/) gives the cause as ZABUFarm crediting the amount the user passes in rather than what it received from the deflationary SPORE, and recommends recording the contract's actual balance change before and after the transfer. ZABU's own response was operational (rewards set to zero so users could withdraw, a v2 token and farm announced); no fixed ZABUFarm source was published, so the code change is ours, implementing that recommendation in place in deposit(). Storage layout, the PoolInfo/UserInfo structs and the interface are unchanged. A stored per-pool total instead of balanceOf(address(this)) would need a new PoolInfo field (shifts every poolInfo[] entry), and is not needed: once deposits credit only what arrives, the farm's balance is never below the sum of user.amount."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf61b4f980a1f34b55bbf3b2ef28213efcc6248c4",
+      "chainId": 43114,
+      "contractName": "ZABUFarm",
+      "files": ["ZABUFarm.sol"],
+      "verifiedSource": "https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api?module=contract&action=getsourcecode&address=0xf61b4f980A1F34B55BBF3b2Ef28213Efcc6248C4",
+      "original": "patch/verified/ZABUFarm.sol",
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/ZABU_patch.sol"
+}

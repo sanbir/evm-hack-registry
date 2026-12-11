@@ -67,3 +67,53 @@ flowchart TD
     D --> E["The 2000 stake claims 588.235"]
     E --> F["The leftover cannot pay the whale"]
 ```
+
+## Fix
+
+**Weight each staker by their own stake, not the gauge weight.** `_getBaseWeight(account)` returns
+`stakeOf[account]` instead of the controller's `getGaugeWeight(address(this))`. Nothing else
+changes: the boost path, the storage layout and the interface are the same.
+
+```diff
+     function _getBaseWeight(address account) internal view virtual returns (uint256) {
+-        // @> VULN: base weight is the gauge weight, not account's stake, so every staker is weighted the same
+-        return IGaugeController(controller).getGaugeWeight(address(this));
++        // FIX: the base weight is the account's own stake, the unit rewardPerToken is divided by
++        return stakeOf[account];
+     }
+```
+
+**Why it stops the exploit.** `rewardPerToken` is the 1000 reward divided by the 17000 total
+stake, so it has to be multiplied by a stake. With the fix the 2000 stake earns 117.647 tokens and
+the whale's 10000 stake earns 588.235, five times as much. The attack's `require(mine == whaleEarned)`
+check fails and `run()` reverts with `equal weights` before any claim: the gauge keeps all 1000
+reward tokens. Paid out honestly, the three stakes receive 117.647 + 294.118 + 588.235, which fits
+inside the 1000 (the vulnerable gauge would owe about 1764.7).
+
+**Provenance.** The finding recommends basing the weight on the account's stake
+([AuditVault #57201](https://github.com/Auditware/AuditVault/blob/main/findings/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.md)).
+Its sample code returns `userStake * gaugeWeight`, which is mis-scaled: `rewardPerToken` is per
+unit of stake, so multiplying the stake by a 10000 ether gauge weight would overpay by that
+factor. The patch implements the intent, the stake alone, which is also what the PoC's
+`BaseGaugeFixed` control does. The second recommendation, capping `earned` at the period's
+undistributed emission, is a safety net with no state to read in this model and is left out. No
+RAAC fix commit for this finding was found.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol](patch/src/test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol);
+[test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks_patch.sol](test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_small_stake_earns_the_gauge_weight` (control, original code) | PASS: the 2000 stake is paid 588.235, the whale is left short |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: earned is 117.647 vs the whale's 588.235; `run()` reverts with `equal weights`; the gauge keeps 1000, the staker gets 0 |
+| `test_patched_payoutsFollowStakeAndFitTheReward` (functionality) | PASS: the three stakers claim 117.647, 294.118 and 588.235; the total fits in the 1000 reward |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gauge. "Go to the fix" stops on `_getBaseWeight` returning the
+staker's 2000 instead of the 10000 gauge weight.

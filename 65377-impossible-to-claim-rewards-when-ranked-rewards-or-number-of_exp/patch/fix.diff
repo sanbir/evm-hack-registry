@@ -1,0 +1,39 @@
+--- a/test/65377-impossible-to-claim-rewards-when-ranked-rewards-or-number-of.sol
++++ b/test/65377-impossible-to-claim-rewards-when-ranked-rewards-or-number-of.sol
+@@ -64,6 +64,11 @@
+         sessionManager = SessionManager(_sm);
+     }
+ 
++    /// FIX: lets SessionManager check that this game's ranks were set before it starts.
++    function rewardsConfigured(uint256 sessionId) external view returns (bool) {
++        return rankedRewards[sessionId].length > 0;
++    }
++
+     /// @dev Can only set while Created — once Ongoing/Concluded, impossible.
+     function setRankedRewards(uint256 sessionId, uint256[] calldata _rankedRewards) external {
+         require(sessionManager.getSessionState(sessionId) == SessionManager.SessionState.Created, NotCreated(sessionId));
+@@ -111,6 +116,7 @@
+     uint256 public minimumContestants = 1;
+ 
+     error RankedRewardsNotSet(uint256 sessionId); // surfaced via reward strategy
++    error RewardsNotConfigured(uint256 gameId);
+ 
+     function createGame(uint256 ticketPrice, address token, address rewardStrategy)
+         external
+@@ -135,13 +141,13 @@
+         games[_gameId].numContestants++;
+     }
+ 
+-    /// @dev Starts game WITHOUT requiring ranked rewards to be configured.
++    /// @dev Starts the game only once its reward strategy is configured.
+     function startAndRevealGameQuestion(uint256 _gameId) external {
+         Game storage game = games[_gameId];
+         require(game.state == SessionState.Created, "created");
+         require(game.numContestants >= minimumContestants, "players");
+-        // FIX: require(IRewardStrategy(game.rewardStrategy).rewardsConfigured(_gameId), "rewards not set");
+-        game.state = SessionState.Ongoing; // @> VULN: starts without checking ranked rewards / numberOfWinners configured
++        require(FixedRanksReward(game.rewardStrategy).rewardsConfigured(_gameId), RewardsNotConfigured(_gameId)); // FIX
++        game.state = SessionState.Ongoing;
+     }
+ 
+     function endGame(uint256 _gameId) external {

@@ -175,6 +175,83 @@ currentGeneration++;
 require(currentGeneration <= maxGeneration, 'Maximum generation reached');
 ```
 
+## Fix
+
+**Stop opening generations past maxGeneration.** `_incrementGeneration()` now refuses to move past
+`maxGeneration`, and `mintToken()` rolls the generation over at the start of a mint, only when the
+token about to be minted needs a new generation. This is the fix TraitForge shipped in its
+post-audit `TraitForgeNft` ([traitforge-contracts commit afb4a4c](https://github.com/TraitForge/traitforge-contracts/blob/afb4a4c9150a969850e0acc3118b602693d42274/contracts/TraitForgeNft.sol),
+still on `main`): a cap check before `currentGeneration++` and the rollover at the start of
+`mintToken`. No state variables, events or function signatures change.
+
+```diff
+     function mintToken() external {
++        // FIX: roll over BEFORE minting, only when this token needs a new generation
++        if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
++            _incrementGeneration();
++        }
+         totalMinted++;
+         uint256 tokenId = totalMinted;
+         ownerOfToken[tokenId] = msg.sender;
+ 
+         generationMintCounts[currentGeneration]++;
+-
+-        if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
+-            _incrementGeneration();
+-        }
+     }
+@@
+             generationMintCounts[currentGeneration] >= maxTokensPerGen,
+             'Generation limit not yet reached'
+         );
+-        currentGeneration++; // @> VULN: no check that currentGeneration <= maxGeneration
+-        // FIX: require(currentGeneration <= maxGeneration, 'Maximum generation reached');
++        require(currentGeneration < maxGeneration, 'Maximum generation reached'); // FIX: no generation past the cap
++        currentGeneration++;
+         generationMintCounts[currentGeneration] = 0;
+         emit GenerationIncremented(currentGeneration);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the mint that fills the last generation
+also opening generation `maxGeneration + 1`, with a fresh allowance. With the fix the 6th mint
+fills generation 3 and returns with `currentGeneration` still 3. A 7th mint would need
+generation 4, and `_incrementGeneration` reverts with `Maximum generation reached`. In the
+replayed attack the Exploit's own check `require(genAfterFill == maxGen + 1)` fails after the 6
+intended mints (generation 3, not 4), so `run()` reverts with `cap not breached as expected`
+and no token past the intended supply of 6 is minted.
+
+**Provenance.** The finding recommends `require(currentGeneration <= maxGeneration)` right after
+the increment. TraitForge instead checks `if (currentGeneration == maxGeneration) revert
+TraitForgeNft__MaxGenerationReached();` before the increment, and its `mintToken` rolls over at
+the start of a mint (as the audited `_mintInternal` already did). This PoC's reduced `mintToken`
+rolls over at the end of the mint that fills a generation, so either check on its own would make
+the last token of the last generation unmintable (total supply 5, not 6). The patch therefore
+also moves the rollover to the start of `mintToken`, as in the shipped code. The guard is written
+as `require(currentGeneration < maxGeneration, 'Maximum generation reached')`: the same condition
+as the shipped check, with the finding's message. The Remediation section above quotes the
+recommendation only; in this reduction it is not enough by itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol](patch/src/test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol);
+[test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena_patch.sol](test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_generationCap_isNotEnforced` (control, original code) | PASS: generation 4 after the 6 intended mints; 8 then 9 tokens minted against a cap of 6 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cap not breached as expected`; generation 1, 0 tokens minted |
+| `test_patched_supplyCappedAtMaxGeneration` (the harm, patched code) | PASS: 6 tokens minted, generation 3; the 7th mint reverts with `Maximum generation reached` |
+| `test_patched_mintingFillsEveryGeneration` (functionality) | PASS: generations 1, 2 and 3 each fill with exactly 2 tokens, owned by the minter |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the rollover check of the 6th
+mint, which no longer opens generation 4.
+
 ## How to reproduce
 
 ```bash

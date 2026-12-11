@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only the oracle admin may change a market's price feed",
+  "summary": "`setOracleData()` now starts with `require(msg.sender == admin, \"only admin can set\")`, the check Rikkei put into its redeployed `SimplePriceOracle`. An outsider can no longer point rBNB's feed at its own contract, so the rBNB price stays the real Chainlink BNB/USD value and the borrow never gets the inflated collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xeb63c09babd91e6085cc673f836ec558d8f4f565#code",
+    "note": "At the attack block the Cointroller (Unitroller 0x4f3e80..., `oracle()`) used 0xD55f01...; today it uses a new, verified SimplePriceOracle (0xeb63c09b...) whose setOracleData() begins with `require(msg.sender == admin, \"only admin can set\")`. The patch adopts that check verbatim. The redeployed contract stores `admin`/`pendingAdmin` in new slots placed before `prices` and sets `admin = msg.sender` in its constructor; an etched runtime cannot run a constructor and must keep the original layout, so here `admin` is a constant holding the admin that contract reports on-chain (0x631eC3da..., an EOA). The admin-transfer functions and the `OracleChanged` event of the redeploy are not part of this bug's fix and are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5",
+      "chainId": 56,
+      "contractName": "SimplePriceOracle",
+      "files": [
+        "contracts/SimplePriceOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/Rikkei_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "only admin can set",
+    "label": "Reverts with \"only admin can set\": the feed is not swapped, nothing is borrowed, the rUSDC market keeps its ~346,199.78 USDC"
+  },
+  "fix": {
+    "contract": "0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5",
+    "file": "contracts/SimplePriceOracle.sol",
+    "line": 33,
+    "title": "Fix: only the admin can set a price feed",
+    "text": "setOracleData() now checks `msg.sender == admin` before writing `oracleData[rToken]`. The caller here is the attack contract, not the admin, so the call reverts with \"only admin can set\". rBNB keeps its Chainlink BNB/USD feed, and the revert unwinds the whole transaction, including the 0.0001 BNB mint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: seed a tiny rBNB deposit",
+      "text": "run() enters the rBNB market and supplies 0.0001 BNB, exactly as in the vulnerable run. Minting does not touch the oracle."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Try to point rBNB's feed at the attack contract",
+      "text": "setOracleData(rBNB, address(this)) is the call that swapped the price source before. The attack contract is an ordinary caller with no role in Rikkei."
+    },
+    {
+      "contract": "0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5",
+      "file": "contracts/SimplePriceOracle.sol",
+      "line": 33,
+      "title": "Fix: the admin check rejects the caller",
+      "text": "`require(msg.sender == admin, \"only admin can set\")` fails: the sender is the attack contract. oracleData[rBNB] still points at Chainlink BNB/USD, so no inflated price can reach the Cointroller and the borrow of all rUSDC cash never runs. The revert rolls back the whole run()."
+    }
+  ]
+}

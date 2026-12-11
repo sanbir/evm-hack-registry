@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the slippage floor from a Chainlink stETH/ETH oracle instead of Curve's get_dy",
+  "summary": "`_wstETHToWeth` now computes `minEthOut` from a Chainlink stETH/ETH price (minus the 0.5% tolerance) instead of `get_dy` on the Curve pool it swaps against, and reverts if the oracle price is zero. A front-run that skews the pool lowers the swap output but no longer lowers the floor, so the sandwiched swap fails Curve's `min_dy` check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sablier-labs/lockup/commit/2e0abaf7b026126895443b416bd4bf3e7d6c9bea",
+    "note": "Cyfrin recommended a Chainlink stETH/ETH oracle (or a caller-supplied minEthOut) for the floor. Sablier shipped the oracle: commit 2e0abaf adds an immutable STETH_ETH_ORACLE constructor argument and computes fairEthOut = stETHAmount * oraclePrice / 1e18 from SafeOracle.safeOraclePrice(oracle, normalize: false); after the mitigation review, commit 7fae842 (https://github.com/sablier-labs/lockup/commit/7fae8429bdb2b88d4b0e63dcf25eb8a1477e5a8a) reverts when that price is zero. Cyfrin marked it Verified. The patch applies both to the PoC's reduced adapter, with the PoC's plain-math UD60x18 and revert strings. SafeOracle is inlined as _safeOraclePrice with the same zero-returning checks. Because this reduction already sets sablierBob through a one-time setter instead of the constructor, the feed is set the same way (setStETHETHOracle; a new state variable appended after sablierBob), and the Exploit's constructor deploys a fixed-answer feed (1 stETH = 1 ETH, no setters) after Bob, so CREATE 1-6 keep their addresses. run() is unchanged. Like Sablier's fix, there is no staleness check (a deliberate choice so users can still exit if the oracle lags)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol",
+      "patched": "patch/src/test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol"
+    }
+  ],
+  "test": "test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slippage",
+    "label": "Reverts with slippage: the skewed pool pays 96 WETH, below the oracle-based floor of 99.5; the vault keeps its 100 wstETH and the attacker gets no WETH"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 229,
+    "title": "Fix: the floor comes from the oracle, not from the skewed pool",
+    "text": "`minEthOut` is now 0.995 × `fairEthOut`, where `fairEthOut` = 100 stETH × the Chainlink stETH/ETH price (1.0) = 100 WETH. The front-run moved the Curve pool, not the oracle, so the floor stays at 99.5 WETH instead of dropping to 95.52 with the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 327,
+      "title": "Same attack: the front-run skews the Curve pool 4%",
+      "text": "run() starts exactly as before: setPoolManipulation(400) models the stETH dump, so the pool now pays 96 WETH for 100 stETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 334,
+      "title": "Attacker calls the permissionless unstakeTokensViaAdapter",
+      "text": "As before, the attacker triggers the vault's unstake right after the front-run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 217,
+      "title": "The adapter reads the price from the Chainlink feed",
+      "text": "Instead of asking the skewed pool (`get_dy`), the patched adapter reads the stETH/ETH feed. It returns 1.0: the feed does not read the pool's reserves, so the front-run did not move it."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 229,
+      "title": "Fix: minEthOut is 99.5 WETH",
+      "text": "The 0.5% tolerance is applied to the oracle's fair output of 100 WETH, not to the depressed 96 quote. In the vulnerable run this floor was 95.52."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 233,
+      "title": "The sandwiched swap fails min_dy and the unstake reverts",
+      "text": "exchange(…, minEthOut = 99.5 WETH) would pay only 96, so the pool's `require(actualOutput >= minDy, \"slippage\")` reverts. Everything rolls back: no WETH is recorded for the vault, it keeps its 100 wstETH, and the attacker gets no sandwich profit."
+    }
+  ]
+}

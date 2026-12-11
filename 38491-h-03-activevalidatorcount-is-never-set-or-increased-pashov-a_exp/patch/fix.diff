@@ -1,0 +1,12 @@
+--- a/test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol
++++ b/test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol
+@@ -98,7 +98,8 @@
+         validatorDetails.validatorIndex = validatorFieldsProof.validatorProof.validatorIndex;
+         validatorDetails.lastBalanceUpdateTimestamp = updateTimestamp;
+         validatorDetails.restakedBalanceWei = restakedBalanceWei;
+-        self.ownerToNode[nodeOwner].validatorPubkeyHashToDetails[validatorPubkeyHash] = validatorDetails; // @> VULN: activeValidatorCount is never set/incremented here — missing `self.ownerToNode[nodeOwner].activeValidatorCount++;`
++        self.ownerToNode[nodeOwner].validatorPubkeyHashToDetails[validatorPubkeyHash] = validatorDetails;
++        self.ownerToNode[nodeOwner].activeValidatorCount++; // FIX: count the newly ACTIVE validator
+     }
+ 
+     /// @notice Control twin: byte-identical to the above plus the ONE recommended fix line.

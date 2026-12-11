@@ -1,0 +1,12 @@
+--- a/test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol
++++ b/test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol
+@@ -87,6 +87,9 @@
+ 
+     function convertToShares(uint256 assets) public view returns (uint256) {
+         uint256 totalAssets = asset.balanceOf(address(this));
++        if (totalShares == 0) {
++            totalAssets = 0; // FIX: an empty vault ignores donated assets, as in Balmy earn-core PR 76
++        }
+         return assets.mulDiv(totalShares + SHARES_OFFSET, totalAssets + 1);
+     }
+ 

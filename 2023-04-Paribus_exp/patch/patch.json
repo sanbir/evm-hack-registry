@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the redeemed pTokens before paying out the underlying in redeemFresh()",
+  "summary": "`redeemFresh()` now writes `totalSupply` and `accountTokens[redeemer]` before `doTransferOut()`, instead of after it. When the pETH market's native-ETH payout hands control to the redeemer's `receive()`, the redeemed collateral is already gone, so the Comptroller refuses the reentrant pUSDT/pWBTC borrows and the flash loan cannot be repaid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Paribus/paribus-protocol-contracts/commit/4b1b7c59a7bdc092f28ddffc0cb8deb71b489561",
+    "note": "Paribus's own commit \"Fix reentrancy issue\" (16 May 2023, branch mainnet-mvp; the only change to PToken.sol after the 11 April 2023 exploit) moves the two storage writes and their comment above the doTransferOut() block in redeemFresh(). Applied verbatim to contracts/PToken/PToken.sol of the verified pETH implementation PEtherDelegate 0x5b0ec4…a8e7, the code the pETH proxy delegatecalls at the fork block (the verified source reproduces the deployed bytecode). The commit also rewrites the next `/* We emit … */` comment as `// …`; the deployed source already has that form, so that part is a no-op here. The ERC-20 markets' implementations (pUSDT 0xfa74…c527, pWBTC 0x55d2…6bd5) compile the same PToken.sol and would get the same change on redeploy; they are left unchanged because a USDT/WBTC transfer makes no callback, so only the native-ETH market is exploitable."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7",
+      "chainId": 42161,
+      "contractName": "PEtherDelegate",
+      "files": [
+        "contracts/PToken/PToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Paribus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": the reentrant pUSDT/pWBTC borrows are refused, so the 30,015 USDT flash loan cannot be repaid; pUSDT keeps its 20,122 USDT and pWBTC its 0.755 WBTC"
+  },
+  "fix": {
+    "contract": "0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7",
+    "file": "contracts/PToken/PToken.sol",
+    "line": 607,
+    "title": "Fix: the redeemed pETH is burned before the ETH is sent",
+    "text": "redeemFresh() now writes `totalSupply` and `accountTokens[redeemer]` (here: the attacker's whole pETH balance down to 0) before `doTransferOut()` on line 615 sends the 99.99 ETH. This is Paribus's own fix: it moves these two writes above the transfer, the order `borrowFresh()` already used. When the ETH payout calls the attacker's `receive()`, the Comptroller already sees the collateral as gone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: flash-loan 200 WETH + 30,000 USDT from Aave V3",
+      "text": "run() takes the same Aave V3 flash loan as in the vulnerable run. The callback mints pETH (100 ETH from the helper, 100 ETH directly) and 30,000 USDT of pUSDT collateral and enters both markets, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Borrow 13.08 ETH from pETH",
+      "text": "Unchanged: borrowFresh() already records the debt before sending the ETH, so this borrow works as before and only advances the receive() counter."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Redeem all of the attacker's pETH",
+      "text": "pETH.redeem() runs the patched redeemFresh() for the attacker's whole pETH balance (about 100 ETH worth)."
+    },
+    {
+      "contract": "0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7",
+      "file": "contracts/PToken/PToken.sol",
+      "line": 607,
+      "title": "Fix: the collateral is burned first",
+      "text": "The attacker's pETH balance is set to 0 (and totalSupply reduced) before any ETH leaves the market. From now on the Comptroller values the account without this collateral."
+    },
+    {
+      "contract": "0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7",
+      "file": "contracts/PToken/PToken.sol",
+      "line": 615,
+      "title": "Only now is the ETH sent",
+      "text": "doTransferOut() sends the 99.99 ETH to the attacker. The native-ETH send still calls the attacker's receive(), but there is no stale balance left to borrow against."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The reentrant borrows are refused",
+      "text": "receive() tries pUSDT.borrow(50,122 USDT) and pWBTC.borrow(0.755 WBTC) as before. borrowAllowed() now sees no pETH collateral and returns INSUFFICIENT_LIQUIDITY; both markets emit Failure(2, 2, 3) and send nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Nothing borrowed: the flash loan cannot be repaid",
+      "text": "The helper redeems its pETH and the ETH is wrapped back to WETH, but the attacker holds no USDT: its 30,000 USDT sits in pUSDT as collateral and the reentrant borrow was refused. When Aave pulls back 30,015 USDT, the transfer reverts with \"ERC20: transfer amount exceeds balance\" and the whole transaction rolls back. pUSDT keeps 20,122 USDT and pWBTC 0.755 WBTC."
+    }
+  ]
+}

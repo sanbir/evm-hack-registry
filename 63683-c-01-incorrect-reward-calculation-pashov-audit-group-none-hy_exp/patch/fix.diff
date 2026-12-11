@@ -1,0 +1,11 @@
+--- a/test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol
++++ b/test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol
+@@ -115,7 +115,7 @@
+     }
+ 
+     function _unstakeNFTs(address _sender, uint256[] calldata _tokenIds) internal {
+-        claimRewards(); // @> pays _claimRewards(msg.sender)=router, not the delegated _sender; user's accrued reward is then wiped below
++        _claimRewards(_sender); // FIX: pay the position owner `_sender`, not msg.sender (the router when unstaking through it)
+         // clear the user's position and reward checkpoint, and return the NFTs
+         rewards[_sender] = 0;
+         delete stakedTokens[_sender];

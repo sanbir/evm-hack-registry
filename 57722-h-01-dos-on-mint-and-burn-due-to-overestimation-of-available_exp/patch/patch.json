@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep one wei per range out of the balance the compound is sized from",
+  "summary": "`collectAndCalcCompound` now subtracts `rangeCount` wei from each token balance before computing mintable liquidity, as Burve shipped. 1 wei of dust leaves nothing to compound, so mint and burn no longer try to mint liquidity the balance cannot pay for.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/blob/61419ff42e43ee945e22a9ac3e1b743248b306b3/src/single/Burve.sol",
+    "note": "Pashov recommended having callers pass an off-chain computed liquidity that the contract checks. Burve instead fixed collectAndCalcCompound in the fixes-review commit 61419ff (listed in the report): before sizing the compound it subtracts distX96.length (one wei per range) from each collected balance, because each range's token amount is rounded up. The patch applies that change to the PoC's two balance reads. The PoC's _compound charged 1 wei of token0 per unit of liquidity (2^64 liquidity units per 1e18 tokens in its own formula), so it could not compound any residual above 2 wei even after the fix; the patched copy charges what the ranges cost, per range and rounded up, like Burve's real compound. Under that cost the original sizing still needs 2 wei for 1 wei of dust, so the DoS is removed by the sizing fix, not by the cost line."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57722-h-01-dos-on-mint-and-burn-due-to-overestimation-of-available.sol",
+      "patched": "patch/src/test/57722-h-01-dos-on-mint-and-burn-due-to-overestimation-of-available.sol"
+    }
+  ],
+  "test": "test/57722-h-01-dos-on-mint-and-burn-due-to-overestimation-of-available_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "overestimate 14",
+    "label": "Reverts with overestimate 14: 1 wei of dust sizes a compound of 0, not 14, so burn and mint stay open"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 96,
+    "occurrence": 4,
+    "title": "Fix: the 1 wei of dust is kept back for rounding",
+    "text": "collectAndCalcCompound subtracts rangeCount (2) from each residual before sizing the compound. The residual is 1 wei, so the usable balance is 0, nominal liquidity is 0 and mintNominalLiq is 0 instead of 14. A compound of 0 is skipped, so mint and burn have nothing to overdraw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Same run: a user mints 2e18 shares",
+      "text": "run() starts as before. There is no residual yet, so the compound in mint() is a no-op."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Attacker donates 1 wei dust",
+      "text": "1 wei of each token is sent to Burve without being deployed, so the residual is 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The compound is sized from the dust",
+      "text": "The run asks collectAndCalcCompound how much liquidity the 1 wei residual can mint. On the original code the answer was 14."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 96,
+      "occurrence": 4,
+      "title": "Fix: one wei per range is kept back",
+      "text": "bal0 = residual0() - rangeCount, floored at 0: 1 wei of dust leaves 0 to compound."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 107,
+      "occurrence": 2,
+      "title": "mintNominalLiq is 0, not 14",
+      "text": "Nominal liquidity is 0, so the compound mints nothing and burn/mint would have nothing to overdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "The overestimate never appears",
+      "text": "The run requires the overestimate of 14. It got 0, so require reverts with overestimate 14 and the run is rolled back before the burn and mint it would have blocked."
+    }
+  ]
+}

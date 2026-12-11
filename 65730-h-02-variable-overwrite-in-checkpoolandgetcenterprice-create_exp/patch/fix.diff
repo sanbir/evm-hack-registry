@@ -1,0 +1,15 @@
+--- a/test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol
++++ b/test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol
+@@ -22,10 +22,10 @@
+         spotStored = center;
+         center = twap;
+         overwritten = center;
+-        uint256 instant = center;
++        uint256 instant = spot; // FIX: the instant price comes from the spot, kept apart from the TWAP-overwritten center
+         instantStored = instant;
+         twapStored = twap;
+-        deviation = instant > twap ? instant - twap : twap - instant; // @> VULN: instant was derived from the overwritten center, so this is |twap - twap|
++        deviation = instant > twap ? instant - twap : twap - instant; // now |spot - twap|: the instant side is the untouched spot
+         lastDeviation = deviation;
+         accepted = deviation <= 10;
+         counted += 1;

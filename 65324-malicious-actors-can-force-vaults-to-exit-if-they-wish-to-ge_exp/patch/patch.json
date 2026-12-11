@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the vault factory register vaults",
+  "summary": "`registerVault()` becomes `registerVault(address vault)`, callable only by the `vaultFactory`, which creates each vault with its caller as owner; the trusted-codehash check moves to the vault being registered. Nobody can attach a vault to someone else's account any more, so `vaults[victim]` cannot be inflated and `redeemRewards` keeps fitting in a block.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/5e93ecbf02b2038d88cdafcd9eb99ed32872e38e",
+    "note": "Cyfrin recommended access control so that only the factory can register vaults; StatusL2 shipped exactly that in commit 5e93ecb (Cyfrin: Verified). The patch applies the StakeManager part verbatim: the vaultFactory variable, setVaultFactory, the onlyVaultFactory modifier and _onlyVaultFactory, and registerVault(address vault) with _onlyTrustedCodehash(vault.codehash). Deviations: setVaultFactory checks this model's single admin instead of DEFAULT_ADMIN_ROLE, and vaultFactory is appended after the last state variable instead of after rewardEndTime, to keep the storage layout. The commit also removed StakeVault.register(); here the vault double keeps it and sends the same registerVault() calldata through a one-function interface (IStakeManagerV1), because the patched manager no longer declares it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65324-malicious-actors-can-force-vaults-to-exit-if-they-wish-to-ge.sol",
+      "patched": "patch/src/test/65324-malicious-actors-can-force-vaults-to-exit-if-they-wish-to-ge.sol"
+    }
+  ],
+  "test": "test/65324-malicious-actors-can-force-vaults-to-exit-if-they-wish-to-ge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first vault self-registration: no vault is attached to the victim and no LOCKED-REWARD is minted"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 526,
+    "title": "Fix: vaults can no longer register themselves",
+    "text": "The honest vault's `register()` sends the same `registerVault()` call as in the vulnerable run, but the patched StakeManager only has `registerVault(address vault)`, callable by the `vaultFactory`. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. The attacker's 1,200 vaults would hit the same revert: only the factory, which sets each vault's owner to the account that created it, can add to `vaults[victim]`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 512,
+      "title": "Same attack: the manager is deployed",
+      "text": "`run()` starts exactly as in the vulnerable run and deploys the KARMA reward token and the (patched) StakeManager, with the Exploit as admin."
+    },
+    {
+      "contract": "exploit",
+      "line": 522,
+      "title": "The vault codehash is whitelisted",
+      "text": "The admin trusts the vault double's codehash, as before. In the fixed protocol this check alone no longer decides who may register: the caller must also be the vault factory."
+    },
+    {
+      "contract": "exploit",
+      "line": 526,
+      "title": "Fix: self-registration reverts",
+      "text": "The vault calls the old `registerVault()`, which the patched manager no longer exposes. The call reverts, `run()` reverts, no vault is attached to the victim and no LOCKED-REWARD is minted."
+    }
+  ]
+}

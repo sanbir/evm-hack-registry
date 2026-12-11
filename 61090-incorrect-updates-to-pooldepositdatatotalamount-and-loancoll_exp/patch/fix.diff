@@ -1,0 +1,11 @@
+--- a/test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol
++++ b/test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol
+@@ -110,7 +110,7 @@
+         loanStableRate; // unused in the reduction (kept for signature fidelity)
+ 
+         // ... other code ...
+-        pool.depositData.totalAmount -= principalPaid - interestPaid; // @> VULN: re-adds interest -> double-counts, inflating totalAmount beyond backing
++        pool.depositData.totalAmount -= principalPaid; // FIX: subtract only the principal; the paid interest stays with the depositors
+         // Recommended fix: pool.depositData.totalAmount -= principalPaid;   // subtract ONLY principal
+         // ... rest of the function
+     }

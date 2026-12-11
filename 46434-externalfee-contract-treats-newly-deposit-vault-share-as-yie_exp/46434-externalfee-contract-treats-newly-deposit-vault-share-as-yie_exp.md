@@ -74,6 +74,79 @@ The depositor loses 5 percent of the deposit on the same call that delivers it. 
 
 Do not count shares that just arrived as yield. Snapshot the balance before the transfer, or pull the tokens only after the strategy has recorded the baseline.
 
+## Fix
+
+**Pull the deposited shares only after the fee snapshot.** `depositShares()` no longer receives
+the shares before the fee logic runs. `_fees_deposited()` reads the strategy's balance first and
+then pulls the user's shares through a new internal `_connector_deposit()` helper, on both the fee
+and the zero-fee path. Storage layout and the external interface are unchanged. This is the order
+Balmy shipped: the strategy now pulls the tokens itself in its connector deposit step
+([earn-core PR 77](https://github.com/Balmy-protocol/earn-core/pull/77),
+[earn-periphery PR 133](https://github.com/Balmy-protocol/earn-periphery/pull/133)).
+
+```diff
+     function depositShares(uint256 depositAmount) external returns (uint256 credited) {
+-        require(shares.transferFrom(msg.sender, address(this), depositAmount), "pull"); // STORY2
++        // FIX: no transfer here any more; the strategy pulls the shares after its fee snapshot
+         uint256 assetsDeposited = _fees_deposited(address(shares), depositAmount);
+@@
+         if (performanceFeeBps == 0) {
+             lastBalance = 0;
+             isSet = false;
+-            return depositAmount;
++            return _connector_deposit(depositAmount);
+         }
+-        uint256 currentBalance = shares.balanceOf(address(this)); // STORY3 deposit already included
+-        uint256 performanceFee = _calculateFees(currentBalance, performanceFeeBps); // @> VULN: deposit counted as yield
+-        // FIX: snapshot the balance before the user's transfer, and fee only the increase above that
+-        assetsDeposited = depositAmount;
+-        lastBalance = currentBalance + assetsDeposited; // STORY5 also double-counts the deposit
++        uint256 currentBalance = shares.balanceOf(address(this)); // balance before the deposit arrives
++        uint256 performanceFee = _calculateFees(currentBalance, performanceFeeBps); // only growth above lastBalance is yield
++        // FIX: the user's shares are pulled only now, after the fee snapshot above
++        assetsDeposited = _connector_deposit(depositAmount);
++        lastBalance = currentBalance + assetsDeposited; // balance before + the deposit
+@@
++
++    /// The strategy pulls the deposit itself (Balmy's connector deposit step), after the fee snapshot.
++    function _connector_deposit(uint256 depositAmount) internal returns (uint256 assetsDeposited) {
++        require(shares.transferFrom(msg.sender, address(this), depositAmount), "pull");
++        assetsDeposited = depositAmount;
++    }
+```
+
+**Why it stops the exploit.** The overcharge needs the deposit to be inside `balanceOf` when
+`_calculateFees` runs. With the fix the snapshot reads 0, the fee is 0, and the 100,000 shares
+arrive afterwards. `lastBalance` becomes 0 + 100,000 instead of the double-counted 200,000. The
+depositor is credited 100,000, so the PoC's own `require(credited == 95_000 ether)` reverts with
+`credited` and the fee recipient receives 0 shares. Fees on real yield still apply.
+
+**Provenance.** Cantina's recommendation was to not count newly deposited vault shares as yield.
+Balmy's response changed the deposit flow so the strategy receives the tokens itself: PR 77 stops
+the vault sending the user's tokens to the strategy, and PR 133 moves `safeTransferFrom` into
+`ERC4626Connector._connector_deposit`, which runs after `ExternalFees` has read the balance. The
+PoC's strategy has no separate vault, so the patch moves its `transferFrom` from `depositShares()`
+into the equivalent helper.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol](patch/src/test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol);
+[test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie_patch.sol](test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_share_deposit_pays_five_percent_immediately` (control, original code) | PASS: 95,000 credited, 5,000 shares to the fee recipient |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `credited`; fee recipient 0, depositor keeps 100,000; the same deposit made directly is credited 100,000 with `lastBalance` 100,000 |
+| `test_patched_feeChargedOnYieldOnly` (fee still works) | PASS: deposits of 60,000 and 40,000 credited in full; after 10,000 of yield the next 50,000 deposit charges 500 (5% of the yield only) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the `_connector_deposit` call
+that pulls the shares after the fee has been computed.
+
 ## How to reproduce
 
 ```bash

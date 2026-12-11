@@ -1,0 +1,17 @@
+--- a/test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol
++++ b/test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol
+@@ -70,11 +70,11 @@
+     ) internal {
+         userWithdraw.withdrawAmount -= withdrawAmount;
+         userWithdraw.shares -= _shares;
+-        userWithdraw.isAcquired = false;
++        userWithdraw.isAcquired = userWithdraw.shares == 0 ? false : true; // FIX: stays true while shares remain
+         withdrawals[user].withdrawAmount = userWithdraw.withdrawAmount;
+         withdrawals[user].shares = userWithdraw.shares;
+-        // @> VULN: a partial withdrawal clears isAcquired even though shares remain
+-        withdrawals[user].isAcquired = false;
++        // FIX: store the computed flag; it is cleared only once every share is withdrawn
++        withdrawals[user].isAcquired = userWithdraw.isAcquired;
+         // FIX: set isAcquired false only when userWithdraw.shares == 0
+     }
+ }

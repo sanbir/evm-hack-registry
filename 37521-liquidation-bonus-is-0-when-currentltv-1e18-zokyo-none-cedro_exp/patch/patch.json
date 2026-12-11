@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Default the liquidation discount to liqMaxDiscount so LTV at or above 1e18 pays the max bonus",
+  "summary": "`discount` now starts at `config.liqMaxDiscount` instead of 0; below 1e18 LTV the existing formula still replaces it, capped as before. A liquidation at 1.2e18 LTV now seizes 1100 collateral for 1000 of debt, so the liquidator is paid the 100 bonus.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md",
+    "note": "Zokyo recommends assigning a discount for liquidations above 1e18 LTV but does not say which value. Cedro acknowledged the finding without a fix (the zero bonus is meant to avoid a toxic liquidation spiral, citing arXiv 2212.07306); the report lists no fix commit and no Cedro repository was found. The patch pays the configured cap, liqMaxDiscount, the value the PoC's own LiquidationManagerFixed control uses; it initialises discount to the cap rather than adding an else branch, which has the same effect and keeps every line number. The synthetic has no per-position collateral, so the seize is not capped by the borrower's collateral; a real deployment would cap it there too. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37521-liquidation-bonus-is-0-when-currentltv-1e18-zokyo-none-cedro.sol",
+      "patched": "patch/src/test/37521-liquidation-bonus-is-0-when-currentltv-1e18-zokyo-none-cedro.sol"
+    }
+  ],
+  "test": "test/37521-liquidation-bonus-is-0-when-currentltv-1e18-zokyo-none-cedro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "discount",
+    "label": "Reverts with discount: the manager now applies the 0.1e18 max discount, so the run's check for a zero bonus fails and nothing is liquidated without the bonus"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 54,
+    "title": "Fix: the stored discount is the 0.1e18 max, not 0",
+    "text": "currentLTV is 1.2e18, so the formula branch is skipped as before. discount now starts at config.liqMaxDiscount (line 46; the optimizer folds that read into this step), so lastDiscount stores 0.1e18 instead of the 0 the vulnerable code left."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same call: liquidate at 120 percent LTV",
+      "text": "run() starts as before. The debt is 1000, liqMaxDiscount is 10 percent and currentLTV is 1.2e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "The under-1e18 branch is skipped (unchanged)",
+      "text": "currentLTV < 1e18 is false at 1.2e18, so the formula 1e36 / currentLTV - 0.999e18 does not run. discount keeps its new default, liqMaxDiscount."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "Fix: the stored discount is 0.1e18",
+      "text": "lastDiscount is the liqMaxDiscount default, 0.1e18. In the vulnerable code it was 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "Seized collateral is 1100",
+      "text": "1000 times (1e18 + 0.1e18) divided by 1e18 is 1100. The 100 bonus is included."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "1100 collateral is transferred",
+      "text": "The liquidator receives the debt amount plus the 10 percent bonus."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The zero-bonus check fails",
+      "text": "The run reads the stored discount, 0.1e18, and requires it to be 0. require(discount == 0) reverts with discount and the whole run is rolled back."
+    }
+  ]
+}

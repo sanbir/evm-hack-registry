@@ -276,6 +276,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the reserve product in the K check by 10000\*\*2, the same scale as the adjusted balances.**
+`swap()` already multiplies each balance by `10000` (the 0.1% fee is `amountIn * 10` out of
+`10000`), so the reserve product on the right of the inequality must be multiplied by `10000**2`,
+not Uniswap's `1000**2`. That one constant is the whole patch: the fee, the storage layout and the
+interface stay as they are.
+
+```diff
+         { // scope for reserve{0,1}Adjusted, avoids stack too deep errors
+         uint balance0Adjusted = balance0.mul(10000).sub(amount0In.mul(10));
+         uint balance1Adjusted = balance1.mul(10000).sub(amount1In.mul(10));
+-        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(1000**2), 'SwaposV2: K');
++        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(10000**2), 'SwaposV2: K');
+         }
+```
+
+**Why it stops the exploit.** The attack pays 10 wei of WETH and asks for 142,658.16 SWP, leaving
+the pair 3,000 SWP. The old check compared a product scaled by 10⁸ (about 4.00e49) with one scaled
+by 10⁶ (about 1.94e49) and passed with ~2.06× headroom. With both sides scaled by 10⁸ the right side
+becomes about 1.94e51, so the left side is about 2.06% of it and `swap()` reverts with `SwaposV2: K`.
+The revert also undoes the optimistic transfer: the pair keeps its 145,658.161144708222114663 SWP,
+its reserves are unchanged and the attacker ends with no SWP. The products stay far below `2**256`
+(a `uint112` reserve squared times 10⁸ is under 2²⁵²), so the larger constant cannot overflow.
+
+**Provenance.** Beosin's alert ([BeosinAlert](https://twitter.com/BeosinAlert/status/1647552192243728385))
+names the cause as a "judgment error in the k-value"; no Swapos post-mortem, fix commit or patched
+redeploy was found. The code fix is ours: remediation item 1 above in its 10 bps form (keep
+`10000`/`10` on the balances and use `10000**2` on the reserves), which keeps the 0.1% fee the
+balance side already encodes instead of switching the pair to Uniswap's 0.3%. (The K-check
+magnitudes quoted earlier on this page, 4.00e52 and 1.94e52, are 10³ too large; recomputed from the
+fork-block reserves they are 4.00e49 and 1.94e49. The ratio, and so the conclusion, is the same.)
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SwaposV2Pair.sol](patch/src/contracts/SwaposV2Pair.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.16, optimizer off) and
+etched over the live pair at the fork block
+([patch/runtime/](patch/runtime/0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f.hex)).
+[test/Swapos_patch.sol](test/Swapos_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-04-Swapos_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSwp` (control, original code) | PASS: pair SWP 145,658.161144708222114663 → 3,000; attacker takes 142,658.161144708222114663 SWP for 10 wei of WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SwaposV2: K`; pair keeps 145,658.161144708222114663 SWP and its WETH, reserves unchanged, attacker 0 SWP |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: a 1 WETH → SWP swap quoted at the 0.1% fee pays out 1,082.799034944077001137 SWP and does not lower `reserve0·reserve1`; a fee-free quote reverts with `SwaposV2: K` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the corrected `require`, where the
+swap now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project:

@@ -1,0 +1,15 @@
+--- a/test/57714-h-02-user-funds-burned-with-no-eth-returned-due-to-missing-w.sol
++++ b/test/57714-h-02-user-funds-burned-with-no-eth-returned-due-to-missing-w.sol
+@@ -84,9 +84,9 @@
+             if (_validatorId != 0) {
+                 amountUnstaked += remainingToUnstake;
+                 plume.release(address(this), remainingToUnstake);
+-                uint256 returned = amountUnstaked;
+-                // @> VULN: return amountUnstaked before withdrawalRequests[msg.sender] is written
+-                return returned;
++                // FIX: no early return. The validator path falls through to the
++                // withdrawalRequests write below, so withdraw() can pay what was
++                // unstaked (Mystic's remediation commit bde77bc removed this return).
+             }
+         }
+         withdrawalRequests[msg.sender] = WithdrawalRequest({amount: amountUnstaked, timestamp: block.timestamp});

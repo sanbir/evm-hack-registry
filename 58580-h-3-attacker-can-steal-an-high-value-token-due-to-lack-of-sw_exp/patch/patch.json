@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the deposited token to be the target token when swapData is empty",
+  "summary": "On the no-swap path `_doMixSwap` now requires `toToken == zrc20` before returning the input amount, the check DODO shipped in PR #33. Paying out 1:1 without a swap is only allowed when the token in is the token out, so depositing AVAX.Z with an ETH.ARB.Z target reverts and the gateway keeps its inventory.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Skyewwww/omni-chain-contracts/pull/33",
+    "note": "Sherlock lists PR #33 (commit 727f3c0 'fix validate swap token and amount') as the fix. In GatewayTransferNative.onCall and withdrawToNativeChain it adds `require(zrc20 == decoded.targetZRC20, \"INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH\")` on the empty-swapData branch, which matches the finding's recommended mitigation. The reduction keeps the empty-swapData branch inside _doMixSwap, so the same check (same revert string) goes there, with targetZRC20 passed in as toToken. The PR's other changes (checking params.fromToken/toToken/fromTokenAmount on the swap path, the same fix in GatewayCrossChain and GatewaySend) touch code this reduction does not model and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58580-h-3-attacker-can-steal-an-high-value-token-due-to-lack-of-sw.sol",
+      "patched": "patch/src/test/58580-h-3-attacker-can-steal-an-high-value-token-due-to-lack-of-sw.sol"
+    }
+  ],
+  "test": "test/58580-h-3-attacker-can-steal-an-high-value-token-due-to-lack-of-sw_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH",
+    "maxProfitWei": "0",
+    "label": "Reverts with INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH: the receiver gets no ETH.ARB.Z and the gateway keeps all 2000"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 95,
+    "title": "Fix: no swap means the tokens must match",
+    "text": "swapData is empty, so _doMixSwap takes the no-swap path. It now checks that the deposited token (AVAX.Z) is the withdrawal target (ETH.ARB.Z) before returning the amount 1:1. They differ, so it reverts with INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH. The revert also undoes the 100 AVAX.Z deposit, and no ETH.ARB.Z is withdrawn."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: approve cheap AVAX.Z",
+      "text": "run() starts exactly as before: the attacker approves 100 AVAX.Z to the gateway."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "withdrawToNativeChain with empty swapData",
+      "text": "Deposit 100 AVAX.Z, target ETH.ARB.Z, swapData = \"\". The attacker still hopes for the early return."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 84,
+      "title": "The deposit is pulled in (unchanged)",
+      "text": "The gateway takes the 100 AVAX.Z as before, then calls _doMixSwap with target ETH.ARB.Z."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 95,
+      "title": "Fix: the token check reverts",
+      "text": "With no swap, the input token must be the target token. AVAX.Z is not ETH.ARB.Z, so the call reverts with INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH. Nothing is withdrawn; the gateway keeps all 2000 ETH.ARB.Z and the AVAX.Z deposit is rolled back."
+    }
+  ]
+}

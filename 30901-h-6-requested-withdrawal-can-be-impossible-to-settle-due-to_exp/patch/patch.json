@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value the epoch's withdrawals in shares at settlement, not at request time",
+  "summary": "requestWithdrawal() now records the amount being redeemed (`assetsOwedCurrentEpoch`) and rebalance() converts it to strategy shares at the current rate, the same rate the deposit pool uses for `sharesSent`. A rate rise between request and settlement then shrinks both sides equally, so the pool's idle balance still covers the claim and settlement no longer reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-02-rio-network-core-protocol-judging/issues/109",
+    "note": "Rio fixed this in rio-org/rio-sherlock-audit#13 (a private repo); the Lead Senior Watson's fix review on issue #109 describes it: \"The share value is now computed only at the time of rebalance\". In Rio's published code (rio-org/rio-monorepo, packages/protocol/contracts/restaking/RioLRTCoordinator.sol) requestWithdrawal() queues the restaking-token amount and _processUserWithdrawalsForCurrentEpoch() computes `epochShareValue = convertToSharesFromRestakingTokens(asset, amountOutstanding)` before calling transferMaxAssetsForShares(). The PoC's reduced model has no restaking token (requestWithdrawal takes an asset amount), so the patch records that asset amount and values it at rebalance time. `sharesOwedCurrentEpoch` stays readable as a view computed at the current rate; the storage slot keeps its position and type."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol",
+      "patched": "patch/src/test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol"
+    }
+  ],
+  "test": "test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: settlement should be stuck",
+    "label": "Settlement succeeds, so run() fails its own check: Bob's 100e18 withdrawal is paid from the pool"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 204,
+    "title": "Fix: the claim is valued in shares at the settlement-time rate",
+    "text": "rebalance() converts the recorded 100e18 redeemed amount to shares now, after the donation, instead of reusing the 100e18 shares locked in at request time. At the appreciated rate the claim is worth the same small number of shares as the pool's 100e18 idle balance, so the pool covers it in full and `sharesRemaining` is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "Same attack: Bob deposits 100e18 (idle) and requests its withdrawal",
+      "text": "run() starts exactly as before. The exchange rate is 1:1, so requestWithdrawal() still returns 100e18 shares."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 196,
+      "title": "The request is recorded as an amount, not a share count",
+      "text": "The patched requestWithdrawal() adds the redeemed 100e18 to `assetsOwedCurrentEpoch`. No share count is locked in at the request-time rate."
+    },
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "The strategy's exchange rate appreciates via a donation",
+      "text": "10,000e18 is donated into the strategy, as in the vulnerable run. The pool still holds the full 100e18."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 204,
+      "title": "Fix: the claim is valued at the settlement-time rate",
+      "text": "rebalance() converts the 100e18 claim to shares at the new rate. transferMaxAssetsForShares() values the pool's 100e18 at the same rate, so the pool can cover every share requested."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 211,
+      "title": "The epoch settles from the deposit pool",
+      "text": "`sharesRemaining` is 0: the operators' 5e18 shares are not touched, nothing reverts, and the epoch's claim is cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 295,
+      "title": "The exploit's harm check fails",
+      "text": "run() expected rebalance() to revert. It did not, so `require(settlementReverted, ...)` reverts with \"harm not demonstrated: settlement should be stuck\". In the forge test the same steps settle Bob's withdrawal and leave the pool with 877 wei of rounding dust."
+    }
+  ]
+}

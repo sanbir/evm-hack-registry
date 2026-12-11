@@ -201,6 +201,66 @@ The EVM Playground pins each step to the exact executed source line in the verba
 
 ---
 
+## Fix
+
+**Size the LP-bond mint at the swap's execution price, not the pre-trade spot quote.**
+`stake()` now keeps the amounts its own USDT→FOX swap returns and caps `stakeAmount` at
+twice the FOX that half the deposit actually bought, which is the whole deposit valued at
+the price the swap executed at. The pre-trade quote stays as an upper bound (and keeps the
+caller's `_swapPrice` slippage check working). Nothing else changes: same storage layout,
+same interface, `Treasury.lpBonds` untouched.
+
+```diff
+-        uint256 stakeAmount = _usdtAmount * 1e18 / swapPrice; // @> VULN: mint sized from the PRE-trade spot quote — the swap below empties the FOX side, but stakeAmount (and the 3% liquid inviter FOX) is already frozen at the old price
+-
+-        PancakeRouter(swapRouter).swapExactTokensForTokens(_usdtAmount / 2, 0, usdtToFoxPath, address(this), block.timestamp);
++        uint256 stakeAmount = _usdtAmount * 1e18 / swapPrice; // pre-trade spot quote: only an upper bound now, capped below by what the swap actually buys
++        uint256[] memory bought = PancakeRouter(swapRouter).swapExactTokensForTokens(_usdtAmount / 2, 0, usdtToFoxPath, address(this), block.timestamp);
++        if (bought[1] * 2 < stakeAmount) stakeAmount = bought[1] * 2; // FIX: value the deposit at the swap's execution price (half the USDT bought bought[1] FOX), never at the pre-trade quote
+ 
+         uint256 usdtBalance = IERC20(usdtToken).balanceOf(address(this));
+```
+
+**Why it stops the exploit.** The attack needs the mint, and with it the 3% liquid inviter
+reward, to be sized at the old 5.60 USDT/FOX quote while the deposit's own swap empties the
+pair. On the vulnerable code 450M USDT mints 80,302,470 FOX and 2,409,074 inviter FOX, which
+sell back for 450,519,604 USDT (+519,604). With the fix, the 225M USDT swap returns only
+489,958 FOX, so `stakeAmount` is 979,916 FOX and the inviter gets 29,397 FOX. Selling that
+returns 320,584,640 USDT for the 450M deposit, a loss of 129,415,360 USDT, so the PoC's
+`require(usdtAfter > usdtBefore, "no profit")` reverts and the whole attack rolls back: the
+pair keeps its 2,786,697 USDT / 496,042 FOX and no FOX is minted.
+
+**Provenance.** No protocol fix, patched redeploy or official post-mortem was found (the
+web-search budget for this run ran out early, so the search was limited). The
+[DeFiHackLabs PR #1209](https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1209) analysis names
+the cause, as does the SlowMist alert above: `_stakeAmount` is fixed from a Pancake spot quote
+before `stake()`'s own swap moves the pair and is never recomputed from the assets actually
+deposited. The code change is ours and follows the second Remediation bullet ("mint from
+execution"). It removes the mispricing; the liquid same-transaction inviter reward and the
+spot-read quote remain, so the other Remediation bullets are still sensible defence in depth.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/2026-08-FoxMarket.sol](patch/src/test/2026-08-FoxMarket.sol);
+[test/2026-08-FoxMarket_patch.sol](test/2026-08-FoxMarket_patch.sol) runs the same `Exploit`
+against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_spotPricedLpBond_drainsPair` (control, original code) | PASS: 2,409,074 inviter FOX, net profit 519,604.19 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no profit`; pair reserves, FOX supply and the attacker's 450M unchanged |
+| `test_patched_attackLosesMoney` (same deposit and dump, no profit check) | PASS: 29,397 inviter FOX sell for 320,584,640 USDT, a 129,415,360 USDT loss |
+| `test_patched_honestStakeMintsAtExecutionPrice` (functionality) | PASS: a 10,000 USDT stake mints 1,772.41 FOX (quote 1,784.50, 0.7% less: two 0.25% fees and the buy's price impact), inviter gets 3%, LP burned, stake recorded |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the new line that caps
+`stakeAmount` at what the swap bought.
+
+---
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

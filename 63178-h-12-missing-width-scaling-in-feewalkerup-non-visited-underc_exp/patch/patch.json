@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Multiply the compounding liquidity by the node width on the non-visited path",
+  "summary": "`FeeWalker.up` now computes `compoundingLiq = (mLiq - ncLiq) * width` on the non-visited path, the same formula the visited path uses. The per-column maker rate is per column-liquidity, so the width-8 node's compounding makers are credited the full 8 ether instead of 1/8 of it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/0aa5fe3981237197e8ee602ccee46a0eb91933b9",
+    "note": "Ammplify's fix commit 0aa5fe3 (\"Fix issue with not multiplying compounding liq by width when computing compounding fees for non-visited nodes\") changes exactly this line to `uint256(node.liq.mLiq - node.liq.ncLiq) * key.width()`, as the Sherlock finding recommends. The patch applies that line to the PoC's verbatim block, with `width` standing for `key.width()`, and updates the two comments that called the width unused. A later Ammplify commit (22aec3b, \"Use un-widthed liquidity when working with rates\") reworked the rate units across the fee walker; that redesign is not part of this minimal patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63178-h-12-missing-width-scaling-in-feewalkerup-non-visited-underc.sol",
+      "patched": "patch/src/test/63178-h-12-missing-width-scaling-in-feewalkerup-non-visited-underc.sol"
+    }
+  ],
+  "test": "test/63178-h-12-missing-width-scaling-in-feewalkerup-non-visited-underc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not 1/width under-credit",
+    "label": "Reverts with not 1/width under-credit: the walker credits the full 8 ether, nothing is stranded and no LOST-FEE is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 100,
+    "title": "Fix: the compounding liquidity is multiplied by the width",
+    "text": "compoundingLiq is now (mLiq - ncLiq) * width = (1200 - 200) * 8 = 8000, the same quantity the visited path uses. The maker rate (0.001 per unit of column-liquidity) times 8000 credits 8 ether to xCFees and yCFees, not the 1 ether the vulnerable line credited."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Same run: walk the width-8 node",
+      "text": "run() starts as before: one width-8 node with mLiq 1200 and ncLiq 200 is charged through FeeWalker.up's non-visited path at a maker rate of 0.001 per unit of column-liquidity."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "Per-liquidity maker rate accrues (unchanged)",
+      "text": "The per-liquidity fee accumulators are updated exactly as before; the fix does not touch them."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "title": "Fix: compoundingLiq includes the width",
+      "text": "compoundingLiq = (1200 - 200) * 8 = 8000 instead of 1000, the same units as the per-column rate and the same formula as the visited path."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 107,
+      "title": "The full 8 ether is credited",
+      "text": "xCFees and yCFees each receive 8000 * 0.001 = 8 ether, the whole compounding fee the node's makers earned, instead of 1 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "The under-credit never appears",
+      "text": "The walker returns the node with the full 8 ether credited, equal to the width-scaled reference. The run then requires the credit to be 1/8 of the earned fee; it is not, so require reverts with not 1/width under-credit and the run is rolled back: no fee is stranded in the pool and the sink holds 0 LOST-FEE."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/test/36914-h-02-incorrectly-assigned-decimal1-parameter-upon-decoding-c.sol
++++ b/test/36914-h-02-incorrectly-assigned-decimal1-parameter-upon-decoding-c.sol
+@@ -28,7 +28,7 @@
+         if (decimal0 == 0) {
+             decimal0 = 18;
+         }
+-        if (decimal0 == 0) { // @> VULN: checks decimal0 instead of decimal1 — so decimal1=0 is never coerced to 18
++        if (decimal1 == 0) { // FIX: check decimal1 itself, so decimal1=0 is coerced to 18 (Basin commit 0143ccf)
+             decimal1 = 18;
+         }
+         // FIX: if (decimal1 == 0) { decimal1 = 18; }

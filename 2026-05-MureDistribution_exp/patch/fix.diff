@@ -1,0 +1,35 @@
+--- a/src/MureDistribution.sol
++++ b/src/MureDistribution.sol
+@@ -37,6 +37,7 @@
+     struct MureDistributionStorage {
+         mapping(bytes32 => DistributionHistory) distributions;
+         mapping(address => uint24) nonces;
++        address signer; // added with patch
+     }
+ 
+     /**
+@@ -86,6 +87,11 @@
+         _grantRole(DISTRIBUTION_ADMIN_ROLE, owner);
+     }
+ 
++    function reinitialize(address signer) external reinitializer(2) {
++        MureDistributionStorage storage $ = _getDistributionStorage();
++        $.signer = signer;
++    }
++
+     /**
+      * @dev See {IERC165-supportsInterface}.
+      */
+@@ -164,10 +170,9 @@
+         distributable(distribution)
+         nonReentrant
+     {
+-        PoolMetadata source = PoolMetadata(distribution.source);
+-        PoolState memory poolState = source.poolState(distribution.poolName);
++        MureDistributionStorage storage $ = _getDistributionStorage();
+ 
+-        _verifySignature(distribution, poolState.signer, to, signature);
++        _verifySignature(distribution, $.signer, to, signature);
+ 
+         _transferAssets(distribution, to);
+ 

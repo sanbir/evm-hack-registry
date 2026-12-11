@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Verify the delegatecall result against the target instead of trusting the success flag",
+  "summary": "The wallet's `functionDelegateCallUnverified` is replaced by a verified `functionDelegateCall`: a delegatecall that succeeds with empty returndata is accepted only if `target.code.length > 0`. A top-up sent to the codeless HyVM address now reverts instead of being recorded as a success, so Bob's failed save is visible and the position is not liquidated in the same run.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2023-02-nestedfinance-smartcontracts-securityreview.pdf",
+    "note": "Trail of Bits' fix review marks TOB-NESTED-2 'Partially resolved in PR #102' (NestedFi/nested-core-tetris, private repo): Nested removed functionDelegateCallUnverified and used the verified functionDelegateCall for calls to the HyVM; Proxy.huff kept its unchecked call. The fixed CallHelper source is not public, so the check is written in the form of OpenZeppelin's verifyCallResultFromTarget, which the helper's own comment names as the step it skipped (same condition and message). The patch renames the helper and adds that one check in place; the wallet's storage layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29664-lack-of-contract-existence-checks-on-low-level-calls-trailof.sol",
+      "patched": "patch/src/test/29664-lack-of-contract-existence-checks-on-low-level-calls-trailof.sol"
+    }
+  ],
+  "test": "test/29664-lack-of-contract-existence-checks-on-low-level-calls-trailof_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Address: call to non-contract",
+    "label": "Reverts with Address: call to non-contract: no false success, no liquidation, the wallet keeps its 1000 NEST"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 46,
+    "title": "Fix: an empty success from a codeless target is rejected",
+    "text": "After the delegatecall the helper checks the result against the target: the call succeeded and returned nothing, so it requires target.code.length > 0. 0xBEEF has no code, so execute() reverts with Address: call to non-contract instead of returning normally and setting lastSuccess."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same attack: the wallet executes the top-up payload",
+      "text": "run() sends topUp(500) to the HyVM address exactly as before. That account still has no code, the end state after the HyVM is destroyed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "The delegatecall still reports success",
+      "text": "The EVM behaves as before: a delegatecall to an account with no code returns success and empty returndata, and no top-up logic runs. Collateral is still 1000 against the 1500 required."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "Fix: the helper checks that code ran",
+      "text": "Success with empty returndata is accepted only if the target has code. 0xBEEF has none, so the call reverts with Address: call to non-contract. lastSuccess is never set and the run unwinds before liquidate(): the wallet keeps its 1000 NEST and the liquidator gets nothing."
+    }
+  ]
+}

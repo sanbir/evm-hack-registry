@@ -1,0 +1,13 @@
+--- a/test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol
++++ b/test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol
+@@ -122,8 +122,8 @@
+             if (genesisBal != 0) {
+                 delete genesisBalance[msg.sender];
+                 genesisCircSupply -= genesisBal;
+-                // ----> vulnerable line (should be supplySource)
+-                collateralSource.transferFunds(payable(msg.sender), genesisBal); // @> VULN: refunds genesis via collateralSource (ETH) not supplySource (ERC20)
++                // ----> fixed line: the genesis refund goes back in the supply asset
++                supplySource.transferFunds(payable(msg.sender), genesisBal); // FIX: refunds genesis via supplySource (ERC20), as preRelease does
+                 // FIX: supplySource.transferFunds(payable(msg.sender), genesisBal);
+             }
+ 

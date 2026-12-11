@@ -1,0 +1,11 @@
+--- a/contracts/modules/EToken.sol
++++ b/contracts/modules/EToken.sol
+@@ -376,6 +376,8 @@
+ 
+         emit Withdraw(assetCache.underlying, account, amount);
+         emitViaProxy_Transfer(proxyAddr, account, address(0), amount);
++
++        checkLiquidity(account);
+ 
+         logAssetStatus(assetCache);
+     }

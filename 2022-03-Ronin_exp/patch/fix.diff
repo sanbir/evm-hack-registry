@@ -1,0 +1,18 @@
+--- a/MainchainValidator.sol
++++ b/MainchainValidator.sol
+@@ -159,9 +159,14 @@
+     view
+     returns (bool)
+   {
+-    return _voteCount.mul(denom) >= num.mul(validatorCount);
++    return _voteCount.mul(denom) >= num.mul(validatorCount)
++      && _voteCount.mul(MIN_QUORUM_DENOMINATOR) >= MIN_QUORUM_NUMERATOR.mul(validatorCount);
+   }
+ 
++  // Quorum floor: at least 8 of every 9 validators must sign, whatever num/denom are set to.
++  uint256 constant MIN_QUORUM_NUMERATOR = 8;
++  uint256 constant MIN_QUORUM_DENOMINATOR = 9;
++
+   function _addValidator(uint256 _id, address _validator)
+     internal
+   {

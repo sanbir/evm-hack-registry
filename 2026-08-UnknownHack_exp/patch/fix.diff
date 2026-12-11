@@ -1,0 +1,49 @@
+--- a/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol
++++ b/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol
+@@ -21,6 +21,9 @@
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
++        if (!_isCallTargetAllowed(target)) {
++            revert CallTargetNotAllowed();
++        }
+ 
+         _approveFor(_msgSender(), target, amount);
+ 
+@@ -42,6 +45,9 @@
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
++        if (!_isCallTargetAllowed(target)) {
++            revert CallTargetNotAllowed();
++        }
+ 
+         if (amount > 0) {
+             _addAllowanceIfNeeded(_msgSender(), target, amount);
+@@ -55,4 +61,13 @@
+ 
+         return returnData;
+     }
++
++    /// @notice Error for a call target that the token must never call as itself
++    error CallTargetNotAllowed();
++
++    /// @dev Whether approveAndCall / paidCall may call `target` with this contract as msg.sender.
++    /// Override to exclude contracts that authorize this token by msg.sender (e.g. a LayerZero endpoint).
++    function _isCallTargetAllowed(address /*target*/) internal view virtual returns (bool) {
++        return true;
++    }
+ }
+--- a/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol
++++ b/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol
+@@ -123,4 +123,10 @@
+     function _msgData() internal view override(ERC2771Handler, Context) returns (bytes calldata) {
+         return ERC2771Handler._msgData();
+     }
++
++    /// @dev approveAndCall / paidCall must never call the LayerZero endpoint: the endpoint authorizes
++    /// this OApp by msg.sender (setDelegate, setConfig, send, ...), so a call from here acts as the OApp.
++    function _isCallTargetAllowed(address target) internal view override returns (bool) {
++        return target != address(endpoint);
++    }
+ }

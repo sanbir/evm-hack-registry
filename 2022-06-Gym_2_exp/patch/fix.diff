@@ -1,0 +1,11 @@
+--- a/contracts/GymSinglePool.sol
++++ b/contracts/GymSinglePool.sol
+@@ -288,7 +288,7 @@
+         uint8 _periodId,
+         bool isUnlocked,
+         address _from
+-    ) external  {
++    ) external onlyBank {
+         require(isPoolActive,'Contract is not running yet');
+         _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+     }

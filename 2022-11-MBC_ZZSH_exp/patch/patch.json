@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the token owner call swapAndLiquifyStepv1()",
+  "summary": "`swapAndLiquifyStepv1()` in both MBC and ZZSH now starts with `require(_tokenOwner == msg.sender)`, the check the contracts already use in `rescueToken()`. An outsider can no longer choose the moment the contract's own USDT and token balances are added to the pair, so the buy, inject, sell sandwich reverts at the inject step.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2022/221129_MBC",
+    "note": "The incident analyses (Ancilia https://twitter.com/AnciliaInc/status/1597742575623888896, CertiK Alert https://twitter.com/CertiKAlert/status/1597639717096460288, DeFiHackAnalysis 221129_MBC) name the cause: swapAndLiquifyStepv1() is public with no access control, so anyone can make the token add its own balances as liquidity at a moment of their choosing. No fix commit or fixed redeploy of MBC or ZZSH was found; the code fix is ours. The write-up's Remediation suggests onlyOwner, but at the exploit block both tokens' Ownable owner was already 0x...dEaD (read from a BSC archive node), so onlyOwner would disable the function for everyone. The patch uses the contracts' other privileged account instead, _tokenOwner (the LP recipient, already checked the same way in rescueToken()), which keeps the function usable by the team."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4e87880a72f6896e7e0a635a5838ffc89b13bd17",
+      "chainId": 56,
+      "contractName": "MBC",
+      "files": ["MBC.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0xee04a3f9795897fd74b7f04bb299ba25521606e6",
+      "chainId": 56,
+      "contractName": "ZZSH",
+      "files": ["ZZSH.sol"]
+    }
+  ],
+  "test": "test/MBC_ZZSH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the token-owner check: the flash loan unwinds, no USDT is gained, and the MBC contract keeps its 8,910.12 fee USDT"
+  },
+  "fix": {
+    "contract": "0x4e87880a72f6896e7e0a635a5838ffc89b13bd17",
+    "file": "MBC.sol",
+    "line": 1260,
+    "title": "Fix: only the token owner may fold the fees into the pool",
+    "text": "swapAndLiquifyStepv1() now requires msg.sender to be _tokenOwner. The exploit contract is not, so the call reverts before any USDT reaches the pair. The revert unwinds the buy and the DODO flash loan with it, so the attacker never gets to sell into a deepened reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: flash-loan DODO's USDT",
+      "text": "run() borrows the DODO pool's whole USDT balance exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Buy MBC as before",
+      "text": "The exploit sends 150,000 USDT to the MBC/USDT pair and swaps out MBC. Trading is untouched by the fix, so the buy goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Call swapAndLiquifyStepv1()",
+      "text": "The exploit tries to make MBC add its own 8,910.12 USDT and its MBC balance to the pair at the price it just pushed up."
+    },
+    {
+      "contract": "0x4e87880a72f6896e7e0a635a5838ffc89b13bd17",
+      "file": "MBC.sol",
+      "line": 1260,
+      "title": "Fix: the token-owner check rejects the caller",
+      "text": "require(_tokenOwner == msg.sender) fails: the exploit contract is not MBC's token owner. The revert propagates through the flash-loan callback, so the buy, the loan and everything after are rolled back and the attacker gains nothing."
+    }
+  ]
+}

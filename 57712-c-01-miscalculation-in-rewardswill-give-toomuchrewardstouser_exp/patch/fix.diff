@@ -1,0 +1,17 @@
+--- a/test/57712-c-01-miscalculation-in-rewardswill-give-toomuchrewardstouser.sol
++++ b/test/57712-c-01-miscalculation-in-rewardswill-give-toomuchrewardstouser.sol
+@@ -74,12 +74,12 @@
+ 
+     function syncRewards() external {
+         uint256 yieldEth = yieldToken.balanceOf(address(this));
+-        uint256 nextRewards = yieldEth - lastRewardAmount;
++        uint256 nextRewards = yieldEth - accountedRewards; // FIX: subtract the cumulative total already booked
+         accountedRewards += nextRewards;
+         if (totalShares > 0 && nextRewards > 0) {
+             accPerShare += nextRewards * 1e18 / totalShares;
+         }
+-        // @> VULN: lastRewardAmount stores the cycle delta, not cumulative yieldEth
++        // lastRewardAmount is the last cycle's reward only; it is no longer the baseline
+         lastRewardAmount = nextRewards;
+     }
+ 

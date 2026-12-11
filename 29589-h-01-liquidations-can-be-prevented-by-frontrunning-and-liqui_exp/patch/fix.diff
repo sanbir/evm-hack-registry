@@ -1,0 +1,35 @@
+--- a/test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol
++++ b/test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol
+@@ -104,23 +104,15 @@
+         uint debtAmtCurrent = MockLendingPool(_pool).debtShareToAmtCurrent(currDebtShares);
+         PosBorrExtraInfo storage extraInfo = borrExtraInfos[_posId][_pool];
+         // update interest accrued since last update
+-        // NOTE: debtAmtCurrent is always >= lastDebtAmt
+-        extraInfo.totalInterest += uint128(debtAmtCurrent - extraInfo.lastDebtAmt);
+-        // @> VULN: assumes debtAmtCurrent (this position's shares valued at the
+-        // pool's LIVE ratio) never drops below the lastDebtAmt snapshot taken in
+-        // a previous call. A prior partial repay/liquidation on this SAME
+-        // position moves the pool's totalDebt/totalDebtShares ratio (round-UP
+-        // repayment math), so the NEXT call's debtAmtCurrent for the (now
+-        // smaller) remaining shares can be 1 wei LESS than the snapshot ->
+-        // underflow -> revert. This blocks every future call to
+-        // updatePosDebtShares for the position (repay, borrow, AND liquidate),
+-        // letting the borrower dodge a real liquidation by front-running it
+-        // with a trivial 1-share self-liquidation.
+-        // FIX (INIT team's own mitigation): only add interest when
+-        // debtAmtCurrent > extraInfo.lastDebtAmt, i.e.
+-        //   if (debtAmtCurrent > extraInfo.lastDebtAmt) {
+-        //       extraInfo.totalInterest += (debtAmtCurrent - extraInfo.lastDebtAmt).toUint128();
+-        //   }
++        // FIX (INIT shipped this): a partial repay can leave debtAmtCurrent 1 wei below
++        // lastDebtAmt, so interest is only added when the debt actually grew.
++        if (debtAmtCurrent > extraInfo.lastDebtAmt) {
++            uint128 interest;
++            unchecked {
++                interest = uint128(debtAmtCurrent - extraInfo.lastDebtAmt);
++            }
++            extraInfo.totalInterest += interest;
++        }
+         uint newDebtShares = uint(int(currDebtShares) + _deltaShares);
+         uint newDebtAmt = MockLendingPool(_pool).totalDebtShares() > 0
+             ? MockLendingPool(_pool).debtShareToAmtStored(newDebtShares)

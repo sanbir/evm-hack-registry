@@ -1,0 +1,41 @@
+--- a/test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol
++++ b/test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol
+@@ -39,12 +39,24 @@
+ 
+ contract BandoFulfillableV1 {
+     uint256 public received;
++    address public _manager = msg.sender;
++    mapping(uint256 => uint256) public _accumulatedFees;
+ 
+     function deposit(uint256 serviceID, FulFillmentRequest calldata request) external payable {
+         require(serviceID != 0, "Service ID is invalid");
+-        require(msg.value == request.weiAmount, "escrow funded with weiAmount");
++        require(msg.value >= request.weiAmount, "escrow funded with weiAmount");
+         received += msg.value;
++        _accumulatedFees[serviceID] += msg.value - request.weiAmount; // FIX: the service fee is booked
+     }
++
++    function withdrawAccumulatedFees(uint256 serviceID, address payable beneficiary) external {
++        require(_manager == msg.sender, "Caller is not the manager");
++        uint256 amount = _accumulatedFees[serviceID];
++        require(amount > 0, "No fees to withdraw");
++        _accumulatedFees[serviceID] = 0;
++        (bool ok,) = beneficiary.call{value: amount}("");
++        require(ok, "fee transfer failed");
++    }
+ }
+ 
+ /// @title BandoRouterV1 (reduced) — fee is taken, never withdrawn.
+@@ -77,9 +89,9 @@
+         if (msg.value != total_amount) {
+             revert AmountMismatch();
+         }
+-        // @> VULN: only weiAmount is forwarded, so service.feeAmount is locked here with no withdraw
+-        BandoFulfillableV1(_escrow).deposit{value: request.weiAmount}(serviceID, request);
+-        // FIX: add withdrawServiceFees() that pays address(this).balance to the owner
++        // FIX: the whole payment (weiAmount + feeAmount) goes to the escrow, which books the fee
++        BandoFulfillableV1(_escrow).deposit{value: msg.value}(serviceID, request);
++        // FIX: nothing stays in the router; the fee is withdrawn from the escrow
+         return true;
+     }
+ }

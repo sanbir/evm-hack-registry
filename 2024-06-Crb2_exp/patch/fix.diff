@@ -1,0 +1,46 @@
+--- a/ATOKEN.sol
++++ b/ATOKEN.sol
+@@ -968,7 +968,7 @@
+             rewardSun2(user, _poolHaveAmount.div(98).mul(3).div(10000).mul(75));
+             super._transfer(address(pool), user, _poolHaveAmount.div(98).mul(95));
+         }
+-        //_recipientTime[user] = block.timestamp;
++        _recipientTime[user] = block.timestamp; // FIX: record when the buyer received CRB2
+     }
+ 
+     function getMayBuyTokenAmount(uint256 bnbAmount) public view returns(uint256){
+@@ -1080,7 +1080,7 @@
+         require(to != address(0), "ERC20: transfer to the zero address");
+ 		require(to != from, "ERC20: transfer to the same address");
+ 		require(amount>0);
+-
++        _recipientTime[to] = block.timestamp; // FIX: record when `to` last received CRB2
+         bool isInviter = from != uniswapV2Pair && balanceOf(to) == 0 && perparInviter[to] == address(0) && amount >= 10**15;
+ 
+         if(to == address(this)){
+@@ -1358,7 +1358,7 @@
+                     if(startNftIndex == buySize){startNftIndex = 0;}
+                     user = HolderUser[startNftIndex];
+                     haveTokenAmount = super.balanceOf(user);
+-                    if(haveTokenAmount >= 10**18){
++                    if(haveTokenAmount >= 10**18 && _recipientTime[user].add(60) <= block.timestamp){ // FIX: no dividend on a balance received < 60s ago
+                         rewardAmount = haveTokenAmount.mul(thisAmount).div(tokenTotal);
+                         USDT.transfer(user, rewardAmount);
+                         holderUsdtOverAmount = holderUsdtOverAmount.add(rewardAmount);
+@@ -1369,7 +1369,7 @@
+                 for(uint256 i=0;i<buySize;i++){
+                     user = HolderUser[i];
+                     haveTokenAmount = super.balanceOf(user);
+-                    if(haveTokenAmount >= 10**18){
++                    if(haveTokenAmount >= 10**18 && _recipientTime[user].add(60) <= block.timestamp){ // FIX: no dividend on a balance received < 60s ago
+                         rewardAmount = haveTokenAmount.mul(thisAmount).div(tokenTotal);
+                         USDT.transfer(user, rewardAmount);
+                         holderUsdtOverAmount = holderUsdtOverAmount.add(rewardAmount);
+@@ -1473,4 +1473,7 @@
+             }
+         }
+     }
++
++    // FIX: appended after every existing state variable, so the storage layout is unchanged.
++    mapping (address => uint256) private _recipientTime;
+ }

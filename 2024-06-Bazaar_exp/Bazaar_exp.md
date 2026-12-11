@@ -321,6 +321,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only let the owner of the funds or shares act as `sender`.** `exitPool`, `joinPool` and
+`swap` each get one first line that requires `msg.sender` to be the `sender` whose BPT is burned
+(exit) or whose tokens are pulled (join, swap). This is remediation item 1 above without the
+relayer branch, since this Vault has no relayer approvals. Nothing else changes: same storage
+layout, same immutables, same external interface. The three hunks are, in order, `swap`,
+`joinPool` and `exitPool`:
+
+```diff
+         registeredPool(singleSwap.poolId)
+         returns (uint256 amountCalculated)
+     {
++        require(msg.sender == funds.sender, "sender not allowed");
+         require(!funds.fromInternalBalance && !funds.toInternalBalance, "internal balance unsupported");
+         require(singleSwap.amount > 0, "zero swap amount");
+         require(block.timestamp <= deadline, "deadline exceeded");
+ ...
+         nonReentrant
+         registeredPool(poolId)
+     {
++        require(msg.sender == sender, "sender not allowed");
+         (address[] memory tokens, uint256[] memory balances,) = getPoolTokens(poolId);
+         require(tokens.length == TOKENS_LENGTH && tokens.length == request.tokens.length, "mismatch token length");
+ 
+ ...
+         nonReentrant
+         registeredPool(poolId)
+     {
++        require(msg.sender == sender, "sender not allowed");
+         (address[] memory tokens, uint256[] memory balances,) = getPoolTokens(poolId);
+         require(tokens.length == TOKENS_LENGTH && tokens.length == request.tokens.length, "mismatch tokens length");
+ 
+```
+
+**Why it stops the exploit.** The attack is one `exitPool` call from the attacker's contract with
+the victim LP as `sender` and itself as `recipient`. With the fix, `msg.sender` (the attacker) is
+not `sender` (the victim), so `exitPool` reverts with `sender not allowed` before it calls
+`onExitPool`. No BPT is burned and nothing leaves the Vault: the attacker gets 0 WETH and 0 RYOLO
+instead of 392.368916743742801361 WETH and 880,539,680.5 RYOLO, and the victim keeps all
+851,132,949.6 of its BPT. `joinPool` and `swap` pull tokens from a caller-supplied `sender` /
+`funds.sender` with `transferFrom`, so anyone who had approved the Vault could be charged for
+someone else's join or swap; the same one-line check closes that too.
+
+**Provenance.** Derived. We found no Bazaar fix commit, fixed redeploy or post-mortem with a code
+fix; the public analysis (the X thread cited below) and DeFiHackLabs ("Insufficient Permission
+Check") name the missing caller check. The fix restores what Balancer V2's Vault, which this
+contract re-implements, does: `joinPool` / `exitPool` run `authenticateFor(sender)` and `swap`
+runs `authenticateFor(funds.sender)`
+([PoolBalances.sol](https://github.com/balancer/balancer-v2-monorepo/blob/master/pkg/vault/contracts/PoolBalances.sol)),
+i.e. `msg.sender == sender` or a relayer the user approved. Bazaar's Vault has no relayer
+approvals, so only the `msg.sender == sender` half applies. One correction to the walkthrough
+above: at the fork block the victim held ≈851,132,949.6 BPT, not exactly 850,000,000; the attack
+burned 850,000,000 of them.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/lbp/BazaarVault.sol](patch/src/src/lbp/BazaarVault.sol)) is compiled with the
+on-chain contract's exact settings (solc 0.7.6, optimizer 200 runs; the original source
+reproduces the deployed `BazaarVaultBlast` bytecode) and etched over the Vault at the fork block
+([patch/runtime/](patch/runtime/0xefb4e3cc438ef2854727a7df0d0baf844484edab.hex)).
+[test/Bazaar_patch.sol](test/Bazaar_patch.sol) runs the same `exitPool` call against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-06-Bazaar_exp --match-path test/Bazaar_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exitPoolDrainsVictim` (control, original code) | PASS: attacker receives 392.368916743742801361 WETH and 880,539,680.499 RYOLO; 850,000,000 of the victim's BPT burned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `sender not allowed`; attacker 0 WETH / 0 RYOLO; victim BPT, BPT supply, Vault WETH (392.8919) and RYOLO, and the pool's recorded balances unchanged |
+| `test_patched_holderCanStillExit` (functionality) | PASS: the BPT holder exits 850,000,000 of its own BPT and receives the same 392.368916743742801361 WETH and 880,539,680.499 RYOLO |
+| `test_patched_swapPullFromOtherSenderBlocked` (same flaw in `swap`) | PASS: a swap that names another address as `funds.sender` reverts with `sender not allowed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Vault. "Go to the fix" jumps to the new first line of `exitPool`,
+where the call reverts because the caller is not `sender`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

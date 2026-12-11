@@ -81,6 +81,55 @@ The claimer who should receive **250 bUSD** receives nothing. Those tokens stay 
 
 Require `blockHash != bytes32(0)` before writing `blockHashs[blockNumber]`, on both the Optimism and Polygon child checkpoint paths.
 
+## Fix
+
+**Reject a zero block hash before writing the checkpoint.** `optimismSendBlockInfo` gains one
+check, `require(blockHash != bytes32(0), "zero hash")`, ahead of the store. The store and the
+write counter are unchanged; so are the storage layout and the interface.
+
+```diff
+     function optimismSendBlockInfo(uint256 blockNumber, bytes32 blockHash) external {
++        require(blockHash != bytes32(0), "zero hash"); // FIX: a null block hash never reaches the checkpoint
+         blockHashs[blockNumber] = blockHash;
+-        // @> VULN: a zero hash was just stored; both the real hash and zero are accepted
+         writes += 1;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the second send, `optimismSendBlockInfo(42, 0)`, to
+replace the real hash with zero. With the fix that call reverts with `zero hash` and `run()`
+reverts with it, so the zero never reaches `blockHashs[42]`; the revert also rolls back the
+deposit and the real-hash write.
+Taken step by step against the patched child, the zero write is rejected, `blockHashs[42]` keeps
+the real hash, and `claim(realHash)` pays the full 250 bUSD. Non-zero updates still go through.
+
+**Provenance.** Quantstamp's recommendation: refuse to process the message in
+`OptimismChildCheckpointManager._processMessageFromRoot()` (and the Polygon child) when the block
+hash is zero. Pheasant marked the finding Fixed in commit `b88f59f`, but its contracts repository
+is not public, so the shipped code could not be checked. In this one-chain model the root send and
+the child's `_processMessageFromRoot` are the same function, so the check sits there, right before
+the store.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol](patch/src/test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol);
+[test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta_patch.sol](test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_hash_blocks_the_proof` (control, original code) | PASS: checkpoint zeroed, the real proof pays 0, 250 bUSD stays escrowed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `zero hash`; no write, no payout, nothing left in the child |
+| `test_patched_zeroHashRejectedAndProofPays` | PASS: an outside caller's zero write reverts; the real hash stays stored and the proof pays 250 bUSD |
+| `test_patched_nonZeroCheckpointUpdatesStillWork` | PASS: a later non-zero hash replaces the first; the stale proof pays 0, the current one pays 100 bUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed child checkpoint. "Go to the fix" stops on the zero-hash check that
+now reverts.
+
 ## Sources
 
 - [AuditVault finding 60332](https://github.com/Auditware/AuditVault/blob/main/findings/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.md)

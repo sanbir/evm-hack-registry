@@ -77,6 +77,71 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 7. **L200** — Opportunity-cost burn hits victim: Using the attacker's shares and stale 1.5 price, the opportunity-cost burn of 500 shares is applied to the victim via _burn(owner).
 8. **L213** — Victim shares destroyed permissionlessly: victimBurned records 500 of the victim's shares destroyed with zero allowance — anyone can burn another user's tokens for free.
 
+## Fix
+
+**Key redeem requests by owner and require the operator to be the caller with the owner's allowance.** `cancelRedeemRequest` now loads `req.byOwner[owner]`, the owner's own request, instead of the caller's, and both it and `requestRedeem` require `msg.sender` to be the operator and, when acting for another owner, an allowance covering the shares. The vault double gets a minimal ERC20 `allowance` mapping (appended after the last state variable) and `approve`; the existing storage layout and every existing function signature are unchanged. This is the fix Astrolab shipped in its fix-review commit [f34c311](https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/abstract/As4626.sol#L580-L681).
+
+```diff
+     struct Requests {
+-        mapping(address => Erc7540Request) byOperator;
++        mapping(address => Erc7540Request) byOwner; // FIX: requests are keyed by owner
+     }
+     ...
+     function requestRedeem(uint256 shares, address operator, address owner) external nonReentrant {
++        if (operator != msg.sender || (owner != msg.sender && allowance[owner][operator] < shares))
++            revert Errors.Unauthorized(); // FIX: the caller is the operator; acting for another owner needs their allowance
+         if (shares == 0) revert Errors.AmountTooLow(0);
+         _transfer(owner, address(this), shares); // escrow owner's shares
+-        Erc7540Request storage request = req.byOperator[operator];
++        Erc7540Request storage request = req.byOwner[owner]; // FIX: record the request under the owner
+         request.shares = shares;
+         request.sharePrice = sharePrice();
+     }
+     ...
+     ) external nonReentrant {
+ 
+-        if (owner != msg.sender && operator != msg.sender)
+-            revert Errors.Unauthorized();
+-
+-        Erc7540Request storage request = req.byOperator[operator]; // @> VULN: reads caller's own request (should be req.byOperator[owner]); no allowance check → burns victim's shares below
++        Erc7540Request storage request = req.byOwner[owner]; // FIX: the owner's own request, not the caller's
+         uint256 shares = request.shares;
+ 
++        if (operator != msg.sender || (owner != msg.sender && allowance[owner][operator] < shares))
++            revert Errors.Unauthorized(); // FIX: the caller is the operator; acting for another owner needs their allowance
++
+         if (shares == 0) revert Errors.AmountTooLow(0);
+     ...
++    // FIX: the ERC20 share allowance read by the operator checks above (the real As4626
++    // is an ERC20 with `allowance`/`approve`). Appended last: the storage layout is unchanged.
++    mapping(address => mapping(address => uint256)) public allowance;
++
++    function approve(address spender, uint256 amount) external returns (bool) {
++        allowance[msg.sender][spender] = amount;
++        return true;
++    }
+```
+
+**Why it stops the exploit.** The attack sizes the burn with the attacker's own request (1000 shares at 1.5) and applies it to the victim through `_burn(owner, …)`. With the fix, `cancelRedeemRequest(attacker, victim)` reads `req.byOwner[victim]`; the victim never opened a request, so `shares` is 0 and the call reverts with `AmountTooLow(0)` before any burn. `run()` is rolled back: the victim keeps all 1000 shares and no LOSS is minted. If the victim did have an open request, the operator check reverts with `Unauthorized`, because the attacker holds no allowance over the victim's shares.
+
+**Provenance.** Pashov's report lists Astrolab's fixes-review commit `f34c311`. In it `req.byOperator` becomes `req.byOwner`, `requestRedeem` and `cancelRedeemRequest` key the request by `_owner`, and both start with `if (_operator != msg.sender || (_owner != msg.sender && allowance(_owner, _operator) < shares)) revert Unauthorized();`, which is also the report's recommendation. The patch applies those three changes to the PoC's vault double. Because the double had no ERC20 allowance, it adds the `allowance` mapping and `approve` that the check reads. Two parts of the commit are left out because they do not touch this bug: the allowance decrement after an operator-triggered burn, and the request VWAP/timestamp bookkeeping.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is [patch/src/test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol](patch/src/test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol); [test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa_patch.sol](test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa_patch.sol) runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cancelRedeem_burnsVictimShares` (control, original code) | PASS: 500 of the victim's shares burned, attacker allowance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AmountTooLow(0)`; the victim keeps 1000 shares, no LOSS minted |
+| `test_patched_strangerCannotCancelVictimRequest` (allowance check) | PASS: with the victim's own 400-share request open, a stranger's cancel and request revert with `Unauthorized` |
+| `test_patched_ownerCancelBurnsOwnOpportunityCost` (owner flow) | PASS: the owner's cancel burns their own 200-share opportunity cost; a second cancel reverts |
+| `test_patched_approvedOperatorActsForOwner` (operator flow) | PASS: an operator approved for 400 shares requests and cancels for the owner |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed vault. "Go to the fix" shows the request now read from `req.byOwner[owner]`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

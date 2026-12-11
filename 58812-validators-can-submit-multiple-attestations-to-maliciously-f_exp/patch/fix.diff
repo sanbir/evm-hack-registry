@@ -1,0 +1,13 @@
+--- a/test/58812-validators-can-submit-multiple-attestations-to-maliciously-f.sol
++++ b/test/58812-validators-can-submit-multiple-attestations-to-maliciously-f.sol
+@@ -53,8 +53,8 @@
+     function submitBatchAttestation(address market, string calldata batchCid, uint256 epochId, bytes32 root) external {
+         require(isValidator[msg.sender], "validator");
+         bytes32 batch = keccak256(abi.encode(market, batchCid, epochId));
+-        // Missing: require(!attestationsReceived[batch][tx.origin]);
+-        // @> VULN:
++        require(!attestationsReceived[batch][msg.sender], "E40"); // FIX: one attestation per validator per batch
++        attestationsReceived[batch][msg.sender] = true;
+         votes[batch][root] += 1;
+         if (votes[batch][root] >= THRESHOLD && !finalized[batch]) {
+             finalized[batch] = true;

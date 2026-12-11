@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the current exchange rate in supply, not the stored one",
+  "summary": "`CoreRouter.supply` now calls `exchangeRateCurrent()`, which accrues pending interest before returning the rate, instead of `exchangeRateStored()`. The supplier is credited at the same rate `mint()` uses, so the credit equals the lTokens actually minted and there is no phantom credit to redeem.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/628",
+    "note": "Sherlock issue #628 (H-9) recommends replacing exchangeRateStored() with exchangeRateCurrent() on this line. The sponsor labelled it Will Fix and the judging thread links fix commit tenfinance/Lend-V2@49140a3, but that repository is not public (404), so the shipped diff could not be checked; the patch applies the recommendation as written, a one-line change. CoreRouter.redeem's use of the stored rate, which the issue also mentions, is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol",
+      "patched": "patch/src/test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol"
+    }
+  ],
+  "test": "test/58378-lend-supplying-uses-an-outdated-exchange-rate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no over-credit",
+    "label": "Reverts with no over-credit: the attacker is credited the 100,000e18 lTokens the market minted, nothing is redeemed, the sink holds 0 USD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 268,
+    "title": "Fix: supply reads the accrued rate",
+    "text": "exchangeRateCurrent() first folds the 10,000e18 of pending interest into totalBorrows, then returns the rate: 1.01e18 instead of the stale 1.00e18. That is the rate mint() uses a moment later, so the credit computed from it matches what the market mints."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 400,
+      "title": "Same attack: supply 101,000e18 during pending interest",
+      "text": "run() starts as before. Alice's 1,000,000e18 lTokens are backed by 900,000e18 cash and 100,000e18 borrows, with 10,000e18 of interest not yet accrued. The attacker supplies 101,000e18 through CoreRouter."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 260,
+      "title": "Deposit checks pass (unchanged)",
+      "text": "supply() checks the market and the non-zero amount, pulls the 101,000e18 in and approves the lToken, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 268,
+      "title": "Fix: the rate is read after accrual",
+      "text": "exchangeRateCurrent() accrues the pending interest and returns 1.01e18, not the stale 1.00e18 the vulnerable code read."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 274,
+      "title": "Credit equals what was minted",
+      "text": "mintTokens = 101,000e18 * 1e18 / 1.01e18 = 100,000e18, the same 100,000e18 lTokens mint() created for the router. No extra 1,000e18 is credited."
+    },
+    {
+      "contract": "exploit",
+      "line": 415,
+      "title": "No over-credit to redeem",
+      "text": "The run requires the credit to exceed the minted lTokens. Both are 100,000e18, so require(recordedCredit > actualMinted) reverts with no over-credit. The redeem never runs, the sink holds 0 USD and Alice's backing is untouched."
+    }
+  ]
+}

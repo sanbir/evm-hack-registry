@@ -1,0 +1,17 @@
+--- a/test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol
++++ b/test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol
+@@ -54,10 +54,10 @@
+         uint256 houseFeeFixedPoint = houseFee * 1e18;
+         reward = ((houseFeeFixedPoint * 8) / 10) / price;
+         uncapped = reward;
+-        if (reward > totalAmount) {
+-            reward = totalAmount; // @> VULN: 18-decimal MONT is replaced by the 6-decimal USDT total
+-            // FIX: delete the cap, or scale totalAmount by 1e12 before comparing
+-        }
++        // FIX: the cap is removed. reward is an 18-decimal MONT amount and totalAmount
++        // is a 6-decimal USDT amount, so `reward > totalAmount` compared different units
++        // and replaced the MONT reward with the USDT figure. The computed reward is
++        // credited in full, as the report's first recommendation says.
+         balances[player] += reward;
+         mont.mint(player, reward);
+         paid = reward;

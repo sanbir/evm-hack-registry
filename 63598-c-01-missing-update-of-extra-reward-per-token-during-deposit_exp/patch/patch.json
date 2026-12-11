@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the extra reward index before checkpointing a deposit",
+  "summary": "`deposit` now calls `_updateExtraRewardState(rewardTokens)` before it writes `rewardPerTokenPaid`, as `withdraw` and `claimExtraRewards` already do. Rewards already sitting in the vault are folded into `extraRewardPerToken` over the old `totalSupply`, so a new depositor's checkpoint starts after them and he cannot share them.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stake-dao/lending-contracts-audit/blob/da08e868037036871bc36843b0e291c5959422ca/src/lending/wrappers/StrategyWrapper.sol#L458-L463",
+    "note": "Pashov's recommendation for C-01 is to call _updateExtraRewardState(rewardTokens) right after getRewardTokens() in _deposit; the report marks it Resolved with fixes-review commit 07874f7 in stake-dao/contracts-monorepo, which is not public. StakeDAO's public copy of the wrapper (stake-dao/lending-contracts-audit, StrategyWrapper._updateUserCheckpoint) has exactly that call before the rewardPerTokenPaid loop. The patch adds the same call at the same place in the PoC's reduced deposit(); the other changed lines are comments. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63598-c-01-missing-update-of-extra-reward-per-token-during-deposit.sol",
+      "patched": "patch/src/test/63598-c-01-missing-update-of-extra-reward-per-token-during-deposit.sol"
+    }
+  ],
+  "test": "test/63598-c-01-missing-update-of-extra-reward-per-token-during-deposit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second stole majority",
+    "label": "Reverts with second stole majority: the first staker is owed all 1e20 WETH, the flash depositor earns 0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 134,
+    "occurrence": 3,
+    "title": "Fix: the index is updated before the new deposit is checkpointed",
+    "text": "The second deposit first runs _updateExtraRewardState. The 1e20 WETH in the vault is divided over the 1e18 staked before this deposit, so extraRewardPerToken becomes 1e20 (per 1e18 staked) and extraRewardRemaining records the 1e20 as accounted for. The new depositor's rewardPerTokenPaid is then set to this up-to-date index."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Same attack: first user deposits 1e18",
+      "text": "run() starts exactly as before. On this first deposit totalSupply is 0, so the new update call returns at once."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "Fund 1e20 extra rewards",
+      "text": "1e20 WETH goes into the vault while the first user is the only staker. All of it is owed to him."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Second user deposits 100,000e18",
+      "text": "The flash depositor joins with 100,000x the first user's stake, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 134,
+      "occurrence": 3,
+      "title": "Fix: pending rewards are folded into the index first",
+      "text": "_updateExtraRewardState divides the 1e20 in the vault by the 1e18 staked before this deposit: extraRewardPerToken goes from 0 to 1e20."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 142,
+      "occurrence": 2,
+      "title": "The second user's checkpoint starts at the new index",
+      "text": "rewardPerTokenPaid for the second user is 1e20, not the stale 0. Only rewards funded after this point can accrue to his stake, and none are."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The first user claims the full 1e20",
+      "text": "The second user's withdraw and claim paid him 0 WETH. The first user's claim pays out all 1e20."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "The theft check fails",
+      "text": "The run requires the second user to have got more than the first. He got 0 against 1e20, so require reverts with second stole majority and the whole run is rolled back."
+    }
+  ]
+}

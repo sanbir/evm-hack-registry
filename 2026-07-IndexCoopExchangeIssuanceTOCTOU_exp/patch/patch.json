@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an issue that pulls more than ExchangeIssuance quoted",
+  "summary": "ExchangeIssuance now records the component amounts its quote is based on before it swaps, measures its own balances around `basicIssuanceModule.issue()`, and reverts if the issue changed the SetToken's component list or pulled more of any component than quoted. A manager pre-issue hook can still inflate `positionMultiplier`, but the inflated pull can no longer be paid out of ExchangeIssuance's residual inventory.",
+  "provenance": {
+    "type": "derived",
+    "note": "No Index Coop fix or post-mortem was found: the SlowMist alert (https://x.com/SlowMist_Team/status/2082767887245410320) could not be read (HTTP 402), the web search budget was exhausted, and Index Coop's later FlashMintDex.sol (index-coop-smart-contracts) still calls issue() after buying components without such a check. The patch is remediation item 2 of the write-up (snapshot the quoted units and enforce them after the hook), implemented inside ExchangeIssuance because BasicIssuanceModule cannot be told the quote. An allowlist (item 1) would need an owner and new state, which this ownerless contract does not have."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd",
+      "chainId": 1,
+      "contractName": "ExchangeIssuance",
+      "files": [
+        "ExchangeIssuance.sol"
+      ]
+    }
+  ],
+  "test": "test/IndexCoopExchangeIssuanceTOCTOU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExchangeIssuance: SET_CHANGED_DURING_ISSUE",
+    "label": "Reverts with SET_CHANGED_DURING_ISSUE: ExchangeIssuance keeps its 436.70 LINK, 425.11 UNI and 12.51 AAVE"
+  },
+  "fix": {
+    "contract": "0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd",
+    "file": "ExchangeIssuance.sol",
+    "line": 2317,
+    "occurrence": 2,
+    "title": "Fix: the issue pulled 93.66x the quoted LINK, so it reverts",
+    "text": "After basicIssuanceModule.issue() returns, ExchangeIssuance compares each component's balance drop with the amount it quoted. The quote covered 4.713 LINK, but the hook had inflated positionMultiplier 93.66x and BasicIssuanceModule pulled 441.42 LINK, most of it ExchangeIssuance's residual inventory. The check fails with SET_CHANGED_DURING_ISSUE and the whole attack transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: trigger the TOCTOU drain",
+      "text": "exp1 creates BHSET with a malicious manager hook and fake valuer, flash-loans WETH from Balancer and calls ExchangeIssuance.issueSetForExactToken with 0.05 WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd",
+      "file": "ExchangeIssuance.sol",
+      "line": 1904,
+      "title": "The quote still reads the low units",
+      "text": "_getSetIssueAmountForETH sizes the issue from the current (seeded, tiny) real units: 0.8634 BHSET for 0.05 WETH, which needs only 4.713 LINK."
+    },
+    {
+      "contract": "0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd",
+      "file": "ExchangeIssuance.sol",
+      "line": 1907,
+      "title": "Fix: the quoted amounts are recorded",
+      "text": "Before any swap, ExchangeIssuance stores unit x quantity for every component. These are the amounts it is about to buy, and the most the issue is allowed to take."
+    },
+    {
+      "contract": "0xd8ef3cace8b4907117a45b0b125c68560532f94d",
+      "line": 1900,
+      "title": "The manager hook still inflates the units",
+      "text": "BasicIssuanceModule is unchanged: its pre-issue hook runs NAV issue/redeem with the fake SetValuer and raises positionMultiplier 93.66x.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0xd8ef3cace8b4907117a45b0b125c68560532f94d",
+      "line": 1910,
+      "title": "The inflated LINK pull still happens",
+      "text": "transferFrom takes 441.42 LINK from ExchangeIssuance, which bought only 4.714 LINK for this issue; UNI (429.70) and the rest of the basket follow, as in the vulnerable run. This time the pulls are checked once issue() returns.",
+      "occurrence": 33
+    },
+    {
+      "contract": "0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd",
+      "file": "ExchangeIssuance.sol",
+      "line": 2317,
+      "occurrence": 2,
+      "title": "Fix: the over-pull reverts",
+      "text": "LINK dropped by 441.42 against a quote of 4.713, so the require fails with SET_CHANGED_DURING_ISSUE. The revert undoes the transfers, the mint and the flash loan: ExchangeIssuance keeps its inventory."
+    }
+  ]
+}

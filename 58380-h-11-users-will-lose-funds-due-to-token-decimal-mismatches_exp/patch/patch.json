@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rescale the cross-chain borrow amount to the destination token's decimals",
+  "summary": "borrowForCrossChain() now treats the relayed `_amount` as a common 18-decimal unit and converts it to the destination token's own `decimals()` before borrowing and transferring. A borrow validated as 1_000e18 on the source chain pays out 1_000e6 of the 6-decimal destination token instead of 1_000e18 raw units.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/665",
+    "note": "The finding recommends adding decimal normalization to the cross-chain borrow path. LEND confirmed it and Sherlock links the fix commit tenfinance/Lend-V2@8df0853, but that repository is not public (404), so the shipped code could not be adopted verbatim. The relayed amount is defined as an 18-decimal common unit (the LayerZero OFT 'shared decimals' idea): the source side encodes in 18 decimals, the destination decodes with its token's decimals. In this PoC only the destination CoreRouter is modelled and the source token already has 18 decimals, so the source-side encoding is the identity. The external interface and storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58380-h-11-users-will-lose-funds-due-to-token-decimal-mismatches.sol",
+      "patched": "patch/src/test/58380-h-11-users-will-lose-funds-due-to-token-decimal-mismatches.sol"
+    }
+  ],
+  "test": "test/58380-h-11-users-will-lose-funds-due-to-token-decimal-mismatches_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No overborrow: the borrower gets exactly 1,000 USDC (1_000e6), the sink gets 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "title": "Fix: 1_000e18 is rescaled to 1_000e6 for the 6-decimal token",
+    "text": "The router reads the destination token's decimals (6) and converts the relayed 18-decimal amount: 1_000e18 / 10^(18-6) = 1_000e6. Borrow and transfer below now use `destAmount`, so the borrower receives the 1,000 USDC the source chain validated, not 1e12 times that."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Same attack: relay the 18-decimal amount",
+      "text": "run() deploys the 6-decimal USDC, its market and the CoreRouter as before, then calls borrowForCrossChain with the source-validated 1_000e18, acting as the CrossChainRouter."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 97,
+      "title": "The cross-chain borrow lands on the destination",
+      "text": "The access checks pass exactly as in the vulnerable run: the caller is the configured CrossChainRouter."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "Fix: convert to destination units",
+      "text": "With the destination token's 6 decimals, the 18-decimal amount 1_000e18 becomes `destAmount` = 1_000e6."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Borrow only 1,000 USDC from the market",
+      "text": "The market is asked for 1_000e6, not 1_000e18, so its cash is not drained."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 104,
+      "title": "Deliver exactly what was validated",
+      "text": "The borrower receives 1_000e6 = 1,000 USDC, the amount its source-chain collateral was checked against."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Nothing left over for the sink",
+      "text": "excess = received - 1_000e6 = 0, so the sink receives 0: no overborrow."
+    }
+  ]
+}

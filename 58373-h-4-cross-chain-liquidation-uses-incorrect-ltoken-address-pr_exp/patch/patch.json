@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Find the Chain B borrow by the lToken of payload.srcToken, not the Chain A destlToken",
+  "summary": "`_handleLiquidationSuccess` now resolves Chain B's lToken with `lendStorage.underlyingTolToken(payload.srcToken)` and matches the borrow on that lToken and `payload.srcToken`. The Chain A `destlToken` is no longer used on Chain B, so the position is found and the debt is cleared in the same flow that seized the collateral.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/308",
+    "note": "Sherlock issue 308 (Sponsor Confirmed, Will Fix) recommends replacing lTokenToUnderlying(payload.destlToken) with underlyingTolToken(payload.srcToken) and matching on that lToken and payload.srcToken. Sherlock's bot lists fix commit tenfinance/Lend-V2@9149a86, but that repository is not public (404), so its content could not be checked. The PoC's LendStorage lacked the reverse map that LEND's LendStorage has; the patch adds it (a new mapping appended to LendStorage, filled by setUnderlying). The recommendation also passes the message's srcEid instead of currentEid; this model has no srcEid in the payload and records positions under currentEid, so the eid arguments are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol",
+      "patched": "patch/src/test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol"
+    }
+  ],
+  "test": "test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt repaid",
+    "label": "Reverts with debt repaid: the seize now clears the 800 debt, so the collateral-without-repayment state never exists and the liquidator keeps 0 COLL"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 94,
+    "title": "Fix: the borrow is looked up by Chain B's lToken",
+    "text": "The handler asks LendStorage for the lToken of payload.srcToken, the borrowed asset. On Chain B that is the market the position was recorded under (0xBEEF), so findCrossChainCollateral matches it. The Chain A destlToken in the payload is not used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Same run: borrower owes 800 on Chain B",
+      "text": "run() starts as before. The position holds 1000 collateral and 800 debt, recorded under the Chain B lToken."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Liquidator calls liquidate",
+      "text": "The seize and the success handler run in one call, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 84,
+      "title": "1000 collateral goes to the liquidator (unchanged)",
+      "text": "The seize is the same. What changes is the step after it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "Fix: Chain B's lToken comes from srcToken",
+      "text": "underlyingTolToken(payload.srcToken) returns the Chain B lToken. findCrossChainCollateral is called with it and the borrowed asset, and matches the stored position."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "The debt is cleared",
+      "text": "The position is found, so the handler sets the borrower's debt to 0 and marks the repayment as applied."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The open debt never appears",
+      "text": "The run requires the 800 debt to still be open after the seize. It is 0, so require reverts with debt repaid and the whole run is rolled back: the liquidator holds 0 COLL."
+    }
+  ]
+}

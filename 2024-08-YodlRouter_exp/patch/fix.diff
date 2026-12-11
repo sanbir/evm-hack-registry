@@ -1,0 +1,11 @@
+--- a/src/AbstractYodlRouter.sol
++++ b/src/AbstractYodlRouter.sol
+@@ -160,7 +160,7 @@
+     /// @param to The address to which the fee will be sent
+     /// @return The fee sent
+     function transferFee(uint256 amount, uint256 feeBps, address token, address from, address to)
+-        public
++        internal
+         returns (uint256)
+     {
+         uint256 fee = calculateFee(amount, feeBps);

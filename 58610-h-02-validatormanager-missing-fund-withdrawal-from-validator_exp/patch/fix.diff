@@ -1,0 +1,20 @@
+--- a/test/58610-h-02-validatormanager-missing-fund-withdrawal-from-validator.sol
++++ b/test/58610-h-02-validatormanager-missing-fund-withdrawal-from-validator.sol
+@@ -40,13 +40,13 @@
+         require(active, "inactive");
+         uint256 bal = hype.balanceOf(validator);
+         if (bal > 0) {
+-            // @> VULN: a rebalance request is stored and the validator balance is never withdrawn.
++            // FIX: the rebalance request stored here is backed by the withdrawal below.
+             requested = bal;
+         }
+         active = false;
+-        if (pullOnDeactivate) {
+-            processValidatorWithdrawals();
+-        }
++        // FIX: always withdraw the validator balance to the manager (audit recommendation);
++        // pullOnDeactivate no longer gates it.
++        processValidatorWithdrawals();
+     }
+ 
+     function processValidatorWithdrawals() public {

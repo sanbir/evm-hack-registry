@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Copy last_point into a fresh Point before the week loop",
+  "summary": "`initial_last_point` is now built as a new `Point` from `last_point`'s `bias`, `slope`, `ts` and `blk` instead of aliasing it. Writing `last_point.ts` no longer moves `initial_last_point.ts`, so the week point's block advances to 899999 and the read at block 850000 returns the full 1209.6 ether bias, not the decayed 604.8.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov H-05 recommends creating a copy of last_point with Point({bias, slope, ts, blk}). The report lists a fixes-review commit (Kittenswap/contracts bb528db) but that repository is not public (GitHub 404), and the live veKITTEN implementation on HyperEVM (0xd2b6bf91bbbb8d86a72788a37c3886a4f821a873 behind proxy 0x29d3a21ff35a519e00cf6d272f2ad897b109bd84) is unverified, so the shipped code could not be checked. The patch applies the recommendation on the PoC's line 73, written on one line so the other line numbers stay put, and rewords the VULN comment on line 80. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol",
+      "patched": "patch/src/test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol"
+    }
+  ],
+  "test": "test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bal",
+    "label": "Reverts with bal: the fixed read owes the full 1209.6 ether bias, more than the 604.8 ether the run funded, so nothing is paid at the decayed rate"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 73,
+    "title": "Fix: initial_last_point is a fresh copy",
+    "text": "initial_last_point is built as a new Point from last_point's bias, slope, ts and blk. It no longer shares memory with last_point, so when the loop sets last_point.ts to the week boundary, initial_last_point.ts keeps the old point's timestamp and the block extrapolation measures a full week."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: fund the decayed bias",
+      "text": "run() mints 604.8 ether to the escrow, exactly as before. That is what the buggy read pays; the correct read at block 850000 is 1209.6 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Checkpoint and claim at block 850000",
+      "text": "The old point is block 800000, two weeks before this block (1000000). The claim reads votes at block 850000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "Fix: a separate copy of the old point",
+      "text": "initial_last_point gets its own memory: bias 1209.6 ether, ts two weeks ago, blk 800000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "The block now advances",
+      "text": "last_point.ts moved to the week boundary, but initial_last_point.ts did not, so (t_i - initial_last_point.ts) is one week. The week point's block is 800000 + 99999 = 899999 instead of staying at 800000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "Block 850000 is before the week point",
+      "text": "pointHistory[1].blk is 899999, above the query block 850000, so this check fails and the lookup returns the old point's full bias, 1209.6 ether, not the decayed 604.8."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 98,
+      "title": "The decayed payout never happens",
+      "text": "The escrow tries to pay the correct 1209.6 ether but holds only the 604.8 ether the run funded. The transfer reverts with bal and the whole run is rolled back: the voter is never paid the decayed bias."
+    }
+  ]
+}

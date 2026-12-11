@@ -1,0 +1,25 @@
+--- a/test/34259-manipulation-of-global-daily-limits-on-timelockstrategy-mixb.sol
++++ b/test/34259-manipulation-of-global-daily-limits-on-timelockstrategy-mixb.sol
+@@ -57,7 +57,7 @@
+     uint256 public maxDailyWaitSeconds;
+     mapping(address => AssetLimitConfig) public assetLimitConfig;
+     mapping(address => AssetData) public assetData;
+-
++    mapping(address => mapping(address => AssetData)) public accountData; // FIX: asset => account => daily data
+     constructor() {
+         minDailyWaitSeconds = 0;
+         midDailyWaitSeconds = 3600;
+@@ -74,10 +74,10 @@
+         assetLimitConfig[asset] = AssetLimitConfig(minSingle, midSingle, minDaily, midDaily);
+     }
+ 
+-    function calculateTimeLockParams(address asset, uint256 amount, address) external returns (uint256 delay) {
++    function calculateTimeLockParams(address asset, uint256 amount, address account) external returns (uint256 delay) {
+         require(msg.sender == controller, "controller");
+-        // @> VULN: currentDailyAmount is global, so this caller raises the delay tier for everyone else
+-        AssetData storage data = assetData[asset];
++        // FIX: the daily total is kept per account, so one caller's amount no longer sets another caller's tier
++        AssetData storage data = accountData[asset][account];
+         uint256 next = data.currentDailyAmount + amount;
+         data.currentDailyAmount = next;
+         delay = _delay(asset, amount, next);

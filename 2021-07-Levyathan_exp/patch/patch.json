@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove recoverLevOwnership() so the LEV mint key can never leave MasterChef",
+  "summary": "MasterChef loses `recoverLevOwnership()`, the only code that could move `LEVToken`'s ownership (the unlimited `mint()` key) away from MasterChef. LEV can then only be minted by MasterChef's own reward emission, so whoever takes over MasterChef can no longer pull the key to an EOA and mint at will.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://rekt.news/levyathan-rekt/",
+    "note": "The root cause was operational: the private key of the Deployer EOA (the timelock's proposer/executor) was committed to a public GitHub repo (rekt.news; the official post-mortem at levyathan-index.medium.com returned HTTP 403). Levyathan shipped no code fix. This patch is ours: it removes the code path that turned that key into instant, unlimited minting, as remediation item 3 of the write-up proposes and as in the PancakeSwap MasterChef this contract is forked from (which has no such function; CAKE stays owned by MasterChef). No storage, constructor or other interface change. It does not make a leaked governance key harmless: MasterChef's owner can still raise emissions with updateMultiplier(), which only key custody (a multisig proposer) or a supply cap would bound."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa3fdf7f376f4bfd38d7c4a5cf8aab4de68792fd4",
+      "chainId": 56,
+      "contractName": "MasterChef",
+      "files": ["contracts/staking/MasterChef.sol"]
+    }
+  ],
+  "test": "test/Levyathan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "recoverLevOwnership() reverts (no such function) and mint() reverts with Ownable: caller is not the owner: 0 LEV minted, supply stays 16,398,829.70"
+  },
+  "fix": {
+    "contract": "0xa3fdf7f376f4bfd38d7c4a5cf8aab4de68792fd4",
+    "file": "contracts/staking/MasterChef.sol",
+    "line": 20,
+    "occurrence": 2,
+    "title": "Fix: MasterChef has no recoverLevOwnership() any more",
+    "text": "The attacker, now MasterChef's owner, sends the same `recoverLevOwnership()` call. The patched MasterChef has no function with that selector and no fallback, so its dispatcher reverts with empty data. `LEVToken`'s owner, the only address allowed to `mint()`, stays MasterChef."
+  },
+  "story": [
+    {
+      "contract": "0x16149999c85c3e3f7d1b9402a4c64d125877d89d",
+      "file": "contracts/governance/TimelockController.sol",
+      "line": 225,
+      "title": "Same attack: execute the queued ownership hijack",
+      "text": "With the leaked Deployer key (EXECUTOR_ROLE) the attacker executes the operation it scheduled two days earlier, exactly as in the vulnerable run. The patch does not touch the timelock."
+    },
+    {
+      "contract": "0x16149999c85c3e3f7d1b9402a4c64d125877d89d",
+      "file": "contracts/governance/TimelockController.sol",
+      "line": 275,
+      "title": "The timelock calls MasterChef.transferOwnership(attacker)",
+      "text": "execute() forwards the queued payload to MasterChef. The timelock is still MasterChef's owner, so the call is allowed."
+    },
+    {
+      "contract": "0xa3fdf7f376f4bfd38d7c4a5cf8aab4de68792fd4",
+      "file": "@openzeppelin/contracts/access/Ownable.sol",
+      "line": 65,
+      "title": "MasterChef's owner becomes the attacker (still)",
+      "text": "`_owner = newOwner`: the attacker EOA now owns MasterChef. The fix does not prevent this; governance may legitimately hand MasterChef to a new owner. What changes is what that owner can do with LEV."
+    },
+    {
+      "contract": "0xa3fdf7f376f4bfd38d7c4a5cf8aab4de68792fd4",
+      "file": "contracts/staking/MasterChef.sol",
+      "line": 20,
+      "occurrence": 2,
+      "title": "Fix: recoverLevOwnership() is gone",
+      "text": "The attacker calls `recoverLevOwnership()` to pull the LEV mint key. No function matches the selector, so the call reverts with empty data and `LEVToken`'s owner stays MasterChef."
+    },
+    {
+      "contract": "0x304c62b5b030176f8d328d3a01feab632fc929ba",
+      "file": "contracts/tokens/LEVToken.sol",
+      "line": 33,
+      "title": "The attacker tries mint() anyway",
+      "text": "The script still calls `LEV.mint(attacker, 1e26)` directly, as in the vulnerable run. `mint()` is `onlyOwner`."
+    },
+    {
+      "contract": "0x304c62b5b030176f8d328d3a01feab632fc929ba",
+      "file": "@openzeppelin/contracts/access/Ownable.sol",
+      "line": 43,
+      "title": "mint() is refused: the attacker is not LEV's owner",
+      "text": "`require(owner() == _msgSender())` fails with `Ownable: caller is not the owner`: LEV's owner is still MasterChef. No LEV is minted; the supply stays 16,398,829.70 LEV instead of growing by 100,000,000."
+    }
+  ]
+}

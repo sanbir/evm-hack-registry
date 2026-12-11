@@ -79,6 +79,60 @@ The unlisted contract takes the 1000 units the precompile was holding for listed
 
 Authorize `caller_address`, or reject delegatecall into custom precompiles. Listed contracts must not assume `address(this)` is their own account.
 
+## Fix
+
+**Authorize the precompile caller's own address, not the code address.** `privilegedPull` now
+checks `allowed[msg.sender]`, the account actually calling the precompile, instead of the
+`callerCode` it is handed. The function keeps its signature (the now-unused `callerCode`
+argument stays so `Whitelisted` and the `Exploit` compile unchanged); storage layout and the
+other functions are untouched. This is the core of the fix Kakarot shipped in
+[PR #1567](https://github.com/kkrt-labs/kakarot/pull/1567).
+
+```diff
+     function privilegedPull(address callerCode, address to, uint256 amount) external {
+-        // @> VULN: the allowlist is the caller code address, not the execution address.
+-        require(allowed[callerCode], "unauthorized");
++        // FIX: authorize the caller's own address (msg.sender), never the code address it claims.
++        require(allowed[msg.sender], "unauthorized");
+         asset.transfer(to, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack delegatecalls the listed contract's `pull`, so the
+listed bytecode runs but as the `Exploit`'s account. It still passes its own immutable as the
+code address, but the precompile now looks at who is calling: the `Exploit`, which is not
+listed. `privilegedPull` reverts with `unauthorized`, the delegatecall returns false and `run()`
+reverts with `delegatecall`. The precompile keeps all 1000 units and the `Exploit` gets 0. The
+listed contract calling the precompile itself still works.
+
+**Provenance.** RadiantLabs recommended writing listed contracts so they survive delegatecall
+and disabling delegatecall into custom precompiles. Kakarot's PR #1567 removed the
+`caller_code_address` argument from `exec_precompile` and whitelists the caller's address
+(`caller_address`, or the message address when the precompile itself is delegatecalled); it also
+added a `noDelegateCall` modifier to `DualVmToken` and `L2KakarotMessaging`. In this Solidity
+model the precompile's caller address is `msg.sender`, so the patch applies the whitelist change
+only; the `noDelegateCall` additions concern contracts the PoC does not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol](patch/src/test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol);
+[test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat_patch.sol](test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_delegatecall_pulls_precompile_custody` (control, original code) | PASS: the `Exploit` pulls 1000, the execution-address guard quotes 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `delegatecall`; precompile keeps 1000, `Exploit` holds 0 |
+| `test_patched_listedContractStillPulls` | PASS: the listed contract's own `pull` sends 400 to a user, 600 stay in custody |
+| `test_patched_spoofedCodeAddressRejected` | PASS: an unlisted caller passing the listed code address is rejected with `unauthorized` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed precompile. "Go to the fix" stops on the allowlist check that now
+rejects the `Exploit`'s address.
+
 ## How to reproduce
 
 ```bash

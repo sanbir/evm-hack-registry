@@ -94,6 +94,64 @@ Call `reconcileSignerCount` at the start of `claimSigner`, then read `signerCoun
      uint256 currentSignerCount = signerCount;
 ```
 
+## Fix
+
+**Check maxSigners against the live valid-signer count in claimSigner.** `claimSigner()` now
+counts the safe owners that wear the signer hat (`_countValidSigners(safe.getOwners())`) instead
+of reading the cached `signerCount`. Nothing else changes: `signerCount` keeps its storage slot,
+and the interface, `reconcileSignerCount` and the swap/grant paths are untouched. This is the
+change Hats shipped in hats-zodiac ([commit a29582c](https://github.com/Hats-Protocol/hats-zodiac/commit/a29582c),
+part of [PR #5](https://github.com/Hats-Protocol/hats-zodiac/pull/5)).
+
+```diff
+     function claimSigner() public virtual {
+         uint256 maxSigs = maxSigners; // save SLOADs
+-        uint256 currentSignerCount = signerCount;
++        uint256 currentSignerCount = _countValidSigners(safe.getOwners()); // FIX: count live valid signers
+ 
+-        // @> VULN: cached signerCount is not the live valid-signer count, so this does not stop the swap
++        // FIX: the max is checked against the live valid-signer count, not the cached signerCount
+         if (currentSignerCount >= maxSigs) {
+             revert MaxSignersReached();
+         }
+```
+
+**Why it stops the exploit.** The attack needs `claimSigner` to accept a new wearer while two
+valid signers already sit on the safe, which only works because the cached count says 1. With the
+fix the claim counts A and B, sees `2 >= maxSigners (2)`, and reverts `MaxSignersReached`, so C is
+never swapped out and the safe never holds three valid signers. The revert rolls back the whole
+run. With the claim caught, the guard's reconcile still passes and a payout signed by A and B
+moves the full 1,000 tokens to the payee, where the original safe kept them stuck.
+
+**Provenance.** The auditors recommended calling `reconcileSignerCount()` at the start of
+`claimSigner()` (the control gate in the PoC does that). Hats instead stopped trusting the cached
+count: commit a29582c makes `claimSigner()` read `_countValidSigners(safe.getOwners())`. The patch
+applies only that line. The rest of PR #5 (removing `signerCount` entirely, blocking signer
+transactions that change owners) is left out to keep the storage layout and the reduction
+unchanged. Unlike the commit, the owners array is not hoisted above the checks, so no other line
+moves.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol](patch/src/test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol);
+[test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur_patch.sol](test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_payout_reverts_and_safe_keeps_1000` (control, original code) | PASS: 3 valid signers over a max of 2, cache says 2, the payout reverts and the safe keeps 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `MaxSignersReached`; 2 valid signers, the claimant is not an owner, and a later payout of 1,000 succeeds |
+| `test_patched_claimRejectedAndPayoutSucceeds` (attack steps, claim caught) | PASS: the extra claim reverts `MaxSignersReached`, the payee receives 1,000 and the safe is empty |
+| `test_patched_claimSignerStillWorks` (functionality) | PASS: a wearer is granted a seat below the max, a claim at the max reverts, and a wearer replaces an owner who lost the hat |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gate. "Go to the fix" stops on the `MaxSignersReached` revert in
+`claimSigner`, right after it counted 2 live valid signers.
+
 ## How to reproduce
 
 ```bash

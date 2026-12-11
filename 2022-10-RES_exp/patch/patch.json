@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning RES out of the PancakeSwap pair after the tax sell",
+  "summary": "`_thisAToB()` still sells the contract's tax RES through the router, but no longer calls `_burn(_swapV2Pair, burnNumber)` and `sync()` afterwards. The pair keeps the RES it was paid with, so the sweep can no longer cut the pool's RES reserve without any USDT leaving, and the attacker's cheap RES cannot be dumped into an emptied reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1578041521273962496",
+    "note": "BlockSec called it a price-manipulation attack whose root cause is the externally controllable thisAtoB(); QuillAudits (https://quillaudits.medium.com/res-token-290k-flash-loan-exploit-quillaudits-9300657fff7b) says the burn inside it moved the pair's reserve ratio. No fix commit or fixed redeploy of RES was found; the token was left as is. The code fix is ours and removes the step that does the damage: the uncompensated _burn of pair-held RES followed by sync(). Only gating thisAToB() would not be enough, because _thisAToB() also runs on every plain RES transfer. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+      "chainId": 56,
+      "contractName": "BEP20TokenA",
+      "files": [
+        "BEP20TokenA.sol"
+      ]
+    }
+  ],
+  "test": "test/RES_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the RES dump cannot pull out 1,905,851 USDT, no profit, the pools keep their USDT"
+  },
+  "fix": {
+    "contract": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+    "file": "BEP20TokenA.sol",
+    "line": 683,
+    "title": "Fix: the sweep is a plain sell, nothing is burned from the pair",
+    "text": "_thisAToB() still swaps the contract's 118,713 RES of tax through the router (RES→USDT→ALL), and that is now all it does: the `_burn(_swapV2Pair, burnNumber)` and `sync()` that followed are gone. The pair keeps the RES it paid USDT for, so its RES reserve is not cut and the price of RES inside the pool is not pushed up for free."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: flash-loan 10M USDT",
+      "text": "attack() borrows 10,014,120.89 USDT from the USDT/WBNB pair exactly as in the vulnerable run. The callback must repay 10,039,256.33 USDT by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Corner the pool with 6 raw buys",
+      "text": "The six transfer-then-swap buys run unchanged: the whole loan goes into the RES/USDT pair, RES goes to the Buyer, and the buy tax leaves 118,713 RES in the token contract. The fix does not touch this part."
+    },
+    {
+      "contract": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+      "file": "BEP20TokenA.sol",
+      "line": 683,
+      "title": "Fix: thisAToB() only sells the tax RES",
+      "text": "The public thisAToB() still runs and sells the contract's RES into the pair at the cornered price, routing the USDT on to the ALL/USDT pair. In the vulnerable run the next two lines burned the same 118,713 RES out of the pair and synced it; now the function ends here and the pair's RES reserve stays as the swap left it."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The ALL side still cashes out",
+      "text": "The Buyer's ALL is sold into the ALL/USDT pair as before. That mostly returns USDT the attacker's own buys pushed through the sweep; on its own it cannot repay the loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The RES dump asks for 1,905,851 USDT",
+      "text": "The attacker pushes the Buyer's RES into the pair and asks for the same 1,905,851.85 USDT as in the vulnerable run. That amount was only available because the burn had shrunk the RES reserve."
+    },
+    {
+      "contract": "0x05ba2c512788bd95cd6d61d3109c53a14b01c82a",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "occurrence": 29,
+      "title": "Pancake: K — the whole attack unwinds",
+      "text": "With the pair's RES reserve intact, paying out 1.9M USDT would break x·y = k, so swap() reverts with Pancake: K. The revert rolls back the flash loan and every swap: the RES/USDT pool keeps its 260,015.85 USDT and the ALL/USDT pool its 41,761.13 USDT. Even dumping for the most USDT the intact pair will pay would leave the attacker 64,161.88 USDT short of the repayment."
+    }
+  ]
+}

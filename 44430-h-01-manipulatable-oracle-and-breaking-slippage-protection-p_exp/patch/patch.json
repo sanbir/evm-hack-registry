@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the minimum BEAM out from the buyer instead of a percentage of the spot quote",
+  "summary": "`buy` now takes `minBeamOut` from the caller and checks the fill against it, instead of computing the floor on-chain as 99% of `router.getAmountsOut` on the current reserves. A frontrun swap can no longer lower the floor, so the old one-argument `buy` the sandwich called is gone and a buy with a floor quoted before the frontrun reverts on `slippage`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/BuyBurner-security-review_2024-12-14.md",
+    "note": "Pashov H-01 recommends a less manipulable oracle (TWAP or Chainlink) or passing the expected amount of BEAM into buy() instead of a slippage percentage. The report lists a fixes review commit (avierauy/buyburner 4f22ab9) but the repository is not public (404), so the shipped change could not be inspected. The patch implements the second option, the one that needs no new oracle: buy(amountIn, minBeamOut). In the real contract buy is onlyRole(BUYER_ROLE) (report L-01), so the floor comes from a trusted buyer; the PoC's model lets the Exploit call buy itself, so the patched Exploit sends the same one-argument calldata through an interface (IBuyBurnerV1) and that call reverts. The forge test also runs the real-world order: floor quoted before a 10000 WETH frontrun, buy reverts on slippage. slippageBps and the quote helpers are left in place (storage layout and the public _getAmountOutMin view unchanged)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol",
+      "patched": "patch/src/test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol"
+    }
+  ],
+  "test": "test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the protocol's buy: the protocol keeps its 100 WETH, receives no dust BEAM, and the frontrun is rolled back"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 157,
+    "title": "Fix: buy no longer derives its floor from the skewed pool",
+    "text": "The exploit sends the same buy(100 WETH) call as before, right after skewing the pool. The patched BuyBurner only has buy(amountIn, minBeamOut): the minimum BEAM is fixed by the buyer before sending, not computed from the reserves the attacker just moved. No function matches the old selector, so the call reverts with empty data and run() reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same attack: the attacker buys BEAM with 10000 WETH",
+      "text": "run() starts exactly as before. The pool is 1000 WETH and 1000 BEAM, and the attacker swaps 10000 WETH into it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "The pair prices the swap off spot reserves (unchanged)",
+      "text": "amountOut = 1000 * 10000 / 11000 BEAM, about 909.09. The pool is left at 11000 WETH and about 90.91 BEAM, where 100 WETH buys only 0.819 BEAM."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Fix: the protocol's buy no longer takes its floor from this pool",
+      "text": "In the vulnerable run this call computed minOut as 99% of getAmountsOut on the skewed pool, so 0.819 BEAM passed. The patched buy needs minBeamOut from the buyer, quoted before the frontrun (about 90 BEAM for 100 WETH). The one-argument call has no matching function and reverts; the frontrun swap is rolled back and the protocol keeps its 100 WETH."
+    }
+  ]
+}

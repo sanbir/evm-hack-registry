@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price the LP token while the Balancer Vault is mid-operation",
+  "summary": "`getPrice()` first trips the Balancer Vault's reentrancy guard with a no-op `manageUserBalance` staticcall and reverts with `BAL#400` if the Vault is inside a join/exit. A read from the exit's ETH-refund callback, where the BPT is already burned but the reserves are not yet paid out, can no longer return the inflated price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sentimentxyz/oracle/commit/17510cd8457cefb15b741ebe30089dfa0e39424e",
+    "note": "Sentiment's fix ('feat: non view oracle (#58)') adds checkReentrancy() = vault.manageUserBalance(new UserBalanceOp[](0)) at the top of getPrice() and makes getPrice (and the whole IOracle interface) non-view, which required redeploying OracleFacade and its callers. Only the oracle is patched here and the deployed OracleFacade still calls it via STATICCALL, so the same Vault-guard check is done the view-compatible way Balancer recommends (VaultReentrancyLib.ensureNotInVaultContext: a 10,000-gas staticcall that is rejected for the state write outside a Vault operation, but reverts with BAL#400 inside one). No storage, immutables or interface changed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b",
+      "chainId": 42161,
+      "contractName": "WeightedBalancerLPOracle",
+      "files": [
+        "src/balancer/WeightedBalancerLPOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/Sentiment_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#420",
+    "label": "Reverts: the price read inside exitPool fails with BAL#400, the Vault's ETH refund fails (BAL#420) and the whole flash-loan attack unwinds; nothing is borrowed"
+  },
+  "fix": {
+    "contract": "0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b",
+    "file": "src/balancer/WeightedBalancerLPOracle.sol",
+    "line": 80,
+    "occurrence": 10,
+    "title": "Fix: the LP price read reverts while the Vault is mid-exit",
+    "text": "checkReentrancy() staticcalls the Vault's manageUserBalance() with no ops. Outside a Vault operation that call is rejected without revert data and getPrice() continues. Here borrow() asks for the price from the exit's ETH refund, the Vault's reentrancy guard is set, the call returns BAL#400 and getPrice() reverts instead of dividing the full reserves by the already-burned BPT supply."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: flash-loan 606 WBTC + 10,050.1 WETH + 18M USDC",
+      "text": "run() takes the same Aave V3 flash loan as in the vulnerable run; executeOperation() runs the whole attack from inside it."
+    },
+    {
+      "contract": "0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b",
+      "file": "src/balancer/WeightedBalancerLPOracle.sol",
+      "line": 44,
+      "occurrence": 1,
+      "title": "The new check passes while the Vault is idle",
+      "text": "Opening the account and joining the pool with 50 WETH ends with a health check that prices the account's BPT. No Vault operation is running, so checkReentrancy() lets the read through and getPrice() returns the fair price (about 0.22 ETH/BPT)."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "Exit the entire BPT position",
+      "text": "exitPool() burns the ~130,601 BPT, as before. The Vault holds its reentrancy guard for the whole exit, including the payouts that follow the burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The exit's ETH payout re-enters fallback()",
+      "text": "The third fallback call arrives mid-exit, with the BPT supply already reduced and the reserves not yet paid out, and calls borrowAll() exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "borrow() asks for the LP price",
+      "text": "Borrowing 461,000 USDC runs Sentiment's health check, which prices the account's BPT through OracleFacade and WeightedBalancerLPOracle.getPrice()."
+    },
+    {
+      "contract": "0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b",
+      "file": "src/balancer/WeightedBalancerLPOracle.sol",
+      "line": 77,
+      "occurrence": 9,
+      "title": "The Vault's guard answers BAL#400",
+      "text": "checkReentrancy() staticcalls manageUserBalance() with no ops. This time the Vault is inside exitPool, so its reentrancy guard rejects the call with BAL#400 before any state write."
+    },
+    {
+      "contract": "0x16f3ae9c1727ee38c98417ca08ba785bb7641b5b",
+      "file": "src/balancer/WeightedBalancerLPOracle.sol",
+      "line": 80,
+      "occurrence": 10,
+      "title": "Fix: the price read reverts",
+      "text": "getPrice() reverts with BAL#400 instead of returning the ~16x price. The borrow and the fallback fail, the Vault's ETH payout fails with BAL#420, and exitPool, the flash loan and the whole run unwind. Nothing is borrowed."
+    }
+  ]
+}

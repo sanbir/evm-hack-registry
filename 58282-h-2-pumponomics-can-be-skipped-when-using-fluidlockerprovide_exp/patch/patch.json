@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the LP from the ETH sent in the call, not the locker's WETH balance",
+  "summary": "`provideLiquidity` now computes `ethPumpAmount` once and LPs `ethAmount - ethPumpAmount` instead of `WETH.balanceOf(address(this))`. WETH sent to the locker outside the call is no longer added to the position, so every wei in a position has paid the 1% pump.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superfluid-finance/fluid/pull/27",
+    "note": "Sherlock's judging thread records the fix in superfluid-finance/fluid PR #27 (merge commit 358737f), which changes FluidLocker.provideLiquidity: `ethPumpAmount = ethAmount * BP_PUMP_RATIO / BP_DENOMINATOR`, `_pump(weth, ethPumpAmount)`, `ethLPAmount = ethAmount - ethPumpAmount`. The patch applies the same three lines to the PoC's reduced FluidLocker; the PR's other change (test assumptions in EPProgramManager.t.sol) does not concern this bug. The finding itself proposes no mitigation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide.sol",
+      "patched": "patch/src/test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide.sol"
+    }
+  ],
+  "test": "test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "full weth in position",
+    "label": "Reverts with full weth in position: the dust call LPs only its own 99 wei, the 1 ETH of pre-funded WETH stays out of the position"
+  },
+  "fix": {
+    "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+    "line": 189,
+    "title": "Fix: the LP amount is this call's ETH minus the pump",
+    "text": "ethLPAmount is now ethAmount - ethPumpAmount = 100 - 1 = 99 wei. The 1 ETH of WETH the owner transferred in beforehand is not read, so it never reaches the position without paying the 1% pump."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "Same attack: pre-fund WETH, then a dust call",
+      "text": "run() starts as before: the owner wraps 1 ETH, transfers the WETH to the locker, then calls provideLiquidity{value: 100 wei}(100e18)."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 183,
+      "title": "The pump amount is computed once",
+      "text": "ethPumpAmount = 100 * 100 / 10000 = 1 wei, 1% of the ETH sent in this call, as before."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 186,
+      "title": "1 wei is pumped (unchanged)",
+      "text": "_pump buys FLUID with the 1 wei slice. The pump itself is the same as in the vulnerable run."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 189,
+      "title": "Fix: LP only this call's unpumped ETH",
+      "text": "ethLPAmount = 100 - 1 = 99 wei. The vulnerable code read WETH.balanceOf(locker) here and picked up the 1 ETH preload."
+    },
+    {
+      "contract": "0xb152d0152c2abacf72998b93d9e3eb276607a60a",
+      "line": 195,
+      "title": "The position gets 99 wei",
+      "text": "The position manager pulls 99 wei of WETH and the 100e18 FLUID. The 1 ETH of pre-funded WETH stays in the locker."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "No full-sized LP: the run reverts",
+      "text": "The exploit requires more than 0.99 ETH of WETH in the position and got 99 wei, so require reverts with full weth in position and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+--- a/test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol
++++ b/test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol
+@@ -62,8 +62,8 @@
+     }
+ 
+     function circulatingSupply() public returns (uint256 supply) {
+-        // @> VULN: the full RevenueLock balance is subtracted, including ARM already entitled to a user who has not released
+-        supply = arm.totalSupply() - arm.balanceOf(treasury) - arm.balanceOf(revenueLock) - arm.balanceOf(crowdfund)
++        // FIX: subtract only RevenueLock's locked (unvested) ARM; entitled ARM awaiting release() stays circulating
++        supply = arm.totalSupply() - arm.balanceOf(treasury) - IRevenueLockRedemption(revenueLock).lockedAtWindDown() - arm.balanceOf(crowdfund)
+             - arm.balanceOf(address(this));
+         lastSupply = supply;
+     }
+@@ -116,6 +116,15 @@
+ }
+ 
+ contract Holder {
++    // FIX: the lock reports its locked (unvested) ARM. ARM already entitled to a beneficiary is not part of it.
++    uint256 public lockedAtWindDown;
++    address private immutable deployer = msg.sender;
++
++    function setLocked(uint256 amount) external {
++        require(msg.sender == deployer, "lock: not deployer");
++        lockedAtWindDown = amount;
++    }
++
+     function push(Token t, address to, uint256 amount) external {
+         t.transfer(to, amount);
+     }
+@@ -187,3 +196,8 @@
+         require(usdc.balanceOf(address(this)) == USDC_IN, "early");
+     }
+ }
++
++// FIX: the redemption contract reads the lock's locked portion (Armada added RevenueLock.lockedAtWindDown()).
++interface IRevenueLockRedemption {
++    function lockedAtWindDown() external view returns (uint256);
++}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Loop compact() up to the queue's tail index, not up to the pending count",
+  "summary": "`compact()` now computes `tail = startIdx + length`, the absolute index one past the last pending release, and loops `while (i < tail)` instead of `while (i < length)`. Once `startIdx` has grown past the pending count the loop still visits indices `startIdx..tail-1`, so matured releases are paid out instead of staying locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/pull/1333",
+    "note": "Recall confirmed the finding. The code comes from IPC (Recall's subnet contracts are an IPC fork); IPC fixed it in PR #1333 (commit 27cfb77, \"fix: fix release queue compact\") by replacing length/startIdx with head/tail pointers and looping `for (; head < tail;)`. The patch adopts the part of that fix that removes this bug, the loop bound at the tail index, computed from the existing fields (tail = startIdx + length, the same value IPC stores). It keeps the struct, the uint16 types and the return values, so the storage layout and interface are unchanged; IPC's widening to uint32 and the field rename are not part of this bug. The audit recommendation, `while (i < self.startIdx + self.length)`, gives the same bound."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65094-h-07-incorrect-loop-indexing-in-libaddressstakingreleasescom.sol",
+      "patched": "patch/src/test/65094-h-07-incorrect-loop-indexing-in-libaddressstakingreleasescom.sol"
+    }
+  ],
+  "test": "test/65094-h-07-incorrect-loop-indexing-in-libaddressstakingreleasescom_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "must pay nothing due to bug",
+    "label": "Reverts with \"must pay nothing due to bug\": claim() pays out all 15 ETH of matured releases, so the run's check that nothing was paid fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 55,
+    "title": "Fix: the loop runs from startIdx up to the tail index",
+    "text": "The loop condition is now i < tail with tail = startIdx + length = 100 + 15 = 115. The first check is 100 < 115, so the loop enters and walks the pending releases at absolute indices 100..114, instead of failing 100 < 15 and returning nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same run: startIdx = 100, 15 pending releases",
+      "text": "run() builds the state from the finding as before: after an earlier compaction startIdx is 100 and 15 claimable releases of 1 ETH sit at absolute indices 100..114."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The validator claims",
+      "text": "claim() calls compact() to collect every matured release."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 52,
+      "title": "Fix: the end of the pending range is computed",
+      "text": "tail = startIdx + length = 100 + 15 = 115, the absolute index one past the last pending release."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 55,
+      "title": "Fix: the loop enters",
+      "text": "The check is now 100 < 115 instead of 100 < 15, so compact() visits the pending releases."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 74,
+      "title": "All 15 releases are processed",
+      "text": "The loop adds up 15 x 1 ETH and deletes each entry; startIdx moves to 115 and the pending length drops to 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 83,
+      "title": "The collateral is released",
+      "text": "claim() mints the 15 ETH of released collateral to the validator."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The lock never happens",
+      "text": "The run requires that nothing was paid. 15 ETH was paid, so require(paid == 0) reverts with \"must pay nothing due to bug\" and the run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the 18-decimal withdraw amount down to USDC's decimals before paying it out",
+  "summary": "`_undeploy` now divides the 18-decimal `withdrawAmount` by `10 ** (18 - usdc.decimals())` before the transfer and returns that raw amount. Redeeming one share pays `1e6` raw USDC (1 USDC) instead of `1e18`, so the exploit's check that it got `1 ether` fails and nothing leaves the strategy.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-12-bakerfi-invitational",
+    "note": "H-04 (0xlemon) point 2: withdrawAmount is 18-decimal because totalAssets() is, so the withdraw path must convert it to the token's own decimals before pulling funds. The patch adds exactly that conversion at the one place this model pays out (_undeploy), deriving the factor from usdc.decimals() rather than hardcoding 1e12. BakerFi's shipped mitigation (baker-fi/bakerfi-contracts PR 24, https://github.com/baker-fi/bakerfi-contracts/pull/24) took the report's broader recommendation instead: it removed the SYSTEM_DECIMALS (18) normalization from the strategy position so totalAssets() is in the token's native decimals, and made the vault's decimals() follow the asset. In this model totalAssets is seeded directly as an 18-decimal number by the PoC, so the native-decimal books of PR 24 have no single-line equivalent; scaling on the way out removes the same mismatch where the money moves. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol",
+      "patched": "patch/src/test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol"
+    }
+  ],
+  "test": "test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "got",
+    "label": "Reverts with got: redeem(1 ether) pays 1e6 raw USDC (1 USDC), not 1e18, so the run is rolled back and the strategy keeps its 1000 ether of raw USDC"
+  },
+  "fix": {
+    "contract": "0xad7feb85989b05e0b10921848a56a3ccd6de8397",
+    "line": 54,
+    "title": "Fix: the 18-decimal amount is scaled to USDC's 6 decimals",
+    "text": "_undeploy divides withdrawAmount by 10 ** (18 - usdc.decimals()) = 1e12 before transferring. The 1 ether that redeem computed for one share becomes 1e6 raw units, which is 1 USDC, the share's fair value."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same run: fair raw USDC for one share is 1e6",
+      "text": "run() starts as before. One 18-decimal token of value is 1e6 raw units of a 6-decimal token."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "redeem(1 ether) burns one share",
+      "text": "The vault has 1000 shares and totalAssets of 1000 ether, as in the vulnerable run."
+    },
+    {
+      "contract": "0xad7feb85989b05e0b10921848a56a3ccd6de8397",
+      "line": 47,
+      "title": "withdrawAmount is still 18-decimal (unchanged)",
+      "text": "1 ether * 1000 ether / 1000 ether = 1 ether. The books stay in 18 decimals."
+    },
+    {
+      "contract": "0xad7feb85989b05e0b10921848a56a3ccd6de8397",
+      "line": 49,
+      "title": "totalAssets drops by one 18-decimal token (unchanged)",
+      "text": "The accounting retires 1 ether, i.e. one token."
+    },
+    {
+      "contract": "0xad7feb85989b05e0b10921848a56a3ccd6de8397",
+      "line": 54,
+      "title": "Fix: the amount is scaled to raw USDC",
+      "text": "1 ether / 10 ** (18 - 6) = 1e6. The payment now matches what the books retired."
+    },
+    {
+      "contract": "0xad7feb85989b05e0b10921848a56a3ccd6de8397",
+      "line": 55,
+      "title": "1e6 raw units are transferred",
+      "text": "The caller gets 1 USDC. The other depositors' raw USDC stays in the strategy."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The 1e18 payout never happens",
+      "text": "The run requires redeem to return 1 ether. It got 1e6, so require(got == 1 ether) reverts with got and the whole run is rolled back: the exploit holds 0 USDC and the strategy keeps 1000 ether of raw units."
+    }
+  ]
+}

@@ -99,6 +99,89 @@ Native gas tokens are irrecoverably stuck on `ASDRouter`, breaking the documente
 
 ---
 
+## Fix
+
+**Refund the unused msg.value to the refund address after a successful send.** On success,
+`_sendASD` now sends the native value it did not spend to `_cantoRefundAddress`: all of
+`msg.value` when Canto is the destination, `msg.value - _feeForSend` after a cross-chain send.
+The router keeps a zero native balance. Storage layout and the external interface are unchanged.
+This is the fix Canto shipped
+([Plex-Engineer/ASD-V2 PR #6, commit 8f6ca86](https://github.com/Plex-Engineer/ASD-V2/commit/8f6ca86d93d2d6b905fce3908adeff0cd6bf686e)).
+
+```diff
+         if (_payload._dstLzEid == cantoLzEID) {
+             // just transfer the ASD tokens to the destination receiver
+             // ...
+-            // FIX: if (address(this).balance > 0) payable(_payload._cantoRefundAddress).transfer(address(this).balance);
+-            MockASD(_payload._cantoAsdAddress).transfer(_payload._dstReceiver, _amount); // @> VULN: 0 of msg.value used; remainder never refunded
++            // no native value is used on this path
++            MockASD(_payload._cantoAsdAddress).transfer(_payload._dstReceiver, _amount);
++            // msg.value might have been sent, refund this since it is not needed
++            if (msg.value > 0) {
++                _refundNative(_guid, _payload._cantoRefundAddress, msg.value, "no msg.value needed: canto is destination chain"); // FIX
++            }
+             emit ASDSent(_guid, _payload._dstReceiver, _payload._cantoAsdAddress, _amount, _payload._dstLzEid, false);
+         } else {
+             // cross-chain path (reduced): only feeForSend of msg.value is used
+@@
+             (bool successfulSend, ) = payable(_payload._cantoAsdAddress).call{value: _payload._feeForSend}("");
+             require(successfulSend, "send fail");
++            // check to make sure all msg.value was used, refund if not
++            uint leftOverNativeFee = msg.value - _payload._feeForSend;
++            if (leftOverNativeFee > 0) {
++                _refundNative(_guid, _payload._cantoRefundAddress, leftOverNativeFee, "too much msg.value sent for lz fee"); // FIX
++            }
+             emit ASDSent(_guid, _payload._dstReceiver, _payload._cantoAsdAddress, _amount, _payload._dstLzEid, true);
+-            // same missing-refund issue on cross-chain success when msg.value > feeForSend
+         }
+     }
+ 
++    event TokenRefund(bytes32 guid, address token, address refundAddress, uint256 amount, uint256 nativeAmount, string reason);
++
++    /// @dev Native-token part of the protocol's _refundToken: send the unused value to the refund address.
++    function _refundNative(bytes32 _guid, address _refundAddress, uint _nativeAmount, string memory _reason) internal {
++        emit TokenRefund(_guid, address(0), _refundAddress, 0, _nativeAmount, _reason);
++        (bool sent, ) = payable(_refundAddress).call{value: _nativeAmount}("");
++        require(sent, "native refund failed");
++    }
+```
+
+**Why it stops the exploit.** The PoC sends 1000 ASD to a receiver on Canto with 1 ETH attached.
+On the original router that 1 ETH stays on the contract. With the fix the same branch passes the
+whole 1 ETH to `_refundNative`, which sends it to the refund address, so the router's native
+balance stays 0. The PoC's `require(address(router).balance == routerBefore + GAS, "native not stuck on router")`
+then fails and the run reverts: nothing is stuck.
+
+**Provenance.** Canto's fix calls its existing `_refundToken` with `address(0)` as the token and
+a native amount, and changes `_refundToken` to skip the ERC-20 transfer for `address(0)`. The
+reduction has no `_refundToken`, so the patch adds `_refundNative`, the native half of it (same
+`TokenRefund` event, same low-level call). Where the real `_refundToken` wraps the value into
+WCANTO when the call to the refund address fails, `_refundNative` reverts, because the reduction
+has no WCANTO. The warden's recommendation (send `address(this).balance` with `transfer` at the
+end of `_sendASD`) was not adopted by the protocol and is not used here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol](patch/src/test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol);
+[test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac_patch.sol](test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 1 ETH stuck on the router, 1000 ASD delivered, refund address receives 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `native not stuck on router`; router holds 0 ETH, the caller keeps its 1 ETH |
+| `test_patched_sameChainSendRefundsMsgValue` (functionality) | PASS: 1000 ASD delivered, refund address receives 1 ETH, router balance 0; a send with no value refunds nothing |
+| `test_patched_crossChainSendRefundsExcessFee` (functionality) | PASS: 0.3 ETH fee paid, 0.7 ETH refunded, router balance 0; an exact fee refunds nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the line in `_sendASD` that hands
+the 1 ETH to `_refundNative`.
+
+---
+
 ## How to reproduce
 
 ```bash

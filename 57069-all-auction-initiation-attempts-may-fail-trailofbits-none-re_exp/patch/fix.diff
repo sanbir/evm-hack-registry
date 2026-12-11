@@ -1,0 +1,11 @@
+--- a/test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol
++++ b/test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol
+@@ -69,7 +69,7 @@
+ 
+     function init(uint256 sellAmount) external {
+         sell.approve(address(gnosis), sellAmount);
+-        try gnosis.initiateAuction(sell, sellAmount) returns (uint256 id) {
++        try gnosis.initiateAuction(sell, sellAmount * gnosis.FEE_DENOMINATOR() / (gnosis.FEE_DENOMINATOR() + gnosis.feeNumerator())) returns (uint256 id) {
+             auctionId = id;
+             started = true;
+         } catch {

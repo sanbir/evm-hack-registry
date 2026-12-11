@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct only the referral rewards actually accrued from the winners' pool",
+  "summary": "`payEntryFee` now accrues a referral reward only when the player has a referrer and adds it to a new per-game `totalReferralRewards`; `getRewards` deducts that total instead of a flat `REFERRER_FEE`. In a game with no referrers the winner gets the full 90% (900e18 of 1000e18) and nothing is left stranded in the manager.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-01-27-cyfrin-majority-protocol-v2.0.md",
+    "note": "Cyfrin recommends tracking the total referral rewards in a new storage variable (incremented in _payEntryFee, decremented in _refundEntryFee) and deducting that total in getRewards. Taken literally this changes nothing in a game without referrers, because _payEntryFee credits the 2% to referrers(player) = address(0) and the total would still include it, so the patch implements the intent: no referrer, no accrual. The getRewards expression is the one Majority later shipped in engage-protocol commit d40b04e (https://github.com/Engage-Protocol/engage-protocol/commit/d40b04ee0189b8b8919cfca68c44083888c1b9de). Majority's response to this finding was different: commit e090f2e (https://github.com/Engage-Protocol/engage-protocol/commit/e090f2e1b5f42eb212fdbda7be94ccf295281075) adds a CLAIMER_ROLE that can withdraw the referral rewards credited to address(0), so the 2% goes to the protocol instead of being locked, and the winner is still paid 88%. That fix needs AccessControl, which this model does not have, and it does not pay the winner, so it is not used. The synthetic has no refund path and no decrement is added in claimReferralReward (the total is the referral liability excluded from the prize pool)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65376-depositmanagergetrewards-always-includes-referrer-fee-result.sol",
+      "patched": "patch/src/test/65376-depositmanagergetrewards-always-includes-referrer-fee-result.sol"
+    }
+  ],
+  "test": "test/65376-depositmanagergetrewards-always-includes-referrer-fee-result_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "residual must equal REFERRER_FEE slice",
+    "label": "Reverts with \"residual must equal REFERRER_FEE slice\": the winner is paid the full 900e18, the manager keeps 0 instead of 20e18, so no LOCKED-GAME is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 107,
+    "title": "Fix: the winners' pool keeps the unclaimed 2%",
+    "text": "getRewards now deducts `totalReferralRewards[gameId] / BASIS_POINTS`, the referral rewards players actually owe, instead of a flat `REFERRER_FEE`. No player in this game had a referrer, so that total is 0 and the reward is 1000e18 * 90% = 900e18 instead of 880e18."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 117,
+      "title": "Same run: getRewards reads the pool",
+      "text": "run() starts exactly as before and asks the manager for the winner's reward. getRewards reads the game's pool: 1000e18 collected from 10 players who joined without a referrer, a 5% creator fee and a 5% protocol fee. With the patch none of those tickets accrued a referral reward, so `totalReferralRewards` for the game is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 107,
+      "title": "Fix: only accrued referrals are deducted",
+      "text": "getRewards deducts the two 5% fees and `totalReferralRewards / BASIS_POINTS` = 0 instead of a flat 2% `REFERRER_FEE`: the reward is 900e18, not 880e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 158,
+      "title": "The winner is paid 900e18",
+      "text": "distributeRewards transfers the full 900e18 to the winner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 146,
+      "occurrence": 6,
+      "title": "Fees are paid as before; nothing is left",
+      "text": "distributeFees pays the creator 50e18 and the protocol 50e18, so the manager holds 0 of the 1000e18 it collected. run() then requires the 20e18 it expects to be stranded, finds 0 and reverts with \"residual must equal REFERRER_FEE slice\": no LOCKED-GAME is marked to the sink."
+    }
+  ]
+}

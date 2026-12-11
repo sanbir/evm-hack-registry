@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the pool's index with the mint and have the minter mint at it",
+  "summary": "`swapSyForYt` now calls `minter.mintAt(syOut, poolIndex, ...)` instead of `minter.mint(syOut, ...)`, so the minter mints with the same index the pool used to book `ytOut`. While the minter index is already 1.2 and the pool index is still 1.1, the swap mints 1100 PT, exactly what `totalSupplyPt` records, and no PT is left outside the book.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-FIVA-yieldtokenizationprotocol-securityreview.pdf",
+    "note": "Trail of Bits' fix review (Appendix D, TOB-FIVA-13): resolved in FIVA PR #155 and PR #170; the Pool now sends its storage::index with the messages to the YTMinter, and the YTMinter mints/redeems with that index instead of its stored one. The FIVA PRs are not public, so the patch applies the described change to this PoC's Solidity model: the Pool calls the minter's existing index-taking mintAt with poolIndex. One call (and the comment above it) changes; storage layout, the YTMinter and the interface are unchanged. The YT-to-SY redeem direction the report also mentions is not modelled in this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol",
+      "patched": "patch/src/test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol"
+    }
+  ],
+  "test": "test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1100000000000000000000",
+    "label": "The pool holds 1100 PT, exactly the 1100 it booked in totalSupplyPt: 0 PT stuck (was 1200 held, 100 stuck)"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 118,
+    "title": "Fix: the pool tells the minter which index to mint at",
+    "text": "swapSyForYt calls minter.mintAt(syOut, poolIndex, ...). The minter computes 1000 * 1.1 = 1100 with the index the pool sent, not its own 1.2, so it mints 1100 PT to the pool and 1100 YT to the user: the same 1100 the pool just added to totalSupplyPt and ptLocked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Same race: pool index is still 1.1",
+      "text": "run() starts as before. update_pool_index has not been applied, so poolIndex is 1.1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Minter index is already 1.2",
+      "text": "The minter's own index has moved to 1.2e18. The two indexes disagree, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "User swaps 1000 SY for YT",
+      "text": "The pool prices ytOut = 1000 * 1.1 = 1100 and adds 1100 to totalSupplyPt and ptLocked, as before."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 118,
+      "title": "Fix: the mint carries the pool index",
+      "text": "The pool calls mintAt(syOut, poolIndex, ...). The minter's stored 1.2 is not used for this mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The minter minted 1100",
+      "text": "minted = 1000 * 1.1 = 1100. The user received 1100 YT and the pool 1100 PT."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Nothing is stuck",
+      "text": "The pool's PT balance is 1100 and totalSupplyPt is 1100. 1100 - 1100 = 0: every PT the pool holds is in its reserve accounting."
+    }
+  ]
+}

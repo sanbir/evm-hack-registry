@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop accepting rollup-size-0 proofs from the unsound escape hatch circuit",
+  "summary": "validateMerkleRoots() now rejects a proof whose rollup size is 0, the value that makes the verifier check it against the standalone escape hatch circuit's key (`EscapeHatchVk`). That circuit never tied the `old_data_root` used for note membership to the one exposed as a public input, so its proofs can spend fabricated notes; `escapeHatch()` itself stays open for proofs from the regular rollup circuits.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://aztec-labs.com/blog/aztec-2-incident.html",
+    "note": "Aztec Labs' incident report puts the root cause in the escape hatch circuit behind the verifier's escape-hatch key (the membership root and the public-input root are never checked to agree). No code fix shipped: the contract is immutable and admin control was renounced in April 2024. The code change is ours and mirrors Aztec's own removal of that circuit in aztec-connect PR #402 (https://github.com/AztecProtocol/aztec-connect/commit/8c3953a4d79e3130508389ff4a55a5dfd2fb3c49), which deleted EscapeHatchVk from VerificationKeys (key id 0 then fails UNKNOWN_KEY_ID) and dropped the rollup-size-0 special case in RollupProcessor. The VerificationKeys library is a separately linked contract with no source in this bundle, so the patch enforces the same rule in RollupProcessor with an explicit require."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "chainId": 1,
+      "contractName": "RollupProcessor",
+      "files": [
+        "contracts/RollupProcessor.sol"
+      ]
+    }
+  ],
+  "test": "test/AztecEscapeHatch_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Rollup Processor: ESCAPE_HATCH_CIRCUIT_DISABLED",
+    "label": "Reverts with ESCAPE_HATCH_CIRCUIT_DISABLED before the verifier runs: 0 ETH paid out, the rollup keeps its pooled ETH"
+  },
+  "fix": {
+    "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+    "file": "contracts/RollupProcessor.sol",
+    "line": 512,
+    "title": "Fix: rollup size 0 (the unsound escape hatch circuit) is rejected",
+    "text": "The attacker's proof header declares rollup size 0. On the original contract that value routes the proof to the verifier's escape-hatch key, whose circuit never checks that the root it proves note membership against is the on-chain dataRoot, so a proof spending fabricated notes verifies. validateMerkleRoots() now refuses size 0 outright, so the proof never reaches the verifier and nothing is paid out."
+  },
+  "story": [
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 352,
+      "title": "Same attack: escapeHatch() is still open to anyone",
+      "text": "The attacker EOA calls escapeHatch() with the same crafted proof (rollupId 0x1187). The escape-hatch block window is open at this block, so the call proceeds exactly as before: the patch does not close the escape hatch."
+    },
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 395,
+      "title": "The proof goes to processing",
+      "text": "processRollupProof() calls verifyProofAndUpdateState(), which first decodes the proof header and checks it against the contract state."
+    },
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 509,
+      "title": "The header declares rollup size 0",
+      "text": "decodeProof() reads rollupId 4487 and rollup size 0 from the proof. Size 0 is the escape hatch circuit, the one whose verification key accepts proofs over fabricated notes."
+    },
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 512,
+      "title": "Fix: size 0 is refused, the call reverts",
+      "text": "require(nums[1] != 0) fails with ESCAPE_HATCH_CIRCUIT_DISABLED. The verifier is never called, no roots are committed and withdraw() never runs, so the 1,158 ETH stay in the rollup."
+    }
+  ]
+}

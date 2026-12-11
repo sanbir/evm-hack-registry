@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price cAPE from its own tracked stake, not the donatable ApeCoinStaking position",
+  "summary": "AutoCompoundApe keeps a `stakingBalance` that only its own `_compound()` deposits and `_withdrawFromApeCoinStaking()` withdrawals change, and `_getTotalPooledApeBalance()` uses it instead of `apeStaking.addressPosition(cAPE)`. APE that anyone stakes on cAPE's behalf with `depositApeCoin(amount, cAPE)` no longer moves the cAPE exchange rate. The new variable must be initialised once at upgrade time (`rebaseFromApeCoinStaking()`).",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/para-space/paraspace-core/commit/7ce343c2cc",
+    "note": "ParaSpace's 'Fix cape exchange rate (#352)' commit (2023-03-24). Only the exchange-rate part is adopted: the stakingBalance variable, its updates in _compound/_withdrawFromApeCoinStaking, the new _getTotalPooledApeBalance and the rebaseFromApeCoinStaking migration (gated by the existing onlyOwner instead of the commit's new aclManager immutable, which an etch cannot add). The commit's pause, voting-delegation and harvest changes are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
+      "chainId": 1,
+      "contractName": "AutoCompoundApe",
+      "files": ["contracts/misc/AutoCompoundApe.sol"]
+    }
+  ],
+  "test": "test/paraspace_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "36",
+    "label": "The wstETH borrow reverts with 36 (COLLATERAL_CANNOT_COVER_NEW_BORROW): the donated APE no longer raises the cAPE collateral"
+  },
+  "fix": {
+    "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a",
+    "file": "contracts/misc/AutoCompoundApe.sol",
+    "line": 100,
+    "title": "Fix: cAPE's pooled APE comes from its own bookkeeping",
+    "text": "_getTotalPooledApeBalance() returns stakingBalance + pending rewards + bufferBalance. stakingBalance only changes when cAPE itself stakes or unstakes, so APE donated to cAPE's staking position is ignored."
+  },
+  "story": [
+    { "contract": "exploit", "line": 115, "title": "Same attack: flash-loan wstETH", "text": "run() flash-loans 47,352.8 wstETH from Aave as before." },
+    { "contract": "0x6e9c04db7d0373e577570e82a847a3ab6781e19a", "file": "contracts/misc/AutoCompoundApe.sol", "line": 100, "title": "Fix: cAPE is priced from its own stake", "text": "Every cAPE balance and share conversion reads stakingBalance, not the live ApeCoinStaking position." }
+  ]
+}

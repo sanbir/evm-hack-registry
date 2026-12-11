@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a failEnclave payout larger than the failed enclave's balance",
+  "summary": "`failEnclave` now reverts when `queueReward` is larger than `enclaveBalance[enclaveId]` and debits the paid reward from that balance. A reward raised after a free `updateEnclave` can no longer be paid out of other enclaves' ETH in the diamond.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf.md",
+    "note": "OtterSec (OS-SWB-ADV-00) recommends preventing payouts in failEnclave and validateEnclave when the reward is larger than the enclave balance; the report says it was fixed in commits a58f237 and a937a28, which are not public (no Switchboard EVM repository on GitHub contains them), so the shipped code could not be checked. The patch implements the recommendation in the PoC's failEnclave (the model has no validateEnclave) and also debits the paid reward from the enclave's balance, so one funded reward cannot be paid twice. Layout and interface are unchanged; the file's existing DiamondFixed contract is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf.sol",
+      "patched": "patch/src/test/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf.sol"
+    }
+  ],
+  "test": "test/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward exceeds enclave balance",
+    "label": "Reverts with \"reward exceeds enclave balance\": the attacker gets nothing, the diamond keeps the victim's 10 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 43,
+    "title": "Fix: the payout is capped by the enclave's balance",
+    "text": "failEnclave compares queueReward (just raised to 10 ETH) with enclaveBalance of the failed enclave, which is 0 because updateEnclave was called with no value. 10 ETH > 0, so the call reverts with \"reward exceeds enclave balance\" before any transfer, and the revert undoes the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: updateEnclave is free because the reward is 0",
+      "text": "The attacker posts an enclave with msg.value 0. The check is msg.value < queueReward, and the reward is still 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 27,
+      "title": "The attacker enclave balance stays 0",
+      "text": "enclaveBalance increases only by msg.value. The victim's 10 ETH is credited to a different enclave."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The enclave is forced to verified",
+      "text": "forceOverrideVerify marks it usable as a verifier, still with no ETH posted."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The reward is raised to the diamond's balance",
+      "text": "setAttestationQueueConfig sets queueReward to 10 ETH, the whole diamond balance. The fix does not stop this write; it stops the payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "failEnclave is called on that verifier",
+      "text": "The attacker's enclave fails itself and expects the 10 ETH reward, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 43,
+      "title": "Fix: 10 ETH reward, 0 ETH enclave balance, revert",
+      "text": "The new check finds queueReward (10 ETH) larger than the failed enclave's balance (0) and reverts with \"reward exceeds enclave balance\". Nothing is transferred; the diamond keeps the victim's 10 ETH."
+    }
+  ]
+}

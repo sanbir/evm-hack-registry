@@ -357,6 +357,83 @@ external call.
 
 ---
 
+## Fix
+
+**Burn the sold SURGE before sending the BNB payout.** `sell()` subtracts the seller's balance
+and `_totalSupply` first, then makes the BNB `call`, and reverts if that call fails
+(Checks-Effects-Interactions). This is remediation item 1 above and nothing more: the payout is
+still computed from the pre-sale price, the 40,000-gas `call` is unchanged, the buy path is not
+touched, and there is no storage layout or interface change.
+
+```diff
+         // how much BNB are these tokens worth?
+         uint256 amountBNB = tokensToSwap.mul(calculatePrice());
+         
+-        // send BNB to Seller
++        // subtract full amount from sender BEFORE any BNB leaves (checks-effects-interactions)
++        _balances[seller] = _balances[seller].sub(tokenAmount, 'sender does not have this amount to sell');
++        // remove tokens from supply before the payout, so a re-entrant buy sees the post-sale price
++        _totalSupply = _totalSupply.sub(tokenAmount);
++        // send BNB to Seller (last); if it fails the revert undoes the burn above
+         (bool successful,) = payable(seller).call{value: amountBNB, gas: 40000}(""); 
+-        if (successful) {
+-            // subtract full amount from sender
+-            _balances[seller] = _balances[seller].sub(tokenAmount, 'sender does not have this amount to sell');
+-            // if successful, remove tokens from supply
+-            _totalSupply = _totalSupply.sub(tokenAmount);
+-        } else {
++        if (!successful) {
+             revert();
+         }
+         emit Transfer(seller, address(this), tokenAmount);
+```
+
+**Why it stops the exploit.** The spiral depends on the buy inside the payout callback seeing a
+supply that still includes the SURGE being sold, while the contract's BNB has already gone out.
+With the fix, that buy is priced on the post-sale supply, like any buy made right after a sale.
+In the patched run the first sell still pays 9,066.40 BNB, but the re-entrant buy with that BNB
+mints 171,902,979,372,307 SURGE, less than the 202,610,381,112,905 just sold (the original code
+minted 290,628,772,542,614). Each round shrinks the position, the seventh sell leaves the exploit
+4,814.30 BNB, and it cannot repay the 10,030 WBNB flash loan, so the whole transaction reverts.
+`SurgeToken` keeps its 13,610.25 BNB. Funded with 10,000 BNB of its own instead of a loan, the
+same spiral gets 4,814.30 BNB back and leaves the other 5,185.70 BNB in the contract as fees.
+
+**Provenance.** Beosin's analysis of the incident
+([Odaily, 17 Aug 2021](https://www.odaily.news/en/post/5171709)) gives the same cause (`sell()`
+updates state after sending BNB, so a re-entrant buy sees the un-reduced supply) and recommends
+moving the state changes before the transfer. The xSurge team shipped no code fix: the contract
+was immutable and abandoned, and holders were told to migrate. The code change here is ours,
+following that recommendation. A correction to the figures earlier on this page: read in the
+test at the fork block, before the attack, `SurgeToken` holds 13,610.25 BNB and the supply is
+293,359,406,031,557 SURGE (not ~4,210 BNB and 90,749,024,918,652 SURGE; the latter is that supply
+minus the attacker's first 202,610,381,112,905-SURGE buy). The attack takes 12,169.32 BNB of the
+reserve, of which 12,139.32 is profit after the 30 WBNB loan fee.
+
+**Verified with Foundry.** The patched source ([patch/src/SurgeToken.sol](patch/src/SurgeToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.5, optimizer off; the
+original reproduces byte for byte) and etched over the live `SurgeToken` at the fork block
+([patch/runtime/](patch/runtime/0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21.hex)).
+[test/XSURGE_patch.sol](test/XSURGE_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-08-XSURGE_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsReserve` (control, original code) | PASS: attacker books 12,139.32 WBNB; `SurgeToken` drops from 13,610.25 to 1,440.93 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the 10,030 WBNB repayment; reserve, supply and attacker balance unchanged |
+| `test_vulnerable_spiralDrainsReserve` (control, self-funded spiral) | PASS: 10,000 BNB in, 22,169.32 BNB out |
+| `test_patched_spiralLosesBnb` (self-funded spiral, patched code) | PASS: all six re-entrant buys run; 10,000 BNB in, 4,814.30 BNB out |
+| `test_patched_buyAndSellStillWork` (token still works) | PASS: a 10 BNB buy mints SURGE; selling half pays the quoted 4.4182 BNB and burns exactly the sold amount |
+| `test_patched_failedPayoutRevertsSale` (failed payout) | PASS: a seller that rejects BNB gets a revert and keeps its balance; supply unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" stops on the supply burn that now runs
+before the payout; the walkthrough follows the shrinking re-entrant buys to the failed repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

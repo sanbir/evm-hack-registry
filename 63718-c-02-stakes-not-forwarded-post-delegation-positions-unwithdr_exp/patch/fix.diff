@@ -1,0 +1,25 @@
+--- a/test/63718-c-02-stakes-not-forwarded-post-delegation-positions-unwithdr.sol
++++ b/test/63718-c-02-stakes-not-forwarded-post-delegation-positions-unwithdr.sol
+@@ -136,13 +136,18 @@
+         return stakers[who].amountStaked;
+     }
+ 
+-    /// @notice Stake tokens for `receiver`. VULNERABILITY: when the receiver has
+-    ///         already delegated (governanceDelegatee != 0) the new tokens are
+-    ///         kept in THIS contract and never forwarded to the surrogate.
++    /// @notice Stake tokens for `receiver`. FIX: when the receiver has already
++    ///         delegated (governanceDelegatee != 0) the new tokens are forwarded
++    ///         to their surrogate, so the surrogate holds the full amountStaked.
+     function stake(uint256 _amount, address receiver, uint256 lockPeriod) external {
+         lockPeriod; // unused in this minimal repro
+         IERC20(_stakingToken).safeTransferFrom(_stakeMsgSender(), address(this), _amount);
+-        stakers[receiver].amountStaked += _amount; // @> new stake credited but NOT forwarded to the surrogate when governanceDelegatee != 0 -> custody diverges from accounting
++        stakers[receiver].amountStaked += _amount;
++        // FIX: enforce a single custody location while delegated
++        if (stakers[receiver].governanceDelegatee != address(0)) {
++            DelegationSurrogate s = storedSurrogates[stakers[receiver].governanceDelegatee];
++            IERC20(_stakingToken).safeTransfer(address(s), _amount);
++        }
+     }
+ 
+     /// @notice Delegate governance: move the caller's CURRENT stake into a

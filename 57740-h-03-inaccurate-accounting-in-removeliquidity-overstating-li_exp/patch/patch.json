@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the full outAmount (net plus fee) from poolAmount",
+  "summary": "`_removeLiquidityFromPool` now reduces `poolAmount` by `outAmount` instead of `netOut`. The fee leaves the pool with the net, so the books drop by both and stay equal to the token balance: after the first removal `poolAmount` is 500 ether, not 550, and the later LP is not short.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group H-03 recommends deducting outAmount (netOutAmount + pFee) from poolAmount. The report names a fixes-review commit (a4430e7) in Hyperhyperfi/protocol, but that repository is not public (GitHub 404), so the shipped code could not be checked. The patch applies the recommendation on the one line of the PoC's synthetic pool; the now-unused chargeFull flag stays in place so the storage layout and the constructor are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol",
+      "patched": "patch/src/test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol"
+    }
+  ],
+  "test": "test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "poolAmount is 550",
+    "label": "Reverts with poolAmount is 550: poolAmount is 500 ether, equal to the tokens left, so the later LP is not short and the fee receiver gets nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 60,
+    "title": "Fix: poolAmount loses the full outAmount",
+    "text": "The first LP removes 500 shares: outAmount is 500 ether, the fee 50 and the net 450. poolAmount now drops by the whole 500 ether, because both the net and the fee are about to leave the pool. It goes from 1000 to 500 ether, the same as the token balance after the two transfers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same run: the first LP removes half",
+      "text": "run() starts as before. 500 LP shares out of 1000: gross out is 500 ether, the fee is 50 ether and the net is 450 ether."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 60,
+      "title": "Fix: subtract the gross, not the net",
+      "text": "poolAmount loses the full 500 ether outAmount and becomes 500. The fee is still booked in protocolFee, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 64,
+      "title": "The 50 ether fee leaves the pool (unchanged)",
+      "text": "The fee is transferred to the fee receiver as before. This time it was already deducted from poolAmount, so the books and the token balance both read 500 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Accounting says 500",
+      "text": "poolAmount is 500 ether after the removal, the same as the pool's token balance. The later LP is owed 500 and the pool can pay it."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The 550 ether overstatement never appears",
+      "text": "The run requires poolAmount to be the inflated 550 ether. It is 500, so require reverts with poolAmount is 550 and the whole run is rolled back: the pool keeps its 1000 tokens and the fee receiver holds 0."
+    }
+  ]
+}

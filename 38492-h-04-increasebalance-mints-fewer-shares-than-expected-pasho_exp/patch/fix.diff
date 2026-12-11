@@ -1,0 +1,27 @@
+--- a/test/38492-h-04-increasebalance-mints-fewer-shares-than-expected-pasho.sol
++++ b/test/38492-h-04-increasebalance-mints-fewer-shares-than-expected-pasho.sol
+@@ -76,21 +76,17 @@
+ 
+     function _increaseBalance(address _of, uint256 assets) internal {
+         if (assets + totalAssets > maxDeposit(_of)) revert DepositMoreThanMax();
+-        totalAssets += assets; // @> VULN: shares are priced against assets that already include this deposit
+-        // FIX: uint256 shares = convertToShares(assets); _mint(_of, shares); totalAssets += assets;
++        // FIX: price the shares against the pre-deposit totalAssets, then count the deposit
+         uint256 shares = convertToShares(assets);
+         _mint(_of, shares);
++        totalAssets += assets; // FIX: moved below the mint (Karak's shipped order)
+         ownerToNode[_of] += assets;
+     }
+ 
+     /// @notice Recommended order. Not used by run().
+     function increaseBalanceFixed(address _of, uint256 assets) external {
+         require(asset.transferFrom(msg.sender, address(this), assets), "pull");
+-        if (assets + totalAssets > maxDeposit(_of)) revert DepositMoreThanMax();
+-        uint256 shares = convertToShares(assets);
+-        _mint(_of, shares);
+-        totalAssets += assets;
+-        ownerToNode[_of] += assets;
++        _increaseBalance(_of, assets); // same order now; via-IR would otherwise merge the two bodies
+     }
+ 
+     function previewRedeem(uint256 shares) public view returns (uint256) {

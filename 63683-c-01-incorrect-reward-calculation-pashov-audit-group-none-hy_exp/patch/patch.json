@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim the unstaking user's rewards, not the caller's",
+  "summary": "`_unstakeNFTs` now calls `_claimRewards(_sender)` instead of `claimRewards()`. The reward is settled for the position owner the router passes in, not for `msg.sender` (the router), so Alice is paid her 1000 HYBUX before her position is cleared.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/HYBUX-security-review_2025-11-11.md",
+    "note": "Pashov Audit Group's recommendation for HYBUX [C-01]: change `claimRewards();` in `_unstakeNFTs` to `_claimRewards(_sender);`. The report marks the finding Resolved and names a fixes-review commit (3834eff) in hytopiagg/hybux-staking-audit, but that repository is not public, so the shipped code could not be checked. The patch replaces the one call in place; layout, interface and the public claimRewards() are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol",
+      "patched": "patch/src/test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy.sol"
+    }
+  ],
+  "test": "test/63683-c-01-incorrect-reward-calculation-pashov-audit-group-none-hy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice unexpectedly paid",
+    "label": "Reverts with \"alice unexpectedly paid\": the router unstake pays Alice her 1000 HYBUX, so no forfeiture is recorded at the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 118,
+    "title": "Fix: rewards are claimed for _sender",
+    "text": "`_unstakeNFTs` calls `_claimRewards(_sender)`. `_sender` is Alice, the owner the router passed in, so her 1000 HYBUX accrual is paid to her. The vulnerable `claimRewards()` used `msg.sender`, the router, which has no position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 268,
+      "title": "Same attack: Alice unstakes through the router",
+      "text": "run() starts as before: Alice has 1 staked NFT and 1000 HYBUX accrued, the staking contract holds the 1000 HYBUX pool, and the unstake goes through `StakingRouter.unstakeNFTs(ALICE, ids)`."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 108,
+      "title": "The router call passes the router check",
+      "text": "`unstakeNFTsRouter` requires `msg.sender == stakingRouterAddress` and forwards Alice as `_sender` to `_unstakeNFTs`. Inside, `msg.sender` is still the router."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "Fix: claim for _sender",
+      "text": "The patched line calls `_claimRewards(_sender)` with Alice's address instead of `claimRewards()`, which would have claimed for the router."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 132,
+      "title": "Alice is paid 1000 HYBUX",
+      "text": "`rewards[ALICE]` is 1000 HYBUX, so `_claimRewards` zeroes it and transfers the 1000 HYBUX from the pool to Alice."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 123,
+      "title": "The NFT goes back to Alice",
+      "text": "`rewards[_sender] = 0` and the position delete run as before, but the accrual was already paid out. The loop returns token 42 to Alice."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "title": "The forfeiture never happens",
+      "text": "The run requires Alice to have received 0 HYBUX. She has 1000, so `require(aliceRewardBalance == 0)` reverts with \"alice unexpectedly paid\" and the whole run is rolled back: nothing is recorded at the sink."
+    }
+  ]
+}

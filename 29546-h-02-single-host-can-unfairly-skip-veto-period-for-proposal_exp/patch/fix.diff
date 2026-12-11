@@ -1,0 +1,22 @@
+--- a/test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol
++++ b/test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol
+@@ -66,13 +66,13 @@
+     ///         WHEN this can happen relative to any in-flight proposal.
+     function abdicateHost(address newPartyHost) external {
+         _assertHost();
+-        // @> VULN: no snapshot of who was a host at proposal-creation time —
+-        // host status can be freely moved between wallets the same actor controls
++        // FIX (Party's shipped fix): host status can only be burned, never moved
++        // to another address, so one actor cannot hold two host slots in turn
+         if (newPartyHost != address(0)) {
+-            if (isHost[newPartyHost]) {
+-                revert InvalidNewHostError();
+-            }
+-            isHost[newPartyHost] = true;
++            // Can only abdicate host: transferring host status to a new
++            // address (e.g. a second wallet of the same host) is not allowed.
++            // Burning it (newPartyHost == address(0)) still works.
++            revert InvalidNewHostError();
+         } else {
+             --numHosts;
+         }

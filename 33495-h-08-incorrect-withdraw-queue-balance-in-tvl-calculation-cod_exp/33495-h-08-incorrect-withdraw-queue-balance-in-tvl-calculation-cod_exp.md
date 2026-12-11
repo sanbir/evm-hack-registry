@@ -71,6 +71,57 @@ flowchart TD
 
 Miscalculated TVL drives mint/redeem; excess shares dilute honest LPs.
 
+## Fix
+
+**Price each withdraw-queue balance with its own collateral token.** In `calculateTVLs`, the
+withdraw-queue lookup passes `collateralTokens[j]`, the token whose queue balance it reads, to the
+oracle instead of `collateralTokens[i]`, the operator-delegator index. That one index is the only
+change: storage layout, interface and the operator-delegator leg are as before. This is the fix
+Renzo shipped ([PR #87, commit 2e4f4c6](https://github.com/Renzo-Protocol/Contracts/pull/87/commits/2e4f4c6701ed004c2f10addde2d3089ac1b3d032)).
+
+```diff
+                 // record token value of withdraw queue
+                 if (!recorded) {
+                     // FIX: use collateralTokens[j] for the oracle token identity
+-                    totalTvl += renzoOracle.lookupTokenValue(address(collateralTokens[i]), collateralTokens[j].balanceOf(withdrawQueue)); // @> VULN: index i not j
++                    totalTvl += renzoOracle.lookupTokenValue(address(collateralTokens[j]), collateralTokens[j].balanceOf(withdrawQueue)); // FIX: index j for both price and balance
+                 }
+```
+
+**Why it stops the exploit.** With one operator delegator, `i` is always 0, so the vulnerable
+lookup prices the queue's 1 token0, 1 token1 and 1 token2 at token0's $1 each: the queue adds $3
+instead of $111. In the PoC's run the operator delegator (the `Exploit`, which deployed the
+manager) also holds 10 token0, so `calculateTVLs` returns 13e18 against a correct 121e18, and the
+second 1e18 token0 deposit mints 76923076923076923 shares, about 9.3x the 8264462809917355 a
+correct $121 TVL would give. With the fix `calculateTVLs` returns 121e18, the run's check
+`require(buggyTvl < correctTvl)` reverts with `TVL not understated` before either deposit, and no
+shares are minted. Replaying the two deposits on the patched state, the second one mints
+8196721311475409 shares, exactly `1e18 * totalSupply / TVL` at the full $122 TVL.
+
+**Provenance.** The Code4rena finding recommends changing the index to `collateralTokens[j]`;
+Renzo confirmed it and shipped that change in PR #87, which the
+[2024-06 mitigation review](https://github.com/code-423n4/2024-06-renzo-mitigation) lists for
+H-08 and the wardens confirmed (e.g. [mitigation issue #12](https://github.com/code-423n4/2024-06-renzo-mitigation-findings/issues/12)).
+The patch applies the same change to the PoC's reduced `calculateTVLs`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol](patch/src/test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol);
+[test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod_patch.sol](test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: TVL 13e18 vs correct 121e18; second deposit mints 76923076923076923 shares |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `TVL not understated`; 0 shares minted, attacker keeps 10 token0; TVL 121e18 = correct; replayed second deposit mints the fair 8196721311475409 shares |
+| `test_patched_tvlCountsEveryCollateral` (functionality) | PASS: a queue holding only token2 is valued at $100; all three at $111; deposits price against the full TVL (10e18 shares, then 10e18 * 10e18 / 121e18) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the queue lookup that now uses `collateralTokens[j]`.
+
 ## Sources
 
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.md)

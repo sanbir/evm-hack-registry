@@ -151,6 +151,57 @@ sequenceDiagram
 Use `marketPlaceInfo.tokenAddress` (the same token passed to `tillIn`) instead of
 `makerInfo.tokenAddress` when crediting the `PointToken`-type balance.
 
+## Fix
+
+**Credit the PointToken balance under the market's point token.** The `addTokenBalance` call in
+`settleAskTaker` gets `marketPlaceInfo_.tokenAddress`, the token `tillIn` pulls in one line
+earlier, instead of `makerInfo.tokenAddress`. That one argument is the only change: the storage
+layout, the interface and the `tillIn` call are as before.
+
+```diff
+             tokenManager.addTokenBalance(
+                 TokenManager.TokenBalanceType.PointToken,
+                 offerInfo.authority,
+-                makerInfo.tokenAddress, // @> VULN: should be marketPlaceInfo_.tokenAddress
++                marketPlaceInfo_.tokenAddress, // FIX: credit the token tillIn just pulled in
+                 settledPointTokenAmount
+             );
+```
+
+**Why it stops the exploit.** The harm is a credit booked under a token that was never delivered:
+10 point tokens (1000 points at 0.01) move into the `TokenManager`, but the offer authority's
+`PointToken` balance grows under the maker's collateral token. With the fix the 10e18 credit is
+recorded under the point token, matching what `tillIn` received. The run's check that the
+correct-token credit is still zero reverts with `harm not demonstrated: correct-token credit should
+be zero`, the whole run is rolled back, nothing is booked under the maker token and the settler
+keeps its point tokens. Settling the same offer directly afterwards credits 10e18 under the point
+token and 0 under the maker token.
+
+**Provenance.** The finding's recommendation: use `marketPlaceInfo.tokenAddress` when crediting
+the `PointToken` balance. No Tadle fix commit was found; the
+[contest repository](https://github.com/Cyfrin/2024-08-tadle) is the audited snapshot and Tadle's
+contract repository is not public. Note that the credit goes to `offerInfo.authority`, the offer's
+maker, not to the user who calls `settleAskTaker`; in this PoC that account is named `buyer`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol](patch/src/test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol);
+[test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak_patch.sol](test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_creditBookedUnderWrongToken` (control, original code) | PASS: 0 credited under the point token, 10e18 under the maker token |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts; 0 under the maker token, settler keeps its 10e18 point tokens; a direct settlement then credits 10e18 under the point token |
+| `test_patched_settlementCreditsDeliveredToken` (functionality) | PASS: two partial settlements (400 + 600 points) credit 10e18 under the point token, equal to the tokens pulled in; zero points credits nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `DeliveryPlace`. "Go to the fix" stops on the `addTokenBalance`
+argument that now names the delivered token.
+
 ## How to reproduce
 
 ```bash

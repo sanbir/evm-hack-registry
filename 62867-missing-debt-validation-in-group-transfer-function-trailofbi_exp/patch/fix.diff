@@ -1,0 +1,27 @@
+--- a/test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol
++++ b/test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol
+@@ -104,19 +104,23 @@
+             }
+         }
+         _pruneGroups(from, id);
++        // FIX: a transfer the live groups cannot cover reverts before any collateral is released
++        if (debt > 0) revert InsufficientBalance(from, amount - debt, amount, id);
+         this.settle(debt);
+     }
+ 
+     function settle(uint256 debt) external {
+         require(msg.sender == address(this), "self");
+         uint256 left = debt;
+-        // @> VULN: nonzero debt is accepted and the collateral release still runs
++        // debt is always 0 here: _transferGroups reverts on any remaining debt
+         if (left == 0) {
+             debtLeft = 0;
+         } else {
+             debtLeft = left;
+         }
+     }
++
++    error InsufficientBalance(address account, uint256 available, uint256 requested, uint256 id);
+ }
+ 
+ contract GroupVaultFixed {

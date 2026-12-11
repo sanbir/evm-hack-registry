@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Solve the supply in addToken with the new amplification",
+  "summary": "`addToken` now passes `amplification_`, the amplification of the new pool state, into `_calculateSupply` instead of the stored `amplification`. The supply after the add is the invariant at 3125e18 (524.599 LP), so it is not short and the next depositor is minted the fair 99.792 LP instead of 103.979 LP.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md",
+    "note": "Pashov Audit Group H-13 recommends changing `amplification` to `amplification_`, matching yETH add_asset, which passes `_amplification` into `_calc_supply` (https://github.com/yearn/yETH/blob/8d831fd6b4de9f004d419f035cd2806dc8d5cf7e/contracts/Pool.vy#L868). The report lists a fixes-review commit (lucidlyfi/lucidly-core-v1@f36389e) but that repository is not public, so the shipped change could not be checked. The patch is the one-argument change on the vulnerable line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol",
+      "patched": "patch/src/test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol"
+    }
+  ],
+  "test": "test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply",
+    "label": "Reverts with supply: the supply after addToken is the fair 524.599 LP, there is no 4.187 LP shortfall, and the depositor is not over-minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 123,
+    "title": "Fix: supply is solved with the new amplification",
+    "text": "_calculateSupply now receives amplification_ (3125e18), the amplification of the five-asset pool, instead of the stored 256e18. The supply lands at 524.599 LP, the invariant at the new amplification, and the adder is minted 25.791 LP instead of 21.604 LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same run: seed four assets at amplification 256e18",
+      "text": "Virtual balances are 100, 50, 150 and 200. The seed is unchanged by the fix."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 111,
+      "title": "Initial supply is 498.807 LP (unchanged)",
+      "text": "The invariant at the stored 256e18 is correct for four assets. The genesis LP is minted that supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "Add a fifth asset with amplification 3125e18",
+      "text": "The same call as before: virtual balance 25, new amplification 3125e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "title": "Fix: supply is solved with 3125e18",
+      "text": "The third argument is now amplification_. Supply becomes 524.599 LP instead of 520.411 LP, and the adder is minted 25.791 LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "The quote at 3125e18 is the same 524.599 LP",
+      "text": "quoteSupply(3125e18) on the same balances equals the stored supply. There is no shortfall and no share-price gap."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 143,
+      "title": "The deposit of 100 mints the fair 99.792 LP",
+      "text": "The new invariant minus the correct stored supply is 99.792 LP, not the 103.979 LP of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "The shortfall the run needs is gone",
+      "text": "The run requires supply to be short by 4.187 LP. The gap is 0, so require reverts with supply and the whole run is rolled back: the depositor holds 0 LP."
+    }
+  ]
+}

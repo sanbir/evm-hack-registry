@@ -87,6 +87,63 @@ A trader with 100 USD of positive PnL receives 0 at the start of ADL. The 100 US
 
 Set the factor to `(1 - unscaledDeleverageFactor) ^ exponent`, which is the diff in the CodeHawks report. At the start threshold the factor is then 1 and the trader is paid in full. It falls toward 0 only as the ratio approaches the end threshold.
 
+## Fix
+
+**Raise (1 - x) to the power, not x, in the ADL factor.** `getAutoDeleverageFactor` now
+returns `(1 - unscaledDeleverageFactor)^z` instead of `unscaledDeleverageFactor^z`. That one
+expression is the only code change (two comments are updated); the storage layout, the interface
+and the trigger check are as before.
+
+```diff
+-        // x^z is 0 when the debt ratio equals the start threshold. viaIR inlines pow.
+-        autoDeleverageFactorX18 = unscaledDeleverageFactor.pow(autoDeleverageExponentZX18);
++        // FIX: (1 - x)^z is 1 at the start threshold and 0 at the end threshold. viaIR inlines pow.
++        autoDeleverageFactorX18 = UD60x18.wrap(UD60x18_UNIT).sub(unscaledDeleverageFactor).pow(autoDeleverageExponentZX18);
+     }
+ 
+     function settle(address trader) external returns (uint256 payout) {
+         ...
+         UD60x18 factor = getAutoDeleverageFactor(credit, totalDebt);
+         lastFactor = UD60x18.unwrap(factor);
+-        // @> VULN: x^z is 0 at the ADL start threshold, so the trader's profit is multiplied by zero
++        // The factor is now 1 at the ADL start threshold, so the trader's profit is paid in full
+         payout = pnl * lastFactor / 1e18;
+```
+
+**Why it stops the exploit.** The harm is the zero payout at a debt ratio of 0.5, the ADL start
+threshold. With the fix `x = (0.5 - 0.5) / (0.8 - 0.5) = 0` gives a factor of `(1 - 0)^1 = 1`, so
+`settle` pays the trader the full 100 USD and keeps 0. The run's check that the stored factor is 0
+(`require(market.lastFactor() == 0)`) reverts with `factor` and the whole run is rolled back: the
+market holds 0 USD. The factor now falls as the debt ratio rises: 1 at 0.5, 0.5 at 0.65, 0 at the
+0.8 end threshold and beyond.
+
+**Provenance.** The CodeHawks finding's recommendation:
+`UD60x18_UNIT.sub(unscaledDeleverageFactor).pow(autoDeleverageExponentZX18)`. No public Zaros fix
+commit was found; the contest repository
+[Cyfrin/2025-01-zaros-part-2](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/main/src/market-making/leaves/Market.sol)
+still has the `x^z` line. In this PoC `UD60x18_UNIT` is a plain `uint256` constant, so the patch
+wraps it with `UD60x18.wrap`, the same expression the PoC's `MarketFixed` control uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol](patch/src/test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol);
+[test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git_patch.sol](test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_adl_start_pays_trader_zero` (control, original code) | PASS: factor 0, trader paid 0, market keeps 100 USD |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `factor`; market holds 0 USD; the same settlement on a patched market pays the trader 100 USD with factor 1e18 |
+| `test_patched_factorFallsAcrossAdlRange` (functionality) | PASS: factor 1 at ratio 0.5, 0.5 at 0.65, 0.2 at 0.74, 0 at 0.8 and 0.9, 1 when debt ≥ credit |
+| `test_patched_settleMidwayPaysHalf` (functionality) | PASS: at ratio 0.65 the trader is paid 50 USD and the market keeps 50 USD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed market. "Go to the fix" stops on the payout line, where the profit is
+now multiplied by a factor of 1.
+
 ## How to reproduce
 
 ```bash

@@ -383,6 +383,87 @@ the underlying payment is validated against the full exercise amount rather than
 
 ---
 
+## Fix
+
+**Check the ETH payment once for the whole exercise, not once per vault.** `exercise()` now
+requires `msg.value == underlyingRequiredToExercise(oTokensToExercise)` for the full amount
+before it loops over the vaults, and the per-vault `require(msg.value == amtUnderlyingToPay)` in
+`_exercise()` is removed. This is remediation item 1 above. Nothing else changes: no storage
+layout change, no interface change, and the ERC20-underlying branch (a real `transferFrom` per
+vault) is untouched.
+
+```diff
+     ) public payable {
++        // ETH underlying is paid once for the whole call, not once per vault
++        if (isETH(underlying)) {
++            require(
++                msg.value == underlyingRequiredToExercise(oTokensToExercise),
++                "Incorrect msg.value"
++            );
++        }
+         for (uint256 i = 0; i < vaultsToExerciseFrom.length; i++) {
+             address payable vaultOwner = vaultsToExerciseFrom[i];
+             require(
+```
+
+In `_exercise()`:
+
+```diff
+         // 4. Transfer in underlying, burn oTokens + pay out collateral
+         // 4.1 Transfer in underlying
+         if (isETH(underlying)) {
+-            require(msg.value == amtUnderlyingToPay, "Incorrect msg.value");
++            // paid in exercise(): msg.value covers all vaults of the call
+         } else {
+             require(
+                 underlying.transferFrom(
+```
+
+**Why it stops the exploit.** The attack exercises 600 oTokens across two vaults while sending
+30 ETH, the price of 300. The patched `exercise()` compares `msg.value` with the underlying owed
+for all 600 oTokens, `underlyingRequiredToExercise(600e6)` = 60 ETH, so the call reverts with
+`Incorrect msg.value` before the loop runs. Vault B keeps all 15,000 USDC of its collateral, no
+underlying is credited to the attacker's vault, and the follow-up `removeUnderlying()` reverts
+with `No underlying balance`. The attacker's 9,900 USDC deposit stays in its own vault, backing
+the 300 oTokens it just minted. `underlyingRequiredToExercise` is linear in the oToken amount, so
+the per-vault amounts `_exercise()` still credits to `vault.underlying` add up exactly to
+`msg.value`: every credited wei is backed by ETH that was paid in.
+
+**Provenance.** Opyn's post-mortem
+(https://medium.com/opyn/opyn-eth-put-exploit-post-mortem-1a009e3347a8) names the cause: the
+payment check in the internal `_exercise()` compares `msg.value` with one vault's amount while
+`exercise()` calls it once per vault. The response was operational: Opyn removed liquidity,
+raised the exercise fee, recovered part of the at-risk collateral with two white hacks and
+reimbursed the affected put sellers. The archived protocol repository
+([opynfinance/Convexity-Protocol-Archived](https://github.com/opynfinance/Convexity-Protocol-Archived))
+has no post-incident fix commit, and no fixed redeploy of this oToken was found, so the code
+change is ours. The Remediation section's last sentence (that Opyn halted, migrated and rewrote
+settlement this way) could not be confirmed from the post-mortem or the repository; the
+contracts had no pause function.
+
+**Verified with Foundry.** The patched source ([patch/src/oToken.sol](patch/src/oToken.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.5.10, 200 runs) and etched over
+the live oToken at the fork block
+([patch/runtime/](patch/runtime/0x951d51baefb72319d9fbe941e1615938d89abfe2.hex)).
+[test/Opyn_patch.sol](test/Opyn_patch.sol) runs the same three calls against both versions:
+
+```bash
+_shared/run_poc.sh 2020-08-Opyn_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_doubleExerciseWithOnePayment` (control, original code) | PASS: attacker +9,900 USDC, vault B loses 9,900 USDC, the 30 ETH comes back; vault B is credited 30 ETH that the oToken never kept |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `exercise` reverts with `Incorrect msg.value`, `removeUnderlying` with `No underlying balance`; vault B keeps 15,000 USDC, no USDC or ETH leaves the oToken |
+| `test_patched_multiVaultExerciseWithFullPayment` (functionality) | PASS: paying 60 ETH for 600 oTokens across the same two vaults pays out 19,800 USDC; each vault is credited 30 ETH and vault B's writer withdraws its 30 ETH |
+| `test_patched_singleVaultExercise` (functionality) | PASS: 300 oTokens from one vault for exactly 30 ETH pay 9,900 USDC; 31 ETH is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `exercise()`. "Go to the fix" jumps to the new payment check, where
+the 30 ETH payment is compared with the 60 ETH owed and the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

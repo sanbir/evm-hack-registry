@@ -1,0 +1,16 @@
+--- a/test/46466-premature-createpair-function-call-will-result-in-the-creati.sol
++++ b/test/46466-premature-createpair-function-call-will-result-in-the-creati.sol
+@@ -76,10 +76,10 @@
+         require(token0 != address(0), "ZERO");
+         require(getPair[token0][token1] == address(0), "EXISTS");
+ 
+-        // FIX: require isWrapper for NFT side, or merge createWrapper+createPair;
+-        //      or verify extcodehash matches WERC721 bytecode before delegating.
++        // FIX: only deployed tokens can be delegated, so a not-yet-created wrapper address cannot be poisoned.
+         if (!isWrapper[token0] && !isWrapper[token1]) {
+-            delegates[token0][token1] = true; // @> VULN: marks precomputed (unregistered) wrapper as delegated forever
++            require(tokenA.code.length != 0 && tokenB.code.length != 0, "DELEGATION_RESTRICTED");
++            delegates[token0][token1] = true;
+             delegates[token1][token0] = true;
+         }
+ 

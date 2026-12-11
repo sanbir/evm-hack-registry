@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let zaps call the 1inch router as the swap target",
+  "summary": "zap() now requires `swapTarget` to be the 1inch AggregationRouterV4, the only swap target the Zapper's real users ever used. The Zapper can no longer be made to send caller-chosen calldata to a token contract, so the users' standing allowances to it cannot be spent with `transferFrom`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/neptune-mutual/decoding-brahma-brahtopg-smart-contract-vulnerability-7b7c364b79d8",
+    "note": "The post-mortem names the unvalidated swapTarget.call(callData) as the cause. Brahma's response was operational: the vault's zapper() was repointed to the Zapper's deployer EOA (0x5262…04d8, no code), so isRelevant reverts with DEPRECATED; no fixed Zapper source was published. The code fix is ours: a constant swap-target whitelist holding the router every honest zapIn/zapOut on this Zapper used (every one of the 9 successful swapping zaps sent to it directly before the hack, 6 zapIn and 3 zapOut, named 0x1111111254fb6c44bAC0beD2854e76F90643097d as both swapTarget and allowanceTarget; the other 14 zapIns paid in FRAX, the wantToken, and return before the check). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd248b30a3207a766d318c7a87f5cf334a439446d",
+      "chainId": 1,
+      "contractName": "Zapper",
+      "files": ["src/Zapper.sol"]
+    }
+  ],
+  "test": "test/BrahTOPG_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_SWAP_TARGET",
+    "label": "Reverts with INVALID_SWAP_TARGET: no USDC moves, the victim keeps all 79,679.661825 USDC"
+  },
+  "fix": {
+    "contract": "0xd248b30a3207a766d318c7a87f5cf334a439446d",
+    "file": "src/Zapper.sol",
+    "line": 123,
+    "title": "Fix: the swap target must be the 1inch router",
+    "text": "zap() checks swapTarget before it approves or calls anything. The attacker named USDC as the swap target so the Zapper would call USDC.transferFrom(victim, attacker, balance) as itself. USDC is not the router, so zapIn reverts with INVALID_SWAP_TARGET and the victim's standing allowance is never used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: size the drain",
+      "text": "run() reads the victim's full USDC balance, 79,679.661825 USDC, exactly as in the vulnerable run. The victim's near-maxuint allowance to the Zapper is still in place."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Submit the malicious zapIn",
+      "text": "zapIn gets the same ZapData: requiredToken and allowanceTarget = the exploit's stub, swapTarget = USDC, callData = transferFrom(victim, exploit, 79,679.661825 USDC)."
+    },
+    {
+      "contract": "0xd248b30a3207a766d318c7a87f5cf334a439446d",
+      "file": "src/Zapper.sol",
+      "line": 55,
+      "title": "The stubbed pull still passes",
+      "text": "zapIn calls requiredToken.transferFrom(attacker, Zapper, 1). requiredToken is the exploit itself, so its stub returns true without moving anything. The fix does not touch this step."
+    },
+    {
+      "contract": "0xd248b30a3207a766d318c7a87f5cf334a439446d",
+      "file": "src/Zapper.sol",
+      "line": 123,
+      "title": "Fix: USDC is not an allowed swap target",
+      "text": "require(zapCall.swapTarget == oneInchRouter) fails. The revert unwinds zapIn and run() before the Zapper ever calls USDC, so the victim's 79,679.661825 USDC stays where it is and the exploit ends with 0 USDC."
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+--- a/src/Vault4626.sol
++++ b/src/Vault4626.sol
+@@ -401,6 +401,9 @@
+ 
+         // 1) Calculate expected USDC amount based on TWAP
+         assets = convertToAssets(shares);
++        // [FLM fix 2026-06-29 / layer B] Snapshot the fair pro-rata share value (asset terms) at
++        // entry; the non-asset payout in step 6 is capped against it.
++        uint256 _fairShareValue = totalSupply > 0 ? (shares * totalAssets()) / totalSupply : 0;
+ 
+         // 2) Withdraw from Strategy
+         uint128 liq = _liquidityToWithdraw(shares);
+@@ -481,7 +484,13 @@
+         } else {
+             nonAssetToSend = 0;
+         }
++        // [FLM fix 2026-06-29 / layer B] No-overpayment invariant: cap the non-asset payout so
++        // (asset paid + non-asset value) never exceeds the fair pro-rata share value snapshotted
++        // at entry. The idle fallback above pays all available asset AND the LP/donated non-asset.
+         if (nonAssetToSend > 0 && nonAssetToken != address(0)) {
++            nonAssetToSend = _capNonAssetPayout(nonAssetToken, nonAssetToSend, _fairShareValue, assets);
++        }
++        if (nonAssetToSend > 0 && nonAssetToken != address(0)) {
+             _safeTransfer(nonAssetToken, receiver, nonAssetToSend);
+             emit WithdrawNonAsset(receiver, nonAssetToken, nonAssetToSend);
+         }
+@@ -505,14 +514,8 @@
+         // [USI fix] twapWindowSeconds == 0 → spot pricing (consistent with the strategy's
+         // spot-pricing mode); otherwise TWAP. Previously this returned idle-only when twap==0,
+         // excluding live LP/non-asset value and underpricing share issuance (convertToShares).
+-        // _consultTwap(0) would divide-by-zero, so read slot0 spot tick directly.
+-        int24 tick;
+-        if (twapWindowSeconds > 0) {
+-            tick = _consultTwap(twapWindowSeconds);
+-        } else {
+-            (, int24 spotTick,,,,,) = IUniswapV3PoolMinimal(pool).slot0();
+-            tick = spotTick;
+-        }
++        // _consultTwap(0) would divide-by-zero, so _twapTick() reads slot0 spot tick directly.
++        int24 tick = _twapTick();
+ 
+         bool isToken0 = address(asset) == token0;
+         if (!isToken0 && address(asset) != token1) return idle;
+@@ -795,7 +798,32 @@
+     }
+ 
+     // _getQuoteAtTick moved to VaultMathLib (external library)
++
++    /// @notice The tick used for share pricing: TWAP when twapWindowSeconds > 0, else slot0 spot.
++    ///         Shared by totalAssets() and the redeem no-overpayment cap (layer B).
++    function _twapTick() internal view returns (int24 tick) {
++        if (twapWindowSeconds > 0) {
++            tick = _consultTwap(twapWindowSeconds);
++        } else {
++            (, tick,,,,,) = IUniswapV3PoolMinimal(pool).slot0();
++        }
++    }
+ 
++    /// @notice [FLM fix 2026-06-29 / layer B] Cap a redeem's non-asset payout so that
++    ///         (assetsPaid + value(nonAsset at the pricing tick)) never exceeds fairShareValue.
++    function _capNonAssetPayout(address naToken, uint256 nonAssetAmount, uint256 fairShareValue, uint256 assetsPaid)
++        internal
++        view
++        returns (uint256)
++    {
++        uint256 naValue = VaultMathLib.getQuoteAtTick(_twapTick(), nonAssetAmount, naToken, address(asset));
++        uint256 allowed = fairShareValue > assetsPaid ? fairShareValue - assetsPaid : 0;
++        if (naValue > allowed) {
++            return naValue > 0 ? (nonAssetAmount * allowed) / naValue : 0;
++        }
++        return nonAssetAmount;
++    }
++
+     // pauseAndWithdrawTo(address) removed (2026-05, non-custodial hardening):
+     // it allowed the admin to drain all Vault assets to an arbitrary address and
+     // zero out totalSupply. Emergency stop is now pause() only, which unwinds the

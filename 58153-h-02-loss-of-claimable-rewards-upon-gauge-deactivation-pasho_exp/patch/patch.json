@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep a killed gauge's accrued rewards and pay them once it is revived",
+  "summary": "`killGauge` no longer sets `claimable[_gauge] = 0`, and `distribute` pays a gauge only while `isAlive[_gauge]`. A killed gauge still receives nothing, but the rewards it accrued before the kill stay booked to it and are paid out after `reviveGauge`, so they are no longer destroyed and stranded in the Voter.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group (H-02) recommends a mechanism that lets a revived gauge recover its claimable rewards. The report's fixes-review commit (Kittenswap/contracts bb528db) is in a private repository, so the shipped change could not be read. The patch implements the recommendation in place: the zeroing line in killGauge becomes a comment and distribute's payout gets an isAlive check, so killing still stops payouts. Rewards notified while a gauge is dead (the finding's second point) are not covered: the PoC does not exercise them."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58153-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol",
+      "patched": "patch/src/test/58153-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol"
+    }
+  ],
+  "test": "test/58153-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "gauge A unexpectedly received rewards",
+    "label": "Reverts with gauge A unexpectedly received rewards: the revived gauge A is paid its 100 KITTEN, nothing is stranded in the Voter and no loss is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 180,
+    "occurrence": 2,
+    "title": "Fix: the killed-then-revived gauge keeps its rewards and is paid",
+    "text": "killGauge no longer zeroes claimable[gaugeA], so the 100e18 gauge A accrued before the kill is still booked to it after reviveGauge. distribute(gaugeA) pays a gauge only while it is alive; gauge A is alive again, so it receives its full 100 KITTEN instead of 0, and nothing is left stranded in the Voter. The run's check that gauge A received nothing then reverts with \"gauge A unexpectedly received rewards\"."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 154,
+      "title": "Same run: rewards accrue to both gauges",
+      "text": "run() notifies 200 KITTEN and calls updateFor on both gauges exactly as before. Each gauge has half the weight, so each accrues 100e18 of claimable."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 179,
+      "title": "killGauge marks gauge A dead",
+      "text": "The emergency council kills gauge A. isAlive is set to false, but claimable[gaugeA] is no longer zeroed: the 100e18 stays booked to gauge A."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 188,
+      "title": "reviveGauge re-enables it",
+      "text": "reviveGauge sets isAlive back to true. Unlike the vulnerable run, gauge A still has its 100e18 claimable."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 180,
+      "occurrence": 2,
+      "title": "Fix: distribute pays the kept rewards",
+      "text": "distribute(gaugeA) finds 100e18 claimable on an alive gauge and transfers 100 KITTEN to it; gauge B is paid its 100 KITTEN as before and the Voter is left with 0. The run requires gauge A to have received 0, so it reverts with \"gauge A unexpectedly received rewards\" and no loss is marked at the sink."
+    }
+  ]
+}

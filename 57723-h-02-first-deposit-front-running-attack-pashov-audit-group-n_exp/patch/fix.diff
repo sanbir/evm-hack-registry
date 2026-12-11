@@ -1,0 +1,30 @@
+--- a/test/57723-h-02-first-deposit-front-running-attack-pashov-audit-group-n.sol
++++ b/test/57723-h-02-first-deposit-front-running-attack-pashov-audit-group-n.sol
+@@ -77,9 +77,10 @@
+     /// @dev mint(to, liq) — first depositor sets rate; no virtual offset.
+     function mint(address to, uint256 mintNominalLiq) external returns (uint256 shares) {
+         if (totalShares == 0) {
+-            // First deposit: 1:1 shares (no dead shares)
+-            shares = mintNominalLiq; // @> VULN: no dead-share floor / virtual deposit
+-            // FIX: dead shares / virtual offset (OZ ERC4626)
++            // FIX: the first mint has to be dead shares, burned by giving them to this contract.
++            shares = mintNominalLiq;
++            if (shares < MIN_DEAD_SHARES) revert InsecureFirstMintAmount(shares);
++            if (to != address(this)) revert InsecureFirstMintRecipient(to);
+             token0.transferFrom(msg.sender, address(this), mintNominalLiq);
+             token1.transferFrom(msg.sender, address(this), mintNominalLiq);
+             totalNominalLiq = mintNominalLiq;
+@@ -118,6 +119,13 @@
+         token0.transfer(msg.sender, liqOut);
+         token1.transfer(msg.sender, liqOut);
+     }
++
++    // FIX: dead-share floor for the first mint (Burve commit 61419ff, [H-02]).
++    uint256 private constant MIN_DEAD_SHARES = 100;
++    /// Thrown when the first mint is insufficient.
++    error InsecureFirstMintAmount(uint256 shares);
++    /// Thrown when the first mint is not deadshares.
++    error InsecureFirstMintRecipient(address recipient);
+ }
+ 
+ contract Actor {

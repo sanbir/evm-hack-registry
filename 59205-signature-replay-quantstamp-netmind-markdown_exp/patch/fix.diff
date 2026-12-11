@@ -1,0 +1,21 @@
+--- a/test/59205-signature-replay-quantstamp-netmind-markdown.sol
++++ b/test/59205-signature-replay-quantstamp-netmind-markdown.sol
+@@ -60,7 +60,7 @@
+     address public authorizedSigner;
+     address public feeTo;
+     mapping(uint256 => Pay) public payments;
+-
++    mapping(bytes32 => bool) public used; // FIX: distribution digests already executed
+     constructor(NMT _token, address _signer, address _feeTo) {
+         token = _token;
+         authorizedSigner = _signer;
+@@ -94,7 +94,8 @@
+         bytes32 digest = hashDistribution(paymentId, gpu, gpuFee, platFee, expir);
+         address signer = _recover(digest, sig);
+         require(signer == authorizedSigner, "sig");
+-        // @> VULN:
++        if (used[digest]) revert("replay"); // FIX: a signed distribution executes only once
++        used[digest] = true;
+         p.distributed += gpuFee + platFee;
+         token.transfer(gpu, gpuFee);
+         token.transfer(feeTo, platFee);

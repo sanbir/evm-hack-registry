@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only KITTEN in RebaseReward.incentivize()",
+  "summary": "`incentivize()` now requires the reward token to be KITTEN, the only token `getReward()` can pay out (it always calls `veKitten.deposit_for`). A token0 incentive is refused up front, so it can neither be paid out with other users' KITTEN nor get locked in the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov's first recommendation: override incentivize() in RebaseReward to allow only Kitten rewards (the alternative was to make _getReward() handle other tokens). The report names a fixes commit (Kittenswap/contracts 83798b6), but that repository is not public (GitHub 404), so the shipped code could not be checked; the patch implements the recommendation as a one-line require."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58205-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol",
+      "patched": "patch/src/test/58205-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol"
+    }
+  ],
+  "test": "test/58205-c-01-rebasereward-fails-because-of-incorrect-token-handling_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RebaseReward: only KITTEN",
+    "label": "Reverts with \"RebaseReward: only KITTEN\": no KITTEN is deposited for a token0 reward, no token0 gets locked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 72,
+    "title": "Fix: incentivize() refuses a non-KITTEN reward",
+    "text": "The new require compares the reward token with `kitten`. The attacker passes token0, so the call reverts with \"RebaseReward: only KITTEN\" before any token0 is pulled in or any reward is booked. With no token0 reward on the books, `getReward()` has nothing to pay out of the contract's KITTEN, and the whole run is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: RebaseReward holds 100 KITTEN",
+      "text": "run() starts as before: 100 KITTEN sits in RebaseReward, owed to real KITTEN reward claimers."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The attacker gets 100 token0",
+      "text": "The exploit mints itself 100 token0 and approves RebaseReward to pull it."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "It offers token0 as a reward",
+      "text": "incentivize(token0, 100e18): on the original code this booked a token0 reward that getReward() later paid out as KITTEN."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 71,
+      "title": "incentivize() is entered",
+      "text": "The function signature is unchanged; the token argument is token0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 72,
+      "title": "Fix: only KITTEN is accepted",
+      "text": "token0 is not `kitten`, so the require reverts with \"RebaseReward: only KITTEN\". No token0 is transferred, no reward is booked, the 100 KITTEN stays in RebaseReward and the escrow is credited nothing."
+    }
+  ]
+}

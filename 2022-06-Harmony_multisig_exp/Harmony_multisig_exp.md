@@ -383,6 +383,77 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Require confirmations from at least 4 of every 5 multisig owners before a transaction executes.**
+`MultiSigWallet.isConfirmed()` keeps its stored `required` check and adds a floor in code: the
+confirmation count must also reach 4/5 of `owners.length`. The two floor values are internal
+constants, so the storage layout, the constructor and the external interface do not change, and
+`ERC20EthManager` is not touched.
+
+```diff
+         uint256 count = 0;
+         for (uint256 i = 0; i < owners.length; i++) {
+             if (confirmations[transactionId][owners[i]]) count += 1;
+-            if (count == required) return true;
++            if (count >= required && count * MIN_QUORUM_DENOMINATOR >= owners.length * MIN_QUORUM_NUMERATOR) return true;
+         }
+     }
++
++    // Quorum floor: at least 4 of every 5 owners must confirm, whatever `required` is set to.
++    uint256 internal constant MIN_QUORUM_NUMERATOR = 4;
++    uint256 internal constant MIN_QUORUM_DENOMINATOR = 5;
+```
+
+(`==` becomes `>=` because the loop must be able to go past `required` until the floor is also met.)
+
+**Why it stops the exploit.** The two compromised owners send the same two calls: owner #1
+submits the `unlockToken(USDT, 9,981,000 USDT, attacker, receiptId)` proposal, owner #2 confirms
+it. Both calls still succeed and both confirmations are recorded. On the second confirmation
+`count` reaches the stored `required` of 2, which used to return true, but the floor needs
+`count × 5 ≥ owners.length × 4`. The fork state holds 4 owners, so that is 10 < 16 and
+`isConfirmed` returns false. `executeTransaction` never makes the external call, `unlockToken`
+never runs and the `receiptId` is not consumed. The manager keeps its 9,981,499.53 USDT and the
+attacker gets 0 USDT instead of 9,981,000.
+
+**Provenance.** Harmony attributed the theft to compromised private keys of the bridge
+multisig's owners and, after the incident, "upgraded the Ethereum side of the Horizon bridge to a
+4-of-5 MultiSig" (Harmony's statement as quoted by
+[Merkle Science](https://www.merklescience.com/blog/hack-track-analysis-of-harmonys-horizon-bridge-exploit)).
+That response was a change of the owner set and threshold, not a code change; the bridge was
+later moved off the multisig to LayerZero's validation layer. This patch is ours: the code form of
+the 4-of-5 response, a constant floor in `isConfirmed` that the stored `required` can no longer
+undercut. It raises the number of owner keys an attacker must steal; it does not make key theft
+harmless. Key custody, on-chain proof of the Harmony-side burn, timelocks and rate limits
+(remediation items 2–5 above) remain the defence against an attacker who holds enough keys.
+One correction to the sections above: at the fork block (15,012,645) the multisig's `owners`
+array holds **4** owners, not 5, so the on-chain threshold was 2-of-4. With 4 owners the 4/5 floor rounds up to all 4.
+
+**Verified with Foundry.** The patched source
+([patch/src/MultiSigWallet.sol](patch/src/MultiSigWallet.sol)) is compiled with the on-chain
+contract's exact compiler settings (solc 0.5.17, optimizer 200 runs) and etched over the live
+`MultiSigWallet` at the fork block
+([patch/runtime/](patch/runtime/0x715cdda5e9ad30a0ced14940f9997ee611496de6.hex)).
+[test/Harmony_multisig_patch.sol](test/Harmony_multisig_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2022-06-Harmony_multisig_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_twoKeysDrainUsdt` (control, original code) | PASS: stored `required` 2 with 4 owners; the unlock executes, the attacker gains 9,981,000 USDT and the manager loses 9,981,000 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 2 confirmations recorded, `isConfirmed` false, transaction not executed, `receiptId` unused; the manager keeps 9,981,499.53 USDT, the attacker has 0 |
+| `test_patched_unlockExecutesWithFourOfFourOwners` (bridge still works) | PASS: a legitimate 1,000 USDT unlock is not executed with 3 of 4 confirmations and executes with the 4th, paying the user 1,000 USDT and consuming its `receiptId` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed multisig. "Go to the fix" jumps to the quorum check in
+`isConfirmed`, where owner #2's confirmation brings the count to 2 and the 4-of-5 floor still
+fails, so the unlock is never sent.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

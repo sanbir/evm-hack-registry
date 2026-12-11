@@ -1,0 +1,16 @@
+--- a/test/65325-malicious-actors-can-get-free-rewards-if-contract-gets-pause.sol
++++ b/test/65325-malicious-actors-can-get-free-rewards-if-contract-gets-pause.sol
+@@ -101,10 +101,10 @@
+         staked[msg.sender] += amount;
+     }
+ 
+-    /// @dev A vault unstakes. Reverts while paused — this is the revert that
+-    ///      StakeVault.leave()'s try/catch swallows.
++    /// @dev A vault unstakes. Works even while paused, so a vault can always leave
++    ///      and its stake is always cleared when its tokens are returned.
+     function leave() external {
+-        if (paused) revert StakeManager__Paused();
++        // FIX: no pause check (StatusL2 d813449 dropped `whenNotPaused` from leave())
+         staked[msg.sender] = 0;
+     }
+ 

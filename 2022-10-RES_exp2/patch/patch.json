@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning RES out of the USDT/RES pair after the fee sweep",
+  "summary": "`_thisAToB()` still sells the token contract's parked fee RES through the router, but no longer calls `_burn(_swapV2Pair, burnNumber)` and `sync()` afterwards. The pair keeps the RES it paid USDT for, so the sweep is an ordinary sale: it can no longer delete one side of the pool's reserves, and the attacker's RES dump meets a pair that still holds that RES.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1578120337509662721",
+    "note": "BlockSec and Ancilia traced the loss to the permissionless thisAToB(); QuillAudits (https://quillaudits.medium.com/res-token-290k-flash-loan-exploit-quillaudits-9300657fff7b) attributes the price move to the burn inside it. No fix commit or fixed redeploy of RES was found. The code fix is ours: it removes the step that breaks x*y=k, the uncompensated _burn of pair-held RES followed by sync(). Gating thisAToB() alone would not remove the cause, because _thisAToB() also runs on every plain RES transfer. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+      "chainId": 56,
+      "contractName": "BEP20TokenA",
+      "files": ["BEP20TokenA.sol"]
+    }
+  ],
+  "test": "test/RES_exp2_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "7929485047488834098613121",
+    "label": "No profit: the attacker gets back 7,886,517.73 USDT, 42,967.32 less than its 7,929,485.05 USDT seed; the two pairs gain that amount"
+  },
+  "fix": {
+    "contract": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+    "file": "BEP20TokenA.sol",
+    "line": 683,
+    "occurrence": 1,
+    "title": "Fix: the sweep is a plain sale, nothing is burned from the pair",
+    "text": "The sweep still sells the contract's 118,383.94 parked RES for 7,334,496 USDT, but the two lines after the sale are gone: no `_burn(_swapV2Pair, burnNumber)`, no `sync()`. The pair keeps the RES it paid for (31,174 -> 149,558 RES against 1,936,244 USDT), so its product of reserves never drops and the deposited RES is not erased."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: mint the 30,000 WBNB seed",
+      "text": "run() wraps 30,000 BNB and swaps it to 7,929,485.05 USDT, then takes the two DODO flash loans, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Corner the pool and park fee RES (buyRES x4)",
+      "text": "Four buys of ~2.25M USDT each take the USDT/RES pair to 9,270,740.79 USDT / 31,174.22 RES. The buy fees park 118,383.94 RES in the token contract. The patch does not touch any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Trigger the sweep: thisAToB()",
+      "text": "thisAToB() is still callable by anyone, and the parked RES is above _minAToB, so _thisAToB() runs."
+    },
+    {
+      "contract": "0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21",
+      "file": "BEP20TokenA.sol",
+      "line": 683,
+      "occurrence": 1,
+      "title": "Fix: the sale is the whole sweep",
+      "text": "The router sells the 118,383.94 RES along [RES, USDT, ALL]; the pair pays 7,334,496.42 USDT for it. The function then ends: no burn from the pair, no sync(). The pair holds 1,936,244.37 USDT / 149,558.16 RES, not 31,174 RES as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The RES dump pays less",
+      "text": "sellRES pushes the attacker's 776,661.88 RES into a pair that kept the swept RES. It gets 1,622,939.26 USDT instead of 1,861,345, and the pair keeps 313,305.11 USDT instead of 74,899."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The ALL dump is unchanged",
+      "text": "sellALL sells the attacker's ALL into the USDT/ALL pair for 7,344,818.36 USDT, the USDT the sweep routed there. Together with the RES dump this no longer covers what the four buys cost."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Outcome: a loss, not a profit",
+      "text": "After repaying both flash loans the exploit forwards 7,886,517.73 USDT to the attacker: 42,967.32 USDT less than the seed. The two pairs end with 344,744.29 USDT, up from 301,776.98."
+    }
+  ]
+}

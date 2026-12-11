@@ -1,0 +1,34 @@
+--- a/test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol
++++ b/test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol
+@@ -36,7 +36,15 @@
+     address public riskManager;
+     mapping(address => uint256) public shares;
+     uint256 public sold;
++    uint256 private locked; // FIX: reentrancy lock, appended after the last state variable
+ 
++    modifier nonReentrant() {
++        if (locked == 1) revert("ReentrancyGuard: reentrant call");
++        locked = 1;
++        _;
++        locked = 0;
++    }
++
+     constructor(WETH weth_, address riskManager_) {
+         weth = weth_;
+         riskManager = riskManager_;
+@@ -46,12 +54,12 @@
+         shares[user] += amount;
+     }
+ 
+-    function SellETH(uint256 amount) external {
++    function SellETH(uint256 amount) external nonReentrant {
+         require(shares[msg.sender] >= amount, "shares");
+-        // @> VULN: Ether is sent to the risk manager before shares are cleared, and SellETH is not nonReentrant
+-        weth.transfer(riskManager, amount);
++        // FIX: SellETH is nonReentrant, and shares are cleared before WETH is sent to the risk manager
+         shares[msg.sender] = 0;
+         sold += amount;
++        weth.transfer(riskManager, amount);
+     }
+ }
+ 

@@ -1,0 +1,13 @@
+--- a/test/58611-h-03-deactivated-validator-retains-old-balance-after-reactiv.sol
++++ b/test/58611-h-03-deactivated-validator-retains-old-balance-after-reactiv.sol
+@@ -193,8 +193,8 @@
+         }
+ 
+         // Update state after withdrawal request
+-        // NOTE (root cause): validatorData.balance is NEITHER zeroed NOR subtracted
+-        // from totalBalance here, so the stale balance survives the deactivation.
++        // FIX: zero the stored balance; the withdrawal request now carries it
++        validatorData.balance = 0; // FIX: no stale balance survives the deactivation
+ 
+         validatorData.active = false;
+ 

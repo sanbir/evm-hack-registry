@@ -86,6 +86,58 @@ Any holder who has not approved the attacker can be debited for their full balan
 
 Require `allowance[src][msg.sender] >= wad` when `src != msg.sender`, and deduct inside that branch, matching WETH9. Do not move balances when the require fails.
 
+## Fix
+
+**Require the allowance in transferFrom, as WETH9 does.** The allowance branch now skips only an
+infinite approval (`type(uint256).max`) instead of a zero allowance, and it starts with
+`require(allowance >= wad, "allowance")` before deducting. The balance move, the storage layout
+and the interface are unchanged.
+
+```diff
+     function transferFrom(address src, address dst, uint256 wad) external virtual returns (bool) {
+         require(balanceOf[src] >= wad, "balance");
+-        if (src != msg.sender && allowance[src][msg.sender] != 0) {
++        if (src != msg.sender && allowance[src][msg.sender] != type(uint256).max) {
++            require(allowance[src][msg.sender] >= wad, "allowance"); // FIX: WETH9's check, a zero allowance reverts
+             allowance[src][msg.sender] -= wad;
+         }
+-        // @> VULN: zero allowance skips the branch and src is still debited
+         balanceOf[src] -= wad;
+         balanceOf[dst] += wad;
+         return true;
+```
+
+**Why it stops the exploit.** The attack relies on a zero allowance skipping the allowance branch
+while the balance move still runs. With the fix, a zero allowance enters the branch, and
+`require(0 >= 1000e18)` reverts with `allowance` before either balance changes. `run()` is rolled
+back: the attacker ends with 0 WSHIDO, and a victim who already held 1,000 WSHIDO keeps all of it.
+
+**Provenance.** Zokyo recommends refactoring `transferFrom` to handle `src != msg.sender` and deduct
+accordingly. The finding is marked Resolved, and the retest says the updated WSHIDO prevents the
+theft, but the report does not publish the fixed source or a fix commit. Since the report describes
+WSHIDO as a fork of mainnet WETH9, the patch restores WETH9's branch (skip only for an infinite
+approval, otherwise require the allowance and deduct it), with the `allowance` reason string the
+PoC's own `WSHIDOFixed` uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol](patch/src/test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol);
+[test/35628-insufficient-src-validation-allows-malicious-users-to-steal_patch.sol](test/35628-insufficient-src-validation-allows-malicious-users-to-steal_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_steals_with_zero_allowance` (control, original code) | PASS: allowance 0, attacker receives 1,000 WSHIDO, victim balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `allowance`; attacker holds 0; a victim pre-funded with 1,000 WSHIDO keeps 1,000 |
+| `test_patched_approvedTransferFromWorks` (functionality) | PASS: a spender approved for 400 pulls 400, the allowance drops to 0, one more wei reverts |
+| `test_patched_infiniteApprovalAndSelfTransferWork` (functionality) | PASS: an infinite approval is not decremented; a holder moves its own 200 via `transferFrom` without approval |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the allowance check that now reverts.
+
 ## Sources
 
 - [AuditVault finding 35628](https://github.com/Auditware/AuditVault/blob/main/findings/35628-insufficient-src-validation-allows-malicious-users-to-steal.md)

@@ -1,0 +1,10 @@
+--- a/DaiDripsHub.sol
++++ b/DaiDripsHub.sol
+@@ -1378,6 +1378,7 @@
+         address receiver,
+         uint128 amt
+     ) internal {
++        require(amt <= uint128(type(int128).max), "Given amount too high");
+         _storage().receiverStates[receiver].collectable += amt;
+         if (userOrAccount.isAccount) {
+             emit Given(userOrAccount.user, userOrAccount.account, receiver, amt);

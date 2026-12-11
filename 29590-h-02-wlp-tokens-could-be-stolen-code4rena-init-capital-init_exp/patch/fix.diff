@@ -1,0 +1,30 @@
+--- a/test/29590-h-02-wlp-tokens-could-be-stolen-code4rena-init-capital-init.sol
++++ b/test/29590-h-02-wlp-tokens-could-be-stolen-code4rena-init-capital-init.sol
+@@ -118,20 +118,20 @@
+     {
+         PosCollInfo storage posCollInfo = __posCollInfos[_posId];
+         // NOTE: balanceOfLp should be 1:1 with amt
++        require(posCollInfo.hasId[_wLp][_tokenId], "NOT_CONTAIN"); // FIX: `_posId` must hold `_tokenId`, on every withdrawal
+         uint256 newWLpAmt = MockWrapLp(_wLp).balanceOfLp(_tokenId) - _amt;
+-        // @> VULN: this condition GATES the only place `_posId` is checked to
+-        // actually hold `_tokenId` (the require on the next line). It is only
+-        // true on a FULL withdrawal. Any partial withdrawal — 1 wei short of
+-        // the full balance is enough — makes this false, so the ownership
+-        // check inside is skipped entirely and `_posId` never has to be the
+-        // position that deposited `_tokenId` at all.
++        // The ownership check above now runs on EVERY withdrawal, partial or
++        // full, so `_posId` must be the position that deposited `_tokenId`.
++        // This branch is unchanged: it only does the bookkeeping of a FULL
++        // withdrawal (unlist the token, decrement the count). Its own
++        // NOT_CONTAIN check is now redundant; INIT's shipped code keeps it
++        // too.
+         if (newWLpAmt == 0) {
+             require(posCollInfo.hasId[_wLp][_tokenId], "NOT_CONTAIN");
+             posCollInfo.hasId[_wLp][_tokenId] = false;
+             posCollInfo.collCount -= 1;
+             isCollateralized[_wLp][_tokenId] = false;
+         }
+-        // FIX (per finding): require(posCollInfo.hasId[_wLp][_tokenId], "NOT_CONTAIN"); unconditionally.
+         MockWrapLp(_wLp).harvest(_tokenId, address(this));
+         MockWrapLp(_wLp).unwrap(_tokenId, _amt, _receiver);
+         return _amt;

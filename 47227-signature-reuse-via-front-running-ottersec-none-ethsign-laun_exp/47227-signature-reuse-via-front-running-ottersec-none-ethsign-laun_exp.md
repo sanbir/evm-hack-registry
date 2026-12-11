@@ -115,6 +115,71 @@ Put the caller in the signed digest and recompute that digest inside the contrac
 + if (_recover(hash, signature) != authorizedWLSigner) revert InvalidSignature();
 ```
 
+## Fix
+
+**Rebuild the whitelist digest from msg.sender inside the contract.** `_checkAndSaveWL` now
+decodes the whitelist `code` instead of a hash, computes
+`keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code))` itself, checks the signature
+over that digest and marks the code used. Nothing else changes: `purchase`, the `extraData`
+layout `(uint256, bytes32, bytes)`, the storage layout and `_recover` are as before.
+
+```diff
+     function _checkAndSaveWL(bytes calldata extraData) internal returns (uint256) {
+-        (uint256 approvedPurchaseAmount, bytes32 hash, bytes memory signature) =
++        (uint256 approvedPurchaseAmount, bytes32 code, bytes memory signature) =
+             abi.decode(extraData, (uint256, bytes32, bytes));
+-        if (_usedCodes[hash]) revert InvalidCode();
+-        // @> VULN: the signer is checked, but the hash is not bound to msg.sender
++        if (_usedCodes[code]) revert InvalidCode();
++        bytes32 hash = keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code)); // FIX: digest bound to the caller
+         if (_recover(hash, signature) != authorizedWLSigner) revert InvalidSignature();
+-        // FIX: recompute hash as keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code))
+-        _usedCodes[hash] = true;
++        // FIX: the contract builds the digest itself; the code, not a caller-supplied hash, is spent
++        _usedCodes[code] = true;
+         return approvedPurchaseAmount;
+     }
+```
+
+**Why it stops the exploit.** The attack only works because the contract trusts the hash the
+caller sends. With the fix the auction hashes the actual caller, so the exploit contract's
+digest is `keccak256(abi.encode(exploit, 5, ...))`, not the intended buyer's. `ecrecover` over
+it does not return `authorizedWLSigner`, `purchase` reverts with `InvalidSignature`, and the run
+is rolled back: the attacker mints 0 WLNFT and no code is spent. A front-runner who copies the
+buyer's exact `extraData` (amount 5, code `0x…c0de`, signature) is rejected the same way, and the
+intended buyer then mints the 5 NFTs with that signature.
+
+**Provenance.** OtterSec recommended a per-user nonce in the signed data and reports the issue
+fixed in commit `adf0fe6`, which is not public. EthSign's verified `NFTSimpleAuction` on Ethereum
+([0x4795…697F](https://etherscan.io/address/0x4795238220da1c1da78a8aaf2b32da796dbb697f#code))
+shows what shipped: `_checkAndSaveWL` decodes a `code`, checks the signature over
+`getMessageHash(approvedPurchaseAmount, freeMint, code, _msgSender())`, which is
+`keccak256(abi.encode(block.chainid, approvedPurchaseAmount, freeMint, code, recipient))` with the
+EIP-191 prefix, and then sets `usedCodes[code]`. The patch takes the part that fixes this bug: the
+digest is rebuilt on-chain with the caller and the code is what gets spent. It keeps this
+reduction's `(buyer, amount, code)` digest and leaves out `block.chainid`, `freeMint` and the
+EIP-191 prefix, so the signature in the PoC stays valid for the buyer it was made for.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol](patch/src/test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol);
+[test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun_patch.sol](test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attacker_mints_nfts_signed_for_someone_else` (control, original code) | PASS: attacker holds 5 WLNFT, intended buyer 0, code consumed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidSignature`; attacker mints 0; the intended buyer then mints 5 with the same signature |
+| `test_patched_frontRunWithBuyersCalldataReverts` (copied `extraData`) | PASS: attacker reverts with `InvalidSignature`, code not spent, buyer's own call mints 5 |
+| `test_patched_whitelistPurchaseStillWorks` (functionality) | PASS: wrong amount reverts, the signed 5 are minted once, a replay reverts with `InvalidCode` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed auction. "Go to the fix" stops on the signer check that now reverts
+because the digest is built from the attacker's address.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.md

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to start a game whose XP tiers are not set",
+  "summary": "startAndRevealGameQuestion() now requires the session strategy's `getXPTiers(gameId)` to be non-empty and otherwise reverts with `XpTiersNotSet(gameId)`. A game can no longer leave Created without tiers, so the creator can still set them and the proportional rewards are never computed from zero XP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Engage-Protocol/engage-protocol/commit/65727de8b15027a8ac8b61b7203be692e60f34cb",
+    "note": "Cyfrin recommended not letting the game start until the XP tiers are set; Majority Games shipped exactly that in commit 65727de (new XpTiersNotSet error and a getXPTiers(...).length != 0 check in SessionManager.startAndRevealGameQuestion), verified by Cyfrin. The same commit also makes setXPTiers one-shot (XpTiersAlreadySet) and renames its event; those parts answer a different issue and are not adopted. The reduced SessionManager calls the strategy through its DefaultSession type, as the rest of the PoC file does, instead of ISessionStrategy."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol",
+      "patched": "patch/src/test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol"
+    }
+  ],
+  "test": "test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "XpTiersNotSet(1)",
+    "label": "Reverts with XpTiersNotSet(1): the game never starts without tiers, so no prize pool is locked in a concluded game"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 205,
+    "title": "Fix: the start is refused while the XP tiers are empty",
+    "text": "startAndRevealGameQuestion() asks the game's session strategy for getXPTiers(1). The creator never called setXPTiers, so the array is empty and the call reverts with XpTiersNotSet(1). The game stays in Created, where setXPTiers is still allowed; it can no longer run on to Concluded with every winner at 0 XP and the 10 USDC pool unclaimable."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "Same setup: a ProportionalToXP game without tiers",
+      "text": "run() creates game 1 with the ProportionalToXPReward strategy and sets numberOfWinners to 1, but skips setXPTiers, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "The winner pays the 10 USDC ticket",
+      "text": "The player approves and joins; the SessionManager now holds the 10 USDC prize pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 293,
+      "title": "The creator tries to start the game",
+      "text": "startAndRevealGameQuestion(1) is called with the XP tiers still empty. On the original code this moved the game to Ongoing and locked setXPTiers out for good."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 205,
+      "title": "Fix: no tiers, no start",
+      "text": "getXPTiers(1) returns an empty array, so the new check reverts with XpTiersNotSet(1). The revert unwinds run(): the game never reaches Ongoing or Concluded and no prize pool ends up unclaimable."
+    }
+  ]
+}

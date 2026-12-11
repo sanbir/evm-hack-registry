@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Distribute borrower LEND before the new principal is stored",
+  "summary": "`handleBorrowCrossChainRequest` now calls `distributeBorrowerLend` before it writes the updated collateral row. The reward is computed on the 100 that was open during the accrual window, and the new 100 is added to the principal afterwards.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/773",
+    "note": "Sherlock issue 773 mitigation: first distribute LEND, then update the crossChainCollaterals mapping. The sponsor confirmed the issue and Sherlock lists fix commit 8df0853 in tenfinance/Lend-V2, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch implements the recommendation: the distribution call moves above the principal update, nothing else changes (layout, interface, the Exploit)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol",
+      "patched": "patch/src/test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol"
+    }
+  ],
+  "test": "test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward on the new principal",
+    "label": "Reverts with reward on the new principal: the handler pays 100 LEND, not 200, so the run is rolled back and nothing is minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 75,
+    "title": "Fix: LEND is distributed before the row is updated",
+    "text": "handleBorrowCrossChainRequest calls distributeBorrowerLend before it touches the collateral row. borrowWithInterest still reads the stored principal of 100, the amount that was open during the accrual window, so 100 LEND is minted. The new 100 is added to the principal only after that."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same run: a 100 borrow on top of 100 already open",
+      "text": "run() calls handleBorrowCrossChainRequest exactly as before. The borrower's collateral row holds a principal of 100 at the current index."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "Fix: the reward is paid first",
+      "text": "distributeBorrowerLend now runs before the principal update, while the row still holds 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "borrowWithInterest sums the open 100",
+      "text": "The index ratio is 1 and both eids match the current chain, so the borrowed amount is the stored principal: 100, not 200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "100 LEND is minted",
+      "text": "The borrower is paid on the principal that was actually open during the window."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "The new borrow is still recorded",
+      "text": "After the reward, the row is written with principal 100 + 100 = 200. The debt is booked as before; only the reward base changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The 200 LEND payout never happens",
+      "text": "The run requires a payout of 200. It got 100, so require reverts with reward on the new principal and the whole run is rolled back: 0 LEND minted, the row back at 100."
+    }
+  ]
+}

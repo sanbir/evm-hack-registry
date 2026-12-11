@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the KYBER_SWAP command from the Router",
+  "summary": "The `KYBER_SWAP` (0x12) branch of `_dispatch()` and its `_previewRate()` counterpart are deleted, as in the Router implementation Spectra redeployed the same day. Command 0x12 then falls through to `revert InvalidCommandType(command)`, so no caller can make the Router call an arbitrary address with arbitrary calldata, and the approvals users gave the Router can only be spent by the remaining, typed commands.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x7dcdea738c2765398baf66e4dbbcd2769f4c00dc#code",
+    "note": "After the attack (block 20,369,956) Spectra upgraded the Router proxy 0x3d20601a twice on 23 Jul 2024: at block 20,370,894 to 0x82f8385d (an older Router build without the 4626-wrapper and Kyber commands) and at block 20,372,012 to 0x7dcdea73, the verified implementation still in place. 0x7dcdea73's sources are byte-identical to the vulnerable 0x51bdbfcd except src/router/Dispatcher.sol, which only drops the two KYBER_SWAP branches; patch/src/src/router/Dispatcher.sol is that file. The KYBER_SWAP constant stays in Commands.sol, the interface and storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x51bdbfcd7656e2c25ad1bc8037f70572b7142ecc",
+      "chainId": 1,
+      "contractName": "Router",
+      "files": ["src/router/Dispatcher.sol"]
+    }
+  ],
+  "test": "test/Spectra_finance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidCommandType(18)",
+    "label": "Reverts with InvalidCommandType(18): the Router no longer has a KYBER_SWAP command, the victim keeps all 188,013.365 asdCRV"
+  },
+  "fix": {
+    "contract": "0x51bdbfcd7656e2c25ad1bc8037f70572b7142ecc",
+    "file": "src/router/Dispatcher.sol",
+    "line": 333,
+    "title": "Fix: command 0x12 is no longer a command",
+    "text": "`_dispatch()` has no `KYBER_SWAP` branch any more, so command 0x12 runs past every `else if` into `revert InvalidCommandType(command)`. The attacker-chosen `kyberRouter` and `targetData` are never decoded, and the Router never calls asdCRV. The whole `execute()` reverts; the victim's balance and approval are untouched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: read the victim's asdCRV balance",
+      "text": "run() reads the victim's 188,013.365 asdCRV balance to size the drain, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "The same KYBER_SWAP tuple: target = asdCRV",
+      "text": "The input still names the asdCRV token as `kyberRouter`, the ETH sentinel as `tokenIn` and `transferFrom(victim, this, 188,013.365)` as `targetData`."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Call Router.execute(0x12, [input], deadline)",
+      "text": "The command is submitted through the Router proxy, which delegatecalls the patched implementation. The deadline check passes as before."
+    },
+    {
+      "contract": "0x51bdbfcd7656e2c25ad1bc8037f70572b7142ecc",
+      "file": "src/router/Router.sol",
+      "line": 98,
+      "title": "execute() hands command 0x12 to _dispatch()",
+      "text": "The command loop is unchanged: it passes the single command byte 0x12 and its input to `_dispatch()`."
+    },
+    {
+      "contract": "0x51bdbfcd7656e2c25ad1bc8037f70572b7142ecc",
+      "file": "src/router/Dispatcher.sol",
+      "line": 333,
+      "title": "Fix: unknown command, revert",
+      "text": "With the `KYBER_SWAP` branch removed, 0x12 matches no command and `_dispatch()` reverts with `InvalidCommandType(18)`. The Router makes no external call; the victim keeps 188,013.365 asdCRV and its approval."
+    }
+  ]
+}

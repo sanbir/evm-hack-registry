@@ -1,0 +1,20 @@
+--- a/test/63420-h-2-attackers-will-steal-rewards-from-legitimate-pools-by-ma.sol
++++ b/test/63420-h-2-attackers-will-steal-rewards-from-legitimate-pools-by-ma.sol
+@@ -297,6 +297,8 @@
+     address public superDCAToken;
+     address public developerAddress;
+     ISuperDCAStaking public staking;
++    int24 public constant REQUIRED_TICK_SPACING = 60; // FIX: Required tick spacing to prevent duplicate pools
++    error SuperDCAGauge__InvalidTickSpacing(); // FIX: thrown when a pool's tick spacing is not the required value
+ 
+     constructor(IPoolManager _poolManager, address _superDCAToken, address _developerAddress)
+         BaseHook(_poolManager)
+@@ -311,6 +313,8 @@
+ 
+     // ─────────────── VERBATIM vulnerable function (audit L323-L367) ───────────────
+     function _handleDistributionAndSettlement(PoolKey calldata key, bytes calldata hookData) internal {
++        // FIX: only the one pool per pair with REQUIRED_TICK_SPACING can use this hook (upstream: _beforeInitialize)
++        if (key.tickSpacing != REQUIRED_TICK_SPACING) revert SuperDCAGauge__InvalidTickSpacing();
+         // Must sync the pool manager to the token before distributing tokens
+         poolManager.sync(Currency.wrap(superDCAToken));
+ 

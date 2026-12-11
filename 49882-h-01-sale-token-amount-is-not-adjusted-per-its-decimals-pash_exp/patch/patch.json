@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the sale-token amount by the sale token's decimals",
+  "summary": "`_computeTokens` now multiplies the 6-decimal result by `10 ** (saleToken.decimals() - 6)`, the scale its own comment describes. 1000 USDC at 0.01e18 buys 1e23 raw HOME instead of 1e11, so the buyer is no longer short by 1e12.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/DefiApp-security-review_2025-01-08.md",
+    "note": "Pashov H-01 recommends scaling the result by the sale token's decimals minus USDC's 6, reading decimals() from the sale token address. The report lists a fixes review commit (defi-app/defi-app-contracts@2a453af) but that repository is private, so the shipped code could not be checked. The PoC's PublicSale already stores saleToken, so the patch reads saleToken.decimals() in _computeTokens; that makes _computeTokens and _purchase view instead of pure. Layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49882-h-01-sale-token-amount-is-not-adjusted-per-its-decimals-pash.sol",
+      "patched": "patch/src/test/49882-h-01-sale-token-amount-is-not-adjusted-per-its-decimals-pash.sol"
+    }
+  ],
+  "test": "test/49882-h-01-sale-token-amount-is-not-adjusted-per-its-decimals-pash_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dust",
+    "label": "Reverts with dust: the buyer is credited the fair 1e23 HOME, not 1e11, so the run's check for the dust amount fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 77,
+    "title": "Fix: the result is scaled to the sale token's decimals",
+    "text": "_computeTokens reads saleToken.decimals() (18) and multiplies (1000e6 * 1e18) / 0.01e18 = 1e11 by 10^(18 - 6) = 1e12. The sale credits 1e23 raw HOME, 100000 whole tokens, for the 1000 USDC."
+  },
+  "story": [
+    { "contract": "exploit", "line": 110, "title": "Same run: buyer mints 1000 USDC", "text": "run() starts as before: 1000 * 1e6 = 1000000000 raw USDC." },
+    { "contract": "exploit", "line": 112, "title": "depositUSDC(1000 USDC)", "text": "Price is 0.01e18. A fair 18-decimal payout is 100000 tokens, 1e23 raw." },
+    { "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5", "line": 60, "title": "Sale pulls 1000 USDC (unchanged)", "text": "transferFrom moves 1000000000 units of 6-decimal USDC into the sale." },
+    { "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5", "line": 77, "title": "Fix: tokens are scaled by 10^(18 - 6)", "text": "The return multiplies 1e11 by 10^(saleToken.decimals() - 6) = 1e12, so the sale transfers 1e23 HOME instead of 1e11." },
+    { "contract": "exploit", "line": 113, "title": "Buyer balance is 1e23 HOME", "text": "got is 100000000000000000000000, the fair quote." },
+    { "contract": "exploit", "line": 117, "title": "The dust payout never appears", "text": "The run requires got == 1e11. It got 1e23, so require reverts with dust and the whole run is rolled back." }
+  ]
+}

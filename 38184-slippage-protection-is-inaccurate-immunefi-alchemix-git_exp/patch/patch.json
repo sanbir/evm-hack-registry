@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set melt()'s minimumAmountOut from an oracle rate, not from the input amount",
+  "summary": "melt() now asks for at least 99% of what the pool's start-of-block oracle rate would pay (`revenueTokenBalance * priceOracle() / 1e18 * 9900 / 10000`) instead of `revenueTokenBalance` (the 1:1 assumption). A front-run inside the same block moves the spot price but not that oracle, so the sandwiched melt falls below the minimum and reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/31309-sc-critical-slippage-protection-is-inaccurate",
+    "note": "The finding (Immunefi Boost report 31309; AuditVault 38184) gives no fix, and Alchemix never changed _melt: src/RevenueHandler.sol on alchemix-v2-dao main still passes revenueTokenBalance as minimumAmountOut. The cross-referenced Sherlock issue #5 is a different function; Alchemix's fix there (v2-foundry commit f0e7530) used the same shape adopted here: minimumAmountOut = oracle-derived expected output * slippageBPS / BPS. The mock Pool has no price oracle, so the patch gives it one (reserves snapshotted at the first trade of each block), standing in for the EMA price_oracle() of a real Curve pool or a Uniswap TWAP. The 1% tolerance is a constant rather than an owner setter to keep the change small."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol",
+      "patched": "patch/src/test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol"
+    }
+  ],
+  "test": "test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slippage",
+    "label": "Reverts with slippage: the melt is refused at ~1014.9 alETH (minimum 1108.8), so the attacker makes nothing and RevenueHandler keeps its 1,000 WETH"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 161,
+    "title": "Fix: minimumAmountOut comes from the oracle rate, not the input amount",
+    "text": "melt() reads the pool's start-of-block rate (1.12 alETH per WETH), so for 1,000 WETH it asks for at least 1,120 x 99% = 1,108.8 alETH. Before, it asked for only 1,000 alETH. The attacker's front-run earlier in this block moved the spot price, not this oracle, so the minimum stays at the fair level."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same attack: the fair rate is ~1,118.9 alETH",
+      "text": "run() starts as before. An unmanipulated pool would pay about 1,118.9 alETH for RevenueHandler's 1,000 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Attacker front-runs with 50,000 WETH",
+      "text": "The attacker swaps 50,000 WETH for alETH, which pushes the pool's spot rate down for the next WETH->alETH swap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 116,
+      "title": "The pool records its start-of-block rate first",
+      "text": "This is the block's first trade, so before touching the reserves the pool snapshots them (1,000,000 WETH : 1,120,000 alETH). Later trades in the same block cannot change this oracle."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "RevenueHandler melts its 1,000 WETH",
+      "text": "The attacker lets the victim's melt run against the manipulated pool, which would now pay only about 1,014.9 alETH."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 161,
+      "title": "Fix: the minimum is 1,108.8 alETH, not 1,000",
+      "text": "minimumAmountOut = 1,000 WETH x 1.12 (oracle rate) x 99% = 1,108.8 alETH. The vulnerable code asked for 1,000 alETH, which the manipulated 1,014.9 still cleared."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "occurrence": 2,
+      "title": "The sandwiched melt reverts",
+      "text": "1,014.9 < 1,108.8, so the swap reverts with slippage. The revert unwinds the whole run(): the front-run is undone, the attacker keeps exactly its 50,000 WETH and RevenueHandler keeps its 1,000 WETH for a later melt at a fair rate."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/contracts/ldas/Royal1155LDA.sol
++++ b/contracts/ldas/Royal1155LDA.sol
+@@ -767,8 +767,8 @@
+                 ILdaTransferHook(_ROYALTIES_CONTRACT_).beforeLdaTransfer(from, to, tierId);
+             }
+ 
+-            // Self-transfer: skip everything that follows.
+-            if (from == to) {
++            // Self-transfer or zero-amount item (nothing changes hands): skip everything that follows.
++            if (from == to || amounts[i] == 0) {
+                 continue;
+             }
+ 

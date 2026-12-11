@@ -74,6 +74,64 @@ Alice pays 10 RA more than the unmanipulated debt. The lending pool receives 121
 
 Reject repayments below a minimum, or require the position owner to approve `repayOnBehalf`. Do not capitalize unpaid interest into raw principal on a dust payment.
 
+## Fix
+
+**Require third-party repayments to cover at least 1% of the debt.** `repayOnBehalf` now
+rejects a payment from anyone other than the borrower that is below 1% of the borrower's current
+debt, and subtracts the repaid amount from the capitalized debt it stores as the new principal.
+The storage layout, the interface and every other function are unchanged.
+
+```diff
+     function repayOnBehalf(address user, uint256 amount) external {
+         uint256 raw = rawBalance[user];
+         uint256 interest = (raw * (usageIndex - positionIndex[user])) / RAY;
+-        // @> VULN: a 1-wei repay writes all accrued interest into raw principal
+-        rawBalance[user] = raw + interest;
++        if (msg.sender != user) require(amount >= (raw + interest) / 100, "min repay"); // FIX: third parties repay >= 1% of the debt
++        rawBalance[user] = raw + interest - amount; // FIX: the repayment is credited against the capitalized debt
+         positionIndex[user] = usageIndex;
+         require(asset.transferFrom(msg.sender, address(this), amount), "dust");
+     }
+```
+
+**Why it stops the exploit.** The attack needs a near-free call that rewrites Alice's position.
+At index 1.1 her debt is 1100 RA, so a third party must now repay at least 11 RA; the attacker's
+1 wei fails with `min repay` and `run()` reverts. Alice's raw balance stays 1000 at position index
+1e27, so the same index path (1.0 → 1.1 → 1.2) bills her the fair 1200 RA instead of 1210. Moving
+her position now costs the caller at least 1% of her debt, and that payment is credited to her.
+
+**Provenance.** The finding recommends a minimum repayment or the borrower's approval. Regnum
+Aurum shipped the minimum: Pashov's follow-up review of the protocol
+([2025-08-12, L-06](https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md))
+describes `repayOnBehalf(...)` as enforcing a 1% minimum repayment that applies only when a third
+party repays. The contracts repository is private, so the check is written from that description.
+This PoC's model of `repayOnBehalf` also never subtracted the repaid amount from `rawBalance`; with
+a real minimum that would make every honest repayment disappear, so the patched line credits it, as
+the finding's description of the pool (the raw balance is recalculated after part of the debt is
+repaid) implies. The May 2025 report linked under Sources is no longer in the pashov/audits
+repository.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol](patch/src/test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol);
+[test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g_patch.sol](test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_dust_repay_forces_1210` (control, original code) | PASS: debt stays 1100 after the 1-wei repay, Alice owes 1210 against a fair 1200, pool takes 1210 RA + 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `min repay`; raw balance 1000, index 1e27; at index 1.2 Alice owes and pays 1200 and keeps 10 RA |
+| `test_patched_thirdPartyRepayReducesDebt` (functionality) | PASS: a helper repays 100 RA at index 1.1, the debt falls from 1100 to 1000, then Alice closes the position |
+| `test_patched_minimumAppliesOnlyToThirdParties` (functionality) | PASS: a third party's 11 RA − 1 wei reverts, exactly 11 RA (1% of 1100) is accepted; the borrower may repay 1 RA of their own debt |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the minimum-repayment check that
+rejects the 1-wei payment.
+
 ## How to reproduce
 
 ```bash

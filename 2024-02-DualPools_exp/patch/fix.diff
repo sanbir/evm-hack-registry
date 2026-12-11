@@ -1,0 +1,16 @@
+--- a/VToken.sol
++++ b/VToken.sol
+@@ -650,6 +650,13 @@
+             return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+         }
+ 
++        /* Round redeemTokens up: never burn fewer vTokens than the underlying paid out is worth */
++        (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++        if (vars.mathErr != MathError.NO_ERROR) {
++            return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++        }
++        if (vars.redeemAmount < redeemAmountIn) vars.redeemTokens++; // round up
++
+         vars.redeemAmount = redeemAmountIn;
+ 
+         /* Fail if redeem not allowed */

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book only tokens nobody is owed yet to the current period",
+  "summary": "FundingVault keeps a running `totalUnclaimed` (booked to some period, not yet paid). `disburseClaims` adds only `balance - totalUnclaimed` to `totalClaimable[period]` and `claim` releases what it pays, so period 3 is booked at the 500 of new rewards and Alice's unclaimed 1000 stays reserved for period 2.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GammaSwap-security-review_2024-12-30.md",
+    "note": "Pashov recommends booking only the period's new rewards, passed to disburseClaims(uint256 newClaimable). GammaSwap's v1-vaults repo (fix-review commit dbfbc9c in the report) is private and the report has no per-finding fix status, so no shipped fix could be checked. The patch keeps the recommendation's intent but derives the new amount on-chain (balance minus a running totalUnclaimed reservation) instead of trusting a caller-supplied number: it keeps the external interface (the PoC's Exploit and the protocol's VaultRebalancer call disburseClaims() with no arguments), and in this PoC's model the manager is the attacker's own contract, which could pass 1500 to the parameter version. One uint256 is appended after the last state variable; the report's sample disburseClaimsFixed is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol",
+      "patched": "patch/src/test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol"
+    }
+  ],
+  "test": "test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "period 3 booked the old funds",
+    "label": "Reverts with period 3 booked the old funds: period 3 gets the new 500 only, nobody is paid and the vault keeps all 1500 GS, Alice's 1000 included"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "title": "Fix: only tokens nobody is owed yet are new",
+    "text": "disburseClaims subtracts totalUnclaimed from the balance before booking. The vault holds 1500 GS, of which 1000 is still owed to period 2, so _newClaimable is 500 and totalClaimable[3] becomes 500, not 1500."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: manager disburses period 3",
+      "text": "run() starts as before. The vault holds 1500 GS: Alice's unclaimed 1000 from period 2 plus 500 of new period-3 rewards. totalUnclaimed is 1000, from the period-2 disbursement."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Fix: the reserved 1000 is subtracted",
+      "text": "_newClaimable = 1500 - 1000 = 500. Only the tokens that no earlier period is owed count as new."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Period 3 is booked at 500",
+      "text": "totalClaimable[3] becomes 500 and totalUnclaimed 1500. Bob's 100 of 500 weight is now worth 100 GS, not 300."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The 1500 booking never appears",
+      "text": "run() requires period 3 to be booked at the whole 1500 balance. It is 500, so the require reverts with period 3 booked the old funds. Nothing is claimed: the vault keeps all 1500 GS and Alice can still claim her 1000."
+    }
+  ]
+}

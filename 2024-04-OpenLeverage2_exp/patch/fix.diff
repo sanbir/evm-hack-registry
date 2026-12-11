@@ -1,0 +1,11 @@
+--- a//contracts/OPBorrowing.sol
++++ b//contracts/OPBorrowing.sol
+@@ -64,7 +64,7 @@
+         controller.collBorrowAllowed(marketId, borrower, collateralIndex);
+ 
+         BorrowVars memory borrowVars = toBorrowVars(marketId, collateralIndex);
+-
++        require(activeCollaterals[borrower][marketId][collateralIndex] > 0 || OPBorrowingLib.borrowStored(borrowVars.borrowPool, borrower) == 0, "BMB");
+         MarketConf storage marketConf = marketsConf[marketId];
+         collateral = OPBorrowingLib.transferIn(borrower, IERC20(borrowVars.collateralToken), wETH, collateral);
+ 

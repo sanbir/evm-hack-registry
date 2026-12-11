@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept withdrawal proofs at mostRecentWithdrawalTimestamp itself",
+  "summary": "`proofIsForValidTimestamp` now requires `timestamp >= mostRecentWithdrawalTimestamp` instead of `>`. A beacon withdrawal credited in the same block as `activateRestaking` (after the sweep, per EIP-4895) can then be proven and routed to the pod owner instead of staying stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Layr-Labs/eigenlayer-contracts/pull/479",
+    "note": "EigenLayer fixed the finding in PR #479 (commit 0d1c61a80342dd5506d7de92e4094d68e19fd165, 'fix: off-by-one error'), shipped in v0.2.3-mainnet-m2: the inequality becomes non-strict and the revert message becomes '... must be at or after mostRecentWithdrawalTimestamp'. This matches the Cantina recommendation. The patch applies that change verbatim to the PoC's reduced EigenPod (plus the two doc comments that described the strict check)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40684-beacon-chain-withdrawals-that-occur-at-lastwithdrawaltimesta.sol",
+      "patched": "patch/src/test/40684-beacon-chain-withdrawals-that-occur-at-lastwithdrawaltimesta.sol"
+    }
+  ],
+  "test": "test/40684-beacon-chain-withdrawals-that-occur-at-lastwithdrawaltimesta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same-ts proof should fail under vulnerable guard",
+    "label": "Reverts with the run's own check: the proof for the activation timestamp is accepted, the 32 ETH is routed to the pod owner and nothing is marked as stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 66,
+    "title": "Fix: a proof for the activation timestamp is accepted",
+    "text": "The guard is now timestamp >= mostRecentWithdrawalTimestamp. The withdrawal was credited at T, the same timestamp activateRestaking stamped, so T >= T passes and verifyAndProcessWithdrawals goes on to pay it out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same run: activate restaking at timestamp T",
+      "text": "run() starts as before. The pod owner calls activateRestaking: mostRecentWithdrawalTimestamp becomes T and the (empty) pod balance is swept."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Beacon withdrawal of 32 ETH arrives at T",
+      "text": "EIP-4895 credits 32 ETH to the pod after the user transactions of the block, too late for the sweep. Unchanged by the fix."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "title": "Fix: the same-timestamp proof passes the guard",
+      "text": "timestamp >= mostRecentWithdrawalTimestamp holds for T == T, so the proof is no longer rejected."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 107,
+      "title": "The 32 ETH is sent out as a delayed withdrawal",
+      "text": "verifyAndProcessWithdrawals marks T processed and routes the 32 ETH to the delayed withdrawal router for the pod owner. The pod keeps nothing stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "occurrence": 3,
+      "title": "The stuck-funds outcome never happens",
+      "text": "The run requires the proof to fail. It succeeded, so require(!ok) reverts with 'same-ts proof should fail under vulnerable guard' and the run is rolled back: no stkETH is marked as stuck."
+    }
+  ]
+}

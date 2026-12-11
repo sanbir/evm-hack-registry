@@ -212,6 +212,109 @@ tolerance — not from the assumption that the swap rate is always at least
 + );
 ```
 
+## Fix
+
+**Set melt()'s minimumAmountOut from an oracle rate, not from the input amount.** `melt()`
+now asks for at least 99% of what the pool's start-of-block oracle rate would pay for its WETH,
+instead of the WETH amount itself. The mock `Pool` has no oracle, so the patch gives it one: the
+reserves recorded at the first trade of each block (a stand-in for the EMA `price_oracle()` of a
+real Curve pool or a Uniswap TWAP). Only appended state, two new functions, a one-line hook in
+each swap and two constants are added; the existing storage and the swap interface are unchanged.
+
+```diff
+     uint256 public reserveAleth;
++    // FIX (oracle): reserves as of the first trade of the block, standing in for the
++    //      manipulation-resistant price oracle a real pool exposes (Curve's EMA
++    //      price_oracle(), a Uniswap TWAP). Trades inside the block cannot move it.
++    uint256 public oracleBlock;
++    uint256 public oracleReserveWeth;
++    uint256 public oracleReserveAleth;
+ ...
++    /// @notice alETH per WETH (1e18 fixed point) as of the start of the current block.
++    function priceOracle() public view returns (uint256) {
++        if (oracleBlock == block.number) return (oracleReserveAleth * 1e18) / oracleReserveWeth;
++        return (reserveAleth * 1e18) / reserveWeth;
++    }
++
++    function _updateOracle() internal {
++        if (oracleBlock != block.number) {
++            (oracleBlock, oracleReserveWeth, oracleReserveAleth) = (block.number, reserveWeth, reserveAleth);
++        }
++    }
+ ...
+     function swapWethToAleth(uint256 dx, uint256 minDy) external returns (uint256 dy) {
++        _updateOracle();
+         dy = getDyWethToAleth(dx);
+ ...
+     function swapAlethToWeth(uint256 dx, uint256 minDy) external returns (uint256 dy) {
++        _updateOracle();
+         dy = getDyAlethToWeth(dx);
+ ...
+ contract RevenueHandler {
+     MockWETH public immutable WETH_TOKEN;
+     Pool public immutable POOL_ADAPTER;
++    uint256 public constant BPS = 10_000;
++    uint256 public constant SLIPPAGE_BPS = 9_900; // FIX: accept at most 1% below the oracle rate
+ ...
+-        /*
+-            minimumAmountOut == inputAmount
+-            Here we are making the assumption that the price of the alAsset will always be at or below the price of the revenue token.
+-            This is currently a safe assumption since this imbalance has always held true for alUSD and alETH since their inceptions.
+-        */
+-        // @> VULN: revenueTokenBalance is used as BOTH the amount in AND the
+-        //          ... (comment lines)
+-        return POOL_ADAPTER.swapWethToAleth(revenueTokenBalance, revenueTokenBalance);
+-        // FIX: ... (comment lines)
++        // FIX: minimumAmountOut is the amount the pool's manipulation-resistant
++        //      oracle rate would pay, minus a bounded tolerance -- not the input
++        //      amount (the old 1:1 assumption, which a sandwich can push the
++        //      swap down to).
++        uint256 minimumAmountOut = (revenueTokenBalance * POOL_ADAPTER.priceOracle() / 1e18) * SLIPPAGE_BPS / BPS;
++        return POOL_ADAPTER.swapWethToAleth(revenueTokenBalance, minimumAmountOut);
+```
+
+**Why it stops the exploit.** The sandwich works only if the melt accepts a rate the attacker
+pushed down earlier in the same block. The new minimum comes from the start-of-block rate (1.12
+alETH per WETH), so for 1,000 WETH it is 1,120 × 99% = 1,108.8 alETH, against 1,000 alETH
+before. After the 50,000 WETH front-run the pool would pay only 1,014.9 alETH, which no longer
+clears the minimum. The swap reverts with `slippage`, the whole `run()` unwinds, the attacker
+ends with exactly its 50,000 WETH (profit 0 instead of about 93 WETH), and `RevenueHandler`
+keeps its 1,000 WETH for a later melt. An unmanipulated melt still receives the fair 1,118.9
+alETH.
+
+**Provenance.** Derived. The finding (Immunefi Boost report
+[31309](https://reports.immunefi.com/alchemix/31309-sc-critical-slippage-protection-is-inaccurate),
+AuditVault 38184) proposes no fix, and Alchemix did not change `_melt`: `src/RevenueHandler.sol`
+on the [alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/RevenueHandler.sol)
+main branch still passes `revenueTokenBalance` as `minimumAmountOut`. The Sherlock issue the
+reporter cites (#5) is about a different function (the reward swap in `RewardRouter`);
+Alchemix's fix for it ([v2-foundry commit f0e7530](https://github.com/alchemix-finance/v2-foundry/commit/f0e7530cde2c006fd13c7c34b695113679a9655b))
+uses the same shape adopted here, an oracle-derived expected output times `slippageBPS / BPS`.
+The tolerance is a constant here rather than an owner-set parameter, to keep the change small.
+A start-of-block snapshot defeats same-block sandwiches; a production pool oracle (EMA/TWAP)
+also smooths manipulation across blocks.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol](patch/src/test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git.sol);
+[test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git_patch.sol](test/38184-slippage-protection-is-inaccurate-immunefi-alchemix-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sandwichProfitsAtRevenueHandlerExpense` (control, original code) | PASS: the melt gets less than the fair rate yet clears the 1:1 check, and the attacker ends with more WETH (93.01 WETH profit in the Playground's replay) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage` (minimum 1,108.8 alETH); `RevenueHandler` keeps 1,000 WETH, the attacker keeps exactly 50,000 WETH, pool reserves unchanged |
+| `test_patched_frontrunMeltReverts` | PASS: after the same front-run the melt would get 1,014.9 alETH and reverts; the revenue stays in `RevenueHandler` |
+| `test_patched_meltAtFairRateStillWorks` (functionality) | PASS: without manipulation the melt receives the fair 1,118.9 alETH |
+| `test_patched_meltToleratesNormalFlowAndNewBlocks` (functionality) | PASS: a 2,000 WETH trade earlier in the block stays within the tolerance; after a large trade in an earlier block the oracle follows the new price and the melt goes through |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the line that computes the new
+1,108.8 alETH minimum from the oracle rate.
+
 ## How to reproduce
 
 ```bash

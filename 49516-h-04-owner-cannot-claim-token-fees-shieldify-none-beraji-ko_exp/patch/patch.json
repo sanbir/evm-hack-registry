@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cache the token fee before clearing it and transfer the cached amount",
+  "summary": "`claimTokenFee` copies `lock.tokenFeeBalance` into a local `fee` before writing 0 to the slot, and `safeTransfer` sends `fee` instead of the just-cleared slot. The owner is paid the accrued 1000 and the staking contract no longer keeps fees nobody can claim.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md",
+    "note": "Shieldify H-04 recommends caching tokenFeeBalance and transferring the cached value; the team answered \"Fixed\", but the report lists no fixes-review commit (\"Fixes Review Commit Hash: N/A\") and the Beraji-Labs/staking-ko repository is no longer public, so the shipped change could not be checked. The patch implements the recommendation in place: one local variable and the transfer amount. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol",
+      "patched": "patch/src/test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol"
+    }
+  ],
+  "test": "test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner was paid",
+    "label": "Reverts with owner was paid: the owner receives the 1000 fee, so the run's check that it got 0 fails and nothing stays stuck in StakingKo"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 20,
+    "title": "Fix: the transfer sends the cached 1000",
+    "text": "claimTokenFee copied tokenFeeBalance (1000) into a local fee before clearing the slot, and passes fee to safeTransfer (patched lines 94 and 96; the via-IR build attributes that code to the transfer inside safeTransfer, shown here). The token transfer moves 1000 to the owner instead of the 0 the cleared slot now holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same run: accrue a 1000 token fee",
+      "text": "run() starts as before. The lock's tokenFeeBalance becomes 1000 and the tokens sit in StakingKo."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The owner calls claimTokenFee",
+      "text": "The fee balance is non-zero, so the loop body runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "The fee is booked and cached",
+      "text": "tokenFeeClaimed grows by 1000 as before, and the patched code copies the 1000 into the local fee before tokenFeeBalance is set to 0, so a later claim cannot pay it twice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 20,
+      "title": "Fix: safeTransfer sends the cached 1000",
+      "text": "The transfer amount is the local fee, not the slot that was just cleared. The 1000 moves from StakingKo to the owner."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The owner received 1000",
+      "text": "paidVuln is 1000: the owner got the whole fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Nothing is stuck",
+      "text": "stuck is 0: StakingKo no longer holds the fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The zero-payout check reverts",
+      "text": "feeLeft is 0, then the run's require(paidVuln == 0) (compiled into this line by via-IR) fails because the owner was paid 1000. run() reverts with owner was paid and the whole run is rolled back."
+    }
+  ]
+}

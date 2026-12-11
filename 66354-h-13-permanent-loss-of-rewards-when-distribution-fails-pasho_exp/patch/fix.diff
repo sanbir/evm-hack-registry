@@ -1,0 +1,30 @@
+--- a/test/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol
++++ b/test/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol
+@@ -100,8 +100,8 @@
+         for (uint256 i = 0; i < distributionPools.length; i++) {
+             address pool = distributionPools[i];
+             if (!persistFailed) {
+-                DistributionPool memory poolData = poolInfo[pool];
+-                poolData.pendingRewards += rewardPerWeight * poolData.weight; // @> VULN: pendingRewards is added on a memory copy and discarded if deposit reverts
++                DistributionPool storage poolData = poolInfo[pool]; // FIX: storage, not a memory copy
++                poolData.pendingRewards += rewardPerWeight * poolData.weight; // written to storage: a reverted deposit no longer discards it
+                 _depositPendingReward(poolData);
+                 // FIX: read poolInfo into storage so the catch keeps pendingRewards for a retry
+             } else {
+@@ -112,14 +112,14 @@
+         }
+     }
+ 
+-    function _depositPendingReward(DistributionPool memory poolData) internal returns (bool paid) {
++    function _depositPendingReward(DistributionPool storage poolData) internal returns (bool paid) { // FIX: writes go to poolInfo
+         token.approve(poolData.pool, poolData.pendingRewards);
+         try IRAACMinterRewardsReceiver(poolData.pool).deposit(poolData.pendingRewards) {
+             poolData.pendingRewards = 0;
+             paid = true;
+         } catch {
+             emit DistributionFailed(poolData.pool, poolData.pendingRewards);
+-            // 400 tokens are now permanently lost as excessTokens = 0 and pendingRewards is only in memory
++            // pendingRewards stays in storage, so flush(pool) can pay it once the receiver accepts
+             paid = false;
+         }
+     }

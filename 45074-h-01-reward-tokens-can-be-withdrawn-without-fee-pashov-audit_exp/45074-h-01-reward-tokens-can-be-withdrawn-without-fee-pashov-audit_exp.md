@@ -75,6 +75,61 @@ flowchart TD
 
 The owner keeps 100 tokens that `withdrawERC20` would have sent to the beekeeper. On this balance that is the entire 10 percent protocol fee. The beekeeper's balance stays 0, and `distributeFees` is never called.
 
+## Fix
+
+**Restore the reward-token checks in withdrawLPToken.** The two commented-out lines at the top
+of `withdrawLPToken` become live again: a token that `HoneyQueen` flags as a reward token, or
+one that was never deposited as LP (`expirations` is 0), reverts `HoneyLocker__HasToBeLPToken`.
+Nothing else changes: no storage layout, interface or `withdrawERC20` change. This is the fix
+InterPol shipped ([interpol-contracts commit 81d531b, "H-01: fix"](https://github.com/0xHoneyJar/interpol-contracts/commit/81d531bc90da3f9840449f5a95e7aa6a248f9877)).
+
+```diff
+     function withdrawLPToken(address _LPToken, uint256 _amountOrId) external onlyUnblockedTokens(_LPToken) onlyOwnerOrOperator {
+-        // if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken();
+-        // if (expirations[_LPToken] == 0) revert HoneyLocker__HasToBeLPToken();
++        if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken(); // FIX: reward tokens must leave through withdrawERC20, which takes the fee
++        if (expirations[_LPToken] == 0) revert HoneyLocker__HasToBeLPToken(); // FIX: only tokens deposited as LP (expiration set) leave here
+         if (block.timestamp < expirations[_LPToken]) revert HoneyLocker__NotExpiredYet(); // [S2]
+         try Token(_LPToken).approve(address(this), _amountOrId) {} catch {} // [S5]
+-        Token(_LPToken).transferFrom(address(this), recipient(), _amountOrId); // @> VULN: [S3] reward-token check is commented out, so the full balance leaves with no fee.
+-        // FIX: restore `if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken();`
++        Token(_LPToken).transferFrom(address(this), recipient(), _amountOrId); // [S3] only LP tokens reach this transfer now.
++        // FIX: both reward-token checks above are restored, as in the protocol's fix.
+     }
+```
+
+**Why it stops the exploit.** The attack is a single `withdrawLPToken` call on the reward token.
+With the fix, `isRewardToken` returns true and the call reverts `HoneyLocker__HasToBeLPToken`
+before the approve and the `transferFrom`. The owner receives 0 reward tokens and the locker keeps
+all 1000. The only way out for them is `withdrawERC20`, which still pays the owner 900 and the
+beekeeper 100.
+
+**Provenance.** Pashov recommended uncommenting both lines. InterPol's commit does that and, in
+the same commit, makes an unlocked LP deposit record expiration `1` instead of `0`, so unlocked LP
+tokens still pass the `expirations == 0` check (the audit's caveat about that line). The PoC's
+`HoneyLocker` has no deposit function, so only the two restored checks apply here; the patch test
+models an unlocked LP deposit by storing expiration `1`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol](patch/src/test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol);
+[test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit_patch.sol](test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reward_leaves_with_no_fee` (control, original code) | PASS: owner receives all 1000 reward tokens, beekeeper 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `HoneyLocker__HasToBeLPToken`; locker keeps 1000, owner 0, beekeeper 0 |
+| `test_patched_rewardWithdrawERC20PaysFee` (fee path still works) | PASS: `withdrawERC20` pays the owner 900 and the beekeeper 100 |
+| `test_patched_lpTokenStillWithdraws` (LP withdrawals still work) | PASS: unlocked LP (expiration 1) withdraws 50 at once; locked LP reverts `NotExpiredYet`, then withdraws 70 after expiry; a never-deposited token must use `withdrawERC20` (4.5 net, 0.5 fee) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `HoneyLocker`. "Go to the fix" stops on the restored
+`isRewardToken` check, where the call reverts.
+
 ## How to reproduce
 
 ```bash

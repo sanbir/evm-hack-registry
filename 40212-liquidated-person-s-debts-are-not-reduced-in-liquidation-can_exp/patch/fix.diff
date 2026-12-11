@@ -1,0 +1,11 @@
+--- a/test/40212-liquidated-person-s-debts-are-not-reduced-in-liquidation-can.sol
++++ b/test/40212-liquidated-person-s-debts-are-not-reduced-in-liquidation-can.sol
+@@ -90,7 +90,7 @@
+         require(debtOf[user] > 0 && collateralOf[user] > 0, "healthy");
+         uint256 liquidationReward = collateralOf[user];
+         collateralOf[user] = 0;
+-        // @> VULN: modifyPosition is skipped, so debtOf[user] stays and the position can be liquidated again
++        debtOf[user] -= burnAmount; // FIX: modifyPosition(-burnAmount) before the payout, so the burned TCAP repays the debt
+         pocket.withdraw(user, liquidationReward, msg.sender);
+         TCAPV2.burn(msg.sender, burnAmount);
+         emit Liquidated(msg.sender, user, pocketId, liquidationReward, burnAmount);

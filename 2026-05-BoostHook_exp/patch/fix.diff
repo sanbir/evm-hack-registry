@@ -1,0 +1,36 @@
+--- a/src/hook/BoostHook.sol
++++ b/src/hook/BoostHook.sol
+@@ -80,6 +80,7 @@
+     error TokenTransferFailed();
+     error StakingNotSet();
+     error StakingAlreadySet();
++    error UnhealthyOpen();           // new position below liquidation health at the TWAP mark
+ 
+     IPoolManager public immutable poolManager;
+     BoostToken   public immutable token;
+@@ -506,6 +507,8 @@
+         (uint256 actualBorrowed, uint256 swapTokensOut) = abi.decode(ret, (uint256, uint256));
+ 
+         if (swapTokensOut < minHoldingOut) revert SlippageExceeded();
++        // Post-open solvency at the TWAP mark, not the spot this open traded at.
++        _requireHealthyAtTwap(swapTokensOut, actualBorrowed);
+ 
+         positionId = nextPositionId++;
+         _positions[positionId] = Position({
+@@ -530,6 +533,16 @@
+         emit PositionOpened(positionId, msg.sender, effectiveCol, actualBorrowed, swapTokensOut);
+     }
+ 
++    /// @dev A new position must not be liquidatable at the manipulation-resistant
++    ///      TWAP mark (same health test as _scanAndLiquidate). Blocks opens whose
++    ///      leveraged buy executed at a same-tx manipulated spot price.
++    function _requireHealthyAtTwap(uint256 holding, uint256 debt) internal view {
++        (int24 twapTick, bool twapOk) = _twapTick(TWAP_SECONDS);
++        if (!twapOk) revert UnhealthyOpen();
++        uint256 holdingValueEth = _tokenValueInEth(holding, TickMath.getSqrtPriceAtTick(twapTick));
++        if ((holdingValueEth * 10_000) / debt < LIQUIDATION_HEALTH_BPS) revert UnhealthyOpen();
++    }
++
+     /// @notice Close `sellBps` (1..10000) of a position. Debt-first: tokens
+     ///         sold → ETH → repay bands → surplus to user (pull payment).
+     ///         A full close requires the full requested tokens to actually sell

@@ -1,0 +1,13 @@
+--- a/Bad_Guys_by_RPF.sol
++++ b/Bad_Guys_by_RPF.sol
+@@ -1189,8 +1189,8 @@
+         require(_numberMinted(msg.sender)<1, "Already Claimed");
+         require(isPaused == false, "turn on minting");
+         require(
+-            chosenAmount > 0,
+-            "Number Of Tokens Can Not Be Less Than Or Equal To 0"
++            chosenAmount == 1,
++            "One NFT per whitelisted wallet"
+         );
+         require(
+             totalSupply() + chosenAmount <= maxsupply - reserve,

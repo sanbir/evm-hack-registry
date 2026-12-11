@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Look up the epoch's supply at its last second, not at the next epoch's start",
+  "summary": "`_supplyAt` now calls `getPriorSupplyIndex(_nextEpochStart + DURATION - 1)`. A checkpoint written exactly when the next epoch opens is no longer counted for the epoch being paid, so the voter's 100 of a 100 supply earns the whole 1,000 KITTEN pot instead of 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group (H-01) recommends _nextEpochStart + DURATION - 1. The report gives no status or fix commit for this finding, and the KittenSwap contracts repository it reviewed (Kittenswap/contracts) is not public. Velodrome, whose V1 bribe this line comes from (Spearbit Velodrome review 5.1.1), fixed the same boundary in its V2 Reward.earned with supplyAt(_currTs + DURATION - 1). The patch changes the one lookup in place; layout, interface and the separate ExternalBribeFixed control contract are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol",
+      "patched": "patch/src/test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol"
+    }
+  ],
+  "test": "test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid 100",
+    "label": "Reverts with paid 100: the voter is paid the full 1,000 KITTEN, so the run's check for the short 100 fails and no KITTEN is left stranded in the bribe"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 89,
+    "title": "Fix: the supply is read at the epoch's last second",
+    "text": "_supplyAt now looks up getPriorSupplyIndex(_nextEpochStart + DURATION - 1). The checkpoint written at the next epoch's first second (supply 1,000) is past that timestamp, so the lookup stops on checkpoint 0 and returns the epoch's own supply of 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same run: supply during the epoch is 100",
+      "text": "run() starts as before. The checkpoint at the epoch start records supply 100, all of it held by this voter."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The next epoch opens at supply 1,000",
+      "text": "A second checkpoint is written exactly one duration later, supply 1,000, the boundary checkpoint the vulnerable lookup picked up."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The epoch pot is 1,000 KITTEN",
+      "text": "1,000 KITTEN is minted to the bribe. With supply 100 and a balance of 100, the whole pot belongs to this voter."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The voter calls getReward",
+      "text": "earned divides balance times pot by the supply that _supplyAt returns for the epoch."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "Fix: supply is the epoch's own supply",
+      "text": "The lookup timestamp is _nextEpochStart + DURATION - 1, one second before the 1,000 checkpoint. It returns checkpoint 0, supply 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "title": "The voter is paid 1,000",
+      "text": "100 * 1,000 / 100 = 1,000 KITTEN. The bribe transfers the whole pot to the voter and keeps nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The short payment never happens",
+      "text": "The run requires paid to be the short 100. It got 1,000, so require(paid == BUGGY_PAY) reverts with paid 100 and the whole run is rolled back. Replaying the same state on the patched bribe pays the voter 1,000 and leaves 0 in the bribe."
+    }
+  ]
+}

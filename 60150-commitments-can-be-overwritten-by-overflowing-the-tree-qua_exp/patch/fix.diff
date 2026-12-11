@@ -1,0 +1,23 @@
+--- a/test/60150-commitments-can-be-overwritten-by-overflowing-the-tree-qua.sol
++++ b/test/60150-commitments-can-be-overwritten-by-overflowing-the-tree-qua.sol
+@@ -53,16 +53,16 @@
+         m_index = newIndex + 1;
+     }
+ 
+-    // VERBATIM buggy capacity guard from the finding: uses `!=` instead of `<`.
++    // FIX: the leaf count after this insert may not exceed 2^LEVELS (admits the last leaf).
+     function insert(bytes32 leaf) public {
+         uint256 newIndex = m_index;
+-        require(newIndex != uint256(2) ** LEVELS, "Tree is full."); // @>
++        require(newIndex + 1 <= uint256(2) ** LEVELS, "Tree is full.");
+         _insert(leaf);
+     }
+ 
+-    // Unguarded: loops the raw insertion routine with NO capacity check, so it can
+-    // push m_index past 2^LEVELS and overwrite previously stored commitments.
++    // FIX: the whole batch must fit, so m_index can never pass 2^LEVELS.
+     function insertMany(bytes32[] calldata leaves) external {
++        require(m_index + leaves.length <= uint256(2) ** LEVELS, "Tree is full.");
+         for (uint256 i = 0; i < leaves.length; i++) {
+             _insert(leaves[i]);
+         }

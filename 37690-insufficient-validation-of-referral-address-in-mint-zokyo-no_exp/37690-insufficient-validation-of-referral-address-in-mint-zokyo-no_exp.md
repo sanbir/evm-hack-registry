@@ -93,6 +93,55 @@ The **0.1 ETH** referral fee is paid to the minter. The authorized referrer rece
 
 Reject `address(0)` and the caller. Pay the referral fee only to an authorized referrer.
 
+## Fix
+
+**Pay the referral fee only to an authorized referrer other than the minter.** `mint` now
+requires `referral` to be nonzero, different from `msg.sender` and marked in the existing
+`authorized` mapping before it forwards the 0.1 ETH. The check replaces the VULN comment line,
+so no other line moves; storage layout and interface are unchanged.
+
+```diff
+     function mint(address referral) external payable virtual {
+         require(msg.value == MINT_FEE, "fee");
+-        // @> VULN: referral is not checked, so the minter can pass their own address
++        require(referral != address(0) && referral != msg.sender && authorized[referral], "referral"); // FIX
+         (bool ok,) = referral.call{value: REFERRAL_FEE}("");
+         require(ok, "pay");
+         minted[msg.sender] += 1;
+```
+
+**Why it stops the exploit.** The attack names the minter itself as the referral. That address
+is `msg.sender` and is not authorized, so `mint` reverts with `referral` before any ETH is sent.
+The revert unwinds `run()`: the minter keeps no referral fee, no NFT is minted and the 1 ETH
+returns to the caller. A buyer who names the authorized referrer still mints, and that referrer
+receives the 0.1 ETH while the contract keeps 0.9 ETH.
+
+**Provenance.** Zokyo recommends checking that the referral is a legitimate, authorized referrer
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-07-01-Heurist.md)).
+Heurist acknowledged the finding and the report lists no fix commit, so the patch applies the
+recommendation. It also rejects `address(0)` and the caller, the same checks as the PoC's own
+`NftFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol](patch/src/test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol);
+[test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no_patch.sol](test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_self_referral_keeps_the_fee` (control, original code) | PASS: minter keeps 0.1 ETH, authorized referrer 0, contract 0.9 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `referral`; minter 0, contract 0, nothing minted |
+| `test_patched_authorizedReferrerIsPaid` (functionality) | PASS: honest mint pays the authorized referrer 0.1 ETH, contract keeps 0.9 ETH, one NFT |
+| `test_patched_rejectsInvalidReferrals` (functionality) | PASS: `address(0)`, the caller and an unregistered address all revert; the buyer keeps 3 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the referral check that now
+reverts.
+
 ## Sources
 
 - [AuditVault finding 37690](https://github.com/Auditware/AuditVault/blob/main/findings/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.md)

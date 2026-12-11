@@ -1,0 +1,13 @@
+--- a/test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol
++++ b/test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol
+@@ -63,8 +63,8 @@
+ 
+     function _getRoyaltyPercentage(RoyaltyNft nft) internal view returns (uint256) {
+         (, uint256 royaltyAmount) = nft.royaltyInfo(0, PROBE);
+-        // @> VULN: the absolute royalty for the probe price is returned as the percentage.
+-        return royaltyAmount;
++        // FIX: convert the royalty for the probe price back into basis points (10_000 = 100%).
++        return royaltyAmount * 10_000 / PROBE;
+     }
+ 
+     function executeSale(RoyaltyNft nft, Pay pay, address buyer, address seller, uint256 salePrice)

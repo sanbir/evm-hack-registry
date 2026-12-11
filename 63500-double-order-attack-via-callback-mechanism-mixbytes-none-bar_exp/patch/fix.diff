@@ -1,0 +1,40 @@
+--- a/test/63500-double-order-attack-via-callback-mechanism-mixbytes-none-bar.sol
++++ b/test/63500-double-order-attack-via-callback-mechanism-mixbytes-none-bar.sol
+@@ -118,28 +118,28 @@
+         // pull the taker's takerToken payment back to the maker.
+         order.makerToken.transferFrom(order.maker, msg.sender, order.makerAmount);
+ 
+-        // ── VERBATIM vulnerable core: SuperpositionVault.sol L141-L148 ──────────
++        // ── PATCHED core: the taker pays the VAULT (Barter fix 700d532) ────────
+         uint256 actualTakerAmount =
+             filledtakerAmount < order.takerAmount ?
+             filledtakerAmount : order.takerAmount;
+ 
+-        uint256 balanceBefore =
+-            order.takerToken.balanceOf(address(order.maker));
++        // FIX: no maker-balance snapshot. The callback must pay this vault, so
++        // only tokens this very swap() holds can count as this order's payment.
+ 
+         ISuperpositionCallback(msg.sender).superpositionCallback(
+                 order, actualTakerAmount, callback);
+ 
+-        uint256 balanceAfter =
+-            order.takerToken.balanceOf(address(order.maker));
++        uint256 balance =
++            order.takerToken.balanceOf(address(this));
+ 
+         // Check that callback provided enough tokens
+-        if (balanceAfter < balanceBefore + actualTakerAmount) { // @> post-callback balance-delta check with NO reentrancy guard: a concurrent same-maker order paying the SHARED takerToken satisfies this order's check too
++        if (balance < actualTakerAmount) { // FIX: the vault's own takerToken balance must cover this order; a payment made to the maker (or swept by another order's swap) does not count
+             revert ReceivedLessThanMinReturn(
+-                balanceAfter,
+-                balanceBefore + actualTakerAmount
++                balance,
++                actualTakerAmount
+             );
+         }
+-        // ────────────────────────────────────────────────────────────────────────
++        require(order.takerToken.transfer(order.maker, balance), "TRANSFER_FAILED"); // FIX: forward what this order collected to the maker
+     }
+ }
+ 

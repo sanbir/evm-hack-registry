@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind a per-recipient nonce into the withdraw signature and consume it",
+  "summary": "`withdraw` now takes a `_nonce`, the signed hash includes it, and the pool requires it to equal the recipient's `withdrawalNonces` entry and then increments it, as Taiko shipped in taiko-mono PR #16611. Each signature authorizes one withdrawal; the old nonce-less `withdraw(address,bytes)` no longer exists, so the replayed call reverts before any TKO moves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/16611/files",
+    "note": "The Code4rena finding (H-05, issue #60) recommended a nonce; Taiko confirmed it and merged PR #16611 (merge commit ff2dc11), which adds `mapping(address => uint256) withdrawalNonces`, a `_nonce` parameter on `withdraw`, the nonce in the signed hash, and a check-then-increment. The patch applies that change to this PoC's reduced pool, appending the mapping after `recipients`. The PR hashes with EIP-712 (`Withdrawal(address to,uint256 nonce)`) because an earlier Taiko change had already moved the hash to EIP-712; this PoC's pool keeps its plain `abi.encodePacked` message and only adds the nonce. Because the fix changes the function's selector, the patched Exploit reaches the old `withdraw(address,bytes)` selector through a one-function interface (IWithdrawV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31933-h-05-signatures-can-be-replayed-in-withdraw-to-withdraw-more.sol",
+      "patched": "patch/src/test/31933-h-05-signatures-can-be-replayed-in-withdraw-to-withdraw-more.sol"
+    }
+  ],
+  "test": "test/31933-h-05-signatures-can-be-replayed-in-withdraw-to-withdraw-more_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first withdraw: the nonce-less signature is no longer accepted, the destination gets 0 TKO and the vault keeps 100"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 171,
+    "title": "Fix: the nonce-less withdraw no longer exists",
+    "text": "The relayer sends the same `withdraw(TO, SIG)` calldata as before. The patched pool only has `withdraw(address,uint256,bytes)`, whose signed hash includes the recipient's next nonce, so no function matches the old selector and there is no fallback. The call reverts with empty data and `run()` reverts with it: no TKO leaves the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same attack: run() starts",
+      "text": "The relayer holds the recipient's precomputed, nonce-less signature over the destination. The vault holds the 100 TKO grant; 40 TKO is unlocked."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The signature is submitted",
+      "text": "The exploit calls `withdraw(TO, SIG)` with the same selector, destination and signature bytes as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "Fix: no nonce-less withdraw to call",
+      "text": "The patched pool only has `withdraw(address,uint256,bytes)`, whose signed hash includes the recipient's next nonce. Its dispatcher finds no function for the old selector and has no fallback, so it reverts with empty data before any signature is recovered."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The attack reverts",
+      "text": "The failed call reverts `run()`. The destination receives 0 TKO, the vault keeps all 100, and the replay after 30 more TKO unlock is never reached.",
+      "occurrence": 5
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let init() run only on a clone that has no owner yet",
+  "summary": "`init()` now starts with `require(owner() == address(0), \"NFT: initialized\")`. A fresh EIP-1167 clone has no owner (clones never run the Ownable constructor), so the factory's one `init` call still works; on a live clone the owner is already set, so re-initializing reverts and ownership cannot be taken.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://immunefi.com/blog/bug-fix-reviews/88mph-function-initialization-bugfix-review/",
+    "note": "Immunefi's bug-fix review (whitehat report of 7 June 2021) names the cause: init() had no access check and no re-initialization guard, so anyone could call it any number of times. 88mph shipped no code fix (the v2 contracts were to be deprecated by v3); it set a dummy minter that reverts on every call to stop front-runners, whitehacked the deposits via init() on 8 June and returned them. The review recommends an initializer guard so init() can only run once; the code fix here is ours. The latch is the existing Ownable owner (unset on a fresh clone, set by the first init) instead of a new `initialized` bool: a bool appended to storage would read false on every clone that was already initialized, so it would not protect the live clones this exploit targets."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "chainId": 1,
+      "contractName": "NFT",
+      "files": [
+        "contracts/NFT.sol"
+      ]
+    }
+  ],
+  "test": "test/88mph_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NFT: initialized",
+    "label": "init() reverts with \"NFT: initialized\": 88mph stays the owner, burn(1) and mint(attacker, 1) fail onlyOwner, the victim keeps NFT #1 and the attacker forges 0 NFTs"
+  },
+  "fix": {
+    "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+    "file": "contracts/NFT.sol",
+    "line": 44,
+    "title": "Fix: init() refuses a clone that already has an owner",
+    "text": "The new first statement of init() reads owner() from the clone's storage (the template runs via delegatecall). This clone was initialized by 88mph and its owner is 0x904F81…D4DD, so the require fails with \"NFT: initialized\" before _transferOwnership, the name, the symbol or the interface registry are touched."
+  },
+  "story": [
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "contracts/NFT.sol",
+      "line": 39,
+      "title": "Same attack: init() on the live clone",
+      "text": "The attacker sends init(attacker, \"0\", \"0\") to the NFT clone at 0xF0b7DE…1097. Its fallback delegatecalls the calldata into the NFT template, exactly as in the vulnerable run, so init() runs against the clone's storage."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "contracts/NFT.sol",
+      "line": 44,
+      "title": "Fix: init() first checks for an existing owner",
+      "text": "The new require(owner() == address(0), \"NFT: initialized\") runs before anything is written. A clone fresh from NFTFactory.createClone has no owner, so its one init call passes; this one does not."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "@openzeppelin/contracts/ownership/Ownable.sol",
+      "line": 31,
+      "title": "The clone already belongs to 88mph",
+      "text": "owner() returns 0x904F81…D4DD, the owner 88mph set when the clone was created. The require fails and init() reverts with \"NFT: initialized\": _owner, the name, the symbol and the interface registry are unchanged."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "contracts/NFT.sol",
+      "line": 84,
+      "title": "burn(1) is sent anyway",
+      "text": "The attacker's next call, burn(1) on the victim's NFT, still reaches the template through the clone."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "@openzeppelin/contracts/ownership/Ownable.sol",
+      "line": 38,
+      "occurrence": 1,
+      "title": "onlyOwner rejects the burn",
+      "text": "require(isOwner()) compares the caller with the unchanged owner 0x904F81…D4DD and reverts with \"Ownable: caller is not the owner\". NFT #1 stays with 0xAfD5f6…A0A0."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "contracts/NFT.sol",
+      "line": 80,
+      "title": "mint(attacker, 1) is sent anyway",
+      "text": "The last call tries to forge NFT #1 to the attacker. It also enters through the clone."
+    },
+    {
+      "contract": "0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634",
+      "file": "@openzeppelin/contracts/ownership/Ownable.sol",
+      "line": 38,
+      "occurrence": 5,
+      "title": "onlyOwner rejects the mint: 0 NFTs forged",
+      "text": "The same onlyOwner check reverts again. The attacker's NFT balance stays 0 (it was 1 in the vulnerable run), and 88mph remains the owner of the collection."
+    }
+  ]
+}

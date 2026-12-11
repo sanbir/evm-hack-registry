@@ -367,6 +367,88 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Value the bonded LP from the pair's synced reserves, not its live balanceOf.** `LpToToken()`
+and its inverse `TokenToLP()` now read the non-INUKO side of the pair through a small
+`_reserveOf()` helper that calls `getReserves()`, instead of `IBEP20(token).balanceOf(pair)`.
+The pair interface gains the `getReserves()` declaration. Nothing else changes: no storage
+variable, no external function, and `buyBond()` / `claim()` are untouched.
+
+```diff
+ interface IUniswapV2Pair {
+     function token0() external pure returns (address);
+-
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+     function token1() external pure returns (address);
+ }
+@@
+             otherBep20Token = IUniswapV2Pair(_pair).token1();
+         }
+-        uint256 balanceOfotherBep20Token = IBEP20(otherBep20Token).balanceOf(_pair);
++        uint256 balanceOfotherBep20Token = _reserveOf(_pair, otherBep20Token); // FIX: synced reserve, not live balanceOf
+         uint256 totalLpTokenSupply = IBEP20(_pair).totalSupply();
+         return balanceOfotherBep20Token.mul(2).mul(lpAmount).div(totalLpTokenSupply);
+     }
+@@
+         uint256 totalLPToken = IBEP20(_pair).totalSupply();
+-        uint256 balanceOf1 = IBEP20(token0).balanceOf(_pair);
++        uint256 balanceOf1 = _reserveOf(_pair, token0); // FIX: synced reserve, not live balanceOf
+         return tokenAmount.mul(totalLPToken).div(2).div(balanceOf1);
+     }
+@@
++
++    // FIX: value LP from the pair's synced reserves. A token transferred straight into
++    // the pair raises balanceOf but not the reserves, and getAmountsIn/getAmountsOut
++    // price the conversion from the same reserves, so both legs now agree.
++    function _reserveOf(address _pair, address token) internal view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1, ) = IUniswapV2Pair(_pair).getReserves();
++        return token == IUniswapV2Pair(_pair).token0() ? reserve0 : reserve1;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack inflates only `USDT.balanceOf(pair)`: it transfers
+4,464,921 USDT into the pair without minting LP or calling `sync()`, prices its bond, then
+`skim()`s the USDT back. The pair's reserves never include that donation, so the patched
+`LpToToken()` values the attacker's 760.41 LP at its fair reserve-based value and `buyBond()`
+books about **2,375 INUKO** instead of **50,108 INUKO**. Donating and then calling `sync()` does
+not help either: `getAmountsIn()` converts the USD value to INUKO from the same reserves, so the
+two legs cancel and the donated USDT stays in the pair. In the PoC, `claim()` pays the fair
+2,375 INUKO; the exploit's first 25,000-INUKO dump then fails with
+`TransferHelper: TRANSFER_FROM_FAILED` and the attack makes no USDT.
+
+**Provenance.** No fix commit, patched redeploy or official post-mortem from Inuko was found.
+The cause comes from the [AnciliaInc analysis](https://twitter.com/AnciliaInc/status/1587848874076430336)
+(LP priced from the pair's live USDT balance); Inuko later replaced the LP bond with a single
+INUKO-to-USDT bond market ([announcement](https://inuko.substack.com/p/inukos-bond-market-goes-live)).
+The code fix is ours and is Remediation item 1 above: it removes the donation vector. Both legs
+still use spot reserves, so a large real swap can still move the price for one block (at the cost
+of swap fees and INUKO's transfer tax); the TWAP/oracle valuation of items 1-2 is the complete
+design fix.
+
+**Verified with Foundry.** The patched source ([patch/src/Bond.sol](patch/src/Bond.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Bond` at
+the fork block ([patch/runtime/](patch/runtime/0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538.hex)).
+[test/INUKO_patch.sol](test/INUKO_patch.sol) runs the Playground's exploit contract (the PoC's
+attack split into `seed()` and `attack()`) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-INUKO_exp --match-path test/INUKO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bondOverpaysAndDrains` (control, original code) | PASS: bond booked at 50,108.56 INUKO; attacker ends with 18,407.05 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: bond booked at 2,374.99 INUKO; `attack()` reverts with `TransferHelper: TRANSFER_FROM_FAILED`; `Bond` keeps its 403,750 INUKO, no USDT gained |
+| `test_patched_honestBondFairAndDonationProof` (functionality) | PASS: 500 LP valued at 695.42 USDT from the reserves, unchanged after a 1,000,000 USDT donation; bond booked and claimed at 1,563.73 INUKO; a 4,000,000 USDT donation plus `sync()` leaves `LpToSig` at 1,503.59 INUKO |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Bond`. "Go to the fix" stops on `claim()` paying out the fair
+amount; the fix itself runs in the unrecorded setup, when `buyBond()` prices the LP.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

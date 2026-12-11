@@ -1,0 +1,19 @@
+--- a/test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol
++++ b/test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol
+@@ -59,13 +59,14 @@
+     }
+ 
+     function executeWithdrawBond(uint256 tokenId, uint256 amount) external {
+-        bonds[tokenId] -= amount;
+-        bondWithdrawal[msg.sender] = Withdrawal(block.timestamp, tokenId, amount); // @> VULN: overwrites the pending withdrawal; the earlier amount stays deducted and is never paid
++        require(bonds[tokenId] >= amount, "Insufficient bond balance to withdraw"); // FIX: check only; bonds is no longer reduced here
++        bondWithdrawal[msg.sender] = Withdrawal(block.timestamp, tokenId, amount); // FIX: only records the request, so replacing it loses nothing
+     }
+ 
+     function finalizeWithdrawalBond() external {
+         Withdrawal memory w = bondWithdrawal[msg.sender];
+         require(w.amount != 0, "none");
++        bonds[w.tokenId] -= w.amount; // FIX: the deduction happens here, for the amount actually paid
+         delete bondWithdrawal[msg.sender];
+         token.transfer(msg.sender, w.amount);
+     }

@@ -189,6 +189,71 @@ Derive the tax from the contract's actual balance change caused by the
 the balance delta the call produces, so a pre-funded balance passed through
 `amount_ = 0` can never dodge the tax.
 
+## Fix
+
+**Compute the staking tax from the controller's DCT balance, not the caller's amount_.** In
+`dctStake` the tax basis changes from the caller-supplied `amount_` to `dct.balanceOf(address(this))`,
+the same balance `_stake()` locks. That one line is the only code change: the storage layout, the
+interface and `_stake()` are as before. This is the fix Goat reports shipping in the
+[Cantina report](https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf) (finding
+3.1.2): `uint taxA = LPercentage.getPercentA(_thisDctBalance(), _dctTaxPercent);`.
+
+```diff
+-        // @> VULN Controller.sol#L430: tax is computed from the CALLER-SUPPLIED
+-        //    amount_, not from the controller's actual DCT balance. A caller
+-        //    who pre-funds the controller directly and passes amount_ = 0
+-        //    pays ZERO tax while _stake() below still locks the full
+-        //    pre-funded balance.
+-        //    FIX: compute taxA from the controller's actual balance change
+-        //    (or require amount_ == the balance delta caused by this call).
+-        uint256 taxA = _getPercentA(amount_, DCT_TAX_PERCENT);
++        // FIX (Goat's shipped fix): tax the controller's whole DCT balance,
++        //    the same balance _stake() below locks, instead of the
++        //    caller-supplied amount_. DCT sent to the controller directly
++        //    before the call is now taxed like DCT pulled in by transferFrom,
++        //    so dctStake(0, ...) on a pre-funded balance still burns 1%.
++        //    (Goat: `uint taxA = LPercentage.getPercentA(_thisDctBalance(),
++        //    _dctTaxPercent);`)
++        uint256 taxA = _getPercentA(dct.balanceOf(address(this)), DCT_TAX_PERCENT); // FIX: tax the staked balance
+         if (taxA > 0) {
+             dct.transfer(DEAD, taxA);
+         }
+```
+
+**Why it stops the exploit.** The attack relies on the tax and the stake using different numbers:
+the tax was 1% of `amount_ = 0`, while `_stake()` locked the 100 DCT sent in beforehand. With the
+fix both read the controller's balance. `dctStake(0, ...)` on the pre-funded 100 DCT burns 1 DCT
+and locks 99, exactly what an honest `dctStake(100 ether, ...)` gives. The exploit's own check that
+nothing was burned fails, so `run()` reverts with `harm not demonstrated: tax was burned` and is
+rolled back: no dLocker is minted and the attacker keeps its 100 DCT. Splitting the stake (60 DCT
+pre-funded, 40 passed as `amount_`) is also taxed on the full 100.
+
+**Provenance.** Cantina's recommendation was to stake the `amount_` passed to `dctStake`. Goat's
+response in the report fixed the tax line instead, taxing `_thisDctBalance()`; the patch applies
+that change to the PoC's reduced `Controller`, where `_thisDctBalance()` is
+`dct.balanceOf(address(this))`. No public fix commit was found; the report's response is the source.
+The report credits the finding to mctoady (also found by cccz and five others), not only cccz.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol](patch/src/test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol);
+[test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr_patch.sol](test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_bypassesTax` (control, original code) | PASS: 100 DCT locked, 0 DCT burned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: tax was burned`; 0 dLocker minted, attacker keeps 100 DCT; the same two steps done directly burn 1 DCT and lock 99 |
+| `test_patched_honestStakeStillPaysOnePercent` (functionality) | PASS: stakes of 100, 50 and 1234 DCT burn 1, 0.5 and 12.34 DCT and lock the other 99% |
+| `test_patched_partialPrefundIsTaxedInFull` (functionality) | PASS: 60 DCT pre-funded + `dctStake(40 ether, ...)` burns 1 DCT and locks 99 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed controller. "Go to the fix" stops on the tax line, which now taxes
+the 100 DCT the controller holds.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,12 @@
+--- a/test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol
++++ b/test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol
+@@ -49,7 +49,8 @@
+     }
+ 
+     function updateStates(uint256 dt) external {
+-        // @> VULN: any caller can pass dt. onlyEndpoint is missing.
++        require(msg.sender == endpoint, "onlyEndpoint"); // FIX: only the endpoint, which computes dt from its stored time
++        require(dt < 7 days, "invalid time"); // FIX: a single update can never cover a week or more
+         index += index * dt / YEAR;
+     }
+ 

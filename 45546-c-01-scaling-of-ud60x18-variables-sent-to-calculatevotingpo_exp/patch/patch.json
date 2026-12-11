@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the curve factor, remaining seconds and stake to UD60x18 before computing voting power",
+  "summary": "`getVotingPowerOf` now passes `votingPowerCurveAFactor * UNIT`, `remaining * UNIT` and `locked.stake * UNIT` to `_calculateVotingPower`, which treats its inputs as 1e18-scaled numbers. The lock term no longer rounds to zero, so a 28 day lock has 2419201x the multiplier of an unlocked position and a 1 second lock gets a sliver of the reward pot instead of half.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Guanciale-Stake-Security-Review.md",
+    "note": "Shieldify C-01 recommends scaling each value sent to _calculateVotingPower by 1e18 (curve factor, remaining lock duration and stake). The team marked it Fixed, with fixes-review commit f39543b of GuancialeAI/guan-staking-contracts, but that repository is not public (404), so the shipped code could not be read. The patch applies the recommendation to the one call site in this PoC's model (getVotingPowerOf, line 100), in place. Like the recommendation, the returned voting power is then in UD60x18 units (stake x 1e18 x multiplier); claim only uses ratios of voting powers, so the split is correct. Storage layout and interface are unchanged. The PoC's own getVotingPowerScaled helper is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol",
+      "patched": "patch/src/test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol"
+    }
+  ],
+  "test": "test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "long",
+    "label": "Reverts with long: the 28 day lock now outweighs the 1 second lock, the claim is rolled back and veGUAN keeps all 200 reward tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: the inputs are scaled to UD60x18",
+    "text": "getVotingPowerOf multiplies the curve factor, the 2419200 remaining seconds and the 100 stake by 1e18. a * duration / 1e18 is now 2419200e18, the multiplier is 2419201, and the 28 day lock's power is 100 stake x 1e18 x 2419201 instead of the bare stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same run: 100 stake is locked for 28 days",
+      "text": "run() starts as before. The long locker's position has 2419200 seconds left."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "100 stake is locked for 1 second",
+      "text": "The attacker owns this position and will claim against it, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: the long lock's inputs are scaled",
+      "text": "The curve factor, the remaining seconds and the stake are multiplied by 1e18 before the UD60x18 math. The lock term survives the division by 1e18, so the multiplier is 1 + 2419200."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The short lock claims",
+      "text": "claim splits 200 reward tokens by the scaled powers. The 1 second lock has multiplier 2 against 2419201, so its share is 200 x 2 / 2419203 tokens, about 0.000165."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "A sliver is transferred, not 100 tokens",
+      "text": "The transfer moves about 0.000165 reward tokens instead of half the pot."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The run reverts with long",
+      "text": "The exploit requires the long lock's power to equal its 100 stake. It is now 100 x 1e18 x 2419201, so require reverts with long and the whole run is rolled back: the attacker holds 0 reward tokens and veGUAN keeps 200."
+    }
+  ]
+}

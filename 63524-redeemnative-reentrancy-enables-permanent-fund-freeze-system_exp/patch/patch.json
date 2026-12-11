@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard the vault's withdraw entry with the same reentrancy lock as redeemNative",
+  "summary": "YieldVault gets one `nonReentrant` lock on both `redeemNative()` and `processWithdrawRequest()` (the vault side of the router's `initiateWithdraw`), as Notional did by adding `nonReentrant` to `initiateWithdraw()`. The malicious swap-path token can no longer pull yield tokens out mid-redeem, so `_burnShares` never subtracts them twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-v4/pull/34/commits/abcd6bef62b2c53cc8f680b92c8554a1a0474c4e",
+    "note": "Notional's fix commit abcd6be ('fix: adding more reentrancy guards') adds `nonReentrant` to AbstractYieldStrategy.initiateWithdraw() (and to the liquidation hooks and collectFees(), which this reduction does not have); redeemNative() already carried `nonReentrant` in the real contract. The reduction's YieldVault had no guard at all, so the patch adds one lock, reusing the contract's existing unused `_inRedeem` bool (no layout change), and applies it to redeemNative() and to processWithdrawRequest(), the reduction's stand-in for the vault's initiateWithdraw(). MixBytes' second recommendation (limit Uniswap V2 paths to two tokens) was not part of this commit and is not modelled here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63524-redeemnative-reentrancy-enables-permanent-fund-freeze-system.sol",
+      "patched": "patch/src/test/63524-redeemnative-reentrancy-enables-permanent-fund-freeze-system.sol"
+    }
+  ],
+  "test": "test/63524-redeemnative-reentrancy-enables-permanent-fund-freeze-system_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "REENTRANCY",
+    "label": "Reverts with REENTRANCY: the reentrant withdraw is refused, so no yield tokens are double-subtracted or frozen"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 109,
+    "occurrence": 2,
+    "title": "Fix: the reentrant withdraw hits the vault's lock and reverts",
+    "text": "redeemNative() took the vault's lock before starting the trade. When the malicious token re-enters through the router, processWithdrawRequest() runs the same nonReentrant check, finds the lock held and reverts with REENTRANCY. The revert unwinds the token transfer, the trade and the redeem, so the 5 yield tokens never leave and s_yieldTokenBalance is never subtracted twice."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Same attack: seed the vault with 20 yield tokens",
+      "text": "run() starts exactly as before. Accounting and the real balance both read 20e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "redeemNative with the malicious swap path",
+      "text": "The attacker redeems 10e18 shares. The trade's path goes through the malicious token, as in the vulnerable run."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 109,
+      "occurrence": 1,
+      "title": "redeemNative takes the vault's lock",
+      "text": "The new nonReentrant modifier finds the lock free and sets it. It stays held until the redeem has finished its accounting."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 147,
+      "title": "The trade still runs and the token re-enters",
+      "text": "_executeTrade sends 3e18 yield tokens out and transfers the malicious token, whose transfer() calls the router's initiateWithdraw, as before."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 109,
+      "occurrence": 2,
+      "title": "Fix: the withdraw entry is locked",
+      "text": "The router calls processWithdrawRequest(), now guarded by the same lock. The lock is held, so it reverts with REENTRANCY before moving any tokens. The whole run is rolled back: no yield tokens are withdrawn mid-redeem, and none end up unaccounted."
+    }
+  ]
+}

@@ -180,6 +180,81 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to quote when the slot0 tick deviates from the pool's 30-minute TWAP.** `_calculateQuote()`
+in both converters still prices BTX from `slot0().sqrtPriceX96`. It now also reads the pool's
+tick cumulatives for 30 minutes ago and now with `observe()`, and reverts with
+`PriceDeviatesFromTwap` when the `slot0` tick is more than 100 ticks (~1%) away from the
+time-weighted tick. This is remediation items 1 and 3 above, done as a deviation bound. The change
+adds an `observe()` entry to the local pool interface, two constants and one custom error. Storage
+layout, constructor and the external interface do not change.
+
+```diff
+     function _calculateQuote(uint256 usdtAmountIn) internal view returns (uint256 btxAmountOut) {
+-        (uint160 sqrtPriceX96, , , , , , ) = IUniswapV3Pool(TARGET_POOL).slot0();
++        (uint160 sqrtPriceX96, int24 spotTick, , , , , ) = IUniswapV3Pool(TARGET_POOL).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = IUniswapV3Pool(TARGET_POOL).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        int56 deviation = int56(spotTick) - twapTick;
++        if (deviation > MAX_TWAP_DEVIATION_TICKS || deviation < -MAX_TWAP_DEVIATION_TICKS) revert PriceDeviatesFromTwap();
+         uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+         address token0 = IUniswapV3Pool(TARGET_POOL).token0();
+```
+
+with `TWAP_WINDOW = 1800` and `MAX_TWAP_DEVIATION_TICKS = 100` declared next to
+`TICK_RANGE_WIDTH`. `LiquidityVestingConvertOnce` gets the same change.
+
+**Why it stops the exploit.** The attack only pays because `deposit()` sizes protocol BTX from a
+tick the attacker set in the same transaction. In the PoC the dump moves the oracle pool from
+tick 33530 to 39979, so each USDT is priced at about 1.9x more BTX. The oracle pool keeps a single
+observation (`observationCardinality` 1 at the fork block). The dump overwrites that observation
+in the attack block, so `observe()` has no 30-minute history and reverts with `OLD`. The whole
+attack transaction rolls back, and the converters keep all 1,240,403 + 1,832,090 BTX. If the pool's
+observation buffer is raised (anyone can call `increaseObservationCardinalityNext`), `observe()`
+succeeds. The dumped tick is then about 6,450 ticks from the TWAP, far past the 100-tick bound, so
+the same attack reverts with `PriceDeviatesFromTwap`. Moving the TWAP itself would mean holding
+the crashed price for many blocks against arbitrage, which a flash loan cannot do.
+
+**Provenance.** BeatSwap has published no post-mortem, fix commit or redeployed converter. The
+protocol's repository ([beatswap-labs/btx-token-contracts](https://github.com/beatswap-labs/btx-token-contracts))
+has no commit after 2025-12-19. The alerts ([SlowMist](https://x.com/SlowMist_Team/status/2098314846765015062))
+only name the `slot0` spot-price cause. The fix is ours (derived). It only adds a bound around the
+existing quote, so honest deposits are still priced at `slot0` exactly as before. Operational
+caveat: with the pool's single observation, the patched `deposit()` reverts for 30 minutes after
+any trade or liquidity change in the oracle pool. The deposit's own `mint()` counts as one. The
+protocol should raise the pool's observation cardinality when it deploys this fix. The forge test
+covers both cases. Note also that the pre-dump tick was 33530 (read from `slot0` in
+`anvil_state.json`), not 38179 as stated in the walkthrough above.
+
+**Verified with Foundry.** The patched sources
+([LiquidityVestingConvert.sol](patch/src/project/contracts/LiquidityVestingConvert.sol),
+[LiquidityVestingConvertOnce.sol](patch/src/project/contracts/LiquidityVestingConvertOnce.sol))
+compile to the exact on-chain bytecode when unpatched, using the verified compiler settings
+(v0.8.27, via-IR). They are etched over both live converters at the fork block
+([patch/runtime/](patch/runtime/0x1e647faadb05f2124bfccfc003edc06d1a90bf5d.hex)).
+[test/BeatXswapVestingOracle_patch.sol](test/BeatXswapVestingOracle_patch.sol) runs the PoC's own
+`BeatXswapExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-BeatXswapVestingOracle_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVestingBtx` (control, original code) | PASS: 163,432.97 BTX leave the converters for 3,000 USDT of LP legs that cost 85,758.85 BTX at the pre-dump price |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OLD`; converters keep 1,240,403.09 and 1,832,090.21 BTX, attacker gets 0 USDT, the pool tick is back at its pre-dump value, no vesting records |
+| `test_patched_deviationGuardWithObservationHistory` (pool cardinality raised to 10) | PASS: the same attack reverts with `PriceDeviatesFromTwap`; no BTX leaves the converters |
+| `test_patched_honestDepositsStillWork` (functionality) | PASS: a 10,000 USDT deposit pairs 71,465.71 BTX with its 2,500 USDT, exactly the `slot0` quote, and gets a vesting record; 30 minutes later a 2,000 USDT one-time deposit pairs 14,293.14 BTX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed converters. "Go to the fix" jumps to the `observe()` call in
+`_calculateQuote()`, where the patched run reverts with `OLD`.
+
+---
+
 ## How to reproduce
 
 ```bash

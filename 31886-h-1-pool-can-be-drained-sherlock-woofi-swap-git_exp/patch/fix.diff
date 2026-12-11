@@ -1,0 +1,33 @@
+--- a/test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol
++++ b/test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol
+@@ -66,15 +66,28 @@
+     }
+ 
+     mapping(address => State) public states;
++    mapping(address => uint128) public cloPrices; // Chainlink reference price, 8 decimals (0 = no feed)
++    uint256 public bound = 1e16; // max deviation of the Wooracle price from Chainlink (1%)
+ 
+     function setState(address token, uint128 price, uint64 spread, uint64 coeff, bool feasible) external {
+         states[token] = State(price, spread, coeff, feasible);
+     }
+ 
+-    function state(address token) external view returns (State memory) {
+-        return states[token];
++    function state(address token) external view returns (State memory s) {
++        s = states[token];
++        uint256 woPrice_ = s.price;
++        uint256 cloPrice_ = cloPrices[token];
++        // FIX (WooracleV2_2, WOOFi PR #113): the Chainlink check is mandatory. A token with no
++        // feed (cloPrice_ == 0) is never feasible, and a Wooracle price outside +-bound is not either.
++        bool woPriceInBound = cloPrice_ != 0 &&
++            ((cloPrice_ * (1e18 - bound)) / 1e18 <= woPrice_ && woPrice_ <= (cloPrice_ * (1e18 + bound)) / 1e18);
++        s.woFeasible = s.woFeasible && woPriceInBound;
+     }
+ 
++    function setCloPrice(address token, uint128 cloPrice) external {
++        cloPrices[token] = cloPrice;
++    }
++
+     /// @dev Real contract: `Wooracle.postPrice` — the pool calls this after
+     ///      every swap to persist the price impact for the NEXT swap.
+     function postPrice(address token, uint128 newPrice) external {

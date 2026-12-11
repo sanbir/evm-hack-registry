@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the executor's WETH balance to totalFunds",
+  "summary": "`totalFunds` now adds `weth.balanceOf(address(this))` to the staked LP, idle LP and ETH legs. The 10 WETH the executor holds is part of the reported position, so `totalFunds` returns 38e18 instead of 28e18 and there is no omitted value to mark.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://consensys.net/diligence/audits/2022/05/brahma-fi/",
+    "note": "ConsenSys Diligence (finding 5.3) recommends including the WETH balance in totalFunds. The report records no fix commit for this finding. Brahma's later Convex executors (Brahma-fi/protected_moonshots, ConvexPositionHandler._getTotalBalancesInWantToken) count the want token with wantToken.balanceOf(address(this)), the same idea. The patch adds the WETH term to the sum in place, a one-line change; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol",
+      "patched": "patch/src/test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol"
+    }
+  ],
+  "test": "test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "got",
+    "label": "Reverts with got: totalFunds reports the full 38e18, the 10 WETH included, so no OMIT is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 63,
+    "title": "Fix: the sum adds the WETH balance",
+    "text": "totalFunds now adds weth.balanceOf(address(this)) to stakedOut + lpOut + ethOut. The executor's 10 WETH is counted with the 20e18 staked LP, 5e18 idle LP and 3 ETH, so the total is 38e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: 3 ETH goes into the executor",
+      "text": "run() starts as before. The executor already holds 20e18 of staked LP value, 5e18 of idle LP value and 10 WETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "ETH balance is stored (unchanged)",
+      "text": "ethOut is address(this).balance, 3e18. The staked and idle LP legs are read as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "Fix: WETH is added to the sum",
+      "text": "The return is stakedOut + lpOut + ethOut + weth.balanceOf(address(this)): 20 + 5 + 3 + 10 = 38e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "reported is 38e18",
+      "text": "totalFunds stores and returns the full position, not the 28e18 the vulnerable code reported."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The short total never appears",
+      "text": "The run requires totalFunds to return the short 28e18. It got 38e18, so require(got == BUGGY) reverts with got and the whole run is rolled back: the sink holds 0 OMIT and the executor keeps its 10 WETH."
+    }
+  ]
+}

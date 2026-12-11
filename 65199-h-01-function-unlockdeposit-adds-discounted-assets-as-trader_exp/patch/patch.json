@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Socialize the unlocked discount through the price base, not trader PnL",
+  "summary": "`unlockDeposit()` no longer adds the discount to `accPnlPerToken`/`accPnlPerTokenUsed`. It books it in a new `accDiscountsPerToken`, which `maxAccPnlPerToken()` subtracts next to `accRewardsPerToken`, so the share price drops by the discount per token even while trader PnL is negative and the vault stays solvent.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Ostium-security-review_2025-09-14.md",
+    "note": "Pashov Audit Group (H-01) recommends distributing the discount by decreasing accRewardsPerToken. Ostium acknowledged the finding without a fix; unlockDeposit() in 0xOstium/smart-contracts-public (v1.5.0, May 2026) still adds the discount to accPnlPerToken/accPnlPerTokenUsed. accRewardsPerToken is a uint256 that is 0 in this run, so a literal `accRewardsPerToken -= delta` would underflow and brick every unlock while discounts exceed distributed rewards. The patch keeps the intent with an appended accDiscountsPerToken accumulator that maxAccPnlPerToken() subtracts from PRECISION_18 + accRewardsPerToken (the signed form of decreasing the rewards accumulator). The NotEnoughAssets check is kept, rewritten so it no longer mutates trader PnL. No existing variable is moved or retyped; the interface only gains the accDiscountsPerToken getter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65199-h-01-function-unlockdeposit-adds-discounted-assets-as-trader.sol",
+      "patched": "patch/src/test/65199-h-01-function-unlockdeposit-adds-discounted-assets-as-trader.sol"
+    }
+  ],
+  "test": "test/65199-h-01-function-unlockdeposit-adds-discounted-assets-as-trader_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price changed: bug absent",
+    "label": "Reverts with price changed: bug absent: the unlock marks the price down from 1.0 to 0.8824, market cap 900e18 <= 1000e18 assets, no INSOLV shortfall marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 261,
+    "title": "Fix: the discount lowers the price base, not trader PnL",
+    "text": "unlockDeposit adds the per-token discount (0.1176e18) to accDiscountsPerToken. maxAccPnlPerToken() is now PRECISION_18 + accRewardsPerToken - accDiscountsPerToken, so the price drops whatever the sign of accPnlPerTokenUsed, which stays at the traders' -0.125e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 312,
+      "occurrence": 2,
+      "title": "Same run: Alice deposits 800e18 at price 1.0",
+      "text": "run() starts as before: 800e18 assets in, 800e18 shares out."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 219,
+      "occurrence": 7,
+      "title": "Traders lose 100e18 (unchanged)",
+      "text": "The vault receives 100e18 and accPnlPerToken / accPnlPerTokenUsed fall to -0.125e18. The vault holds 900e18 for 800e18 shares; the price stays at 1.0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 240,
+      "title": "Bob locks 100e18 with a 120e18 discount (unchanged)",
+      "text": "220e18 shares are minted at price 1.0 and the 120e18 discount is booked as pending. Supply is now 1020e18; the vault holds 1000e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 261,
+      "title": "Fix: the discount goes into the price base",
+      "text": "unlockDeposit computes the discount per token, ceil(120e18 * 1e18 / 1020e18) = 0.117647e18, and adds it to accDiscountsPerToken instead of accPnlPerTokenUsed. Trader PnL stays at -0.125e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 192,
+      "occurrence": 6,
+      "title": "The price is marked down to 0.8824",
+      "text": "maxAccPnlPerToken() is now 1.0 + 0 - 0.117647. accPnlPerTokenUsed is negative, so nothing more is subtracted: the price is 0.882352941176470588 and the market cap is 1020e18 * 0.8824 = 900e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 349,
+      "title": "No insolvency to mark",
+      "text": "None of the run's harm checks hold now: the price moved and the 900e18 market cap is below the 1000e18 the vault holds. The first check (price unchanged) reverts with price changed: bug absent, the whole run is rolled back and the sink gets 0 INSOLV."
+    }
+  ]
+}

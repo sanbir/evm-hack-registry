@@ -202,6 +202,84 @@ Per the finding's suggested mitigations, any of the following close the gap:
    burned `tokenId` remains claimable by its last known owner (weaker
    mitigation; the report notes this could complicate other invariants).
 
+## Fix
+
+**Keep a burned token's bribes claimable by the account that burned it.** `withdraw()` records
+the caller in a new `formerOwner[tokenId]` mapping just before it sets the owner to `address(0)`,
+and the bribe claim gate accepts that account for a burned token. The new mapping is declared
+after `idToOwner` (with its public getter); no other state changes and no existing signature
+changes. The ownership check for live tokens is unchanged.
+
+```diff
+ contract VotingEscrow {
+     mapping(uint256 => address) public idToOwner;
+-
++    mapping(uint256 => address) public formerOwner; // FIX: who burned each token
+     constructor(uint256 tokenId, address owner) {
+...
+-        // @> VULN: the token is burned unconditionally, with no check for
+-        //          outstanding bribe rewards earned via Voter voting. Once
+-        //          idToOwner[tokenId] becomes address(0), Voter::claimBribes's
+-        //          ownership check can never pass again for this tokenId.
++        // FIX: record who burned the token. The bribe claim gate accepts this
++        //      account for a burned token, so bribes the token earned before
++        //      withdraw() stay claimable by it instead of being frozen.
++        formerOwner[tokenId] = msg.sender;
+         idToOwner[tokenId] = address(0);
+...
+     function getRewardForOwner(uint256 tokenId, address caller) external {
+-        require(ve.isApprovedOrOwner(caller, tokenId), "not approved or owner");
++        require(caller != address(0) && (ve.isApprovedOrOwner(caller, tokenId) || ve.formerOwner(tokenId) == caller), "not approved or owner"); // FIX
+         uint256 amt = earned[tokenId];
+         earned[tokenId] = 0;
+         bal.transfer(caller, amt);
+```
+
+**Why it stops the exploit.** The harm is the claim that reverts forever once `withdraw()` has set
+`idToOwner[1] = address(0)`. On the patched code `isApprovedOrOwner(alice, 1)` is still false
+after the burn, but `formerOwner(1)` is Alice, so `getRewardForOwner(1, alice)` passes the gate and
+transfers her 100,000 BAL. The PoC's run requires that claim to fail, so it reverts with
+`harm not demonstrated: bribe claim should revert after withdraw burns the token`. Replaying the
+same two steps (withdraw, then claim) leaves Alice with 100,000 BAL and the Bribe with 0.
+The gate also rejects `caller == address(0)`: in this reduced model the caller is a parameter, and
+a burned token's `idToOwner` is `address(0)`, so without that check anyone could send the
+now-claimable bribe to `address(0)`.
+
+**Provenance.** The finding lists three mitigations: block `withdraw()` while bribes are
+unclaimed, force-claim bribes inside `withdraw()`, or change the `claimBribes` ownership check.
+Alchemix shipped no fix: [alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao/commits/main)
+has no commit after the audited `f1007439` (2024-04-29), and the
+[published report](https://reports.immunefi.com/alchemix/31258-sc-high-loss-of-unclaimed-bribes-after-burning-vealcx-t...)
+records no protocol response. The patch implements the third option. The other two need
+`withdraw()` to know which Bribe contracts the token earned from, and nothing records that at
+withdraw time: `withdraw()` requires `!voted[_tokenId]`, and `Voter.reset()` deletes
+`poolVote[_tokenId]`. The reduced `VotingEscrow` has no link to the Bribe at all, and an open
+registry of bribes would let anyone register a reverting one and block withdrawals. The patch
+keeps the check for live tokens and adds only the burned-token case, for the recorded burner.
+In Alchemix the same idea needs two changes: `Voter.claimBribes` accepting the former owner, and
+`Bribe.getRewardForOwner` paying that account instead of `ownerOf(tokenId)` (which is
+`address(0)` after the burn). The reduced Bribe already pays `caller`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi.sol](patch/src/test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi.sol);
+[test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi_patch.sol](test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_bribesFrozenAfterBurn` (control, original code) | PASS: the claim after `withdraw()` reverts, 100,000 BAL stays in the Bribe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not demonstrated: …`; withdraw then claim pays Alice 100,000 BAL, the Bribe holds 0 |
+| `test_patched_onlyFormerOwnerCanClaimBurnedTokenBribe` (functionality) | PASS: before and after the burn, a third party and `address(0)` are rejected; the former owner gets 100,000 BAL once |
+| `test_patched_claimThenWithdrawStillWorks` (functionality) | PASS: claim while owner, then withdraw, as in the PoC's control; a non-owner cannot withdraw |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the Bribe's claim gate, which now
+accepts the token's former owner.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,11 @@
+--- a/test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol
++++ b/test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol
+@@ -54,7 +54,7 @@
+             'Generation limit not yet reached'
+         );
+         currentGeneration++;
+-        generationMintCounts[currentGeneration] = 0; // @> VULN: resets pre-forged entities from the next generation
++        // FIX: no reset; generationMintCounts[currentGeneration] keeps the entities already forged into it
+         // FIX: preserve the existing count (or account for forged entities)
+         // instead of resetting generationMintCounts[currentGeneration].
+     }

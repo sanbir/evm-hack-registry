@@ -1,0 +1,26 @@
+--- a/test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol
++++ b/test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol
+@@ -177,10 +177,10 @@
+         order.amountsOffered = tokenAmounts;
+ 
+         // RecipeOrderbook.sol#L383 — pull the offered incentive tokens from the IP.
+-        // @> No check that `tokensOffered[i]` has code. SafeTransferLib silently
+-        // @> succeeds on a codeless address, so an attacker records a fully "funded"
+-        // @> order against a not-yet-deployed token while depositing NOTHING.
+         for (uint256 i = 0; i < tokensOffered.length; ++i) {
++            address token = tokensOffered[i];
++            // SafeTransferFrom does not check if a token address has any code, so we need to check it manually to prevent token deployment frontrunning
++            if (token.code.length == 0) revert TokenDoesNotExist();
+             ERC20(tokensOffered[i]).safeTransferFrom(msg.sender, address(this), tokenAmounts[i]);
+         }
+     }
+@@ -203,6 +203,9 @@
+             ERC20(order.tokensOffered[i]).safeTransfer(msg.sender, incentiveAmount);
+         }
+     }
++
++    /// @notice Emitted when trying to start a rewards campaign with a non-existant token
++    error TokenDoesNotExist();
+ }
+ 
+ /// @dev CREATE2 factory: reward token's address is known BEFORE it exists (from the finding's PoC).

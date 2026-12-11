@@ -1,0 +1,13 @@
+--- a/test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol
++++ b/test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol
+@@ -56,8 +56,8 @@
+ 
+     function scaleVariables(uint256 shares, bool isDeposit) public {
+         uint256 supply = totalSupply();
+-        // @> VULN: a positive accPnlPerToken is left unchanged, so implied PnL grows with the new shares
+-        if (accPnlPerToken < 0) {
++        // FIX: scale the accumulator whatever its sign, so implied PnL (acc * supply) is unchanged
++        if (accPnlPerToken != 0) {
+             accPnlPerToken = accPnlPerToken * supply.toInt256()
+                 / (isDeposit ? (supply + shares).toInt256() : (supply - shares).toInt256());
+         }

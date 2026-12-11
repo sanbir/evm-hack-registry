@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send a closed Short Record's disputed collateral to the TAPP's open Short Record",
+  "summary": "disputeRedemption() now checks each proposed Short Record's status: if it was closed before the dispute, the restored collateral and debt are credited to the protocol's TAPP Short Record (always open) instead of the dead one. Open Short Records are restored exactly as before.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/DisputeRedemptionFacet.sol#L86-L101",
+    "note": "The C4 finding's only recommendation was to reopen the closed Short Record, with a warning that this could be abused to avoid liquidation. DittoETH instead shipped a TAPP redirect: in the next audited codebase (code-423n4/2024-07-dittoeth, README 'Disputing a Closed SR (exited) gives everything to the TAPP') DisputeRedemptionFacet merges a closed SR's proposed collateral/debt into the TAPP Short Record (address(this), C.SHORT_STARTING_ID), which OwnerFacet.createMarket creates with status FullyFilled. The patch applies that branch to the PoC's reduced dispute loop; since the synthetic has no createMarket, the patched Vulnerable opens the TAPP Short Record in its constructor. The real merge() also books yield and fees, which this reduction does not model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol",
+      "patched": "patch/src/test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol"
+    }
+  ],
+  "test": "test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SR#3's stale collateral field should be re-credited with 5 more ether",
+    "label": "Reverts at the PoC's own harm check: the closed SR#3 is not re-credited (stays at 15 ETH); the disputed 5 ETH goes to the TAPP's open Short Record"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 107,
+    "title": "Fix: a closed Short Record is swapped for the TAPP's Short Record",
+    "text": "Before crediting, disputeRedemption() checks the proposed Short Record's status. SR#3 was closed by the ordinary exit, so currentSR is pointed at the TAPP's Short Record (the protocol's own, always open) and the 5 ETH collateral / 2000 debt are restored there. Nothing lands on the dead SR#3."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same run: the shorter opens SR#3 (20 ETH collateral, 8000 debt)",
+      "text": "run() starts as before. The patched contract also holds the TAPP's Short Record, created open at deployment."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The redeemer's proposal takes 5 ETH / 2000 debt from SR#3",
+      "text": "proposeRedemption is unchanged: SR#3 drops to 15 ETH / 6000 debt and stays open."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "The shorter exits SR#3 as before",
+      "text": "The fix does not lock Short Records under a proposal: the ordinary exit still closes SR#3."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "A disputer disputes the proposal",
+      "text": "disputeRedemption walks the slate from index 0, which includes the now-closed SR#3."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 107,
+      "title": "Fix: SR#3 is Closed, so the credit goes to the TAPP",
+      "text": "currentSR.status == SR.Closed, so currentSR now points at the TAPP's Short Record instead of SR#3."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 108,
+      "title": "The 5 ETH lands on a live Short Record",
+      "text": "collateral += 5 ETH and ercDebt += 2000 now update the TAPP's open Short Record, so the global total is backed by a position the protocol can still act on."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The PoC's harm check fails",
+      "text": "The run expects SR#3's field to have been bumped from 15 to 20 ETH. It is still 15 ETH, so require(colAfterDispute == 20 ether) reverts and the whole run is rolled back."
+    }
+  ]
+}

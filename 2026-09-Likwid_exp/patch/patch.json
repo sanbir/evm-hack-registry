@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject leverage == 0: remove collateral-only borrowing from addMargin",
+  "summary": "`_margin()` now reverts with `InvalidLeverage` when `leverage == 0`, and the `_executeAddCollateralAndBorrow` path is gone. Every position is opened through `_executeAddLeverage`, a real swap that moves `pairReserves`, so a split collateral pile can no longer re-borrow at the same frozen spot quote.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/likwid-fi/likwid-margin/commit/533c05f9cfb7435abe698ccd490b5aa0cddf18f0",
+    "note": "Likwid's response commit for the deployed v2.2 contracts ('fix: remove borrow mode and lending ...', 2026-09-19, branch v2.2_fix). Adopted only the parts of LikwidMarginPosition.sol that remove borrow mode (the leverage == 0 guard, the single _executeAddLeverage path, deletion of _executeAddCollateralAndBorrow) and the new InvalidLeverage error in IMarginPositionManager. Left out: the removal of borrowAmount from CreateParams/MarginParams (ABI change), the lending removal, the level-check move into the unlock callback, the MarginPosition.update defence-in-depth check and the InterestMath/Pool changes. The commit message (and Likwid's earlier 02b9e59 on branch v2.2-amend) states that writing a pairDelta for a borrow is not possible: it breaks the vault's reserve invariant and reverts with InconsistentReserves."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8",
+      "chainId": 56,
+      "contractName": "LikwidMarginPosition",
+      "files": [
+        "src/LikwidMarginPosition.sol",
+        "src/interfaces/IMarginPositionManager.sol"
+      ]
+    }
+  ],
+  "test": "test/Likwid_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidLeverage",
+    "maxProfitWei": "0",
+    "label": "Reverts with InvalidLeverage on the first addMargin: no BNB leaves LikwidVault"
+  },
+  "fix": {
+    "contract": "0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8",
+    "file": "src/LikwidMarginPosition.sol",
+    "line": 120,
+    "title": "Fix: leverage == 0 is rejected",
+    "text": "_margin() now refuses a position with leverage == 0 before it prices anything. Collateral-only borrowing was the only path that took BNB debt without trading against the pair; with it gone, every borrow goes through _executeAddLeverage, which writes pairDelta and moves the reserves the next quote reads."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: approve TOKEN to the position manager",
+      "text": "run() approves the pre-held 218.58M TOKEN to LikwidMarginPosition, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "First addMargin with leverage = 0, borrow = max",
+      "text": "The exploit opens its first position: marginForOne = true, leverage = 0, 13.66M TOKEN of margin, borrowAmount = type(uint256).max."
+    },
+    {
+      "contract": "0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8",
+      "file": "src/LikwidMarginPosition.sol",
+      "line": 97,
+      "title": "A fresh position NFT is minted as before",
+      "text": "addMargin still mints a new position NFT to the caller and enters _margin(). Nothing about access control changed."
+    },
+    {
+      "contract": "0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8",
+      "file": "src/LikwidMarginPosition.sol",
+      "line": 119,
+      "title": "The leverage check runs first",
+      "text": "Before any reserves are read, _margin() checks params.leverage. The attack passes 0."
+    },
+    {
+      "contract": "0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8",
+      "file": "src/LikwidMarginPosition.sol",
+      "line": 120,
+      "title": "Fix: InvalidLeverage, the whole run reverts",
+      "text": "The call reverts with InvalidLeverage. No getAmountOut quote is taken, the vault is never unlocked, and the 74.31 BNB stays in LikwidVault."
+    }
+  ]
+}

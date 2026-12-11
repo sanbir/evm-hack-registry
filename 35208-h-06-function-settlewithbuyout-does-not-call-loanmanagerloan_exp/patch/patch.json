@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call loanLiquidation() on a LoanManager lender paid by the buyout",
+  "summary": "`settleWithBuyout` still pays each non-main tranche lender with `safeTransferFrom`, and now also calls `loanLiquidation()` on a lender that is a LoanManager (the Pool). The Pool moves the repaid principal from `outstanding` back into `cashAccounting`, so depositors can withdraw it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/55",
+    "note": "Gondi fixed H-06 in pixeldaogg/florida-contracts PR #371 (private repo; the change is quoted in the Code4rena mitigation reviews #55 and #46, both 'Mitigation confirmed'): after asset.safeTransferFrom(msg.sender, thisTranche.lender, owed), if getLoanManagerRegistry.isLoanManager(thisTranche.lender) it calls LoanManager(thisTranche.lender).loanLiquidation(loanId, principalAmount, aprBps, accruedInterest, protocolFee, owed, startTime). The reduction has no LoanManagerRegistry and no interest fields, so the patch treats a lender with code as the LoanManager and passes principal = received = owed with zero apr/interest/fee. The same PR's interest change (owed up to the loan end time, M-16) is not part of this bug and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35208-h-06-function-settlewithbuyout-does-not-call-loanmanagerloan.sol",
+      "patched": "patch/src/test/35208-h-06-function-settlewithbuyout-does-not-call-loanmanagerloan.sol"
+    }
+  ],
+  "test": "test/35208-h-06-function-settlewithbuyout-does-not-call-loanmanagerloan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "outstanding not cleared",
+    "label": "Reverts with outstanding not cleared: the buyout booked the Pool's 50e18 as cash, so no principal is locked"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 204,
+    "title": "Fix: the paid Pool gets loanLiquidation()",
+    "text": "Right after paying the Pool its 50e18, settleWithBuyout calls Pool.loanLiquidation(loanId, 50e18, 0, 0, 0, 50e18, 0). The Pool lowers outstanding from 50e18 to 0 and raises cashAccounting from 50e18 to 100e18, so its token balance and its accounting agree again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 248,
+      "title": "Same run: depositors fund the Pool",
+      "text": "run() starts as before: 100e18 USDC is deposited and cashAccounting is 100e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "The Pool books a 50e18 junior tranche",
+      "text": "cashAccounting drops to 50e18 and outstanding rises to 50e18, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 268,
+      "title": "Open the two-tranche auction",
+      "text": "Main lender (100e18, the exploit contract) and the Pool as junior lender (50e18)."
+    },
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "Main lender settles with buyout",
+      "text": "settleWithBuyout runs the same repay loop over the non-main tranches."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 203,
+      "title": "The Pool is paid its 50e18 (unchanged)",
+      "text": "asset.safeTransferFrom moves the owed 50e18 from the main lender to the Pool, as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 204,
+      "title": "Fix: the Pool books the repayment",
+      "text": "The Pool is a LoanManager, so loanLiquidation() is called with principal and received of 50e18. outstanding goes to 0 and cashAccounting to 100e18, matching the 100e18 the Pool holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "No principal is locked",
+      "text": "The run requires outstanding to still be 50e18 after the buyout. It is 0, so require reverts with outstanding not cleared and the whole run is rolled back: nothing is stuck on the Pool."
+    }
+  ]
+}

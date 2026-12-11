@@ -87,6 +87,82 @@ Alice loses 1e18 collateral. She holds no shares, so she has no claim on the poc
 
 Do not price shares off `token.balanceOf`. Use internal asset accounting, dead shares, or virtual shares with a decimals offset, and revert when minted shares are 0. Cryptex applied the fix in commit `18949206`.
 
+## Fix
+
+**Mint 1e6 shares per wei on the first deposit and refuse deposits that mint 0 shares.** The
+empty-pocket branch of `Pocket.deposit` mints `assets * DECIMAL_OFFSET` (a new constant, `1e6`)
+instead of `assets`, and `deposit` now requires a non-zero share amount before it pulls the
+tokens. Nothing else changes: the storage layout and the interface are as before, and the
+control's `virtualShares` branch is untouched.
+
+```diff
+     bool public virtualShares;
++    uint256 internal constant DECIMAL_OFFSET = 1e6; // FIX: Cryptex's share decimal offset (Constants.DECIMAL_OFFSET)
+ 
+     constructor(Collateral _token, bool _virtualShares) {
+         token = _token;
+         virtualShares = _virtualShares;
+     }
+ 
+     function deposit(uint256 assets) external returns (uint256 shares) {
+         uint256 supply = totalSupply;
+         uint256 assetsBefore = token.balanceOf(address(this));
+         if (virtualShares) {
+             // FIX: virtual shares and a 1-wei virtual asset, so a donation cannot round the next deposit to 0
+             shares = assets * (supply + 1000) / (assetsBefore + 1);
+         } else if (supply == 0) {
+-            shares = assets;
++            shares = assets * DECIMAL_OFFSET; // FIX: the first deposit mints 1e6 shares per wei
+         } else {
+             shares = assets * supply / assetsBefore; // @> VULN: rounds to 0 after a donation inflates assetsBefore
+         }
++        require(shares != 0, "zero shares"); // FIX: never take a deposit that mints no shares
+         token.transferFrom(msg.sender, address(this), assets);
+```
+
+**Why it stops the exploit.** Bob's 1 wei deposit now mints 1,000,000 shares, not 1. After his
+1e18 donation a share is worth about 1e12 wei, so Alice's 1e18 deposit computes
+`1e18 * 1e6 / (1e18 + 1) = 999999` shares instead of 0. In the PoC the exploit's own check
+`require(aliceShares == 0)` then reverts with `alice shares`, and the whole run is rolled back:
+Alice keeps her 1e18, Bob keeps his 1e18 + 1, the pocket holds nothing. Running the same four
+steps without that check, Bob's withdraw returns 1000000500000250000 wei: his 1e18 + 1 plus a
+rounding remainder of 500000249999 wei (under one of Alice's shares), and Alice withdraws
+999999499999750001. The offset alone only raises the donation needed to zero a deposit to
+1e6 times its size; with a 1e24 donation Alice's deposit would round to 0 again, and the
+zero-share check makes that deposit revert instead of taking her tokens.
+
+**Provenance.** Cryptex's fix for this finding is commit
+[18949206](https://github.com/cryptexfinance/tcapv2.0/commit/18949206bfb56b47a5b0bf555e531778f4a1a572)
+("implement share decimals to mitigate inflation attacks"): `BasePocket.registerDeposit` mints
+`amountOverlying * Constants.DECIMAL_OFFSET` (1e6) shares on the first deposit. The zero-share
+check is Cryptex's later `if (shares == 0) revert ZeroSharesMinted();` in the same function
+(commit [e5b73f33](https://github.com/cryptexfinance/tcapv2.0/commit/e5b73f3394edcceba005eb519352db89174b0a0e), from the Pashov
+audit's L-07), written here as a `require` in this file's style. Both are in the current
+[`BasePocket.sol`](https://github.com/cryptexfinance/tcapv2.0/blob/main/src/pockets/BasePocket.sol).
+Note that Cryptex shipped a decimal offset on real shares, not the OpenZeppelin-style virtual
+shares that the PoC's control branch and the diff under "The vulnerable code" show.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant.sol](patch/src/test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant.sol);
+[test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant_patch.sol](test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_alice_receives_zero_shares` (control, original code) | PASS: Alice minted 0 shares, Bob withdrew 2e18 + 1, profit 1e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice shares`; Alice keeps 1e18, Bob 1e18 + 1, pocket 0 |
+| `test_patched_donationNoLongerZeroesTheVictim` (same steps, no checks) | PASS: Alice mints 999999 shares; Bob's gain is 500000249999 wei; Alice withdraws 999999499999750001 |
+| `test_patched_zeroShareDepositReverts` (1e24 donation) | PASS: Alice's deposit reverts with `zero shares`, she keeps 1e18 |
+| `test_patched_depositWithdrawStillWork` (functionality) | PASS: 100e18 then 200e18 deposited at the same price and withdrawn in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pocket. "Go to the fix" stops on the `DECIMAL_OFFSET` constant as
+Bob's first 1 wei deposit mints 1e6 shares.
+
 ## How to reproduce
 
 ```bash

@@ -202,6 +202,80 @@ block any position increase once the pre-order state is already
 liquidatable, independent of any PnL credit the new order itself might
 introduce.
 
+## Fix
+
+**Value the trader's position at its close-out price, not at a price that includes its own skew.**
+`fillOrder`'s margin check and `marginBalanceUsd()` (which `liquidate()` pays out from) now
+value the existing position at `markPrice(skew - size)`, the mark price without the trader's
+own position, instead of a mark price the trader's own orders pushed up. Storage layout and the
+external interface are unchanged; only these two valuations (and their comments) change.
+
+```diff
+-        // The EXISTING position's unrealized PnL, valued at the mark price
+-        // AFTER this order's OWN price impact — the order manufactures the
+-        // margin room used to approve itself.
+-        int256 unrealizedPnl = size * newMarkPrice - costBasis;
+-        int256 marginBalance = int256(collateral) + unrealizedPnl; // @> VULN: self-referential margin balance
++        // The EXISTING position's unrealized PnL, valued at the price it
++        // could be closed at: the skew WITHOUT this trader's own position,
++        // so no order (this one or an earlier one) can fund its own approval.
++        int256 unrealizedPnl = size * markPrice(skew - size) - costBasis; // FIX: close-out price, not newMarkPrice
++        int256 marginBalance = int256(collateral) + unrealizedPnl;
+ ...
+     function marginBalanceUsd() public view returns (int256) {
+-        int256 mp = markPrice(skew);
++        int256 mp = markPrice(skew - size); // FIX: close-out price, excludes the trader's own skew
+         int256 unrealizedPnl = size * mp - costBasis;
+         return int256(collateral) + unrealizedPnl;
+     }
+```
+
+**Why it stops the exploit.** The attack needs order 2 (+60,000) to be approved by the paper
+profit its own price impact gives the existing 92,000 long. With the fix that position is valued
+at the close-out price 1000: it cost 92,828,000, so its PnL is -828,000 (the cost of its own price
+impact) instead of the +552,000 the vulnerable code credited at the post-order price 1015. The
+margin balance is 172,000 against 1,542,800 required, so `fillOrder` reverts with
+`insufficient margin` and the whole `run()` unwinds: the attacker holds only its own 1,000,000
+and the other depositors' 500,000 pool is untouched. The fix is not tied to the PoC's order
+sizes: growing the position in 10,000-unit steps stops after 7 orders, and self-liquidation then
+returns 362,550, less than the deposit.
+
+**Provenance.** Derived. The finding recommends separating unrealized profit from the collateral
+used to validate margin, and not letting a liquidatable account increase its position; it links
+no fix commit, and no sponsor fix linked to this finding was found (the Codehawks submission page
+was rate-limited). Zaros's later code for its second Codehawks contest
+([SettlementBranch.sol](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/main/src/perpetuals/branches/SettlementBranch.sol#L530-L548))
+adds a check after each fill that reverts if the account is liquidatable, valuing every position
+at its close-out price. The patch uses that same close-out valuation, the one Zaros already
+applies to every other market in
+[`getAccountMarginRequirementUsdAndUnrealizedPnlUsd`](https://github.com/Cyfrin/2024-07-zaros/blob/main/src/perpetuals/leaves/TradingAccount.sol#L277-L278)
+("price impact as if trader were to close the entire position"), in the model's margin check and
+margin balance. The Remediation above (value
+the PnL at the pre-order mark price) is not enough on its own in this model: the pre-order mark
+still includes the trader's earlier orders, so a simulation of the PoC's arithmetic with
+10,000-unit orders kept growing the position through all 1,000 simulated orders
+(to 10,000,000).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol](patch/src/test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol);
+[test/38003-draining-the-protocol-fully-codehawks-zaros-git_patch.sol](test/38003-draining-the-protocol-fully-codehawks-zaros-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_drainsMoreThanRealDeposit` (control, original code) | PASS: attacker withdraws 1,376,740 against a 1,000,000 deposit |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `insufficient margin`; attacker keeps 1,000,000, the 500,000 pool is intact, no position |
+| `test_patched_smallStepGrowthStaysBelowDeposit` (10,000-unit steps) | PASS: 7 orders accepted, self-liquidation returns 362,550 (< 1,000,000) |
+| `test_patched_honestTraderStillTrades` (functionality) | PASS: two 10,000 orders fill, margin balance 970,000, an oversized order is rejected, 100,000 withdrawn |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on order 2's PnL line, now valued at
+the close-out price.
+
 ## How to reproduce
 
 ```bash

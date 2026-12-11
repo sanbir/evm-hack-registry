@@ -1,0 +1,44 @@
+--- a/test/34174-h-04-partially-filled-short-records-created-without-a-short.sol
++++ b/test/34174-h-04-partially-filled-short-records-created-without-a-short.sol
+@@ -138,14 +138,14 @@
+         if (incomingAskErcAmount.mul(price) >= MIN_ASK_ETH) {
+             shortOrderId = nextOrderId++;
+             shorts[shortOrderId] = Order(msg.sender, shortId, shortOrderId, incomingAskErcAmount, price, true);
++        } else {
++            // FIX: a dust remainder is not listed, so it counts as filled (DittoETH's shipped
++            //      fix sets `incomingAsk.ercAmount = 0` here). The Short Record becomes
++            //      FullyFilled and is never left PartialFill without a linked short order.
++            sr.status = SR.FullyFilled;
+         }
+-        // @> VULN: when the leftover value is below MIN_ASK_ETH, NO short order is
+-        //          created — but `sr.status` was already set to PartialFill above.
+-        //          The Short Record now exists with no linked short order at all.
+-        // FIX: zero `incomingAsk.ercAmount` before calling matchIncomingSell (as
+-        //      DittoETH's own recommended mitigation does), so the remainder is
+-        //      folded into the match and the SR is marked FullyFilled instead of
+-        //      being left dangling with a sub-dust, order-less remainder.
++        // Above MIN_ASK_ETH the remainder is listed as before and the Short Record
++        // stays PartialFill with that short order linked to it.
+         // ======================================================================
+     }
+ 
+@@ -155,8 +155,8 @@
+     /// this exact Short Record and be owned by the caller, or the call reverts.
+     function exitShort(uint8 shortId, uint16 shortOrderId) external {
+         Order storage shortOrder = shorts[shortOrderId];
+-        // ============ VERBATIM CHECK (LibSRUtil.sol#L57) ============
+-        if (shortOrder.shortRecordId != shortId || shortOrder.addr != msg.sender) {
++        // ============ VERBATIM CHECK (LibSRUtil.sol#L54 + #L57) ============
++        if (shortRecords[msg.sender][shortId].status == SR.PartialFill && (shortOrder.shortRecordId != shortId || shortOrder.addr != msg.sender)) {
+             revert InvalidShortOrder();
+         }
+         // ==============================================================
+@@ -167,7 +167,7 @@
+     /// checkCancelShortOrder() check, reached by a liquidator instead of the shorter.
+     function liquidate(address shorter, uint8 shortId, uint16 shortOrderId) external {
+         Order storage shortOrder = shorts[shortOrderId];
+-        if (shortOrder.shortRecordId != shortId || shortOrder.addr != shorter) {
++        if (shortRecords[shorter][shortId].status == SR.PartialFill && (shortOrder.shortRecordId != shortId || shortOrder.addr != shorter)) {
+             revert InvalidShortOrder();
+         }
+         shortRecords[shorter][shortId].status = SR.Closed;

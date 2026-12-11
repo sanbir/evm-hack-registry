@@ -69,6 +69,61 @@ A user whose minimum lock has already ended keeps the voting power of a nearly f
 
 Pass `lock.end - lock.start` as `totalTime`, which is the report's diff and the control function. At expiry that power is 0, so the year lock would take the full 100 RWA.
 
+## Fix
+
+**Decay voting power over the lock's own duration.** `getVotingPowerAtBlock` passes
+`position.end - position.start` as `totalTime` instead of `MAX_LOCK`, the change Pashov
+recommends for C-08. `MAX_LOCK` stays the divisor, so a lock still gets voting power in
+proportion to its length. Nothing else changes: the storage layout, the interface and
+`calculateExpectedBalanceAfterDecay` are as before.
+
+```diff
+     function getVotingPowerAtBlock(address user, uint256 blockTime) public view returns (uint256) {
+         Lock memory position = locks[user];
++        uint256 totalTime = position.end - position.start; // FIX: decay over the position's own duration, not maxLockDuration
+         uint256 timeElapsed = blockTime - position.start;
+-        uint256 totalTime = MAX_LOCK;
+-        return calculateExpectedBalanceAfterDecay(position.amount, totalTime, timeElapsed, MAX_LOCK); // @> VULN: totalTime is maxLockDuration, not position.end - position.start
++        return calculateExpectedBalanceAfterDecay(position.amount, totalTime, timeElapsed, MAX_LOCK);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the 7-day lock to keep votes at its own expiry.
+With the fix `totalTime` is 7 days and `timeElapsed` is 7 days, so the decay returns 0 instead of
+358e18. The year lock still has 358e18. `distribute()` would pay the expired lock 0 and the year
+lock all 100 RWA. The run requires the two powers to be equal, so that `require` reverts with
+`expired lock matches a year lock`, the whole run is rolled back, and the sink holds 0 RWA.
+Replaying the same locks after the revert gives powers of 0 and 358e18 and a 0 / 100 RWA split.
+
+**Provenance.** This is Pashov Audit Group's recommendation for C-08 in the 2025-05-06 Regnum
+Aurum review: use `lock.end - lock.start` as `totalTime`. There is no public fix commit to compare
+against. The 2025-05-06 report is no longer in `pashov/audits` (only later Regnum Aurum reviews
+are), and the `RegnumAurumAcquisitionCorp/contracts` repository is private. The report says
+`getPastTotalSupply` has the same mistake. This reduction has no total-supply view, so there is
+nothing else to change. One deviation is a matter of form. The corrected `totalTime` is declared one line
+earlier, before `timeElapsed`. Left in place, the patched function would be identical to the
+PoC's `getVotingPowerFixed` reference, and the via-IR optimizer would merge the two, so the
+Playground could not show the fixed line executing. The result is the same for every input.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol](patch/src/test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol);
+[test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re_patch.sol](test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_expired_min_lock_takes_half_the_reward` (control, original code) | PASS: both powers 358e18, 50 RWA to the sink, the year lock gets only 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expired lock matches a year lock`; 0 RWA to the sink; replayed, powers are 0 and 358e18 and the year lock gets 100 RWA |
+| `test_patched_votingPowerDecaysOverOwnDuration` (functionality) | PASS: the 7-day lock has 7e18 votes at start, 4e18 after 3 days and 0 at expiry; the year lock has 365e18, then 358e18; matches `getVotingPowerFixed` at every point; a live 14-day lock gets 100 × 7/365 RWA; two equal year locks split 50/50 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed checkpoint. "Go to the fix" stops on the `totalTime` line, where the
+attacker's lock now decays over its own 7 days.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,13 @@
+--- a/test/49513-h-01-attacker-can-redirect-funds-to-staking-via-allowances-s.sol
++++ b/test/49513-h-01-attacker-can-redirect-funds-to-staking-via-allowances-s.sol
+@@ -97,8 +97,8 @@
+         _sig;
+         require(_amount != 0, "amount = 0");
+         Pool storage pool = pools[_poolId];
+-        // @> VULN: from is the caller-supplied _account, so any open allowance is staked by anyone
+-        pool.stakingToken.safeTransferFrom(_account, address(this), _amount);
++        // FIX: the caller pays; _account only receives the stake, so no one else's allowance is spent
++        pool.stakingToken.safeTransferFrom(msg.sender, address(this), _amount);
+         staked[_poolId][_account] += _amount;
+     }
+ }

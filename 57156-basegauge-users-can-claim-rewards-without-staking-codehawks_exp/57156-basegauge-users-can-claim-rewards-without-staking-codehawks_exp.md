@@ -79,6 +79,58 @@ The account that supplied the stake loses the reward that accrued against it. An
 
 Return 0 from `earned` when the staked balance is 0, and multiply by `balances[account]` instead of `getUserWeight(account)`.
 
+## Fix
+
+**Pay rewards on the staked balance, not the veRAAC balance.** `earned` multiplies the
+reward-per-token delta by `balances[account]` instead of `getUserWeight(account)`. That is the
+only change: the storage layout, the interface (`getUserWeight` is still there) and the rest of
+the gauge are as before.
+
+```diff
+     function earned(address account) public view virtual returns (uint256) {
+-        // @> VULN: weight is the veRAAC balance, so an account with zero stake is still paid
+-        return (getUserWeight(account) * (getRewardPerToken() - userStates[account].rewardPerTokenPaid) / 1e18)
++        // FIX: weight is the staked balance, so an account with zero stake accrues nothing
++        return (balances[account] * (getRewardPerToken() - userStates[account].rewardPerTokenPaid) / 1e18)
+             + userStates[account].rewards;
+     }
+```
+
+**Why it stops the exploit.** The index still moves by 1e18 on the staker's 1000 STK, but the
+caller's weight is now its stake, 0, not its 1000 veRAAC. `earned` returns 0 RWD, the run's
+`require(owed == REWARD_AMOUNT, "preview")` reverts and nothing is claimed: the gauge keeps its
+1000 RWD. Rebuilding the same state outside the reverted run, the ve holder's `getReward` pays 0
+and the staker claims the full 1000 RWD.
+
+**Provenance.** The submission's recommendation (CodeHawks 2025-02-raac,
+[submission 3134](https://codehawks.cyfrin.io/c/2025-02-raac/s/3134)): multiply by
+`_balances[account]`, and return 0 early when it is 0. No RAAC fix commit for `BaseGauge` was
+found; RAAC's later bounty snapshot no longer contains the gauge contracts. The patch adopts the
+multiplication and leaves out the early return. In RAAC's `BaseGauge`, `updateReward` stores
+`state.rewards = earned(account)` before `withdraw` changes the balance, so with the early return
+a staker who withdrew everything would have those stored rewards zeroed on the next update. With
+the staked balance as the weight, a zero stake already earns 0 from the delta. The PoC's own
+`BaseGaugeFixed` (used by the control test) keeps the early return; it is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol](patch/src/test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol);
+[test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks_patch.sol](test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unstaked_ve_holder_takes_rewards` (control, original code) | PASS: ve holder with 0 stake claims 1000 RWD, staker receives 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `preview`; gauge keeps 1000 RWD; ve holder's claim pays 0, staker claims 1000 RWD |
+| `test_patched_stakersPaidProRata` (functionality) | PASS: stakes of 750 and 250 STK earn 750 and 250 RWD; 5000 veRAAC on top of a stake changes nothing; a second claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on `earned`, which now weighs the stake
+and returns 0 for the caller.
+
 ## How to reproduce
 
 ```bash

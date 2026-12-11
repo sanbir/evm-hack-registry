@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never burn BY out of the liquidity pool",
+  "summary": "`_autoBurn()` now burns only BY held by the token contract itself; when that balance cannot cover the burn it returns, as it already did for `allowPoolBurn = false`. The `_burn(pool, …)` + `pair.sync()` path is gone, so no caller can delete the pair's BY reserve while its WBNB reserve stays.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official BY post-mortem, fix commit or patched redeploy was found (searched: SlowMist Hacked entry, the TenArmor alert as reported by Crypto Times, general web search). The root cause named by the analyses is the uncompensated burn of pair-held BY followed by sync(). Gating triggerAutoBurn() alone would not remove it: transfer()/transferFrom() also call _autoBurn(true) for any wallet-to-wallet transfer, so a 0-amount self-transfer reaches the same pool burn. The patch removes the pool burn inside _autoBurn() and changes nothing else: no storage layout change, no interface change, no new immutables."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+      "chainId": 56,
+      "contractName": "BYToken",
+      "files": [
+        "contracts/core/BYToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BYToken_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "triggerAutoBurn() burns nothing: the pool keeps its BY, the attacker's sells return far less WBNB than it paid"
+  },
+  "fix": {
+    "contract": "0x6f50cffecd4e00ecf7e442774c08c089450b62ca",
+    "file": "contracts/core/BYToken.sol",
+    "line": 188,
+    "title": "Fix: the burn never touches the pool",
+    "text": "The token contract holds 0 BY, so the whole 67,800 BY burn would have to come from the pair. The patched `_autoBurn()` returns here instead: it burns only BY the contract owns and never calls `_burn(pool, …)` or `sync()`. The pair keeps its 67,800 BY reserve next to its 77,183 WBNB."
+  },
+  "story": []
+}

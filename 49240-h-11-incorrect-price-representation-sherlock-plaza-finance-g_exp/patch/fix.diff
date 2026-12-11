@@ -1,0 +1,20 @@
+--- a/test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol
++++ b/test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol
+@@ -67,7 +67,7 @@
+         secondsAgos[1] = 0;
+         (int56[] memory tickCumulatives,) = dexPool.observe(secondsAgos);
+         uint160 getSqrtTwapX96 = getSqrtRatioAtTick(int24((tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(twapInterval))));
+-        return (uint80(0), int256(getPriceX96FromSqrtPriceX96(getSqrtTwapX96)), block.timestamp, block.timestamp, uint80(0)); // @> VULN: priceX96 is returned as the Chainlink answer. FIX: scale by 10**(18 + decimals1 - decimals0) first.
++        return (uint80(0), int256(fairPrice18(getPriceX96FromSqrtPriceX96(getSqrtTwapX96))), block.timestamp, block.timestamp, uint80(0)); // FIX: priceX96 is converted to an 18-decimal price before it is returned
+     }
+ 
+     function getSqrtRatioAtTick(int24 tick) public pure returns (uint160) {
+@@ -79,7 +79,7 @@
+         return uint256(sqrtPriceX96) * uint256(sqrtPriceX96) / Q96;
+     }
+ 
+-    // The report's conversion. USDC is 6 decimals, WETH is 18. Not used by latestRoundData.
++    // The report's conversion. USDC is 6 decimals, WETH is 18. FIX: latestRoundData now returns this.
+     function fairPrice18(uint256 priceX96) public pure returns (uint256) {
+         return (10 ** 30) * Q96 / priceX96;
+     }

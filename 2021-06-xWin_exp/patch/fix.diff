@@ -1,0 +1,18 @@
+--- a/xWinFarmVaultSingleFile.sol
++++ b/xWinFarmVaultSingleFile.sol
+@@ -744,6 +744,7 @@
+             
+             (uint reserveA,  uint reserveB) = PancakeLibrary.getReserves(pancakeSwapRouter.factory(), pancakeSwapRouter.WETH(), farmToken);
+             uint quote = PancakeLibrary.quote(amountIn, reserveA, reserveB);
++            require(priceImpactTolerance <= 300, "priceImpactTolerance too high"); // at most 3% below the spot quote
+             uint[] memory amounts = pancakeSwapRouter.swapExactETHForTokens{value: amountIn}(quote.sub(quote.mul(priceImpactTolerance).div(10000)), path, destAddress, deadline);
+             
+             return amounts[amounts.length - 1];
+@@ -766,6 +767,7 @@
+             
+             (uint reserveA,  uint reserveB) = PancakeLibrary.getReserves(pancakeSwapRouter.factory(), farmToken, pancakeSwapRouter.WETH());
+             uint quote = PancakeLibrary.quote(amountIn, reserveA, reserveB);
++            require(priceImpactTolerance <= 300, "priceImpactTolerance too high"); // at most 3% below the spot quote
+             uint[] memory amounts = pancakeSwapRouter.swapExactTokensForETH(amountIn, quote.sub(quote.mul(priceImpactTolerance).div(10000)), path, destAddress, deadline);
+ 			return amounts[amounts.length - 1];
+ 

@@ -1,0 +1,11 @@
+--- a/contracts/Blacksmith.sol
++++ b/contracts/Blacksmith.sol
+@@ -119,7 +119,7 @@
+     require(pool.lastUpdatedAt > 0, "Blacksmith: pool does not exists");
+     require(IERC20(_lpToken).balanceOf(msg.sender) >= _amount, "Blacksmith: insufficient balance");
+     updatePool(_lpToken);
+-
++    pool = pools[_lpToken]; // re-read: updatePool() just changed accRewardsPerToken
+     Miner storage miner = miners[_lpToken][msg.sender];
+     BonusToken memory bonusToken = bonusTokens[_lpToken];
+     _claimCoverRewards(pool, miner);

@@ -95,6 +95,63 @@ The account's PT collateral is overvalued by about twelve orders of magnitude, s
 
 Divide the PT rate by Pendle's rate decimals (`10**18`), not by `10**ptDecimals`. Equivalently, drop both the `* rateDecimals` and the `/ ptDecimals` factors and return `(ptRate * baseToUSD) / baseToUSDDecimals`.
 
+## Fix
+
+**Treat Pendle's PT rate as an 18-decimal rate, not in the PT token's decimals.** `_calculateBaseToQuote`
+always reads Pendle's rate and returns `(ptRate * baseToUSD) / baseToUSDDecimals`, so the PT token's
+decimals no longer enter the price. The post-expiry fallback to `ptDecimals` goes too: it put the PT
+token's scale where an 18-decimal rate belongs. Nothing else changes (`ptDecimals` is still stored,
+the interface is the same). This is the fix Notional shipped
+([leveraged-vaults PR #97](https://github.com/notional-finance/leveraged-vaults/pull/97), simplified in
+[commit 3c5e130](https://github.com/notional-finance/leveraged-vaults/commit/3c5e13050e6bc7d278b401118c03bfed3a787d87)).
+
+```diff
+-        // Past expiration, hardcode the PT oracle price to 1. It is no longer tradable and
+-        // is worth 1 unit of the underlying SY at expiration.
+-        int256 ptRate = expiry <= block.timestamp ? ptDecimals : _getPTRate();
++        // FIX: Pendle's oracle quotes the PT rate in 1e18 (rateDecimals), also past expiry,
++        // so the post-expiry fallback to ptDecimals (the PT token's scale) is dropped.
++        int256 ptRate = _getPTRate();
+ 
+-        // @> VULN: ptRate is 18 decimals; dividing by ptDecimals (10**pt decimals) inflates the price.
+-        answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * ptDecimals);
+-        // FIX: answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * rateDecimals);
++        // FIX: ptRate is always returned in 1e18 decimals (rateDecimals)
++        answer = (ptRate * baseToUSD) / baseToUSDDecimals;
++        // (* rateDecimals / rateDecimals cancels out; no division by the PT token's decimals)
+```
+
+**Why it stops the exploit.** The over-borrow needs the oracle to divide the 18-decimal rate by
+`ptDecimals` (`1e6`). With the fix only the 8-decimal Chainlink scale is divided out:
+`978197897539187120 * 99990557 / 1e8 = 978105526311722494`, about 0.978 USD per PT. The vault's limit
+for 1 PT is 978105 USDC units, so the exploit's `require(price == BUGGY_PRICE, "inflated price")`
+fails and the whole run reverts: the vault keeps all `1e24` USDC units and the attacker keeps its PT.
+
+**Provenance.** Notional's first fix (PR #97) divided by `rateDecimals` instead of `ptDecimals` and
+called `_getPTRate()` unconditionally; the fix-review commit 3c5e130 cancelled the two `rateDecimals`
+factors. The patch applies that final form. The comments are ours, and the lines are edited in place
+so the rest of the file keeps its line numbers.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol](patch/src/test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol);
+[test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl_patch.sol](test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_price_overborrows` (control, original code) | PASS: price 978105526311722494560258400000, 978105526311722494 USDC units borrowed against 1 PT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `inflated price`; vault keeps 1e24 USDC units, price 978105526311722494, fair borrow 978105 |
+| `test_patched_honestBorrowGetsFairValue` (functionality) | PASS: deposit 1 PT-fUSDC, `borrowMax` pays 978105 USDC units |
+| `test_patched_priceIndependentOfPtDecimals` (functionality) | PASS: a 6-decimal and an 18-decimal PT get the same price and the same borrow per whole PT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the answer line, which now returns
+978105526311722494.
+
 ## How to reproduce
 
 ```bash

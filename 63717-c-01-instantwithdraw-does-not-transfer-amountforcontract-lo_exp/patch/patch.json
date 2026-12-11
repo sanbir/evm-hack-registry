@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the penalty out of the surrogate into BobStaking on a delegated instant withdraw",
+  "summary": "When the staker has a governance delegatee, `instantWithdraw` now makes a second `transferFrom` from the surrogate that moves `_amountForContract` (the early-withdraw penalty) to BobStaking. The surrogate is left empty and the penalty added to `rewardTokenBalance` is backed by tokens the contract actually holds.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/BOB-Staking-security-review_2025-10-18.md",
+    "note": "Pashov Audit Group's recommendation for C-01: add safeTransferFrom(surrogate, address(this), _amountForContract) after the user transfer in the delegated branch. The report marks the finding Resolved and names fixes-review commit 44842c6 of bob-collective/bob-staking, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch adds the recommended transfer in place (the synthetic token's plain transferFrom stands in for SafeERC20); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63717-c-01-instantwithdraw-does-not-transfer-amountforcontract-lo.sol",
+      "patched": "patch/src/test/63717-c-01-instantwithdraw-does-not-transfer-amountforcontract-lo.sol"
+    }
+  ],
+  "test": "test/63717-c-01-instantwithdraw-does-not-transfer-amountforcontract-lo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "penalty stuck in surrogate",
+    "label": "Reverts with penalty stuck in surrogate: the 0.5 BOB penalty reached BobStaking, the surrogate holds 0"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 146,
+    "title": "Fix: the penalty leaves the surrogate too",
+    "text": "After paying the user's 0.5 BOB out of the surrogate, instantWithdraw makes a second transferFrom that moves _amountForContract, the other 0.5 BOB, from the surrogate to BobStaking. The surrogate is emptied and the 0.5 BOB added to rewardTokenBalance is now really in the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "Same run: stake 1 BOB",
+      "text": "run() seeds 1000 BOB of rewards into BobStaking and stakes 1 BOB, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Delegate: the stake moves to a surrogate",
+      "text": "alterGovernanceDelegatee deploys the DelegationSurrogate for 0xD1 and moves the full 1 BOB into it. The surrogate approved BobStaking for an unlimited amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "instantWithdraw at the 50% rate",
+      "text": "The staker withdraws early: 0.5 BOB is the user's share, 0.5 BOB is the penalty, and rewardTokenBalance grows by 0.5 BOB."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 145,
+      "title": "The user's share leaves the surrogate (unchanged)",
+      "text": "0.5 BOB goes from the surrogate to the receiver, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 146,
+      "title": "Fix: the penalty goes to BobStaking",
+      "text": "The new transferFrom moves the remaining 0.5 BOB from the surrogate to BobStaking. BobStaking now holds 1000.5 BOB and the surrogate 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Nothing is stuck, so the run reverts",
+      "text": "The run requires 0.5 BOB to be stuck in the surrogate. It finds 0, so require reverts with penalty stuck in surrogate and the whole run is rolled back."
+    }
+  ]
+}

@@ -77,6 +77,68 @@ Widen `calculatedPayout` to `uint128` (which comfortably holds an 18-decimal pay
 
 Fixed upstream in commits [a0b277f](https://github.com/remora-projects/remora-smart-contracts/commit/a0b277fe4a59354f3b3783c4b8c06eb60f5157610) and [ced21ba](https://github.com/remora-projects/remora-smart-contracts/commit/ced21ba9758b814eb48a09a5e792aa89cc87e8f5).
 
+## Fix
+
+**Widen calculatedPayout to uint128 and cast payouts with SafeCast.toUint128.** In the PoC's
+`DividendManager`, `HolderStatus.calculatedPayout` changes from `uint64` to `uint128` and
+`payoutBalance()` adds to it with `SafeCast.toUint128`. Nothing else changes: the struct still
+fits one storage slot, and the external interface, the `Exploit` and the rest of the file are
+byte-for-byte the vulnerable PoC.
+
+```diff
+ contract DividendManager {
+     struct HolderStatus {
+-        uint64 calculatedPayout; // @> BUG: uint64 cannot hold an 18-decimal payout
++        uint128 calculatedPayout; // FIX: widened from uint64; holds an 18-decimal payout
+     }
+@@
+         uint256 payoutAmount = (tokenBalance[holder] * pInfo.amount) / pInfo.totalSupply;
+ 
+         HolderStatus storage holderStatus_ = holderStatus[holder];
+-        holderStatus_.calculatedPayout += SafeCast.toUint64(payoutAmount); // @> reverts: 20e18 > uint64.max
++        holderStatus_.calculatedPayout += SafeCast.toUint128(payoutAmount); // FIX: was toUint64, which reverted on 20e18
+         return payoutAmount;
+     }
+```
+
+**Why it stops the exploit.** The DoS needs the holder's payout to exceed the storage type: a $20
+distribution in an 18-decimal stablecoin is `20e18`, above `type(uint64).max` (~`1.84e19`), so the
+old `toUint64` cast reverted and the claim could never go through. `type(uint128).max` is ~`3.4e38`,
+so the same `20e18` passes the cast and is credited. In the patched run `payoutBalance` returns
+`20e18`, `calculatedPayout` holds `20e18`, the `catch` branch never runs, and the DoS probe records
+0 blocked payout instead of `20e18`. The cast is still checked: a payout above `uint128` reverts
+rather than truncating.
+
+**Provenance.** Cyfrin's recommended mitigation: change `calculatedPayout` to at least `uint128`,
+and go further by normalizing internal accounting to a fixed number of decimals, with
+`PaymentSettler` converting to the configured stablecoin's decimals at the boundary. Remora replied
+"Fixed in commits a0b277f, ced21ba" and Cyfrin marked it verified, but the
+`remora-projects/remora-smart-contracts` repository is not public (GitHub returns 404 for the
+repository and both commit links in the Remediation section above; the first hash is also printed
+with 41 hex digits), and only the summary edition of the report is published, so the shipped code
+could not be checked. The patch applies the recommendation's direct part, the `uint128` field and
+cast. Decimal normalization lives in `PaymentSettler`, which this PoC does not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol](patch/src/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol);
+[test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p_patch.sol](test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_uint64_cast_overflow_dos` (control, original code) | PASS: the `20e18` claim reverts in `toUint64`; `20e18` blocked payout recorded at the DoS probe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: claim succeeds, `dosOccurred` false, 0 recorded at the DoS probe; holder credited `20e18` (> `uint64.max`) |
+| `test_patched_payoutsAccumulateAcrossDecimals` (functionality) | PASS: a 6-decimal `50e6` payout then five 18-decimal `50e18` payouts accumulate to `50e6 + 250e18`; a 25/100 holder gets `5e18` of a `20e18` distribution |
+| `test_patched_castStillChecked` (functionality) | PASS: a payout of `uint128.max + 1` reverts with the `toUint128` message instead of truncating |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same claim against the fixed `DividendManager`. "Go to the fix" stops on the `toUint128` bound
+check that `20e18` now passes.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.md

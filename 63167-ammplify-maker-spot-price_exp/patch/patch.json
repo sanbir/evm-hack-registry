@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value the maker deposit at the larger of the spot and TWAP prices",
+  "summary": "`depositMaker` now prices the deposit at `max(spotPrice, twapPrice)` instead of the spot price alone, and the model's pool swap records the TWAP observation the way Uniswap V3 does (once per block, with the pre-swap price). A swap in the same transaction moves the spot price but not the TWAP, so pushing the price down no longer makes the deposit cheaper.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/79ab2f9283ad4989a7feea7682e15b17cd48ec03",
+    "note": "The Sherlock report (issue #35) recommends dropping equivalent liquidity on maker deposits and taking a share of fees from the depositor instead; the judging repo is not public and the report mirror states no fix status. Ammplify's public repository shows what shipped: PoolLib.getEquivalentLiq now takes a TWAP price as well and returns the larger of the spot- and TWAP-based equivalent liquidity (commits 12bb615 'use twap in equivalent price', e7e77ef and 79ab2f9 'Just compute the equiv liq twice, once with twap and once without'). The reduced model has no fee/share split, so the same rule is applied to the one price-dependent value it has: the deposit is valued at the larger of spot and TWAP. The model's manipulate() stands for a Uniswap swap; it now also writes the oracle observation as Uniswap V3 does, which is what keeps a same-block swap out of the TWAP."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63167-ammplify-maker-spot-price.sol",
+      "patched": "patch/src/test/63167-ammplify-maker-spot-price.sol"
+    }
+  ],
+  "test": "test/63167-ammplify-maker-spot-price_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: the 100-unit deposit is valued at 10000 (fair price 100), not 100, so success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 4,
+    "title": "Fix: the deposit is valued at the TWAP, not the pushed-down spot price",
+    "text": "`bug.depositMaker(100)` now prices the deposit at `max(spotPrice, twapPrice)`. The swap just moved the spot price to 1, but the TWAP still holds the pre-swap 100, so the deposit is valued at 100 * 100 = 10000. The check `== 100` is false and `success` stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: one transaction, swap then deposit",
+      "text": "`attack()` starts as before. The pool's spot price and its TWAP are both 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "The swap still moves the spot price to 1",
+      "text": "`bug.manipulate(1)` stands for the attacker's swap. The spot price drops to 1, but this first swap of the block first records the pre-swap price, 100, as the TWAP observation."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Fix: the deposit is priced at the larger of spot and TWAP",
+      "text": "`bug.depositMaker(100)` takes `max(1, 100) = 100` as the price and values the deposit at 10000, the same as without the swap."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 5,
+      "title": "The cheap deposit never happens",
+      "text": "The exploit checks for the manipulated value 100. It got 10000, so `success` stays false: the swap bought the attacker nothing."
+    }
+  ]
+}

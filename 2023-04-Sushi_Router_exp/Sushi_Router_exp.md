@@ -390,6 +390,135 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay the pool only from the router's own balance, never from an address in the callback data.**
+`swapUniV3()` now pulls a user's input into the router *before* calling the pool, and only from
+`msg.sender`; the callback data shrinks to `abi.encode(tokenIn)`; and `uniswapV3SwapCallback()` pays
+the caller with `safeTransfer` from the router's own balance instead of
+`safeTransferFrom(<from decoded from data>, …)`. The TridentCL pair (`swapTridentCL` /
+`tridentCLSwapCallback`, pool type 5), which had the identical callback, gets the same change. No
+storage layout change, no external interface change. The Uniswap V3 part is the fix Sushi shipped
+in [`RouteProcessor3`](https://etherscan.io/address/0x827179dD56d07A7eeA32e3873493835da2866976#code).
+
+```diff
+     bool zeroForOne = stream.readUint8() > 0;
+     address recipient = stream.readAddress();
+ 
++    if (from != address(this)) {
++      require(from == msg.sender, 'swapUniV3: unexpected from address');
++      IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), uint256(amountIn));
++    }
++
+     lastCalledPool = pool;
+     IUniswapV3Pool(pool).swap(
+       recipient,
+       zeroForOne,
+       int256(amountIn),
+       zeroForOne ? MIN_SQRT_RATIO + 1 : MAX_SQRT_RATIO - 1,
+-      abi.encode(tokenIn, from)
++      abi.encode(tokenIn)
+     );
+     require(lastCalledPool == IMPOSSIBLE_POOL_ADDRESS, 'RouteProcessor.swapUniV3: unexpected'); // Just to be sure
+   }
+     ...
+   ) external {
+     require(msg.sender == lastCalledPool, 'RouteProcessor.uniswapV3SwapCallback: call from unknown source');
+     lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;
+-    (address tokenIn, address from) = abi.decode(data, (address, address));
++    (address tokenIn) = abi.decode(data, (address));
+     int256 amount = amount0Delta > 0 ? amount0Delta : amount1Delta;
+     require(amount > 0, 'RouteProcessor.uniswapV3SwapCallback: not positive amount');
+ 
+-    if (from == address(this)) IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+-     else IERC20(tokenIn).safeTransferFrom(from, msg.sender, uint256(amount));
++    // Normally, RouteProcessor shouldn't have any liquidity on board
++    // If some liquidity exists, it is sweept by the next user that makes swap through these tokens
++    IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+   }
+ 
+   /// @notice TridentCL pool swap
+     ...
+     bool zeroForOne = stream.readUint8() > 0;
+     address recipient = stream.readAddress();
+ 
++    if (from != address(this)) {
++      require(from == msg.sender, 'swapTridentCL: unexpected from address');
++      IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), uint256(amountIn));
++    }
++
+     lastCalledPool = pool;
+     ITridentCLPool(pool).swap(
+       recipient,
+     ...
+       int256(amountIn),
+       zeroForOne ? MIN_SQRT_RATIO + 1 : MAX_SQRT_RATIO - 1,
+       false,
+-      abi.encode(tokenIn, from)
++      abi.encode(tokenIn)
+     );
+     require(lastCalledPool == IMPOSSIBLE_POOL_ADDRESS, 'RouteProcessor.swapTridentCL: unexpected'); // Just to be sure
+   }
+     ...
+   ) external {
+     require(msg.sender == lastCalledPool, 'RouteProcessor.TridentCLSwapCallback: call from unknown source');
+     lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;
+-    (address tokenIn, address from) = abi.decode(data, (address, address));
++    (address tokenIn) = abi.decode(data, (address));
+     int256 amount = amount0Delta > 0 ? amount0Delta : amount1Delta;
+     require(amount > 0, 'RouteProcessor.TridentCLSwapCallback: not positive amount');
+ 
+-    if (from == address(this)) IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+-     else IERC20(tokenIn).safeTransferFrom(from, msg.sender, uint256(amount));
++    IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+   }
+ }
+```
+
+**Why it stops the exploit.** The attack works because the callback lets its caller name the
+payer: the fake pool passes `abi.encode(WETH, victim)` and the router spends the victim's standing
+allowance. The patched callback reads only `tokenIn` from the data and pays out of the router's own
+balance. The fake pool still gets called (the pool address still comes from the route) and the
+`lastCalledPool` identity check still passes, but the router holds no WETH, so the 100 WETH
+`safeTransfer` fails and `processRoute` reverts with `SafeERC20: low-level call failed`. The victim
+keeps its 917.684 WETH and its allowance. Honest swaps are unaffected: the user's input is moved
+into the router first, so the router can pay a real pool from its own balance.
+
+**Provenance.** Sushi replaced `RouteProcessor2` with `RouteProcessor3`
+([`0x827179dD…6976`](https://etherscan.io/address/0x827179dD56d07A7eeA32e3873493835da2866976#code),
+deployed at block 17,165,434 on 1 May 2023, after the incident). Its `swapUniV3` /
+`uniswapV3SwapCallback` changes are applied here verbatim. `RouteProcessor3` dropped the TridentCL
+pool type altogether; to keep `RouteProcessor2`'s interface the patch applies the same pattern to
+the TridentCL pair instead. `RouteProcessor3`'s unrelated additions (`Ownable`, pause, a `Route`
+event, permit commands) are left out. Note that, contrary to item 1 of the Remediation section
+above, `RouteProcessor3` does **not** validate the pool against the Uniswap V3 factory: pools are
+still taken from the route, and the fix works by no longer letting a callback spend anyone's
+allowance. A fake pool can at most take tokens the router itself happens to hold (the comment in
+`RouteProcessor3` says it is not meant to hold any).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/RouteProcessor2.sol](patch/src/contracts/RouteProcessor2.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode), immutables carried over, and etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0x044b75f554b886a065b9567891e45c79542d7357.hex)).
+[test/Sushi_Router_patch.sol](test/Sushi_Router_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-04-Sushi_Router_exp --match-path test/Sushi_Router_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedWETH` (control, original code) | PASS: attacker 0 → 100 WETH, victim loses 100 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeERC20: low-level call failed`; attacker 0 WETH, victim keeps 917.684 WETH and its allowance |
+| `test_patched_tridentCLDrainBlocked` (same drain via pool type 5) | PASS: drains 100 WETH on the original code, reverts on the patched code |
+| `test_patched_userV3SwapStillWorks` (functionality) | PASS: a user's 3 WETH → 6 OUT swap through a callback-paying V3-style pool: exactly 3 WETH taken from the user, the pool is paid in full, nothing left in the router |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the callback's new
+`abi.decode(data, (address))`, which no longer reads a payer address.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

@@ -146,6 +146,75 @@ flowchart TD
 4. **Do not whitelist Core around the pair tax and do not `revert('not buy')` for non-Core recipients as the only buy path.** Those two rules are what let the attacker move ORB through Core tax-free and force the big buy's output onto Core. A normal pair with a normal tax, if any, does not have this shape.
 5. **The 20% `burnLP` cap is not a fix.** It is the reason the attack is a 70-deep loop instead of one call. A global per-block burn budget, checked in `burnLP` against reserves at the start of the block, would have rejected the unwind.
 
+## Fix
+
+**Burn the pair's ORB before paying the seller in `_sellToken`.** `ORBCore._sellToken()` now
+calls `burnLP()` right after the swap and sends the seller's BNB (`userBNB`) last
+(Checks-Effects-Interactions). That is the only change: one line moves, and the storage layout,
+the external interface and the immutables stay as they were. The patched source recompiles to
+a runtime the same size as the deployed one (19,934 bytes) with the on-chain compiler settings.
+
+```diff
+         if(beyondBNBTax > 0) TransferHelper.safeTransferETH(leader2, beyondBNBTax);
+         if(sellBNBTax > 0) TransferHelper.safeTransferETH(leader2, sellBNBTax);
+         require(userBNB > 0, 'user get zero error');
+-        TransferHelper.safeTransferETH(account, userBNB);
+         // 卖出token, 会通缩池子50%.
+         uint256 sellBurnTax = sellTokenAmount * sellBurnTokenRatio / DENOMINATOR;
+         if(sellBurnTax > 0) IToken(Token_Address).burnLP(sellBurnTax);
++        TransferHelper.safeTransferETH(account, userBNB);
+ 
+         emit AccountSell(account, sellTokenAmount, userBNB, block.timestamp);
+     }
+```
+
+**Why it stops the exploit.** The attack needs each level's `burnLP` to run *after* the big buy.
+It gets that by re-entering on the `userBNB` payout, which sat between the level's swap and its
+burn. With the burn moved ahead of the payout, the swap and the burn of one sell run back to
+back, and the seller gets control only after both. The attacker's contract still nests 70
+levels deep. But now each burn hits the full ~5.83M ORB pool on the way down (the first burns
+0.0000197 ORB), and the unwind has no burns left to run. The big buy still pays 441,098.28 WBNB
+for 5,826,413.42 ORB and leaves the pair at 441,143.60 WBNB / 600 ORB. The final sell meets
+600 ORB instead of dust and swaps out only 351,521.80 WBNB. The attacker is about 89,576 WBNB
+short, Moolah's repayment `transferFrom` reverts with `transferFrom reverted`, and the pair keeps
+its 45.318 WBNB. The remaining pre-sell refund in `addPoolAndSell` (line 509) is still a
+re-entry point, but it fires before that level's swap and burn, so a nested sell there only
+runs whole swap-then-burn sells, the same as calling them one after another. This patch does not
+change the deflationary `burnLP`-on-sell design itself (remediation items 3–5).
+
+**Provenance.** Derived. SlowMist's alert (linked at the end) is the only public account found.
+Searches found no ORB post-mortem, fix commit or redeployed ORBCore. This is remediation item 1
+applied to the refund the write-up names as the bug (ORBCore.sol line 670). A `nonReentrant`
+lock on `addPoolAndSell` (item 2) would also stop the nesting, but it adds a storage slot. Such
+a lock on Core alone would be enough: every nested sell re-enters through
+`ORBToken.receive()` → `addPoolAndSell`, so a lock shared with the token is not needed.
+
+**Verified with Foundry.** The patched source ([patch/src/ORBCore.sol](patch/src/ORBCore.sol)) is
+compiled with the on-chain contract's compiler settings, with its immutables carried over, and
+etched over the live ORBCore at the fork block
+([patch/runtime/](patch/runtime/0x24b6308ab84b182d0598b73d21a42f4c2bb33c18.hex)).
+[test/ORB_patch.sol](test/ORB_patch.sol) runs the same exploit contract against both versions.
+The 70-deep re-entry needs more gas per call than the fork's 70M block gas limit, as in the
+Playground, which gives the attack 900M gas. With Foundry 1.9.0 the original `testExploit` also
+fails with `trigger fail` (out of gas at the bottom of the nesting) unless the block gas limit is
+disabled:
+
+```bash
+_shared/run_poc.sh 2026-09-ORB_exp --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: attacker nets 45.302221034270454423 BNB; pair WBNB 45.318 → 0.0148 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; pair reserves, attacker BNB/ORB and Moolah's WBNB unchanged |
+| `test_patched_attackLosesMoneyWhenFunded` (why it reverts) | PASS: given 200,000 WBNB to cover the shortfall, the attack completes and returns 110,423.52 BNB, a 89,576.48 BNB loss |
+| `test_patched_sellStillWorksAndBurnsFirst` (selling still works) | PASS: a 0.0005 BNB sell of 1,000 ORB sells 500 ORB and pays out 0.0038 BNB (trigger refund + proceeds). Pair ORB = before + 500 − 300 burned, and the reserve has already dropped when the payout arrives |
+| `testExploit` (the original PoC) | PASS: 45.302221034270454423 BNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_sellToken()`. "Go to the fix" jumps to the first `burnLP`, which
+now runs on the way down while the pool is still full.
+
 ## How to reproduce
 The PoC runs fully offline from the committed `anvil_state.json`. The harness rewrites `http://127.0.0.1:8546` and uses BSC chain id 56:
 

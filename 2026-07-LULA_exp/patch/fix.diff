@@ -1,0 +1,23 @@
+--- a/test/2026-07-LULA.sol
++++ b/test/2026-07-LULA.sol
+@@ -69,13 +69,15 @@
+     // Setup helper standing in for the ~12 days of prior referral/team accrual.
+     function seedReward(address user, uint256 amount) external { rewardLula[user] = amount; }
+ 
+-    // @> VULN: redeems the (free, pre-accumulated) reward by dumping the credited
+-    // LULA into the pair for USDT at the manipulable live spot — no cap, no TWAP —
+-    // so an oversized unbacked credit drains the pair's USDT reserve.
+-    function claimReward() external returns (uint256 usdtOut) {
++    // FIX: the reward is paid in LULA out of this contract's own balance. It is
++    // never redeemed against the LULA/USDT pair, so a claim cannot move the pool's
++    // reserves or take its USDT, however large the accrued credit is.
++    function claimReward() external returns (uint256 paid) {
+         uint256 amount = rewardLula[msg.sender];
+         rewardLula[msg.sender] = 0;
+-        usdtOut = pair.swapLulaForUsdt(amount, msg.sender); // @> VULN: unbacked reward LULA sold into the pool with no cap/TWAP
++        require(lula.balanceOf(address(this)) >= amount, "reward not backed"); // FIX: only LULA the vault actually holds
++        paid = amount;
++        lula.transfer(msg.sender, amount); // FIX: pay the reward directly; no swap against the pair
+     }
+ }
+ 

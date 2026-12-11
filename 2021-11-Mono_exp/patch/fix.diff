@@ -1,0 +1,18 @@
+--- a/contracts/Monoswap.sol
++++ b/contracts/Monoswap.sol
+@@ -806,6 +806,7 @@
+   // swap from tokenIn to tokenOut with fixed tokenIn amount.
+   function swapIn (address tokenIn, address tokenOut, address from, address to,
+       uint256 amountIn) internal lockToken(tokenIn) returns(uint256 amountOut)  {
++    require (tokenIn != tokenOut, "MonoX:SAME_SWAP_TOKEN");
+ 
+     address monoXPoolLocal = address(monoXPool);
+ 
+@@ -853,6 +854,7 @@
+   // swap from tokenIn to tokenOut with fixed tokenOut amount.
+   function swapOut (address tokenIn, address tokenOut, address from, address to, 
+       uint256 amountOut) internal lockToken(tokenIn) returns(uint256 amountIn)  {
++    require (tokenIn != tokenOut, "MonoX:SAME_SWAP_TOKEN");
+     uint256 tokenInPrice;
+     uint256 tokenOutPrice;
+     uint256 tradeVcashValue;

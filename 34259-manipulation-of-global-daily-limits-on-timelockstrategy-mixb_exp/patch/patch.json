@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the daily outgoing total per account instead of one bucket per asset",
+  "summary": "`calculateTimeLockParams` now loads the daily data from `accountData[asset][account]`, using the account it is already passed. One account's redeems only raise that account's own daily total, so a 1000-token redeem no longer pushes another user's 10-token redeem into the 86400-second tier.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/dForce/Lending%20v2/README.md#2-manipulation-of-global-daily-limits-on-timelockstrategy",
+    "note": "MixBytes recommends reworking the global daily limits so they cannot be manipulated, without sample code. dForce acknowledged the issue (\"working on a more sophisticated strategy\") and shipped no fix: the verified Base implementation 0xeae18e7d342d03a5fb0492060557f979b9e9a92f and the current UnitusLabs/Contracts src/TimeLockStrategy.sol still accumulate assetData[asset].currentDailyAmount for every caller. The per-account keying is ours; it uses the caller argument calculateTimeLockParams already receives. The new mapping fills the blank line after the last state variable, so the layout is appended to and line numbers stay stable. The asset-wide assetData mapping is kept (the Exploit still reads it) but is no longer written."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34259-manipulation-of-global-daily-limits-on-timelockstrategy-mixb.sol",
+      "patched": "patch/src/test/34259-manipulation-of-global-daily-limits-on-timelockstrategy-mixb.sol"
+    }
+  ],
+  "test": "test/34259-manipulation-of-global-daily-limits-on-timelockstrategy-mixb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim delay",
+    "label": "Reverts with victim delay: the victim's 10-token redeem gets delay 0, nothing stays escrowed in the market"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "occurrence": 3,
+    "title": "Fix: the victim's redeem reads the victim's own daily total",
+    "text": "calculateTimeLockParams loads accountData[asset][account] for the victim. The attacker's 1000 tokens sit in the attacker's bucket, so the victim's total is just 10: under the 100-token minimums, delay 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same attack: the attacker redeems 1000 tokens",
+      "text": "run() starts as before. The limits are 100 (min) and 1000 (mid) for single and daily amounts."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "The 1000 goes into the attacker's own bucket",
+      "text": "The daily data is now keyed by asset and account. The attacker's total becomes 1000; no other account's total changes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "The attacker's 1000 tokens are escrowed for 3600 seconds (unchanged)",
+      "text": "1000 is within the mid single and mid daily limits, so the attacker's own delay is 3600 seconds, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The victim redeems 10 tokens",
+      "text": "10 is under the 100-token single minimum."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "occurrence": 3,
+      "title": "Fix: the victim's total is 10, not 1010",
+      "text": "accountData[asset][victim] starts empty, so the victim's daily total is 10. Both the single amount and the daily total are within the minimums, so the delay is 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 109,
+      "title": "The victim's 10 tokens come straight back",
+      "text": "With delay 0 the market returns the 10 tokens in the same call. Nothing is recorded as pending for the victim.",
+      "occurrence": 3
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The run's check fails: victim delay is 0",
+      "text": "run() requires the victim to have been pushed to 86400 seconds. It got 0, so require reverts with victim delay and the whole run is rolled back: the market holds 0 tokens."
+    }
+  ]
+}

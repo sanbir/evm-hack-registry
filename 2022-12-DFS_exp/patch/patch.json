@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Debit the sender on every pair transfer, not only when a fee is taken",
+  "summary": "DFS `_transfer` now has an `else` on the fee check: when the pair is on either side and no fee is charged, `_balance[from]` is still reduced by `amount`. A `skim(pair)` self-transfer then debits and credits the pair by the same amount, so it no longer creates DFS and the excess never doubles.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/CertiKAlert/status/1608788290785665024",
+    "note": "No DFS post-mortem, fix commit or patched redeploy was found; the incident's only public reference is CertiK's alert (linked from the DeFiHackLabs entry, which names the cause 'Insufficient validation'). The fix is the minimal code change that removes the root cause: the missing sender debit on the pair path when the fee branch is skipped. Storage layout, interface and fee logic are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2b806e6d78d8111dd09c58943b9855910bade005",
+      "chainId": 56,
+      "contractName": "DFS",
+      "files": [
+        "DFS.sol"
+      ]
+    }
+  ],
+  "test": "test/DFS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Diffusion: K",
+    "label": "Reverts with Diffusion: K: the skim loop mints nothing, the final swap fails, and the DFS/USDT pair keeps its 1,462.55 USDT"
+  },
+  "fix": {
+    "contract": "0x2b806e6d78d8111dd09c58943b9855910bade005",
+    "line": 833,
+    "occurrence": 4,
+    "title": "Fix: a pair-to-pair skim debits the pair before crediting it",
+    "text": "skim(pair) makes DFS transfer the pair's 97.23 DFS excess from the pair to itself. The pair is fee-exempt, so the fee branch is skipped as before, but the new else now runs _balance[from] = _balance[from].sub(amount) before the credit at line 844. The pair's balance goes down and back up by the same amount, so the excess stays at 97.23 DFS instead of doubling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Same attack: flash-borrow USDT from the USDT/CCDS pair",
+      "text": "harvest() flash-swaps 1,462.55 USDT (the DFS/USDT pair's whole USDT balance) out of the USDT/CCDS pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x2b806e6d78d8111dd09c58943b9855910bade005",
+      "line": 833,
+      "occurrence": 1,
+      "title": "The buy now debits the pair",
+      "text": "The exploit sends the USDT to the DFS/USDT pair and swaps out 99.22 DFS. The pair is fee-exempt, so this transfer takes the new else branch: the pair's DFS balance drops from 198.83 to 99.61 and the following Sync records that, instead of leaving the pair's balance untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Seed the excess, as before",
+      "text": "The exploit sends 97.23 DFS (98% of what it bought; it pays the 0.5% fee on top) to the pair, so the pair holds 97.23 DFS more than its stored reserve."
+    },
+    {
+      "contract": "0x2b806e6d78d8111dd09c58943b9855910bade005",
+      "line": 833,
+      "occurrence": 4,
+      "title": "Fix: the skim self-transfer is now a no-op",
+      "text": "skim(pair) transfers the 97.23 DFS excess from the pair to itself. The new else debits the pair before line 844 credits it, so the pair's balance is unchanged. All 12 skims forward the same 97.23 DFS; nothing is minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "skim(this) returns only the seed",
+      "text": "The exploit collects the excess: 97.23 DFS, the amount it deposited, instead of ~398,264 DFS. It sends 95% of it (93.79 DFS) back to the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The drain swap fails the K check",
+      "text": "The exploit still asks for 99.9% of the pair's USDT (2,922.17 USDT) against only ~94 DFS of input. The pair's constant-product check fails with Diffusion: K, which reverts the whole flash-swap: the pair keeps its 1,462.55 USDT and the attacker ends with 0."
+    }
+  ]
+}

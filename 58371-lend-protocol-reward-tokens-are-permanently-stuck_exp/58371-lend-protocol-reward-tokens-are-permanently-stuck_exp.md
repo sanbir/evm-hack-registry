@@ -63,3 +63,64 @@ cd 58371-lend-protocol-reward-tokens-are-permanently-stuck_exp && forge test -vv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **seize 1000e18, credit the liquidator 972e18 and let it redeem, and prove the protocol's 28e18 (2.8%) is stranded in the router with no withdrawal path**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Pay the liquidation protocol share to the owner instead of stranding it in the router.**
+`liquidateSeizeUpdate` still books the 2.8% share in `protocolReward`, then transfers that much
+collateral from the router to the router's `owner`. The real `CoreRouter` is `Ownable` with its
+deployer as owner. The synthetic router has no `Ownable`, so the patch adds an `owner` immutable
+set to `msg.sender` in the constructor. No storage variable is added, moved or retyped, and the
+external functions are unchanged apart from the new `owner()` getter.
+
+```diff
+     IERC20 public immutable collateral;
++    address public immutable owner; // FIX: the protocol admin/treasury (CoreRouter is Ownable, owner = deployer)
+ ...
+         collateral = collateral_;
++        owner = msg.sender; // FIX
+     }
+ ...
+         // Update protocol reward
+-        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // @> VULN: 2.8% seized share accrued to protocolReward, which has no withdrawal path -> permanently stuck
++        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // ledger of protocol revenue paid out below
++        collateral.transfer(owner, currentReward); // FIX: pay the 2.8% protocol share to the owner (treasury) instead of stranding it in the router
+```
+
+**Why it stops the exploit.** The harm is collateral left in the router that no
+`totalInvestment` backs. Before the fix, a 1000e18 seizure debits the borrower 1000e18, credits
+the liquidator 972e18 and leaves 28e18 with no owner. With the fix, the 28e18 goes to the owner
+inside the same liquidation, so after the liquidator redeems its 972e18 the router holds 0. The
+run's check that 28e18 is still stranded (`require(stuckInRouter == stuckReward)`) reverts with
+`stuck collateral != stranded reward`, the run is rolled back and nothing is marked at the sink.
+Replaying the same liquidation with a separate owner: owner 28e18, liquidator 972e18, router 0,
+and `protocolReward` still records 28e18.
+
+**Provenance.** The finding's recommendation is to move the seized protocol share into a reserve
+or a governance-controlled use ([issue #184](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/184)).
+Sherlock's thread lists a protocol fix commit (`tenfinance/Lend-V2@3b9fd73`), but that repository
+is not public (GitHub returns 404), so its content could not be checked or adopted. The patch
+implements the recommendation the way Compound's `seize` handles its protocol seize share: the
+share leaves the user-owned balances at seize time and goes to the protocol. In the real router
+the custodied collateral is lTokens, so the same change would transfer `currentReward` lTokens of
+`lTokenCollateral` to `owner()`; the synthetic router holds the collateral token 1:1, so it
+transfers that.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol](patch/src/test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol);
+[test/58371-lend-protocol-reward-tokens-are-permanently-stuck_patch.sol](test/58371-lend-protocol-reward-tokens-are-permanently-stuck_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58371-lend-protocol-reward-tokens-are-permanently-stuck_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_protocolReward_permanentlyStuck` (control, original code) | PASS: 1000e18 seized, liquidator redeems 972e18, 28e18 stranded in the router |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stuck collateral != stranded reward`; sink 0; same liquidation replayed: owner 28e18, liquidator 972e18, router 0 |
+| `test_patched_liquidationSplitsAndSuppliersRedeem` (functionality) | PASS: two partial liquidations pay the owner 7e18 + 2.8e18, the liquidator, the borrower and an unrelated supplier redeem their full claims, the router ends at 0, the `Insufficient collateral` guard still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the transfer that pays the 2.8% share
+to the owner.

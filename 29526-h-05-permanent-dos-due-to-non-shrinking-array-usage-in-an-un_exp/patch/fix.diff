@@ -1,0 +1,99 @@
+--- a/test/29526-h-05-permanent-dos-due-to-non-shrinking-array-usage-in-an-un.sol
++++ b/test/29526-h-05-permanent-dos-due-to-non-shrinking-array-usage-in-an-un.sol
+@@ -62,6 +62,9 @@
+ 
+     mapping(uint256 => auctionInfoStru[]) public auctionInfoData;
+     mapping(uint256 => bool) public auctionClaim;
++    // FIX: keep one highest bid per token (as NextGenAuctions does): O(1) to read and update
++    mapping(uint256 => uint256) public auctionHighestBid;
++    mapping(uint256 => address) public auctionHighestBidder;
+ 
+     event ClaimAuction(address owner, uint256 tokenid, bool success, uint256 highestBid);
+     event Refund(address bidder, uint256 tokenid, bool success, uint256 highestBid);
+@@ -82,46 +85,27 @@
+             msg.value > returnHighestBid(_tokenid) && block.timestamp <= minter.getAuctionEndTime(_tokenid)
+                 && minter.getAuctionStatus(_tokenid) == true
+         );
+-        auctionInfoStru memory newBid = auctionInfoStru(msg.sender, msg.value, true);
+-        auctionInfoData[_tokenid].push(newBid); // @> VULN: array only grows; never shrinks on cancel/claim
+-        // FIX: bound max bids per token / compact cancelled bids / use mapping+heap
++        address prevBidder = auctionHighestBidder[_tokenid];
++        uint256 prevBid = auctionHighestBid[_tokenid];
++        // FIX: record only the new highest bid instead of pushing every bid onto a growing array
++        auctionHighestBid[_tokenid] = msg.value;
++        auctionHighestBidder[_tokenid] = msg.sender;
++        if (prevBidder != address(0)) {
++            // FIX: refund the outbid bidder now, so claimAuction has no list of losers to loop over
++            (bool success,) = payable(prevBidder).call{value: prevBid}("");
++            emit Refund(prevBidder, _tokenid, success, msg.value);
++        }
+     }
+ 
+     // get highest bid
+     function returnHighestBid(uint256 _tokenid) public view returns (uint256) {
+-        uint256 index;
+-        if (auctionInfoData[_tokenid].length > 0) {
+-            uint256 highBid = 0;
+-            for (uint256 i = 0; i < auctionInfoData[_tokenid].length; i++) { // @> VULN: unbounded loop over never-shrinking array
+-                if (auctionInfoData[_tokenid][i].bid > highBid && auctionInfoData[_tokenid][i].status == true) {
+-                    highBid = auctionInfoData[_tokenid][i].bid;
+-                    index = i;
+-                }
+-            }
+-            if (auctionInfoData[_tokenid][index].status == true) {
+-                return highBid;
+-            } else {
+-                return 0;
+-            }
+-        } else {
+-            return 0;
+-        }
++        return auctionHighestBid[_tokenid]; // FIX: O(1) read, no loop over the bids
+     }
+ 
+     function returnHighestBidder(uint256 _tokenid) public view returns (address) {
+-        uint256 highBid = 0;
+-        uint256 index;
+-        for (uint256 i = 0; i < auctionInfoData[_tokenid].length; i++) {
+-            if (auctionInfoData[_tokenid][i].bid > highBid && auctionInfoData[_tokenid][i].status == true) {
+-                highBid = auctionInfoData[_tokenid][i].bid;
+-                index = i;
+-            }
+-        }
+-        if (auctionInfoData[_tokenid][index].status == true) {
+-            return auctionInfoData[_tokenid][index].bidder;
+-        } else {
+-            revert("No Active Bidder");
+-        }
++        address bidder = auctionHighestBidder[_tokenid]; // FIX: O(1) read, no loop over the bids
++        require(bidder != address(0), "No Active Bidder");
++        return bidder;
+     }
+ 
+     /// @dev Reduced claimAuction without WinnerOrAdmin modifier (access out of scope).
+@@ -134,21 +118,10 @@
+         uint256 highestBid = returnHighestBid(_tokenid);
+         address ownerOfToken = gencore.ownerOf(_tokenid);
+         address highestBidder = returnHighestBidder(_tokenid);
+-        for (uint256 i = 0; i < auctionInfoData[_tokenid].length; i++) {
+-            if (
+-                auctionInfoData[_tokenid][i].bidder == highestBidder && auctionInfoData[_tokenid][i].bid == highestBid
+-                    && auctionInfoData[_tokenid][i].status == true
+-            ) {
+-                gencore.safeTransferFrom(ownerOfToken, highestBidder, _tokenid);
+-                (bool success,) = payable(owner()).call{value: highestBid}("");
+-                emit ClaimAuction(owner(), _tokenid, success, highestBid);
+-            } else if (auctionInfoData[_tokenid][i].status == true) {
+-                (bool success,) = payable(auctionInfoData[_tokenid][i].bidder).call{
+-                    value: auctionInfoData[_tokenid][i].bid
+-                }("");
+-                emit Refund(auctionInfoData[_tokenid][i].bidder, _tokenid, success, highestBid);
+-            } else {}
+-        }
++        // FIX: outbid bidders were already refunded in participateToAuction; no loop over the bids
++        gencore.safeTransferFrom(ownerOfToken, highestBidder, _tokenid);
++        (bool success,) = payable(owner()).call{value: highestBid}("");
++        emit ClaimAuction(owner(), _tokenid, success, highestBid);
+     }
+ 
+     function bidCount(uint256 tokenId) external view returns (uint256) {

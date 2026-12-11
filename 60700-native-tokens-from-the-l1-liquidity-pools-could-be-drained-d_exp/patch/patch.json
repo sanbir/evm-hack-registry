@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the batch's native amounts with checked arithmetic",
+  "summary": "`clientDepositL1Batch` now sums the native amounts with a checked addition instead of inside `unchecked`, the behaviour Boba's fix gives the real contract (`pragma solidity >=0.8.0` and `SafeMath.add`). A list of amounts that wraps to `msg.value` reverts with an overflow panic, so no 100 ETH credit is stored and settlement has nothing to pay.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bobanetwork/boba_legacy/commit/c6e85b4873ad6947ea52fe72c521aa2bc3aa0cac",
+    "note": "Quantstamp recommended SafeMath and a >=0.8.0 pragma. Boba's commit c6e85b4 (BOB1-3) changed L1LiquidityPool and L1LiquidityPoolAltL1 to `pragma solidity >=0.8.0` and `ETHAmount = ETHAmount.add(token.amount)`. The PoC is compiled with 0.8.27 and models the pre-0.8 build with an `unchecked` block, so the equivalent patch removes that block: the same addition is then checked."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol",
+      "patched": "patch/src/test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol"
+    }
+  ],
+  "test": "test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11) on the second amount: no credit is stored, the pool keeps the LP's 100 ETH and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 32,
+    "occurrence": 9,
+    "title": "Fix: the second amount overflows the checked sum",
+    "text": "ethAmount is 100 ETH after the first amount. Adding 2^256 - 100 ETH + 2 exceeds 2^256 - 1, and the addition is now checked, so it reverts with Panic(0x11) instead of wrapping to 1. The value check never runs, no credit is pushed, and the revert unwinds the attacker's call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: the call carries 1 wei",
+      "text": "The LP's 100 ETH is already in the pool. run() starts exactly as before and sends only 1 wei with the batch."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Build the two-limb amount list",
+      "text": "The list is 100 ETH and 2^256 - 100 ETH + 2. Their true sum does not fit in a uint256."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Submit the batch",
+      "text": "clientDepositL1Batch is called with value 1, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 32,
+      "occurrence": 1,
+      "title": "The first amount is added normally",
+      "text": "ethAmount becomes 100 ETH. A checked add costs honest batches nothing."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 32,
+      "occurrence": 9,
+      "title": "Fix: the second amount overflows and reverts",
+      "text": "100 ETH + (2^256 - 100 ETH + 2) overflows. The checked add reverts with Panic(0x11), so the sum never wraps to 1, the value check is never reached and no 100 ETH credit is stored. The pool keeps all 100 ETH."
+    }
+  ]
+}

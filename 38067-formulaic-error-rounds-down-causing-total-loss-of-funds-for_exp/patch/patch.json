@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide by the offer's points, not by its token amount",
+  "summary": "`abortBidTaker` now computes `stockInfo.points.mulDiv(preOfferInfo.amount, preOfferInfo.points, Floor)`: the taker's points times the offer amount over the offer's points, the same pro-rata formula `createTaker` uses to take the deposit. With 500 of 1000 points of a 1-token offer the refund is 0.5 token instead of 500 * 1000 / 1e18 = 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.md",
+    "note": "The finding (Codehawks Tadle 2024-08, inzinko) recommends swapping the mulDiv arguments to mulDiv(preOfferInfo.amount, preOfferInfo.points, Floor), matching createTaker's depositAmount in the contest source (Cyfrin/2024-08-tadle PreMarkets.sol L212-216). No Tadle fix commit is public: the protocol's repository is not published and the contest repo has no fix commits. The patch swaps the two arguments in place; layout, interface and the PoC's reference abortBidTakerFixed are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol",
+      "patched": "patch/src/test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol"
+    }
+  ],
+  "test": "test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: buggy formula should round the refund to zero",
+    "label": "Reverts: abortBidTaker credits the taker's 0.5 token share, so the run's check for a zero refund fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 160,
+    "title": "Fix: the refund divides by the offer's points",
+    "text": "depositAmount = stockInfo.points.mulDiv(preOfferInfo.amount, preOfferInfo.points, Floor) = 500 * 1e18 / 1000 = 0.5e18. The large token amount is now in the numerator and the small point count is the divisor, so the floor division keeps the taker's share instead of flooring it to zero."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "Same run: the taker aborts its bid stock",
+      "text": "run() starts as before. The taker holds 500 of the offer's 1000 points; the offer is backed by 1 token and has been aborted, so the taker calls abortBidTaker to get its share back."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 160,
+      "title": "Fix: points times amount over total points",
+      "text": "The patched mulDiv computes 500 * 1e18 / 1000 = 0.5e18, the same formula createTaker uses. The vulnerable order computed 500 * 1000 / 1e18, which floors to 0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 170,
+      "title": "The taker is credited 0.5 token",
+      "text": "For a Bid offer the transfer amount is the deposit amount, so TokenManager books a 0.5e18 MakerRefund for the taker."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "No zero refund: the run reverts",
+      "text": "run() requires the refund to be 0 to demonstrate the loss. It is 0.5e18, so the require reverts and the whole run is rolled back: the taker does not lose its share."
+    }
+  ]
+}

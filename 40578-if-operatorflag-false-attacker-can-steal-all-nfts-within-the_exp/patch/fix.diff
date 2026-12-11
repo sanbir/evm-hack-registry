@@ -1,0 +1,11 @@
+--- a/test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol
++++ b/test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol
+@@ -67,7 +67,7 @@
+ 
+ contract Core {
+     PositionNFT public nft;
+-    bool public operatorFlag;
++    bool public operatorFlag = true; // FIX: keep the operator flag up, so rebalance needs an operator
+     uint256 public permissionlessRebalances;
+     mapping(address => bool) public isOperator;
+ 

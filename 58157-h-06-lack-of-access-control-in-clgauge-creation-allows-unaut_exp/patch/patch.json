@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the Voter create CL gauges",
+  "summary": "`CLGaugeFactory.createGauge` now starts with `require(msg.sender == voter)`, as Pashov Audit Group recommended. An outsider can no longer deploy a gauge for a pool and consume its one-shot `setGaugeAndPositionManager` slot, so the Voter's official `createCLGauge` cannot be front-run.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "The patch adds the one-line caller check from the report's recommendation (H-06), with its revert message. The report lists a fixes-review commit (Kittenswap/contracts bb528db), but that repository is not public, so the shipped change could not be inspected. Upstream Velodrome Slipstream, which KittenSwap's CL contracts fork, has the same check in its CLGaugeFactory.createGauge (`require(msg.sender == voter, \"NV\")`)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58157-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol",
+      "patched": "patch/src/test/58157-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol"
+    }
+  ],
+  "test": "test/58157-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only voter can create gauge",
+    "label": "Reverts with \"Only voter can create gauge\": the pool's gauge slot stays free and no DoS is recorded"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 190,
+    "title": "Fix: createGauge rejects every caller except the Voter",
+    "text": "The first statement of createGauge now checks `msg.sender == voter`. The caller here is the attacker's contract, not the Voter, so the call reverts before any gauge proxy is deployed and before the pool's one-shot `setGaugeAndPositionManager` is touched. The revert unwinds run(): the pool still has no gauge and the Voter can create the official one later."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "Same attack: the pool has no gauge yet",
+      "text": "run() starts exactly as before. The freshly deployed CL pool has an empty gauge slot, which `setGaugeAndPositionManager` lets be filled only once."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "title": "The attacker calls createGauge first",
+      "text": "To front-run `Voter.createCLGauge`, the attacker calls `factory.createGauge(pool, 0xBAD, KITTEN, true)` directly, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 190,
+      "title": "Fix: only the Voter may create a gauge",
+      "text": "`require(msg.sender == voter)` fails for the attacker's contract and createGauge reverts with \"Only voter can create gauge\". No gauge is deployed, the pool's slot is not consumed, and run() reverts with it, so nothing is marked as denied."
+    }
+  ]
+}

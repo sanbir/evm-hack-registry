@@ -347,6 +347,83 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Guard Withdraw() with nonReentrant and delete the stake before returning the NFT.** The contract
+now inherits `ReentrancyGuardUpgradeable` (v1 imported it but did not inherit it), `Withdraw()` carries
+`nonReentrant`, and `_removeStake()` runs before the NFT and the carry leave the contract. The guard
+keeps its state in OpenZeppelin's ERC-7201 namespaced slot, so the storage layout of the existing
+variables does not change, and the external interface is the same. This is the fix SMOOFS shipped in
+[`SMOOFSStakingV2`](https://polygonscan.com/address/0x05de44913d2a728a2c80729ecd406b82f14d4201#code).
+
+```diff
+     PausableUpgradeable,
+-    UUPSUpgradeable
++    UUPSUpgradeable,
++    ReentrancyGuardUpgradeable
+ {
+@@
+     function Withdraw(
+         uint256 _tokenId,
+         bool forceWithTax
+-    ) external whenNotPaused {
++    ) external whenNotPaused nonReentrant {
+         require(stakes[_tokenId].owner == msg.sender, "Not owner");
+@@
+                 stakes[_tokenId].state = NFTState.Free;
+             }
+         }
++        _removeStake(_tokenId);
+         //transfer nft to owner
+         nftCollection.safeTransferFrom(address(this), msg.sender, _tokenId);
+         //transfer tokens to owner
+         rewardToken.transfer(msg.sender, nftStakeCarryAmount);
+-        _removeStake(_tokenId);
+     }
+```
+
+**Why it stops the exploit.** The attack needs a second `Withdraw()` to run from inside the
+`onERC721Received` callback while the first one is still in flight. With the fix, the outer
+`Withdraw()` still holds the reentrancy lock when `safeTransferFrom` hands control to the attacker, so
+the nested `Withdraw(2062, true)` reverts with `ReentrancyGuardReentrantCall()` before any check or
+transfer. The stake has also already been deleted at that point, so even without the guard the nested
+call would fail the `Not owner` check. The revert unwinds the whole attack: the attacker keeps its
+52,850 MOOVE (no gain), the staking contract keeps its MOOVE, and the 10 × 500 MOOVE carry refunds
+that the original code paid (+4,350 MOOVE net) never happen.
+
+**Provenance.** After the attack, the proxy
+[`0x757C2d1E…41A3C`](https://polygonscan.com/address/0x757C2d1Ef0942F7a1B9FC1E618Aea3a6F3441A3C) was
+upgraded with `upgradeToAndCall` (tx `0x744c86ead106d3efc1fe22e4d6c37e6e0cbe614172e8a69588c6b14411b25a3a`,
+Polygon block 54,839,801) to the verified `SMOOFSStakingV2`. Its `Withdraw()` fixes this bug with
+exactly the three changes above, which the patch applies to the verified v1 source. V2's other changes
+(a per-stake carry amount, a `usersDeposits` counter, `SafeERC20`, custom errors, events, an extra
+`unbondingAt == 0` check) do not address this bug and are left out. One correction to the sections
+above: v1 does not inherit `ReentrancyGuardUpgradeable`, it only imports it (the base list ends at
+`UUPSUpgradeable`), so adding `nonReentrant` alone would not compile; V2 adds the base contract too.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/MOOVEStaking.sol](patch/src/contracts/MOOVEStaking.sol)) is compiled with the
+on-chain implementation's exact compiler settings (v0.8.20, optimizer off), immutables carried over,
+and etched over the implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6.hex)).
+[test/SMOOFSStaking_patch.sol](test/SMOOFSStaking_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-SMOOFSStaking_exp --match-path test/SMOOFSStaking_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantWithdrawDrainsCarry` (control, original code) | PASS: attacker 52,850 → 57,200 MOOVE, the staking contract loses 4,350 MOOVE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReentrancyGuardReentrantCall()`; attacker stays at 52,850 MOOVE, staking contract balance unchanged |
+| `test_patched_stakeAndWithdrawStillWork` (functionality) | PASS: an honest user stakes, withdraws early after 100 blocks and gets the NFT back with the 500 MOOVE carry refunded once, minus the 150 MOOVE tax, plus the 0.0102 MOOVE reward; the stake is removed and the NFT can be staked again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Withdraw()`. "Go to the fix" jumps to the reentrancy guard's revert
+inside the nested `Withdraw()`; the walkthrough shows the stake being deleted before the NFT leaves.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

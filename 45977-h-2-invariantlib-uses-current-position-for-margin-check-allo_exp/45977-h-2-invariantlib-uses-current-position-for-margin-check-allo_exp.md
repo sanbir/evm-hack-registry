@@ -86,6 +86,64 @@ The user is liquidated on a position they had already reduced. They paid a 15 tr
 
 Margin the position that liquidation will use. That is the latest settled size, or the max of the settled size and the pending size, until the pending update is committed. Use that same size in the maintenance check.
 
+## Fix
+
+**Margin the worst-case pending size, not just the new size.** `update` now checks the margin
+against the largest of the settled size, the pending size and the new size. Only those two
+lines change; the storage layout, the interface and `liquidate` stay as they were. This is the
+fix Perennial shipped for this issue
+([PR 565, "Consolidate Margin / Maintenance Checks"](https://github.com/equilibria-xyz/perennial-v2/pull/565)):
+`InvariantLib.validate` margins `_worstCasePendingLocal` instead of the current position.
+
+```diff
+             coll -= withdrawAmount;
+             require(dsu.transfer(msg.sender, withdrawAmount), "withdraw");
+         }
+-        require(margined(newSize, coll), "margin");
+-        // @> VULN: margin used the pending size, so the reduced position is stored and the settled size stays liquidatable
++        uint256 worst = p.latest > oldSize ? p.latest : oldSize; // FIX: worst case of settled, pending and new size
++        require(margined(newSize > worst ? newSize : worst, coll), "margin");
+         p.current = newSize;
+         p.collateral = coll;
+         p.pending = true;
+```
+
+**Why it stops the exploit.** The attack needs the update to cut 10 to 5 and withdraw 95 while
+the settled size is still 10. The margin is now checked on size 10, the size liquidation reads:
+after the 15 fee and the 95 withdrawal, 90 / 10,000 = 0.9% is under the 1.2% margin, so `update`
+reverts with `margin` (the user's `Actor` turns it into `actor`). The withdrawal is rolled back,
+the account keeps 200 collateral at 2%, `liquidate` reverts with `healthy`, and the liquidator
+gets 0 DSU. A cut that keeps the settled size margined still goes through: withdrawing 65
+leaves 120, exactly 1.2% of 10,000.
+
+**Provenance.** Perennial's `_worstCasePendingLocal` uses latest + pending positive when an AMM
+order is pending (it may be invalidated), and otherwise the maximum magnitude of the latest
+position, every pending position and the current one. This model has no oracle versions or
+invalidation and one pending slot, so the patch takes the maximum of the settled size, the
+pending size and the new size. The same PR also counts pending intent fees and price
+adjustments in the collateral used by both checks; the model deducts the fee from collateral
+immediately, so that part has no counterpart here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol](patch/src/test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol);
+[test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo_patch.sol](test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pending_reduce_pays_liquidator_15` (control, original code) | PASS: liquidator paid 15 DSU, user left with 75 collateral |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `actor`; liquidator 0 DSU; replayed step by step the market keeps 200 DSU, size 10, and `liquidate` reverts with `healthy` |
+| `test_patched_reduceAndWithdrawWithinSettledMargin` (functionality) | PASS: cut 10 to 5 with a 65 withdrawal leaves 120 and is stored as pending; 66 reverts; the account is not liquidatable |
+| `test_patched_increaseMarginsNewSize` (functionality) | PASS: 10 to 15 (fee 15, 185 / 15,000) passes; 10 to 16 (182 / 16,000) reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Market. "Go to the fix" stops on the margin check that now uses
+the settled size of 10 and reverts.
+
 ## How to reproduce
 
 ```bash

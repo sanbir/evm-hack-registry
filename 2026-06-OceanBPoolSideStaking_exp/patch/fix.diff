@@ -1,0 +1,22 @@
+--- a/contracts/pools/balancer/BPool.sol
++++ b/contracts/pools/balancer/BPool.sol
+@@ -1237,14 +1237,17 @@
+         _burn(amount);
+     }
+ 
+-    // Absorb any tokens that have been sent to this contract into the pool
++    // Sync a record down to the real balance (tokens lost from the pool). Tokens held
++    // above the record (OPC and market fees, stray transfers) are not LP liquidity:
++    // never credit them to whoever holds BPT at the moment of the call
+     function gulp(address token)
+         external
+         _lock_
+     {
+         require(_records[token].bound, "ERR_NOT_BOUND");
+         uint256 oldBalance = _records[token].balance;
+-        _records[token].balance = IERC20(token).balanceOf(address(this));
++        uint256 realBalance = IERC20(token).balanceOf(address(this));
++        if (realBalance < oldBalance) _records[token].balance = realBalance;
+         emit Gulped(token,oldBalance, _records[token].balance);
+     }
+ }

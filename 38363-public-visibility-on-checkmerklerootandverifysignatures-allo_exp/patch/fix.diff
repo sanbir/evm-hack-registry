@@ -1,0 +1,18 @@
+--- a/test/38363-public-visibility-on-checkmerklerootandverifysignatures-allo.sol
++++ b/test/38363-public-visibility-on-checkmerklerootandverifysignatures-allo.sol
+@@ -64,13 +64,13 @@
+         emit PaymentReceived(user, msg.value);
+     }
+ 
+-    // @> VULN: public, no onlyBatcher. feePerProof is a caller argument, not signed.
++    // FIX: only the batcher can reach the signature check and balance debit.
+     function checkMerkleRootAndVerifySignatures(
+         bytes32[] calldata leaves,
+         bytes32 batchMerkleRoot,
+         SignatureData[] calldata signatures,
+         uint256 feePerProof
+-    ) public virtual { // @> VULN: no onlyBatcher; feePerProof is a free argument
++    ) public virtual onlyBatcher { // FIX: same gate as createNewTask
+         _checkMerkleRootAndVerifySignatures(leaves, batchMerkleRoot, signatures, feePerProof);
+     }
+ 

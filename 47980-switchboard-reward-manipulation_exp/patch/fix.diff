@@ -1,0 +1,11 @@
+--- a/test/47980-switchboard-reward-manipulation.sol
++++ b/test/47980-switchboard-reward-manipulation.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 47980: Switchboard reward manipulation. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public rewards; bool public enclaveUpdated; function updateEnclave() external { enclaveUpdated = true; } function addReward(uint256 amount) external { rewards += amount; }
++    uint256 public rewards; bool public enclaveUpdated; uint256 public enclaveBalance; function updateEnclave() external payable { enclaveUpdated = true; enclaveBalance += msg.value; } function addReward(uint256 amount) external { require(rewards + amount <= enclaveBalance, "reward exceeds enclave balance"); rewards += amount; }
+ }
+ 
+ contract Exploit {

@@ -74,6 +74,54 @@ The trader pays 60 units that a borrowed-only fee would not take. The marginTo p
 
 Drop `marginFrom` from the fee base, or charge `marginTo` as well so the two paths match.
 
+## Fix
+
+**Charge the open fee on the borrowed amount only.** The fee line in `openPosition` drops
+`params.marginFrom` from the base and keeps `cache.amountFromBorrowed`. That is the only code
+change: the storage layout, the interface and the fee factor are as before.
+
+```diff
+         if (cache.feeFactor > 0) {
+-            // @> VULN: marginFrom is the user's own collateral, but it is added into the fee base.
+-            cache.feeAmount = ((params.marginFrom + cache.amountFromBorrowed) * cache.feeFactor) / Base.BASIS_POINT;
++            // FIX: marginFrom is the user's own collateral, so only the borrowed amount is fee-charged.
++            cache.feeAmount = (cache.amountFromBorrowed * cache.feeFactor) / Base.BASIS_POINT;
+         }
+```
+
+**Why it stops the exploit.** The harm is the fee taken on the trader's own 6000 marginFrom:
+`(6000 + 0) * 100 / 10000 = 60` with nothing borrowed. With the fix the same open computes
+`(0 * 100) / 10000 = 0`, so `openPosition` skips the transfer. The run's check that it was charged
+60 (`require(charged == 60, ...)`) reverts with `6000 marginFrom is charged 60`, the run is rolled
+back and the book holds 0. A trader making the same open directly is charged 0 and keeps all 6000,
+and posting the collateral as `marginFrom` or as `marginTo` now pays the same fee.
+
+**Provenance.** Cantina's recommendation (cccz): do not charge fees on `marginFrom`, i.e.
+`feeAmount = amountFromBorrowed * feeFactor / BASIS_POINT`; its alternative is to charge
+`marginTo` as well. Particle marked the finding "Mitigated" and kept the `feeAmount` calculation
+unchanged, citing its design and server-side signature, so there is no protocol fix commit. The
+patch applies the first recommendation on the fee line. The Remediation section above lists both
+options; the patch takes the first.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol](patch/src/test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol);
+[test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge_patch.sol](test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_marginFrom_is_charged` (control, original code) | PASS: fee charged 60, fair fee 0, book holds 60 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `6000 marginFrom is charged 60`; book holds 0; a direct 6000 marginFrom open is charged 0 and the trader keeps 6000 |
+| `test_patched_marginFromAndMarginToPaySameFee` (functionality) | PASS: both open paths work and pay the same fee (0 on a zero borrow); `fairFee(6000)` is still 60 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the fee branch of `openPosition`; the
+borrowed-only product two lines below is a constant 0 here, so the compiler folds it into that branch.
+
 ## How to reproduce
 
 ```bash

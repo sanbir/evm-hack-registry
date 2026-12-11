@@ -379,6 +379,67 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Mint the bootstrap LP to the protocol owner, not to the caller.** `addLiquidity()` now passes
+`owner` instead of `msg.sender` as the LP recipient of `router.addLiquidity()`, the recipient the
+commented-out line above it already named. That one argument is the whole change: no storage
+layout, constructor or interface change. `newProduct()` still lists the product and still seeds
+the pool with 700,000 of EtnProduct's `U`; only the claim on that pool stays with the protocol.
+
+```diff
+             swapAmount,
+             swapAmount,
+             swapAmount,
+-//            owner,
+-            msg.sender,
++            // LP goes to the protocol owner: the seed liquidity is the protocol's U, not the caller's
++            owner,
+             block.timestamp
+         );
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because `newProduct()` hands the caller the
+LP for a pool funded with the protocol's `U`. With the fix the attacker still self-grants the shop
+role and still triggers the 700,000-`U` seed, but receives 0 LP. Its next step,
+`Pair.transfer(Pair, 600,000 LP)`, reverts with `ds-math-sub-underflow`, and the whole transaction
+unwinds, flash loan included: EtnProduct keeps its 2,800,000 `U` and the attacker ends with 0 BUSDT
+(vulnerable run: +3,074.53 BUSDT).
+
+**Provenance.** No ETN post-mortem, fix commit or patched redeploy of `EtnProduct` was found; the
+only public analysis is the BeosinAlert alert cited below. The fix is derived from the contract's own
+intent (the commented-out `// owner,`), i.e. remediation item 1 above. The self-grantable shop-NFT
+gate (item 3) is left as is: it is a business decision who may list products, and once the LP is not
+paid out, listing a product no longer transfers protocol value to the lister.
+
+**Verified with Foundry.** The patched source ([patch/src/EtnProduct.sol](patch/src/EtnProduct.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.1, optimizer off) and etched
+over the live `EtnProduct` at the fork block
+([patch/runtime/](patch/runtime/0x1292267f726e6f313972ec4e14578735473e1649.hex)).
+[test/EtnProduct_patch.sol](test/EtnProduct_patch.sol) runs the same attack against both versions.
+Its `setUp()` repairs two spots where `anvil_state.json` differs from the chain before the attack:
+the product token and pair addresses are stored with code `0x00` (so the CREATE2 deploys collide, which
+is also why the original `testExploit` now fails offline with `Create2: Failed on deploy`), and
+EtnProduct's `owner` slot, never read by the vulnerable path, is missing; the test sets it to the
+on-chain owner `0xa3601967b0c3180b7c2631638dea69eafa956475`.
+
+```bash
+_shared/run_poc.sh 2022-08-EtnProduct_exp --match-path test/EtnProduct_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsProtocolU` (control, original code) | PASS: attacker nets 3,074.53 BUSDT; EtnProduct spends 700,000 `U`, the attacker keeps 594,837.79 `U` on top |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ds-math-sub-underflow`; EtnProduct keeps 2,800,000 `U`, attacker 0 `U`, 0 BUSDT |
+| `test_patched_newProductSeedsPoolOwnedByProtocol` (listing still works) | PASS: a shop owner lists a product; the pool gets 700,000 `U`, 692,964.65 LP go to the owner, 0 to the lister; the owner redeems 699,999.99 `U` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `addLiquidity()`. "Go to the fix" jumps to the `owner` recipient line;
+the walkthrough follows the attack until the LP burn step reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

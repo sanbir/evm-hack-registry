@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make HyVM's CALLCODE opcode revert",
+  "summary": "The HyVM master's `op_callcode` handler now runs `0x00 0x00 revert` instead of a real `CALLCODE`, as Nested Finance shipped in HyVM commit 5ede72f. A submitted program can no longer run foreign code in the master's own context, so the `SELFDESTRUCT` never executes and the attack call reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NestedFi/HyVM/commit/5ede72f6cf856bd0331c960f13cbbe533dba23d2",
+    "note": "Trail of Bits recommended removing the callcode opcode (TOB-NESTED, 2023-02 review); Nested's fix commit 5ede72f replaces the op_callcode handler body in HyVM.huff with `0x00 0x00 revert` and documents the divergence. The PoC deploys the audited runtime from a hex constant and no Huff compiler is available here, so the fix is applied at the same place in that runtime: the handler's 39 body bytes (0x11ca-0x11f0, reached via jump-table entry 0xf2 -> 0x11c9) become `60006000fd` followed by unreachable INVALID (0xfe) bytes. The size, the jump table and every other handler stay byte-identical; a recompile of the fixed Huff source would instead shift every later offset."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste.sol",
+      "patched": "patch/src/test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste.sol"
+    }
+  ],
+  "test": "test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "hyvm accepted the malicious callcode program",
+    "label": "Reverts: HyVM refuses the CALLCODE program, the master keeps its code and the attacker's 5 ETH never leaves"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 71,
+    "title": "Fix: HyVM reverts on the CALLCODE opcode",
+    "text": "The program is the same: five zero pushes, the Destroyer's address, GAS, CALLCODE. When the patched master dispatches the CALLCODE byte (0xf2) its handler now runs `0x00 0x00 revert` (NestedFi/HyVM@5ede72f) instead of a real CALLCODE, so the Destroyer's SELFDESTRUCT never runs in the master's context. `hyvm.call(program)` returns false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: fund the master with 5 ETH",
+      "text": "run() sends its 5 ETH to the HyVM master with an empty program, exactly as before. The patched master accepts it like any call."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Deploy the self-destructing contract",
+      "text": "The attacker deploys the Destroyer, whose code runs SELFDESTRUCT to the attacker. Nothing about it changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Fix: the CALLCODE program now reverts",
+      "text": "The master interprets the program until the CALLCODE byte. Its handler is now `0x00 0x00 revert`, so the whole HyVM call fails before any foreign code runs in the master's context."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The attack reverts; nothing is lost",
+      "text": "require(ok) fails with 'hyvm accepted the malicious callcode program'. The transaction rolls back: the master keeps its 5376 bytes of code, the 5 ETH funding is undone, and the next user's program still runs."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+--- a/test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop.sol
++++ b/test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop.sol
+@@ -54,7 +54,8 @@
+                 tree[i] = prevHash; // Left side - value stored
+                 if (i != twoPower) prevHash = hash(prevHash, 0);
+             } else {
+-                prevHash = hash(tree[i], prevHash); // Right side - value cached // @> top root only cached, NEVER written to tree[twoPower]
++                prevHash = hash(tree[i], prevHash); // Right side - value cached
++                if (i == twoPower) tree[i + 1] = prevHash; // FIX: past halfway this is the root - store it
+             }
+             currentNodeIndex /= 2;
+         }

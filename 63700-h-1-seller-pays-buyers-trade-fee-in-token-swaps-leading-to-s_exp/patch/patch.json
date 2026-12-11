@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the seller the full price and charge the buyer's fee on top",
+  "summary": "`_executeTokenSwap` no longer subtracts `tradeFee` from the payment: the seller is transferred the full `paymentAmount` and the fee stays a separate transfer from the buyer to the treasury, as in `_executeJITMinting`. The 1,000-token swap at 6,000 pays the seller 600 and debits the buyer 606.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-10-index-fun-order-book-contest-judging/issues/60",
+    "note": "Sherlock issue 60 (H-1) recommends deleting netPayment and transferring paymentAmount to the seller, with tradeFee charged to the buyer as a separate transfer. Sherlock records that the protocol fixed the issue in index-fun/orderbook-solidity PR 51, but that repository is not public (404), so the shipped diff could not be read. The model keeps netPayment as a stored value for the run's checks, so the patch sets it to paymentAmount instead of deleting it; storage layout and interface are unchanged. Only _executeTokenSwap is modelled; the same change applies to _executeAgainstMatcher in the real contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol",
+      "patched": "patch/src/test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol"
+    }
+  ],
+  "test": "test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "net",
+    "label": "Reverts with net: the seller is paid the full 600, not 594, so the run's check for the short payment fails and nothing is settled"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 61,
+    "title": "Fix: the seller's amount is the full payment",
+    "text": "net is now paymentAmount (line 60), so netPayment stores 600 instead of 600 minus the buyer's 6 fee. The treasury still receives the 6 as its own transfer from the buyer's 606 deposit, so the seller gets the price it listed and the buyer pays 606."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same run: the buyer deposits 606",
+      "text": "run() starts as before with the default 100 bps fee. 1,000 tokens at price 6,000 / 10,000 is 600, plus a 6 fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The token swap settles",
+      "text": "_executeTokenSwap runs on the patched controller, the path used when the seller already holds the outcome tokens."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 58,
+      "title": "The buyer's fee is 6 (unchanged)",
+      "text": "paymentAmount is 600 and tradeFee is 600 times 100 / 10,000 = 6."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 61,
+      "title": "Fix: net is the full 600",
+      "text": "The fee is no longer subtracted from the seller's proceeds: net is paymentAmount (line 60), and netPayment stores 600."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 65,
+      "title": "The seller is transferred 600",
+      "text": "The treasury got its 6 in the previous transfer. Together the two transfers spend the buyer's full 606 deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The short payment never appears",
+      "text": "The run requires netPayment to be the short 594. It is 600, so require reverts with net and the whole run is rolled back: no seller is paid less than the price."
+    }
+  ]
+}

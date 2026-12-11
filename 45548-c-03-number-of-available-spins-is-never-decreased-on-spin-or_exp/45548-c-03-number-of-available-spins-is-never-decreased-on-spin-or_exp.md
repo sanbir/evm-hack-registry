@@ -78,6 +78,59 @@ One allocated spin pays out the whole prize balance the wheel was funded with. T
 
 Decrement `extraSpins[msg.sender]` inside `spin` before the prize transfer, and do the same when a spin is fulfilled if fulfillment is a separate path.
 
+## Fix
+
+**Consume one spin in spin() before the prize is paid.** `spin` gains one line: after the
+`available > 0` check it writes `extraSpins[msg.sender] = available - 1`, then pays the prize. That
+is the only change: the storage layout, the interface and the return value (the count read before
+the spin) are as before.
+
+```diff
+     function spin() external virtual returns (uint256 available) {
+         available = getAvailableSpinsOf(msg.sender);
+         require(available > 0, "no spins");
+-        // @> VULN: the prize is paid and extraSpins is left unchanged, so the same allocation can be spent again
++        extraSpins[msg.sender] = available - 1; // FIX: consume one spin before the prize is paid
+         require(prizeToken.transfer(msg.sender, PRIZE), "prize");
+     }
+```
+
+**Why it stops the exploit.** The attack spends one granted spin five times, because the counter
+stays at 1 after each payout. With the fix the first spin takes the counter from 1 to 0 and pays 10
+PRIZE. The exploit then reads `getAvailableSpinsOf` as 0, and its own `still == ALLOCATION` check
+reverts with `not decreased` before the four extra spins (each of which would fail with `no spins`).
+The revert rolls back the run: the wheel keeps all 50 PRIZE and the attacker holds 0. Driving the
+steps one at a time, the first spin pays 10 PRIZE and the second reverts with `no spins`, leaving 40
+PRIZE in the wheel.
+
+**Provenance.** Shieldify's recommendation for C-03: "Implement a decrease in available spin count
+within the code." The team answered "Fixed" against the fixes-review commit `f39543b` of
+`GuancialeAI/guan-staking-contracts`, but that repository is not public, so the shipped code could
+not be checked. The patch implements the recommendation in this model: decrement the counter that
+`getAvailableSpinsOf` reads, inside `spin`, before the payout. The model has no separate
+fulfillment path, so that half of the finding's title needs no change here. The PoC's
+`WheelOfGuantuneFixed` control is left as is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol](patch/src/test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol);
+[test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or_patch.sol](test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_spin_drains_prize_pool` (control, original code) | PASS: one spin pays 50 PRIZE, the wheel holds 0, the counter is still 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `not decreased`; the wheel keeps 50 PRIZE, the attacker 0. Step by step: one spin pays 10 PRIZE, the second reverts with `no spins`, 40 PRIZE stay |
+| `test_patched_eachAllocatedSpinPaysOnce` (functionality) | PASS: a user granted 3 spins gets 3 prizes (30 PRIZE) and the fourth spin reverts; a new grant of 1 pays one more prize |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" lands on the prize transfer in `spin`, which in
+the patched code runs after the spin has been consumed (the via-IR build gives the storage write on
+the line above no step of its own).
+
 ## How to reproduce
 
 ```bash

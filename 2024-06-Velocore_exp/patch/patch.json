@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The attacked pool 0xe2c67a9b15e9e7ff8a9cb0dfb8fee5609923e5db is not verified on Lineascan, so the Playground bundle has no source for it and build-poc-patch.mjs cannot build an overlay. Its creator, the verified ConstantProductPoolFactory 0xbe6c6a389b82306e88d74d1692b67285a9db9a47, carries the pool's source (src/pools/constant-product/ConstantProductPool.sol); compiled with the factory's settings it reproduces the pool's deployed runtime byte for byte apart from immutables and the CBOR metadata. patch/build-runtime.py compiles the patched copy, fills in the deployed pool's immutables and writes patch/runtime/<pool>.hex, which the forge test etches.",
+  "title": "Cap the same-block escalated withdrawal fee at 100%",
+  "summary": "In `velocore__execute()` the escalated fee `effectiveFee1e9 = fee1e9 * feeMultiplier / 1e9` is now `Math.min(..., 1e9)`. The fee term `1e18 - ((1e18 - k) * effectiveFee1e9) / 1e9`, evaluated inside `unchecked`, can then no longer wrap, so a withdrawal made after a run of same-block withdrawals is charged at most a 100% fee instead of being priced as a deposit that mints LP out of nothing.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/velocores-incident-analysis",
+    "note": "Velocore's own post-mortem (https://velocorexyz.medium.com/velocore-incident-post-mortem-6197020ec3e9, Cloudflare-blocked for us; summarized by The Block and rekt.news) says the team disabled the faulty logic; no fix commit or patched pool was published. Verichains' analysis names the cause: no upper bound on feeMultiplier, so effectiveFee1e9 exceeds 1e9 and `1e18 - ((1e18 - k) * effectiveFee1e9) / 1e9` underflows inside `unchecked`. The code change that removes that cause is ours: bound the effective fee at 100% where it is computed. It also keeps the gross-up `1e9 - effectiveFee1e9` later in the function from wrapping. The missing caller check on velocore__execute (Beosin) is left as is: the attack only used it to raise feeMultiplier, which same-block withdrawals through the Vault also do."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe2c67a9b15e9e7ff8a9cb0dfb8fee5609923e5db",
+      "chainId": 59144,
+      "contractName": "ConstantProductPool",
+      "sourceFrom": "verified ConstantProductPoolFactory 0xbe6c6a389b82306e88d74d1692b67285a9db9a47 (Lineascan)",
+      "files": ["src/pools/constant-product/ConstantProductPool.sol"],
+      "runtime": "patch/runtime/0xe2c67a9b15e9e7ff8a9cb0dfb8fee5609923e5db.hex",
+      "buildScript": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/Velocore_patch.sol"
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the refinance tokenId to match the NFT already in escrow",
+  "summary": "refinanceFromLoanExecutionData() now reverts with InvalidCollateralIdError unless executionData.tokenId equals loan.nftCollateralTokenId. Offers are then validated against the NFT that really secures the new loan, so a blue-chip-only offer can no longer fund a junk-NFT loan.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/44",
+    "note": "Gondi mitigated H-04 by adding this check right after the principal/collection address check in refinanceFromLoanExecutionData (florida-contracts PR 396, commit 37ea51b; branch fix/54 in the 2024-05 Gondi mitigation review, confirmed by oakcobalt, minhquanym and bin2chen: code-423n4/2024-05-gondi-mitigation-findings issues 44, 53, 5). The fix repo is private; the URL is the public mitigation review that quotes the shipped diff. The reduced contract uses string reverts, so the custom error becomes revert(\"InvalidCollateralIdError\"), the reason its _checkValidators already uses."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35206-h-04-function-refinancefromloanexecutiondata-does-not-check.sol",
+      "patched": "patch/src/test/35206-h-04-function-refinancefromloanexecutiondata-does-not-check.sol"
+    }
+  ],
+  "test": "test/35206-h-04-function-refinancefromloanexecutiondata-does-not-check_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidCollateralIdError",
+    "label": "Reverts with InvalidCollateralIdError: the blue-chip-only offer is never filled and no 100 USDC loan is funded against junk NFT #999"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 147,
+    "title": "Fix: the spoofed tokenId is rejected",
+    "text": "Before any offer is processed, refinanceFromLoanExecutionData compares executionData.tokenId (1, the blue-chip) with loan.nftCollateralTokenId (999, the NFT in escrow). They differ, so the call reverts with InvalidCollateralIdError. The blue-chip lender's 100 USDC never moves, and the revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 263,
+      "title": "Same attack: open a loan against junk NFT #999",
+      "text": "run() starts exactly as before. The borrower opens a 100 USDC loan with junk NFT #999 as collateral; the NFT is escrowed in the loan contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "A lender posts a blue-chip-only offer",
+      "text": "The new offer requires nftCollateralTokenId == 1 (the blue-chip). It must never fund a loan secured by #999."
+    },
+    {
+      "contract": "exploit",
+      "line": 288,
+      "title": "Borrower refinances with a spoofed tokenId",
+      "text": "executionData.tokenId is set to 1 while escrow still holds #999, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 147,
+      "title": "Fix: tokenId must equal the escrowed NFT",
+      "text": "1 != 999, so refinanceFromLoanExecutionData reverts with InvalidCollateralIdError before _processOffersFromExecutionData runs. No principal is pulled from the blue-chip lender and no new loan is recorded; the revert rolls back the whole attack."
+    }
+  ]
+}

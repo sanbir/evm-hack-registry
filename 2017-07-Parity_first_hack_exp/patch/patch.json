@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let the wallet's init functions run only while it has no owners",
+  "summary": "A new `only_uninitialized` modifier (`if (m_numOwners > 0) throw;`) guards `initWallet`, `initMultiowned` and `initDaylimit`. A live wallet already has owners, so re-running initialization through the proxy now throws and the owner set, threshold and daily limit stay as they were.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4#code",
+    "note": "Parity's response to the July 19, 2017 hack was a redeployed WalletLibrary (0x863DF6BF…907b4, deployed July 20) whose only source change is this modifier on the three init functions; the patched file is byte-identical to that verified source. It is compiled here with the vulnerable library's own settings (0.4.9, 200 runs; the redeploy used 0.4.10). The same guard later failed in November 2017 because the new library itself was never initialized (m_numOwners == 0 in the library's own storage) — that is the separate 2017-11 Parity kill incident, not this bug."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "chainId": 1,
+      "contractName": "WalletLibrary",
+      "files": ["WalletLibrary.sol"]
+    }
+  ],
+  "test": "test/Parity_first_hack_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "initWallet reverts (invalid opcode, no reason string): the attacker never becomes an owner, the follow-up execute() sends nothing, and the wallet keeps its 82,189.93 ETH"
+  },
+  "fix": {
+    "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+    "file": "WalletLibrary.sol",
+    "line": 215,
+    "title": "Fix: initialization throws on a wallet that already has owners",
+    "text": "only_uninitialized reads m_numOwners from the proxy's storage. This wallet has 5 owners, so the modifier throws before initDaylimit or initMultiowned can touch the owner table, the threshold (3) or the daily limit (1 ETH)."
+  },
+  "story": [
+    {
+      "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "file": "WalletLibrary.sol",
+      "line": 219,
+      "title": "Same attack: initWallet reaches the library",
+      "text": "The attacker sends initWallet([attacker], 0, balance) to the funded Wallet proxy. Its fallback delegatecalls the calldata into WalletLibrary, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "file": "WalletLibrary.sol",
+      "line": 215,
+      "title": "Fix: the wallet already has owners",
+      "text": "only_uninitialized runs before the function body. m_numOwners in the proxy's storage is 5, so it throws. initDaylimit and initMultiowned never run."
+    },
+    {
+      "contract": "0xbec591de75b8699a3ba52f073428822d0bfc0d7e",
+      "file": "Wallet.sol",
+      "line": 429,
+      "occurrence": 2,
+      "title": "The proxy turns the failure into a revert",
+      "text": "The deployed proxy checks the delegatecall's result and hits an invalid opcode when it fails, so the whole initWallet transaction reverts. Owners, threshold (3) and daily limit (1 ETH) are unchanged."
+    },
+    {
+      "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "file": "WalletLibrary.sol",
+      "line": 233,
+      "title": "The drain call is sent anyway",
+      "text": "The attacker's second transaction, execute(attacker, 82,189.93 ETH, ''), still reaches the library through the proxy."
+    },
+    {
+      "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "file": "WalletLibrary.sol",
+      "line": 85,
+      "title": "onlyowner checks the caller",
+      "text": "execute is guarded by onlyowner, which only runs the body if isOwner(msg.sender)."
+    },
+    {
+      "contract": "0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3",
+      "file": "WalletLibrary.sol",
+      "line": 185,
+      "title": "The attacker is not an owner: nothing is sent",
+      "text": "m_ownerIndex[attacker] is still 0, so isOwner returns false and onlyowner skips execute's body. No ETH leaves the wallet; the attacker gains 0."
+    }
+  ]
+}

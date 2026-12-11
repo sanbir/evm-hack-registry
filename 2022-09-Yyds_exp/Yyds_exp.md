@@ -353,6 +353,73 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Price the cash-back from the pair's settled reserves and refuse a price set in the same block.**
+`getPriceOfUSDT()` reads the YYDS/USDT pair's `getReserves()` instead of its live `balanceOf`
+(ordered by the pair's `token0`), and reverts with `price moved this block` when those reserves
+were last written in the current block. Nothing else changes: same storage layout, same
+constructor, same external interface. The `IUniswapV2Pair` interface already in the file is
+reused, and the three withdraw functions keep calling `getPriceOfUSDT()` as before.
+
+```diff
+     function  getPriceOfUSDT() public view returns (uint256 price){
+-        uint256 balancePath1= IERC20(management(managementAddress).usdtAddress()).balanceOf(management(managementAddress).pair());
+-        uint256 balancePath2= IERC20(management(managementAddress).yydsAddress()).balanceOf(management(managementAddress).pair());
++        (uint256 reserve0, uint256 reserve1, uint32 reservesUpdatedAt)=IUniswapV2Pair(management(managementAddress).pair()).getReserves();
++        require(reservesUpdatedAt!=uint32(block.timestamp),"price moved this block");
++        (uint256 balancePath1, uint256 balancePath2)=IUniswapV2Pair(management(managementAddress).pair()).token0()==management(managementAddress).usdtAddress()?(reserve0,reserve1):(reserve1,reserve0);
+         uint256 path1Decimals=IERC20(management(managementAddress).usdtAddress()).decimals();
+         uint256 path2Decimals=IERC20(management(managementAddress).yydsAddress()).decimals();
+         price=(balancePath1/10**path1Decimals*10**18)/(balancePath2/10**path2Decimals);
+```
+
+**Why it stops the exploit.** The attack claims the cash-back from inside the flash swap, after
+the pair has sent out 1,186,470.12 USDT but before `swap()` settles. The pair's USDT balance is 1
+USDT at that moment, but its reserves are only written after the callback returns. The patched
+`getPriceOfUSDT()` therefore still returns 716.47 USDT per YYDS (the original code returned
+0.000604), and the 0.51 USDT referral entitlement pays 0.000712 YYDS instead of 844.56 YYDS.
+Without the YYDS to send back, the constant-product repayment is about 1,189,444 USDT, more than
+the 1,186,470 USDT the attacker borrowed: the USDT transfer reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction unwinds. The pair keeps its
+1,186,471.12 USDT and the pool its YYDS. Reading `getReserves()` alone would still let a real swap
+earlier in the same transaction move the price; the same-block check closes that path, so the
+payout price must have stood since an earlier block. An honest withdrawal made in a block where the
+pair has already traded reverts and succeeds in a later block.
+
+**Provenance.** Derived. SlowMist Hacked (<https://hacked.slowmist.io/>, cited below) lists the
+incident as price manipulation of `consumptionReturnPool.getPriceOfUSDT()`; no YYDS post-mortem,
+fix commit or verified fixed redeploy of `consumptionReturnPool` was found. The patch is the
+smallest change that removes the same-transaction manipulation behind remediation items 1 and 2
+above. A cumulative-price TWAP (item 1) would also resist a price held across blocks, but it needs
+stored price observations and an update path that cannot be seeded when the patched code is placed
+over the deployed contract.
+
+**Verified with Foundry.** The patched source ([patch/src/consumptionReturnPool.sol](patch/src/consumptionReturnPool.sol))
+compiles with the on-chain contract's exact settings (solc 0.6.12, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over `consumptionReturnPool`
+([patch/runtime/](patch/runtime/0x970a76aea6a0d531096b566340c0de9b027dd39d.hex)).
+[test/Yyds_patch.sol](test/Yyds_patch.sol) runs the PoC's attack (flash swap, `claim()`, repay)
+against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2022-09-Yyds_exp --match-path test/Yyds_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashSwapClaimDrainsPair` (control, original code) | PASS: 844.56 YYDS paid out of the pool, attacker nets 397,942.08 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair keeps 1,186,471.12 USDT, pool keeps its YYDS, attacker 0 USDT |
+| `test_patched_flashSwapDoesNotMovePrice` | PASS: with the pair's balance drained to 1 USDT, the original price falls to 0.000604; the patched price stays 716.47 |
+| `test_patched_honestClaimPaysFairPrice` (functionality) | PASS: a `claim()` outside a flash swap pays the 0.51 USDT entitlement as 0.000712 YYDS (= 0.51 / 716.47) |
+| `test_patched_refusesPriceSetThisBlock` | PASS: after a 100,000 USDT donation plus `sync()` in the same block, `getPriceOfUSDT()` and the withdrawal revert with `price moved this block`; one block later the price is the settled reserve ratio |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `getReserves()` read in
+`getPriceOfUSDT()`, where the flash-drained pair still prices YYDS at 716.47 USDT.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -313,6 +313,59 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Compute the batch total with SafeMath.mul.** `batchTransfer()` now computes `amount` as
+`uint256(cnt).mul(_value)` instead of the bare `uint256(cnt) * _value`, using the `SafeMath`
+library the contract already declares (`using SafeMath for uint256`) and uses for every other
+operation. This is remediation item 1 above and nothing more: one line changes, no storage
+layout, constructor or interface change.
+
+```diff
+   function batchTransfer(address[] _receivers, uint256 _value) public whenNotPaused returns (bool) {
+     uint cnt = _receivers.length;
+-    uint256 amount = uint256(cnt) * _value;
++    uint256 amount = uint256(cnt).mul(_value);
+     require(cnt > 0 && cnt <= 20);
+     require(_value > 0 && balances[msg.sender] >= amount);
+```
+
+**Why it stops the exploit.** The attack needs `amount` to wrap to `0` so the balance check and the
+debit are free. `SafeMath.mul` computes the same wrapped product `2 × 2^255 → 0`, then asserts
+`c / a == b`; `0 / 2 = 0` is not `2^255`, so the assert fails and the whole call reverts (on
+Solidity 0.4.19 a failed `assert` is the invalid opcode, with no revert data). No receiver is
+credited: both attacker balances stay at 0 BEC and `totalSupply` is unchanged. Honest batches,
+where `cnt × _value` fits in a `uint256`, compute exactly the same total as before.
+
+**Provenance.** PeckShield's batchOverflow disclosure
+([CVE-2018-10299](https://peckshield.medium.com/alert-new-batchoverflow-bug-in-multiple-erc20-smart-contracts-cve-2018-10299-511067db6536))
+names the cause: the unchecked product `cnt * _value` in `batchTransfer()`. The response to the
+incident was operational (OKEx and other exchanges suspended BEC withdrawals and trading); no fixed
+redeploy of `BecToken` was found, so the code fix is ours: the one bare multiplication goes
+through the `SafeMath.mul` that was already in the file.
+
+**Verified with Foundry.** The patched source ([patch/src/BecToken.sol](patch/src/BecToken.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.4.19, optimizer off) and etched
+over the live `BecToken` at the fork block
+([patch/runtime/](patch/runtime/0xc5d105e63711398af9bbff092d4b6769c82f793d.hex)).
+[test/BEC_patch.sol](test/BEC_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2018-04-BEC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overflowMintsFromNothing` (control, original code) | PASS: each attacker goes from 0 to `2^255` wei of BEC (≈ 5.79 × 10^58 BEC) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `batchTransfer([a1, a2], 2^255)` reverts with no data; both attackers stay at 0 BEC, `totalSupply` unchanged |
+| `test_patched_batchTransferStillWorks` (airdrop still works) | PASS: a 3-receiver batch of 100 BEC debits the sender 300 and credits each receiver 100; a batch larger than the balance still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `batchTransfer()`. "Go to the fix" stops on the checked
+multiplication; the walkthrough follows it into `SafeMath.mul`, where the assert fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,25 @@
+--- a/Hoppy.sol
++++ b/Hoppy.sol
+@@ -242,20 +242,8 @@
+                 taxAmount = amount.mul((_buyCount>_reduceSellTaxAt)?_finalSellTax:_initialSellTax).div(100);
+             }
+ 
+-            uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore) {
+-                if (block.number > lastSellBlock) {
+-                    sellCount = 0;
+-                }
+-                require(sellCount < 3, "Only 3 sells per block!");
+-                swapTokensForEth(min(amount, min(contractTokenBalance, _maxTaxSwap)));
+-                uint256 contractETHBalance = address(this).balance;
+-                if (contractETHBalance > 0) {
+-                    sendETHToFee(address(this).balance);
+-                }
+-                sellCount++;
+-                lastSellBlock = block.number;
+-            }
++            // No automatic swap of the contract's fee tokens inside a transfer: it let any
++            // seller time a dump into this pair. The tax wallet sells them with manualSwap().
+         }
+ 
+         if(taxAmount>0){

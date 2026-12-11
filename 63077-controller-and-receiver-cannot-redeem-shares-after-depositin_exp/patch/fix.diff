@@ -1,0 +1,15 @@
+--- a/test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol
++++ b/test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol
+@@ -220,9 +220,9 @@
+         asset.transferFrom(msg.sender, address(this), assets);
+         shares = assets; // 1:1 price-per-share
+ 
+-        // ── VERBATIM audited call-site: cost-basis state credited to the
+-        //    controller (msg.sender), shares minted to `receiver`. ──────────────
+-        strategy.handleOperation(msg.sender, receiver, assets, shares, ISuperVaultStrategy.Operation.Deposit); // @> state keyed to controller(msg.sender), not the share receiver
++        // ── FIX (Superform fadd7ac): cost-basis state credited to the
++        //    `receiver`, the same account the shares are minted to. ───────────
++        strategy.handleOperation(receiver, receiver, assets, shares, ISuperVaultStrategy.Operation.Deposit); // FIX: state keyed to the share receiver
+         _mint(receiver, shares);
+     }
+ 

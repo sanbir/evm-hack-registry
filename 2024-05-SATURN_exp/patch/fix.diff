@@ -1,0 +1,28 @@
+--- a/contracts/Saturn.sol
++++ b/contracts/Saturn.sol
+@@ -263,22 +263,10 @@
+                     super._transfer(from, tokenReciever, _txFee);
+                 }
+             }
+-
+-            if (to == uniswapV2Pair) {
+-                // record disabled block overflow number
+-                _processBlockOverflow();
+ 
+-                uint256 lpb = balanceOf(uniswapV2Pair);
+-                if (lpb >= _overFlowBurnAmount()) {
+-                    uint256 amountToBurn = amount.mul(burnRate).div(commonDiv);
+-                    uint256 _burnAmount = lpb > amountToBurn ? amountToBurn : 0;// times burn
+-                    uint256 _blockAmount = _blockRemaindBurnAmount(_burnAmount);
+-                    if (_blockAmount > 0 && !swapIng && automatedMarketMakerPairs[to]) {
+-                        autoLiquidityPairTokens(_blockAmount);
+-                        blockBurnSwitch[block.number] += _blockAmount;
+-                    }
+-                }
+-            }
++            // FIX: removed the "AutoNukeLP" sell burn. A transfer into the pair no longer calls
++            // autoLiquidityPairTokens(), which burned SATURN out of the pair's own balance and
++            // sync()ed it: the pair's reserves now change only through its own swap/mint/burn.
+         }
+         super._transfer(from, to, amount);
+     }

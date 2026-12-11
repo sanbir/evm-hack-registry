@@ -1,0 +1,38 @@
+--- a/test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol
++++ b/test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol
+@@ -84,23 +84,30 @@
+     }
+ }
+ 
+-/// @notice Vulnerable Voter: poke() is missing the onlyNewEpoch(_tokenId) guard.
++/// @notice Patched Voter: poke() carries the onlyNewEpoch(_tokenId) guard.
+ contract Voter {
+     FluxToken public flux;
++    uint256 internal constant DURATION = 2 weeks; // FIX: epoch length, as in Voter.sol
++    mapping(uint256 => uint256) public lastVoted; // FIX: when each token last accrued
+ 
+     constructor(FluxToken _flux) {
+         flux = _flux;
+     }
+ 
+-    // @> VULN: missing `onlyNewEpoch(_tokenId)` — nothing stops this being
+-    //          called any number of times within a single transaction.
+-    function poke(uint256 _tokenId) public {
++    // FIX: Voter.sol's own modifier, verbatim: one accrual per token per epoch.
++    modifier onlyNewEpoch(uint256 _tokenId) {
++        // Ensure new epoch since last vote
++        require((block.timestamp / DURATION) * DURATION > lastVoted[_tokenId], "TOKEN_ALREADY_VOTED_THIS_EPOCH");
++        _;
++    }
++
++    function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) {
+         _vote(_tokenId);
+     }
+-    // FIX: function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) { _vote(_tokenId); }
+ 
+     function _vote(uint256 _tokenId) internal {
+         flux.accrueFlux(_tokenId);
++        lastVoted[_tokenId] = block.timestamp; // FIX: as Voter._vote does
+     }
+ }
+ 

@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price OMPX against the circulating supply, not the unsold inventory",
+  "summary": "`getBuyBackPrice()` now divides the ETH reserve by `totalSupply() - token.balanceOf(this)`: tokens still sitting in the contract's own unsold inventory no longer dilute the price. Buying that inventory then works like minting: the buyer's tokens join the supply that shares the reserve, so selling them straight back always returns less than was paid.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or redeploy exists: the DeFiHackLabs entry (20240816 OMPx Contract - FlashLoan) lists the analysis as 'Pending' and the 2018 contract was never upgraded. The fix is ours: a one-line change of the divisor in getBuyBackPrice(). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x09a80172ed7335660327cd664876b5df6fe06108",
+      "chainId": 1,
+      "contractName": "OMPxContract",
+      "files": [
+        "OMPxContract.sol"
+      ]
+    }
+  ],
+  "test": "test/OMPxContract_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first purchase(): the honest price is above the attacker's 1e13 limit, OMPxContract keeps its ETH"
+  },
+  "fix": {
+    "contract": "0x09a80172ed7335660327cd664876b5df6fe06108",
+    "file": "OMPxContract.sol",
+    "line": 352,
+    "title": "Fix: the reserve is shared only by tokens in circulation",
+    "text": "getBuyBackPrice() divides the reserve by the circulating supply (total supply minus the contract's own unsold OMPX). The vulnerable code divided by the total supply, so the 1.8M OMPX inventory counted as if it already held a share of the reserve; buying it and selling it back returned part of the buyer's own payment plus that share. Priced per circulating token, the same reserve gives a purchase quote about 4.8x higher."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: flash-loan 100 WETH from Balancer",
+      "text": "AttackerC.attack() borrows 100 WETH from the Balancer Vault exactly as in the vulnerable run. Nothing about the loan is patched."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Unwrap the loan to native ETH",
+      "text": "receiveFlashLoan() calls WETH.withdraw(100 ether) to get the ETH it will push through purchase()."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "purchase() the entire OMPX inventory, limit 1e13 wei/OMPX",
+      "text": "purchase{value: 100 ether}(balanceOf(OMPxContract), 1e13) asks for all 1,799,614 OMPX the contract holds, accepting at most 1e13 wei per token: the limit the attacker picked because the vulnerable quote was about 3.76e12."
+    },
+    {
+      "contract": "0x09a80172ed7335660327cd664876b5df6fe06108",
+      "file": "OMPxContract.sol",
+      "line": 352,
+      "title": "Fix: price per circulating token",
+      "text": "getBuyBackPrice() now divides the ~5.6955 ETH reserve by the 469,709 OMPX in circulation instead of all 2,269,323 OMPX: the 1,799,614 OMPX still held by the contract are not owned by anyone and get no share. The base price is about 1.2124e13 wei per OMPX instead of 2.51e12."
+    },
+    {
+      "contract": "0x09a80172ed7335660327cd664876b5df6fe06108",
+      "file": "OMPxContract.sol",
+      "line": 366,
+      "title": "The purchase quote is 1.5x that",
+      "text": "getPurchasePrice() applies the 150/100 coefficient for this size: 18,186,634,454,733 wei (about 1.82e13) per OMPX. Buying the inventory at that price costs about 32.73 ETH, more than its share of the reserve after the sale is worth.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x09a80172ed7335660327cd664876b5df6fe06108",
+      "file": "OMPxContract.sol",
+      "line": 384,
+      "title": "The attack reverts",
+      "text": "require(currentPrice <= maxPrice) fails: 1.82e13 is above the attacker's 1e13 limit. The revert unwinds the flash loan and the whole transaction; OMPxContract keeps its 5.6955 ETH. A higher limit would not help: in the forge test the same round trip at the new quote loses 5.14 ETH per round."
+    }
+  ]
+}

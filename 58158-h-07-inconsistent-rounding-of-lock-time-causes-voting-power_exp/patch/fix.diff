@@ -1,0 +1,11 @@
+--- a/test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol
++++ b/test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol
+@@ -123,7 +123,7 @@
+         _owner[_from] = address(0);
+         _slope[_from] = 0;
+ 
+-        rawEnd = block.timestamp + MAXTIME; // @> VULN: split does not round the new end down to the week
++        rawEnd = ((block.timestamp + MAXTIME) / WEEK) * WEEK; // FIX: round down to the week, as create_lock does
+         L.end = rawEnd;
+ 
+         L.amount = value - splitAmount;

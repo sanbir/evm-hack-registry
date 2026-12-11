@@ -370,6 +370,64 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Remove `recoverLevOwnership()` so the LEV mint key can never leave MasterChef.** The patched
+`MasterChef` drops the one function that could move `LEVToken`'s ownership, and with it the
+unlimited `mint()` key, to another address. `LEVToken`'s owner then stays `MasterChef` for good, so
+LEV can only be minted by `MasterChef`'s own reward emission (`updatePool()`). Nothing else changes:
+no storage layout change, no constructor change, every other function keeps its selector.
+
+```diff
+         return pendingLEV * poolBUSDBalance / totalPendingLEV;
+     }
+-
+-    // owner of masterchef can recover ownership in order to change how LEV is minted
+-    function recoverLevOwnership() external onlyOwner {
+-        lev.transferOwnership(msg.sender);
+-    }
+ }
+```
+
+**Why it stops the exploit.** The attack still runs its first half unchanged: with the leaked Deployer
+key it executes the queued timelock operation and becomes `MasterChef`'s owner. The next step,
+`recoverLevOwnership()`, now hits no function (no matching selector, no fallback) and reverts with
+empty data. `LEVToken`'s owner is still `MasterChef`, so the attacker's direct `mint(attacker, 1e26)`
+reverts with `Ownable: caller is not the owner`. No LEV is minted: the supply stays 16,398,829.70 LEV
+instead of jumping to 116,398,829.70 LEV.
+
+**Provenance.** The root cause was operational: the Deployer key, which holds the timelock's
+proposer/executor roles, was published on GitHub ([rekt.news](https://rekt.news/levyathan-rekt/); the
+official post-mortem linked above returned HTTP 403 when we checked). Levyathan shipped no code fix.
+This patch is ours. It is the first option of remediation item 3 above (delete the escape hatch) and
+matches the PancakeSwap `MasterChef` this contract is forked from, which has no such function. It
+does not make a leaked governance key harmless: an owner of `MasterChef` can still raise reward
+emission with `updateMultiplier()`, which only key custody (remediation item 1) or a supply cap
+(item 2) bounds. We did not add a cap because Levyathan never published a maximum LEV supply to
+base one on. The separate `emergencyWithdraw()` bug is not part of this attack and is left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/staking/MasterChef.sol](patch/src/contracts/staking/MasterChef.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `MasterChef` at the fork block
+([patch/runtime/](patch/runtime/0xa3fdf7f376f4bfd38d7c4a5cf8aab4de68792fd4.hex)).
+[test/Levyathan_patch.sol](test/Levyathan_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-07-Levyathan_exp --match-path test/Levyathan_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintsUnlimitedLev` (control, original code) | PASS: LEV owner becomes the attacker; supply 16,398,829.70 → 116,398,829.70 LEV; attacker holds 100,000,000 LEV |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `recoverLevOwnership()` reverts (empty data), `mint()` reverts with `Ownable: caller is not the owner`; LEV owner stays `MasterChef`, supply unchanged, attacker holds 0 LEV |
+| `test_patched_governanceAndRewardMintingStillWork` (functionality) | PASS: the timelock still runs `updateMultiplier()`, `MasterChef` can still mint LEV rewards, `poolLength()` and `emergencyWithdraw()` still work |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MasterChef`. "Go to the fix" jumps to the moment the
+`recoverLevOwnership()` call finds no function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

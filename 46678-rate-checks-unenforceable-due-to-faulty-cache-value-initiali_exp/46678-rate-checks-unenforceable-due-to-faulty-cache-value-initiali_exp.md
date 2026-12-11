@@ -70,6 +70,57 @@ flowchart TD
 
 The LP loses 1,000 BASE on an order the vault cannot pay. The control, which starts the cache at 0, reverts and the deposit stays with the LP.
 
+## Fix
+
+**Stop seeding the rate cache with the requested rates.** `allocateOrder()` no longer copies
+`tokenRatesRequested` into `tokenToRate` before it reads the vault, so every cache entry starts
+at 0 and holds only the rate the vault will pay. Nothing else changes: the storage layout and the
+external interface are the same. This is the fix Royco shipped
+([commit 2129be28](https://github.com/roycoprotocol/royco/commit/2129be28f7e1e3b5ef67c57db66d2cc3ad713be8)).
+
+```diff
+     function allocateOrder(Order calldata order, bytes32[] calldata campaignIds, uint256 quantity) external {
+-        for (uint256 i; i < order.tokenRatesRequested.length; ++i) {
+-            tokenToRate[order.tokensRequested[i]] = order.tokenRatesRequested[i]; // @> VULN: cache starts at the requested rate, so the check below cannot fail
+-            // FIX: delete this loop so every tokenToRate entry starts at 0
+-        }
+         for (uint256 i = 0; i < campaignIds.length; ++i) {
+             uint256 rate = IVault(order.targetVault).previewRateAfterDeposit(campaignIds[i], quantity);
+             tokenToRate[order.tokensRequested[i]] += rate;
+```
+
+**Why it stops the exploit.** The attack relies on the check comparing the requested rate with
+itself. With the seeding loop gone, `tokenToRate[REAL]` is 0 plus the vault's preview rate of 0,
+so the check `tokenRatesRequested > tokenToRate` is `100 > 0` and `allocateOrder` reverts with
+`OrderConditionsNotMet` before `transferFrom`. The order is not filled and the allocator takes 0
+BASE instead of 1,000. When the vault's rate meets the request, the order still fills.
+
+**Provenance.** Cantina's recommendation was to delete the first loop so all `tokenToRate`
+values start at zero; Royco's commit 2129be28 ("Fixed Faulty Cache Issue") removes exactly that
+loop and nothing else. The patch removes the same loop from this PoC's `VaultOrderbook`, which
+moves the rest of the file up by four lines.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol](patch/src/test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol);
+[test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali_patch.sol](test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_seeded_cache_takes_lp_deposit` (control, original code) | PASS: the allocator receives the LP's 1,000 BASE, the LP gets 0 REAL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OrderConditionsNotMet`; replayed step by step, the LP keeps 1,000 BASE and the order is not filled |
+| `test_patched_orderFilledWhenVaultMeetsRequestedRate` (functionality) | PASS: with a vault rate of 100 the 1,000 BASE order fills and the cache is cleared |
+| `test_patched_rateCheckBoundary` (functionality) | PASS: a vault rate 1 wei below the request reverts, 1 wei above it fills |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed order book. "Go to the fix" stops on the `OrderConditionsNotMet`
+revert that the check can now reach.
+
 ## How to reproduce
 
 ```bash

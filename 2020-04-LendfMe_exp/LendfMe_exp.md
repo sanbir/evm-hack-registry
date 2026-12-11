@@ -373,6 +373,93 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Lock supply, withdraw, borrow, repay and liquidate against re-entry.** `MoneyMarket` gets a
+`nonReentrant` modifier, and the five entry points that move tokens (`supply`, `withdraw`,
+`borrow`, `repayBorrow`, `liquidateBorrow`) carry it. The lock is one `bool` declared after every
+existing state variable, so it packs into the free bytes of `paused`'s slot: no existing slot
+moves, and the external interface is unchanged. The CEI-violating function bodies are left as
+they are.
+
+```diff
+-    function supply(address asset, uint amount) public returns (uint) {
++    function supply(address asset, uint amount) public nonReentrant returns (uint) {
+...
+-    function withdraw(address asset, uint requestedAmount) public returns (uint) {
++    function withdraw(address asset, uint requestedAmount) public nonReentrant returns (uint) {
+...
+-    function repayBorrow(address asset, uint amount) public returns (uint) {
++    function repayBorrow(address asset, uint amount) public nonReentrant returns (uint) {
+...
+-    function liquidateBorrow(address targetAccount, address assetBorrow, address assetCollateral, uint requestedAmountClose) public returns (uint) {
++    function liquidateBorrow(address targetAccount, address assetBorrow, address assetCollateral, uint requestedAmountClose) public nonReentrant returns (uint) {
+...
+-    function borrow(address asset, uint amount) public returns (uint) {
++    function borrow(address asset, uint amount) public nonReentrant returns (uint) {
+...
+         return uint(Error.NO_ERROR); // success
++    }
++
++    /**
++      * @dev re-entrancy lock for the token-moving entry points (packs into the free bytes of `paused`'s slot)
++      */
++    bool internal reentrancyLock;
++
++    modifier nonReentrant() {
++        require(!reentrancyLock, "re-entered");
++        reentrancyLock = true;
++        _;
++        reentrancyLock = false;
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack needs `withdraw()` to run inside `supply(1)`, between
+`doTransferIn` (where imBTC calls the attacker's `tokensToSend` hook) and the stale
+`balance.principal = localResults.userSupplyUpdated` write. With the fix, `supply(1)` holds the
+lock for its whole body, so the nested `withdraw(imBTC, max)` fails `require(!reentrancyLock,
+"re-entered")`. The revert unwinds through the hook, imBTC's `transferFrom` and `supply(1)`, and the
+attack transaction reverts with `re-entered`. Nothing is paid out early, so there is no withdrawal
+for the stale write to erase: MoneyMarket keeps all 29,134,710,218 imBTC units and the exploit is
+left with its 21,595-unit seed and a zero supply balance. Ordinary calls are unaffected because each
+one releases the lock when it returns.
+
+**Provenance.** PeckShield's analysis (linked below) names the cause: imBTC's ERC777
+`tokensToSend` hook re-enters a MoneyMarket that has no re-entrancy guard and writes balances
+after the token transfer. dForce did not ship a code fix for this contract: per its
+[Lendf.Me Update and Action Plan](https://medium.com/dforcenet/lendf-me-update-and-action-plan-5fb2b44d7bdb)
+the Lendf.Me contract stayed disabled and was deprecated. The Remediation section above says a
+`nonReentrant` mutex "is what dForce ultimately added"; no fixed MoneyMarket redeploy or fix
+commit confirming that was found. The patch here is ours: the re-entrancy lock that Compound v2 (the
+successor of the Compound v1 code this contract forks) puts on its token-moving entry points, with
+Compound's `re-entered` message. Remediation item 1 (writing balances before the transfer) was not
+used on its own because `supply()` returns an error code, without reverting, when `doTransferIn`
+fails; writing `principal` first would credit a deposit that never arrived.
+
+**Verified with Foundry.** The patched source ([patch/src/MoneyMarket.sol](patch/src/MoneyMarket.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.4.24, optimizer 200 runs) and
+etched over the live `MoneyMarket` at the fork block
+([patch/runtime/](patch/runtime/0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea.hex)).
+[test/LendfMe_patch.sol](test/LendfMe_patch.sol) runs the Playground's exploit
+(`LendfMeExploitV2` from [test/LendfMe_clean.sol](test/LendfMe_clean.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2020-04-LendfMe_exp --match-path test/LendfMe_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_doubleWithdraw` (control, original code) | PASS: attacker 21,595 → 43,189 imBTC units, MoneyMarket loses 21,594 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `re-entered`; MoneyMarket stays at 29,134,710,218 units, the exploit keeps its 21,595 seed, supply balance 0 |
+| `test_patched_supplyAndWithdrawStillWork` (functionality) | PASS: an honest user supplies 21,594 + 1, `principal` = 21,595, `withdraw(max)` returns exactly 21,595; `paused` still reads false |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the guarded `MoneyMarket`. "Go to the fix" jumps to the `require` in
+`nonReentrant` where the nested `withdraw()` is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

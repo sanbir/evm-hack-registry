@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the royalty from the price only when it was transferred",
+  "summary": "`handleRoyalties` now does `if (sent) price -= royalty;` instead of an unconditional `price -= royalty`. When the collection owner has renounced and `_currencyTransfer` refuses the zero receiver, the price stays whole, so the seller gets the full 1,000 SALE and nothing is left in the auction.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-10-18-Onemind.md",
+    "note": "Zokyo recommended not subtracting the fee when it was not transferred to the zero address. The re-audit comment records the shipped fix: the paid royalty amount is subtracted from the price only after a successful royalty transfer, and _currencyTransfer was corrected to return false when nothing was sent. Onemind's source is not public, so the patch applies the described change to this PoC's handleRoyalties in place (one line); this PoC's _currencyTransfer already returns false for the zero receiver. The PoC file's own PlatformAuctionFixed is left unchanged. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57636-royalties-might-get-stuck-on-the-contract-zokyo-none-onemind.sol",
+      "patched": "patch/src/test/57636-royalties-might-get-stuck-on-the-contract-zokyo-none-onemind.sol"
+    }
+  ],
+  "test": "test/57636-royalties-might-get-stuck-on-the-contract-zokyo-none-onemind_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "seller",
+    "label": "Reverts with seller: the seller is paid the full 1,000 SALE instead of 900, so the run's check fails and 0 SALE stays in the auction"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 85,
+    "title": "Fix: the unsent royalty is not subtracted",
+    "text": "_currencyTransfer returned false for the zero receiver, so sent is false and price stays 1,000 SALE. The 100 SALE royalty that nobody received is no longer taken out of the seller's proceeds."
+  },
+  "story": [
+    { "contract": "exploit", "line": 163, "title": "Same run: collection owner renounces", "text": "collectionOwner becomes the zero address, so the royalty receiver is zero, as before." },
+    { "contract": "exploit", "line": 165, "title": "Settle the 1,000 SALE sale", "text": "settle pulls 1,000 SALE into the auction and calls handleRoyalties." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 74, "title": "Royalty transfer to address(0) returns false", "text": "_currencyTransfer refuses the zero receiver and sends nothing (unchanged)." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 85, "title": "Fix: price is reduced only if the royalty was sent", "text": "sent is false, so the 100 SALE royalty is not subtracted." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 86, "title": "Proceeds stay 1,000 SALE", "text": "lastProceeds is the full price, and settle transfers all 1,000 SALE to the seller." },
+    { "contract": "exploit", "line": 169, "title": "Seller received 1,000 SALE", "text": "The seller is paid in full and the auction holds 0 SALE." },
+    { "contract": "exploit", "line": 173, "title": "The short payout never happens", "text": "The run requires the seller to have got only 900 SALE. It got 1,000, so require reverts with seller and the whole run is rolled back." }
+  ]
+}

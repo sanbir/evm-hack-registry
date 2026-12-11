@@ -1,0 +1,10 @@
+--- a/ElevenNeverSellVault.sol
++++ b/ElevenNeverSellVault.sol
+@@ -1126,6 +1126,7 @@
+     
+     function emergencyBurn() public {
+         uint balan = balanceOf(msg.sender);
++        _burn(msg.sender, balan); // FIX: burn the shares being paid out, as withdraw() does
+         uint avai = available();
+         if(avai<balan) IMasterMind(mastermind).withdraw(nrvPid, (balan.sub(avai)));
+         token.safeTransfer(msg.sender, balan);

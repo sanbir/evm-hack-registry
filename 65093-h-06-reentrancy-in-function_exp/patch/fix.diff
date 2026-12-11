@@ -1,0 +1,23 @@
+--- a/test/65093-h-06-reentrancy-in-function.sol
++++ b/test/65093-h-06-reentrancy-in-function.sol
+@@ -116,16 +116,16 @@
+                 // FIX: CEI + nonReentrant on stake/join; or pull pattern; re-check !bootstrapped after transfer
+                 require(success, "xfer");
+             }
+-
+-            // interaction must be performed after checks and changes
+-            // withdrawWithConfirm — even if bootstrapped flipped during reentrancy
++        }
++        // FIX: stake() may have bootstrapped the subnet during the refund above, so check again
++        if (!bootstrapped) { // FIX: withdrawWithConfirm + refund only while still not bootstrapped
+             totalConfirmedCollateral -= amount > totalConfirmedCollateral ? totalConfirmedCollateral : amount;
+             collateral[msg.sender] = 0;
+             (bool ok, ) = payable(msg.sender).call{value: amount}("");
+             require(ok, "refund");
+             return;
+         }
+-        // Normal bootstrapped leave: only queue withdraw, no immediate refund
++        // Bootstrapped, before this call or during the refund above: only queue withdraw, no immediate refund
+         collateral[msg.sender] = 0;
+     }
+ 

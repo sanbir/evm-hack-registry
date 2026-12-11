@@ -1,0 +1,22 @@
+--- a/test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol
++++ b/test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol
+@@ -99,8 +99,8 @@
+         returns (bytes memory adapterParams, uint256 gasAmount)
+     {
+         uint256 GAS_FOR_RELAY = 100000;
+-        gasAmount = GAS_FOR_RELAY + _dstGasForCall; // @> VULN: no minimum on _dstGasForCall — user can underfund destination gas
+-        // FIX: require(_dstGasForCall >= MIN_DST_GAS); and/or cap executor gas
++        require(_dstGasForCall >= MIN_DST_GAS_FOR_CALL, "dst gas too low"); // FIX: floor on the user-supplied destination gas
++        gasAmount = GAS_FOR_RELAY + _dstGasForCall; // now always >= 300_000
+         adapterParams = abi.encodePacked(PT_SEND_AND_CALL, gasAmount);
+     }
+ 
+@@ -119,6 +119,8 @@
+         uint256 GAS_FOR_RELAY = 100000;
+         return GAS_FOR_RELAY + _dstGasForCall;
+     }
++
++    uint256 public constant MIN_DST_GAS_FOR_CALL = 200_000; // FIX: LayerZero's 200k default, on top of GAS_FOR_RELAY
+ }
+ 
+ contract Exploit {

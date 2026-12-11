@@ -1,0 +1,26 @@
+--- a/AnyswapV4Router.sol
++++ b/AnyswapV4Router.sol
+@@ -265,6 +265,7 @@
+         bytes32 s,
+         uint toChainID
+     ) external {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(token).underlying();
+         IERC20(_underlying).permit(from, address(this), amount, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, token, amount);
+@@ -391,6 +392,7 @@
+         bytes32 s,
+         uint toChainID
+     ) external virtual ensure(deadline) {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(path[0]).underlying();
+         IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);
+@@ -485,6 +487,7 @@
+         bytes32 s,
+         uint toChainID
+     ) external virtual ensure(deadline) {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(path[0]).underlying();
+         IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);

@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Never allocate the cycle's rewards again to a gauge already paid in that cycle",
+  "summary": "`_distributeRewardToGauge` now records the cycle in which a gauge was paid (`paidCycleEnd`), and `_recalculateAllocations` skips those gauges and splits what is left only among the unpaid ones. A repeat `distributeRewards` for gauge A still recalculates, but A gets no new claim and B keeps its full 50.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group (H-15) recommends to prevent re-distribution for the same gauge, without sample code. The report link no longer resolves in pashov/audits (the later Regnum Aurum reviews there do not cover GaugeRewardsDistributor) and the protocol's repository (RegnumAurumAcquisitionCorp/contracts) is private, so no fix commit could be checked. The implementation is ours: a per-gauge 'paid in cycle' marker, appended after the last state variable, and a recalculation that skips paid gauges. Skipping alone is not enough: dividing by all gauges would still shrink B's claim to 25 and strand 25, so the remaining balance is divided by the unpaid count."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66177-h-15-malicious-users-can-distribute-more-rewards-to-the-same.sol",
+      "patched": "patch/src/test/66177-h-15-malicious-users-can-distribute-more-rewards-to-the-same.sol"
+    }
+  ],
+  "test": "test/66177-h-15-malicious-users-can-distribute-more-rewards-to-the-same_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "A got 75",
+    "label": "Reverts with A got 75: gauge A is paid its 50 once, the repeat call pays nothing, gauge B keeps its 50"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 108,
+    "occurrence": 3,
+    "title": "Fix: the recalculation skips the gauge that was already paid",
+    "text": "The repeat distributeRewards for gauge A still sees a zero claim and a live cycle balance, so _recalculateAllocations runs. paidCycleEnd shows A was paid in this cycle, so A is skipped and keeps a zero claim. The remaining 50 RAAC is divided among the one unpaid gauge, B, so B's claim stays 50 instead of being cut to 25."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: the distributor holds 100 RAAC",
+      "text": "run() mints 100 RAAC to the distributor and registers gauges A and B, exactly as before. A fair split is 50 each."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The first call starts the cycle and pays A",
+      "text": "The cycle snapshot sets both claims to 50. A's claim is not zero, so the call pays A its 50."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 116,
+      "title": "The payment is recorded for this cycle",
+      "text": "Next to clearing pendingAllocations, the patched code stores the cycle's end in paidCycleEnd[RAAC][A]. A zero claim is no longer ambiguous: the distributor knows A was paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "distributeRewards is called for A again",
+      "text": "pending A is 0 and distributionCycleBalance is still 100, so the branch that recalculates still runs."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "occurrence": 3,
+      "title": "Fix: A is skipped, B keeps its 50",
+      "text": "A was paid in this cycle, so the loop skips it. Only B is unpaid, so the remaining 50 RAAC is B's whole claim. A's share stays 0 and the call pays nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Gauge B is paid its full 50",
+      "text": "B's claim was never rewritten, so B receives 50. The distributor is empty and the cycle was paid 50 and 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The run's check fails: A holds 50, not 75",
+      "text": "run() requires gauge A to hold 75 RAAC. It holds 50, so the require reverts with A got 75 and the whole run is rolled back."
+    }
+  ]
+}

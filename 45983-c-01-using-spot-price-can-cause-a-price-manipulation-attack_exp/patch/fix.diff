@@ -1,0 +1,11 @@
+--- a/test/45983-c-01-using-spot-price-can-cause-a-price-manipulation-attack.sol
++++ b/test/45983-c-01-using-spot-price-can-cause-a-price-manipulation-attack.sol
+@@ -74,7 +74,7 @@
+             // FIX: read the stored timepoint, not the spot that this transaction just wrote
+             sqrtPriceX96 = pool.twap();
+         } else {
+-            (sqrtPriceX96,,,,,) = pool.globalState(); // @> VULN: spot sqrt price from globalState
++            sqrtPriceX96 = pool.twap(); // FIX: Algebra timepoint (TWAP), not the globalState spot
+         }
+         lastSqrt = sqrtPriceX96;
+     }

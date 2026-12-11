@@ -1,0 +1,20 @@
+--- a/MBC.sol
++++ b/MBC.sol
+@@ -1257,6 +1257,7 @@
+ 	
+ 
+     function swapAndLiquifyStepv1() public {
++        require(_tokenOwner == msg.sender); // FIX: only the token owner may add the fee balances as liquidity
+         uint256 ethBalance = ETH.balanceOf(address(this));
+         uint256 tokenBalance = balanceOf(address(this));
+         addLiquidityUsdt(tokenBalance, ethBalance);
+--- a/ZZSH.sol
++++ b/ZZSH.sol
+@@ -1228,6 +1228,7 @@
+ 	
+ 
+     function swapAndLiquifyStepv1() public {
++        require(_tokenOwner == msg.sender); // FIX: only the token owner may add the fee balances as liquidity
+         uint256 ethBalance = USDT.balanceOf(address(this));
+         uint256 tokenBalance = balanceOf(address(this));
+         addLiquidityUsdt(tokenBalance, ethBalance);

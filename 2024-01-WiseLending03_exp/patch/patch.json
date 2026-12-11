@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the lending share price at its maximum possible interest growth",
+  "summary": "After every pool action `_compareSharePrice()` now also reverts with `SharePriceIncreasedTooMuch()` when the lending share price exceeds `_getCurrentSharePriceMax()` (1.0 plus 10 per year since the pool's `initialTimeStamp`). The rounding donations can no longer pump one share from 2 to 36e18 underlying, so the inflated-collateral borrows and the cash-out never happen.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/wise-foundation/lending-audit/commit/b17ccd1e3f7e2215615d6f9c196a43ae2b6b0c55",
+    "note": "Wise Lending's post-exploit commit (29 Jan 2024) added `initialTimeStamp` to `TimestampsPoolEntry` (set in `createPool`), `RESTRICTION_FACTOR`, `_getCurrentSharePriceMax()` and the `SharePriceIncreasedTooMuch` cap in `_compareSharePrices()`; the same code is in the Code4rena 2024-02 Wise Lending scope. We adopt only the lending-share cap, verbatim; the commit's matching borrow-share cap and its unrelated refactors are left out. Pools created before the fix (like this LPT pool) read `initialTimeStamp` = 0, so in the etched run the cap is counted from 1970: 543.17 underlying per share at the fork block, still about 1e17 times below the 36e18 underlying per share the attack needs. The protocol's later GHOST_AMOUNT dead shares (commit 7482c9fd1a) only apply to newly created pools and are not part of this patch. The upstream comment says '500% apr' but RESTRICTION_FACTOR = 10 caps growth at 10 per year; the code is kept as shipped."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x37e49bf3749513a02fa535f0cbc383796e8107e4",
+      "chainId": 1,
+      "contractName": "WiseLending",
+      "files": [
+        "contracts/WiseLending.sol",
+        "contracts/WiseLendingDeclaration.sol",
+        "contracts/PoolManager.sol"
+      ]
+    }
+  ],
+  "test": "test/WiseLending03_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with SharePriceIncreasedTooMuch() in the 6th donation loop: no WETH, wstETH or LPT leaves WiseLending"
+  },
+  "fix": {
+    "contract": "0x37e49bf3749513a02fa535f0cbc383796e8107e4",
+    "file": "contracts/WiseLending.sol",
+    "line": 232,
+    "title": "Fix: the inflated share price is rejected",
+    "text": "The 6th loop's 1-wei withdraw would leave the pool at 730 underlying for 1 share, a share price of 730. `_getCurrentSharePriceMax()` allows at most 543.17 (1.0 plus 10 per year since `initialTimeStamp`, which is 0 for this pre-fix pool), so `_compareSharePrice()` reverts with `SharePriceIncreasedTooMuch()` and the whole attack transaction rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: wrap the seeded PendleLPT",
+      "text": "run() starts exactly as in the vulnerable run: it wraps its 520.54 PendleLPT into LPTPoolToken, the asset of the WiseLending pool it is about to manipulate."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Reset the pool to a single share",
+      "text": "Withdrawing all of position #8's shares leaves the pool at pseudoTotalPool = 2, totalDepositShares = 1. The patched contract allows this: a share price of 2 is far below the cap."
+    },
+    {
+      "contract": "0x37e49bf3749513a02fa535f0cbc383796e8107e4",
+      "file": "contracts/WiseLending.sol",
+      "line": 231,
+      "occurrence": 1,
+      "title": "New check after every pool action",
+      "text": "`_compareSharePrice()` now compares the lending share price with `_getCurrentSharePriceMax()`. For this pool the cap is 543.17 underlying per share at the fork block; organic interest keeps real pools near 1.0."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Donation loop: deposit 2u - 1, withdraw 1",
+      "text": "The rounding asymmetry is still there: each loop mints and burns one share and leaves about 2u behind. The pool grows 2 -> 4 -> 10 -> 28 -> 82 -> 244 underlying for its single share, all under the cap."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "occurrence": 21,
+      "title": "Sixth loop: the 1-wei withdraw",
+      "text": "The 6th deposit takes the pool to 731 for 2 shares (price 365.5, still allowed). The withdraw of 1 wei would burn one share and leave 730 for 1 share."
+    },
+    {
+      "contract": "0x37e49bf3749513a02fa535f0cbc383796e8107e4",
+      "file": "contracts/WiseLending.sol",
+      "line": 232,
+      "title": "Reverts: SharePriceIncreasedTooMuch",
+      "text": "A share price of 730 is above the 543.17 cap, so the call reverts and the attack transaction rolls back. The price never reaches the 36e18 the borrow-and-donate stage needs; no WETH, wstETH or LPT leaves WiseLending."
+    }
+  ]
+}

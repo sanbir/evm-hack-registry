@@ -81,3 +81,73 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a cross-chain repayment leaves the cross-chain debt uncleared while corrupting the same-chain balance**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Update the same-chain borrow balance only on a same-chain repay.** `repayBorrowInternal()`
+wraps its `borrowBalance` update in `if (_isSameChain)`. A cross-chain repay still reads the
+cross-chain debt, pulls the repayment and repays the lToken; it just no longer deletes or
+overwrites the borrower's same-chain borrow slot. Nothing else changes: no storage, interface
+or other function is touched.
+
+```diff
+         // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            lendStorage.removeBorrowBalance(borrower, _lToken); // @> VULN: cross-chain repay (_isSameChain==false) wipes the SAME-CHAIN borrow slot
+-            lendStorage.removeUserBorrowedAsset(borrower, _lToken);
+-        } else {
+-            lendStorage.updateBorrowBalance(
+-                borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
+-            );
++        // FIX: only a same-chain repay owns the borrowBalance slot. A cross-chain repay's record
++        // (crossChainBorrows / crossChainCollaterals) is updated by the CrossChainRouter
++        // (_updateRepaymentState) after this call returns, so leave the same-chain slot alone.
++        if (_isSameChain) {
++            if (repayAmountFinal == borrowedAmount) {
++                lendStorage.removeBorrowBalance(borrower, _lToken);
++                lendStorage.removeUserBorrowedAsset(borrower, _lToken);
++            } else {
++                lendStorage.updateBorrowBalance(
++                    borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
++                );
++            }
+         }
+```
+
+**Why it stops the exploit.** The PoC's borrower owes 100 UND same-chain and 100 UND
+cross-chain. The cross-chain repay (`repayCrossChainLiquidation`, `_isSameChain == false`)
+settles the 100 UND cross-chain debt; on the original code it then hit
+`removeBorrowBalance` and wiped the 100 UND same-chain debt. With the fix that branch is
+skipped, `borrowWithInterestSame` still returns 100 UND after the repay, the Exploit's own
+check `sameChainDebtAfter == 0` fails, and `run()` reverts with `same-chain debt not erased`.
+Nothing is booked on the harm probe. Same-chain repays (`repayBorrow`) update the slot as
+before.
+
+**Provenance.** This is the mitigation in the Sherlock finding
+([H-24, issue #964](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/964)):
+do not update the borrow balance in `repayBorrowInternal()` when `_isSameChain == false`,
+because `CrossChainRouter._updateRepaymentState()` updates the cross-chain record afterwards.
+The sponsor confirmed the issue and linked a fix commit in `tenfinance/Lend-V2`, but that
+repository is not public, so the patch implements the recommendation. The PoC's model has no
+`CrossChainRouter`, so the cross-chain record itself is not updated here; the patch only removes
+the corruption of the same-chain slot.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol](patch/src/test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol);
+[test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance_patch.sol](test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testFinding58393` (control, original code) | PASS: same-chain debt 100 UND before the cross-chain repay, 0 after; 100 UND booked on the harm probe |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `same-chain debt not erased`; nothing erased, harm probe holds 0 |
+| `test_patched_crossChainRepayKeepsSameChainDebt` (attack steps without the final check) | PASS: 100 UND cross-chain repayment reaches the lToken; same-chain debt stays 100 UND |
+| `test_patched_sameChainRepayStillUpdatesBalance` (same-chain repay still works) | PASS: repaying 40 UND leaves 60 UND; repaying the rest clears the slot |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed CoreRouter. "Go to the fix" stops on the `if (_isSameChain)` check
+that skips the same-chain slot update.

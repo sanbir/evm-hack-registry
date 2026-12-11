@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is the Curve LP oracle implementation 0x3803527dcd92ac3e72a0a164db82734daba47fac (behind the proxy 0xacf3e1c6f2d6ff12b8aee44413d6834774b3f7a3). Neither it nor the proxy's later implementation is verified on Polygonscan, and the Playground bundle has no source view for it, so build-poc-patch.mjs cannot build an overlay. Its source is public in Midas's repository (Midas-Protocol/contracts @ 43381328, patch/original/), and patch/build-runtime.py shows that it recompiles byte-for-byte to the on-chain runtime (solc 0.8.10, optimizer 200 runs, bytecodeHash none) before compiling the patched copy into patch/runtime/. Verified with Foundry only.",
+  "title": "Price Curve V2 LP tokens from the pool's stored virtual_price, not get_virtual_price()",
+  "summary": "`_price()` multiplies by the pool's stored `virtual_price` (via a new internal `_virtualPrice()`) instead of `get_virtual_price()`. The WMATIC/stMATIC pool is a Curve V2 crypto pool whose `get_virtual_price()` is computed from the stored `D` and the live LP supply; `remove_liquidity` burns the LP and sends native MATIC before it lowers `D`, so a callback saw a ~10x price. The stored `virtual_price` is not touched mid-call, so the collateral stays at ~1.002 and the over-borrow is rejected. Pools without that getter keep using `get_virtual_price()`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Midas-Protocol/contracts/blob/8e1d33b076e1744d61788b706ee4f6bbf0ed61a5/contracts/oracles/default/CurveV2LpTokenPriceOracleNoRegistry.sol",
+    "note": "Midas published no code fix for this oracle: its response was operational (the Comptroller was changed to refuse borrow/liquidate/transfer on the four drained markets, commit 615087b774 \"allow the operations for non-exploited markets\"), and CurveLpTokenPriceOracleNoRegistry.sol has no later change touching get_virtual_price(). The analyses linked in the PoC (PeckShield, BlockSec) name the cause: the oracle reads the Curve pool's get_virtual_price() inside the remove_liquidity callback. Midas's own repository already had CurveV2LpTokenPriceOracleNoRegistry at the time of the exploit (linked), which prices Curve V2 LP tokens with lp_price(), a value built from the pool's stored virtual_price; the stMATIC pool was registered with the stable-pool oracle instead. The patch applies that idea inside the vulnerable oracle with the smallest change: read the stored virtual_price when the pool has it (verified in the pool implementation 0x5bca7ddf…: remove_liquidity never writes it, while get_virtual_price() uses D, which remove_liquidity lowers only after sending the coins). A Curve-recommended reentrancy-lock probe (calling a nonreentrant pool function) is not possible here because the oracle is called through view/staticcall paths. Stable pools keep get_virtual_price(); ETH stable pools would need a separate guard. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3803527dcd92ac3e72a0a164db82734daba47fac",
+      "chainId": 137,
+      "contractName": "CurveLpTokenPriceOracleNoRegistry",
+      "files": ["contracts/oracles/default/CurveLpTokenPriceOracleNoRegistry.sol"],
+      "originalSource": "patch/original/",
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/Midas_patch.sol"
+}

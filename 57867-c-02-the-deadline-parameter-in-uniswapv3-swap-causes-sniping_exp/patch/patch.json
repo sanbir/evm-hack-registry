@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass block.timestamp as the snipe swap's deadline",
+  "summary": "`finalize` now sets `deadline` on `ExactInputSingleParams` to `block.timestamp` instead of leaving it at the zero default. The router's `block.timestamp <= deadline` check passes, so the snipe no longer reverts and DaosLive receives the 1000 tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
+    "note": "Shieldify C-02 recommends `deadline: block.timestamp` and marks the issue Fixed, reviewed at commit f65c39d of ED3N-Ventures/daoslive-sc. That repository is not public (GitHub returns 404 for the repo and both commits), so the shipped code could not be checked; the patch applies the recommendation. In this PoC the omitted field is modelled by `passNow ? block.timestamp : 0` with `passNow` false, so the patch makes that local always `block.timestamp`. `passNow` stays as an unused state variable to keep the layout; `finalizeAtStored` (the demonstration that a past deadline is rejected) and the router are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol",
+      "patched": "patch/src/test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol"
+    }
+  ],
+  "test": "test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "snipe reverts",
+    "label": "Reverts with snipe reverts: finalize now succeeds and DaosLive receives the 1000 tokens, so the run's check that the snipe failed is false"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 70,
+    "title": "Fix: the deadline is the current block",
+    "text": "finalize sets deadline to block.timestamp instead of 0. The router requires block.timestamp <= deadline, which now holds, so the swap goes through."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: store a deadline of 0",
+      "text": "run() starts as before. arm writes 0, a value behind this block's timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The stored deadline is still in the past",
+      "text": "past is true: block.timestamp is greater than the stored 0. The fix does not change that; it changes what finalize sends."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 70,
+      "title": "Fix: finalize sends block.timestamp",
+      "text": "The deadline local is block.timestamp, not 0. The struct passed to exactInputSingle carries the current block time."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 43,
+      "title": "The router accepts the deadline",
+      "text": "require(block.timestamp <= deadline) holds with equality, so Transaction too old is not raised."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 45,
+      "title": "The 1000 tokens are minted to DaosLive",
+      "text": "The swap completes and mints 1000 ether of tokens to DaosLive. The snipe works."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The snipe did not revert",
+      "text": "The call to finalize returned true, so snipeReverted is false."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "1000 tokens moved, so the run reverts",
+      "text": "moved is DaosLive's balance, 1000 ether. The run then requires snipeReverted, which is false, so it reverts with snipe reverts and is rolled back."
+    }
+  ]
+}

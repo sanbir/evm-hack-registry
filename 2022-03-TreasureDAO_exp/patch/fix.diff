@@ -1,0 +1,15 @@
+--- a/contracts/TreasureMarketplace.sol
++++ b/contracts/TreasureMarketplace.sol
+@@ -237,10 +237,12 @@
+         require(_msgSender() != _owner, "Cannot buy your own item");
+ 
+         Listing memory listedItem = listings[_nftAddress][_tokenId][_owner];
++        require(_quantity > 0, "Nothing to buy");
+         require(listedItem.quantity >= _quantity, "not enough quantity");
+ 
+         // Transfer NFT to buyer
+         if (IERC165(_nftAddress).supportsInterface(INTERFACE_ID_ERC721)) {
++            require(_quantity == 1, "Cannot buy multiple ERC721");
+             IERC721(_nftAddress).safeTransferFrom(_owner, _msgSender(), _tokenId);
+         } else {
+             IERC1155(_nftAddress).safeTransferFrom(_owner, _msgSender(), _tokenId, _quantity, bytes(""));

@@ -78,6 +78,63 @@ The investor receives a 50 USDC tax refund instead of 90 USDC. 40 USDC that the 
 
 In the branch where the tax-free allocation is below `share`, set `refundTaxAmount = ((left + taxFreeAllc) * tax) / POINT_BASE`.
 
+## Fix
+
+**Refund tax on the unused principal plus the tax-free allocation.** In `claim`, the branch that
+runs when the tax-free allocation is below the share now uses `left + taxFreeAllc` as the refund
+base. That is the only change: the full-refund branch, the storage layout and the interface are as
+before.
+
+```diff
+             if (taxFreeAllc >= s.share) {
+                 refundTaxAmount = s.taxAmount;
+             } else {
+-                // @> VULN: base is only left, so the 400 USDC tax-free allocation is omitted
+-                refundTaxAmount = (left * tax) / POINT_BASE;
++                // FIX: the refund base is the unused principal plus the tax-free allocation
++                refundTaxAmount = ((left + taxFreeAllc) * tax) / POINT_BASE;
+             }
+             usdc.safeTransferFrom(marketingWallet, msg.sender, refundTaxAmount);
+         }
+```
+
+**Why it stops the exploit.** The harm is the short refund: 50 USDC paid where 90 USDC is owed. With
+the fix the same oversold stake (500 USDC share, 500 USDC left, 400 USDC tax-free) is refunded
+`((500 + 400) * 100) / 1000 = 90` USDC and marketing keeps only 10 USDC, the tax on the 100 USDC of
+share above the tax-free allocation. The run requires the paid refund to be the short 50 USDC, so
+`require(paidRefund == PAID_REFUND)` reverts with `paid refund` and the whole run is rolled back.
+Claiming the same post-deposit state again on the patched sale pays 500 USDC of principal plus the
+90 USDC refund.
+
+**Provenance.** This is Sherlock's recommendation for
+[issue #57](https://github.com/sherlock-audit/2024-03-zap-protocol-judging/issues/57), applied
+verbatim on the vulnerable line; it is also the formula the PoC's `TokenSaleFixed` control uses.
+The escalation against the issue was rejected and it stayed High. The sponsor labelled the issue
+Won't Fix and wrote in the thread that a later PR removes the tax-free branch and always refunds
+`(left * tax) / POINT_BASE`. No commit for that change is linked, and that formula would still pay
+50 USDC on this stake, so it does not remove the shortfall this finding describes. Adding
+`taxFreeAllc` cannot over-refund: the branch runs only when `taxFreeAllc < share`, so the base stays
+below `share + left`, the deposit the tax was charged on.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol](patch/src/test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol);
+[test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl_patch.sol](test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_refund_uses_only_left` (control, original code) | PASS: 50 USDC refunded, 90 USDC fair, 40 USDC short; marketing keeps 50 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid refund`; re-claiming the same state pays 500 + 90 USDC and marketing keeps 10 |
+| `test_patched_claimRefundsStayWithinTaxPaid` (functionality) | PASS: full-refund branch still returns all 80 USDC tax; a 2,000 USDC stake gets 140 of its 200 USDC tax back; a second claim reverts with `Already Claimed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed TokenSale. "Go to the fix" stops on the refund formula that now adds the
+tax-free allocation and pays 90 USDC.
+
 ## How to reproduce
 
 ```bash

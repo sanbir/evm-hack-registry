@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mint BUNNY for the performance fee the vault paid, not for what zapping it produced",
+  "summary": "`mintFor`/`mintForV2` no longer pull the fee LP apart with `removeLiquidity`, swap it through PancakeSwap and price the resulting BUNNY-BNB LP. The fee goes to the treasury untouched and BUNNY is minted for `valueOfAsset(asset, _performanceFee)`, so LP donated to the pair and a dumped v1 pool can no longer inflate what the minter thinks it received.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PancakeBunny-finance/Bunny/commit/8dba553c2ad497962bfed24f8e5453c6838d9c81",
+    "note": "PancakeBunny's post-incident commit 8dba553c (2021-06-01, \"fix vulnerabilities\") rewrote BunnyMinterV2.mintFor exactly this way: fee to TREASURY (0x0989…C0eE), mint sized by priceCalculator.valueOfAsset(asset, _performanceFee), mintForV2 delegating to mintFor, _zapAssetsToBunnyBNB removed. Adopted verbatim except: SafeToken.safeTransferETH is inlined (same call + require), and the calculator constant stays the one deployed at the fork block (0x542c06…), because the commit's new Chainlink-based calculator (0xF5BF8A…) did not exist yet. Unrelated parts of the commit (dev-share BUNNY sent to the treasury instead of staked, removed constants) are not taken."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x819eea71d3f93bb604816f1797d4828c90219b5d",
+      "chainId": 56,
+      "contractName": "BunnyMinterV2",
+      "files": ["contracts/bunny/BunnyMinterV2.sol"]
+    }
+  ],
+  "test": "test/PancakeBunny_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not making profit",
+    "label": "Reverts with \"not making profit\": ~10.7 BUNNY minted instead of ~6.95M, so the flash loans cannot be repaid"
+  },
+  "fix": {
+    "contract": "0x819eea71d3f93bb604816f1797d4828c90219b5d",
+    "file": "contracts/bunny/BunnyMinterV2.sol",
+    "line": 197,
+    "title": "Fix: BUNNY is minted for the fee the vault paid",
+    "text": "mintFor prices `_performanceFee` of the vault's own WBNB/USDT LP with `valueOfAsset(asset, _performanceFee)`. It no longer removes liquidity (which burned the LP the attacker had donated to the pair) or swaps the proceeds through the dumped v1 pool into BUNNY-BNB, so the manipulation has nothing to inflate. In this replay it mints about 10.7 BUNNY instead of ~6.95M."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: open the flash-loan stack",
+      "text": "trigger() starts the 7 PancakeSwap flash swaps and the 2.96M USDT ForTube loan, exactly as in the vulnerable run (~2.32M WBNB of borrowed capital)."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Same manipulation: dump WBNB into the v1 pool",
+      "text": "exploit() has already donated the LP from its 15,000-WBNB zap to the WBNB/USDT v2 pair; now it dumps ~2.31M WBNB into the WBNB/USDT v1 pair, crashing its spot price as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Claim the reward",
+      "text": "flip.getReward() sends the performance-fee LP to BunnyMinter.mintForV2, which now just forwards to mintFor."
+    },
+    {
+      "contract": "0x819eea71d3f93bb604816f1797d4828c90219b5d",
+      "file": "contracts/bunny/BunnyMinterV2.sol",
+      "line": 194,
+      "title": "The fee is not zapped any more",
+      "text": "The fee LP goes straight to the treasury. No removeLiquidity, so the LP the attacker parked in the pair is not burned into the minter's pocket, and nothing is swapped through the crashed v1 pool."
+    },
+    {
+      "contract": "0x819eea71d3f93bb604816f1797d4828c90219b5d",
+      "file": "contracts/bunny/BunnyMinterV2.sol",
+      "line": 197,
+      "title": "Fix: mint for the fee's own value",
+      "text": "valueOfAsset(asset, _performanceFee) values only the fee LP the vault paid, so the minter mints about 10.7 BUNNY to the attacker (the vulnerable minter minted ~6.95M)."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The dump pays almost nothing",
+      "text": "Selling the ~10.7 BUNNY on the WBNB/BUNNY pair returns about 4.27 WBNB, not ~2.38M."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "The flash loans cannot be repaid",
+      "text": "Back in the innermost pancakeCall the attacker holds far less WBNB than it owes the last PancakeSwap pair, so require(..., \"not making profit\") reverts the whole transaction."
+    }
+  ]
+}

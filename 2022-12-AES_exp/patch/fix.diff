@@ -1,0 +1,11 @@
+--- a/AEST.sol
++++ b/AEST.sol
+@@ -1355,7 +1355,7 @@
+         super._transfer(from, to, amount);
+     }
+ 
+-    function distributeFee() public {
++    function distributeFee() public onlyOwner {
+         uint256 mokeyFeeTotal = swapFeeTotal.mul(2);
+         super._transfer(uniswapV2Pair, monkeyWallet, mokeyFeeTotal);
+         super._transfer(uniswapV2Pair, birdWallet, swapFeeTotal);

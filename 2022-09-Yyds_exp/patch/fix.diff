@@ -1,0 +1,14 @@
+--- a/consumptionReturnPool.sol
++++ b/consumptionReturnPool.sol
+@@ -1214,8 +1214,9 @@
+     }
+ 
+     function  getPriceOfUSDT() public view returns (uint256 price){
+-        uint256 balancePath1= IERC20(management(managementAddress).usdtAddress()).balanceOf(management(managementAddress).pair());
+-        uint256 balancePath2= IERC20(management(managementAddress).yydsAddress()).balanceOf(management(managementAddress).pair());
++        (uint256 reserve0, uint256 reserve1, uint32 reservesUpdatedAt)=IUniswapV2Pair(management(managementAddress).pair()).getReserves();
++        require(reservesUpdatedAt!=uint32(block.timestamp),"price moved this block");
++        (uint256 balancePath1, uint256 balancePath2)=IUniswapV2Pair(management(managementAddress).pair()).token0()==management(managementAddress).usdtAddress()?(reserve0,reserve1):(reserve1,reserve0);
+         uint256 path1Decimals=IERC20(management(managementAddress).usdtAddress()).decimals();
+         uint256 path2Decimals=IERC20(management(managementAddress).yydsAddress()).decimals();
+         price=(balancePath1/10**path1Decimals*10**18)/(balancePath2/10**path2Decimals);

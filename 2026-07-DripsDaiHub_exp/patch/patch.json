@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject give amounts above type(int128).max before the signed cast",
+  "summary": "`_give()` now requires `amt <= uint128(type(int128).max)` before anything else. Every amount that passes fits in `int128`, so `-int128(amt)` is always zero or negative and `_transfer` can only take the deposit branch; the wrapped amount that flipped the debit into a reserve withdrawal now reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/drips-network-when-giving-became",
+    "note": "Verichains' post-mortem names the cause (uint128 amt cast to int128 with no upper-bound check, so the sign of a user-controlled value picks the transfer direction) and recommends checking the range before the cast; it reports no pause, upgrade or fix of the legacy DaiDripsHub, and none was found. The code fix is ours: one range check at the top of _give(), which covers both give() overloads and giveAndPermit(). Upstream Drips removed the signed path from give in a 2022 refactor (drips-network/contracts commit ab4fafe2e5, give() calls reserve.deposit(erc20, msg.sender, amt) with the unsigned amount) and later capped every balance at MAX_TOTAL_BALANCE = int128 max; neither was ever deployed to this hub."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8d321e80487356c846f34456d31ce761776ef697",
+      "chainId": 1,
+      "contractName": "DaiDripsHub",
+      "files": [
+        "DaiDripsHub.sol"
+      ]
+    }
+  ],
+  "test": "test/DripsDaiHub_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Given amount too high",
+    "label": "Reverts with \"Given amount too high\": no DAI leaves DaiReserve, which keeps its 24,882.995421947667857715 DAI"
+  },
+  "fix": {
+    "contract": "0x8d321e80487356c846f34456d31ce761776ef697",
+    "file": "DaiDripsHub.sol",
+    "line": 1381,
+    "title": "Fix: amounts that do not fit in int128 are rejected",
+    "text": "`_give` now starts with `require(amt <= uint128(type(int128).max))`. The exploit's `amt = 2^128 − R` is far above that bound (it is only below `2^128` because `R` is small), so the call reverts before the receiver is credited and before `-int128(amt)` is ever computed. Honest gives are unaffected: any real DAI amount is many orders of magnitude below `2^127`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Same attack: craft amt = 2^128 − reserveBalance",
+      "text": "The exploit reads DaiReserve's balance R = 24,882.995421947667857715 DAI and sets amt = 2^128 − R, the uint128 that wraps to −R as int128, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Call hub.give(receiver, amt)",
+      "text": "The same permissionless give() through the DaiDripsHub proxy, which delegatecalls into the patched implementation."
+    },
+    {
+      "contract": "0x8d321e80487356c846f34456d31ce761776ef697",
+      "file": "DaiDripsHub.sol",
+      "line": 2075,
+      "title": "give() forwards to _give as before",
+      "text": "The hub is not paused, so give(address,uint128) passes whenNotPaused and calls _give(_userOrAccount(msg.sender), receiver, amt). This function is unchanged."
+    },
+    {
+      "contract": "0x8d321e80487356c846f34456d31ce761776ef697",
+      "file": "DaiDripsHub.sol",
+      "line": 1381,
+      "title": "Fix: the range check reverts",
+      "text": "amt is above type(int128).max, so _give reverts with \"Given amount too high\". The receiver is not credited, -int128(amt) is never computed, and _transfer never reaches the reserve-withdraw branch. The revert unwinds give() and the exploit's attack(): DaiReserve keeps all 24,882.99 DAI."
+    }
+  ]
+}

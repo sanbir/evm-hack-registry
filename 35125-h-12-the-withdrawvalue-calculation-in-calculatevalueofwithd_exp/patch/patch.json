@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale an unfinalized split to the account's share of the withdrawal",
+  "summary": "`valueOf` gains an `else` branch for a split that is not finalized: it takes the whole request's value and multiplies it by `w.vaultShares / s.totalShares`, as Notional did for Sherlock issue 78. A 40-share piece of a 100-share withdrawal worth 100 is valued at 40, not 100, so there is no over-value to mark.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/commit/ebeb1957f8e2af2ee08215d99150272e6331c6d3",
+    "note": "Sherlock issue 78 (2024-06-leveraged-vaults-judging) is labelled Sponsor Confirmed / Will Fix; the sponsor's fix is notional-finance/leveraged-vaults PR 90, commit ebeb195, signed off by the Lead Senior Watson. That commit adds the else branch `totalValue * w.vaultShares / s.totalVaultShares` to _calculateValueOfWithdrawRequest and changes _getValueOfWithdrawRequest to take (requestId, totalVaultShares, stakeAssetPrice). The patch adopts the else branch; the model's _getValueOfWithdrawRequest already returns the whole request's value, so its signature is left as is. The branch also writes lastValue, the model's record of the stored value."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35125-h-12-the-withdrawvalue-calculation-in-calculatevalueofwithd.sol",
+      "patched": "patch/src/test/35125-h-12-the-withdrawvalue-calculation-in-calculatevalueofwithd.sol"
+    }
+  ],
+  "test": "test/35125-h-12-the-withdrawvalue-calculation-in-calculatevalueofwithd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "valued as the whole withdrawal",
+    "label": "Reverts with valued as the whole withdrawal: the 40-share piece is valued at 40, so no OVER-VALUE is marked to the probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 54,
+    "title": "Fix: the unfinalized piece is scaled to its shares",
+    "text": "The split is not finalized, so the new else branch takes the whole withdrawal's value (100) and multiplies it by this piece's 40 shares over the split's 100 total shares: 100 * 40 / 100 = 40.",
+    "occurrence": 4
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same run: a 100-share withdrawal worth 100 is split",
+      "text": "run() deploys the vault and seeds request 1 exactly as before: the whole withdrawal is 100 shares worth 100, and this account's piece is 40 shares."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 44,
+      "title": "The request has a split",
+      "text": "hasSplit is true, so the split record is loaded (unchanged)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 49,
+      "title": "The split is not finalized",
+      "text": "finalized is false, so the finalized branch is skipped, as before. The vulnerable code fell through to the full value from here; the patched code takes the new else branch."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 37,
+      "title": "The whole request's value is read",
+      "text": "_getValueOfWithdrawRequest returns 100, the value of the whole 100-share withdrawal, as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 54,
+      "occurrence": 4,
+      "title": "Fix: the piece is scaled to 40",
+      "text": "The new else branch multiplies that 100 by this piece's 40 shares over the split's 100 total shares: 100 * 40 / 100 = 40."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 55,
+      "title": "40 is stored as the value",
+      "text": "lastValue is 40 and valueOf returns 40, not the 100 the vulnerable code stored."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The whole-withdrawal value never appears",
+      "text": "The run requires valueOf to return the whole 100. It got 40, so the require reverts with valued as the whole withdrawal and the run is rolled back: the probe holds 0 OVER-VALUE."
+    }
+  ]
+}

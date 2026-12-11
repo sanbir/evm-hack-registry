@@ -165,6 +165,64 @@ Seed `baseTokenId` at `0`, or as `reservedUntilTokenId % 100`, so the
 scheduler's first write always lands inside the same `[0, 99]` domain the
 lookup function queries.
 
+## Fix
+
+**Start every founder's schedule at token id 0.** `addFounders` seeds the scheduling cursor
+with `baseTokenId = 0` instead of `reservedUntilTokenId`. That is the only code change: the
+storage layout, the `addFounders` signature and the lookup in `isForFounder` are as before.
+This is the fix Nouns Builder shipped
+([ourzora/nouns-protocol PR #122, commit 5f12ca4](https://github.com/ourzora/nouns-protocol/pull/122/commits/5f12ca4a21aaae6ca1289e5517d3545a27325366)).
+
+```diff
+             uint256 founderPct = fp.percent;
+             uint256 schedule = 100 / founderPct;
+ 
+-            // @> VULN: seeded directly from reservedUntilTokenId, no % 100 —
+-            // if reservedUntilTokenId > 100 the first slot below is unreachable
+-            // FIX: `uint256 baseTokenId = 0;` or `uint256 baseTokenId = reservedUntilTokenId % 100;`
+-            uint256 baseTokenId = reservedUntilTokenId;
++            // FIX (nouns-protocol PR #122): the schedule always starts at token id 0,
++            // inside the [0, 99] range isForFounder looks up; reservedUntilTokenId
++            // no longer seeds the founder schedule
++            uint256 baseTokenId = 0;
+ 
+             for (uint256 j; j < founderPct; ++j) {
+                 baseTokenId = _getNextTokenId(baseTokenId);
+```
+
+**Why it stops the exploit.** The harm is the first slot written at `tokenRecipient[200]`, an id
+no real token reaches because `isForFounder` reduces every token id with `% 100`. With the fix the
+cursor starts at 0, so the founder's ten slots are 0, 10, ..., 90, all inside [0, 99], and nothing
+is written at 200. The run's check that slot 200 holds the founder (`require(slot200SetForFounder, ...)`)
+reverts with `setup: slot 200 should have been scheduled for the founder` and the run is rolled
+back. Making the same scheduling call (10%, `reservedUntilTokenId = 200`) on the patched `Token`,
+the founder reaches 10 of 10 promised slots, and token ids 0 and 200 both resolve to the founder.
+
+**Provenance.** The sponsor's fix for this finding: commit 5f12ca4 in PR #122 ("Correctly sets
+inital `baseTokenId` as 0 in the `_addFounders` function"), the first of the report's two
+recommendations. The commit also removes the then-unused `reservedUntilTokenId` parameter from the
+internal `_addFounders`; in this PoC `addFounders` stands in for both the external entry points
+(`initialize`, `updateFounders`, which keep their parameter) and `_addFounders`, so its signature
+and the exploit's call stay and the parameter is left unused.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol](patch/src/test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol);
+[test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh_patch.sol](test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: slot 200 scheduled for the founder, 9 of 10 promised slots reachable |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `setup: slot 200 should have been scheduled for the founder`; the same schedule on the patched `Token` gives 10 of 10 reachable slots, slot 200 empty, `isForFounder(0)` and `isForFounder(200)` true |
+| `test_patched_foundersGetFullAllocation` (functionality) | PASS: founders at 10% and 5% get exactly 10 and 5 slots for `reservedUntilTokenId` 0, 50, 100, 200 and 12345, the same schedule every time; token ids above 99 resolve through `% 100` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `Token`. "Go to the fix" stops on the line that now seeds the schedule at 0.
+
 ## How to reproduce
 
 ```bash

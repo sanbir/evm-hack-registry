@@ -360,6 +360,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restrict the reward-rate and node-price setters to the owner.** `changeRewardPerNode()` and
+`changeNodePrice()` get the `onlyOwner` modifier that the contract already puts on
+`setTeamWallet()`, `setTeamFees()` and `setMaxNodes()`. Nothing else changes: same storage
+layout, same function signatures, same line numbers.
+
+```diff
+-    function changeNodePrice(uint256 newNodePrice) external {
++    function changeNodePrice(uint256 newNodePrice) external onlyOwner {
+         nodePrice = newNodePrice;
+     }
+ 
+-    function changeRewardPerNode(uint256 _rewardPerDay) external {        
++    function changeRewardPerNode(uint256 _rewardPerDay) external onlyOwner {        
+         rewardPerDay = _rewardPerDay;
+     }
+```
+
+**Why it stops the exploit.** The drain depends on one step: the attacker setting `rewardPerDay`
+to 4.34e29 so that its node's 111-second reward equals the pool's whole AUR balance. With the fix
+that call reverts with `Ownable: caller is not the owner`, and `rewardPerDay` stays at its real
+1,000 AUR per day. The attacker's node can still be claimed, but it earns 1,000 × 111 / 86,400 =
+1.28 AUR instead of 557,774,869 AUR. The pool keeps its ~557.77M AUR, and selling the 1.28 AUR
+returns dust. `changeNodePrice()` now reverts the same way; blocking it alone would not stop the
+attack (see Provenance), but it is the same missing check.
+
+**Provenance.** Beosin's analysis ([Coinlive summary](https://www.coinlive.com/news-flash/7642),
+23 Nov 2022) and AnciliaInc's alert name the cause: `changeRewardPerNode()` has no access check.
+No fix commit, fixed redeploy or project statement was found, so the code fix is ours. It is
+Remediation item 1 above, using the contract's own `onlyOwner` modifier. The other Remediation
+items (caps on the reward, accounting funded by deposits) would harden the contract further, but
+they are not needed to remove this bug. Two corrections to the sections above, checked against the
+fork state: at the fork block `nodePrice` already is 1,000 AUR (and `rewardPerDay` 1,000 AUR per
+day), so the PoC's `changeNodePrice(1000 AUR)` does not lower the price, it rewrites the same
+value; and the PoC does not `deal` AUR to the pool, the ~557.77M AUR it drains is the pool's own
+balance at that block.
+
+**Verified with Foundry.** The patched source ([patch/src/AurumNodePool.sol](patch/src/AurumNodePool.sol))
+is compiled with the on-chain settings (solc 0.8.13, optimizer 200 runs) and etched over the live
+`AurumNodePool` at the fork block
+([patch/runtime/](patch/runtime/0x70678291bddfd95498d1214be368e19e882f7614.hex)).
+[test/AUR_patch.sol](test/AUR_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-AUR_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_rewardSetterDrainsPool` (control, original code) | PASS: pool AUR 557,774,869.14 → 900; attacker 0.01 → 49.856 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: both setter calls revert with `Ownable: caller is not the owner`; `rewardPerDay` stays 1,000 AUR/day; the claim pays 1.28 AUR; pool AUR 557,774,869.14 → 557,775,767.86 (the node fee came in); attacker ends with 0.0072 of its 0.01 BNB |
+| `test_patched_ownerSetsRewardAndHolderClaims` (owner and holders still work) | PASS: the owner sets the price and a 1 AUR/s rate; a holder's node pays exactly 100 AUR after 100 s |
+
+The fork state does not include the pool's `_owner` slot, so the functionality test writes a known
+owner into slot 0 first.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on `changeRewardPerNode()`, where the
+owner check reverts. The rest of the script still runs: the claim pays 1.28 AUR and the sell
+returns 0.00000039 BNB instead of 49.85 BNB.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

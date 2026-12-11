@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop _transfer after a burn donation to address(0)",
+  "summary": "When `to == address(0)`, `_transfer()` now returns right after `__MakeDonation(from, amount, 3)` burns `amount`, instead of falling through into `_tokenTransfer` and moving the same `amount` a second time. `skim(address(0))` then removes only the pair's surplus, so `sync()` has nothing to shrink and the WBNB side can no longer be bought for dust.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/AnciliaInc/status/1822870201698050064",
+    "note": "No iVestDAO fix commit or patched redeploy was found (web search was unavailable in this session and the Ancilia alert could not be fetched). The fix is the write-up's remediation item 1: return after the burn donation so a send to address(0) debits the sender once. It changes no storage layout and no external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x786fcf76dc44b29845f284b81f5680b6c47302c6",
+      "chainId": 56,
+      "contractName": "iVESTDAO",
+      "files": [
+        "iVESTDAO.sol"
+      ]
+    }
+  ],
+  "test": "test/IvestDao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the iVest reserve never shrinks, the dump swap returns only 143.5 WBNB and the 1,200.6 WBNB flash-loan repayment fails; the pair keeps its 414 WBNB"
+  },
+  "fix": {
+    "contract": "0x786fcf76dc44b29845f284b81f5680b6c47302c6",
+    "file": "iVESTDAO.sol",
+    "line": 1464,
+    "title": "Fix: a send to address(0) is burned once and stops there",
+    "text": "When the pair's skim(address(0)) calls `transfer(address(0), surplus)`, `__MakeDonation(from, amount, 3)` burns the 90e9 surplus from the pair, and `_transfer()` now returns. The fall-through `_tokenTransfer` that debited the pair a second time never runs, so the pair ends at exactly its reserve (283,520,128,050) and `sync()` has nothing to lower."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: flash-loan 1,200 WBNB",
+      "text": "run() takes the same 1,200 WBNB PancakeSwap V3 flash loan. The whole attack runs in pancakeV3FlashCallback() and must repay 1,200.6 WBNB at the end."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Pump: swap 40 WBNB → iVest, 30 times",
+      "text": "Unchanged by the fix: 30 buys put 1,200 WBNB into the pair, which ends at 283,520,128,050 raw iVest against 1,614.07 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Send 100e9 iVest to the pair, then skim(address(0))",
+      "text": "The exploit sends 100e9 iVest (90e9 arrives after fees) and calls skim(address(0)), so the pair itself calls `iVest.transfer(address(0), 90e9)`."
+    },
+    {
+      "contract": "0x786fcf76dc44b29845f284b81f5680b6c47302c6",
+      "file": "iVESTDAO.sol",
+      "line": 1464,
+      "title": "Fix: burned once, then return",
+      "text": "The burn donation removes the 90e9 surplus from the pair and `_transfer()` returns. No second `_tokenTransfer`, so the pair's balance is back to exactly its reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "sync() finds nothing to shrink",
+      "text": "sync() writes the same 283,520,128,050 iVest reserve back. All four transfer→skim→sync rounds end the same way: the attacker just burns its own iVest and the WBNB side stays priced honestly."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The dump buys only 143.5 WBNB",
+      "text": "Swapping 30,820,994,590 raw iVest against an intact reserve returns 143.52 WBNB instead of 1,538.9 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds far less than the 1,200.6 WBNB it owes, so the WBNB transfer reverts and the whole attack unwinds. The pair keeps its 414.07 WBNB."
+    }
+  ]
+}

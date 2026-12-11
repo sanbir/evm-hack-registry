@@ -1,0 +1,11 @@
+--- a/test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol
++++ b/test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol
+@@ -112,7 +112,7 @@
+             tokenManager.addTokenBalance(
+                 TokenManager.TokenBalanceType.PointToken,
+                 offerInfo.authority,
+-                makerInfo.tokenAddress, // @> VULN: should be marketPlaceInfo_.tokenAddress
++                marketPlaceInfo_.tokenAddress, // FIX: credit the token tillIn just pulled in
+                 settledPointTokenAmount
+             );
+         }

@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning SATURN out of the liquidity pair on sells",
+  "summary": "`Saturn._transfer()` no longer runs the \"AutoNukeLP\" sell branch, so a transfer into the pair never calls `autoLiquidityPairTokens()`, which burned SATURN out of the pair's own balance and then called `pair.sync()`. The pair's reserves change only through its own `swap`/`mint`/`burn`, so no seller can shrink the SATURN reserve while the WBNB reserve stays.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/ChainAegis/status/1787667253435195841",
+    "note": "No SATURN post-mortem, fix commit or patched redeploy was found. The DeFiHackLabs entry (SATURN, 2024-05-07, Price Manipulation) links only the ChainAegis alert above, which could not be retrieved (x.com returned HTTP 402), and the web search budget for this run was exhausted, so no further analyses were read. The cause is taken from the verified source and the write-up: on every transfer into the pair, _transfer() burns up to 2x the sold amount from the pair (autoLiquidityPairTokens -> recordBurn(uniswapV2Pair, ...)) and sync()s it. The code fix is ours and is remediation item 1 of the write-up: remove the sell-burn branch. The block-overflow bookkeeping it removes (_processBlockOverflow, blockBurnSwitch updates) existed only to throttle that burn; the now-unused private helpers stay in the file. No storage layout, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9bdf251435cbc6774c7796632e9c80b233055b93",
+      "chainId": 56,
+      "contractName": "Saturn",
+      "files": [
+        "contracts/Saturn.sol"
+      ]
+    }
+  ],
+  "test": "test/SATURN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: with no pool burn the final sell returns only 974.15 WBNB, the attacker holds 1,069.65 of the 3,301.65 WBNB it owes the flash loan, and the pair keeps its 15.82 WBNB"
+  },
+  "fix": {
+    "contract": "0x9bdf251435cbc6774c7796632e9c80b233055b93",
+    "file": "contracts/Saturn.sol",
+    "line": 271,
+    "occurrence": 2,
+    "title": "Fix: the transfer into the pair burns nothing",
+    "text": "The attacker's 228,832.95 SATURN transfer into the pair still pays the 5% sell tax (11,441.65 SATURN), and then the remaining 217,391.30 SATURN are simply credited to the pair. The sell-burn branch that called `autoLiquidityPairTokens()` is gone, so the pair's recorded reserve stays at 500,000 SATURN / 3,220.32 WBNB instead of collapsing to 21,851 wei of SATURN."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: flash-borrow 3,300 WBNB",
+      "text": "run() borrows 3,300 WBNB from the PancakeSwap V3 pool, exactly as in the vulnerable run. The callback has to pay back 3,301.65 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Corner the pool's SATURN reserve",
+      "text": "The router buy spends 3,204.50 WBNB and sends ~101.03M SATURN to the token creator. The pair is left with 500,000 SATURN and 3,220.32 WBNB, as before: buys do not touch the code the fix removed."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Transfer 228,832.95 SATURN into the pair",
+      "text": "This is the transfer that used to fire the AutoNukeLP burn and wipe the pair's SATURN reserve."
+    },
+    {
+      "contract": "0x9bdf251435cbc6774c7796632e9c80b233055b93",
+      "file": "contracts/Saturn.sol",
+      "line": 271,
+      "occurrence": 2,
+      "title": "Fix: a plain transfer, no burn and no sync()",
+      "text": "After the 5% sell tax, `_transfer()` goes straight to `super._transfer()`: 217,391.30 SATURN land in the pair and nothing is burned from it. Its recorded reserve stays at 500,000 SATURN / 3,220.32 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The sell pays a fair price",
+      "text": "Selling the 217,391.30 SATURN against a 500,000-SATURN reserve returns 974.15 WBNB, not the 3,220.32 WBNB of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The flash loan cannot be repaid",
+      "text": "The attacker holds 1,069.65 WBNB but owes 3,301.65. The WBNB transfer reverts, which unwinds the buy, the transfer and the flash loan. The pair keeps its 15.82 WBNB."
+    }
+  ]
+}

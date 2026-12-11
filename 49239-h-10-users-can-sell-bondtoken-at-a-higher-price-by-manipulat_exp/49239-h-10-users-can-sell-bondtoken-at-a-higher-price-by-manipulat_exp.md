@@ -87,6 +87,67 @@ The bond redeemer receives 4890 underlying. The fair redemption of the same 50 b
 
 Do not let a same-sequence leverage purchase select the target-price branch. Price the bond redemption off the collateral level from before that purchase, which is the change tracked in plaza-evm pull 155.
 
+## Fix
+
+**Price a BondToken redeem off the pool's current collateral level.** In `getRedeemAmount`, a
+bond redeem now computes `collateralLevel` as `tvl / (bondSupply * 100)`, the pool's level right
+now, the same formula the leverage side already used. The post-redemption projection
+`(tvl - amount * 100) / ((bondSupply - amount) * 100)` is gone. The 120% branches, the storage
+layout and the interface are unchanged. This is the change in the Pool Plaza deployed on Base
+([verified implementation](https://basescan.org/address/0x2b1e324298dfc7ecdc7ec928f8d42c6061be082d#code)).
+
+```diff
+         if (tokenType == 0) {
+-            collateralLevel = ((tvl - (depositAmount * BOND_TARGET_PRICE)) * PRECISION)
+-                / ((bondSupply - depositAmount) * BOND_TARGET_PRICE);
++            // FIX: price the redeem off the pool's current collateral level, not the post-redeem projection
++            collateralLevel = (tvl * PRECISION) / (bondSupply * BOND_TARGET_PRICE);
+             assetSupply = bondSupply;
+         } else {
+```
+
+**Why it stops the exploit.** The attack needs the 220 leverage buy to move the 50-bond redeem
+over the 120% line. The projection turned TVL 11220 into `(11220 - 5000) / 5000 = 124.4%`. The
+current level is `11220 / 10000 = 112.2%`, under the line, so the bonds keep the 80% price:
+`11220 * 0.8 / 100 = 89.76` each, 4488 for 50, not 5000. The PoC's `run()` requires the 5000
+payout, so it reverts with `manipulated bond payout` and the pool keeps its 11000. Run to the
+end without that check, the same sequence nets 4418: 18 above the fair 4400, against 490 on the
+original code. Those 18 are Bob's share, as a bond holder, of the 80% bond allocation of his own
+220 deposit, minus what he loses on the leverage round trip.
+
+**Provenance.** Sherlock records [plaza-evm pull 155](https://github.com/Convexity-Research/plaza-evm/pull/155)
+as the fix for issue 896. That repository is private, so the patch takes the change from the
+Pool implementation Plaza deployed on Base. It is the implementation behind the bondETH/levETH
+pool proxy `0x7ca62a2dc82ca66c620a6a0ac4f986fd98959f6a`. Compared with the audited code, its
+`getRedeemAmount` computes one `collateralLevel = (tvl * PRECISION) / (bondSupply * BOND_TARGET_PRICE)`
+for both token types. The deployed code also moves `PRECISION` in the leverage redeem rate. That
+is a separate rounding fix, so it is not adopted here. The deployed code keeps the step at 120%:
+bonds are still paid 100 once the pool's current level is over the line. A leverage buy large
+enough to lift the current level over 120% (50 LeverageToken for 1100 in this model) still nets
+200 over the fair 4400. The fix removes the projection that let a 220 buy cross the line.
+The Remediation section above describes pull 155 as a snapshot of the level from before the
+leverage purchase; the deployed code takes no snapshot, it reads the current level.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol](patch/src/test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol);
+[test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat_patch.sol](test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_bond_redeemer_extracts_490_extra` (control, original code) | PASS: 50 bonds pay 5000, net cash 4890, 490 over the fair 4400 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `manipulated bond payout`; pool keeps 11000, 100 bonds, 100 leverage; Bob keeps 220 |
+| `test_patched_sameSequencePaysSubThresholdPrice` (same calls, no asserting `require`s) | PASS: bonds pay 4488, leverage sells back for 150, net 4418 (18 over fair, not 490) |
+| `test_patched_redeemsStillPriceBothBranches` (functionality) | PASS: 50 bonds at 110% pay 4400; 10 bonds at 132% pay 1000; 5 leverage bought for 56 and redeemed for 75 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the bond redeem's collateral level,
+112.2% instead of the projected 124.4%.
+
 ## How to reproduce
 
 ```bash

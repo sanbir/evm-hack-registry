@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Freeze both stakes once the cooldown flag is set",
+  "summary": "`join` and `joinDuringCooldown` now revert `frozen` once `cooldown` is true, so neither stake can change after the round has locked. The attacker's stake stays at 1, roll 50 cannot be moved into their range, and the extra 1,000 stake reverts the whole attack.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/SoulsClub-Wheel-Security-Review.md",
+    "note": "Shieldify's recommendation is a stake cap that limits any single player's share of the pool. The team marked H-01 Fixed at fixes-review commit 890fba3 of xgrisha666x/revolver-contract, but that repository is not public (404), so the shipped change could not be read. A cap only bounds the advantage; it does not stop a seated player from moving the odds after the round locks, which is the bug the finding is named after. The patch removes that cause: once cooldown is set, no entry point can raise a stake. The PoC's model has exactly two seats, both filled when cooldown starts, so every join during cooldown is a stake increase; in the real Wheel the cooldown is a 60-second gathering window, and the equivalent fix there is to reject additional stake from an already-seated player after activation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol",
+      "patched": "patch/src/test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol"
+    }
+  ],
+  "test": "test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "frozen",
+    "label": "Reverts with frozen: the attacker's stake stays 1, nobody is paid and the wheel keeps its 100 PRIZE"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the extra stake reverts, the odds stay frozen",
+    "text": "cooldown is already true, so joinDuringCooldown no longer adds the 1,000 to stakeA: it reverts with \"frozen\". The attacker's stake stays at 1, which roll 50 misses. The revert unwinds run(), so spin never runs and the 100 PRIZE stays in the wheel."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same attack: fund the 100 PRIZE",
+      "text": "run() starts exactly as before. The wheel holds the 100 PRIZE the spin pays out."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Attacker joins with stake 1",
+      "text": "cooldown is still false, so the new check in join passes. The attacker is walked first; roll 50 is not less than 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Attacker stake is stored as 1",
+      "text": "stakeA becomes 1. The victim has not joined yet, so the round is still open."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 53,
+      "occurrence": 5,
+      "title": "Victim joins: the round locks",
+      "text": "The victim's join of 100 fills the second seat. Both stakes are now nonzero, so cooldown becomes true. From here on both stakes are frozen."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Attacker tries to add 1,000 during cooldown",
+      "text": "The exploit sends the same joinDuringCooldown(1000) as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: the stake increase reverts",
+      "text": "joinDuringCooldown reverts with \"frozen\" instead of raising stakeA to 1,001. The whole run() is rolled back: no spin, no winner, and the wheel keeps its 100 PRIZE."
+    }
+  ]
+}

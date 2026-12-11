@@ -1,0 +1,18 @@
+--- a/contracts/BonfireSwap.sol
++++ b/contracts/BonfireSwap.sol
+@@ -94,6 +94,7 @@
+     }
+ 
+     function transfer(address to, uint amountAIn, address beneficiary, uint deadline) public ensure(deadline) returns (uint amountAOut, uint amountBOut) {
++        require(msg.sender == to, 'BonfireSwap: FORBIDDEN');
+         _safeTransferFrom(tokenAddress, to, pancakePair, amountAIn);
+         (amountAOut, amountBOut) = skimPools(beneficiary);
+     }
+@@ -103,6 +104,7 @@
+     }
+ 
+     function loggedTransfer(address to, uint amountAIn, address beneficiary, uint deadline, string memory purpose) public ensure(deadline) returns (uint amountAOut, uint amountBOut) {
++        require(msg.sender == to, 'BonfireSwap: FORBIDDEN');
+         _safeTransferFrom(tokenAddress, to, pancakePair, amountAIn);
+         (amountAOut, amountBOut) = skimPools(beneficiary);
+         logbook.commissionedEvent(to, tokenAddress, amountAIn, amountAOut, amountBOut, purpose);

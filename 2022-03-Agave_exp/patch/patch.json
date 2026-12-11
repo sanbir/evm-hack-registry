@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable liquidationCall runs in Agave's LendingPoolCollateralManager 0x85b79018c781b499f2878bee14e4e8b5db31ac61, which the LendingPool 0x207e9def17b4bd1045f5af2c651c081f9fdb0842 delegatecalls. The collateral manager is verified on Sourcify (exact match, solc 0.6.12, optimizer 200 runs, evm istanbul) but not on Gnosisscan / the Etherscan V2 API that the Playground bundle and build-poc-patch.mjs use, so the bundle has no source view for it and the builder cannot build an overlay. patch/verified/ holds Sourcify's 26 verified source files; patch/build-runtime.py checks that they recompile to the deployed runtime byte for byte and compiles the patched copy into patch/runtime/<collateral manager>.hex, which the Foundry test etches.",
+  "title": "Clear the seized collateral's flag before handing the collateral to the liquidator",
+  "summary": "`liquidationCall()` now runs its \"collateral fully seized, stop using it as collateral\" update (`setUsingAsCollateral(id, false)`) before the aToken `burn`/`transferOnLiquidation` that sends the collateral out, instead of after it. The bridged WETH's `onTokenTransfer` hook can no longer re-deposit and borrow in between and then have that fresh deposit switched off by the stale check, so the attacker cannot withdraw the deposit backing the borrows.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Agave-DAO/protocol-v2/commit/31922797ba110ddb3e908936b940b40221b7e190",
+    "note": "Agave's commit \"CollateralManager CEF fix following the hack on 15th of march\" (2022-04-07) moves exactly this block; the post-mortem (https://medium.com/agavefinance/agave-exploit-reentrancy-in-liquidation-call-51ae407bc56) names the cause as the order of operations in liquidationCall. patch/src/…/LendingPoolCollateralManager.sol is byte-identical to the file at that commit, and its parent is byte-identical to the deployed, Sourcify-verified source. The same commit also touches LendingPool.sol (revision constant, one space) and adds compiler metadata files, which are unrelated to the bug and not adopted; the LendingPool implementation is unverified anyway. As far as we can tell the fix was never deployed: the addresses provider still returns the same collateral manager. Aave v3 orders LiquidationLogic the same way (collateral flag cleared before any token burn or transfer)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x85b79018c781b499f2878bee14e4e8b5db31ac61",
+      "chainId": 100,
+      "contractName": "LendingPoolCollateralManager",
+      "files": ["contracts/protocol/lendingpool/LendingPoolCollateralManager.sol"],
+      "verifiedSource": "https://sourcify.dev/server/v2/contract/100/0x85b79018c781b499f2878bee14e4e8b5db31ac61",
+      "original": "patch/verified/contracts/protocol/lendingpool/LendingPoolCollateralManager.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.6.12, optimizer enabled, 200 runs, evm istanbul"
+    }
+  ],
+  "test": "test/Agave_patch.sol"
+}

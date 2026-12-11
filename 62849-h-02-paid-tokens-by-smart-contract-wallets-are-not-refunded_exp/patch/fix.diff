@@ -1,0 +1,21 @@
+--- a/test/62849-h-02-paid-tokens-by-smart-contract-wallets-are-not-refunded.sol
++++ b/test/62849-h-02-paid-tokens-by-smart-contract-wallets-are-not-refunded.sol
+@@ -292,9 +292,17 @@
+ 
+         bytes32 bidHash = invoice.data.bidHash;
+         address solver = invoice.data.solver;
++        address smartWallet = invoice.data.smartWallet; // FIX: the payer stored in InvoiceData
++
++        // FIX: return every credited amount to the paying smart wallet before the accounting is wiped
++        InvoiceTokenData[] storage tokens = invoiceTokenData[_sessionKey];
++        for (uint256 i; i < tokens.length; ++i) {
++            uint256 credited = tokens[i].creditedAmount;
++            if (credited > 0) IERC20(tokens[i].token).transfer(smartWallet, credited);
++        }
+ 
+         delete invoices[_sessionKey];
+-        delete invoiceTokenData[_sessionKey]; // @> wipes all credited-token accounting; tokens the SCW already paid in are NEVER refunded
++        delete invoiceTokenData[_sessionKey]; // credited tokens were refunded to the smart wallet above
+         delete bidHashToSessionKey[bidHash];
+         _removeSolverInvoice(solver, _sessionKey);
+ 

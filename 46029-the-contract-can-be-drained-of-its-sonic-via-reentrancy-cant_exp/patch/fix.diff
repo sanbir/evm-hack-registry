@@ -1,0 +1,43 @@
+--- a/test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol
++++ b/test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol
+@@ -15,6 +15,7 @@
+     uint256 public totalBorrowed;
+     uint256 public totalSupply = 1 ether;
+     uint256 public lastPrice;
++    bool private locked; // FIX: reentrancy lock, appended after the last state variable
+ 
+     function fund() external payable {}
+ 
+@@ -34,11 +35,19 @@
+     }
+ 
+     function sendSonic(address to, uint256 value) internal {
+-        (bool ok,) = to.call{value: value}(""); // @> VULN: value call before Loans[msg.sender] is stored
++        (bool ok,) = to.call{value: value}(""); // value call: borrowMore now stores the loan first and holds the lock
+         require(ok, "SONIC Transfer failed.");
+     }
+ 
+-    function borrowMore(uint256 sonic) external {
++    // FIX: the deployed EGGS uses OpenZeppelin's ReentrancyGuard; this is the same check inline
++    modifier nonReentrant() {
++        require(!locked, "ReentrancyGuard: reentrant call");
++        locked = true;
++        _;
++        locked = false;
++    }
++
++    function borrowMore(uint256 sonic) external nonReentrant {
+         uint256 userBorrowed = loans[msg.sender];
+         uint256 userCollateral = collateral[msg.sender];
+         uint256 userEggs = sonic;
+@@ -54,9 +63,8 @@
+             collateral[msg.sender] += requireCollateralFromUser;
+         }
+         totalBorrowed += sonic;
+-        // @> VULN: sonic is sent before Loans[msg.sender] is updated, so the same excess can be borrowed again
++        loans[msg.sender] = userBorrowed + sonic; // FIX: the loan is stored before any sonic leaves
+         sendSonic(msg.sender, sonic);
+-        loans[msg.sender] = userBorrowed + sonic;
+         safetyCheck();
+     }
+ }

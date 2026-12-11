@@ -89,6 +89,66 @@ The owner loses 1,000 USDC. The attacker receives it by naming themselves contro
 
 Before calling the vault, require `owner == _initiator() || owner == address(this)`. Centrifuge fixed this in commit `3b21650d`.
 
+## Fix
+
+**Require the request's owner to be the caller or the router.** `requestDeposit` now starts
+with the owner check Centrifuge shipped in `CentrifugeRouter` after the review
+([liquidity-pools commit 7b367a6](https://github.com/centrifuge/liquidity-pools/commit/7b367a604bcf3bf7de5afb1bcfd956f922669779)).
+Only that line is added, and the two marker comments go. `open`, the vault, the storage layout
+and the interface are unchanged.
+
+```diff
+     {
++        // FIX: only the owner itself (or the router, for assets it holds) may be the owner of the request.
++        require(owner == msg.sender || owner == address(this), "CentrifugeRouter/invalid-owner");
+         if (owner == address(this)) {
+             asset.approve(vault, type(uint256).max);
+         }
+         require(topUpAmount == 0, "topup");
+-        // @> VULN: any caller can pass another owner's address. The router is already that owner's operator.
+         IVault(vault).requestDeposit(amount, controller, owner);
+-        // FIX: require(owner == _initiator() || owner == address(this));
+     }
+```
+
+**Why it stops the exploit.** The router is still the owner's endorsed operator after `open`,
+but it now only uses that right when the owner is the one calling. The attacker's
+`requestDeposit(vault, 1000, attacker, owner, 0)` has `msg.sender` = the attacker's contract and
+`owner` = the account that opened the vault, so it reverts with `CentrifugeRouter/invalid-owner`
+before the vault is called. The owner keeps 1,000 USDC, nothing is escrowed and the attacker
+claims nothing.
+
+**Provenance.** Spearbit recommended `require(owner == _initiator() || owner == address(this))`.
+Centrifuge answered "Fixed in commit 3b21650d". That commit is not on the public `main` branch.
+The change is in the squashed "Add fixes from Spearbit review" commit 7b367a6. That commit adds
+`require(owner == msg.sender || owner == address(this), "CentrifugeRouter/invalid-owner")` at the
+top of `requestDeposit`, and the same line to `requestRedeem`. The patch applies that line
+verbatim. In this reduction `protected` records `msg.sender` as the initiator, so the check is
+the same as Spearbit's recommendation. The reduced router has no `requestRedeem`. The rest of
+that commit (renaming `open`/`close` to `enable`/`disable`, the transient-storage and claim
+refactors) is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol](patch/src/test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol).
+[test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of_patch.sol](test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_anyone_moves_owner_funds` (control, original code) | PASS: 1,000 USDC moved, the attacker's Exploit is the controller and claims it |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CentrifugeRouter/invalid-owner`. Replayed step by step, the vault is open but the owner keeps 1,000 USDC, the vault holds 0 and the attacker controls no request |
+| `test_patched_ownerCanStillRequestDeposit` (functionality) | PASS: an owner who opened the vault requests 1,000 USDC for themselves through the router and claims it back |
+| `test_patched_routerOwnedDepositStillWorks` (functionality) | PASS: a request funded from the router's own balance (`owner == router`) still goes through |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the new owner check in
+`requestDeposit`, which reverts.
+
 ## How to reproduce
 
 ```bash

@@ -77,6 +77,68 @@ The removed nominee still carries 100e18 of slope. Total voting power stays 140e
 
 When a nominee is removed, subtract that nominee's slope from `pointsSum.slope` and set the nominee's slope to 0. Do not leave the subtraction for a later revoke. `revokeRemovedNomineeVotingPower` must not be able to change a slope that removal already cleared, and it must not be the only place the slope is reduced.
 
+## Fix
+
+**Subtract the removed nominee's slope from the sum in removeNominee.** `removeNominee` now also
+subtracts the nominee's slope from `pointsSum.slope` and sets the nominee's slope to 0, in the same
+call that already clears its bias. `revokeRemovedNomineeVotingPower`, the vote path, the payout and
+the storage layout are unchanged. This is how Olas now handles removal in `removeNominee`
+([autonolas-governance commit a22490e](https://github.com/valory-xyz/autonolas-governance/commit/a22490e6c6c6c5efbefd4db6e315421d82020052)).
+
+```diff
+         pointsWeight[nominee].bias = 0;
+         uint256 newSum = oldSum - oldWeight;
+         pointsSum.bias = newSum;
+-        // @> VULN: bias was rewritten and this slope is not subtracted from pointsSum.slope
++        // FIX: the removed nominee's slope leaves pointsSum.slope too, and the nominee's slope is zeroed
+         lastPower = pointsWeight[nominee].slope;
+-        // FIX: pointsSum.slope -= pointsWeight[nominee].slope; pointsWeight[nominee].slope = 0;
++        pointsSum.slope -= pointsWeight[nominee].slope; pointsWeight[nominee].slope = 0;
+         removed[nominee] = true;
+     }
+```
+
+**Why it stops the exploit.** The run relies on the removed nominee keeping its 100e18 slope after
+removal and revoke, so the sum stays at 140e18 and the removed nominee outranks the honest 40e18.
+With the fix, `removeNominee` takes the sum slope from 140e18 to 40e18 and zeroes the removed
+nominee's slope. The run's `require(remainingPower == BAD_SLOPE + GOOD_SLOPE)` then fails with
+`slope was reduced` and the whole run is rolled back: no payout, the 140 OLAS pot stays in
+`VoteWeighting`. An honest owner running the same removal gets a sum slope of 40e18, and the payout
+goes to the honest nominee.
+
+**Provenance.** Olas's first mitigation of this issue
+([PR #146](https://github.com/valory-xyz/autonolas-governance/pull/146)) subtracted each voter's slope
+in `revokeRemovedNomineeVotingPower`. In the mitigation review a warden pointed out that the sum
+then stays wrong until every voter of the removed nominee revokes. Commit a22490e moved the
+reconciliation into `removeNominee`: it captures the nominee's slope, zeroes it, subtracts it from
+`pointsSum.slope`, removes the nominee's scheduled `changesSum` entries, and reduces revoke to the
+voter's own bookkeeping. The patch takes the slope part of that commit. This PoC's model has no
+`changesSum`, and its revoke already only clears the voter's record, so nothing else changes. Olas
+uses the guarded `_maxAndSub` for the subtraction; the patch uses plain `-=`, because in this model
+every vote adds the same slope to the nominee and to the sum. The Sources list below names PR #146
+as the mitigation; that PR is the revoke-side fix, not the removal-side one applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol](patch/src/test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol);
+[test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo_patch.sol](test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_slope_keeps_the_removed_nominee_as_winner` (control, original code) | PASS: remaining power 140e18 against a fair 40e18, 140 OLAS paid to the removed nominee |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `slope was reduced`; the 140 OLAS pot stays in `VoteWeighting`, nobody is paid |
+| `test_patched_removalDropsSlopeAndHonestNomineeWins` (functionality) | PASS: after removal the sum is 40e18 bias and 40e18 slope, revoke does not subtract again, payout power 40e18 and the honest nominee gets 140 OLAS |
+| `test_patched_sumCorrectWithoutRevoke` (functionality) | PASS: two voters on the removed nominee, nobody revokes, sum slope is still the honest 25e18; later votes and a late revoke keep it consistent |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `VoteWeighting`. "Go to the fix" stops on the line in `removeNominee`
+that takes the slope out of the sum.
+
 ## How to reproduce
 
 ```bash

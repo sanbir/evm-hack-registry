@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The pool proxy's logic contract at the fork block, 0x781ad73f140815763d9a4d4752daf9203361d07d, is not verified on Etherscan, so the Playground bundle has no source view for it and build-poc-patch.mjs cannot build an overlay. Its source is Pool4.sol, which Bacon published in the verified Pool8 source set at 0xf53f00f844b381963a47fde3325011566870b31f: patch/build-runtime.py compiles Pool4 from that set (patch/verified/, solc 0.8.4, optimizer off, EVM istanbul), checks that it reproduces the deployed runtime in anvil_state.json byte for byte apart from the CBOR metadata hash, then compiles the patched copy into patch/runtime/<impl>.hex, which the Foundry test etches.",
+  "title": "Credit the deposit to poolLent before minting pool tokens in lend()",
+  "summary": "`lend()` now computes the new pool tokens with a view helper, adds the deposit to `poolLent`, and only then calls `_mint()`. ERC-777 `_mint()` raises `totalSupply` and calls the receiver's `tokensReceived` hook; before the fix that hook ran while `poolLent` still lacked the deposit, so a `lend()` re-entered from it was priced at an inflated `totalSupply / poolLent` and minted too many tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xf53f00f844b381963a47fde3325011566870b31f#code",
+    "note": "Bacon published no code post-mortem (the team's statement and CertiK's analysis, https://www.certik.com/blog/bacon-protocol-incident-anaylsis, name reentrancy in lend()). After the exploit (block 14,326,931) the proxy was upgraded twice to unverified contracts (blocks 14,328,014 and 14,343,498) and then (block 14,367,944) to Pool8, the first verified post-hack implementation. Pool8's lend() is exactly this change: getProportionalPoolTokens() (view) replaces mintProportionalPoolTokens(), poolLent is updated, then super._mint(). The patch adopts only that part, verbatim; Pool8's other changes (a new daoAddress variable and new fee splits in borrow()/repay()) are unrelated to the exploit and left out, so borrow()/repay() keep using mintProportionalPoolTokens()."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x781ad73f140815763d9a4d4752daf9203361d07d",
+      "chainId": 1,
+      "contractName": "Pool4",
+      "files": ["contracts/PoolCore/Pool4.sol"],
+      "verifiedSource": "https://etherscan.io/address/0xf53f00f844b381963a47fde3325011566870b31f#code",
+      "original": "patch/verified/contracts/PoolCore/Pool4.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.4, optimizer disabled, evm istanbul"
+    }
+  ],
+  "test": "test/Bacon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "maxProfitWei": "0",
+    "label": "Reverts at the flash repayment: the three lends mint fairly priced tokens, redeem returns about 6.36M USDC, not enough to repay 6.379M, and the pool keeps its 978,497 USDC"
+  }
+}

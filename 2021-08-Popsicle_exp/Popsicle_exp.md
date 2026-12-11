@@ -407,6 +407,77 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Sync both holders' reward debt before PLP shares are transferred.** `SorbettoFragola` now
+overrides the empty `_beforeTokenTransfer` hook: before PLP moves between two holders it runs
+`_updateFeesReward(from)` and `_updateFeesReward(to)`. `_updateFeesReward` also writes
+`userInfo[account]` instead of `userInfo[msg.sender]`, so the hook can sync an account other
+than the caller. Mint and burn skip the hook's sync because `deposit()` and `withdraw()` already
+run `updateVault(msg.sender)`. No storage variable, immutable or external function changes.
+
+```diff
+         if (account != address(0)) {
+-            UserInfo storage user = userInfo[msg.sender];
++            UserInfo storage user = userInfo[account];
+             user.token0Rewards = _fee0Earned(account, token0PerShareStored);
+             user.token0PerSharePaid = token0PerShareStored;
+@@
++    // Syncs both holders' fee ledgers before PLP shares move between them, so the
++    // recipient starts from the current reward debt instead of 0. Mint and burn are
++    // skipped: deposit() and withdraw() already run updateVault(msg.sender).
++    function _beforeTokenTransfer(address from, address to, uint256) internal override {
++        if (from == address(0) || to == address(0)) return;
++        _updateFeesReward(from);
++        _updateFeesReward(to);
++    }
+```
+
+**Why it stops the exploit.** The attack relies on `transfer(receiver1, bal)` leaving
+`receiver1`'s `token0PerSharePaid` / `token1PerSharePaid` at 0. With the fix the transfer first
+syncs `receiver1` while it still holds 0 PLP: its rewards stay 0 and its reward debt becomes the
+current `tokenPerShareStored`. Its `collectFees(0,0)` then credits
+`balance × (tokenPerShareStored − tokenPerShareStored) = 0`, and the same holds for `receiver2`.
+After withdrawing its deposit the attacker has nothing to harvest (the `receiver2` claim reverts
+with `A0R` inside the helper), cannot pay the Aave premium, and the whole transaction reverts with
+`SafeERC20: low-level call failed`. Both vaults keep their Uniswap V3 liquidity and idle balances.
+
+**Provenance.** The post-mortems ([rekt.news](https://rekt.news/popsicle-rekt), citing Popsicle's
+and PeckShield's write-ups) name the cause: fee accounting is not updated when PLP moves between
+addresses. Popsicle did not ship a patched `SorbettoFragola`; it retired the vaults, and its
+successor [PopsicleV3Optimizer](https://github.com/Popsicle-Finance/PopsicleV3Optimizer)
+compounds fees into the position and has no per-user fee ledger. The code fix is ours: both items
+of the Remediation section above. They are needed together: with the hook alone,
+`_updateFeesReward(to)` would compute the recipient's fees but store them in the sender's
+(`msg.sender`'s) `userInfo`.
+
+**Verified with Foundry.** The patched source
+([patch/src/SorbettoFragola.sol](patch/src/SorbettoFragola.sol)) is compiled with the on-chain
+contract's exact compiler settings, immutables carried over, and etched over both USDC/WETH vaults
+the attack targets ([patch/runtime/](patch/runtime/0xd63b340f6e9cccf0c997c83c8d036fa53b113546.hex)).
+[test/Popsicle_patch.sol](test/Popsicle_patch.sol) runs the Playground's two-vault attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2021-08-Popsicle_exp --match-path test/Popsicle_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVaults` (control, original code) | PASS: attacker nets 2,203,017.82 USDC; vault `0xd63b34…` position liquidity 540180660443453167 → 227882436428959264; vault `0x6f3F35…` loses its 585.48 idle USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SafeERC20: low-level call failed`; attacker gets 0 USDC; both vaults' position liquidity, supply and idle USDC unchanged |
+| `test_patched_transferredSharesEarnNoPastFees` (root cause) | PASS: after a deposit and a transfer the recipient's reward debt equals `tokenPerShareStored`; its `collectFees(0,0)` credits 0 / 0; it can withdraw the shares |
+| `test_patched_feesFollowHoldingPeriod` (fees still work) | PASS: after real swaps, Alice keeps the fees earned while she held (16.107574 USDC + 0.006364 WETH), Bob earns only from after the transfer (8.053787 USDC + 0.003182 WETH); both claim them |
+
+The original `test/Popsicle_exp.sol` fails in `setUp()` with `CreateCollision` (the state dump
+already has code at its helpers' addresses), with or without the patch test.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vaults. "Go to the fix" stops on `_updateFeesReward(to)` inside the
+transfer to `receiver1`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

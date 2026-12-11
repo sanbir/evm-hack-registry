@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price a BondToken redeem off the pool's current collateral level",
+  "summary": "`getRedeemAmount` now computes a bond redeem's `collateralLevel` as `tvl / (bondSupply * 100)`, the pool's level right now, as the deployed Plaza Pool does, instead of the post-redemption projection `(tvl - amount * 100) / ((bondSupply - amount) * 100)`. After the 220 leverage buy the level is 112.2%, under the 120% line, so the 50 bonds are paid 80% of TVL (4488), not the target price (5000).",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x2b1e324298dfc7ecdc7ec928f8d42c6061be082d#code",
+    "note": "Sherlock lists Convexity-Research/plaza-evm pull 155 as the fix for issue 896; that repository is private. The Pool implementation Plaza deployed on Base (verified source at the URL, behind the BeaconProxy 0x7ca62a2dc82ca66c620a6a0ac4f986fd98959f6a that holds the bondETH/levETH roles) computes collateralLevel = (tvl * PRECISION) / (bondSupply * BOND_TARGET_PRICE) for both token types; the audited code used the post-redemption projection for BOND. The patch applies only that change. The deployed code also moved PRECISION in the leverage redeem rate (a separate precision fix), which is not adopted here. The 120% price step itself is unchanged in the deployed code: a leverage buy large enough to lift the current level over 120% (50 LeverageToken for 1100 in this model) still nets 200 over the fair 4400, against 490 for a 220 buy before the fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol",
+      "patched": "patch/src/test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol"
+    }
+  ],
+  "test": "test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "manipulated bond payout",
+    "label": "Reverts with manipulated bond payout: the 50 bonds pay 4488 at the 80% price, not 5000, and the pool keeps its 11000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "occurrence": 5,
+    "title": "Fix: the bond redeem reads the pool's current collateral level",
+    "text": "collateralLevel is tvl / (bondSupply * 100) = 11220 / 10000 = 112.2%. The vulnerable code projected the level after the redeem, (11220 - 5000) / 5000 = 124.4%, which crossed the 120% line. 112.2% stays under it, so the bond keeps the 80% price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: Bob quotes 50 BondToken",
+      "text": "run() starts as before on the report's pool: 100 bond, 100 leverage, TVL 11000. The current collateral level is 110%."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "The fair price is 88",
+      "text": "Under 120%, redeemRate is 80% of TVL over the bond supply: 11000 * 0.8 / 100 = 88. 50 bonds quote 4400, as on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Bob buys 10 LeverageToken for 220",
+      "text": "TVL becomes 11220 and levSupply 110, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Bob redeems the 50 BondToken",
+      "text": "The redeem prices the bonds again, now with the leverage buy in the pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "occurrence": 5,
+      "title": "Fix: the redeem reads the current level, 112.2%",
+      "text": "The bond redeem computes collateralLevel as 11220 / (100 * 100) = 112.2% instead of projecting 124.4% after the redeem. The pool is still under the 120% line."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "occurrence": 7,
+      "title": "The bonds keep the 80% price",
+      "text": "redeemRate is 11220 * 0.8 / 100 = 89.76, so the 50 bonds pay 4488, not the 5000 the target-price branch paid. The leverage then sells back for 150."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The 5000 payout never happens",
+      "text": "The run requires the manipulated bond payout of 5000. It got 4488, so require reverts with manipulated bond payout and the whole run is rolled back: the pool keeps its 11000 and Bob his 50 bonds and 220 cash."
+    }
+  ]
+}

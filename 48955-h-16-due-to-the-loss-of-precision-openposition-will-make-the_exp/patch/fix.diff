@@ -1,0 +1,11 @@
+--- a/test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol
++++ b/test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol
+@@ -105,7 +105,7 @@
+         pure
+         returns (uint256 limit, uint256 lastBorrowOut)
+     {
+-        uint256 desiredAmount = wmul(assetAmount, leverage); // FLOOR
++        uint256 desiredAmount = (assetAmount * leverage + WAD - 1) / WAD; // FIX: round up, so leverage > 1x never floors to initMargin
+         uint256 _assetAmount = assetAmount;
+         uint256 loopBorrowed;
+         uint256 _limit;

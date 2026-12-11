@@ -1,0 +1,11 @@
+--- a/test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol
++++ b/test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol
+@@ -58,7 +58,7 @@
+         require(newSigners.length > 0 && newSigners.length <= 3, "len");
+         require(newSigners[0] == owner0, "first");
+         owners = newSigners;
+-        // @> VULN: signerPolicy is left unchanged when the owner set shrinks
++        require(signerPolicy == SINGLE_SIGNER || newSigners.length > 1, "owners"); // FIX: same rule as setSignerPolicy
+         stepOwners = owners.length;
+     }
+ 

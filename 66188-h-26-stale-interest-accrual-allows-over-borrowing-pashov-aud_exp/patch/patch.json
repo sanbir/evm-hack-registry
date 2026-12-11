@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue interest before the borrow's collateral check",
+  "summary": "`_borrow` now calls `updateReserveState()` before `_validateBorrow()`. The collateral check reads the position's debt on the accrued `usageIndex`, so 99 ether of scaled debt counts as 104.99... ether and a 1 ether borrow against the 100 ether cap reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group's H-26 recommendation: update the reserve state first, then validate the borrow. No fix commit could be checked: the Regnum Aurum contracts repository is private and the 2025-05-06 report is no longer at its original URL (AuditVault #66188 keeps the text). The patch swaps the two calls in `_borrow` in place; the PoC's own `_borrowFixed` control function is left unchanged. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol",
+      "patched": "patch/src/test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol"
+    }
+  ],
+  "test": "test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotEnoughCollateralToBorrow",
+    "label": "Reverts with NotEnoughCollateralToBorrow: the accrued debt 104.99... plus 1 is above the 100 rTKN cap, nothing is borrowed and the pool keeps its 10 rTKN"
+  },
+  "fix": {
+    "contract": "0x63e64f2c6da2b8fe356539bba0361e2fa285a72f",
+    "line": 54,
+    "title": "Fix: interest accrues before the collateral check",
+    "text": "_borrow now calls updateReserveState() before _validateBorrow(). Its first step measures the one second since lastUpdateTimestamp 0, and the accrual that follows moves usageIndex from 1e18 to 1060606060606060606 before the check reads the position, so the check sees the real debt instead of the stale 99."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: stale debt reads 99 rTKN",
+      "text": "run() starts as before. usageIndex is still 1e18 and the scaled debt is 99 ether, one second after lastUpdateTimestamp 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The borrower asks for 1 more rTKN",
+      "text": "On the stale index 99 plus 1 is exactly the 100 cap, which the vulnerable check accepted."
+    },
+    {
+      "contract": "0x63e64f2c6da2b8fe356539bba0361e2fa285a72f",
+      "line": 60,
+      "title": "_borrow is entered",
+      "text": "With the fix, the first thing _borrow does is call updateReserveState(); the collateral check comes after it."
+    },
+    {
+      "contract": "0x63e64f2c6da2b8fe356539bba0361e2fa285a72f",
+      "line": 54,
+      "title": "Fix: the reserve state is updated first",
+      "text": "timeDelta is 1 second (block.timestamp 1, lastUpdateTimestamp 0), so interest accrues now, before any check."
+    },
+    {
+      "contract": "0x63e64f2c6da2b8fe356539bba0361e2fa285a72f",
+      "line": 56,
+      "title": "The usage index accrues for the elapsed second",
+      "text": "usageIndex becomes 1060606060606060606. The same 99 ether of scaled debt is now worth 104.999999999999999994 ether."
+    },
+    {
+      "contract": "0x63e64f2c6da2b8fe356539bba0361e2fa285a72f",
+      "line": 50,
+      "title": "The check runs on the accrued debt: revert",
+      "text": "_validateBorrow now reads the accrued debt. maxDebt < 104.999... ether + 1 ether is true, so _borrow reverts with NotEnoughCollateralToBorrow. No rTKN is transferred, no debt is added and the pool keeps its 10 rTKN."
+    }
+  ]
+}

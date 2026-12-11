@@ -1,0 +1,20 @@
+--- a/test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol
++++ b/test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol
+@@ -58,7 +58,7 @@
+     mapping(address => mapping(address => FeeData[])) internal feeRows;
+ 
+     modifier onlyVault() {
+-        if (onlyFromVault) require(msg.sender == vault, "vault");
++        require(msg.sender == vault, "vault"); // FIX: always enforced, not only when onlyFromVault is set
+         _;
+     }
+ 
+@@ -107,7 +107,7 @@
+                 remaining = 0;
+             } else {
+                 remaining -= amt;
+-                // @> VULN: onlyVault is absent, so this pop deletes FeeData for the user encoded by the caller
++                // FIX: onlyVault now admits only the vault, so an outside caller never reaches this pop
+                 rows.pop();
+             }
+         }

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the permit-based pull from the router",
+  "summary": "`VaultRouter.pullTokensWithPermit` is deleted, as BakerFi did in PR-23 (the `PULL_TOKEN_WITH_PERMIT` router command was removed). A permit signature names the owner, the router and the amount but not the caller, so the router no longer spends one: the attacker's pull with the victim's signature hits no function and reverts before any token moves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/baker-fi/bakerfi-contracts/pull/23",
+    "note": "The Code4rena finding recommended no code, only that the router is not suitable for permit-based token input. BakerFi removed the PULL_TOKEN_WITH_PERMIT command, its handler _handlePullTokenWithPermit and the UsePermitTransfers mixin (merge commit 67f943e); the mitigation review confirmed it. In this PoC the router's external pullTokensWithPermit plays the role of that command, so the patch deletes it and changes nothing else (the unused `pulls` slot stays, so the layout is unchanged). Because the patched router no longer declares the function, the patched Exploit reaches the old selector through a one-function interface (IVaultRouterV1) and sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk.sol",
+      "patched": "patch/src/test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk.sol"
+    }
+  ],
+  "test": "test/49644-h-05-the-implementation-of-pulltokenswithpermit-poses-a-risk_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the permit pull: nothing is pulled into the router or swept, the attacker gets 0 BAKER"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 145,
+    "title": "Fix: the router no longer spends a permit",
+    "text": "The exploit sends the same `pullTokensWithPermit(victim, 1000, …, v, r, s)` call as before, but the patched VaultRouter has no such function and no fallback. The call reverts with empty data and `run()` reverts with it, so the permit is never applied, nothing is transferred to the router and there is nothing to sweep."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Same attack: run() is called",
+      "text": "The attacker starts exactly as in the vulnerable run, holding the victim's permit signature for 1000 BAKER."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The victim holds 1000 BAKER",
+      "text": "These are the tokens the signed permit would let the router pull."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The attacker submits the victim's permit to the router",
+      "text": "Same selector, same owner, amount and signature as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Fix: the call reverts",
+      "text": "The router no longer has `pullTokensWithPermit`, so the call reverts with empty data. No permit is applied, the victim's nonce stays 0, and `sweepTokens` is never reached: the attacker ends with 0 BAKER."
+    }
+  ]
+}

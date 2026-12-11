@@ -1,0 +1,106 @@
+--- a/test/65324-malicious-actors-can-force-vaults-to-exit-if-they-wish-to-ge.sol
++++ b/test/65324-malicious-actors-can-force-vaults-to-exit-if-they-wish-to-ge.sol
+@@ -86,7 +86,7 @@
+     /// @dev Registers this vault with the manager. msg.sender inside
+     ///      `registerVault()` is this vault (as in the real StakeVault.initialize).
+     function register(address manager) external {
+-        StakeManager(manager).registerVault();
++        IStakeManagerV1(manager).registerVault();
+     }
+ }
+ 
+@@ -139,10 +139,12 @@
+ 
+     error StakeManager__VaultAlreadyRegistered();
+     error StakeManager__RewardTransferFailed();
++    error StakeManager__Unauthorized();
+ 
+     event VaultRegistered(address indexed vault, address indexed owner);
+     event VaultUpdated(address indexed vault, uint256 rewardsAccrued, uint256 accruedMP);
+     event RewardsRedeemed(address indexed account, uint256 amount);
++    event VaultFactorySet(address indexed factory);
+ 
+     IERC20 public REWARD_TOKEN;
+     uint256 public constant SCALE_FACTOR = 1e27;
+@@ -165,6 +167,8 @@
+ 
+     bool public emergencyModeEnabled;
+     bool public paused;
++    /// @notice Address of the vault factory.
++    address public vaultFactory;
+ 
+     modifier onlyNotEmergencyMode() {
+         require(!emergencyModeEnabled, "emergency");
+@@ -176,18 +180,34 @@
+         _;
+     }
+ 
++    modifier onlyVaultFactory() {
++        _onlyVaultFactory(msg.sender);
++        _;
++    }
++
+     constructor(address rewardToken, address _admin) {
+         REWARD_TOKEN = IERC20(rewardToken);
+         admin = _admin;
+     }
+ 
+-    // ── VULNERABLE FUNCTION (verbatim; only the factory-only check is absent) ──
+     /**
+-     * @notice Registers a vault with its owner. Called by the vault itself during initialization.
+-     * @dev Only callable by contracts with trusted codehash
++     * @notice Allows the owner to set the vault factory.
++     * @param _vaultFactory The address of the vault factory.
+      */
+-    function registerVault() external onlyNotEmergencyMode whenNotPaused onlyTrustedCodehash { // @> no factory-only gate: any caller with the trusted vault codehash can register a vault for ANY owner
+-        address vault = msg.sender;
++    function setVaultFactory(address _vaultFactory) external onlyNotEmergencyMode {
++        require(msg.sender == admin, "not admin");
++        vaultFactory = _vaultFactory;
++        emit VaultFactorySet(_vaultFactory);
++    }
++
++    // ── FIXED FUNCTION (StatusL2 fix 5e93ecb): factory-only registration ──
++    /**
++     * @notice Registers a vault with its owner. Called by the vault factory after it creates the vault.
++     * @dev Only callable by the `vaultFactory`. This is to ensure that only vaults with correct owners are registered.
++     * @param vault The address of the vault to register.
++     */
++    function registerVault(address vault) external onlyNotEmergencyMode whenNotPaused onlyVaultFactory { // FIX: only the factory registers vaults, and it sets the owner to the account that created the vault
++        _onlyTrustedCodehash(vault.codehash); // FIX: the codehash check moves to the vault being registered
+         address owner = IStakeVault(vault).owner();
+ 
+         if (vaultOwners[vault] != address(0)) {
+@@ -195,7 +215,7 @@
+         }
+ 
+         vaultOwners[vault] = owner;
+-        vaults[owner].push(vault); // @> attacker-controlled unbounded growth of vaults[victim]
++        vaults[owner].push(vault);
+         emit VaultRegistered(vault, owner);
+     }
+ 
+@@ -388,6 +408,12 @@
+         return 0;
+     }
+ 
++    function _onlyVaultFactory(address sender) internal view {
++        if (sender != vaultFactory) {
++            revert StakeManager__Unauthorized();
++        }
++    }
++
+     function getVaults(address account) external view returns (address[] memory) {
+         return vaults[account];
+     }
+@@ -525,3 +551,10 @@
+         sinkMarkerBalance = marker.balanceOf(SINK);
+     }
+ }
++
++// The pre-fix registration entry point, called by the vault itself. The vault double
++// keeps sending the same calldata (same selector, no arguments) as in the vulnerable
++// run; the patched StakeManager no longer exposes it.
++interface IStakeManagerV1 {
++    function registerVault() external;
++}

@@ -1,0 +1,27 @@
+--- a/contracts/Uniswap/UniswapAnchoredView.sol
++++ b/contracts/Uniswap/UniswapAnchoredView.sol
+@@ -158,20 +158,20 @@
+         // which will REVERT if an unauthorized address is passed.
+         TokenConfig memory config = getTokenConfigByReporter(msg.sender);
+         uint256 reportedPrice = convertReportedPrice(config, currentAnswer);
+-        uint256 anchorPrice = calculateAnchorPriceFromEthPrice(config);
+ 
+         PriceData memory priceData = prices[config.symbolHash];
+         if (priceData.failoverActive) {
++            uint256 anchorPrice = calculateAnchorPriceFromEthPrice(config);
+             require(anchorPrice < 2**248, "Anchor too big");
+             prices[config.symbolHash].price = uint248(anchorPrice);
+             emit PriceUpdated(config.symbolHash, anchorPrice);
+-        } else if (isWithinAnchor(reportedPrice, anchorPrice)) {
++        } else {
++            // No Uniswap anchor check: store the price Chainlink reported, so a
++            // fast move cannot leave the old price in place (Compound Proposal 327)
+             require(reportedPrice < 2**248, "Reported too big");
+             prices[config.symbolHash].price = uint248(reportedPrice);
+             emit PriceUpdated(config.symbolHash, reportedPrice);
+             valid = true;
+-        } else {
+-            emit PriceGuarded(config.symbolHash, reportedPrice, anchorPrice);
+         }
+     }
+ 

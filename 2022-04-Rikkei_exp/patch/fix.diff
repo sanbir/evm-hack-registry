@@ -1,0 +1,16 @@
+--- a/contracts/SimplePriceOracle.sol
++++ b/contracts/SimplePriceOracle.sol
+@@ -24,9 +24,13 @@
+ 
+     mapping(address => oracleChainlink) public oracleData;
+ 
++    // Admin of Rikkei's redeployed oracle; a constant here because no constructor runs.
++    address public constant admin = 0x631eC3da0980Eeb4d6656Fe2e478a32b4c8bf9f8;
++
+     constructor() public {
+     }
+     function setOracleData(address rToken, oracleChainlink _oracle) external {
++        require(msg.sender == admin, "only admin can set");
+         oracleData[rToken] = _oracle;
+     }
+ 

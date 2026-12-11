@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make updateUserRewards internal and accrue rewards with +=",
+  "summary": "`updateUserRewards` becomes `internal`, so only the vault's own `claim` flow updates a user's rewards, and it adds to `accumulated` instead of overwriting it, as Royco's rewritten vault does. An outside caller can no longer poke a user's rewards, and a second update in the same block adds 0 instead of erasing what was earned.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco/blob/d55b71c27a7d3b290e7a8d66959f2c9fdb9e362b/src/WrappedVault.sol#L401-L419",
+    "note": "Cantina (finding 3.1.2) gave no direct code fix: Royco acknowledged it and rewrote ERC4626i entirely (shipped as WrappedVault). In the rewrite the per-user update is the internal _updateUserRewards, run only from mint/burn/transfer/claim, and it accrues with userRewards_.accumulated += .... The patch adopts those two properties in place; the rewrite's reward-per-token index math addresses a separate finding (3.2.8, reward distribution algorithm is flawed) and is not part of this patch. The patched Exploit reaches the old selector through a one-function interface (IUpdateUserRewards), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol",
+      "patched": "patch/src/test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol"
+    }
+  ],
+  "test": "test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the attacker's poke: the victim's rewards are untouched and the vault keeps its full 120,960,000-unit RWD incentive"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 203,
+    "title": "Fix: outsiders can no longer update a user's rewards",
+    "text": "The exploit sends the same `updateUserRewards(campaignId, user)` call as before, but in the patched vault the function is internal: only `claim` runs it. No external function matches the selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. Nothing about the victim's rewards changes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same attack: run() is called",
+      "text": "The setup is the same as in the vulnerable run: the victim holds 10e18 vault shares, has opted into the campaign, and the vault holds the 120,960,000-unit RWD incentive. The attacker is not the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Fix: the permissionless poke reverts",
+      "text": "The attacker sends the same updateUserRewards(campaignId, victim) call as before. In the patched vault the function is internal, so no external function matches the selector and the call reverts with empty data. run() reverts with it: no reward state is written and nothing is erased."
+    }
+  ]
+}

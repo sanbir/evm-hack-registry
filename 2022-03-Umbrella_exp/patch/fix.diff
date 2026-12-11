@@ -1,0 +1,18 @@
+--- a/contracts/staking/StakingRewards.sol
++++ b/contracts/staking/StakingRewards.sol
+@@ -258,9 +258,14 @@
+     function _withdraw(uint256 amount, address user, address recipient) internal nonReentrant updateReward(user) {
+         require(amount != 0, "Cannot withdraw 0");
+ 
++        uint256 userBalance = _balances[user];
++        require(userBalance >= amount, "withdraw amount to high");
++
+         // not using safe math, because there is no way to overflow if stake tokens not overflow
+         _totalSupply = _totalSupply - amount;
+-        _balances[user] = _balances[user] - amount;
++        // not useing safe math because of check "withdraw amount to high"
++        _balances[user] = userBalance - amount;
++
+         // not using safe transfer, because we working with trusted tokens
+         require(stakingToken.transfer(recipient, amount), "token transfer failed");
+ 

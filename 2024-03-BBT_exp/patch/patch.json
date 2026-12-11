@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the BloomBeans admin repoint the token's registry",
+  "summary": "`setRegistry()` now requires `msg.sender` to be the BloomBeans admin `0xb0Ab…5a38`, the same check `setMaxSupply()` already uses. An outsider can no longer swap in a fake registry, so `mint()` keeps asking the real registry and the free mint never happens.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/softstack/Smart-Contract-Security-Audits/blob/master/BloomBeans/softstack_bloombeans_smart_contracts_security_audit_report_04022026_3939.pdf",
+    "note": "No post-mortem or fix commit for this incident was found, and the BBT proxy was never upgraded (it still points at implementation 0x7446…2f69). BloomBeans' later token (Bean.sol, Softstack audit of April 2026, finding 6.2.11; repository private) restricts setRegistry() with onlyOwner. BBToken has no Ownable state, so the patch uses the admin check the same contract already applies in setMaxSupply(): one added line, no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x74463ed91bfa45bca06d59e8b383a89709842f69",
+      "chainId": 1,
+      "contractName": "BBToken",
+      "files": ["contracts/token/BBTOKENv2.sol"]
+    }
+  ],
+  "test": "test/BBT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not authorized",
+    "label": "Reverts with Not authorized: the registry is unchanged, no BBT is minted and the pools keep their 5.0639 ETH"
+  },
+  "fix": {
+    "contract": "0x74463ed91bfa45bca06d59e8b383a89709842f69",
+    "file": "contracts/token/BBTOKENv2.sol",
+    "line": 53,
+    "title": "Fix: setRegistry() checks who is calling",
+    "text": "`setRegistry()` now starts with `require(msg.sender == 0xb0Ab…5a38, \"Not authorized\")`, the admin check `setMaxSupply()` already had. The caller here is the attack contract, so the call reverts before `registry` (storage slot 0) is written. Without its own registry the attacker can never pass `mint()`'s check, and the revert unwinds the whole `attack()` transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: deploy a fake registry",
+      "text": "`attack()` deploys `Moneys`, whose `getContractAddress()` returns its deployer for any role name, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Try to swap the token's registry",
+      "text": "The exploit calls `BBT.setRegistry(fakeRegistry)` through the proxy. On the original code this one call handed minting rights to the attacker."
+    },
+    {
+      "contract": "0x74463ed91bfa45bca06d59e8b383a89709842f69",
+      "file": "contracts/token/BBTOKENv2.sol",
+      "line": 53,
+      "title": "Fix: only the admin may set the registry",
+      "text": "The new caller check fails (the caller is the attack contract, not `0xb0Ab…5a38`) and `setRegistry()` reverts with `Not authorized`. The registry pointer is not written, nothing is minted, no swap runs and the four pools keep their liquidity."
+    }
+  ]
+}

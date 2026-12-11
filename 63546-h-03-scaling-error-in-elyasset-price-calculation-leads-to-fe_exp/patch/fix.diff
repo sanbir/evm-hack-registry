@@ -1,0 +1,11 @@
+--- a/test/63546-h-03-scaling-error-in-elyasset-price-calculation-leads-to-fe.sol
++++ b/test/63546-h-03-scaling-error-in-elyasset-price-calculation-leads-to-fe.sol
+@@ -59,7 +59,7 @@
+     function updateElyAssetPrice(uint256 totalValueInProtocol, uint256 elyAssetSupply) external {
+         uint256 protocolFeeInHYPE;
+         {
+-            uint256 tempElyAssetPrice = totalValueInProtocol / elyAssetSupply; // @> missing 1e18 scale: 18-dec/18-dec collapses price to a bare integer, always < oldElyAssetPrice
++            uint256 tempElyAssetPrice = (totalValueInProtocol * 1e18) / elyAssetSupply; // FIX: scale the price to 18 decimals, like oldElyAssetPrice
+             if (tempElyAssetPrice > oldElyAssetPrice) {
+                 uint256 increaseInElyAssetPrice = tempElyAssetPrice - oldElyAssetPrice;
+                 uint256 rewardInHYPE = (increaseInElyAssetPrice * elyAssetSupply) / 1e18;

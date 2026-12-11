@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove a maker order whose remainder falls below the minimum order size",
+  "summary": "After a partial fill, `_matchIncomingOrder` now removes a maker order whose remaining amount is below `minLimitOrderAmountInBase` and refunds the remainder to its maker, as the audit recommended. No one-lot dust can rest at the head of a price level, so a healthy taker fill no longer starts with a zero-quote match and reverts `ZeroCostTrade`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-07-gte-spot-clob-and-router",
+    "note": "Code4rena H-02 recommends: \"Consider removing orders if the amount after matching is lower than minLimitOrderAmountInBase.\" The published report shows no sponsor fix commit and the findings repo was not reachable, so the patch implements the recommendation. Removing a resting order must also return its remaining tokens to the maker (otherwise the dust is stranded), so the removed remainder is credited back exactly as `_removeExpiredAsk` refunds an expired order: base for an ask, quote for a bid."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64870-h-02-dust-orders-can-block-order-posting-code4rena-gte-gte-g.sol",
+      "patched": "patch/src/test/64870-h-02-dust-orders-can-block-order-posting-code4rena-gte-gte-g.sol"
+    }
+  ],
+  "test": "test/64870-h-02-dust-orders-can-block-order-posting-code4rena-gte-gte-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PoC failed: dust did not block the incoming fill",
+    "label": "The healthy 10-lot fill executes, so the PoC's own check reverts: no fill blocked, no BLOCKED-ORDER recorded"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 689,
+    "occurrence": 1,
+    "title": "Fix: the one-lot remainder is removed, not left resting",
+    "text": "The grinding fill takes 999 of maker A's 1,000 lots, leaving 1e6 base. That is below minLimitOrderAmountInBase (1e9), so the patched check removes maker A's order from the book and refunds the 1e6 base to it. Maker B's healthy order becomes the head of the price level instead of a dust order, and the next 10-lot fill executes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 939,
+      "title": "Same attack: two healthy asks at one price",
+      "text": "run() starts exactly as before: makers A and B each rest 1e9 base at price 1e11, A at the head of the level."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 604,
+      "occurrence": 1,
+      "title": "The grinding fill takes all but one lot of A",
+      "text": "fillBuy(1e9 - 1e6) matches only maker A: 999e6 base for 99 quote units. On the original CLOB this left a one-lot dust order at the head."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 687,
+      "occurrence": 1,
+      "title": "Maker A is cut down to 1e6 base",
+      "text": "The partial fill decrements maker A's amount as before. 1e6 base is one lot, far below minLimitOrderAmountInBase (1e9)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 689,
+      "occurrence": 1,
+      "title": "Fix: the sub-minimum remainder is removed",
+      "text": "The new check sees 1e6 < 1e9 and calls _removeDustOrder instead of leaving the order on the book."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 695,
+      "occurrence": 1,
+      "title": "The remainder goes back to maker A",
+      "text": "The 1e6 base is credited to maker A, as an expired ask would be, and the order is removed from the book. Maker B's 1e9 order is now the head of the level."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 689,
+      "occurrence": 2,
+      "title": "The healthy fill reaches maker B",
+      "text": "fillBuy(1e7) now matches maker B first: 1e7 base for 1 quote unit. B keeps 990e6, which is below the 1e9 minimum too, so B's remainder is also removed and refunded rather than becoming the next dust order."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 604,
+      "occurrence": 4,
+      "title": "Outcome: the fill executes, nothing is blocked",
+      "text": "totalQuoteSent is 1, not 0, so ZeroCostTrade is not raised and the taker gets its 10 lots. The PoC's own require(blocked) then reverts the run: no BLOCKED-ORDER is recorded."
+    }
+  ]
+}

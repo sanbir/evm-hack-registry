@@ -67,6 +67,57 @@ flowchart TD
 
 A first-time borrower in a market receives 1000 lUSD while posting collateral the protocol itself values at 100. The extra 900 is bad debt against the suppliers who funded the reserve. The same call reverts if the check uses the hypothetical debt.
 
+## Fix
+
+**Compare collateral with the hypothetical debt in borrow.** The solvency check in
+`CoreRouter.borrow` becomes `require(collateral >= borrowed)`, where `borrowed` is the post-borrow
+debt that `getHypotheticalAccountLiquidityCollateral` already returns. That one line is the only
+change: the storage layout and the interface are as before. The index-rescaled `borrowAmount` is
+still computed for the PoC's `lastBorrowAmount` record, but nothing checks it any more.
+
+```diff
+         lastBorrowed = borrowed;
+         lastCollateral = collateral;
+ 
+-        require(collateral >= borrowAmount, "Insufficient collateral"); // @> VULN: first borrow sets borrowAmount to 0, so collateral >= 0 always passes
++        require(collateral >= borrowed, "Insufficient collateral"); // FIX: compare collateral with the hypothetical debt itself, not an index-rescaled copy that is 0 on a first borrow
+ 
+         enterMarkets(_lToken);
+```
+
+**Why it stops the exploit.** The attack relies on the zero branch of the ternary: the caller has
+no borrow record in this market, so `borrowAmount` is 0 and `100 >= 0` passes. The fixed check
+compares 100 of collateral with the 1000 of debt the helper returned. `100 >= 1000` fails, so
+`borrow` reverts with `Insufficient collateral` before the lToken pays anything out. The revert
+unwinds `run()`: the attacker receives 0 lUSD, no debt is booked, and the reserve keeps all 2000
+lUSD.
+
+**Provenance.** This is the mitigation of Sherlock issue
+[#1010](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1010):
+compare the collateral and borrowed values returned by `getHypotheticalAccountLiquidityCollateral`
+and drop the borrow-index rescaling from the check. Sherlock lists a sponsor fix commit
+(`tenfinance/Lend-V2@8df0853`), but that repository is not public, so the shipped code could not
+be compared with this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow.sol](patch/src/test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow.sol);
+[test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow_patch.sol](test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_first_borrow_bypasses_collateral_check` (control, original code) | PASS: 1000 lUSD borrowed against 100 of collateral, checked amount 0, reserve 2000 → 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Insufficient collateral`; attacker gets 0, no borrow record, reserve keeps 2000 lUSD |
+| `test_patched_collateralizedBorrowStillWorks` (functionality) | PASS: 1000 borrowed against 1500 of collateral, a second borrow in the same market succeeds, 1000 against 100 reverts, a borrow equal to the collateral passes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the check that now compares 100
+with 1000 and reverts.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only pools the Uniswap V3 factory deployed",
+  "summary": "`_validatePoolV3Tokens` now also requires `pool` to equal the factory's CREATE2 address for `(token0, token1, pool.fee())`, the check Uniswap's own periphery uses. An attacker-deployed contract can copy `token0()`/`token1()` but cannot sit at that address, so `swapV3` never stores it in `currentPoolV3` and the callback mint can no longer be reached.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of LiquidityUnifier was found (web search; the two public alerts on X only describe the bug). The fix implements the write-up's first remediation (only swap pools the factory deployed) without an external call: the pool address is recomputed as in Uniswap's PoolAddress.computeAddress from the factory that deployed the real INT/WETH pool (0x0Fd83557b2be93617c9C1C1B6fd549401C74558C, verified UniswapV3Factory on Base; the real pool's factory() returns it and the CREATE2 address with the standard init code hash reproduces 0xDEc6EadbD8eD3F655CBA4Bb4eeFF6fB43B16969d). Storage layout and the external interface are unchanged; only two constants and one internal pure function are added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x837dbabc4f5fa78baf177597edbda09645822032",
+      "chainId": 8453,
+      "contractName": "LiquidityUnifier",
+      "files": [
+        "contracts/liquidity/LiquidityUnifier.sol"
+      ]
+    }
+  ],
+  "test": "test/InternetToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in swapV3's pool check: no INT is minted, the real pool keeps its 5.85 WETH"
+  },
+  "fix": {
+    "contract": "0x837dbabc4f5fa78baf177597edbda09645822032",
+    "file": "contracts/liquidity/LiquidityUnifier.sol",
+    "line": 217,
+    "title": "Fix: the pool must be the factory's pool",
+    "text": "After the token0()/token1() check, _validatePoolV3Tokens asks the pool for its fee() and recomputes the address the Uniswap V3 factory would have deployed it at. The attacker's FakePool is not a pool: it has no fee() at all, so the call reverts (and a fake that did answer fee() would still sit at the wrong address and revert with \"invalid pool\"). swapV3 reverts before currentPoolV3 is set, so the callback mint is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same attack: deploy the fake pool",
+      "text": "attack() deploys the same FakePool, whose token0()/token1() return {INT, OTHER}, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Run the zero-capital attack",
+      "text": "fake.run(...) starts the same sequence: swapV3 against the fake pool, then the Convertor round trip and the dump."
+    },
+    {
+      "contract": "0x837dbabc4f5fa78baf177597edbda09645822032",
+      "file": "contracts/liquidity/LiquidityUnifier.sol",
+      "line": 147,
+      "title": "swapV3 validates the pool",
+      "text": "swapV3 is still permissionless and still runs _validatePool first: the fake pool has code and is not on the exclusion list, so that check passes."
+    },
+    {
+      "contract": "0x837dbabc4f5fa78baf177597edbda09645822032",
+      "file": "contracts/liquidity/LiquidityUnifier.sol",
+      "line": 214,
+      "title": "The token check alone still passes",
+      "text": "The fake pool's token0() and token1() match {rewardToken, token}. In the vulnerable code this was the whole check."
+    },
+    {
+      "contract": "0x837dbabc4f5fa78baf177597edbda09645822032",
+      "file": "contracts/liquidity/LiquidityUnifier.sol",
+      "line": 217,
+      "title": "Fix: not a factory pool, so swapV3 reverts",
+      "text": "The new check needs the pool's fee() to recompute the factory's CREATE2 address. FakePool has no fee(), so the call reverts and swapV3 reverts with it. currentPoolV3 is never set to the fake pool, no INT is minted, and nothing is dumped into the real INT/WETH pool."
+    }
+  ]
+}

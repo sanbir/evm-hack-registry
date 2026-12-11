@@ -379,6 +379,96 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price bonds only from pool reserves that were not changed in the current block.**
+`_mu_bond_quote()` and `_get_mug_bond_quote()` now read the Trader Joe reserves through a new
+internal helper, `_fresh_reserves()`, which also reads the pair's `blockTimestampLast` and reverts
+when it equals `block.timestamp`. The `Pair` interface gains that third return value. Nothing else
+changes: no storage, constructor or external-interface change, and the pricing formula is the same.
+
+```diff
+ interface Pair {
+ ...
+-  function getReserves()external view returns (uint112 reserve0, uint112 reserve1);
++  function getReserves()external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+     function _get_mug_bond_quote(uint256 amount) internal view returns (uint256 swapAmount, uint256 bondAmount){
+ ...
+             //get swap amount and bond amount of Mu Coin
+-            (uint112 reserve0, uint112 reserve1) = Pair(muPool).getReserves();//MU/USDC.e TJ LP
++            (uint112 reserve0, uint112 reserve1) = _fresh_reserves(muPool);//MU/USDC.e TJ LP
+             reserve0 = reserve0 * (10 ** 12);
+ ...
+             //mu/mug pool token0 is mu coin (18) and token1 is mu gold (18)
+-            ( reserve0,  reserve1) = Pair(muMugPool).getReserves();//MU/USDC.e TJ LP
++            ( reserve0,  reserve1) = _fresh_reserves(muMugPool);//MU/USDC.e TJ LP
+ ...
+     function _mu_bond_quote(uint256 amount) internal view returns(uint256 swapAmount, uint256 bondAmount){
+ ...
+         //Pair USDC.e/MU token0 is USDC.e (6) token1 is Mu Coin (18)
+-        (uint112 reserve0, uint112 reserve1) = Pair(0xfacB3892F9A8D55Eb50fDeee00F2b3fA8a85DED5).getReserves();//MU/USDC.e TJ LP
++        (uint112 reserve0, uint112 reserve1) = _fresh_reserves(0xfacB3892F9A8D55Eb50fDeee00F2b3fA8a85DED5);//MU/USDC.e TJ LP
+         reserve0 = reserve0 * (10 ** 12);
+ ...
++    //bond prices only use pool reserves last written in an earlier block: a swap made in this
++    //block (e.g. inside a flash-swap, in the same transaction as the bond) cannot move the price
++    function _fresh_reserves(address pair) internal view returns (uint112 reserve0, uint112 reserve1){
++        uint32 blockTimestampLast;
++        (reserve0, reserve1, blockTimestampLast) = Pair(pair).getReserves();
++        require(blockTimestampLast != uint32(block.timestamp), "Pool reserves changed in this block");
++    }
+```
+
+**Why it stops the exploit.** A Trader Joe (Uniswap V2) pair writes `blockTimestampLast` on every
+swap, mint, burn and sync. At the fork block both pairs were last written well before the block
+(MU/USDC.e 2,667 s earlier, MU/MUG 332 s earlier). The attack's dump of the flash-borrowed
+578,988.94 MU through MU/USDC.e writes the current timestamp, so when `mu_bond()` asks for the
+reserves a moment later, `_fresh_reserves()` reverts with `Pool reserves changed in this block`.
+The revert unwinds the whole flash-swap: MuBank keeps its 100,000 MU and 10,000 MUG and the
+attacker gains 0 USDC.e (the original code loses 99,102.47 MU and 9,640.28 MUG for a 48,670.71
+USDC.e profit). An honest bond on an untouched pool pays exactly what the original contract
+quoted, and a bond made right after someone else's swap is refused only in that block.
+
+**Provenance.** Derived. The PoC cites [Beosin's alert](https://twitter.com/BeosinAlert/status/1601422462012469248),
+which attributes the loss to flash-swap manipulation of MuBank's bond pricing. MuBank's deployer
+only removed liquidity and swapped on the day of the attack and deployed nothing afterwards, so
+there is no protocol fix to adopt. Of the Remediation items above, a TWAP (item 1) needs stored
+price observations that a contract patched in place starts without; this patch implements the
+same-transaction reserve-change guard of item 5, in its stateless form: the bond is priced from
+the reserves as they stood at the end of an earlier block, which no flash-swap or other trade in
+the attacker's transaction can move. It does not cover an attacker who skews the pool with their
+own capital in one block and bonds in the next, holding the position across a block and exposed
+to arbitrage; a TWAP is the stronger long-term fix. The attack walkthrough's "Initial state"
+table lists the MU/USDC.e pair as 110.596 USDC.e / 751,728.89 MU; at the fork block the pair
+actually held 110,596.40 USDC.e / 172,739.95 MU (751,728.89 MU is its MU reserve after the dump).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/MuBank.sol](patch/src/contracts/MuBank.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.9, optimizer off; the
+original reproduces the deployed bytecode) and etched over the live `MuBank` at the fork block
+([patch/runtime/](patch/runtime/0x4aa679402c6afce1e0f7eb99ca4f09a30ce228ab.hex)).
+[test/MUMUG_patch.sol](test/MUMUG_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-MUMUG_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bondDrainsTreasury` (control, original code) | PASS: attacker +48,670.713898 USDC.e; MuBank loses 99,102.47 MU and 9,640.28 MUG |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pool reserves changed in this block`; MuBank keeps 100,000 MU and 10,000 MUG; profit 0 |
+| `test_patched_honestBondsPayTheOriginalQuote` (bonding still works) | PASS: 100 USDC.e buys 156.19 MU and 1,000 USDC.e buys 57.32 MUG, exactly the original contract's quotes |
+| `test_patched_bondWorksAgainNextBlock` (guard is per block) | PASS: a bond right after a swap reverts in that block and settles at the quote in the next one |
+
+The original `testExploit()` in [test/MUMUG_exp.sol](test/MUMUG_exp.sol) still passes against the
+unpatched contract.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MuBank`. "Go to the fix" jumps to the `require` in
+`_fresh_reserves()` where the bond is refused, right after the attacker's own dump.
+
+---
+
 ## How to reproduce
 
 The PoC is a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that

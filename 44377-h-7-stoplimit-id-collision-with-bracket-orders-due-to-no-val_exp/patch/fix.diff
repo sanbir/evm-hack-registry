@@ -1,0 +1,21 @@
+--- a/test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol
++++ b/test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol
+@@ -56,14 +56,14 @@
+ /// Audited AutomationMaster.generateOrderId (view override on IOrderIdMaster).
+ /// Body matches sherlock-audit/2024-11-oku @ ee3f781a AutomationMaster.sol.
+ contract AutomationMaster is IOrderIdMaster {
++    mapping(address => uint96) private nonces; // FIX: per-sender order nonce, shared by Bracket and StopLimit
+     ///@notice generate a random and unique order id
+-    function generateOrderId(address sender) external view override returns (uint96) {
++    function generateOrderId(address sender) external override returns (uint96) {
++        uint96 nonce = nonces[sender]++; // FIX: every id consumes the sender's next nonce
+         uint256 hashedValue = uint256(
+-            // @> VULN: id is keccak(sender, block.timestamp) only — no calling contract, no nonce — so Bracket and StopLimit collide
+-            keccak256(abi.encodePacked(sender, block.timestamp))
++            keccak256(abi.encodePacked(sender, nonce, blockhash(block.number == 0 ? 0 : block.number - 1))) // FIX: nonce + previous blockhash
+         );
+         return uint96(hashedValue);
+-        // FIX: keccak(sender, block.timestamp, msg.sender, ++nonce) so each contract and each order is distinct
+     }
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/test/38286-puffer-partial-withdrawal-failure.sol
++++ b/test/38286-puffer-partial-withdrawal-failure.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 38286: PufferVault partial withdrawal failure. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public processed; function withdraw(uint256[] calldata requests) external { for (uint256 i; i < requests.length; ++i) { if (requests[i] == 2) return; processed++; } }
++    uint256 public processed; function withdraw(uint256[] calldata requests) external { for (uint256 i; i < requests.length; ++i) { if (requests[i] == 2) revert("withdraw: request failed, whole batch reverted"); processed++; } }
+ }
+ 
+ contract Exploit {

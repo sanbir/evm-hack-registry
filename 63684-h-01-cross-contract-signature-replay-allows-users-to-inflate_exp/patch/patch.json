@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the staking contract's address into the signed rarity hash",
+  "summary": "`_stakeNFTs` now hashes `address(this)` together with the sender, token ids and rarity indexes. A rarity authorization then validates only on the NFTStaking deployment it was issued for, so a legendary signature for one collection cannot be replayed on another that shares the signer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/HYBUX-security-review_2025-11-11.md",
+    "note": "Pashov Audit Group H-01 recommends adding address(this) to the hash; the report marks it Resolved and names a fixes-review commit (3834eff) in hytopiagg/hybux-staking-audit, which is not public, so the shipped code could not be checked. The patch applies the recommendation verbatim on the vulnerable line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63684-h-01-cross-contract-signature-replay-allows-users-to-inflate.sol",
+      "patched": "patch/src/test/63684-h-01-cross-contract-signature-replay-allows-users-to-inflate.sol"
+    }
+  ],
+  "test": "test/63684-h-01-cross-contract-signature-replay-allows-users-to-inflate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid signature",
+    "label": "Reverts with invalid signature: the unbound signature validates on no deployment, nothing is staked and the attacker gets 0 REWARD-HYBUX"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 133,
+    "title": "Fix: the signed hash names this staking contract",
+    "text": "The hash now covers address(this) as well as the sender, token ids and rarity indexes. The signer's authorization is tied to one NFTStaking deployment, so its signature does not recover to the signer on any other deployment. The exploit's baked signature names no deployment at all, so it fails here, on the first stake."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "Same attack: stake token #100 on deployment A",
+      "text": "run() starts as before. It stakes the legendary Worlds #100 on deployment A with the precomputed signature over (attacker, [100], [3]), the step meant to be legitimate before the replay on B. That signature was made for the old hash, which names no staking contract. `stakerOf` (unchanged) would record the credited staker."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 133,
+      "title": "Fix: the hash includes address(this)",
+      "text": "The digest now commits to deployment A's address. A signature the signer issued for A matches only here; one issued for B, or for no deployment, does not."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 135,
+      "title": "The signature no longer recovers to the signer",
+      "text": "ecrecover over the new digest returns a different address, so the signer check reverts with invalid signature. The whole run is rolled back: nothing is staked on A or B, the replay on B and the claim never happen, the attacker gets 0 REWARD-HYBUX and both reward pools keep 1,000,000."
+    }
+  ]
+}

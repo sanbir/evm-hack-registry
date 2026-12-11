@@ -1,0 +1,17 @@
+--- a/contracts/RollupProcessor.sol
++++ b/contracts/RollupProcessor.sol
+@@ -392,6 +392,14 @@
+         bytes memory signatures,
+         bytes calldata /*viewingKeys*/
+     ) internal {
++        // The escape hatch circuit (rollup size 0) only proves a join-split but leaves the inner proof id unconstrained.
++        uint256 rollupSize;
++        uint256 innerProofId;
++        assembly {
++            rollupSize := mload(add(proofData, 0x40)) // public input 1
++            innerProofId := mload(add(proofData, 0x1e0)) // public input 14: first inner tx's proof id
++        }
++        require(rollupSize != 0 || innerProofId == 0, 'Rollup Processor: ESCAPE_HATCH_PROOF_ID_NOT_ZERO');
+         uint256 numTxs = verifyProofAndUpdateState(proofData);
+         processDepositsAndWithdrawals(proofData, numTxs, signatures);
+     }

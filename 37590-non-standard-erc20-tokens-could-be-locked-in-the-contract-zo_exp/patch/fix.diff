@@ -1,0 +1,38 @@
+--- a/test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol
++++ b/test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol
+@@ -130,9 +130,9 @@
+     }
+ 
+     function withdrawReward(uint256 amount) external {
+-        // @> VULN: high-level transfer requires a bool. Empty returndata reverts this call. A false return fails the require below. Either way the reward balance stays here.
+-        bool success = IERC20(rewardToken).transfer(owner(), amount);
+-        require(success, "Token transfer failed");
++        // FIX: low-level call through SafeERC20. Empty returndata counts as success; a false return still reverts.
++        SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount);
++        // FIX: the require(success) check now happens inside safeTransfer.
+         // FIX: SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount);
+     }
+ }
+@@ -202,3 +202,22 @@
+         require(leftControl == 0, "control left a balance");
+     }
+ }
++
++// FIX: OpenZeppelin's SafeERC20.safeTransfer (v5 semantics), the library the finding recommends.
++// Appended here so every line above keeps its number.
++library SafeERC20 {
++    error SafeERC20FailedOperation(address token);
++
++    function safeTransfer(IERC20 token, address to, uint256 value) internal {
++        (bool success, bytes memory returndata) = address(token).call(abi.encodeCall(token.transfer, (to, value)));
++        if (!success) {
++            assembly {
++                revert(add(returndata, 0x20), mload(returndata))
++            }
++        }
++        // An empty return is accepted (USDT-style); a returned value must decode to true.
++        if (returndata.length == 0 ? address(token).code.length == 0 : !abi.decode(returndata, (bool))) {
++            revert SafeERC20FailedOperation(address(token));
++        }
++    }
++}

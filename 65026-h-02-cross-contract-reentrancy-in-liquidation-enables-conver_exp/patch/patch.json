@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hold a pool-wide reentrancy lock through liquidation and refuse share transfers while it is held",
+  "summary": "`PanopticPool._liquidate` now holds a reentrancy lock until both collateral trackers have revoked the phantom shares and settled, and `CollateralTracker.transfer`/`transferFrom` revert while that lock is held. The liquidator's ETH-refund callback can no longer move the liquidatee's still-live ct1 phantom shares, so the refund fails and the whole liquidation rolls back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2026-02-panoptic-next-core-mitigation#mitigation-of-high--medium-severity-issues",
+    "note": "Panoptic mitigated S-195 in commit 8d603d3 of its private repo ('Enhance reentrancy protection and add protocol loss tracking'; confirmed by the C4 mitigation review). The released code (github.com/panoptic-labs/panoptic-v2-core, contracts/PanopticPool.sol and contracts/CollateralTracker.sol) adds a TransientReentrancyGuard: dispatchFrom (which runs _liquidate) is nonReentrant, numberOfLegs() is ensureNonReentrantView, and CollateralTracker.transfer/transferFrom call numberOfLegs(), so a share transfer reverts with Reentrancy while a liquidation is in progress. In this reduction numberOfLegs lives in a separate PanopticPoolView, so the trackers read the pool's lock directly; the lock is a storage bool instead of transient storage. The extra per-tracker nonReentrant modifiers and protocol-loss events of the real commit are left out: they do not change this attack. The auditor's options (per-tracker nonReentrant, phantom-transfer ban, moving the refund) were not what Panoptic shipped; a per-tracker guard alone would not stop a callback from ct0 into ct1."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65026-h-02-cross-contract-reentrancy-in-liquidation-enables-conver.sol",
+      "patched": "patch/src/test/65026-h-02-cross-contract-reentrancy-in-liquidation-enables-conver.sol"
+    }
+  ],
+  "test": "test/65026-h-02-cross-contract-reentrancy-in-liquidation-enables-conver_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "eth",
+    "maxProfitWei": "0",
+    "label": "Reverts: the reentrant transferFrom fails with Reentrancy, so the ETH refund fails (\"eth\") and the vault keeps its 1000 T1"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 102,
+    "title": "Fix: ct1 refuses the share transfer while the pool is mid-liquidation",
+    "text": "The liquidator's receive() calls ct1.transferFrom to take the liquidatee's 2^248-1 phantom shares. transferFrom first asks the pool whether its reentrancy lock is held; _liquidate holds it until both trackers are settled, so the call reverts with Reentrancy. No share leaves the liquidatee, so ct1's revoke never has a missing phantom balance to mint into supply."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 312,
+      "title": "Same attack: liquidate with 1 wei",
+      "text": "run() calls pool._liquidate with 1 wei, exactly as before. The patched pool takes its reentrancy lock, then delegates phantom shares on ct0 and ct1 and settles ct0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 153,
+      "title": "ct0 still refunds the ETH (unchanged)",
+      "text": "settleLiquidation on ct0 revokes its phantom and sends the 1 wei back to the liquidator, handing control to its receive() while ct1's phantom shares are still live. The fix does not move this call; it makes the window useless."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 102,
+      "title": "Fix: the reentrant transferFrom reverts",
+      "text": "receive() calls ct1.transferFrom for the full phantom balance. The pool's lock is held, so ct1 reverts with Reentrancy before any balance moves."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 154,
+      "title": "The refund fails and everything rolls back",
+      "text": "The revert bubbles out of receive(), the ETH call returns false and require(ok, \"eth\") reverts. The whole liquidation unwinds: no phantom is minted into ct1's supply and the vault keeps all 1000 T1."
+    }
+  ]
+}

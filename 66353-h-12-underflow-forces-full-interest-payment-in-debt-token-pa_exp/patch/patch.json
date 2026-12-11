@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compare the payment with accrued interest before subtracting it",
+  "summary": "`burn` now checks `amount > scaledBalanceIncrease` before computing `amount - scaledBalanceIncrease`. A payment smaller than the accrued interest reaches the `else` branch and lowers the interest instead of underflowing, so a 50 payment is accepted and leaves 50 of interest.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66353-h-12-underflow-forces-full-interest-payment-in-debt-token-pa.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-05-06, H-12: check whether the payment exceeds the accrued interest before subtracting. The report is no longer in pashov/audits (only the later Regnum Aurum reviews are) and the protocol's repository (RegnumAurumAcquisitionCorp/contracts) is private, so no fix commit could be checked. The recommendation's sample sets scaledBalanceIncrease = 0 before computing amount - scaledBalanceIncrease, which would burn the whole payment as principal; the patch keeps the intent and subtracts before zeroing (the order the original code already used)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66353-h-12-underflow-forces-full-interest-payment-in-debt-token-pa.sol",
+      "patched": "patch/src/test/66353-h-12-underflow-forces-full-interest-payment-in-debt-token-pa.sol"
+    }
+  ],
+  "test": "test/66353-h-12-underflow-forces-full-interest-payment-in-debt-token-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "The 50 payment is accepted (interest 100 -> 50); the script's follow-up 100 payment exceeds the 50 left of its approval and reverts with Panic(0x11), so the run rolls back and DebtToken holds 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "title": "Fix: the payment is compared with the interest first",
+    "text": "burn checks amount > scaledBalanceIncrease before any subtraction. 50 is not more than the 100 of accrued interest, so nothing is subtracted from 50 and execution goes to the else branch, which lowers the interest by the 50 paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same run: approve 100, then try to pay 50",
+      "text": "Principal is 1000 and accrued interest is 100. The borrower approves 100 and first tries to pay 50 of the interest, exactly as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "The 50 token pull succeeds",
+      "text": "transferFrom moves 50 from the borrower to DebtToken, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: 50 is compared with 100, nothing underflows",
+      "text": "amount > scaledBalanceIncrease is false, so the subtraction that reverted before is skipped."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The partial payment lowers the interest",
+      "text": "The else branch, dead code before the fix, runs: scaledBalanceIncrease goes from 100 to 50. Principal stays 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Interest is now 50",
+      "text": "The 50 payment was accepted. The borrower no longer has to pay the full 100 to make progress on its interest."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "occurrence": 12,
+      "title": "The forced full payment cannot happen",
+      "text": "The script still tries to pay 100 more, but only 50 of its approval and balance is left, so transferFrom reverts with Panic(0x11). The run is rolled back: DebtToken holds 0 and the borrower keeps its 100."
+    }
+  ]
+}

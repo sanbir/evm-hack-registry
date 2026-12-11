@@ -85,6 +85,52 @@ if (_allowedWhitelistIndex == 0 || index == 0 || index > _allowedWhitelistIndex)
 Use a separate boolean membership map where possible, and test the default mapping
 value explicitly in whitelist tests.
 
+## Fix
+
+**Reject buyers whose whitelist index is zero.** `checkWhitelist()` gets a third term,
+`_whitelistIndex[to] == 0`, so an account that was never added to the whitelist is rejected
+with `NotWhitelisted`. Nothing else changes: the storage layout, the interface and the other
+two terms of the check stay as they were. This is the condition Vultisig shipped after the
+audit ([Whitelist.sol at commit 049a734](https://github.com/vultisig/vultisig-contract/blob/049a734abc9157e6d362ec53e910f8a51fc1b5cd/contracts/Whitelist.sol#L187-L191)).
+
+```diff
+-    function checkWhitelist(address pool,address to,uint256 amount) public view { pool;amount; if (_allowedWhitelistIndex == 0 || _whitelistIndex[to] > _allowedWhitelistIndex) { revert NotWhitelisted(); } // @> VULN: index zero (unlisted) passes whenever an allowed maximum is configured
++    function checkWhitelist(address pool,address to,uint256 amount) public view { pool;amount; if (_allowedWhitelistIndex == 0 || _whitelistIndex[to] == 0 || _whitelistIndex[to] > _allowedWhitelistIndex) { revert NotWhitelisted(); } // FIX: index zero means not whitelisted, so it reverts too
+```
+
+**Why it stops the exploit.** The attack relies on an unlisted buyer reading the default index
+0, which is not above the allowed maximum of 10. With the fix the new term catches exactly that
+value: `sale.buy(100)` reverts with `NotWhitelisted`, no purchase is recorded and the buyer ends
+with 0 VULT instead of 100. Buyers with an index from 1 to the allowed maximum still pass.
+
+**Provenance.** The audited code ([code-423n4/2024-06-vultisig, Whitelist.sol L216](https://github.com/code-423n4/2024-06-vultisig/blob/main/hardhat-vultisig/contracts/Whitelist.sol#L216))
+had only the two original terms. Vultisig's post-audit `Whitelist.sol` (repo commit 049a734,
+August 2024; the history before that commit is squashed, so no separate fix commit is
+visible) adds `_whitelistIndex[to] == 0` and keeps `_allowedWhitelistIndex == 0`, the same
+condition as the Remediation section above. The warden's recommendation in the Code4rena report
+replaces the `_allowedWhitelistIndex == 0` term instead of keeping it; both versions reject the
+same inputs. The patch uses the shipped condition.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol](patch/src/test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol);
+[test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re_patch.sol](test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_unlistedBuyerBypassesWhitelist` (control, original code) | PASS: the unlisted buyer is recorded as buying 100 and holds 100 VULT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotWhitelisted`; 0 VULT minted, no purchase recorded |
+| `test_patched_whitelistedBuyerCanBuy` (functionality) | PASS: a buyer with index 3 buys 100 VULT under a maximum of 10; index 0, index 11 and a closed sale (maximum 0) revert; raising the maximum to 11 admits index 11 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed whitelist. "Go to the fix" stops on the `checkWhitelist` line that
+now reverts for index 0.
+
 ## How to reproduce
 
 ```bash

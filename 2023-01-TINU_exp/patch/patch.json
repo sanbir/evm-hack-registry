@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make deliver() owner-only",
+  "summary": "`deliver()` gets the token's own `onlyOwner()` modifier. A stranger can no longer shrink `_rTotal` at will, so it cannot inflate the TINU/WETH pair's `balanceOf` above its cached reserve and has nothing to `skim()` or to pass off as swap input. TINU's ownership is renounced at the fork block, so on the live token this closes `deliver()` to everyone.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Autosaida/DeFiHackAnalysis/blob/master/analysis/2023/230126_TINU.md",
+    "note": "No TomInu team post-mortem, fix commit or patched redeploy was found; the incident references are libevm's analysis thread (https://twitter.com/libevm/status/1618731761894309889, not readable without an X login) and the DeFiHackAnalysis write-up linked here, which names the cause (the pair is not excluded from reflections, so deliver() inflates its balanceOf above its reserve) and reports no response from the team. The code change is ours, the same one applied to the BEVO and SHOCO copies of this RFI template: it adds the contract's existing onlyOwner() modifier to deliver() (write-up remediation item 2) and changes nothing else (no storage layout or interface change). Ownership is renounced at the fork block (owner() == address(0)), so on the live token the gate disables deliver() for everyone, the same effect as removing it. Excluding the pair (excludeAccount(pair), the write-up's item 1 and the DeFiHackAnalysis suggestion) is an owner transaction on live state, not a code change. The team-fee r-space accounting gap DeFiHackAnalysis also points out (rTransferAmount does not subtract the team fee) is a separate flaw that this attack does not need; it is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2d0e64b6bf13660a4c0de42a0b88144a7c10991f",
+      "chainId": 1,
+      "contractName": "TomInu",
+      "files": [
+        "TomInu.sol"
+      ]
+    }
+  ],
+  "test": "test/TINU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the flash loan unwinds, the TINU/WETH pair keeps its 22.14 WETH"
+  },
+  "fix": {
+    "contract": "0x2d0e64b6bf13660a4c0de42a0b88144a7c10991f",
+    "file": "TomInu.sol",
+    "line": 915,
+    "title": "Fix: only the owner can deliver()",
+    "text": "deliver() now runs the onlyOwner() modifier first. The caller is the exploit contract, not the TINU owner (ownership is renounced), so the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's balanceOf never rises above its reserve, and the revert unwinds the TINU buy and the Balancer flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: flash-borrow 104.85 WETH",
+      "text": "run() calls flashLoan() on the Balancer Vault for 104.85 WETH exactly as before; the Vault calls receiveFlashLoan() back on the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Buy TINU with the borrowed WETH",
+      "text": "The 104.85 WETH are swapped into TINU through the Uniswap router, unchanged: ordinary transfers are not affected by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Try to deliver() the whole TINU balance",
+      "text": "This is the call that, on the original code, shrinks _rTotal and makes the pair's TINU balance jump above its cached reserve."
+    },
+    {
+      "contract": "0x2d0e64b6bf13660a4c0de42a0b88144a7c10991f",
+      "file": "TomInu.sol",
+      "line": 915,
+      "title": "Fix: deliver() is owner-only",
+      "text": "The onlyOwner() modifier checks _owner == msg.sender. The exploit contract is not the owner, so deliver() reverts with \"Ownable: caller is not the owner\". The revert unwinds receiveFlashLoan() and the flash loan: no skim(), no 126.98 WETH swap, and the TINU/WETH pair keeps its WETH."
+    }
+  ]
+}

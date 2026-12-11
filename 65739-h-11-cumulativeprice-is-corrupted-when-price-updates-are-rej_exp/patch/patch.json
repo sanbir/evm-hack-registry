@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the new cumulativePrice in a local and store it only after the slippage check passes",
+  "summary": "`updatePrice` now adds `averagePrice * elapsedTime` into a local `nextCumulative`, computes the average from it, and writes `cumulativePrice = nextCumulative` only after the 10 percent check passes. A rejected update returns false with `cumulativePrice` untouched, so the rejected interval is not counted twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/valory-xyz/autonolas-tokenomics/commit/33468a4f72eff39c0ace5c2fb93cd07e575dbfee",
+    "note": "Olas fixed this in a rewrite of BalancerPriceOracle (commit 33468a4, 'refactor: balancer oracle V2'). Its header lists 'No state mutation on rejected updates (commit-on-success)', and its updatePrice computes the prospective cumulative in a local before storing it. The rewrite also replaces the averaging scheme with a two-observation rolling TWAP and moves the slippage check out of updatePrice; that redesign is not adopted here. The patch keeps only the commit-on-success part, which is also the finding's second recommended mitigation (use a local variable and persist only after validation). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol",
+      "patched": "patch/src/test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol"
+    }
+  ],
+  "test": "test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rejected update wrote 20000",
+    "label": "Reverts with rejected update wrote 20000: the rejected update leaves cumulativePrice at 10,000, so no extra 10,000 is marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 29,
+    "title": "Fix: the new cumulative is only a local until the check passes",
+    "text": "nextCumulative = 10,000 + 100 * 100 = 20,000 is computed in memory. The average is still 133, and price 200 is still rejected, but storage keeps cumulativePrice at 10,000. It is written only on the accepted path, after the check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same run: price 200 after 100 seconds",
+      "text": "run() deploys the oracle (cumulativePrice 10,000, averagePrice 100) and calls updatePrice(100, 200, 10) as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "title": "The elapsed time is stored (unchanged)",
+      "text": "elapsedTime is 100 seconds since lastUpdated."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 29,
+      "title": "Fix: the add goes into a local",
+      "text": "nextCumulative is 20,000. cumulativePrice in storage is still 10,000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 32,
+      "title": "The average used for the check is the same",
+      "text": "(20,000 + 200 * 100) / (200 + 100) = 133. Price 200 is outside 133 plus or minus 10 percent."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 37,
+      "title": "The update is rejected and writes nothing to the cumulative",
+      "text": "lastAccepted is false and the function returns false. cumulativePrice stays 10,000; the store on line 41 only runs on the accepted path."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The corrupted cumulative never appears",
+      "text": "The run requires the rejected update to have written 20,000. It reads 10,000, so the require reverts with rejected update wrote 20000 and the whole run is rolled back: no 40,000, no extra 10,000 marked to the probe."
+    }
+  ]
+}

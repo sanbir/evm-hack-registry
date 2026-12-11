@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the vGHST exchange rate the price adapter reports",
+  "summary": "`latestRoundData()` now passes `convertVGHST(1e18)` through `_capRate()`, which never reports more GHST per vGHST than the rate at the adapter's deployment grown by at most 5% a year. A GHST donation can still inflate vGHST's own `convertVGHST()`, but the price 0VIX lends against stays at the honest rate, so the attacker's vGHST debt never looks underwater and the self-liquidation is rejected.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/peckshield/status/1651923235603361793",
+    "note": "PeckShield, BlockSec and 0VIX's own post-mortem (https://0vixprotocol.medium.com/0vix-exploit-post-mortem-15c882dcf479) name the cause: the VGHSTOracle adapter deployed on 2023-03-17 reports vGHST.convertVGHST(), which is computed from live balances and can be inflated by donating GHST to vGHST. 0VIX's response was operational (markets paused) and the post-mortem's stated follow-up is a change to liquidation incentives in the core contracts; no fixed adapter was published. The code fix is ours: a CAPO-style exchange-rate cap (the pattern Aave uses for correlated-asset price adapters). The snapshot is convertVGHST(1e18) at the adapter's own deployment block 40,442,389 (1.036711978692472868, read from a Polygon archive node) and the growth bound of 5% a year leaves headroom over vGHST's observed ~3% a year since launch. In production the snapshot and bound would be governance-updatable; this etched patch keeps them as constants because an etched runtime cannot add constructor-set state. Excluding only GHST.balanceOf(vGHST) from the rate was rejected: vGHST's wapGHST leg is itself balance-based (aGHST.balanceOf(wapGHST)), so it is also donatable."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x738fe8a918d5e43b705fc5127450e2300f7b08ab",
+      "chainId": 137,
+      "contractName": "VGHSTOracle",
+      "files": [
+        "contracts/oracles/vGHSTOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/0vix_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: all 24 self-liquidations are rejected, so the attacker cannot repay the Balancer flash loan; 0VIX keeps its funds"
+  },
+  "fix": {
+    "contract": "0x738fe8a918d5e43b705fc5127450e2300f7b08ab",
+    "file": "contracts/oracles/vGHSTOracle.sol",
+    "line": 53,
+    "occurrence": 319,
+    "title": "Fix: the donated rate is capped before it becomes a price",
+    "text": "This is the first time the adapter is read after the donation: the comptroller pricing the Exploiter's vGHST debt for the first liquidation. vGHST's `convertVGHST(1e18)` now returns ~1.785 GHST, but `_capRate()` limits it to the deployment-time rate grown by at most 5% a year, about 1.0427 here, 0.4% above the honest 1.0383. The ovGHST price stays where it was instead of jumping 72%, so the liquidation is rejected."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same attack: ~$22M of flash loans",
+      "text": "run() takes the same nested Aave V3, Aave V2 and Balancer flash loans as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "The leveraged vGHST debt is built as before",
+      "text": "The attacker borrows the other markets dry and the Exploiter loops mint(vGHST)+borrow(vGHST) 24 times against its USDC collateral. Prices are still honest here, so the patched adapter reports exactly what the original did."
+    },
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Donate 1,656,000 GHST into vGHST",
+      "text": "The donation still works on vGHST itself: its live GHST balance jumps from ~27,512 to ~1,656,027 and convertVGHST(1e18) rises from 1.0383 to 1.7851."
+    },
+    {
+      "contract": "exploit",
+      "line": 265,
+      "title": "Self-liquidation starts as before",
+      "text": "liquidateLeveragedDebt() calls ovGHST.liquidateBorrow(Exploiter, 467,016.95 vGHST, oUSDC). The comptroller first checks whether the Exploiter is underwater, which prices its vGHST debt through the adapter."
+    },
+    {
+      "contract": "0x738fe8a918d5e43b705fc5127450e2300f7b08ab",
+      "file": "contracts/oracles/vGHSTOracle.sol",
+      "line": 53,
+      "occurrence": 319,
+      "title": "Fix: the adapter caps the rate",
+      "text": "The adapter passes the inflated convertVGHST(1e18) through `_capRate()`, so the reported vGHST price moves by about 0.4%, not 72%. At that price the Exploiter has no shortfall: liquidateBorrow returns a Failure (COMPTROLLER_REJECTION, INSUFFICIENT_SHORTFALL) and seizes nothing. All 24 calls fail the same way."
+    },
+    {
+      "contract": "exploit",
+      "line": 246,
+      "title": "The flash loan cannot be repaid",
+      "text": "Without seized USDC the attacker does not hold the 4,700,000 USDC it owes Balancer. USDC.transfer reverts with \"ERC20: transfer amount exceeds balance\" and the whole transaction, including the earlier borrows, is undone."
+    }
+  ]
+}

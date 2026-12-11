@@ -1,0 +1,47 @@
+--- a/test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol
++++ b/test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol
+@@ -53,17 +53,15 @@
+ 
+     constructor(Dai _dai, uint256 _virtualShares) {
+         dai = _dai;
+-        virtualShares = _virtualShares;
++        virtualShares = _virtualShares < 1000 ? 1000 : _virtualShares; // FIX: offset is never below 1000 wei
+     }
+ 
+     function supply(uint256 amount) external returns (uint256 shares) {
+         require(dai.transferFrom(msg.sender, address(this), amount), "pull");
+         if (totalSupply == 0) {
+             shares = amount;
+-        } else if (virtualShares == 0) {
+-            // @> VULN: shares round down against totalDeposits / totalSupply with no virtual offset
+-            shares = amount * totalSupply / totalDeposits;
+         } else {
++            // FIX: every mint prices shares against the virtual offset, never the raw ratio
+             shares = amount * (totalSupply + virtualShares) / (totalDeposits + virtualShares);
+         }
+         totalSupply += shares;
+@@ -79,12 +77,9 @@
+     function withdraw(uint256 amount) external returns (uint256 shares) {
+         uint256 supplyCache = totalSupply;
+         uint256 depositsCache = totalDeposits;
+-        if (virtualShares == 0) {
+-            shares = (amount * supplyCache + depositsCache - 1) / depositsCache;
+-        } else {
+-            shares = (amount * (supplyCache + virtualShares) + depositsCache + virtualShares - 1)
+-                / (depositsCache + virtualShares);
+-        }
++        // FIX: burns use the same virtual offset (rounded up)
++        shares = (amount * (supplyCache + virtualShares) + depositsCache + virtualShares - 1)
++            / (depositsCache + virtualShares);
+         balanceOf[msg.sender] -= shares;
+         totalSupply = supplyCache - shares;
+         totalDeposits = depositsCache - amount;
+@@ -93,7 +88,7 @@
+ 
+     function withdrawAll() external returns (uint256 assets) {
+         uint256 shares = balanceOf[msg.sender];
+-        assets = shares * totalDeposits / totalSupply;
++        assets = shares * (totalDeposits + virtualShares) / (totalSupply + virtualShares); // FIX: same offset
+         balanceOf[msg.sender] = 0;
+         totalSupply -= shares;
+         totalDeposits -= assets;

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move the sender's locked ETH to the recipient together with the tickets",
+  "summary": "`transferPosition` now takes the moved amount from the sender's `ethLocked` instead of the never-computed `totalTransferRequested`, and `_createNewPosition` credits that same amount to the recipient. The seller's lock is released when the tickets leave, so there is nothing left for the seller to withdraw.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.md",
+    "note": "OtterSec's Abacus report records the fix: transferFrom was changed to transfer the entire trader profile to the new user (commit 56e1ef8). The commit is not public (the Abacus-wtf GitHub organisation has no contracts repository), so the patch applies the described fix to this reduction: the transfer moves all of the sender's tickets, so the whole profile is the tickets plus all of ethLocked. OtterSec's remediation (compute totalTransferRequested from the transferred positions) would need the per-ticket amounts the reduction does not model. Two lines change; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol",
+      "patched": "patch/src/test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol"
+    }
+  ],
+  "test": "test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buyer ethLocked",
+    "label": "Reverts with buyer ethLocked: the 1 WETH lock moved to the buyer, so the seller has nothing to withdraw and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "title": "Fix: the moved amount is the sender's whole ethLocked",
+    "text": "lockedMoved is now trader[from].ethLocked, 1 WETH, instead of totalTransferRequested * 0.001 ether / 100, which was always 0. The seller's lock drops to 0 together with the tickets."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: the seller buys a 1 WETH position",
+      "text": "run() starts as before. purchase pulls 1 WETH into the vault and mints 100 tickets."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "ethLocked is credited to the seller (unchanged)",
+      "text": "The seller's ethLocked is 1 WETH, the collateral behind the 100 tickets."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The position is transferred to the buyer",
+      "text": "The buyer has already paid the seller 1 WETH. All 100 tickets move to the buyer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "Fix: the lock moves with the tickets",
+      "text": "lockedMoved is the seller's whole ethLocked, 1 WETH, not the 0 the unassigned totalTransferRequested gave."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "The buyer is credited the 1 WETH lock",
+      "text": "_createNewPosition adds lockedMoved to the buyer's ethLocked. The seller's ethLocked is now 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The run's checks reject the moved lock",
+      "text": "The run's requires on lines 143-146 (compiled together under via-IR) expect the buyer's ethLocked to still be 0. It is 1 WETH, so require reverts with buyer ethLocked before the withdraw and the whole run is rolled back: the seller ends with its own 1 WETH, not 2.",
+      "occurrence": 3
+    }
+  ]
+}

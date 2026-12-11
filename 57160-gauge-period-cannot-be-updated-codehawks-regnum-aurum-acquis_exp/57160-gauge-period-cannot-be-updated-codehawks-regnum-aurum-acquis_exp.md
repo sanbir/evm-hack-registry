@@ -81,6 +81,52 @@ The staker is owed a period of rewards and receives 0. The 1000 RAAC sits in the
 
 Call `gauge.updatePeriod()` from the controller before `notifyRewardAmount`. `updatePeriod` already resets `distributed` when `block.timestamp >= periodFinish`.
 
+## Fix
+
+**Roll the gauge period in distribute before notifying the reward.** `GaugeController.distribute`
+now calls `gauge.updatePeriod()` before `gauge.notifyRewardAmount()`. Nothing else changes:
+`BaseGauge` keeps its `onlyController` period roll and its emission cap check, and the storage
+layout and interface are the same.
+
+```diff
+     function distribute(uint256 amount) external {
+-        // @> VULN: GaugeController never calls updatePeriod, so an expired period still consumes the emission cap
++        gauge.updatePeriod(); // FIX: roll an ended period first, so its emission cap no longer applies
+         gauge.notifyRewardAmount(amount);
+     }
+```
+
+**Why it stops the exploit.** The 1000 RAAC got stuck because the notify was checked against the
+ended period's full cap. Now `updatePeriod` runs first: `block.timestamp` is past `periodFinish`
+(1), so it starts a new 7-day period and sets `distributed` to 0. The 1000 RAAC notify fits under
+the 1000 cap, `accounted` becomes 1000, and the staker's claim pays all 1000. The run's own check
+that the notify reverted then fails with `notify`, and nothing is left in the gauge. Within a
+running period `updatePeriod` does nothing, so the cap still limits each period to 1000.
+
+**Provenance.** The Codehawks report recommends calling the gauge's `updatePeriod()` from the gauge
+controller. No RAAC fix commit or sponsor fix log was found for this finding, so the patch follows
+the recommendation. It adds the call to the controller's only notify path. The PoC's
+`distributeFixed` already did this for the control, and it is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol](patch/src/test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol);
+[test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis_patch.sol](test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_expired_period_sticks_1000_rewards` (control, original code) | PASS: notify reverts, claim 0, 1000 RAAC stays in the gauge |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `notify`; replaying the same steps on the same contracts pays the staker 1000 RAAC and empties the gauge |
+| `test_patched_capStillEnforcedWithinPeriod` (functionality) | PASS: a second emission in the same period reverts with `RewardCapExceeded`; after the period ends the next 1000 is accepted and the staker claims 2000 over two periods |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed controller. "Go to the fix" stops on the `updatePeriod()` call that now
+runs before the notify.
+
 ## How to reproduce
 
 ```bash

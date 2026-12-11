@@ -1,0 +1,13 @@
+--- a/test/31191-h-2-if-token-does-not-oversell-users-cannot-claim-tax-refund.sol
++++ b/test/31191-h-2-if-token-does-not-oversell-users-cannot-claim-tax-refund.sol
+@@ -170,8 +170,8 @@
+ 
+         uint256 left;
+         (s.share, left) = _claim(s);
+-        // @> VULN: left is 0 when the sale did not oversell, so this require blocks the tax refund
+-        require(left > 0, "TokenSale: Nothing to claim");
++        // FIX: require(left > 0) removed. left is 0 when the sale did not oversell,
++        // and the tax-free refund below is still owed, so the claim goes on to it.
+         uint256 refundTaxAmount;
+         if (s.taxAmount > 0) {
+             uint256 tax = userTaxRate(s.amount, msg.sender);

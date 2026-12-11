@@ -1,0 +1,20 @@
+--- a/test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol
++++ b/test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol
+@@ -73,11 +73,13 @@
+     }
+ 
+     function joinDuel(string memory _duelId, uint256 _optionsIndex, string memory _option, uint256 amount) external {
+-        OptionToken newOptionToken = new OptionToken(_option, _option); // @> VULN: a second join deploys a new option token; the next store overwrites the old one
+-        optionIndexToOptionToken[_duelId][_optionsIndex] = address(newOptionToken);
+-        // FIX: if a token is already stored for this index, mint that token instead
++        address optionToken = optionIndexToOptionToken[_duelId][_optionsIndex]; // FIX: reuse the token already stored for this option
++        if (optionToken == address(0)) {
++            optionToken = address(new OptionToken(_option, _option)); // FIX: only the option's first joiner deploys its token
++            optionIndexToOptionToken[_duelId][_optionsIndex] = optionToken;
++        }
+         require(usdc.transferFrom(msg.sender, address(this), amount), "pay");
+-        newOptionToken.mint(msg.sender, amount);
++        OptionToken(optionToken).mint(msg.sender, amount);
+         pot += amount;
+     }
+ 

@@ -83,6 +83,54 @@ The user loses the **1000** tokens that were escrowed for the batch. A correct s
 
 Encode `iL2ERC1155Bridge.finalizeDepositBatch.selector` when the reply is for a batch withdrawal.
 
+## Fix
+
+**Encode the batch reply with finalizeDepositBatch.** `finalizeWithdrawalBatch` builds the reply
+with `IL2ERC1155Bridge.finalizeDepositBatch.selector` instead of `finalizeDeposit.selector`. The
+arguments, the escrow, the storage layout and the interface are unchanged. This is the fix Boba
+shipped ([boba_legacy commit 535c64c9](https://github.com/bobanetwork/boba_legacy/commit/535c64c9c733794bc000f22fe456516b1a55406a)).
+
+```diff
+         if (replyNeeded) {
+-            // @> VULN: batch reply uses the single-deposit selector
++            // FIX: the batch reply uses the batch selector (Boba commit 535c64c9)
+             bytes memory message =
+-                abi.encodeWithSelector(IL2ERC1155Bridge.finalizeDeposit.selector, user, ids, amounts);
++                abi.encodeWithSelector(IL2ERC1155Bridge.finalizeDepositBatch.selector, user, ids, amounts);
+             (bool ok,) = l2.call(message);
+             ok;
+         }
+```
+
+**Why it stops the exploit.** The loss came from the reply landing in `finalizeDeposit`, which
+rejects the batch-shaped payload, so `refund` never ran. With the batch selector the reply reaches
+`finalizeDepositBatch`, which sums 400 + 600 and calls `refund(user, 1000)`. The bridge holds 0
+and the user has the 1000 back. The run's own check that the batch stayed on L1
+(`require(stuck == N)`) then reverts with `batch was refunded`, rolling the run back.
+
+**Provenance.** Quantstamp recommended `iL2ERC1155Bridge.finalizeDepositBatch.selector`. Boba
+made exactly that one-line change in `L1ERC1155Bridge.sol` (commit 535c64c9, "BOB1-2") and added
+ERC1155 bridge integration tests with a failing-mint token. As in Boba's code, the patch leaves the
+reply's success unchecked (`ok;`); only the selector changes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol](patch/src/test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol);
+[test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br_patch.sol](test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_selector_keeps_the_batch` (control, original code) | PASS: the bridge keeps 1000, the user has 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `batch was refunded`; the same batch done directly returns 1000 to the user, the bridge keeps 0 |
+| `test_patched_batchEscrowAndRefund` (functionality) | PASS: without a reply the bridge escrows the 1000; with a reply a 100 + 250 + 650 batch is refunded in full; `refund` is still L2-only |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bridge. "Go to the fix" stops on the reply encoded with the batch selector.
+
 ## Sources
 
 - [AuditVault finding 60699](https://github.com/Auditware/AuditVault/blob/main/findings/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.md)

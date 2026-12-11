@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the reward out with SafeERC20.safeTransfer",
+  "summary": "`withdrawReward` now sends the reward with `SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount)` instead of `IERC20.transfer` plus `require(success)`. `safeTransfer` makes a low-level call and accepts an empty return, so a token that returns no bool pays the owner instead of leaving the 1000 locked; a `false` return still reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-06-25-Cyber%20Finance.md",
+    "note": "Zokyo recommends replacing `bool success = IERC20(rewardToken).transfer(owner(), amount);` with `SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount);`. The report marks the finding Resolved but links no fix commit and names no public repository, so the recommendation is adopted as written. The self-contained synthetic file has no imports, so the patch appends a minimal SafeERC20.safeTransfer with OpenZeppelin v5 semantics (empty return accepted, false return or a call to an address without code rejected) at the end of the file, keeping every earlier line number. deposit()'s transferFrom is left as is: the finding covers only the reward payout."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol",
+      "patched": "patch/src/test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol"
+    }
+  ],
+  "test": "test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no-return claim paid",
+    "label": "Reverts with no-return claim paid: the patched withdrawReward pays the owner the 1000 NRWD, so the run's check that they stay locked fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 134,
+    "title": "Fix: the payout uses safeTransfer",
+    "text": "withdrawReward now calls SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount), as Zokyo recommended. safeTransfer makes a low-level call and only decodes a bool when the token returns data, so the no-return token's empty return counts as success and the 1000 NRWD move to the owner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same run: seed 1000 of the no-return reward token",
+      "text": "run() starts as before. The distributor receives 1000 NRWD, a token whose transfer returns no bool."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Ask the distributor to pay the owner 1000",
+      "text": "withdrawReward(1000) is the claim path. On the original code this call reverted and the run carried on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 134,
+      "title": "Fix: the payout goes through safeTransfer",
+      "text": "SafeERC20.safeTransfer sends transfer(owner, 1000) with a low-level call. The token moves the 1000 and returns no data, which no longer reverts the claim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 219,
+      "title": "An empty return counts as success",
+      "text": "returndata is empty and the token has code, so safeTransfer does not revert. A token that returned false would still fail here."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The claim was paid, so the run reverts",
+      "text": "withdrawReward succeeded: the owner received 1000 NRWD. The run's own check that the claim stays blocked fails with no-return claim paid, and nothing is left locked."
+    }
+  ]
+}

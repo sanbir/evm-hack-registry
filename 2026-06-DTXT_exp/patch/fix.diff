@@ -1,0 +1,17 @@
+--- a/DTXT.sol
++++ b/DTXT.sol
+@@ -892,11 +892,9 @@
+                 return;
+             }
+ 
+-            if(isAddLiquidity){
+-                // require(lastRecievedBlock[from] + 1 < block.number,"please wait 1 blocks");
+-                super._transfer(from, to, amount);
+-                return ;
+-            }
++            // isAddLiquidity is not trusted: _isLiquidity() reports an add whenever the pair's
++            // USDT balance exceeds its reserve, which a 1-wei USDT donation fakes. A transfer
++            // into the pair is therefore always a sell below (sell fee + startSwapTime check).
+ 
+             if(isDelLiquidity){
+                 uint256 _del = amount.mul(delFee).div(1000);

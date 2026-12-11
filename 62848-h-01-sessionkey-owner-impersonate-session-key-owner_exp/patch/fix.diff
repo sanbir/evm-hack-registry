@@ -1,0 +1,11 @@
+--- a/test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol
++++ b/test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol
+@@ -12,7 +12,7 @@
+     function claim(address sessionKeySigner, address requestedSession, address wallet) external {
+         require(sessionWallet[sessionKeySigner] == wallet, "signer not wallet session");
+         require(!claimed[requestedSession], "already claimed");
+-        // @> VULN: the requested session is not required to equal the signer.
++        require(requestedSession == sessionKeySigner, "session key not signer"); // FIX: claim only the signer's own session
+         claimed[requestedSession] = true;
+     }
+ }

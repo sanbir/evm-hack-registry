@@ -79,6 +79,56 @@ The protocol treasury receives 1,700.0864 campaign tokens on a fee that should h
 
 When `feeRewardsLastClaimed[campaignId]` is 0, set `lastUpdated` to `campaignData.start` before computing elapsed.
 
+## Fix
+
+**Start the first protocol-fee claim at the campaign start.** When `feeRewardsLastClaimed` is
+still 0, `claimProtocolFees` now sets `lastUpdated` to `_campaignData.start` before computing
+`elapsed`. That is the only change: the line replaces the comment above the `elapsed` calculation,
+so line numbers, the storage layout and the interface are as before. Later claims, where a
+timestamp has been recorded, are computed exactly as before.
+
+```diff
+     function claimProtocolFees(uint256 campaignId) external {
+         CampaignData storage _campaignData = campaignIdToData[campaignId];
+         uint256 lastUpdated = feeRewardsLastClaimed[campaignId];
+-        // @> VULN: lastUpdated is 0 on the first claim, so elapsed is campaign.end instead of end minus start
++        if (lastUpdated == 0) lastUpdated = _campaignData.start; // FIX: the first claim starts at the campaign start
+         uint256 elapsed = (_campaignData.end - lastUpdated);
+         uint256 owed = (elapsed * _campaignData.protocolFeeRate);
+         elapsedSeen = elapsed;
+```
+
+**Why it stops the exploit.** The harm is the first claim's `elapsed`: `end - 0` = 1,700,086,400
+seconds, billing 1,700.0864 tokens. With the fix `elapsed` is `end - start` = 86,400 seconds and
+the claim pays 0.0864 tokens. The run's check that it saw the buggy elapsed
+(`require(vault.elapsedSeen() == END)`) reverts with `elapsed`, the whole run is rolled back and
+the treasury holds 0. Building the same state on the patched vault and claiming pays the treasury
+0.0864 tokens and leaves 1,700 tokens with the depositors.
+
+**Provenance.** Cantina's recommendation (Kurt Barry, [Royco review, August 2024](https://cdn.cantina.xyz/reports/cantina_royco_august2024.pdf)):
+when `feeRewardsLastClaimed[campaignId] == 0`, assign `lastUpdated` to `_campaignData.start`.
+Royco acknowledged the finding and did not patch `ERC4626i` because the contract was being
+rewritten, so there is no protocol fix commit; the patch applies the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol](patch/src/test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol);
+[test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f_patch.sol](test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_first_claim_bills_1700_extra` (control, original code) | PASS: billed 1,700.0864 tokens, fair fee 0.0864, vault left with 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `elapsed`; treasury holds 0. The same state claimed on the patched vault pays 0.0864 and leaves 1,700 tokens in the vault |
+| `test_patched_laterClaimsBillOnlyNewTime` (functionality) | PASS: first claim pays one day (0.0864), a repeat claim pays 0, extending the campaign by a day bills only that day (0.1728 in total) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that replaces the zero
+timestamp with the campaign start.
+
 ## How to reproduce
 
 ```bash

@@ -262,6 +262,79 @@ BB_LIVE_RPC=$MAINNET_RPC_URL forge test --match-test test_CaptureFromScratch -vv
 
 ---
 
+## Fix
+
+**Make the CompoundProvider's controller immutable so governance cannot hand the pool to another contract.**
+`CompoundProvider.setController()` keeps its signature and its `onlyControllerOrDao` modifier,
+but its body is now a single `revert("PPC: controller is immutable")`. Nothing else changes:
+no storage layout change, no interface change, and no other function of the provider is
+touched.
+
+```diff
+     function setController(address newController_)
+       external override
+       onlyControllerOrDao
+     {
+-      // remove allowance on old controller
+-      IERC20 rewardToken = IERC20(IComptroller(ICToken(cToken).comptroller()).getCompAddress());
+-      rewardToken.safeApprove(controller, 0);
+-
+-      controller = newController_;
+-
+-      // give allowance to new controler
+-      updateAllowances();
++      // The controller can pull any standing uToken approval (_takeUnderlying) and names
++      // the fees recipient (transferFees), so it is fixed for good: no DAO vote can
++      // repoint this pool, and the users' approvals to it, at another contract.
++      revert("PPC: controller is immutable");
+     }
+```
+
+**Why it stops the exploit.** The patch leaves the vote alone: proposal #14 still clears the
+58,404 BOND quorum with 63,824 lock-multiplied votes and is executable (`Grace`). What the
+attacker bought with that vote was one call, `yieldControllTo(attackerProxy)` →
+`provider.setController(attackerProxy)`. That call now reverts. The revert bubbles up through
+`yieldControllTo` and the Governance timelock (`require(success, string(returnData))`), so
+`execute(#14)` fails as a whole. `CompoundProvider.controller` stays the old, legitimate
+controller. The attacker proxy never gets `_takeUnderlying` rights, so both drain batches
+revert with `PPC: only smartYield/controller`. The 92 approvers keep all 776,575.547933 USDC, and
+the attacker gains 0. The DAO's other route, calling `provider.setController` directly through
+`onlyControllerOrDao`, is closed by the same line.
+
+**Provenance.** BarnBridge published no post-mortem and shipped no fix. BlockSec's analysis
+([blocksec.com](https://blocksec.com/blog/web3-security-barnbridge-defituna-exploits)) gives the root cause as the deprecated DAO keeping authority
+over the `Controller` assignment of `CompoundProvider`, a contract users had approved to spend
+their USDC. It recommends that a deprecated protocol's governance permanently give up the power
+to change controllers. The code change is ours. It removes that power at the contract that holds
+the approvals, so every governance path is covered, not just `yieldControllTo`. This page names
+the quorum/vote-weight asymmetry as the root cause. In this replay the asymmetry is what let
+attacker #1's 32,000 raw BOND clear quorum alone. Fixing only the quorum would raise the cost of
+a capture, not remove what a capture buys. Two limits: the patch covers this pool only, and
+`SmartYield.setController`, which `yieldControllTo` also calls, is outside it.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/providers/CompoundProvider.sol](patch/src/contracts/providers/CompoundProvider.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.7.6, the on-chain
+bytecode reproduces) and etched over the live provider at the fork block
+([patch/runtime/](patch/runtime/0xdaa037f99d168b552c0c61b7fb64cf7819d78310.hex)).
+[test/CompoundProvider_patch.sol](test/CompoundProvider_patch.sol) runs the same execute + drain against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-CompoundProvider_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_approvalsDrained` (control, original code) | PASS: `execute(#14)` flips the controller to the attacker proxy; the two batches drain 776,575.547933 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute(#14)` reverts with `PPC: controller is immutable`; the controller stays the legitimate one; both drains revert; victims 776,575.547933 → 776,575.547933 USDC, attacker +0 |
+| `test_patched_daoCannotRotateControllerDirectly` | PASS: the DAO calling `setController` directly reverts too |
+| `test_patched_poolStillServesSmartYieldAndController` (functionality) | PASS: SmartYield pulls a user's 1,000 USDC deposit and pays it back; the legitimate controller still funds the pool with its own 500 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed provider. "Go to the fix" jumps to the `revert` in `setController`,
+where `execute(#14)` fails.
+
+---
+
 ## References
 
 * Blockful write-up (governance attack on an abandoned DAO): https://x.com/blockful_io

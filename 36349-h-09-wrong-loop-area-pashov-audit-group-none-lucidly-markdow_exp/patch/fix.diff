@@ -1,0 +1,28 @@
+--- a/test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol
++++ b/test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol
+@@ -107,16 +107,16 @@
+             for (uint256 t = 0; t < 32; t++) {
+                 if (t == numTokens_) break;
+                 _r = FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_s, _sp), _s);
+-                uint256 _delta;
+-                if (_sp >= _s) _delta = _sp - _s;
+-                else _delta = _s - _sp;
+-                // @> VULN: delta is inside the token loop; yETH ends that loop before delta = 0
+-                if (FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_delta, PRECISION), _s) <= MAX_POW_REL_ERR) {
+-                    return (_sp, _r);
+-                }
+-                lastDelta = _delta;
+-                _s = _sp;
+             }
++            uint256 _delta;
++            if (_sp >= _s) _delta = _sp - _s;
++            else _delta = _s - _sp;
++            // FIX: the token loop ends before delta, as in yETH: one convergence check per Newton step
++            if (FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_delta, PRECISION), _s) <= MAX_POW_REL_ERR) {
++                return (_sp, _r);
++            }
++            lastDelta = _delta;
++            _s = _sp;
+         }
+         return (_s, _r);
+     }

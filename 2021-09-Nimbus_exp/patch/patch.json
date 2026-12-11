@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Scale the reserve side of the K check by 10000² to match the balances",
+  "summary": "`swap()` multiplies balances by `10000` (the 0.15% fee is `amountIn * 15` out of `10000`), so the reserve side must be multiplied by `10000**2`, not Uniswap's `1000**2`. With both sides squared by the same factor the check enforces the constant product again, and a flash swap that repays a tenth of what it took reverts with `Nimbus: K`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-09/Nimbus_exp.sol",
+    "note": "No official Nimbus post-mortem, fix commit or patched redeploy was found (searched the web, rekt/analysis sites, Nimbus's Telegram channel and the Hacken audit listings). The DeFiHackLabs entry names the cause: `mul(10000)` on balances against `mul(1000**2)` on reserves. The patch is the one-token change that makes both sides of the inequality use the same scale (`10000**2`), keeping the 0.15% pair fee the balance side already encodes. It is remediation item 1 of the write-up. No storage, constructor or interface change; the product still fits in uint256 (uint112² · 10⁸ < 2²⁵²)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "chainId": 1,
+      "contractName": "NimbusPair",
+      "files": ["NimbusPair.sol"]
+    }
+  ],
+  "test": "test/Nimbus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Nimbus: K",
+    "label": "Reverts with Nimbus: K: repaying 8.18 of the 81.78 USDT taken fails the corrected invariant, the pool keeps its 82.60 USDT"
+  },
+  "fix": {
+    "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+    "file": "NimbusPair.sol",
+    "line": 407,
+    "title": "Fix: reserves are scaled by 10000², the same as the balances",
+    "text": "The balance side is `(balance·10000 − in·15)` for each token, so its product carries 10000² = 10⁸. The reserve side now also carries `10000**2` instead of `1000**2` (10⁶). After the attacker repays only a tenth of the 81.78 USDT it took, the left side is about 0.109 of the right, so the check fails and `swap()` reverts with `Nimbus: K`. The revert also undoes the optimistic transfer: the USDT never leaves the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: size the take at 99% of the pool",
+      "text": "run() reads the pair's USDT balance (82,604,959) and asks for 99% of it, 81,778,909, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Flash-swap the USDT out",
+      "text": "The exploit calls `swap(81,778,909, 0, this, data)` with non-empty data, so the pair will call back `NimbusCall` before checking anything."
+    },
+    {
+      "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "file": "NimbusPair.sol",
+      "line": 376,
+      "title": "The pair still sends the USDT first",
+      "text": "The optimistic transfer is unchanged: the exploit holds 81.78 USDT for the duration of the callback. Whether it may keep it is decided by the K check."
+    },
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "The callback repays only a tenth",
+      "text": "`NimbusCall` sends back `amount0 / 10` = 8,177,890 (8.18 USDT), the same underpayment that passed the old check."
+    },
+    {
+      "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "file": "NimbusPair.sol",
+      "line": 407,
+      "title": "Fix: the corrected K check reverts",
+      "text": "With the reserve product scaled by `10000**2`, the post-swap balance product is about 0.109 of the pre-swap one, not 10.9 times it. `swap()` reverts with `Nimbus: K`, the whole transaction unwinds and the pool keeps its 82.60 USDT."
+    }
+  ]
+}

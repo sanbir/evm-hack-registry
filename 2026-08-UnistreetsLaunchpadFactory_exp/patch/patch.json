@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only forward initializePool and a mint-and-settle plan to the PositionManager",
+  "summary": "launch() no longer hands the caller's `initCalldata` / `modifyCalldata` to `PositionManager.multicall` as-is: the first must be `initializePool`, the second a `modifyLiquidities` whose action plan is exactly `MINT_POSITION` + `SETTLE_PAIR`, which the factory re-encodes itself. The injected `setApprovalForAll(exploit, true)` is rejected, so the exploit never becomes an operator of the factory's LP NFTs.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xead905a07042948f240575482b2ab4ee703dbe98#code",
+    "note": "After the drain the Unistreets deployer (0xff7fb7dd…a0f4) redeployed the launchpad as the verified LaunchpadFactorySafe (block 25693578, ~1,270 blocks after tx#1). Its launch() takes no calldata blobs: it calls initializePool itself and builds modifyLiquidities(abi.encode(hex\"020d\", params)) — MINT_POSITION + SETTLE_PAIR — from typed parameters (it also moves each LP into a fee-only LiquidityLockVault, adds a pair allowlist, pause, reentrancy guard and metadata checks). This patch keeps LaunchpadFactoryAuto's interface and storage and applies only the part that removes this bug: the factory accepts nothing but initializePool and the same 0x020d mint-and-settle plan, which it re-encodes itself. Every honest launch of this factory before the attack (15 launch txs, decoded from Etherscan) used exactly initializePool + modifyLiquidities(0x020d)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825",
+      "chainId": 1,
+      "contractName": "LaunchpadFactoryAuto",
+      "files": [
+        "contracts/LaunchpadFactoryAuto.sol"
+      ]
+    }
+  ],
+  "test": "test/UnistreetsLaunchpadFactory_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "create failed",
+    "label": "Reverts: launch() rejects the injected setApprovalForAll, the exploit's CREATE fails (\"create failed\"); the factory keeps all 15 LP positions and no USDC leaves the pools"
+  },
+  "fix": {
+    "contract": "0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825",
+    "file": "contracts/LaunchpadFactoryAuto.sol",
+    "line": 255,
+    "title": "Fix: modifyCalldata must be modifyLiquidities",
+    "text": "_checkedMint() checks the selector of the caller's second blob before anything is forwarded. The attacker's blob is setApprovalForAll(exploit, true) (selector 0xa22cb465), not modifyLiquidities, so launch() reverts with \"modify: not modifyLiquidities\". Even a modifyLiquidities blob would have to carry exactly the MINT_POSITION + SETTLE_PAIR plan, so no burn, decrease, take or approval can run with the factory's authority."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 21,
+      "title": "Same attack: CREATE the historical exploit",
+      "text": "attack() deploys tx#1's exploit bytecode exactly as in the vulnerable run. Its constructor runs the whole attack: a decoy launch() carrying the injected calldata, then the burns."
+    },
+    {
+      "contract": "0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825",
+      "file": "contracts/LaunchpadFactoryAuto.sol",
+      "line": 121,
+      "title": "The decoy launch starts as before",
+      "text": "The exploit's constructor calls launch() with throwaway token params and the same two blobs as on-chain. The clone is deployed and the factory reads the id its LP NFT will get, as before."
+    },
+    {
+      "contract": "0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825",
+      "file": "contracts/LaunchpadFactoryAuto.sol",
+      "line": 250,
+      "title": "initCalldata passes: it is initializePool",
+      "text": "The first blob is a real initializePool call for the decoy pool, so _checkedInit() lets it through unchanged."
+    },
+    {
+      "contract": "0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825",
+      "file": "contracts/LaunchpadFactoryAuto.sol",
+      "line": 255,
+      "title": "Fix: the injected setApprovalForAll is rejected",
+      "text": "The second blob is setApprovalForAll(exploit, true). It is not modifyLiquidities, so launch() reverts before multicall runs. The factory never calls the PositionManager with the attacker's bytes, and isApprovedForAll[factory][exploit] stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "The exploit is never created",
+      "text": "The revert unwinds the exploit's constructor, so CREATE returns address(0) and attack() stops with \"create failed\". No position is burned: the factory still holds its 15 LP NFTs and the exploit receives 0 USDC."
+    }
+  ]
+}

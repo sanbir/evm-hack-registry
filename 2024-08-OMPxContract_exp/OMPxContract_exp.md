@@ -403,6 +403,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price OMPX against the circulating supply, not the unsold inventory.** `getBuyBackPrice()`
+divides the ETH reserve by `token.totalSupply() - token.balanceOf(this)` instead of
+`token.totalSupply()`. That one line is the whole change: the `msg.value` handling, the
+discount coefficients, the 9% fee, the storage layout and the external interface stay as they were.
+
+```diff
+         uint256 eth;
+-        uint256 tokens = token.totalSupply();
++        uint256 tokens = token.totalSupply().sub(token.balanceOf(this)); // circulating supply: unsold inventory has no claim on the reserve
+         if (buyBackValue > 0) {
+             eth = address(this).balance.sub(buyBackValue);
+         } else {
+```
+
+**Why it stops the exploit.** The vulnerable price counts the 1,799,614 OMPX that the contract
+still holds as if they already owned a share of the reserve. A buyer of that inventory pays
+`c · R · x / S` (`c` = discount coefficient, `R` = reserve, `x` = tokens bought, `S` = total supply)
+and can sell straight back for `x / S` of the reserve, which now also holds 8/9 of the payment. A
+round trip returns `1/c + (8/9)·(x/S)` of the price paid: with `c = 1.5` and `x/S = 0.793` that is
+1.372, the 37% gain per round in the trace. Priced per circulating token (`C = S − inventory`),
+bought inventory joins the circulating supply just like newly minted tokens, and a round trip
+returns `C / (c·(C + x)) + (8/9)·x / (C + x)`, which is below 1 for any `c ≥ 1` and any `x`. At the
+fork block the base price becomes ~1.2124e13 wei/OMPX (5.6955 ETH over 469,709 circulating OMPX), so
+the purchase quote for the inventory is 18,186,634,454,733 wei/OMPX, above the attacker's
+`maxPrice` of 1e13. The first `purchase()` reverts at `require(currentPrice <= maxPrice)`, the flash
+loan unwinds and `OMPxContract` keeps its 5.6955 ETH. An attacker who accepts the new quote loses
+5.1419 ETH on the first round trip (pays 32.7289 ETH for the inventory, gets 27.5870 ETH back).
+
+**Provenance.** Derived. The DeFiHackLabs entry for this incident ("20240816 OMPx Contract -
+FlashLoan") has its analysis marked "Pending", and no post-mortem, fix commit or redeploy of the 2018
+contract was found. The root-cause sections above attribute the gain to `purchase()` subtracting
+`msg.value` while `buyBack()` does not; that subtraction is correct (it removes the buyer's own ETH,
+already in `address(this).balance` during `purchase()`), so both quotes already use the pre-trade
+reserve, which is what remediation item 2 asks for. What makes the round
+trip pay is the divisor: tokens held by the contract dilute the price but are sold into a reserve that
+the buyer then shares. Holders' buyback quote rises accordingly (the reserve is shared by 469,709
+instead of 2,269,323 OMPX), which still pays out at most the ETH the contract holds.
+
+**Verified with Foundry.** The patched source ([patch/src/OMPxContract.sol](patch/src/OMPxContract.sol))
+is compiled with the on-chain contract's exact settings (solc 0.4.21, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and etched over `OMPxContract` at the fork block
+([patch/runtime/](patch/runtime/0x09a80172ed7335660327cd664876b5df6fe06108.hex)).
+[test/OMPxContract_patch.sol](test/OMPxContract_patch.sol) runs the PoC's `AttackerC` against both
+versions (deployed with CREATE2: the fork state already has code at its CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-08-OMPxContract_exp --match-path test/OMPxContract_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_roundTripDrainsReserve` (control, original code) | PASS: attacker gains 4.372869914943298279 ETH, `OMPxContract` loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts (purchase quote 1.8187e13 > `maxPrice` 1e13); attacker 0 ETH, `OMPxContract` keeps 5.695502502278028347 ETH |
+| `test_patched_roundTripLosesAtAnyAcceptedPrice` (attacker accepts the new quote) | PASS: 4 whole-inventory round trips with 100 ETH, each one a loss (round 1: −5.1419 ETH); 69.7447 ETH left, the reserve gains 30.2553 ETH |
+| `test_patched_purchaseAndBuyBackStillWork` (functionality) | PASS: a user buys 100,000 OMPX for exactly the quote (1.8187 ETH, rest refunded) and sells them back for 1.2834 ETH; the reserve covers every circulating token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the new divisor in
+`getBuyBackPrice()`; the walkthrough follows the first `purchase()` until it reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

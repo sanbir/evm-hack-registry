@@ -1,0 +1,11 @@
+--- a/BGeoToken.sol
++++ b/BGeoToken.sol
+@@ -1231,7 +1231,7 @@
+                 return false;
+             }
+         }
+-        return true;
++        return _signers.length > 0; // FIX: an empty signer set authorizes nothing
+     }
+ 
+     function checkSignParams(

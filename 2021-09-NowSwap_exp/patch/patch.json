@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Scale the reserve product in the K check by 10000**2, the same scale as the adjusted balances",
+  "summary": "`swap()` scales each fee-adjusted balance by `10000`, so their product is scaled by `10000**2`; the right-hand side of the `Nimbus: K` check now uses `10000**2` instead of `1000**2`. Both sides are compared at the same scale again, so a swap can no longer shrink the pool's constant product to 1/100 of its value.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://halborn.com/explained-the-nowswap-protocol-hack-september-2021/",
+    "note": "Halborn's analysis traces the loss to the K constant being updated in two of its three places: the adjusted balances moved to the 10000 scale while the reserve side of the K check kept Uniswap's 1000 (per term), the same error as the Uranium Finance hack. No NowSwap/Nimbus post-mortem, fix commit or patched redeploy was found (the pair code was not open source at the time). This patch is the code change that removes the named cause: one constant on the K-check line of the verified NimbusPair. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "chainId": 1,
+      "contractName": "NimbusPair",
+      "files": [
+        "NimbusPair.sol"
+      ]
+    }
+  ],
+  "test": "test/NowSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Nimbus: K",
+    "label": "Reverts with Nimbus: K: the swap is refused, the pair keeps all its NBU and USDT"
+  },
+  "fix": {
+    "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+    "file": "NimbusPair.sol",
+    "line": 407,
+    "title": "Fix: the K check compares both sides at the 10000² scale",
+    "text": "The reserve product is now multiplied by 10000**2, the same scale as balance0Adjusted·balance1Adjusted. After 99% of the NBU went out and only a tenth of it came back, the pool's product is about 11% of what it was, so the left side is far below the right side and swap() reverts with Nimbus: K. The revert also undoes the optimistic NBU transfer, the repayment and the referral fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: ask for 99% of the pool's NBU",
+      "text": "run() computes amount = NBU.balanceOf(pair) · 99/100 = 278.09 of the pair's 280.90 NBU and calls pair.swap(0, amount, this, data), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "file": "NimbusPair.sol",
+      "line": 377,
+      "title": "swap() still sends the NBU out first",
+      "text": "Like Uniswap V2, swap() transfers the requested NBU to the caller optimistically and only checks the invariant afterwards. The patch does not change this; the K check decides whether the transfer stands."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Flash callback: repay only 1/10",
+      "text": "The callback returns balanceOf(this)/10 = 27.81 NBU to the pair, as before. On the original code this was enough to pass the off-by-100 check and leave the attacker 250.28 NBU."
+    },
+    {
+      "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "file": "NimbusPair.sol",
+      "line": 398,
+      "title": "The referral fee is still taken",
+      "text": "swap() forwards amount1In·3/1994 of the repaid NBU to NimbusReferralProgram and deducts it from balance1, unchanged by the patch."
+    },
+    {
+      "contract": "0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1",
+      "file": "NimbusPair.sol",
+      "line": 407,
+      "title": "Fix: the corrected K check reverts",
+      "text": "With both sides at the 10000² scale the check requires the fee-adjusted product not to fall. The pool's product has fallen to about 11%, so swap() reverts with Nimbus: K. The whole transaction unwinds: the NBU stays in the pair and nothing reaches the attacker."
+    }
+  ]
+}

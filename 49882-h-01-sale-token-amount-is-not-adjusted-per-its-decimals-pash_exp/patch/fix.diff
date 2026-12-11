@@ -1,0 +1,24 @@
+--- a/test/49882-h-01-sale-token-amount-is-not-adjusted-per-its-decimals-pash.sol
++++ b/test/49882-h-01-sale-token-amount-is-not-adjusted-per-its-decimals-pash.sol
+@@ -64,17 +64,17 @@
+     }
+ 
+     /// Audited path: depositUSDC -> _purchase -> _computeTokens.
+-    function _purchase(uint256 amount) internal pure returns (uint256) {
++    function _purchase(uint256 amount) internal view returns (uint256) {
+         return _computeTokens(amount, PRICE);
+     }
+ 
+-    function _computeTokens(uint256 _amountUSDC, uint256 _price) private pure returns (uint256) {
++    function _computeTokens(uint256 _amountUSDC, uint256 _price) private view returns (uint256) {
+         // _price = price * 10^18 --> precision scaling
+         // _amount = (input_amount * 10^6 (USDC/T)) * 10^18 (_price)
+         // (_amount * 1e18) / _price = (10^6 * 10^18) / 10^18 = 10^6 precision
+         // 10^6 * 10^12 = 10^18 --> scale for future token's decimals
+-        // @> VULN: the 1e12 scale named in the comment is never applied
+-        return ((_amountUSDC * 1e18) / _price);
++        // FIX: scale the 6-decimal result up to the sale token's own decimals
++        return ((_amountUSDC * 1e18) / _price) * 10 ** (uint256(saleToken.decimals()) - 6);
+         // FIX: return ((_amountUSDC * 1e18) / _price) * 1e12; // 18-decimal sale token, 6-decimal USDC
+     }
+ 

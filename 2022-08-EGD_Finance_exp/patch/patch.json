@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price rewards from the pair's settled reserves and refuse a price set in the same block",
+  "summary": "`getEGDPrice()` now reads the EGD/USDT pair's `getReserves()` instead of its live `balanceOf`, so a flash swap that has taken the pair's USDT out but not yet settled no longer moves the price. `claimAllReward()` also refuses to pay when those reserves were last written in the current block, so a swap made earlier in the same transaction or block cannot set the price either.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1556483435388350464",
+    "note": "BlockSec and PeckShield (linked from the PoC) attribute the loss to the reward payout being priced from the EGD/USDT pair's balances, which a flash swap moves; no EGD Finance post-mortem, fix commit or verified fixed contract was found. The proxy 0x34Bd6D… now points to a different implementation, 0xb0d3586581cbbb41bbc0c74c0d36e607e56251c0, whose source is not verified on BscScan (Etherscan V2 getsourcecode: 'Contract source code not verified'), so the shipped change cannot be inspected or adopted. The code fix is ours, aimed at the named cause: getEGDPrice() reads getReserves() (settled reserves, unchanged while a flash swap is open) instead of balanceOf, and claimAllReward() refuses reserves written in the current block, so no swap in the same transaction can set the payout price. A Uniswap-V2 cumulative-price TWAP would also cover a price held across blocks but needs stored observations that an etched contract cannot seed; reading getReserves() alone would still let a same-transaction swap move the price. Storage layout, constructor and the external interface are unchanged; a minimal IPancakePair interface is appended at the end of the file."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x93c175439726797dcee24d08e4ac9164e88e7aee",
+      "chainId": 56,
+      "contractName": "EGD_Finance",
+      "files": [
+        "contracts/contrtact/EGD_Defi.sol"
+      ]
+    }
+  ],
+  "test": "test/EGD_Finance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price moved this block",
+    "label": "Reverts with \"price moved this block\": no EGD leaves EGD_Finance, no profit (in the Playground the stake's rebuy swap shares the attack's block)"
+  },
+  "fix": {
+    "contract": "0x93c175439726797dcee24d08e4ac9164e88e7aee",
+    "file": "contracts/contrtact/EGD_Defi.sol",
+    "line": 244,
+    "title": "Fix: no payout at a price set in this block",
+    "text": "claimAllReward() reads the pair's blockTimestampLast and reverts when the reserves were written in the current block. In this replay the stake (setup) and the attack share one block, and the stake's USDT→EGD rebuy wrote the reserves at 1659914146, the attack's timestamp, so the claim reverts before paying anything. With a gap between stake and claim, as in the forge test, the claim passes this check and pays at the settled price: 0.0422 EGD instead of 5,630,136 EGD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: flash-borrow working capital",
+      "text": "harvest() flash-borrows 2,000 USDT from the USDT/WBNB pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Flash-borrow the pair's USDT",
+      "text": "Inside the first callback the exploit flash-borrows 99.99999925% of the EGD/USDT pair's USDT. The pair's balance drops to a few thousandths of a USDT, but its stored reserves (424,526 USDT / 52.43M EGD) are only updated after the callback returns."
+    },
+    {
+      "contract": "0x93c175439726797dcee24d08e4ac9164e88e7aee",
+      "file": "contracts/contrtact/EGD_Defi.sol",
+      "line": 112,
+      "title": "Fix: the price comes from the settled reserves",
+      "text": "getEGDPrice() now reads getReserves() instead of balanceOf. The exploit's price check inside the flash swap gets 0.008096 USDT per EGD, the same as before the borrow, instead of the crashed 0.00000000006."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "The exploit claims its reward",
+      "text": "Still inside the flash swap, the exploit calls claimAllReward() for its 54-second reward quota (0.000342 USDT)."
+    },
+    {
+      "contract": "0x93c175439726797dcee24d08e4ac9164e88e7aee",
+      "file": "contracts/contrtact/EGD_Defi.sol",
+      "line": 244,
+      "title": "Fix: the claim reverts",
+      "text": "The pair's reserves were written in this block (by the stake's rebuy swap that precedes the attack in this replay), so the claim reverts with \"price moved this block\". The revert unwinds both flash loans; EGD_Finance keeps its EGD and the attacker gains nothing."
+    }
+  ]
+}

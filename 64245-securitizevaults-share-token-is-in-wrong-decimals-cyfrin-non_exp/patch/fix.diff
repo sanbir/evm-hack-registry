@@ -1,0 +1,27 @@
+--- a/test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non.sol
++++ b/test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non.sol
+@@ -67,10 +67,10 @@
+ 
+     function _convertToShares(uint256 _assets) internal view returns (uint256) {
+         uint256 rate = nav.rate(); // D{liquidationToken}
+-        uint256 decimalsFactor = 10 ** decimals(); // STORY3
+-        uint256 totalSharesAfterDeposit = rate * (totalAssets() + _assets) / decimalsFactor; // STORY4
++        uint256 liquidationDecimalsFactor = 1e6; // FIX: the rate's scale (6-decimal liquidation token), not 10**decimals()
++        uint256 totalSharesAfterDeposit = rate * (totalAssets() + _assets) / liquidationDecimalsFactor; // D{share}
+         if (totalSharesAfterDeposit >= totalSupply) {
+-            return totalSharesAfterDeposit - totalSupply; // @> VULN: result is liquidation decimals, not share decimals
++            return totalSharesAfterDeposit - totalSupply; // in share decimals (18)
+         }
+         return 0;
+     }
+@@ -78,8 +78,8 @@
+     function _convertToAssets(uint256 _shares) public view returns (uint256) {
+         if (totalSupply == 0) return 0;
+         uint256 rate = nav.rate();
+-        uint256 decimalsFactor = 10 ** decimals();
+-        uint256 byRate = _shares * decimalsFactor / rate;
++        uint256 liquidationDecimalsFactor = 1e6; // FIX: same scale on the way back
++        uint256 byRate = _shares * liquidationDecimalsFactor / rate; // D{asset}
+         uint256 bySupply = _shares * totalAssets() / totalSupply;
+         return byRate < bySupply ? byRate : bySupply;
+     }

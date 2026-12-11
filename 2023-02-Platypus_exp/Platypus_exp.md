@@ -440,6 +440,93 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Check solvency after the collateral leaves MasterPlatypus, not before.** `emergencyWithdraw()`
+in `MasterPlatypusV4` asked `PlatypusTreasure.isSolvent` whether the caller's position was healthy
+*before* it sent the staked LP back and zeroed `user.amount`. Treasure reads LP collateral live
+from `MasterPlatypus.getUserInfo().amount`, so the check always saw the collateral that was about
+to leave. The patch moves the unchanged check block below the transfer and the `user.amount = 0`
+reset. This is the fix Platypus shipped: the redeployed `MasterPlatypusV4` implementation
+([`0x6f6fcbcc…85c3b`](https://snowtrace.io/address/0x6f6fcbcc00f9afbd2c266631087798740c685c3b#code),
+now behind the MasterPlatypus proxy `0xfF6934…`) makes exactly this move. Nothing else changes:
+same storage layout, same interface, and `PlatypusTreasure` is untouched.
+
+```diff
+     function emergencyWithdraw(uint256 _pid) public nonReentrant {
+         PoolInfo storage pool = poolInfo[_pid];
+         UserInfo storage user = userInfo[_pid][msg.sender];
+-
+-        if (address(platypusTreasure) != address(0x00)) {
+-            (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
+-            require(isSolvent, 'remaining amount exceeds collateral factor');
+-        }
+ 
+         // reset rewarder before we update lpSupply and sumOfFactors
+         IBoostedMultiRewarder rewarder = pool.rewarder;
+@@
+         user.factor = 0;
+         user.rewardDebt = 0;
+ 
++        if (address(platypusTreasure) != address(0x00)) {
++            (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
++            require(isSolvent, 'remaining amount exceeds collateral factor');
++        }
++
+         emit EmergencyWithdraw(msg.sender, _pid, user.amount);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `emergencyWithdraw(4)` to return the 44,000,100
+LP-USDC that backs the 41,794,533 USP it has just borrowed. In the original implementation the
+solvency check ran while that LP was still staked, so it passed ([output.txt:2066](output.txt):
+`isSolvent` is called before the LP `transfer` at [:2092](output.txt)). With the patch the check
+runs after `user.amount` is 0: Treasure values the position at 0 LP against 41,794,533 USP of
+debt, `isSolvent` returns false, and the call reverts with `remaining amount exceeds collateral
+factor`. The revert unwinds the borrow and the whole flash loan: no USP is minted and the
+attacker leaves with none of the ~8.5M of Pool stablecoins.
+
+**Provenance.** The protocol's own redeploy (above), created at Avalanche block 26,506,300,
+after the attack block 26,343,613. Post-incident analyses name the same cause: the
+[Omniscia post-mortem](https://medium.com/@omniscia.io/platypus-finance-incident-post-mortem-7b71a0a47a5e)
+traces it to the solvency check in `emergencyWithdraw()` running before the stake is cleared, and
+[Immunefi's analysis](https://immunefi.com/blog/industry-trends/platypus-finance-hack-analysis/)
+to a solvent borrower being able to pull all of its LP collateral. The redeploy also added `whenNotPaused` to
+`emergencyWithdraw()` and dropped the non-zero check in `setPlatypusTreasure()`; neither is part
+of this bug and both are left out. The write-up's root cause above (LP collateral priced off `liability`
+instead of `cash`) is not what this trace shows: at the fork block `liability / totalSupply` of
+LP-USDC is 0.999998 ([output.txt:1940-1944](output.txt)), so the 44,000,100 LP were valued at a
+fair ~$43.99M and the 41.79M USP borrow limit is a normal ~95% collateral factor. The loss comes
+from `emergencyWithdraw()` letting the borrower take that collateral back while the debt stays
+open, which is what Platypus changed in the redeploy.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/MasterPlatypusV4.sol](patch/src/contracts/MasterPlatypusV4.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.15, via-IR, optimizer 200
+runs; the original source reproduces the deployed bytecode) and is etched over the implementation
+`0xc007f27b…6ec7` that the MasterPlatypus proxy delegatecalls into at the fork block
+([patch/runtime/](patch/runtime/0xc007f27b757a782c833c568f5851ae1dfe0e6ec7.hex)).
+[test/Platypus_patch.sol](test/Platypus_patch.sol) runs the PoC's attack against both versions at
+block 26,343,613:
+
+```bash
+_shared/run_poc.sh 2023-02-Platypus_exp --match-path test/Platypus_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unbackedDebtDrainsPool` (control, original code) | PASS: 41,794,533.64 USP minted; the attacker's debt is 41,794,533.64 USP against 0 LP of collateral; it keeps 33,044,533.64 USP plus 7,120,795.59 USDC/USDC.e/USDT/USDT.e and 1,379,354.40 BUSD/DAI.e |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `remaining amount exceeds collateral factor`; 0 USP minted, 0 debt, 0 stablecoins drained, MasterPlatypus's LP balance unchanged |
+| `test_patched_emergencyWithdrawWithoutDebt` (functionality) | PASS: a staker with no debt gets all 100,000.228618 LP-USDC back |
+| `test_patched_borrowerMustRepayBeforeEmergencyWithdraw` (functionality) | PASS: after borrowing 50,000 USP, `emergencyWithdraw` reverts and the LP stays staked; after repaying the debt it returns all 100,000.228618 LP-USDC |
+
+The PoC's own `testExploit` still passes on the original code.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the moved `require(isSolvent, ...)`
+in `emergencyWithdraw()`, which now runs after the stake is cleared and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC is run offline via the shared harness, which serves the fork from a local `anvil_state.json`

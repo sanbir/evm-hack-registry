@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the Curve LP from its virtual price, not from the pool's token balances",
+  "summary": "`latestAnswer()` now prices one tricrypto2 LP token as `3 * get_virtual_price() * cbrt(pUSDT * pBTC * pETH)` (fair LP pricing, same Chainlink feeds) instead of summing the pool's spot `balanceOf()` of WBTC, WETH and USDT. A swap leaves the virtual price almost unchanged, so the attacker's 2,677.5 WBTC dump no longer inflates the collateral and the 10.13M DOLA borrow is refused.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/inverse-rekt2",
+    "note": "Post-mortems (Inverse's June 16 incident summary, rekt.news, BlockSec, CertiK) name the cause: the feed computed the LP price directly from the balances of assets in the Curve pool. Inverse's response was operational (borrowing on Frontier was paused) and no fixed YVCrv3CryptoFeed was published: InverseFinance/yVault-feeds still holds the vulnerable version. The code fix is ours: the standard fair LP price for a 3-coin Curve crypto pool, 3 * get_virtual_price() * cbrt(product of the Chainlink prices), which is what the write-up's Remediation item 1 calls for. It follows Inverse's own sibling feeds (YVCrvStETHFeed, YVCrvDolaFeed) that price Curve LPs from get_virtual_price() instead of balances; tricrypto2 has no lp_price() like the cvxETH pool used by YVCVXETHFeed. Storage layout, interface and constants are unchanged; the now-unused token state variables stay in place."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe8b3bc58774857732c6c1147bfc9b9e5fb6f427c",
+      "chainId": 1,
+      "contractName": "YVCrv3CryptoFeed",
+      "files": [
+        "YVCrv3CryptoFeed.sol"
+      ]
+    }
+  ],
+  "test": "test/InverseFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: subtraction underflow",
+    "label": "Reverts: the inflated borrow is refused (INSUFFICIENT_LIQUIDITY), so selling the DOLA it never got fails in DOLA's transferFrom; anDola keeps its 10.13M DOLA, no WBTC profit"
+  },
+  "fix": {
+    "contract": "0xe8b3bc58774857732c6c1147bfc9b9e5fb6f427c",
+    "file": "YVCrv3CryptoFeed.sol",
+    "line": 121,
+    "title": "Fix: the LP price follows the pool invariant, not its balances",
+    "text": "latestAnswer() no longer reads balanceOf(curvePool). One LP token is priced at 3 * get_virtual_price() * cbrt(pUSDT * pBTC * pETH), the fair value of a balanced tricrypto2 position at the Chainlink prices. get_virtual_price() follows the invariant D, which the attacker's 2,677.5 WBTC swap leaves almost unchanged (only the swap fee raises it), so the feed stays within about 1% of its honest ~980 instead of jumping to the vulnerable 2,831, and the collateral stays honestly priced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: flash-loan 27,000 WBTC",
+      "text": "run() opens the same Aave flash loan of 27,000 WBTC. In the callback the attacker adds 225 WBTC of liquidity to tricrypto2, deposits the LP into the Yearn vault, mints anYvCrv3Crypto and enters the market, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Dump 2,677.5 WBTC into the pool",
+      "text": "The attacker swaps 2,677.5 WBTC for 75.4M USDT through tricrypto2. The pool's balances move exactly as before (WBTC up ~7x, USDT down to ~12M). Curve is not patched; only the feed's reading of the pool changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Ask for 10.13M DOLA",
+      "text": "anDola.borrow(10,133,949 DOLA) asks the Comptroller whether the collateral covers the loan. The Comptroller prices anYvCrv3Crypto through YVCrv3CryptoFeed.latestAnswer()."
+    },
+    {
+      "contract": "0xe8b3bc58774857732c6c1147bfc9b9e5fb6f427c",
+      "file": "YVCrv3CryptoFeed.sol",
+      "line": 121,
+      "title": "Fix: fair LP price from the virtual price",
+      "text": "The patched feed multiplies get_virtual_price() by the cube root of the three Chainlink prices. The swap did not move the invariant, so the price stays within about 1% of its honest ~980 (the swap fee nudges it up) instead of jumping to 2,831."
+    },
+    {
+      "contract": "0x48c5e896d241afd1aee73ae19259a2e234256a85",
+      "file": "Comptroller.sol",
+      "line": 4091,
+      "title": "Comptroller: insufficient liquidity",
+      "text": "At the honest price the attacker's 4,906.75 yvCurve-3Crypto shares support roughly $3.9M of borrowing, far short of 10.13M DOLA. borrowAllowed() returns INSUFFICIENT_LIQUIDITY."
+    },
+    {
+      "contract": "0x7fcb7dac61ee35b3d4a51117a7c58d53f0a8a670",
+      "file": "contracts/CToken.sol",
+      "line": 740,
+      "title": "anDola refuses the borrow",
+      "text": "borrowFresh() returns COMPTROLLER_REJECTION (a Compound-style error code, not a revert) and sends no DOLA. The exploit ignores the return value and carries on."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Selling DOLA it never got reverts",
+      "text": "The exploit tries to swap 10.13M DOLA into 3CRV, but holds none. DOLA's transferFrom reverts with \"SafeMath: subtraction underflow\", unwinding the whole transaction: anDola keeps its 10.13M DOLA and the attacker gains nothing."
+    }
+  ]
+}

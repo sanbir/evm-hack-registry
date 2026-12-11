@@ -54,6 +54,69 @@ The published function reverts on the length check. This model records 0 so the 
 
 Liquidity in any pool with fewer than 32 tokens cannot be removed through the quoted function. The 200 seeded here remains on the LP balance and in `liquidity`.
 
+## Fix
+
+**Take the amounts as a dynamic uint256[] so its length is the number of tokens passed.**
+`removeLiquidity` takes `uint256[] calldata amounts` instead of `uint256[MAX_NUM_TOKENS] calldata amounts`.
+The length check against `numTokens` stays. The storage layout and the function body are unchanged.
+
+```diff
+-    function removeLiquidity(uint256[MAX_NUM_TOKENS] calldata amounts, address receiver) external returns (uint256 out) {
++    function removeLiquidity(uint256[] calldata amounts, address receiver) external returns (uint256 out) { // FIX: one amount per pool token
+         uint256 given = amounts.length;
+         lastLen = given;
+         uint256 expected = numTokens;
+         lastExpected = expected;
+         if (given != expected) {
+             rejected = true;
+-            lastOut = 0; // @> VULN: a uint256[32] always reports length 32, so a 2-token pool never pays
++            lastOut = 0; // only an array whose length really differs from numTokens is rejected now
+             stuckLp = lpOf[receiver];
+             stuckReserves = liquidity;
+             return 0;
+```
+
+The patched copy of the PoC's `Exploit` passes the same two 100-ether amounts in a `uint256[]` of
+length 2. A `uint256[32]` no longer matches the patched function's parameter type:
+
+```diff
+-        uint256[32] memory amounts;
++        uint256[] memory amounts = new uint256[](2); // the patched ABI takes one amount per pool token
+```
+
+**Why it stops the exploit.** In the vulnerable run `amounts.length` is the compile-time 32, so a
+2-token pool always takes the reject branch and pays 0. With a dynamic array the length is the
+number of amounts passed, 2. It equals `numTokens`, so the LP is paid its 200, its LP balance is
+cleared and `liquidity` drops to 0. The run's own check `require(out == 0, "paid")` then reverts
+with `paid`, and no LOCKED-LP is marked. An array whose length is not `numTokens` (32 or 3
+entries) is still rejected and pays nothing.
+
+**Provenance.** This is Pashov's recommendation for Lucidly H-06 ([report](https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md)):
+a dynamic `uint256[]` for `addLiquidity`, and the same change for `removeLiquidity`. The report
+names a fixes-review commit of `lucidlyfi/lucidly-core-v1` but gives no fix status for H-06, and
+that repository is not public, so the shipped change could not be checked. The PoC models only
+`removeLiquidity`, so the patch changes that function.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol](patch/src/test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol);
+[test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num_patch.sol](test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fixed_array_pays_nothing` (control, original code) | PASS: payout 0; LP balance and `liquidity` stay 200; 200 LOCKED-LP marked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `paid`; no marker; the same removal outside the run pays 200 and clears LP balance and `liquidity` |
+| `test_patched_lpsCanRemoveLiquidity` | PASS: two LPs remove 120 and 80 in turn; the pool ends at 0 |
+| `test_patched_wrongLengthStillRejected` | PASS: arrays of 32 and 3 entries pay 0; LP balance and `liquidity` stay 200 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new `removeLiquidity` signature,
+where the two amounts arrive as a dynamic array of length 2.
+
 ## How to reproduce
 
 ```bash

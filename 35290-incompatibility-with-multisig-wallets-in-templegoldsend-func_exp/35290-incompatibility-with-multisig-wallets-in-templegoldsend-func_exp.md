@@ -177,6 +177,76 @@ replace it with logic that doesn't assume cross-chain address equality:
 +   // not off address equality with the destination.
 ```
 
+## Fix
+
+**Hold only EOAs to the same-address rule in send().** The `msg.sender != _to` check in
+`send()` now reverts only when the caller has no code. An EOA has the same address on every
+chain, so it is still held to bridging to itself; a contract wallet such as a Safe, deployed
+separately on each chain, may name its own wallet on the destination chain. Only that line (and
+its comment) changes; the storage layout and the interface are as before.
+
+```diff
+         /// @dev user can cross-chain transfer to self
+-        // @> VULN: hard-requires msg.sender == _to. A multisig wallet's address on the
+-        // destination chain almost never equals its address on the source chain, so this
+-        // reverts EVERY legitimate cross-chain send to a user's own multisig, permanently.
+-        // FIX: drop this check (OFT already restricts spending via balance/allowance) or
+-        // replace it with a signed-intent / allow-list check that doesn't assume address
+-        // equality across chains.
+-        if (msg.sender != _to) revert NonTransferrable(msg.sender, _to);
++        // FIX: the "same address on every chain" assumption holds only for an EOA (one key,
++        // one address everywhere). A contract wallet (Safe-style multisig) is deployed per
++        // chain and usually lands at a different address, so it may name its own wallet on
++        // the destination chain. EOAs are still held to bridging to themselves. Spending is
++        // still limited to msg.sender's own balance (debited below).
++        // Recommendation: "check if msg.sender is a multisig wallet" before reverting.
++        if (msg.sender != _to && msg.sender.code.length == 0) revert NonTransferrable(msg.sender, _to);
+```
+
+**Why it stops the exploit.** The harm is the multisig's bridge of 1 TEMPLE to the same user's
+multisig on Arbitrum reverting with `NonTransferrable`, because the two wallets have different
+addresses. With the fix the caller is a contract, so the check no longer reverts: `send()`
+debits 1 TEMPLE from the multisig's own balance (99 to 98 in the run) and emits `OFTSent`. The
+PoC's own check that the bridge reverted (`require(!ok2, ...)`) then fails with
+`harm not demonstrated: multisig cross-chain send unexpectedly succeeded` and the run is rolled
+back. Made on its own, the same bridge succeeds and leaves the multisig with 99 TEMPLE. An EOA
+naming another address still reverts with `NonTransferrable`.
+
+**Provenance.** The finding's first recommendation keeps the `msg.sender != _to` branch and adds
+a check whether `msg.sender` is a multisig wallet before reverting; the patch implements that
+check as `msg.sender.code.length == 0`. TempleDAO did not change this check:
+[`TempleGold.send()` on TempleDAO/temple's `stage` branch](https://github.com/TempleDAO/temple/blob/stage/protocol/contracts/templegold/TempleGold.sol)
+still reverts on `msg.sender != _to`, with only an exception for burns to `address(0)`. The
+finding's other options were not taken. Removing the check outright (the option the Remediation
+section above shows, and what the PoC's own `TempleGoldFixed` control does) would let any holder
+bridge TGLD to any address; the [TempleGold contest README](https://github.com/Cyfrin/2024-07-templegold) describes TGLD as non-transferrable,
+with holders allowed to transfer cross-chain only to their own address, and the "OFT debit
+already restricts spending" argument does not cover that. An owner-kept allow-list of wallet
+pairs would keep non-transferability but needs an admin entry before a wallet's first bridge.
+The trade-off of this patch: a contract holder can now name any destination address, so the
+same-address rule only binds EOAs. The PoC's reduced `TempleGold` has no other transfer
+restriction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol](patch/src/test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol);
+[test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func_patch.sol](test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_multisig_cross_chain_send_permanently_reverts` (control, original code) | PASS: self-send works, the bridge to the Arbitrum multisig reverts with `NonTransferrable`, multisig keeps 99 TEMPLE |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with the PoC's `harm not demonstrated` check; the bridge to the Arbitrum multisig then succeeds, multisig 100 to 99 TEMPLE |
+| `test_patched_eoaStillOnlyBridgesToSelf` (functionality) | PASS: an EOA sending to another address reverts with `NonTransferrable(alice, bob)`, nothing debited; its self-bridge debits 1 TEMPLE |
+| `test_patched_multisigSelfSendAndBalanceLimit` (functionality) | PASS: a multisig self-bridges 2 of 5 TEMPLE; bridging 4 to another address with only 3 left fails, balance unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed TempleGold. "Go to the fix" stops on the check that no longer reverts
+for the multisig.
+
 ## How to reproduce
 
 ```bash

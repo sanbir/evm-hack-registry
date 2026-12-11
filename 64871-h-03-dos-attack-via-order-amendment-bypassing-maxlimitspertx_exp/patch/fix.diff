@@ -1,0 +1,20 @@
+--- a/test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol
++++ b/test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol
+@@ -57,8 +57,7 @@
+     }
+ 
+     function amend(address account, uint256 orderId, uint256 newPrice, uint256 newAmount) external {
+-        // @> VULN: no call to incrementLimitsPlaced() — price/side change is free unlimited
+-        // FIX: if (order.price != newPrice) incrementLimitsPlaced(msg.sender);
++        // A price change moves the order to a new book position: it counts against maxLimitsPerTx.
+ 
+         Order storage order = orders[orderId];
+         if (!order.exists) revert OrderMissing();
+@@ -66,6 +65,7 @@
+ 
+         uint256 oldPrice = order.price;
+         if (oldPrice != newPrice) {
++            incrementLimitsPlaced(msg.sender); // FIX: a new book position is a new limit placement
+             // effectively creates a new order book position
+             if (ordersAtPrice[oldPrice] > 0) ordersAtPrice[oldPrice] -= 1;
+             order.price = newPrice;

@@ -331,6 +331,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Revert any ETH commit that leaves the auction holding less ETH than its commitments.**
+`commitEth()` gets one closing check: after the refund, `marketStatus.commitmentsTotal` must
+not exceed `address(this).balance`. Nothing else changes: `batch()` stays as it is, and the
+storage layout and external interface are untouched.
+
+```diff
+         /// @notice Return any ETH to be refunded.
+         if (ethToRefund > 0) {
+             _beneficiary.transfer(ethToRefund);
+         }
++
++        /// @notice Revert if commitmentsTotal exceeds the balance
++        require(marketStatus.commitmentsTotal <= address(this).balance, "DutchAuction: The committed ETH exceeds the balance");
+     }
+```
+
+This is the fix Sushi shipped after the disclosure
+([sushiswap/miso@bef1abc](https://github.com/sushiswap/miso/commit/bef1abcc1aafe05613b26f02639d6e8e9eb622c9),
+"Added check for actual balances compared to virtual"), which added the same line to the ETH
+commit paths of `DutchAuction`, `Crowdsale`, `HyperbolicAuction` and `BatchAuction`.
+
+**Why it stops the exploit.** At the fork block the auction holds exactly what it owes:
+112,666.02 ETH balance against 112,666.02 ETH of `commitmentsTotal`. The first batched
+`commitEth` refunds the attacker's own 100 ETH, so the balance is back at 112,666.02 ETH and the
+check passes. The second one refunds another 100 ETH that was never paid in. The balance drops to
+112,566.02 ETH, below the commitments, and the call reverts with
+`DutchAuction: The committed ETH exceeds the balance`. `batch()` runs with `revertOnFail = true`,
+so the whole transaction reverts: the attacker keeps no refund and the auction keeps all of its
+112,666.02 ETH (the vulnerable run pays out 500 ETH for 100 ETH and leaves 112,266.02 ETH).
+
+**Provenance.** Sushi's own fix, applied verbatim to the verified `DutchAuction` source of the
+implementation the auction clones. It does not stop `batch()` from re-exposing `msg.value`; it
+bounds what the replay can pay out to ETH the auction does not owe to committers. The
+Remediation section above lists stricter options (non-payable batching, tracking ETH actually
+received). Note on dating: the fork block (13,038,771, 16 Aug 2021) and this bug are the
+`batch()` / `msg.value` issue samczsun disclosed in August 2021
+([Two Rights Might Make A Wrong](https://www.paradigm.xyz/2021/08/two-rights-might-make-a-wrong)),
+where the at-risk auction was secured by buying out its remaining allocation and finalizing it;
+the ~864.8 ETH moved on 17 Sept 2021 was a separate MISO incident.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Auctions/DutchAuction.sol](patch/src/contracts/Auctions/DutchAuction.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer 200
+runs; the original bytecode reproduces) and etched over the implementation
+`0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1` that the auction clone delegates to
+([patch/runtime/](patch/runtime/0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1.hex)).
+[test/Sushimiso_patch.sol](test/Sushimiso_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-09-Sushimiso_exp --match-path test/Sushimiso_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_batchRefundDrainsAuction` (control, original code) | PASS: attacker 100 → 500 ETH; auction 112,666.02 → 112,266.02 ETH, below its 112,666.02 ETH of commitments |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `DutchAuction: The committed ETH exceeds the balance`; attacker keeps 0 ETH, auction balance and commitments unchanged |
+| `test_patched_overpaymentRefundStillWorks` (functionality) | PASS: on the full auction a 10 ETH `commitEth`, direct or as a one-call `batch`, is refunded in full |
+| `test_patched_partialCommitAndRefund` (functionality) | PASS: with ~50 ETH of headroom freed, an 80 ETH `commitEth` commits 48.7576 ETH and refunds the rest |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `commitEth()`. "Go to the fix" jumps to the new `require` on the
+second batched call, where the balance first drops below the commitments.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

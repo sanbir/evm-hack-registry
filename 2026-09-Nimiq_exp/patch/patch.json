@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let execute() run only a request this handler's own preRelayedCall verified",
+  "summary": "`preRelayedCall()` now records the hash of the relay request once `verifyCallPrivate()` has checked its signature, nonce and HTLC preconditions, and `execute()` requires that hash and clears it. A relay that names another paymaster never runs the handler's `preRelayedCall()`, so the handler's `execute()` reverts and no tokens move.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/nimiq/wallet/commit/213d0ca6536f6289895c40be6029a00e81c1189b",
+    "note": "Nimiq published no code fix for the HTLC handlers. Its response was operational: the Wallet put gas-abstraction actions under maintenance (30 Sep 2026), moved USDC/USDT0 sends from OpenGSN to a new GaslessTransfer contract that requires the sender's signature over every field (github.com/nimiq/gasless-transfer, 29 Oct), and removed the OpenGSN swap code and stopped offering stablecoin swaps (this commit, 16 Nov). The patch is ours: remediation item 2 of this write-up, applied to both deployed handlers. Re-checking only the signature inside execute() would not be enough: a relayer could sign its own refund()/redeem() request and close someone else's HTLC without checkRefund/checkRedeem. Binding execute() to the handler's own preRelayedCall keeps every check verifyCallPrivate() already does."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0cfd862be942846cebad797d7c1bc6e47714959b",
+      "chainId": 137,
+      "contractName": "ERC20PermitHTLCHandler",
+      "files": [
+        "/contracts/ERC20PermitHTLCHandler.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xf615bd7ea00c4cc7f39faad0895db5f40891359f",
+      "chainId": 137,
+      "contractName": "ERC20MetaHTLCHandler",
+      "files": [
+        "/contracts/ERC20MetaHTLCHandler.sol"
+      ]
+    }
+  ],
+  "test": "test/Nimiq_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HTLC: Fee too high",
+    "label": "The forged open() calls are rejected and move nothing; the redeem then reverts with \"HTLC: Fee too high\" because no HTLC exists. The victim keeps its 26,130.64 USDC, 24,332.49 USDT0 and 0.66 USDC.e"
+  },
+  "fix": {
+    "contract": "0x0cfd862be942846cebad797d7c1bc6e47714959b",
+    "file": "/contracts/ERC20PermitHTLCHandler.sol",
+    "line": 225,
+    "title": "Fix: execute() refuses a request its own paymaster never verified",
+    "text": "execute() now requires verifiedRequestHash to equal the hash of the forwarded request. Only the handler's own preRelayedCall() writes that hash, and only after verifyCallPrivate() has checked the EIP-712 signature, the nonce and checkOpen. The attacker named its own paymaster, so the handler's preRelayedCall() never ran, the hash is empty and execute() reverts with \"Meta: request not verified\" before openPrivate() can call transferFrom on the victim."
+  },
+  "story": [
+    {
+      "contract": "0x6c28afc105e65782d9ea6f2ca68df84c9e7d750d",
+      "file": "RelayHub.sol",
+      "line": 1572,
+      "title": "Same attack: the hub asks the attacker's paymaster",
+      "text": "The worker submits the same forged relayCall: request.from = victim, paymaster = EvilPaymaster, forwarder = the USDC handler. RelayHub calls EvilPaymaster.preRelayedCall(), which accepts without checking anything, exactly as before."
+    },
+    {
+      "contract": "0x0cfd862be942846cebad797d7c1bc6e47714959b",
+      "file": "/contracts/ERC20PermitHTLCHandler.sol",
+      "line": 223,
+      "title": "The hub calls the handler's execute()",
+      "text": "RelayHub then calls forwarder.execute() on the handler. onlyRelayHub still passes: the caller really is the hub."
+    },
+    {
+      "contract": "0x0cfd862be942846cebad797d7c1bc6e47714959b",
+      "file": "/contracts/ERC20PermitHTLCHandler.sol",
+      "line": 225,
+      "title": "Fix: no verified request, so execute() reverts",
+      "text": "verifiedRequestHash is empty because the handler's own preRelayedCall() was never called for this request. execute() reverts with \"Meta: request not verified\"; openPrivate() and its transferFrom(victim, handler, 26,130.64 USDC) never run."
+    },
+    {
+      "contract": "0x6c28afc105e65782d9ea6f2ca68df84c9e7d750d",
+      "file": "RelayHub.sol",
+      "line": 1586,
+      "title": "The hub records the call as rejected",
+      "text": "The forwarder call failed, so innerRelayCall reverts with RejectedByForwarder. relayCall returns without moving any token; the victim's USDC stays where it was."
+    },
+    {
+      "contract": "0xf615bd7ea00c4cc7f39faad0895db5f40891359f",
+      "file": "/contracts/ERC20MetaHTLCHandler.sol",
+      "line": 224,
+      "title": "The USDT0 / USDC.e handler refuses too",
+      "text": "The second handler carries the same fix. The forged open() for 24,332.49 USDT0 and the one for 0.66 USDC.e both revert here, so no HTLC is created on this handler either."
+    },
+    {
+      "contract": "0x0cfd862be942846cebad797d7c1bc6e47714959b",
+      "file": "/contracts/ERC20PermitHTLCHandler.sol",
+      "line": 93,
+      "title": "The redeem has nothing to take",
+      "text": "The attacker calls redeem(id, attacker, 0x01, 0) as before. htlcs[id] was never written, so its amount is 0 and checkClosePrivate() reverts with \"HTLC: Fee too high\". The attacker ends with nothing."
+    }
+  ]
+}

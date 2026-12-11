@@ -1,0 +1,26 @@
+--- a/test/31932-h-04-taiko-l1-proposer-can-maliciously-cause-loss-of-funds-b.sol
++++ b/test/31932-h-04-taiko-l1-proposer-can-maliciously-cause-loss-of-funds-b.sol
+@@ -41,11 +41,11 @@
+         feeToken = token;
+     }
+ 
+-    function onBlockProposed(address prover, address coinbase, uint256 proverFee) external {
++    function onBlockProposed(address prover, address coinbase, address sender, uint256 proverFee) external {
+         lastCoinbase = coinbase;
+         lastFee = proverFee;
+-        // @> VULN: ERC20 prover fee is pulled from meta.coinbase, which the proposer set
+-        feeToken.transferFrom(coinbase, prover, proverFee);
++        // FIX: the ERC20 prover fee is pulled from meta.sender, the proposer (msg.sender of proposeBlock)
++        feeToken.transferFrom(sender, prover, proverFee);
+     }
+ }
+ 
+@@ -62,7 +62,7 @@
+             coinbase = msg.sender;
+         }
+         chosenCoinbase = coinbase;
+-        hook.onBlockProposed(prover, coinbase, proverFee);
++        hook.onBlockProposed(prover, coinbase, msg.sender, proverFee); // FIX: pass the proposer as meta.sender
+     }
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol
++++ b/test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol
+@@ -171,7 +171,7 @@
+         _updateRewardForNfp(nfpTokenId, _tickLower, _tickUpper);
+ 
+         uint256 reward = rewards[nfpTokenId];
+-        address owner = nfp.ownerOf(nfpTokenId); // @> VULN: recipient derived from NFP ownership — after stake this is the CLGauge itself, so the reward is self-transferred and lost to the staker
++        address owner = staker[nfpTokenId]; // FIX: pay the recorded staker, not nfp.ownerOf (the gauge itself after staking)
+ 
+         if (reward > 0) {
+             delete rewards[nfpTokenId];

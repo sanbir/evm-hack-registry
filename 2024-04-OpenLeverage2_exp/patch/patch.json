@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to open a borrowing position for an address that already owes the pool",
+  "summary": "OPBorrowing treats a borrower's whole LPool debt as its own position's debt, so `borrow()` now reverts (`BMB`) when a borrower with no collateral in this market already owes the borrow pool. The attacker can no longer attach a 1,000,000-wei collateral position to the debt of the OpenLev margin trade it is opening, so there is nothing for `liquidate()` to write off.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://sourcify.dev/server/v2/contract/56/0x5CeB6D3d151a9dcbbae42b930aE6018d53B2484d",
+    "note": "No published post-mortem or fix commit was found (DeFiHackLabs lists the analysis as pending; the OpenLeverage GitHub repos have no fix commit). The protocol's response, visible in the implementations it deployed about two weeks later (OPBorrowing 0x5CeB6D3d… at block 37,965,680 and OpenLevV1 0xd39A7F74… at block 37,965,570, both Sourcify-verified), was to replace OPBorrowing.borrow/addMarket and OpenLevV1.marginTrade/marginTradeFor/payoffTrade with revert(\"Paused\"). That pause is not a usable code fix, so this patch is ours: it enforces the invariant the controller's BMB check (activeTrades.held == 0) was meant to hold, that an OPBorrowing position never shares its pool debt with an OpenLev margin trade, at the point where the reentrant call got past that check."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd3150b1242315e16845fe21b536f53a82b6b85a5",
+      "chainId": 56,
+      "contractName": "OPBorrowing",
+      "files": [
+        "/contracts/OPBorrowing.sol"
+      ]
+    }
+  ],
+  "test": "test/OpenLeverage2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Call to borrow not successful",
+    "label": "Reverts: no OPBorrowing position is opened, the 33.13 WBNB margin-trade debt stays on the books"
+  },
+  "fix": {
+    "contract": "0xd3150b1242315e16845fe21b536f53a82b6b85a5",
+    "file": "/contracts/OPBorrowing.sol",
+    "line": 67,
+    "title": "Fix: no position on top of someone else's pool debt",
+    "text": "borrow() is called from the 1inch callback while marginTrade() is still running. The LPool already records 33.13 WBNB of margin-trade debt for the attacker, but OpenLevV1 has not written trade.held yet, so the controller's BMB check passed. The new require sees that the attacker has no collateral in market 24 yet still owes the WBNB pool, and reverts with BMB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same attack: a 1-wei xOLE lock",
+      "text": "As in the vulnerable run, the attacker locks 1 wei of OLE/USDC LP in xOLE, enough for liquidate()'s liquidatorXOLEHeld check."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "marginTrade with an attacker-chosen 1inch executor",
+      "text": "marginTrade(24, ...) is called with dexData for a 1inch swap whose executor is the attacker's Executor contract, so the swap will call back into attacker code."
+    },
+    {
+      "contract": "0x88a149ac891af29e0b59616af8d146a58e17fbc0",
+      "file": "/contracts/OpenLevV1.sol",
+      "line": 125,
+      "title": "The pool books the margin debt first",
+      "text": "OpenLevV1 borrows 33.13 WBNB from the WBNB LPool on behalf of the attacker. The pool now records that debt under the attacker's address. trade.held is written only after the swap (line 162), so the controller still sees no open trade."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "From the callback: open an OPBorrowing position",
+      "text": "Mid-swap, the Executor calls the attacker's borrow(), which calls OPBorrowing.borrow(24, true, 1000000, 0): 1,000,000 wei of BUSDT collateral, nothing borrowed. The controller's BMB check (activeTrades.held == 0) passes, as it did on the original code."
+    },
+    {
+      "contract": "0xd3150b1242315e16845fe21b536f53a82b6b85a5",
+      "file": "/contracts/OPBorrowing.sol",
+      "line": 67,
+      "title": "Fix: the new guard reverts with BMB",
+      "text": "The attacker has no collateral in market 24, but borrowStored() on the WBNB pool returns 33.13 WBNB, the margin-trade debt. A fresh position must start with no pool debt, so borrow() reverts with BMB. The Executor's require turns that into \"Call to borrow not successful\" and the whole transaction reverts: no position, no self-liquidation, no write-off."
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+--- a/test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi.sol
++++ b/test/38175-loss-of-unclaimed-bribes-after-burning-vealcx-token-immunefi.sol
+@@ -40,7 +40,7 @@
+ ///         unrelated lock-accounting fields.
+ contract VotingEscrow {
+     mapping(uint256 => address) public idToOwner;
+-
++    mapping(uint256 => address) public formerOwner; // FIX: who burned each token
+     constructor(uint256 tokenId, address owner) {
+         idToOwner[tokenId] = owner;
+     }
+@@ -59,13 +59,13 @@
+         // (omitted here — unrelated to the bribe-loss root cause; the ALCX/FLUX
+         //  claim paths are unaffected by this bug and are not part of the harm.)
+ 
+-        // @> VULN: the token is burned unconditionally, with no check for
+-        //          outstanding bribe rewards earned via Voter voting. Once
+-        //          idToOwner[tokenId] becomes address(0), Voter::claimBribes's
+-        //          ownership check can never pass again for this tokenId.
++        // FIX: record who burned the token. The bribe claim gate accepts this
++        //      account for a burned token, so bribes the token earned before
++        //      withdraw() stay claimable by it instead of being frozen.
++        formerOwner[tokenId] = msg.sender;
+         idToOwner[tokenId] = address(0);
+-        // FIX: require bribes are claimed first (or force-claim them here),
+-        //      e.g. `voter.claimBribes(allBribesFor(tokenId), tokenId);` before burn.
++        // (Bribes are not force-claimed here: in Alchemix, Voter.reset() has already
++        //  deleted poolVote[tokenId], so nothing records which bribes it voted for.)
+     }
+ }
+ 
+@@ -92,7 +92,7 @@
+     /// @notice src/Voter.sol::claimBribes ownership gate, inlined here for
+     ///         the reduced single-bribe model.
+     function getRewardForOwner(uint256 tokenId, address caller) external {
+-        require(ve.isApprovedOrOwner(caller, tokenId), "not approved or owner");
++        require(caller != address(0) && (ve.isApprovedOrOwner(caller, tokenId) || ve.formerOwner(tokenId) == caller), "not approved or owner"); // FIX
+         uint256 amt = earned[tokenId];
+         earned[tokenId] = 0;
+         bal.transfer(caller, amt);

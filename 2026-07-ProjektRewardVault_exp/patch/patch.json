@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept purchase reports only from the memecoin, not from any caller",
+  "summary": "`trackPurchase` now requires `msg.sender == address(memecoin)`. A caller can no longer point the vault at a balance it manufactured itself and have it booked as a purchase, so the attacker's fake 301.70468 ETH allocation is never recorded and `massWithdraw` has nothing to pay.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1194",
+    "note": "The vault (0x574fc478bc45ce144105fa44d98b4b2e4bd442cb) is unverified and no post-mortem, fix commit or patched redeploy was found; DeFiHackLabs PR #1194 (the upstream PoC) names the root cause as a permissionless trackPurchase that sizes an ETH allocation from the buyer's balance delta. The fix is ours: it removes the permissionless part by letting only the purchase token (the vault's own memecoin, fixed at construction) report a buy. The attacker cannot make the token call the vault, so it cannot book a self-made balance. The balance-delta sizing, storage layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-07-ProjektRewardVault.sol",
+      "patched": "patch/src/test/2026-07-ProjektRewardVault.sol"
+    }
+  ],
+  "test": "test/2026-07-ProjektRewardVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "only token",
+    "label": "Reverts with only token: no allocation booked, the vault keeps its 400.66232 ETH reward pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 53,
+    "title": "Fix: only the memecoin may report a purchase",
+    "text": "trackPurchase first checks that its caller is the vault's memecoin. Here the caller is the attacker's contract reporting its own freshly made balance, so the call reverts with only token. No allocation is booked, and the revert unwinds the whole run: the vault keeps all 400.66232 ETH (WETH) of its reward pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: a free memecoin balance",
+      "text": "run() starts as before and gives itself 301.70468 memecoin for nothing (on-chain: flash-loaned WETH pushed through Uniswap V2 pairs and skimmed back)."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The attacker reports its own purchase",
+      "text": "run() calls vault.trackPurchase(address(this)) to have that balance booked as a purchase, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 53,
+      "title": "Fix: the self-report is refused",
+      "text": "require(msg.sender == address(memecoin)) fails: the caller is the attacker's contract, not the token. The call reverts with only token before the balance is read, so no allocation is recorded, massWithdraw is never reached and the vault keeps its 400.66232 ETH reward pool."
+    }
+  ]
+}

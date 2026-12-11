@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the LP-remove dividend share at the LP the provider actually added",
+  "summary": "On an LP removal, `_transfer` set the receiver's dividend share to its whole current LP balance, including LP it had just been handed by a plain transfer. The share is now the smaller of that balance and the LP the receiver added through the router minus what it removes, so one LP position can no longer be registered as the share of 100 helper contracts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/SlowMist_Team/status/1787330586857861564",
+    "note": "No fix commit, patched redeploy or code-level post-mortem from OSN was found; SlowMist's alert (the source DeFiHackLabs cites), Verichains' deep dive (https://blog.verichains.io/p/deep-dive-110000-osn-token-exploit) and the PoC header attribute the loss to the reward distribution not checking LP hold time or contract receivers. The patch removes the mechanism the PoC uses instead: the LP-remove branch of _transfer registered the receiver's momentary LP balance (LP borrowed by plain transfer) as its dividend share, so one 53,032-LP position was counted for each of 100 helpers. Removing the instant payout from setBalance would not help (the inflated shares would still be paid by process()), and a hold time keyed to the first LP add would not stop the real attack (helpers were set up in earlier transactions). Only _transfer's remove branch changes; storage layout, interface and the DividendTracker are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x810f4c6ae97bcc66da5ae6383cc31bd3670f6d13",
+      "chainId": 56,
+      "contractName": "OSN",
+      "files": [
+        "OSN.sol"
+      ]
+    }
+  ],
+  "test": "test/OSN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": the helpers collect only dust, so the attacker cannot repay the 500,259.46 USDT flash loan and the whole attack is undone"
+  },
+  "fix": {
+    "contract": "0x810f4c6ae97bcc66da5ae6383cc31bd3670f6d13",
+    "file": "OSN.sol",
+    "line": 1647,
+    "title": "Fix: the helper's share is capped at the LP it added",
+    "text": "The first helper removes a 35,524-wei sliver while it briefly holds the attacker's whole ~53,032 LP position. The original code made that whole balance its dividend share. Now `blp` is capped at the LP the helper itself added through the router minus what it removes, a few tens of thousands of wei, so the borrowed LP earns it nothing. The same happens for all 100 helpers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same attack: flash-loan 500,009.46 USDT",
+      "text": "run() borrows ~500,009 USDT from the PancakeV3 pool exactly as in the vulnerable run; the whole attack runs inside pancakeV3FlashCallback()."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Buy OSN and become the dominant LP",
+      "text": "The exploit buys OSN in 7 fixed-output swaps and adds liquidity, receiving ~53,032 LP. OSN records that LP as the exploit's dividend share, which is correct: it really added it."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Lend the LP position to each helper",
+      "text": "For each of the 100 `Money` helpers the exploit transfers its whole LP balance over, and the helper's addLiq() removes a 35,524-wei sliver and sends the LP back."
+    },
+    {
+      "contract": "0x810f4c6ae97bcc66da5ae6383cc31bd3670f6d13",
+      "file": "OSN.sol",
+      "line": 1647,
+      "title": "Fix: borrowed LP no longer counts",
+      "text": "In the LP-remove branch of `_transfer`, the helper's share is capped at the LP it added itself minus what it removes. Its momentary ~53,032 LP balance is ignored, so each helper is registered with dust instead of the whole position."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The sell tax now pays the real LPs",
+      "text": "The 10 buy/sell rounds still pay OSN's sell tax into the DividendTracker. But the exploit removed its own liquidity and the helpers hold dust shares, so the USDT is credited to the genuine liquidity providers."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Collection returns dust",
+      "text": "Each helper's cc() still triggers the instant payout in setBalance(), but its pending dividend is proportional to its dust share, so almost nothing is forwarded to the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "The flash loan cannot be repaid",
+      "text": "Without the ~12,163 USDT of captured dividends the exploit holds less than the 500,259.46 USDT it owes. The repayment transfer reverts with \"BEP20: transfer amount exceeds balance\" and the whole transaction is rolled back."
+    }
+  ]
+}

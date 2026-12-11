@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the number of vaults an account can register",
+  "summary": "`_registerVault()` now reverts once an account already owns `maxVaultsPerUser` (10) vaults, the limit StatusL2 shipped in commit 6697432. The reward-aggregation loop that `slash()` runs is then bounded by 10 vaults, so a staker can no longer grow it past the block gas limit to make slashing impossible.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/6697432b862ee515d1783941a78d07e9a91991eb",
+    "note": "Cyfrin recommended a sensible per-account vault limit (e.g. 10); StatusL2 fixed it in 6697432 by checking `vaults[owner].length >= maxVaultsPerUser` at the top of registerVault() and reverting with StakeManager__MaxVaultsPerUserReached. In the real contract maxVaultsPerUser is an admin-set storage variable (initialize/setMaxVaultsPerUser, deployed from an env var); this synthetic StakeManager has no initializer or admin, so the patch uses a constant 10, the audit's suggested value. The same commit also deregisters vaults on leave()/migrateTo() and adds a migration-vault path so honest users are not locked at the cap; those parts do not touch this bug and are not reproduced."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65322-any-staker-can-fully-avoid-slashing-by-triggering-oog-revert.sol",
+      "patched": "patch/src/test/65322-any-staker-can-fully-avoid-slashing-by-triggering-oog-revert.sol"
+    }
+  ],
+  "test": "test/65322-any-staker-can-fully-avoid-slashing-by-triggering-oog-revert_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "StakeManager__MaxVaultsPerUserReached()",
+    "label": "Reverts with StakeManager__MaxVaultsPerUserReached on the 11th vault: the flood never happens and no stake escapes slashing"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 110,
+    "title": "Fix: the 11th vault registration reverts",
+    "text": "`_registerVault()` first checks how many vaults the account already owns. The attacker's first 10 `createVault()` calls pass; the 11th finds `vaults[owner].length == 10 >= maxVaultsPerUser` and reverts with `StakeManager__MaxVaultsPerUserReached`. The attacker can never build the 6000-vault list that made `slash()` run out of gas, and the revert rolls back the whole `run()`."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 91,
+      "title": "Same attack: set the slashable stake",
+      "text": "run() starts as before: `setSlashableStake` records the 1000e18 stake the protocol intends to seize."
+    },
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "The attacker starts flooding vaults",
+      "text": "The exploit calls `createVault()` in a loop, aiming for 6000 vaults so the reward-aggregation loop in `slash()` outgrows a 30M-gas block."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 104,
+      "title": "Register a new vault",
+      "text": "Each call derives a fresh vault address and hands it to `_registerVault()`, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 109,
+      "title": "New: the vault count is checked first",
+      "text": "Before registering, `_registerVault()` compares the account's vault count with `maxVaultsPerUser` (10). The first 10 registrations pass this check."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 110,
+      "title": "Fix: the 11th registration reverts",
+      "text": "With 10 vaults already registered, the 11th `createVault()` reverts with `StakeManager__MaxVaultsPerUserReached`. The revert unwinds `run()`: the vault list can never grow past 10, so `slash()` would cost about 0.2M gas and seize the full 1000e18."
+    }
+  ]
+}

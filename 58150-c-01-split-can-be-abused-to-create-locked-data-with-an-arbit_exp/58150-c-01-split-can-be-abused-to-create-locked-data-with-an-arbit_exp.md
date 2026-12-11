@@ -96,6 +96,56 @@ The attacker increases a locked balance without depositing the difference, then 
 
 Require `_splitAmount > 0 && _splitAmount <= value` before the subtraction, and keep the sum of the two new locks equal to the burned lock.
 
+## Fix
+
+**Reject a split amount larger than the locked balance.** `split` now requires
+`0 < _splitAmount <= value` before it computes `value - _splitAmount`. Both children then hold
+a non-negative amount and together equal the burned lock. Nothing else changes: same storage
+layout, same interface, and the line replaces the `// FIX:` comment in place.
+
+```diff
+         int128 _splitAmount = int128(uint128(_amount));
+-        // FIX: require(_splitAmount > 0 && _splitAmount <= value, "amount");
+-        _locked.amount = value - _splitAmount; // @> VULN: signed subtraction accepts an amount above the lock
++        require(_splitAmount > 0 && _splitAmount <= value, "amount"); // FIX: the split leg must fit inside the lock
++        _locked.amount = value - _splitAmount; // both legs are now in [0, value] and sum to value
+         _tokenId1 = _mint(msg.sender, _locked);
+```
+
+**Why it stops the exploit.** The attack needs `split(id, 10_000 ether)` on a 100 ether lock to
+mint a -9,900 child and a 10,000 child. With the fix that call reverts with `amount`, so no
+inflated lock exists. The revert unwinds the whole `run()`, including the honest vote: no votes
+are cast, nothing is locked, and the governor keeps all 10,000 BRIBE. The `_splitAmount > 0` half
+also closes a second path: an `_amount` of 2^127 or more casts to a negative `int128`, which would
+make the first child larger than the lock.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: validate that `_amount` does not
+exceed the locked amount of the split token
+([report](https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md)).
+The report lists a fixes-review commit in `Kittenswap/contracts`, but that repository is not
+public, so the shipped code could not be checked. The patch adds the lower bound on the cast value
+as well.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol](patch/src/test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol);
+[test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol](test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_split_inflates_lock_and_claim` (control, original code) | PASS: children -9,900 and 10,000 from a 100 LOCK lock; 10,000 BRIBE claimed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `amount`; attacker gets 0 BRIBE, governor keeps 10,000, no votes, no locks minted |
+| `test_patched_negativeCastSplitRejected` (patched code) | PASS: `split(id, type(uint128).max)` reverts with `amount`; the 100 ether lock is unchanged |
+| `test_patched_fairSplitStillWorks` (functionality) | PASS: 100 splits into 60 + 40; a full 60 split gives 0 + 60; the escrow still holds 100 LOCK |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed escrow. "Go to the fix" stops on the `require` in `split` that now
+reverts.
+
 ## Sources
 
 - [AuditVault finding 58150](https://github.com/Auditware/AuditVault/blob/main/findings/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.md)

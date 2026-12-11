@@ -1,0 +1,38 @@
+--- a/test/63777-signatures-on-tokenbank-and-allowlist-can-be-reused-in-perpe.sol
++++ b/test/63777-signatures-on-tokenbank-and-allowlist-can-be-reused-in-perpe.sol
+@@ -53,13 +53,13 @@
+ /// @dev Reduced TokenBank focusing on buyTokenOCP + verifySignature (no nonce).
+ contract TokenBank {
+     bytes32 public constant BUY_TOKEN_TYPEHASH =
+-        keccak256("BuyToken(address investor, address token, uint256 amount)");
++        keccak256("BuyToken(address investor, address token, uint256 amount, uint256 nonce)"); // FIX: nonce in the signed type
+ 
+     address public allowlist;
+     MockCentralToken public immutable central;
+     address public constant TOKEN_PLACEHOLDER = address(0xC2017A1);
+     mapping(address => uint256) public purchased;
+-    // NOTE: no mapping(bytes32 => bool) usedDigests — that is the bug.
++    mapping(address => uint256) public nonces; // FIX: per-investor nonce, appended after the last state variable
+ 
+     error InvalidSignature();
+     error InsufficientInventory();
+@@ -89,14 +89,14 @@
+         address token,
+         uint256 amount,
+         bytes memory signature
+-    ) internal view returns (bool result) {
++    ) internal returns (bool result) {
+         if (allowlist == address(0) || !IAllowlist(allowlist).isSigner(signer)) {
+             return false;
+         }
+-        // @audit-issue => No nonce on the hash of the signature
+-        // FIX: include a per-investor nonce (and bump it) or store used digests
+-        // @> VULN marked on the hash line: digest omits nonce / is never marked used
+-        bytes32 structHash = keccak256(abi.encode(BUY_TOKEN_TYPEHASH, investor, token, amount)); // @> VULN: no nonce
++        // FIX: the signed hash includes the investor's current nonce, and the nonce is used up
++        // here, so each BuyToken signature authorizes exactly one purchase. A rejected signature
++        // reverts buyTokenOCP, which also rolls the increment back.
++        bytes32 structHash = keccak256(abi.encode(BUY_TOKEN_TYPEHASH, investor, token, amount, nonces[investor]++)); // FIX: nonce bound in and consumed
+ 
+         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", structHash));
+         result = _recover(digest, signature) == signer;

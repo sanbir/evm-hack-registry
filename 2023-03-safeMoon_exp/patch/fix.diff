@@ -1,0 +1,21 @@
+--- a/Safemoon.sol
++++ b/Safemoon.sol
+@@ -825,7 +825,7 @@
+     event RemoveIgnoreCollectBNBAddress(address ignoreAddress);
+ 
+     modifier onlyWhitelistMint() {
+-        require(!whitelistMint[msg.sender], "Invalid");
++        require(whitelistMint[msg.sender], "Invalid");
+         _;
+     }
+ 
+@@ -1730,7 +1730,7 @@
+         _tokenTransfer(bridgeBurnAddress, user, amount, 0, false);
+     }
+ 
+-    function burn(address from, uint256 amount) public {
+-        _tokenTransfer(from, bridgeBurnAddress, amount, 0, false);
++    function burn(uint256 amount) public onlyWhitelistMint {
++        _tokenTransfer(msg.sender, bridgeBurnAddress, amount, 0, false);
+     }
+ }

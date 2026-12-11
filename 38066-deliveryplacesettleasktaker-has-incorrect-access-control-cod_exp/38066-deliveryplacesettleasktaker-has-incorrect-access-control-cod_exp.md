@@ -157,6 +157,66 @@ sequenceDiagram
 Check `_msgSender() != stockInfo.authority` instead of
 `_msgSender() != offerInfo.authority`, matching the function's own devdoc.
 
+## Fix
+
+**Check the caller against the stock's authority in settleAskTaker.** In the `AskSettling`
+branch, `_msgSender()` is compared with `stockInfo.authority` instead of `offerInfo.authority`,
+as the function's own devdoc (`@dev caller must be stock authority`) says. That is the only code
+change; the comment lines under the check are rewritten in place. The storage layout, the
+interface and the owner-only branch for other market states are as before.
+
+```diff
+         if (status_ == MarketPlaceStatus.AskSettling) {
+-            if (_msgSender() != offerInfo.authority) {
+-                // @> VULN: checks offerInfo.authority (the offer's original maker) instead of
+-                //          stockInfo.authority (the real owner of THIS settlement stock), even
+-                //          though the function's own devdoc says "caller must be stock authority".
+-                // FIX: if (_msgSender() != stockInfo.authority) revert Errors.Unauthorized();
++            if (_msgSender() != stockInfo.authority) {
++                // FIX: checks stockInfo.authority (the real owner of THIS settlement stock),
++                //      as the function's own devdoc says ("caller must be stock authority"),
++                //      instead of offerInfo.authority (the offer's original maker).
++                //      Was: if (_msgSender() != offerInfo.authority) revert Errors.Unauthorized();
+                 revert Errors.Unauthorized();
+             }
+         } else {
+```
+
+**Why it stops the exploit.** The harm is that the stock owner is refused while the offer's
+maker settles the stock instead. With the fix the stock owner's `settleAskTaker(stock, 1000)`
+passes the check, delivers its 10e18 point tokens to `TokenManager` and finishes the stock. The
+run's check that the stock owner was blocked (`require(!stockOwnerOk, ...)`) then reverts with
+`harm not demonstrated: rightful stock authority was NOT blocked`, and the run is rolled back.
+On the same state the offer's maker is refused (`Unauthorized`), the stock stays open, and the
+stock owner then settles it: the stock is `Finished` and the offer's maker is credited 10e18 in
+`TokenManager`.
+
+**Provenance.** The finding's recommendation (Codehawks Tadle 2024-08, H-05): check
+`stockInfo.authority` instead of `offerInfo.authority`. No Tadle fix commit or patched redeploy
+was found; the contest repository [Cyfrin/2024-08-tadle](https://github.com/Cyfrin/2024-08-tadle)
+holds only the contest snapshot. The patch applies the recommendation as written. It does not
+touch the separate `makerInfo.tokenAddress` credit in the same function (a different finding).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol](patch/src/test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol);
+[test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod_patch.sol](test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrongAuthorityAuthorized_rightfulOwnerBlocked` (control, original code) | PASS: stock owner refused, offer's maker settles, stock `Finished` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not demonstrated: rightful stock authority was NOT blocked`; on the same state the offer's maker is refused and the stock owner settles, delivering 10e18 point tokens |
+| `test_patched_stockAuthoritySettles` (functionality) | PASS: the stock owner settles 300 of 500 points, the offer's maker is credited 3e18, a third party and a second settlement are refused |
+| `test_patched_sameAddressStillSettles` (functionality) | PASS: when one address holds both roles it still settles |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `DeliveryPlace`. "Go to the fix" stops on the check that now compares
+the caller with `stockInfo.authority`, which the stock owner passes.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the daily ETH cap from the balance at the start of the window",
+  "summary": "`withdraw` now stores `address(this).balance` in `snapshotBalance` when a new window opens and computes the cap as `withdrawalFactor * snapshotBalance / 100`. Earlier withdrawals in the same window no longer shrink the cap, so the 60 ETH and 40 ETH withdrawals from a 1000 ETH mailbox both fit the 100 ETH limit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://blog.openzeppelin.com/zksync-l1-diff-audit-february-2023",
+    "note": "OpenZeppelin recommended recording address(this).balance when the window is reset and using it as the base of the daily limit. Matter Labs instead removed the ETH withdrawal limit altogether (era-contracts commit 6365a8b, PR #60, which also put finalizeEthWithdrawal behind the allow list). In this model the cap is the only check in withdraw, so deleting it would leave an unlimited withdraw rather than a correct limit; the patch applies the recommendation. The snapshot is a new state variable declared after lastUsed (appended slot, on the blank line 18), so the layout of the existing variables, the interface and the line numbers of the rest of the file are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33111-eth-withdrawal-within-allowed-limit-could-fail-openzeppelin.sol",
+      "patched": "patch/src/test/33111-eth-withdrawal-within-allowed-limit-could-fail-openzeppelin.sol"
+    }
+  ],
+  "test": "test/33111-eth-withdrawal-within-allowed-limit-could-fail-openzeppelin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second withdrawal paid",
+    "label": "Reverts with second withdrawal paid: the 40 ETH withdrawal fits the 100 ETH cap and is paid, so nothing is marked as locked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 28,
+    "occurrence": 4,
+    "title": "Fix: the second cap is still 10 percent of the opening 1000 ETH",
+    "text": "lastCap is withdrawalFactor times snapshotBalance over 100. The snapshot was taken when the window opened, at 1000 ETH, so the cap for the 40 ETH withdrawal is 100 ETH, not the 94 ETH the live 940 ETH balance gave."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 26,
+      "title": "The window opens and the balance is recorded",
+      "text": "The first withdrawal opens today's window. snapshotBalance stores the 1000 ETH the mailbox holds before anything leaves."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "title": "The cap is 100 ETH",
+      "text": "lastCap is 10 percent of the 1000 ETH snapshot. 60 ETH is inside it."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "60 ETH is paid out",
+      "text": "The mailbox balance falls to 940 ETH. The snapshot stays at 1000 ETH."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "occurrence": 4,
+      "title": "Fix: the second cap is still 100 ETH",
+      "text": "The window is the same, so the snapshot is not retaken. 10 percent of 1000 ETH is 100 ETH, where the vulnerable code computed 94 ETH from the live balance."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 31,
+      "occurrence": 2,
+      "title": "60 + 40 fits the cap",
+      "text": "lastUsed is 100 ETH and lastCap is 100 ETH, so require(lastUsed <= lastCap) passes instead of reverting with w4."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "occurrence": 2,
+      "title": "40 ETH is paid out",
+      "text": "The second withdrawal leaves the mailbox. Both together are exactly 10 percent of the opening balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The second withdrawal returns: nothing is stuck",
+      "text": "The try around the 40 ETH withdrawal succeeds, so blocked stays false. The run then requires blocked, reverts with second withdrawal paid, and no LOCKED-ETH is marked for the sink."
+    }
+  ]
+}

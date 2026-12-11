@@ -1,0 +1,15 @@
+--- a/test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol
++++ b/test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol
+@@ -25,9 +25,9 @@
+ }
+ 
+ contract CredibleAccountModule {
+-    function validateApproval(address /*spender*/, uint256 /*amount*/) external pure returns (bool) {
+-        // @> VULN: approve calls are accepted without requiring the module as spender.
+-        return true;
++    function validateApproval(address spender, uint256 /*amount*/) external view returns (bool) {
++        // FIX: a session may only approve the module itself as spender (Etherspot commit c82e4a1).
++        return spender == address(this);
+     }
+ }
+ 

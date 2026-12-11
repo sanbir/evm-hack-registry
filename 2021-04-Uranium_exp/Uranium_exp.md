@@ -369,6 +369,60 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the reserve product in the K check by `10000**2`, the same scale as the adjusted
+balances.** One constant on one line of `UraniumPair.swap()` changes: the right-hand side of the
+`UraniumSwap: K` check multiplies the reserve product by `10000**2` instead of `1000**2`. The
+0.16% fee, the storage layout and the external interface are unchanged. This is remediation
+item 1 above.
+
+```diff
+         { // scope for reserve{0,1}Adjusted, avoids stack too deep errors
+         uint balance0Adjusted = balance0.mul(10000).sub(amount0In.mul(16));
+         uint balance1Adjusted = balance1.mul(10000).sub(amount1In.mul(16));
+-        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(1000**2), 'UraniumSwap: K');
++        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(10000**2), 'UraniumSwap: K');
+         }
+```
+
+**Why it stops the exploit.** The attack's first swap sends 1 WBNB in and takes 99% of the BUSD
+reserve, which leaves the pool's product at about 1% of its old value. On the original code
+that passes because the left side is scaled 100× more than the right. With both sides at the
+`10000²` scale the check requires the fee-adjusted product not to fall at all, so `swap()`
+reverts with `UraniumSwap: K`. The revert also undoes the optimistic BUSD transfer, and the
+reverse WBNB drain never runs: the pair keeps its 16,380.60 WBNB and 8,680,647.39 BUSD.
+
+**Provenance.** rekt.news ([Uranium Finance - REKT](https://rekt.news/uranium-rekt/)) and
+Immunefi's [hack analysis](https://immunefi.com/blog/bug-fix-reviews/hack-analysis-uranium-finance-april-2021/)
+trace the loss to this K check keeping Uniswap's `1000**2` after the fee scale was raised to
+`10000`. rekt.news reports that Uranium's planned v2.1 contracts differed from v2 only by the fix
+of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not
+be read; this patch is that one-constant correction applied to the verified v2 `UraniumPair`.
+
+**Verified with Foundry.** The patched source
+([patch/src/…/UraniumPair.sol](patch/src/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.16, 999,999 runs; the
+original source reproduces the on-chain bytecode) and etched over the live WBNB/BUSD pair at the
+fork block ([patch/runtime/](patch/runtime/0x9b9bad4c6513e0ff3fb77c739359d59601c7caff.hex)).
+[test/Uranium_patch.sol](test/Uranium_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-04-Uranium_exp --match-path test/Uranium_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker takes 16,217.78 WBNB and 8,593,839.91 BUSD; the pair is left with 163.82 WBNB and 86,807.47 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `UraniumSwap: K`; the pair keeps 16,380.60 WBNB and 8,680,647.39 BUSD, the attacker gets nothing |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: 10 WBNB in returns the 0.16%-fee quote of 5,287.65 BUSD and `k` does not fall; asking 1% more than the quote reverts with `UraniumSwap: K` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the corrected K check, where the
+first swap reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

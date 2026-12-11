@@ -1,0 +1,33 @@
+--- a/test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol
++++ b/test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol
+@@ -50,15 +50,15 @@
+     /// @notice Mint a token into the current generation; rolls the
+     ///         generation over once the per-generation cap is reached.
+     function mintToken() external {
++        // FIX: roll over BEFORE minting, only when this token needs a new generation
++        if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
++            _incrementGeneration();
++        }
+         totalMinted++;
+         uint256 tokenId = totalMinted;
+         ownerOfToken[tokenId] = msg.sender;
+ 
+         generationMintCounts[currentGeneration]++;
+-
+-        if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
+-            _incrementGeneration();
+-        }
+     }
+ 
+     function getGeneration() external view returns (uint256) {
+@@ -70,8 +70,8 @@
+             generationMintCounts[currentGeneration] >= maxTokensPerGen,
+             'Generation limit not yet reached'
+         );
+-        currentGeneration++; // @> VULN: no check that currentGeneration <= maxGeneration
+-        // FIX: require(currentGeneration <= maxGeneration, 'Maximum generation reached');
++        require(currentGeneration < maxGeneration, 'Maximum generation reached'); // FIX: no generation past the cap
++        currentGeneration++;
+         generationMintCounts[currentGeneration] = 0;
+         emit GenerationIncremented(currentGeneration);
+     }

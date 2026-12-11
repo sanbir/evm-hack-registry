@@ -1,0 +1,28 @@
+--- a/test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol
++++ b/test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol
+@@ -46,18 +46,18 @@
+         lockedToken.unlockTime = uint32(block.timestamp) + uint32(_lockDuration);
+     }
+ 
+-    /// @notice Donate tokens "on behalf of" an arbitrary recipient. Verbatim
+-    ///         reduction of the report's blamed line: no access control, no
+-    ///         minimum quantity, and it unconditionally resets the
+-    ///         RECEIVER's unlockTime -- not the caller's.
++    /// @notice Stands in for configStorage.getAddress(StorageKey.MigrationManager), set by the protocol admin.
++    address public constant MIGRATION_MANAGER = address(uint160(uint256(keccak256("munchables.MigrationManager"))));
++    /// @notice Lock tokens on behalf of a user being migrated. Only the
++    ///         MigrationManager may call it, so no stranger can reset another user's unlockTime.
+     function lockOnBehalf(address tokenContract, uint256 quantity, address onBehalfOf) external payable {
++        // FIX: Munchables' onlyConfiguredContract(StorageKey.MigrationManager) guard
++        if (msg.sender != MIGRATION_MANAGER) revert("UnauthorisedError");
+         LockedToken storage lockedToken = lockedTokens[onBehalfOf][tokenContract];
+         lockedToken.quantity += quantity;
+         uint32 _lockDuration = lockedToken.lockDuration == 0 ? DEFAULT_LOCK_DURATION : lockedToken.lockDuration;
+         lockedToken.lockDuration = _lockDuration;
+-        // @> VULN: resets the RECEIVER's unlockTime. Callable by ANY address,
+-        // for ANY other address, with `quantity` as low as 0 -- the caller
+-        // gives up nothing to grief the recipient.
++        // Still resets the RECEIVER's unlockTime, but only the trusted migration path reaches this line.
+         lockedToken.unlockTime = uint32(block.timestamp) + uint32(_lockDuration);
+     }
+ 

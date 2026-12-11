@@ -1,0 +1,13 @@
+--- a/test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol
++++ b/test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol
+@@ -157,8 +157,8 @@
+         if (forwardedAddress != address(0)) {
+             if (
+                 balanceOf(forwardedAddress) == 0 &&
+-                payoutBalance(forwardedAddress) == 0
+-            ) deleteUser(forwardedAddress); // @> wipes forwarder.calculatedPayout still owed to other holders
++                payoutBalance(forwardedAddress) == 0 && _holderStatus[forwardedAddress].calculatedPayout == 0 // FIX
++            ) deleteUser(forwardedAddress); // only once nothing is still owed through this forwarder
+         }
+     }
+ 

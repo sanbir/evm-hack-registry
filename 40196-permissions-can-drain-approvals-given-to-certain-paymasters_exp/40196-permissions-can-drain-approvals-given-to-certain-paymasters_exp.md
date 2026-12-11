@@ -86,6 +86,74 @@ The session key spends an approval the user gave to a paymaster for a different 
 
 Reject a disabled paymaster inside validation, before `validatePaymasterUserOp`. The Spearbit note records that making the cosigner immutable and checking it in validation is enough when that cosigner only signs operations with approved paymasters. Later Coinbase spend permissions avoid this class by not routing spends through an ERC-4337 paymaster at all.
 
+## Fix
+
+**Check the paymaster allowlist in validation, before the paymaster is called.** `validateUserOp`
+now reverts `DisabledPaymaster` when the user operation's paymaster is not in
+`isPaymasterEnabled`, and the same check is removed from `beforeCalls`. Nothing else changes: no
+new state, the same function signatures, and the `Exploit`, `EntryPoint` and paymaster contracts
+are untouched.
+
+```diff
+-    /// Validation phase. The audited validateUserOp path does not read the paymaster.
+-    function validateUserOp(Permission calldata, address, address) external pure returns (uint256 validationData) {
++    /// Validation phase. FIX: reads the paymaster allowlist before EntryPoint calls the paymaster.
++    function validateUserOp(Permission calldata, address paymaster, address) external view returns (uint256 validationData) {
++        if (!isPaymasterEnabled[paymaster]) revert DisabledPaymaster(paymaster); // FIX: allowlist checked in validation
+         return 0;
+     }
+ 
+     function beforeCalls(Permission calldata permission, address paymaster, address userOpCosigner)
+         external
+         whenNotPaused
+     {
+         require(permission.account != address(0), "account");
+         require(userOpCosigner == userOpCosigner, "cosigner");
+-        // @> VULN: paymaster allowlist is enforced only in this execution-phase hook, after a paymaster can already have charged
+-        if (!isPaymasterEnabled[paymaster]) revert DisabledPaymaster(paymaster);
+-        // FIX: perform this check inside validateUserOp, before validatePaymasterUserOp
++        // FIX: the paymaster allowlist check moved to validateUserOp. Here it ran after
++        // validatePaymasterUserOp, when an ERC-20 paymaster had already charged the account.
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the charging paymaster's
+`validatePaymasterUserOp` running before anything looks at the allowlist. `EntryPoint` calls
+`validateUserOp` first, and that call now reverts `DisabledPaymaster(<charging paymaster>)`. The
+`transferFrom` never runs, the revert unwinds the whole `run()`, and the wallet keeps its
+1,000 USDC while the paymaster gets 0. An allowlisted paymaster still passes validation and is
+paid its fee.
+
+**Provenance.** This is Spearbit's recommendation: move the paymaster allowlist check into the
+validation phase. Coinbase shipped a different fix,
+[PR 53](https://github.com/coinbase/smart-wallet-permissions/pull/53): the cosigner became
+immutable, its signature is checked in validation, the on-chain `isPaymasterEnabled` allowlist
+was removed, and the cosigner refuses to sign user operations whose paymaster is not on an
+off-chain allowlist that excludes ERC-20 paymasters. That moves the paymaster decision off-chain,
+and this reduction has no cosignature to check, so the patch uses the audit's version. In the real
+contract, reading the unkeyed `isPaymasterEnabled` mapping during validation breaks the ERC-4337
+storage rules; Spearbit suggested carrying the allowed paymaster in the `Permission` struct
+instead. The synthetic `EntryPoint` does not enforce those rules.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol](patch/src/test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol);
+[test/40196-permissions-can-drain-approvals-given-to-certain-paymasters_patch.sol](test/40196-permissions-can-drain-approvals-given-to-certain-paymasters_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_non_allowlisted_paymaster_keeps_the_approval` (control, original code) | PASS: wallet 1,000 → 0 USDC, paymaster takes 1,000 USDC, execution reverted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `DisabledPaymaster`; wallet keeps 1,000 USDC, paymaster 0 |
+| `test_patched_allowlistedPaymasterStillWorks` (permission flow still works) | PASS: allowlisted paymaster passes validation, `beforeCalls` succeeds, 10 USDC fee charged (wallet 990 USDC); disabling it makes validation revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PermissionManager`. "Go to the fix" stops on the validation check
+that now reverts.
+
 ## How to reproduce
 
 ```bash

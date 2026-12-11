@@ -48,6 +48,61 @@ accepted = deviation <= 10;
 
 A price gap of 100 passes a check whose limit is 10. Liquidity operations that trust this check proceed at the unchecked spot.
 
+## Fix
+
+**Take the instant price from the spot, not from the TWAP-overwritten center.** In `Checker.check`
+the instant side of the deviation now reads `spot`, which is never overwritten, instead of
+`center`, which already holds the TWAP. `center` still ends at the TWAP. The storage layout and
+the interface do not change. The second edited line only changes a comment.
+
+```diff
+         spotStored = center;
+         center = twap;
+         overwritten = center;
+-        uint256 instant = center;
++        uint256 instant = spot; // FIX: the instant price comes from the spot, kept apart from the TWAP-overwritten center
+         instantStored = instant;
+         twapStored = twap;
+-        deviation = instant > twap ? instant - twap : twap - instant; // @> VULN: instant was derived from the overwritten center, so this is |twap - twap|
++        deviation = instant > twap ? instant - twap : twap - instant; // now |spot - twap|: the instant side is the untouched spot
+         lastDeviation = deviation;
+         accepted = deviation <= 10;
+```
+
+**Why it stops the exploit.** The harm is a zero deviation for spot 100 against TWAP 200. With the
+fix, `check(100 ether, 200 ether)` stores an instant price of 100 ether and returns a deviation of
+100 ether, and `accepted` is false. The run's check that the deviation is 0 (`require(gap == 0)`)
+reverts with `deviation is 0`, the whole run is rolled back, and the probe holds 0 MISSED-GAP.
+
+**Provenance.** Olas shipped this fix for the finding in
+[commit c8ca1d8](https://github.com/valory-xyz/autonolas-tokenomics/commit/c8ca1d80a459bea23a66efca7555b1922dd4523d).
+`checkPoolAndGetCenterPrice` now decodes the TWAP into a separate `twapSqrtPriceX96`. It computes
+`instantPrice` from the preserved `slot0` value and sets the return value to the TWAP only after
+the deviation check. The audit's recommendation is the same idea: cache the spot before the
+overwrite and compute `instantPrice` from the cached value. This model already keeps the spot in
+the `spot` parameter, so the equivalent is one line, `instant = spot`. The finding also names a
+second root cause, early returns that skip the TWAP check for stale or new pools. This PoC does
+not model that path, so the patch does not cover it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol](patch/src/test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol).
+[test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create_patch.sol](test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deviation_is_zero` (control, original code) | PASS: deviation 0, gap accepted, 100e18 MISSED-GAP marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `deviation is 0`. Nothing is marked. `check(100e18, 200e18)` returns 100e18 and is not accepted |
+| `test_patched_deviationMatchesSpotGap` (functionality) | PASS: gaps 0, 5 and 10 are accepted and 11 is rejected. Results match `CheckerFixed` above and below the TWAP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed checker. "Go to the fix" stops where the instant price is stored: it is
+the 100 spot, not the 200 TWAP.
+
 ## How to reproduce
 
 ```bash

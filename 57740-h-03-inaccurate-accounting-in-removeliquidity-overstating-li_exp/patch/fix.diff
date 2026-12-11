@@ -1,0 +1,13 @@
+--- a/test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol
++++ b/test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol
+@@ -56,8 +56,8 @@
+         pFee = outAmount / 10;
+         netOut = outAmount - pFee;
+         protocolFee += pFee;
+-        // @> VULN: poolAmount loses only netOut. The tokens that leave are netOut + pFee.
+-        poolAmount -= chargeFull ? outAmount : netOut;
++        // FIX: netOut and pFee both leave the pool, so poolAmount loses the full outAmount.
++        poolAmount -= outAmount;
+         totalLp -= lpAmount;
+         lpOf[user] -= lpAmount;
+         require(token.transfer(user, netOut), "net");

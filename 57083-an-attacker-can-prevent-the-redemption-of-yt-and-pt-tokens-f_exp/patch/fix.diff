@@ -1,0 +1,18 @@
+--- a/test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol
++++ b/test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol
+@@ -73,11 +73,11 @@
+         sy = sy_;
+     }
+ 
+-    /// FunC calculate_redeem_deposit_state_init(my_address(), recipient, code).
+-    /// The jetton sender is not in the init state.
++    /// FunC calculate_redeem_deposit_state_init, with the redemption initiator added.
++    /// The jetton sender is part of the init state (FIVA PR #126).
+     function depositKey(address recipient) public view returns (bytes32) {
+-        // @> VULN: init_state is (minter, recipient). The sender is omitted, so any caller hits this deposit.
+-        return keccak256(abi.encode(address(this), recipient));
++        // FIX: init_state is (minter, recipient, sender). Each sender gets its own deposit.
++        return keccak256(abi.encode(address(this), recipient, msg.sender));
+     }
+ 
+     function registerJetton(address recipient, uint256 ptAmt, uint256 ytAmt) external {

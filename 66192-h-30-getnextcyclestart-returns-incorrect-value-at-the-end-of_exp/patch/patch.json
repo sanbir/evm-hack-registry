@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round the elapsed cycle count up and drop the extra cycle in getNextCycleStart",
+  "summary": "`getNextCycleStart` now counts cycles with `(timeElapsedSinceFirst + (DURATION - 1)) / DURATION` and returns `firstCycleStart + completedCycles * DURATION`. At an exact boundary it returns `block.timestamp` instead of one week later, so `periodFinish` is one duration out and the leftover booked equals the funded week.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66192-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-05-06, H-30, Recommendations diff: completedCycles = (timeElapsedSinceFirst + DURATION - 1) / DURATION; return firstCycleStart + completedCycles * DURATION. Adopted as written; DURATION - 1 is parenthesized (same value, no overflow difference) so that the compiler's via-IR source map attributes the fixed return to its own line in the Playground. The 2025-05-06 report is no longer in pashov/audits (later Regnum Aurum reviews are) and RegnumAurumAcquisitionCorp/contracts is private, so no shipped fix commit could be checked. Mid-cycle the new formula returns the same next boundary as the old one; only exact boundaries change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66192-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of.sol",
+      "patched": "patch/src/test/66192-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of.sol"
+    }
+  ],
+  "test": "test/66192-h-30-getnextcyclestart-returns-incorrect-value-at-the-end-of_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "leftover doubled",
+    "label": "Reverts with leftover doubled: one week is booked, so staker A takes nothing and the gauge keeps its 604800000000000000 wei"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 60,
+    "title": "Fix: an exact boundary returns the boundary itself",
+    "text": "Elapsed time is exactly 7 days. The cycle count rounds up to 1 (not 1 + 1), so getNextCycleStart returns firstCycleStart + 7 days = block.timestamp, not block.timestamp + 7 days."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same run: rewards are rolled exactly at the cycle boundary",
+      "text": "run() starts as before. firstCycleStart is one duration behind the current timestamp and the gauge holds one funded week, 604800000000000000 wei."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 60,
+      "title": "Fix: the next cycle starts now",
+      "text": "completedCycles = (7 days + 7 days - 1) / 7 days = 1, with no extra + 1. The helper returns block.timestamp itself."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "Leftover is one week, as funded",
+      "text": "periodFinish is timestamp + 7 days, so remaining is 7 days and leftover = remaining * rate = 604800000000000000, exactly the gauge's balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The booked leftover is split across two equal stakers",
+      "text": "Each staker is owed leftover / 2 = 302400000000000000 wei, half of the real balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Staker A is paid half",
+      "text": "A receives 302400000000000000 wei. The transfer no longer drains the pot."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "occurrence": 2,
+      "title": "Staker B is paid its half too",
+      "text": "The other 302400000000000000 wei is still in the gauge, so B is paid in full."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The doubled leftover never appears",
+      "text": "run() requires leftover to be two weeks of rewards. It is one week, so require reverts with leftover doubled and the whole run is rolled back: staker A ends with 0 and the gauge keeps all 604800000000000000 wei."
+    }
+  ]
+}

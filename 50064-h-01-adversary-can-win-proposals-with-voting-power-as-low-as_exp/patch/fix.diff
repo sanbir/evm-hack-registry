@@ -1,0 +1,26 @@
+--- a/test/50064-h-01-adversary-can-win-proposals-with-voting-power-as-low-as.sol
++++ b/test/50064-h-01-adversary-can-win-proposals-with-voting-power-as-low-as.sol
+@@ -86,10 +86,10 @@
+     constructor(VotesToken _token, VictimAgent _agent) {
+         token = _token;
+         agent = _agent;
+-        // GovernorVotesQuorumFraction(4) // comment claimed: quorum is 25% (1/4th) of supply
+-        // OZ denominator defaults to 100, so this is 4% — not 25%.
+-        quorumNumeratorValue = 4;
+-        // FIX: quorumNumeratorValue = 25;
++        // GovernorVotesQuorumFraction(25) // quorum is 25% (1/4th) of supply
++        // OZ denominator defaults to 100, so the numerator for 25% is 25.
++        quorumNumeratorValue = 25; // FIX: was 4, i.e. a 4% quorum
++        // (the documented 25% quorum, as the code comment intended)
+     }
+ 
+     function quorumDenominator() public pure returns (uint256) {
+@@ -97,7 +97,7 @@
+     }
+ 
+     function quorum(uint256 /*timepoint*/) public view returns (uint256) {
+-        // @> VULN: numerator 4 / denominator 100 ⇒ 4% quorum (intended 25% per comment)
++        // numerator 25 / denominator 100 ⇒ 25% quorum (FIX: was 4 ⇒ 4%)
+         return (token.getPastTotalSupply(0) * quorumNumeratorValue) / quorumDenominator();
+     }
+ 

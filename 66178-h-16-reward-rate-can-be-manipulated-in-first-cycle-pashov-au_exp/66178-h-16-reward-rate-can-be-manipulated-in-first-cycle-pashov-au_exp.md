@@ -75,6 +75,61 @@ flowchart TD
 
 Stakers who were owed the `1000e18` notify earn 1000 wei over the whole first cycle. The tokens sit in the distributor and are not claimable at the honest rate. Any later notify before `firstCycleStart` can repeat the wipe. Finding 66178 is this same H-16.
 
+## Fix
+
+**Accrue the first-cycle reward rate instead of replacing it.** In the first-cycle branch of
+`_handleRewardNotification`, `rd.rate = quoteRate(...)` becomes `rd.rate += quoteRate(...)`.
+The only other change is the comment on `quoteRate`, which no longer carries the VULN marker.
+Storage layout and interface are unchanged.
+
+```diff
+     function quoteRate(uint256 amount, uint256 duration) public pure returns (uint256) {
+-        return amount / duration; // @> VULN: S3 replaces the rate; prior rewards in this cycle are not accrued
++        return amount / duration; // S3 rate for this notify alone; the caller adds it to the stored rate
+     }
+@@
+         if (timestamp < firstCycleStart) {
+             uint256 firstCycleDuration = getFirstCycleDuration();
+             if (firstCycleDuration > 0) {
+-                rd.rate = this.quoteRate(amount, firstCycleDuration);
++                rd.rate += this.quoteRate(amount, firstCycleDuration); // FIX: accrue, do not replace, the first-cycle rate
+                 rd.lastUpdateTime = timestamp;
+                 rd.periodFinish = firstCycleStart;
+                 return;
+```
+
+**Why it stops the exploit.** The attack needs the 1000-wei notify to overwrite the rate of the
+1000e18 notify. With the fix it adds 1 to the stored `1e18`, so the rate is `1e18 + 1` and
+`cyclePayout` is `1000e18 + 1000` wei, the whole balance of the distributor. The run's check
+that the cycle pays only the dust fails, `run()` reverts with `cycle pays more than the dust notify`,
+and nothing is left stuck.
+
+**Provenance.** Pashov's recommendation for H-16: "Accrue the rewards in the first cycle." The
+report gives no code and no fix commit. The 2025-05-06 report is no longer in `pashov/audits`
+and the Regnum Aurum contracts repository is private, so the fix the protocol shipped could not
+be checked. Every first-cycle notify ends at the same `periodFinish` (`firstCycleStart`), so
+adding `amount / firstCycleDuration` to the stored rate pays each notify in full by then. That is
+the same rate as recomputing `(leftover + amount) / remaining`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66178-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol](patch/src/test/66178-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol);
+[test/66178-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au_patch.sol](test/66178-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_dust_notify_zeros_the_cycle` (control, original code) | PASS: cycle payout 1000 wei, 1000e18 stuck in the distributor |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `cycle pays more than the dust notify`; replaying both notifies gives rate `1e18 + 1` and cycle payout `1000e18 + 1000`, 0 stuck |
+| `test_patched_firstCycleNotifiesAccrue` (functionality) | PASS: one 100e18 notify sets rate `1e17` and pays 100e18; notifies of 100e18, 200e18 and 300e18 give rate `6e17` and pay 600e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed distributor. "Go to the fix" stops on the second notify, where the
+dust rate is now added to the stored rate.
+
 ## How to reproduce
 
 ```bash

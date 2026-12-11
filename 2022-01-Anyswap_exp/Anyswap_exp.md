@@ -153,6 +153,94 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Only pull underlying from the caller in the permit swap-out functions.** The three
+`*WithPermit` swap-out functions of `AnyswapV4Router` (`anySwapOutUnderlyingWithPermit`,
+`anySwapOutExactTokensForTokensUnderlyingWithPermit`, `anySwapOutExactTokensForNativeUnderlyingWithPermit`)
+now start with `require(from == msg.sender)`. Nothing else changes: same storage, same external
+interface, the `*WithTransferPermit` variants and every other function are untouched.
+
+```diff
+     function anySwapOutUnderlyingWithPermit(
+         address from,
+         ...
+         uint toChainID
+     ) external {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(token).underlying();
+         IERC20(_underlying).permit(from, address(this), amount, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, token, amount);
+
+     function anySwapOutExactTokensForTokensUnderlyingWithPermit(
+         address from,
+         ...
+         uint toChainID
+     ) external virtual ensure(deadline) {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(path[0]).underlying();
+         IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);
+
+     function anySwapOutExactTokensForNativeUnderlyingWithPermit(
+         address from,
+         ...
+         uint toChainID
+     ) external virtual ensure(deadline) {
++        require(from == msg.sender, "AnyswapV3Router: from is not sender");
+         address _underlying = AnyswapV1ERC20(path[0]).underlying();
+         IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);
+         TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);
+```
+
+**Why it stops the exploit.** The router let the caller name any `from` and relied on
+`permit()` to prove that `from` agreed. WETH has no `permit()`: the call lands in WETH's
+fallback (`deposit()` with 0 ETH) and succeeds without checking anything, so the dummy
+signature "works" and `transferFrom` then spends the victim's existing MAX approval to the
+router. With the fix the router never spends anyone's underlying but the caller's. In the PoC
+`from` is the victim and `msg.sender` is the exploit contract, so the call reverts with
+`AnyswapV3Router: from is not sender` before `underlying()`, `permit` or `transferFrom` run;
+the victim keeps its 308.637 WETH and the attacker gets nothing.
+
+**Provenance.** Multichain's post-mortem
+([Medium](https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8))
+and Dedaub's disclosure ([Phantom Functions and the Billion-dollar No-op](https://dedaub.com/blog/phantom-functions-and-the-billion-dollar-no-op/))
+place the cause in the router and the underlying token together: a `permit` call that WETH
+silently accepts, combined with users' standing approvals to the router. The router Multichain
+shipped afterwards, `AnyswapV6Router` ([commit 36d85e1, 10 Feb 2022](https://github.com/anyswap/anyswap-v1-core/commit/36d85e128401f362c4d194714006914cf0cf6690)),
+has no `from`-taking permit functions at all and pulls underlying only from `msg.sender`. This
+patch enforces that same invariant in place instead of deleting the three functions, so the
+interface stays the same. The `*WithTransferPermit` variants are left alone: they call
+`transferWithPermit`, which is declared to return `bool`, so a phantom fallback returning no data
+reverts, and a real implementation checks the signature itself. Note on the Remediation section
+above: a token whitelist (its item 1) is not what Multichain shipped (V6 has none), and on its own
+it would not stop the attack, because a call with a genuine anyToken and `from` = victim still
+pulls the victim's underlying and burns the anyTokens minted for it, bridging the value to the
+attacker's `to`.
+
+**Verified with Foundry.** The patched source ([patch/src/AnyswapV4Router.sol](patch/src/AnyswapV4Router.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.1, optimizer 200
+runs), immutables carried over, and etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0x6b7a87899490ece95443e979ca9485cbe7e71522.hex)).
+[test/Anyswap_patch.sol](test/Anyswap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-01-Anyswap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimWeth` (control, original code) | PASS: victim 308.637 → 0 WETH, attacker receives 308.636644758370382903 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `AnyswapV3Router: from is not sender`; victim keeps 308.637 WETH, attacker 0 |
+| `test_patched_pathPermitVariantsRejectThirdParty` | PASS: both path-based `*WithPermit` functions reject `from` = victim with the same error |
+| `test_patched_ownerSwapOutWithPermitStillWorks` (functionality) | PASS: the owner swaps out 10 WETH of its own through `anySwapOutUnderlyingWithPermit`; the anyToken holds the WETH, the minted anyTokens are burned, `LogAnySwapOut` is emitted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the new `require` in
+`anySwapOutUnderlyingWithPermit`, where the attack now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,18 @@
+--- a/test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol
++++ b/test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol
+@@ -98,13 +98,13 @@
+         MockToken(collateral).transferFrom(msg.sender, address(levelMinting), collateralAmount);
+         uint256 lvlUSDAmount = collateralAmount;
+         // Apply max slippage threshold
+-        lvlUSDAmount = lvlUSDAmount.mulDiv(
++        lvlUSDAmount -= lvlUSDAmount.mulDiv( // FIX: subtract the 5 bps slice from the quote
+             maxSlippageThresholdBasisPoints,
+             MAX_BASIS_POINTS
+         );
+         minOutPassed = lvlUSDAmount;
+         // FIX: lvlUSDAmount -= lvlUSDAmount.mulDiv(maxSlippageThresholdBasisPoints, MAX_BASIS_POINTS);
+-        // @> VULN: mint is called with the 5 bps slice (0.5) as minOut, not the quote minus that slice (999.5)
++        // FIX: mint is called with the quote minus the 5 bps slice (999.5) as minOut
+         return levelMinting.mint(msg.sender, minOutPassed);
+     }
+ }

@@ -1,0 +1,26 @@
+--- a/test/64975-direct-vault-deposits-incorrectly-counted-as-revenue-leading.sol
++++ b/test/64975-direct-vault-deposits-incorrectly-counted-as-revenue-leading.sol
+@@ -193,12 +193,12 @@
+         IERC4626 vault = vaults[collateral];
+         IERC20(collateral).approve(address(vault), amount);
+         vault.deposit(amount, address(this));
+-        lastTotalAssets[collateral] = vault.totalAssets();
++        lastTotalAssets[collateral] = vault.previewRedeem(vault.balanceOf(address(this))); // FIX: baseline = protocol-owned share value
+     }
+ 
+     // ── VERBATIM vulnerable code ────────────────────────────────────────────
+     function _computeNewRevenue(address collateral, IERC4626 vault) internal view returns (uint256 revenue) {
+-        uint256 totalAssets = vault.totalAssets(); // @> counts third-party deposits as protocol revenue (uses raw vault totalAssets, not protocol-owned share value)
++        uint256 totalAssets = vault.previewRedeem(vault.balanceOf(address(this))); // FIX: value only the shares this contract owns
+         uint256 lastTotal = lastTotalAssets[collateral];
+         if (totalAssets > lastTotal) {
+             unchecked {
+@@ -226,7 +226,7 @@
+             pendingRevenue[collateral] = totalRevenue - amount;
+         }
+ 
+-        lastTotalAssets[collateral] = vault.totalAssets();
++        lastTotalAssets[collateral] = vault.previewRedeem(vault.balanceOf(address(this))); // FIX: same measure as the revenue check
+         emit RevenueWithdraw(collateral, amount);
+     }
+ }

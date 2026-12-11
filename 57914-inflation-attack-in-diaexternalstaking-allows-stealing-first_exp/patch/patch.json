@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert a stake that would mint zero pool shares",
+  "summary": "`_stake()` now reverts with `ZeroPoolSharesMinted()` when `poolSharesGiven` rounds down to 0, the check DIA shipped for this finding. The victim's 1000 WDIA can no longer join the pool without shares, so the donation trick has nothing to steal and the whole attack is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/95aca806165c15ab1826ff19cdac8104019f6fd9",
+    "note": "DIA's commit 95aca80 (\"Fix Crit 2\") adds the zero-shares revert to _stake(), makes addRewardToPool() onlyOwner and changes minimumStake to 1. The patch adopts the zero-shares revert verbatim. onlyOwner is left out: the synthetic pool has no owner and is deployed by the attacker's own contract, so an owner check would not hold in this model; the zero-shares revert alone removes the loss. The minimumStake change is unrelated to this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol",
+      "patched": "patch/src/test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol"
+    }
+  ],
+  "test": "test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroPoolSharesMinted()",
+    "label": "Reverts with ZeroPoolSharesMinted(): the victim keeps 1000 WDIA and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 82,
+    "title": "Fix: a stake that mints 0 shares reverts",
+    "text": "The victim's 1000 ether against 1 share and a pool of 1000 ether + 1 wei still computes 1000e18 * 1 / (1000e18 + 1) = 0 shares, but _stake() now refuses it with ZeroPoolSharesMinted(). The revert undoes the victim's transfer and, because the victim's call is not caught, the attacker's whole run() with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same attack: stake 1 ether in an empty pool",
+      "text": "run() starts exactly as before. The first stake mints 1 ether of shares because totalShareAmount is 0; the new check passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Unstake all but 1 wei",
+      "text": "unstakingDuration is 0, so the request and the unstake land in this block. 1 share and 1 wei of pool remain."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Donate the victim's amount",
+      "text": "addRewardToPool is still permissionless here. 1000 ether is added to totalPoolSize and not to the share supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The victim stakes 1000",
+      "text": "The victim's call pulls 1000 WDIA into the pool, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Shares still round to 0",
+      "text": "The formula is unchanged: 1000e18 * 1 / (1000e18 + 1) is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Fix: the zero-share stake reverts",
+      "text": "poolSharesGiven == 0, so _stake() reverts with ZeroPoolSharesMinted(). The victim's transfer is rolled back and the revert bubbles through Victim.deposit into run(): the victim keeps 1000 WDIA and the attacker ends with the 1001 WDIA it started with."
+    }
+  ]
+}

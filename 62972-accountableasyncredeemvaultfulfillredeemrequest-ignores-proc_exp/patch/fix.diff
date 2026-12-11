@@ -1,0 +1,27 @@
+--- a/test/62972-accountableasyncredeemvaultfulfillredeemrequest-ignores-proc.sol
++++ b/test/62972-accountableasyncredeemvaultfulfillredeemrequest-ignores-proc.sol
+@@ -173,14 +173,21 @@
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+-// VULNERABLE vault. fulfillRedeemRequest body is VERBATIM from the finding:
+-// it passes sharePrice() (the CURRENT price) instead of the stored request price.
++// PATCHED vault. fulfillRedeemRequest follows processingMode: under RequestPrice
++// it passes the price stored with the request, not the current sharePrice().
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract AccountableAsyncRedeemVault is AccountableAsyncRedeemVaultBase {
+     constructor(address _asset, address _operator) AccountableAsyncRedeemVaultBase(_asset, _operator) {}
+ 
+     function fulfillRedeemRequest(address controller, uint256 shares) public override onlyOperatorOrStrategy {
+-        _fulfillRedeemRequest(_requestIds[controller], controller, shares, sharePrice()); // @> ignores processingMode==RequestPrice: uses CURRENT sharePrice() not stored request.sharePrice
++        uint256 price;
++        if (processingMode == ProcessingMode.CurrentPrice) {
++            price = sharePrice();
++        } else {
++            uint128 requestId = _requestIds[controller];
++            price = _queue.requests[requestId].sharePrice; // FIX: RequestPrice settles at the price locked at request time
++        }
++        _fulfillRedeemRequest(_requestIds[controller], controller, shares, price);
+         _reduce(controller, shares);
+     }
+ }

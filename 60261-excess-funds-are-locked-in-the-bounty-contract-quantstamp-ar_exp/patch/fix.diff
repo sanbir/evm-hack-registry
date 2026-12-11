@@ -1,0 +1,13 @@
+--- a/test/60261-excess-funds-are-locked-in-the-bounty-contract-quantstamp-ar.sol
++++ b/test/60261-excess-funds-are-locked-in-the-bounty-contract-quantstamp-ar.sol
+@@ -76,8 +76,8 @@
+         uint256 excessAccrued;
+         if (_bounties[bounty].amount > _bounties[bounty].initialAmount) {
+             excessAccrued = _bounties[bounty].amount - _bounties[bounty].initialAmount;
+-            // @> VULN:
+-            _accruedFees += fee(excessAccrued, true);
++            // FIX: the whole excess is accrued, not just fee(excess)
++            _accruedFees += excessAccrued;
+             _bounties[bounty].amount = _bounties[bounty].initialAmount;
+         }
+         uint256 refund = _bounties[bounty].amount;

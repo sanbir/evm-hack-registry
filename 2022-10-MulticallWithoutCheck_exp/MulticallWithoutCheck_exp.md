@@ -293,6 +293,78 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restrict both arbitrary-call batch functions to the owner.** `multicallWithoutCheck()` and
+`multicall()` get the contract's own `onlyOwner` modifier, the one `approveToken()`,
+`withdrawToken()` and `withdraw()` already use. This is remediation item 1 above. Nothing else
+changes: same lines, no storage layout, constructor or interface change.
+
+```diff
+-    function multicall(Call[] memory calls) external payable {
++    function multicall(Call[] memory calls) external payable onlyOwner {
+         uint256 balBefore = address(this).balance;
+
+
+         for(uint256 i = 0; i < calls.length; i++) {
+             (bool success, ) = calls[i].target.call{value: calls[i].value}(calls[i].callData);
+             require(success, "Contract call failed");
+         }
+
+         require(address(this).balance > balBefore, "No profits");
+     }
+
+-    function multicallWithoutCheck(Call[] memory calls) external payable {
++    function multicallWithoutCheck(Call[] memory calls) external payable onlyOwner {
+         for(uint256 i = 0; i < calls.length; i++) {
+             (bool success, ) = calls[i].target.call{value: calls[i].value}(calls[i].callData);
+             require(success, "Contract call failed");
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack is one call from a stranger: `multicallWithoutCheck`
+with a single `Call` to `USDT.transfer(attacker, 619748460)`. With the fix the modifier runs
+before the loop, `owner == msg.sender` is false, and the call reverts with
+`Ownable: caller is not the owner`. `USDT.transfer` is never reached: the attacker ends with
+0 USDT and `Multicall` keeps all 619.748460 USDT. `multicall()` is gated as well because its
+`"No profits"` check only watches the native MATIC balance: on the original code the same
+USDT drain goes through `multicall()` too, if the batch adds a call that sends 1 wei of MATIC
+back to the contract (`test_vulnerable_checkedMulticallAlsoDrains` below).
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy was found: `Multicall` is a
+private MEV/arbitrage helper, and the DeFiHackLabs entry (20221024, about $600 lost) links no
+analysis. The patch is our fix of the cause this write-up names: the missing access control on
+the public arbitrary-call entry points, closed with the modifier the contract already has.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Multicall.sol](patch/src/contracts/Multicall.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.17, optimizer 1000 runs)
+and etched over the live `Multicall` at the fork block
+([patch/runtime/](patch/runtime/0x940ce652a51ebadb5df09d605dbeda95fdcf697b.hex)).
+[test/MulticallWithoutCheck_patch.sol](test/MulticallWithoutCheck_patch.sol) runs the same
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-MulticallWithoutCheck_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_anyoneDrainsUsdt` (control, original code) | PASS: attacker 0 → 619.748460 USDT, `Multicall` left with 0 |
+| `test_vulnerable_checkedMulticallAlsoDrains` (control, original code) | PASS: the same drain through `multicall()` plus a 1 wei MATIC tip, attacker gets 619.748460 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Ownable: caller is not the owner`; attacker 0 USDT, `Multicall` keeps 619.748460 USDT |
+| `test_patched_multicallAlsoOwnerOnly` (patched code) | PASS: the `multicall()` variant reverts the same way, no USDT moves |
+| `test_patched_ownerCanStillBatch` (functionality) | PASS: the owner's own batch still runs and moves the 619.748460 USDT to the owner |
+
+The offline fork snapshot does not hold `owner` (slot 0 was never read by the original PoC), so
+the functionality test writes a stand-in owner address into that slot.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Multicall`. "Go to the fix" stops on the `onlyOwner` check that
+now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

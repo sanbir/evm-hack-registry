@@ -1,0 +1,13 @@
+--- a/test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol
++++ b/test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol
+@@ -51,8 +51,8 @@
+ 
+     function submitSplit(address payer) external returns (uint256 fee) {
+         require(txCount < MAX_TRANSACTIONS, "full");
+-        fee = SPLIT_FEE;
+-        // @> VULN: split's fee is hardcoded to 10 credits and ignores CONGESTION_FEE
++        fee = CONGESTION_FEE;
++        // FIX: no fixed split fee; a split pays the same congestion-priced fee as any other transaction
+         require(credits.transferFrom(payer, address(this), fee), "fee");
+         splitFeesPaid += fee;
+         txCount += 1;

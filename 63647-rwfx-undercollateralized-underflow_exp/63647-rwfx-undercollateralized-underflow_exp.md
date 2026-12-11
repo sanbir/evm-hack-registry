@@ -64,6 +64,56 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Value the x side at 0 when debt reaches the collateral instead of underflowing.**
+`loadSwapState` (the model of the `xNav` calculation in `Treasury._loadSwapState`) now returns 0
+when `collateral <= debt` and only subtracts otherwise. Nothing else changes: same storage layout,
+same function signature, same line.
+
+```diff
+ contract Vulnerable {
+-    uint256 public collateral = 1; uint256 public debt = 2; function loadSwapState() external view returns (uint256) { return collateral - debt; }
++    uint256 public collateral = 1; uint256 public debt = 2; function loadSwapState() external view returns (uint256) { if (collateral <= debt) return 0; return collateral - debt; }
+ }
+```
+
+**Why it stops the exploit.** In the real Treasury, `xNav = (baseSupply * baseNav - fSupply * fNav) / xSupply`
+underflows as soon as the system is undercollateralized, so every transaction that loads the swap
+state reverts, including `mintXToken` and `addBaseToken`, the operations that would raise the
+collateral ratio again. The model holds `collateral = 1` and `debt = 2`: on the original code
+`loadSwapState()` reverts with an arithmetic underflow and the exploit records the denial of
+service (`success = true`). With the fix the same call returns 0 (the x side is worth nothing while
+debt covers all collateral), the call succeeds and `success` stays false. A healthy system is
+unaffected: with collateral 5 and debt 2 the function still returns 3.
+
+**Provenance.** Pashov Audit Group's H-01 recommends computing the two sides separately and setting
+`xNav = 0` when `baseSupplyNav <= fSupplyNav`, plus a `redeem()` branch that pays fToken holders
+pro rata while `xNav == 0`
+([report](https://github.com/pashov/audits/blob/master/team/md/RWf(x)-security-review_2025-08-20.md)).
+The report marks the finding Resolved and names a fixes-review commit (`80c514e`) in the protocol's
+`fx-contracts` repository, which is not public, so the shipped code could not be checked. The
+reduced model has no `redeem()`, supplies or navs, so the patch applies the `xNav` clamp only.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63647-rwfx-undercollateralized-underflow.sol](patch/src/test/63647-rwfx-undercollateralized-underflow.sol);
+[test/63647-rwfx-undercollateralized-underflow_patch.sol](test/63647-rwfx-undercollateralized-underflow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `loadSwapState()` reverts with collateral 1 and debt 2, `success` is true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `loadSwapState()` returns 0, `success` is false |
+| `test_patched_healthyAndBoundaryStates` (functionality) | PASS: collateral 5 / debt 2 returns 3 as before; exactly collateralized (2 / 2) returns 0; 1e30 / 4e29 returns 6e29 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `loadSwapState()` call in
+`attack()`, which now returns 0 instead of reverting.
+
 ## How to reproduce
 
 ```bash

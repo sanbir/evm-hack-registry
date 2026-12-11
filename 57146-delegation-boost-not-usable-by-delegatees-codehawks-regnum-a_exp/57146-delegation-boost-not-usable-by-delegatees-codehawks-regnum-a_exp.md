@@ -92,6 +92,77 @@ The delegatee was supposed to share the 1000-token pot with the other staker. Th
 
 Store incoming delegation on the delegatee, and add that amount inside `_calculateBoost` before the minimum-boost fallback. Do not treat the delegatee address as the pool key in `userBoosts`.
 
+## Fix
+
+**Record the delegation on the delegatee and count it in the delegatee's boost.** `delegateBoost`
+now stores the record at `userBoosts[to][msg.sender]` and adds the amount to a new
+`delegatedIn[to]`; `_calculateBoost` adds `delegatedIn[user]` to the user's own ve balance before
+the `MIN_BOOST` fallback. The new mapping is appended after the existing storage; the external
+interface is unchanged apart from the new `delegatedIn` getter.
+
+```diff
+     uint256 public constant MIN_BOOST = 10000;
+-
++    mapping(address => uint256) public delegatedIn; // FIX: boost delegated to each user, appended after the existing slots
+     constructor(Erc20 _ve, Erc20 _reward, address pool) {
+@@
+         if (userBalance < amount) revert InsufficientVeBalance();
+-        // The slot below is userBoosts[msg.sender][to], not userBoosts[to][pool].
+-        UserBoost storage delegation = userBoosts[msg.sender][to];
++        UserBoost storage delegation = userBoosts[to][msg.sender]; // FIX: keyed delegatee => delegator
+         if (delegation.amount > 0) revert BoostAlreadyDelegated();
++        delegatedIn[to] += amount; // FIX: credit the delegatee; _calculateBoost adds it to their own ve
+         delegation.amount = amount;
+         delegation.expiry = block.timestamp + duration;
+-        delegation.delegatedTo = to; // @> VULN: this write lands in userBoosts[delegator][delegatee], not the delegatee's pool boost
++        delegation.delegatedTo = to;
+     }
+@@
+     function _calculateBoost(address user, uint256 baseAmount) internal view returns (uint256) {
+-        uint256 veBal = ve.balanceOf(user);
++        uint256 veBal = ve.balanceOf(user) + delegatedIn[user]; // FIX: delegated boost counts for the delegatee
+         if (veBal == 0) return baseAmount;
+         return veBal;
+     }
+```
+
+**Why it stops the exploit.** The harm comes from `updateUserBoost` computing the delegatee's
+boost from their own ve only, so it falls back to 10000 against the other staker's 1,000,000.
+With the fix the delegatee's boost is their own 0 ve plus the 1,000,000 delegated to them, and
+the 1000-token pot is split 500 / 500 instead of 9 wei / the rest. The PoC's `run()` also checks
+that the record sits at `userBoosts[delegator][delegatee]`; on the patched controller that slot
+is empty, so `run()` reverts with `delegation record` and nothing is paid. The patch test then
+runs the same steps on the same patched deployment and gets 500 tokens for each staker.
+
+**Provenance.** Derived. No RAAC fix is public: the contest repository is no longer available
+and no post-audit `BoostController` or fix commit was found. The
+[AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.md)
+says the record should be keyed `userBoosts[to][msg.sender]`; its recommendation (add the pool to
+`supportedPools`) does not make `updateUserBoost` read the delegation, so it would not fix the bug
+on its own. The patch takes the re-keying and also credits the delegated amount inside
+`_calculateBoost`, as the Remediation above and the PoC's `BoostControllerFixed` control do.
+Deducting the boost from the delegator and dropping it at expiry are separate contest findings and
+are not modelled here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol](patch/src/test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol);
+[test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a_patch.sol](test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_delegatee_receives_dust_and_other_takes_the_pot` (control, original code) | PASS: the delegatee is paid under 1 token (9 wei), the other staker over 999 of the 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `delegation record`, nothing paid; the same steps then pay 500 / 500, delegatee boost 1,000,000 |
+| `test_patched_delegationRecordedOnDelegatee` (functionality) | PASS: record at `userBoosts[delegatee][delegator]`, repeat delegation still rejected, two delegations add up (50 own + 500 delegated = 550 boost), a user with nothing keeps `MIN_BOOST` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed controller. "Go to the fix" stops on the line that credits the
+delegated ve to the delegatee.
+
 ## How to reproduce
 
 ```bash

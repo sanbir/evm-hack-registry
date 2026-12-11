@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Declare createPoolD650E2D0 with the three arguments the Stylus entry takes",
+  "summary": "`createPoolD650E2D0` drops `tickSpacing` and `maxLiquidityPerTick` and calls `create_pool_D650_E2_D0(pool, sqrtPriceX96, fee)` with exactly those three values, instead of forwarding a five-argument payload the Stylus entry cannot decode. The create lands, the pool exists, and the 1000-token deposit goes through.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/fluidity-money/long.so/commit/8e3ca7052efd1a105d9544659fb8a16f2e3981bc",
+    "note": "Code4rena H-01 recommends removing the unneeded parameters. Superposition shipped that in long.so commit 8e3ca70 (2024-11-11): SeawaterAMM.sol and ISeawaterExecutors.sol drop tickSpacing and maxLiquidityPerTick, so the entry takes (token, sqrtPriceX96, fee) like the Stylus create_pool function. The same commit also renames the entry to createPool653F395E, re-mining the name suffix for the new three-argument selector that Seawater's executor dispatch uses; that rename is not modelled. In production directDelegate forwards msg.data and the Stylus side decodes the selector; this PoC's Stylus stand-in is a Solidity contract whose entry has its own selector, so the patched AMM encodes the three-argument create_pool_D650_E2_D0 call explicitly. The function keeps its name, storage layout and the rest of the contract are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45235-h-01-createpoold650e2d0-will-not-work-due-to-mismatch-in-sol.sol",
+      "patched": "patch/src/test/45235-h-01-createpoold650e2d0-will-not-work-due-to-mismatch-in-sol.sol"
+    }
+  ],
+  "test": "test/45235-h-01-createpoold650e2d0-will-not-work-due-to-mismatch-in-sol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "createPool did not revert",
+    "label": "Reverts with createPool did not revert: the pool is created, so the run's check that the create failed is what fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 80,
+    "title": "Fix: the AMM calls the three-argument Stylus entry",
+    "text": "createPoolD650E2D0 now takes pool, sqrtPriceX96 and fee, the three values create_pool_D650_E2_D0 decodes, and encodes that call. The tick spacing and max liquidity words the caller still appends are not part of the signature and are ignored."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same run: the caller mints 1000 liquidity tokens",
+      "text": "run() starts as before. These are the tokens the caller wants to deposit once the pool exists."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "createPool is called through the AMM's own selector",
+      "text": "The payload is the same five words: token, sqrt price 2^96, fee 3000, tick spacing 60, max liquidity 1000e18. The selector is the patched AMM's createPoolD650E2D0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "Fix: the three-argument Stylus call is encoded",
+      "text": "The AMM decodes pool, sqrtPriceX96 and fee and calls create_pool_D650_E2_D0 with them. The two extra words are not forwarded."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "The Stylus entry creates the pool",
+      "text": "The call reaches create_pool_D650_E2_D0 instead of the fallback. It stores the pool, price 2^96 and fee 3000 and sets created to true."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The create did not revert",
+      "text": "The call returns success. The run requires the create to fail, so require(!created) reverts with createPool did not revert and the whole run is rolled back. With the pool in place, the same 1000-token deposit lands (see the patch test).",
+      "occurrence": 3
+    }
+  ]
+}

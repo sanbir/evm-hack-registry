@@ -99,6 +99,74 @@ The second depositor loses **0.5 WETH** and receives **0 shares**. The attacker,
 
 Mint shares against virtual shares and virtual assets, as in the ERC-4626 inflation defense. The report also notes that deploying the vault and depositing to `address(0)` in the same block blocks the empty-supply state.
 
+## Fix
+
+**Price shares with virtual shares and a virtual asset.** `deposit` drops the empty-vault 1:1
+branch and mints against `totalSupply + VIRTUAL_SHARES` (1e3) and `assets + 1`; `withdraw` redeems
+with the same offset. The only other change is the new constant: the storage layout and the
+interface are unchanged.
+
+```diff
+     uint256 public constant PRECISION = 1e18;
++    uint256 public constant VIRTUAL_SHARES = 1e3; // FIX: virtual shares (decimals offset 3) for the share math
+     uint256 public oraclePrice = 1e18;
+@@
+         shares = amount1;
+-        if (totalSupply != 0) {
+-            uint256 pool0PricedInToken1 = (pool0 * oraclePrice) / PRECISION;
+-            // @> VULN: share price has no virtual offset, so the donation rounds the next mint to 0
+-            shares = (shares * totalSupply) / (pool0PricedInToken1 + pool1);
+-        }
++        // FIX: no 1:1 branch for an empty vault; the offset below prices every deposit, the first one too
++        uint256 pool0PricedInToken1 = (pool0 * oraclePrice) / PRECISION;
++        // FIX: virtual shares and one virtual asset, so a donation cannot round the next mint to 0
++        shares = (shares * (totalSupply + VIRTUAL_SHARES)) / (pool0PricedInToken1 + pool1 + 1);
+         lastShares = shares;
+@@
+     function withdraw(uint256 shares, address receiver) external virtual returns (uint256 amount1) {
+-        amount1 = token1.balanceOf(address(this)) * shares / totalSupply;
++        amount1 = (token1.balanceOf(address(this)) + 1) * shares / (totalSupply + VIRTUAL_SHARES); // FIX: same offset on redeem
+         balanceOf[msg.sender] -= shares;
+```
+
+**Why it stops the exploit.** The attack needs a supply of 1 wei that a donation can inflate. With
+the fix the attacker's 1 wei deposit mints 1 × 1000 / 1 = **1000 shares**, so `run()`'s own check
+`require(sharesOut == 1, "one share")` reverts and the whole run is rolled back: the vault holds 0
+WETH, the attacker keeps its 10 WETH and the second depositor its 1 WETH. Played out step by step
+on the patched vault, the same 1 WETH donation no longer zeroes the victim: the 0.5 WETH deposit
+mints **999 shares**, the attacker's 1000 shares redeem only 0.500166722240746916 WETH (a loss of
+0.499833277759253085 WETH), and the victim redeems 0.499666555518506169 WETH.
+
+**Provenance.** Pashov's recommendation for H-01: virtual assets and virtual shares, as in
+[OpenZeppelin's ERC-4626 inflation defense](https://blog.openzeppelin.com/a-novel-defense-against-erc4626-inflation-attacks)
+(the alternative is a dead-share deposit in the deploy block). The report records no client
+response or fix status, and its fixes-review commit is in a Radiant repository that is not public,
+so the shipped fix could not be checked. The patch applies the offset to both conversions, as
+OpenZeppelin does. The control contract `VaultFixed` in the PoC offsets only the mint and keeps a
+pro-rata `withdraw`; there the attacker's real shares still redeem the whole donation, so the
+attack only needs a larger one (checked: against `VaultFixed`, a 1001 WETH donation still mints the
+0.5 WETH depositor 0 shares and the attacker ends 0.5 WETH ahead). The offset (1e3) is the same as `VaultFixed`'s `OFFSET`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol](patch/src/test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol);
+[test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation_patch.sol](test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_depositor_gets_zero_shares` (control, original code) | PASS: victim minted 0 shares, attacker profit 0.5 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `one share`; no shares minted, vault holds 0 WETH, attacker 10 WETH, victim 1 WETH |
+| `test_patched_donationNoLongerSteals` (the attack step by step) | PASS: 1 wei mints 1000 shares, victim minted 999 shares, attacker loses 0.4998 WETH, victim redeems 0.4997 WETH |
+| `test_patched_depositWithdrawRoundTrip` (functionality) | PASS: deposits of 1 and 2 WETH redeem exactly 1 and 2 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the share mint that now gives the
+1 wei deposit 1000 shares.
+
 ## Sources
 
 - [AuditVault finding 36369](https://github.com/Auditware/AuditVault/blob/main/findings/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.md)

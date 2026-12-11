@@ -328,6 +328,62 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict `convertDustToEarned()` to the strategist or operator.** `convertDustToEarned()` now
+carries the strategy's existing `onlyStrategist` modifier (`strategist == msg.sender ||
+operator == msg.sender`). That one modifier is the whole patch: no storage layout change, no
+constructor change, and the function keeps its signature.
+
+```diff
+-    function convertDustToEarned() public whenNotPaused {
++    function convertDustToEarned() public onlyStrategist whenNotPaused {
+         require(isAutoComp, "!isAutoComp");
+ 
+         // Converts dust tokens into earned tokens, which will be reinvested on the next earn().
+```
+
+**Why it stops the exploit.** The sandwich only pays if the attacker can make the strategy sell
+its WBNB dust right after skewing the BDEX/WBNB pair. With the fix, the attacker's
+`convertDustToEarned()` call reverts with `BvaultsStrategy: caller is not the strategist` before
+the strategy swaps anything, and the revert unwinds the whole transaction, including the 34 WBNB
+pool skew. The strategy keeps its 18.924462198662965022 WBNB, the attacker gets 0 WBNB, and the
+pair's reserves are unchanged. Converted by the strategist at the unskewed price, the same dust
+buys 10,635.75 BDEX, against the 2,404.51 BDEX the strategy got inside the sandwich.
+
+**Provenance.** No Bvaults post-mortem, fix commit or patched redeploy was found: the
+[BeosinAlert alert](https://twitter.com/BeosinAlert/status/1588579143830343683) and Coinspect's
+learn-evm-attacks entry describe the attack, and web searches turned up no code fix, so this
+patch is derived. It is remediation item 1 above, using the contract's own modifier rather than
+the `notPublic || isAuthorised(msg.sender)` check of `earn()`: that check only applies when the
+operator has set `notPublic` (it defaults to `false` and is `false` in this fork state), so it
+would have let the attacker through. A minimum output (item 2) would need a
+price source the attacker cannot move; the contract's `exchangeRate()` quotes the same spot pool,
+so it is left as further hardening. `earn()` also swaps with `amountOutMin = 1` and is public
+while `notPublic` is `false`; that is a separate swap of harvested rewards and is not changed here.
+
+**Verified with Foundry.** The patched source ([patch/src/BvaultsStrategy.sol](patch/src/BvaultsStrategy.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer
+999999 runs) and etched over the live `BvaultsStrategy` at the fork block
+([patch/runtime/](patch/runtime/0xb2b1dc3204ee8899d6575f419e72b53e370f6b20.hex)).
+[test/BDEX_patch.sol](test/BDEX_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-BDEX_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichStealsStrategyDust` (control, original code) | PASS: strategy WBNB 18.924462198662965022 → 0; attacker nets 16.219023434405118803 WBNB and gets its 34 BNB back |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BvaultsStrategy: caller is not the strategist`; strategy keeps 18.924462198662965022 WBNB, attacker holds 0 WBNB, pair reserves unchanged |
+| `test_patched_strategistCanConvertDust` (functionality) | PASS: an outsider's call reverts; a keeper set as `strategist` (the fork state does not hold the real strategist/operator slots) converts the 18.92 WBNB dust into 10,635.75 BDEX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the `onlyStrategist` check, where
+the attacker's `convertDustToEarned()` call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

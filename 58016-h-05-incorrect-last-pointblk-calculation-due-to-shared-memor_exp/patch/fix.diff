@@ -1,0 +1,19 @@
+--- a/test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol
++++ b/test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol
+@@ -70,14 +70,14 @@
+             block_slope = (MULTIPLIER * (block.number - last_point.blk)) / (block.timestamp - last_point.ts);
+         }
+ 
+-        Point memory initial_last_point = last_point;
++        Point memory initial_last_point = Point({bias: last_point.bias, slope: last_point.slope, ts: last_point.ts, blk: last_point.blk}); // FIX: a fresh copy, not an alias
+         uint256 t_i = (lastTs / WEEK) * WEEK;
+         uint256 last_checkpoint = lastTs;
+         t_i += WEEK;
+         last_point.bias -= last_point.slope * int128(int256(t_i - last_checkpoint));
+         last_checkpoint = t_i;
+         last_point.ts = t_i;
+-        // @> VULN: initial_last_point aliases last_point, so (t_i - initial_last_point.ts) is 0
++        // initial_last_point is a separate copy, so (t_i - initial_last_point.ts) is one week
+         last_point.blk = initial_last_point.blk + (block_slope * (t_i - initial_last_point.ts)) / MULTIPLIER;
+         // FIX: copy bias, slope, ts, and blk into a fresh Point
+         historicalBlk = last_point.blk;

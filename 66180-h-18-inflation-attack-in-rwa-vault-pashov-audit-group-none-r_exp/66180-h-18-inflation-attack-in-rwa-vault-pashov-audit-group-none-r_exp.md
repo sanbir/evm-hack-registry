@@ -80,6 +80,77 @@ The later depositor loses the full 10000 crvUSD. They receive no shares, so they
 
 Revert when the computed share amount is 0, and do it before the tokens are pulled, which is what the control does. A virtual offset or dead shares on the first deposit stops the same rounding for larger victim deposits.
 
+## Fix
+
+**Price RWA vault shares with a virtual share and reject zero-share deposits.** The share
+conversions in `_deposit` and `withdraw` add one virtual share and one virtual asset
+(`supply + 1`, `assets + 1`), and `_deposit` reverts with the existing `ZeroShares` error when a
+deposit would mint nothing. The first-deposit branch, the storage layout and the interface are
+unchanged.
+
+```diff
+         if (supplyBefore == 0 || assetsBefore == 0) {
+             sharesMinted = depositedAssetValue;
+         } else {
+-            // @> VULN: donated assets inflate assetsBefore, so this deposit rounds to zero shares and the first depositor can redeem it
+-            sharesMinted = (depositedAssetValue * supplyBefore) / assetsBefore;
++            // FIX: one virtual share and one virtual asset, so a donation also prices in a share nobody can redeem
++            sharesMinted = (depositedAssetValue * (supplyBefore + 1)) / (assetsBefore + 1);
+         }
++        if (sharesMinted == 0) revert ZeroShares(); // FIX: a deposit that mints no shares is rejected, not kept
+         vaultToken.mint(receiver, sharesMinted);
+     }
+ 
+     function withdraw(uint256 shares) external returns (uint256 out) {
+         uint256 supply = vaultToken.totalSupply();
+         uint256 assets = totalAssets();
+-        out = assets * shares / supply;
++        out = (assets + 1) * shares / (supply + 1); // FIX: the same virtual share and asset on the way out
+         vaultToken.burn(msg.sender, shares);
+         adapter.send(msg.sender, out);
+     }
+```
+
+**Why it stops the exploit.** The attacker's 1 wei deposit still mints 1 share and the
+1000000 crvUSD donation still lands in the adapter. The victim's 10000 crvUSD deposit now
+computes `10000e18 * 2 / (1000000e18 + 2)`, which is still 0, so `_deposit` reverts with
+`ZeroShares` instead of keeping the tokens. The revert undoes the token pull and the whole run:
+the victim keeps 10000 crvUSD, the attacker ends with its own 1000000 crvUSD + 1 wei, and no
+shares exist. The virtual share covers deposits that do mint shares: against the same 1 wei +
+1000000 crvUSD setup, a 1500000 crvUSD deposit mints 2 shares instead of 1, and the attacker's
+single share redeems only 625000 crvUSD, a 375000 crvUSD loss. By the original formula the same
+deposit would mint 1 share of 2 and net the attacker about 250000 crvUSD.
+
+**Provenance.** Derived. Pashov's recommendation for H-18 is to pass `minDy` into the
+liquidation swap as an input; that addresses the liquidation consequence, not the vault share
+math this PoC models. Regnum Aurum's repository is private and no fix commit for the vault is
+public; the 2025-05-06 report is no longer in `pashov/audits`, and the later Regnum Aurum reviews
+there only show a `minSharesOut` parameter on `liquidateBorrower`. The patch applies the standard
+inflation-attack defence, OpenZeppelin ERC4626's virtual share and asset (decimals offset 0) in
+both conversions, plus the zero-share revert this PoC's own control (`RwaVaultFixed`) uses. A
+larger decimals offset would make the attack costlier still but would change the share unit for
+every depositor, so it is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol](patch/src/test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol);
+[test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol](test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_donation_zeros_victim_shares` (control, original code) | PASS: victim minted 0 shares, attacker gained 10000 crvUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ZeroShares`; victim keeps 10000 crvUSD, attacker holds only its 1000000 crvUSD + 1 wei, adapter empty, no shares |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: 100 and 50 crvUSD deposits mint 100 and 50 shares; withdrawing 40 then 60 shares returns exactly 100 crvUSD |
+| `test_patched_largerDepositInflationUnprofitable` (root cause) | PASS: a 1500000 crvUSD deposit mints 2 shares; the attacker's share redeems 625000 crvUSD, a 375000 crvUSD loss |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the zero-share check that reverts
+the victim's deposit.
+
 ## How to reproduce
 
 ```bash

@@ -72,3 +72,55 @@ flowchart TD
     D --> E["removeLiquidity reverts WithdrawalByNonOwner"]
     E --> F["50,000 BPT stays in the hook"]
 ```
+
+## Fix
+
+**Let only the vault call onAfterRemoveLiquidity.** The hook's `onlyVault` modifier now always
+requires `msg.sender == vault` instead of checking it only when the `onlyFromVault` flag is set.
+That is what the audit's recommended `onlyVault` on `onAfterRemoveLiquidity` does. The flag, the
+constructor, the storage layout and the interface are unchanged; the only other edit is the
+comment above the pop.
+
+```diff
+     modifier onlyVault() {
+-        if (onlyFromVault) require(msg.sender == vault, "vault");
++        require(msg.sender == vault, "vault"); // FIX: always enforced, not only when onlyFromVault is set
+         _;
+     }
+```
+
+**Why it stops the exploit.** The attack needs an outside caller to reach the loop that pops
+`FeeData` rows for the user packed into `userData`. With the fix the attacker's
+`onAfterRemoveLiquidity` call reverts with `vault` before `userData` is read, so Bob keeps all
+five rows. `Exploit.run()` then reverts with `wipe` and the whole transaction rolls back: no row
+is deleted and no BPT is left stuck in the hook (Playground "profit" 0, against 50,000 BPT on the
+original code). Called on its own after Bob's five deposits, the outsider call reverts and Bob
+withdraws his full 50,000 BPT.
+
+**Provenance.** The CodeHawks QuantAMM finding (perseverance) recommends adding Balancer's
+`onlyVault` modifier to `UpliftOnlyExample.onAfterRemoveLiquidity`. No shipped fix was found: on
+QuantAMM-V1's `main`, `uplift-only-corrections` and `Uplift-corrections-update-weight-runner-version`
+branches the function still carries only `onlySelfRouter(router)`, and `router` is a parameter the
+caller chooses. This PoC models the hook with `onlyVault` already present but switched off by the
+`onlyFromVault` deployment flag (the `Exploit` deploys it with `false`), so the patch makes the
+check unconditional, as Balancer's `onlyVault` is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol](patch/src/test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol);
+[test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui_patch.sol](test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_missing_onlyVault_wipes_fee_data` (control, original code) | PASS: Bob's rows go from 5 to 0, his withdrawal reverts, 50,000 BPT stuck in the hook |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `wipe`; no row deleted, 0 BPT stuck |
+| `test_patched_outsiderCannotWipeAndBobWithdraws` (attack step after the deposits) | PASS: outsider call reverts with `vault`, 5 rows remain, Bob withdraws 50,000 BPT |
+| `test_patched_vaultCallbackStillTrimsRows` (functionality) | PASS: the vault's callback for 15,000 BPT pops one row and trims the next; Bob withdraws the remaining 35,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the `onlyVault` check that rejects
+the attacker's call.

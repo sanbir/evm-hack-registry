@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the liquidation reward to the collateral's decimals",
+  "summary": "`liquidationReward` takes a new `collateralDecimals` argument and rescales its 18-decimal result by `10 ** collateralDecimals / 10 ** 18`; `CollateralVault.liquidate` passes `token.decimals()`. Burning 1 TCAP at $1 against $1 USDC now pays 1e6 raw units, not 1e18, so the vault is no longer emptied.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cryptexfinance/tcapv2.0/pull/9",
+    "note": "Cryptex PR 9 (\"Cantina - #3+#6: Fix decimal issues\", merge d197f8e) added a collateralDecimals parameter to LiquidationLib.liquidationReward and appends `* 10 ** collateralDecimals / 10 ** Constants.TCAP_DECIMALS` after the original division; the Vault passes an immutable COLLATERAL_DECIMALS read from the collateral token's decimals() in its constructor. The patch uses the shipped formula and operation order (Cantina's recommendation multiplies before dividing; the shipped fix divides first), writes TCAP_DECIMALS as the literal 18, and has the vault read token.decimals() at the call instead of caching it in an immutable, which keeps every other line in place. The rest of PR 9 (healthFactor, interest and tokensRequiredForTargetHealthFactor changes) concerns other findings and code this PoC does not have."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40209-calculating-liquidationreward-without-considering-collateral.sol",
+      "patched": "patch/src/test/40209-calculating-liquidationreward-without-considering-collateral.sol"
+    }
+  ],
+  "test": "test/40209-calculating-liquidationreward-without-considering-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy reward",
+    "label": "Reverts with buggy reward: the liquidator is paid the fair 1e6, not 1e18, so the run is rolled back and the vault keeps its 1e18 raw USDC units"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 37,
+    "title": "Fix: the reward is rescaled to the collateral's 6 decimals",
+    "text": "The return now multiplies the 18-decimal result by 10 ** collateralDecimals and divides by 10 ** 18. With burnAmount, tcapPrice and collateralPrice all 1e18, a zero penalty and 6 decimals, that is 1e18 * 1e6 / 1e18 = 1e6 raw USDC units: one dollar of USDC for one dollar of TCAP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same liquidation: 1 TCAP against USDC",
+      "text": "run() starts as before: burnAmount, tcapPrice and collateralPrice are 1e18 and the penalty is 0. The vault holds 1e18 raw USDC units."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "The vault now passes the collateral's decimals",
+      "text": "liquidate forwards the four arguments plus token.decimals(), which is 6 for this USDC."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 37,
+      "title": "Fix: the reward is 1e6, not 1e18",
+      "text": "The 18-decimal result 1e18 is multiplied by 10 ** 6 and divided by 10 ** 18. The reward is 1e6 raw units, the fair amount for $1 of TCAP."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "The vault transfers 1e6",
+      "text": "token.transfer sends the corrected reward. The other 1e18 - 1e6 units stay in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The 18-decimal payout never happens",
+      "text": "The run requires the vault to have paid the buggy 1e18. It paid 1e6, so require(paid == 1e18) reverts with buggy reward and the whole run is rolled back: the liquidator holds 0 and the vault keeps all 1e18."
+    }
+  ]
+}

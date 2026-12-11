@@ -1,0 +1,15 @@
+--- a/House_Wallet.sol
++++ b/House_Wallet.sol
+@@ -259,11 +259,11 @@
+ 
+         if (checkValidity == true) {
+             if (winners[_ID][_player] == _amount) {
++                delete winners[_ID][_player];
+                 _player.transfer(_amount * 2);
+                 if (_rewardStatus == true) {
+                     sendReward();
+                 }
+-                delete winners[_ID][_player];
+             } else {
+                 if (_rewardStatus == true) {
+                     sendRewardDys();

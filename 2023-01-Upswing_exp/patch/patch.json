@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn redeemed sell pressure from the redeemer, not from the Uniswap pair",
+  "summary": "`releasePressure()` now burns the redeemed amount out of the redeemer's own UPS balance (and only takes that branch when the redeemer holds enough), instead of `_burn(UNIv2, amount)` on the live pair. The pair's UPS reserve no longer shrinks without WETH leaving, so `sync()` has nothing to re-price and `x*y=k` holds.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/QuillAudits/status/1615634917802807297",
+    "note": "UpSwing published no fix or patched redeploy that we could find, and the QuillAudits analysis thread (the PoC's @Analysis link) could not be read (X returns 402 to unauthenticated fetches). The patch is our code fix of the cause named in that analysis and in this write-up's Remediation item 1: the STEAM redemption burns UPS out of the AMM pair and syncs it, with no WETH paid. Two lines of releasePressure() change; storage layout, interface and the rest of the STEAM mechanic are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x35a254223960c18b69c0526c46b013d022e93902",
+      "chainId": 1,
+      "contractName": "UpSwing",
+      "files": [
+        "UpSwing.sol"
+      ]
+    }
+  ],
+  "test": "test/Upswing_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes but loses: 1 WETH in, 0.878 WETH out; the pair's WETH reserve grows from 0.371 to 0.493"
+  },
+  "fix": {
+    "contract": "0x35a254223960c18b69c0526c46b013d022e93902",
+    "file": "UpSwing.sol",
+    "line": 133,
+    "title": "Fix: the redeemed pressure is burned from the attacker, not from the pair",
+    "text": "releasePressure() now burns the 66,864 UPS of farmed pressure out of the attacker's own balance. The pair's UPS balance and reserves do not move, so the trailing sync() changes nothing and the pool keeps its price. Farming pressure with transfer + skim still works, but redeeming it now costs the attacker the same amount of UPS."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: buy UPS with 1 WETH",
+      "text": "The attacker swaps 1 WETH for ~199,389 UPS through the router, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Farm sellPressure: transfer to the pair...",
+      "text": "transfer(lp, balance) still credits sellPressure[attacker], because the recipient is the pair. The fix does not touch this accounting."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "...then skim() it back",
+      "text": "skim() returns the same UPS. After 8 rounds myPressure(attacker) is 66,864 UPS, the same as before the patch."
+    },
+    {
+      "contract": "0x35a254223960c18b69c0526c46b013d022e93902",
+      "file": "UpSwing.sol",
+      "line": 127,
+      "title": "The redemption now checks the redeemer's balance",
+      "text": "The zero-value self-transfer calls releasePressure(attacker). The burn branch is now taken only if the attacker holds more UPS than the pressure it redeems: 199,389 UPS > 66,864, so it proceeds."
+    },
+    {
+      "contract": "0x35a254223960c18b69c0526c46b013d022e93902",
+      "file": "UpSwing.sol",
+      "line": 133,
+      "title": "Fix: the burn comes out of the attacker's balance",
+      "text": "_burn(_address, amount) removes 66,864 UPS from the attacker, not from the pair. The pair still holds 74,191 UPS against 1.371 WETH, so sync() re-prices nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The dump sells into an intact pool",
+      "text": "The attacker sells its remaining ~132,524 UPS into the unchanged pool and gets back only ~0.878 WETH: a 0.122 WETH loss instead of the 0.322 WETH profit."
+    }
+  ]
+}

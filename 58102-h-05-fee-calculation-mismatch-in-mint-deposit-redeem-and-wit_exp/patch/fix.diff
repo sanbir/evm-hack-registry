@@ -1,0 +1,19 @@
+--- a/test/58102-h-05-fee-calculation-mismatch-in-mint-deposit-redeem-and-wit.sol
++++ b/test/58102-h-05-fee-calculation-mismatch-in-mint-deposit-redeem-and-wit.sol
+@@ -77,13 +77,13 @@
+ 
+     function previewDeposit(uint256 amount) public pure returns (uint256) {
+         uint256 shares = convertToShares(amount);
+-        return shares * (BP - FEE) / BP;
++        return shares * BP / (BP + FEE); // FIX: revSubBp, the fee is inside the gross amount
+     }
+ 
+     function previewRedeem(uint256 shares) public pure returns (uint256) {
+         uint256 assets = convertToAssets(shares);
+-        // @> VULN: subBp of the gross amount, not amount * base / (base + fee)
+-        return assets * (BP - FEE) / BP;
++        // FIX: revSubBp, amount * base / (base + fee), as previewWithdraw's addBp implies
++        return assets * BP / (BP + FEE);
+     }
+ 
+     function previewWithdraw(uint256 assets) public pure returns (uint256) {

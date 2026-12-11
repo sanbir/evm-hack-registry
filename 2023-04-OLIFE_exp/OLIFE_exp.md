@@ -380,6 +380,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner()` modifier, which
+`excludeAccount()`, `includeAccount()`, `setAsCharityAccount()` and the fee setters already carry.
+This is remediation item 2 above (do not expose a permissionless global-rate sink; gate `deliver()`
+to a trusted role), and nothing more: no storage layout change, no interface change.
+
+```diff
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner() {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The attack needs a stranger to shrink `_rTotal` on demand: that is
+what lifts the pair's OLIFE `balanceOf` from 5,583,143 to ~2.18e20 OLIFE while its cached `reserve0`
+stays put, so the following raw `swap()` can take the WBNB with no OLIFE actually sent in. With the
+fix the attacker's `deliver()` reverts with `Ownable: caller is not the owner`, and the revert
+unwinds `DPPFlashLoanCall()`, the OLIFE buy, the 19 self-transfers and the DODO flash loan. The
+OLIFE/WBNB pair keeps its 32.286315 WBNB, its reserves and its OLIFE balance are unchanged, and the
+attacker gets nothing. On the original code the same attack leaves the attacker with 32.286315
+WBNB and the pair with 0.0000000000257 WBNB. The rest of the attack does not work on its own: in a
+scratch run against the patched token, buying OLIFE and self-transferring it (1-40 times, with
+10-5000 WBNB) and then selling the pair's reflection surplus and the remaining OLIFE lost WBNB in
+every case.
+
+**Provenance.** No OceanLife team post-mortem, fix commit or patched redeploy was found; the
+incident references are the [Beosin alert](https://twitter.com/BeosinAlert/status/1648520494516420608)
+and press/third-party write-ups, which report that the team had not issued a statement. The code
+change is ours, the same one applied to the BEVO, TINU, SHOCO and FDP copies of this
+reflection-token template: it gates the permissionless `deliver()` with the modifier the contract
+already defines. OLIFE's ownership is renounced (`owner()` is `address(0)` on BSC today and in the
+PoC's state), so on the live token the gate disables `deliver()` for everyone, the same effect as
+removing it. Excluding the pair from reflections (remediation item 1) is an owner transaction on
+live state, not a code change, and is not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/OceanLife.sol](patch/src/OceanLife.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.2, optimizer 200 runs; the
+original reproduces the deployed bytecode) and etched over the live `OceanLife` at the fork block
+([patch/runtime/](patch/runtime/0xb5a0ce3acd6ec557d39afdcbc93b07a1e1a9e3fa.hex)).
+[test/OLIFE_patch.sol](test/OLIFE_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-04-OLIFE_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 32.286315327663894139 WBNB; the pair's WBNB falls from 32.286315 to 0.000000000025726903 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WBNB (32.286315), reserves and the pair's OLIFE balance unchanged, attacker gets 0 WBNB |
+| `test_patched_buyAndTransferStillWork` (token still works) | PASS: a user buys OLIFE through PancakeSwap and transfers 2,160,595.66 OLIFE; the recipient gets 1,924,539.24 (the 11% fee taken, plus a little reflection) |
+| `test_patched_ownerCanStillDeliver` (gate works) | PASS: with an owner set in storage, the owner can still deliver (booked in `totalFees()`, the pair gains reflections); a holder's `deliver()` is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on `deliver()` in `OceanLife.sol`, which
+now reverts; "View the fix" shows the one-line diff.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

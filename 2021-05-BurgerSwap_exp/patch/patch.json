@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the constant-product (x*y=k) check in DemaxPair.swap()",
+  "summary": "`DemaxPair.swap()` now requires `balance0 * balance1 >= reserve0 * reserve1` after paying out, the check Uniswap V2's pair has and BurgerSwap's fork left out. The router's stale cached hop asks the pool for 4,478 WBNB it can no longer justify, so the pair reverts with `DEMAX PAIR : K`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/burgerswap-rekt/",
+    "note": "Post-incident analyses (rekt.news; The Block quoting Uniswap's Hayden Adams) put the root cause in the pair: BurgerSwap's Uniswap V2 fork removed the x*y=k check from swap(), so the pair paid whatever output the platform asked for. BurgerSwap's response was operational (swaps paused, compensation plan); no fix commit or patched redeploy was found. The code change is ours: the Uniswap V2 K line without the 0.3% fee adjustment, because DemaxPlatform takes its swap fee separately (swapFee) and quotes outputs with the fee-free getAmountOut."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7ac55ac530f2c29659573bde0700c6758d69e677",
+      "chainId": 56,
+      "contractName": "DemaxPair",
+      "files": [
+        "DemaxPair.sol"
+      ]
+    }
+  ],
+  "test": "test/BurgerSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DEMAX PAIR : K",
+    "label": "Reverts with DEMAX PAIR : K: the stale second WBNB payout is refused, the whole flash-loan attack unwinds and the BURGER/WBNB pool keeps its 3,038 WBNB"
+  },
+  "fix": {
+    "contract": "0x7ac55ac530f2c29659573bde0700c6758d69e677",
+    "file": "DemaxPair.sol",
+    "line": 778,
+    "occurrence": 9,
+    "title": "Fix: the pool refuses a payout that breaks x*y=k",
+    "text": "The resumed cached hop sends 45,452 BURGER into the BURGER/WBNB pool and asks for the 4,478 WBNB quoted before the re-entrant swap. The pool now holds only ~4,607 WBNB, so paying that out would leave ~137,386 BURGER x ~128 WBNB, far below the reserves' product. The restored K check reverts, and the revert unwinds the whole flash-loan transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: flash-borrow 6,047 WBNB",
+      "text": "run() borrows 6,047 WBNB from the PancakeSwap USDT/WBNB pair exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7ac55ac530f2c29659573bde0700c6758d69e677",
+      "file": "DemaxPair.sol",
+      "line": 778,
+      "occurrence": 1,
+      "title": "An honest swap passes the new K check",
+      "text": "The pump swap (WBNB to BURGER) is priced from the live reserves, so the pool's balances after the payout still satisfy x*y >= k and the swap goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The re-entrant FAKE -> BURGER -> WBNB swap starts",
+      "text": "The router freezes amounts[] for the three-hop path and pulls FAKE, whose transferFrom() re-enters enter() before the cached hops run."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The nested swap is still allowed",
+      "text": "enter() sells 45,452 BURGER for ~4,478 WBNB at the live price. This is a normal swap; it passes the K check and moves the pool to ~91,934 BURGER / ~4,607 WBNB."
+    },
+    {
+      "contract": "0xbf6527834dbb89cdc97a79fcd62e6c08b19f8ec0",
+      "line": 756,
+      "occurrence": 4,
+      "title": "The cached hop asks for the stale amount",
+      "text": "Back in the outer loop, the BURGER -> WBNB hop still requests amounts[2], the ~4,478 WBNB quoted against the pre-re-entrancy reserves. The router is unchanged."
+    },
+    {
+      "contract": "0x7ac55ac530f2c29659573bde0700c6758d69e677",
+      "file": "DemaxPair.sol",
+      "line": 778,
+      "occurrence": 9,
+      "title": "Fix: the pool rejects the second payout",
+      "text": "balance0 * balance1 would drop to ~137,386 x ~128, far below the reserves' product, so swap() reverts with DEMAX PAIR : K. The revert unwinds the flash loan and every step before it; the pool keeps its WBNB."
+    }
+  ]
+}

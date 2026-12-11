@@ -101,6 +101,80 @@ The deflation rule is where the accounting breaks: it burns and taxes **`pair`**
 
 ---
 
+## Fix
+
+**Stop burning FH out of the Pancake pair on sells.** The sell branch of `FHToken._transfer()`
+keeps the dynamic sell fee and forwards the rest of the seller's FH to the pair, and does nothing
+else: the `_burn(pair, burnAmount)`, the pair-to-`TREASURY_WALLET` transfer and the `sync()` are
+removed. Buys, fees, storage layout, constructor and external interface are unchanged; the
+sell-side deflation toward `targetSupply` no longer runs.
+
+```diff
+                     super._transfer(sender, SLIPPAGE_WALLET, feeAmount);
+                 }
+ 
+-                // 卖出净额：80% 销毁，20% 进国库
+-                if (netAmount > 0 && totalSupply() > targetSupply) {
+-                    uint256 burnAmount = (netAmount * 80) / 100;
+-                    uint256 treasuryAmount = netAmount - burnAmount;
+-
+-                    if (burnAmount > 0) {
+-                        _burn(pair, burnAmount);
+-                        totalBurned += burnAmount;
+-                        emit TokensBurned(sender, burnAmount);
+-                    }
++                // Fix: nothing is burned from the pair, moved from the pair to the treasury, or sync()ed here.
++                // The pair's FH belongs to its LPs; cutting it and syncing lowers the FH reserve with no USDT leaving.
+ 
+-                    if (treasuryAmount > 0) {
+-                        super._transfer(pair, TREASURY_WALLET, treasuryAmount);
+-                    }
+-                    try IUniswapV2Pair(pair).sync() {} catch {}
+-                }
+-
+                 super._transfer(sender, recipient, netAmount);
+ 
+                 inSwap = false;
+```
+
+**Why it stops the exploit.** Each cycle profited because the sell cut the pair's FH reserve by
+the net amount (burn + treasury + `sync()`) before the seller's FH arrived, so `pair.swap` priced
+the sell against a reserve that was too small. With the fix the reserve is left alone: on the
+first sell the attacker's 89,683.53 FH (after the 4,720.19 FH fee) is priced against the full
+100,627.67 FH reserve and returns 18,730.33 USDT instead of 35,460.85. Every cycle now pays the 5%
+buy and sell fees plus the pool fee, so after 25 cycles the exploit holds ~21,718.68 USDT and
+cannot repay the 25,999.35 USDT flash loan: Moolah reverts with `transferFrom reverted` and the
+pair keeps its 19,999.5 USDT.
+
+**Provenance.** The only public analysis is the TenArmor alert linked below; no post-mortem, fix
+commit or fixed redeploy of `FHToken` was found. The fix is ours: it removes the root cause this
+write-up names (the uncompensated burn and treasury transfer of pair-held FH followed by
+`sync()`), the same fix applied to the other pair-burn tokens in this registry.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/FHToken.sol](patch/src/contracts/FHToken.sol)) is compiled with the on-chain
+contract's exact compiler settings (the builder reproduced the deployed bytecode from the verified
+source) and etched over `FHToken` at the fork block
+([patch/runtime/](patch/runtime/0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37.hex)).
+[test/FalconHeavy_patch.sol](test/FalconHeavy_patch.sol) runs the PoC's `FalconHeavyExploit`
+against both versions (it forks BSC through the `bsc` RPC alias in `foundry.toml`, like the PoC):
+
+```bash
+cd 2026-08-FalconHeavy_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: pair drained of 19,999.018 USDT, attacker profit 19,999.018 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `transferFrom reverted`; pair keeps 19,999.5 USDT and its FH, attacker gains 0 |
+| `test_patched_honestSellPaysFeeAndKeepsPairIntact` (selling still works) | PASS: a 1,000 FH sell pays the 50 FH fee, the pair receives 950 FH, no burn, no treasury cut, reserves untouched until the swap, which pays 94.31 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `FHToken`. "Go to the fix" stops on the first sell, where the
+patched code goes straight from the fee to forwarding the seller's FH.
+
+---
+
 ## PoC
 
 ```text

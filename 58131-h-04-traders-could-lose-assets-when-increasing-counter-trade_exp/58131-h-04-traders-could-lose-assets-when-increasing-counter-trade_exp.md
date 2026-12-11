@@ -83,6 +83,57 @@ flowchart TD
 
 The trader loses 400 DAI of collateral that the protocol had already decided not to use. They sent 1,000 and received 600. The control returns the full 1,000.
 
+## Fix
+
+**Refund the set-aside counter-trade collateral when an increase is canceled.** In
+`handleCanceled`, the refund is now `collateralAmount + counterTradeCollateralToReturn` instead of
+the reduced `collateralAmount`. That is the only code change: the storage layout, the interface and
+the `refundCounter` flag stay as they were (its branch now computes the same value and is redundant).
+
+```diff
+     {
+-        sent = collateralAmount;
++        sent = collateralAmount + counterTradeCollateralToReturn; // FIX: also return the collateral the skew cap set aside
+         if (refundCounter) {
+             sent = collateralAmount + counterTradeCollateralToReturn;
+         }
+-        // @> VULN: sends only the reduced collateralAmount. counterTradeCollateralToReturn stays in the book.
++        // FIX: the refund is the full escrowed collateral (reduced add + counterTradeCollateralToReturn).
+         dai.transfer(user, sent);
+     }
+```
+
+**Why it stops the exploit.** The book pulls 1,000 DAI, the skew cap sets 400 DAI aside and cuts
+the add to 600, and the increase is canceled. With the fix the cancel refund is 600 + 400 = 1,000
+DAI, so the book keeps 0 instead of 400. The run's check that only 600 came back
+(`require(returnedWrong == SENT - LOST)`) reverts with `refunded only 600` and the whole run is
+rolled back. The same canceled increase outside the exploit returns all 1,000 DAI to the trader.
+
+**Provenance.** Pashov Audit Group's recommendation for H-04: add
+`values.counterTradeCollateralToReturn` to the collateral `handleCanceled` sends back. The report
+lists a fixes review commit (`6af8860`) in `GainsNetwork-org/gTrade-contracts`, but that repository
+is not public, so the change Gains Network shipped could not be checked. The patch applies the
+recommendation on the refund line of this PoC's model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol](patch/src/test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol);
+[test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade_patch.sol](test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_counter_trade_cancel_keeps_400` (control, original code) | PASS: refund 600e18, book holds 400e18; control book refunds 1,000e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `refunded only 600`; both books hold 0 DAI; a canceled 1,000 DAI increase refunds 1,000e18 |
+| `test_patched_cancelRefundsReducedPlusSetAside` (functionality) | PASS: a cancel with nothing set aside refunds `collateralAmount` (500e18); 600 + 400 set aside refunds 1,000e18; the control flag gives the same result |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the refund line that now adds the 400 DAI
+set aside by the skew cap.
+
 ## PoC
 
 ```bash

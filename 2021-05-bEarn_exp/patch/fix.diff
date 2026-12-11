@@ -1,0 +1,15 @@
+--- a/BvaultsStrategy.sol
++++ b/BvaultsStrategy.sol
+@@ -1126,8 +1126,10 @@
+         require(_wantAmt > 0, "BvaultsStrategy: !_wantAmt");
+ 
+         if (isAutoComp && !strategyStopped) {
+-            IFairLaunch(farmContractAddress).withdraw(address(this), pid, _wantAmt);
+-            IVault(vaultContractAddress).withdraw(_wantAmt);
++            uint256 _totalToken = IVault(vaultContractAddress).totalToken();
++            uint256 _ibAmt = _wantAmt.mul(IERC20(vaultContractAddress).totalSupply()).add(_totalToken.sub(1)).div(_totalToken); // want -> ibToken shares, rounded up
++            IFairLaunch(farmContractAddress).withdraw(address(this), pid, _ibAmt);
++            IVault(vaultContractAddress).withdraw(_ibAmt);
+         }
+ 
+         uint256 wantAmt = IERC20(wantAddress).balanceOf(address(this));

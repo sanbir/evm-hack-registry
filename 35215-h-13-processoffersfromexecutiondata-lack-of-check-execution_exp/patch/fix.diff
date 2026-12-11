@@ -1,0 +1,31 @@
+--- a/test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol
++++ b/test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol
+@@ -160,12 +160,12 @@
+         require(recovered == signer && recovered != address(0), "sig");
+     }
+ 
+-    /// Audited _validateOfferExecution duration check, and nothing else on duration.
+-    function _validateOfferExecution(LoanOffer calldata offer, bytes calldata signature) private view {
++    /// _validateOfferExecution duration check as Gondi fixed it: the execution term must fit the signed term.
++    function _validateOfferExecution(LoanOffer calldata offer, uint256 _duration, bytes calldata signature) private view {
+         this.checkSignature(offer.lender, hashOffer(offer), signature);
+         require(block.timestamp <= offer.expirationTime, "offer expired");
+-        if (offer.duration == 0) {
+-            revert("zero duration");
++        if (offer.duration == 0 || _duration > offer.duration) { // FIX: execution duration <= signed duration
++            revert("invalid duration");
+         }
+         if (offer.aprBps == 0) {
+             revert("zero interest");
+@@ -174,9 +174,9 @@
+     }
+ 
+     function emitLoan(LoanOffer calldata offer, uint256 executionDuration, bytes calldata signature) external {
+-        _validateOfferExecution(offer, signature);
++        _validateOfferExecution(offer, executionDuration, signature);
+         uint256 amount = offer.principalAmount;
+-        // @> VULN: executionDuration is not required to be <= offer.duration
++        // executionDuration <= offer.duration was enforced by _validateOfferExecution above
+         uint256 booked = amount + getInterest(amount, offer.aprBps, executionDuration);
+         // FIX: require(executionDuration <= offer.duration) before this interest is booked.
+ 

@@ -80,6 +80,57 @@ flowchart TD
 
 Approve the full budget, and pass `sellAmount * FEE_DENOMINATOR / (FEE_DENOMINATOR + feeNumerator)` as the auctioned amount. The fee-inclusive pull then fits in the allowance.
 
+## Fix
+
+**Auction the sell amount net of the EasyAuction fee.** `GnosisTrade.init` still approves the
+full `sellAmount`, but passes `sellAmount * FEE_DENOMINATOR / (FEE_DENOMINATOR + feeNumerator)`
+to `initiateAuction`. Only that one line changes; storage layout, interface and line numbers
+stay the same. This is the fix Reserve shipped: from release 1.0.0 its `GnosisTrade.init`
+downsizes the auctioned amount for the fee ([GnosisTrade.sol at 1.0.0](https://github.com/reserve-protocol/protocol/blob/1.0.0/contracts/plugins/trading/GnosisTrade.sol#L110-L118)).
+
+```diff
+     function init(uint256 sellAmount) external {
+         sell.approve(address(gnosis), sellAmount);
+-        try gnosis.initiateAuction(sell, sellAmount) returns (uint256 id) {
++        try gnosis.initiateAuction(sell, sellAmount * gnosis.FEE_DENOMINATOR() / (gnosis.FEE_DENOMINATOR() + gnosis.feeNumerator())) returns (uint256 id) {
+             auctionId = id;
+             started = true;
+         } catch {
+```
+
+**Why it stops the exploit.** The auction failed because EasyAuction pulls the auctioned amount
+plus its fee, `10100 * 101 / 100 = 10201`, against a 10100 allowance. With the fix the trade
+auctions `10100 * 100 / 101 = 10000`, and the fee-inclusive pull is `10000 * 101 / 100 = 10100`,
+exactly the allowance. `transferFrom` succeeds, the auction id becomes 1 and all 10100 collateral
+moves to the auction. The floor division keeps the pull at or below the allowance for budgets
+that do not divide evenly (20000 auctions 19801 and pulls 19999). The PoC's `run()` checks that
+the auction did not start, so on the patched code it reverts with `auction started`.
+
+**Provenance.** Trail of Bits' short-term recommendation was to approve `sellAmount` and auction
+`sellAmount` divided by one plus the fee. Reserve implemented that in `GnosisTrade.init` with
+`_divrnd(req.sellAmount * FEE_DENOMINATOR, FEE_DENOMINATOR + gnosis.feeNumerator(), FLOOR)` and
+still does on `master`. The patch uses the same floor division with the PoC's 1 percent fee.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol](patch/src/test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol);
+[test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re_patch.sol](test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_auction_reverts_and_collateral_stays` (control, original code) | PASS: auction id 0, 10100 collateral stays in the trade, bids 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `auction started`; the same `init(10100)` opens auction 1, pulls 10100, leaves 0 in the trade |
+| `test_patched_auctionStartsAndBidderPays` (functionality) | PASS: auction 1 holds the 10100, allowance fully used, a bidder pays 5000 |
+| `test_patched_roundingStaysWithinAllowance` (functionality) | PASS: budget 20000 auctions 19801, pull 19999, auction starts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed trade. "Go to the fix" stops on the `initiateAuction` call that now
+auctions 10000.
+
 ## How to reproduce
 
 ```bash

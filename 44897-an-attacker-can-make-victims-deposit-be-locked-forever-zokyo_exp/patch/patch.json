@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit and lock the depositor, not the receiver",
+  "summary": "`deposit` now adds the amount to `assets[msg.sender]` and sets `userTimelock[msg.sender]`, ignoring `receiver`, as Vaultka did in its Water vault. A deposit can only move the caller's own unlock, so a 1-unit deposit naming the victim leaves the victim's matured timelock alone.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Vaultka-Project/SakeV2-public-contracts/blob/main/contracts/Water.sol#L181-L201",
+    "note": "Zokyo recommended removing deposits for others. Vaultka's fix (Zokyo cites commit 7d32cf5, which is not public) kept the `_receiver` parameter but credits and locks msg.sender: `_deposit(_msgSender(), msg.sender, ...)` and `userTimelock[msg.sender] = block.timestamp + lockTime`, as in Vaultka's public SakeV2 Water.sol and the verified Arbitrum Water implementations. The patch applies the same two-word change to the PoC's Water.deposit; `receiver` stays in the signature (unused), so the interface and the storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol",
+      "patched": "patch/src/test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol"
+    }
+  ],
+  "test": "test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock reset",
+    "label": "Reverts with lock reset: the victim's unlock stays at the current timestamp and their 1000 can be withdrawn"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 57,
+    "title": "Fix: only the depositor's unlock moves",
+    "text": "deposit(1, victim) now credits the 1 unit to the caller and sets userTimelock[msg.sender], the Exploit's own timelock, to now plus 30 days. The victim's timelock is not written and stays at the current timestamp, so their withdraw of 1000 is still allowed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: the vault holds the victim's 1000",
+      "text": "run() starts exactly as before. The earlier deposit has matured; this block is the moment the victim can withdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The mature unlock is recorded",
+      "text": "userTimelock is block.timestamp, and assets are 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The attacker approves 1",
+      "text": "The griefing deposit is still a single unit, paid by the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "deposit(1, victim)",
+      "text": "Same call as before: the receiver argument is the victim."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 57,
+      "title": "Fix: the caller's unlock moves, not the victim's",
+      "text": "The patched deposit ignores receiver. The 1 unit is credited to the Exploit and userTimelock[msg.sender] is set to now plus 30 days. The victim's timelock is untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The victim's lock was not reset",
+      "text": "run() requires the victim's timelock to be block.timestamp + 30 days. It is still block.timestamp, so the check fails with lock reset and the whole run is rolled back. The victim can withdraw their 1000."
+    }
+  ]
+}

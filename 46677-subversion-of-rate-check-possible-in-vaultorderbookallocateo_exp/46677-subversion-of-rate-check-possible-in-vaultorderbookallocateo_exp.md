@@ -69,6 +69,57 @@ flowchart TD
 
 The LP loses 1,000 BASE. None of the requested REAL is delivered. The control, which credits the campaign's own token, reverts with `OrderConditionsNotMet` and leaves the deposit in the LP.
 
+## Fix
+
+**Credit each campaign's rate to the campaign's own reward token.** In `allocateOrder` the rate of
+`campaignIds[i]` is now added to `tokenToRate[campaignToToken(campaignIds[i])]`, the token that
+campaign actually pays, instead of to `tokenToRate[tokensRequested[i]]`. Nothing else changes:
+same storage, same interface, same rate check. This is the fix Royco shipped
+([commit f455475d](https://github.com/roycoprotocol/royco-iam/commit/f455475d32eb11cbddc090dd11d48a5f943dcad9),
+"Assign to correct cache key").
+
+```diff
+         for (uint256 i = 0; i < campaignIds.length; ++i) {
+             // Ensure that the LP could deposit quantity base tokens into the vault and still receive the desired reward rate,
+             uint256 rate = IVault(order.targetVault).previewRateAfterDeposit(campaignIds[i], quantity);
+-            tokenToRate[order.tokensRequested[i]] += rate; // @> VULN: index i walks campaignIds but the cache key is tokensRequested[i]
+-            // FIX: tokenToRate[IVault(order.targetVault).campaignToToken(campaignIds[i])] += rate;
++            tokenToRate[IVault(order.targetVault).campaignToToken(campaignIds[i])] += rate; // FIX: credit the campaign's own reward token
++            // (was tokenToRate[order.tokensRequested[i]], keyed by the campaign loop index; Royco commit f455475d)
+         }
+```
+
+**Why it stops the exploit.** The attack relies on the dummy campaign's rate of 1,000 landing on
+the REAL key. With the fix the vault reports DUMMY as that campaign's token, so the 1,000 is
+credited to `tokenToRate[DUMMY]`. `tokenToRate[REAL]` stays 0, the check `100 > 0` is true, and
+`allocateOrder` reverts with `OrderConditionsNotMet` before `transferFrom`. The LP keeps its
+1,000 BASE and the allocator receives nothing. Campaigns also no longer have to be passed in the
+same order as `tokensRequested`.
+
+**Provenance.** Cantina's recommendation (Kurt Barry) was this exact line, and Royco applied it
+unchanged in commit f455475d. In this PoC `IVault.campaignToToken` already returns an `address`,
+so the `address(...)` cast of the original is not needed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol](patch/src/test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol);
+[test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo_patch.sol](test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_dummy_campaign_takes_lp_deposit` (control, original code) | PASS: the allocator takes the LP's 1,000 BASE, the LP gets 0 REAL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `OrderConditionsNotMet`; with the deposit funded beforehand the LP keeps 1,000 BASE and its approval, the allocator gets 0, `tokenToRate[REAL]` stays 0 |
+| `test_patched_honestFillStillWorks` (functionality) | PASS: a REAL campaign paying 150 fills a request for 100 REAL; 1,000 BASE move to the allocator |
+| `test_patched_campaignOrderIndependent` (functionality) | PASS: two requested tokens filled with campaigns passed in reverse order; a REAL campaign paying 99 against a request for 100 still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed order book. "Go to the fix" stops on the line that now credits the
+dummy rate to the dummy token.
+
 ## How to reproduce
 
 ```bash

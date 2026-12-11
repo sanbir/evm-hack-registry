@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Express taxCut in basis points and take it as a share, not a divisor",
+  "summary": "NukeFund and EntityForging compute the dev's cut as `(amount * taxCut) / BPS` with `BPS = 10_000`, the default `taxCut` becomes 1000 (10%), and `setTaxCut` rejects values above `BPS`. The cut now grows with `taxCut` and equals exactly the configured share, so re-tuning it can no longer invert it into a 20% take.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/NukeFund/NukeFund.sol",
+    "note": "The finding (Code4rena 2024-07 TraitForge #221, sponsor-confirmed) recommends a basis-point system. TraitForge's post-audit code (traitforge-contracts, first commit 790fa26) ships exactly that in NukeFund.sol and EntityForging.sol: BPS = 10_000, taxCut = 1000, (amount * taxCut) / BPS and require(_taxCut <= BPS, \"Tax cut cannot exceed 100%\"). The recommendation's own sample sets the default taxCut to 10_000 (100%, not 10%) and writes the EntityForging line as devShare = (msg.value * taxCut) / BPS; the patch follows the shipped code (default 1000) and keeps the PoC's devFee/forgingFee names. The PoC's onlyOwner-free setters are left as they were."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol",
+      "patched": "patch/src/test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol"
+    }
+  ],
+  "test": "test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no harm: nuke dev share not inflated",
+    "label": "Reverts with \"no harm: nuke dev share not inflated\": the dev's cut is 5 bps (0.0005 ETH per 1 ETH), not 20%, so the dev collects nothing"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 67,
+    "title": "Fix: the dev's share is taxCut basis points of the deposit",
+    "text": "devShare = (msg.value * taxCut) / BPS. With taxCut = 5 that is 1 ETH * 5 / 10_000 = 0.0005 ETH, and the fund books the other 0.9995 ETH. The cut rises with taxCut instead of falling, so whatever the owner sets is the share the dev gets: 500 is 5%, 1000 is 10%."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same run: the owner sets taxCut = 5",
+      "text": "run() starts as before. setTaxCut(5) passes the new bound (5 <= 10_000). In the patched contracts taxCut is in basis points, so 5 now means 0.05%."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "A user's 1 ETH flows into NukeFund",
+      "text": "The same 1 ETH deposit reaches NukeFund.receive()."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 67,
+      "title": "Fix: devShare is 0.0005 ETH, not 0.2 ETH",
+      "text": "devShare = (1 ETH * 5) / 10_000 = 0.0005 ETH. The vulnerable 1 ETH / 5 = 0.2 ETH (20%) is gone; the fund books 0.9995 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "A 1 ETH forge payment flows into EntityForging",
+      "text": "The same forgeWithListed call with a 1 ETH forging fee."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 94,
+      "title": "Same fix in EntityForging",
+      "text": "devFee = (1 ETH * 5) / 10_000 = 0.0005 ETH; the lister gets 0.9995 ETH instead of 0.8 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The inflated cut never appears",
+      "text": "The run requires the dev's NukeFund share to exceed the intended 5% (0.05 ETH). It is 0.0005 ETH, so the require reverts with \"no harm: nuke dev share not inflated\" and the whole run is rolled back: the dev collects nothing, the caller keeps its 2 ETH."
+    }
+  ]
+}

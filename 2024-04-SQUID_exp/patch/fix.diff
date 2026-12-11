@@ -1,0 +1,11 @@
+--- a/contracts/SquidV1toSquidV2TokenSwap.sol
++++ b/contracts/SquidV1toSquidV2TokenSwap.sol
+@@ -149,7 +149,7 @@
+         emit Swap(msg.sender, amount, totalSwapped);
+     }
+ 
+-    function sellSwappedTokens(uint256 sellOption) external nonReentrant lock {
++    function sellSwappedTokens(uint256 sellOption) external onlyOwner nonReentrant lock {
+         require(swapEnabled, "Swap is not enabled yet");
+         uint256 sellAmount;
+         // uint256 sellAmount = totalSwappedToSell > 500000 ether ? 500000 ether : totalSwappedToSell;

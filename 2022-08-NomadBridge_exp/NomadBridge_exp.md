@@ -305,6 +305,74 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Never treat the zero root as an acceptable root.** `acceptableRoot()` now returns false for
+`LEGACY_STATUS_NONE` (`0x00…0`), the value `messages[leaf]` holds for every message that was never
+proven, and `initialize()` pre-approves the committed root only when it is non-zero. This is the
+fix Nomad shipped ([monorepo commit `0e02cc1`](https://github.com/nomad-xyz/monorepo/commit/0e02cc1f09d16f809f5d2d8f05abbeea6d1af04e),
+PR #441 "fix: zero root is not acceptableRoot"), applied verbatim to the verified Replica logic
+source. Nothing else changes: same storage layout, same interface.
+
+```diff
+         remoteDomain = _remoteDomain;
+         committedRoot = _committedRoot;
+         // pre-approve the committed root.
+-        confirmAt[_committedRoot] = 1;
++        if (_committedRoot != bytes32(0)) confirmAt[_committedRoot] = 1;
+         _setOptimisticTimeout(_optimisticSeconds);
+     }
+ ...
+         // this is backwards-compatibility for messages proven/processed
+         // under previous versions
+         if (_root == LEGACY_STATUS_PROVEN) return true;
+-        if (_root == LEGACY_STATUS_PROCESSED) return false;
++        if (_root == LEGACY_STATUS_PROCESSED || _root == LEGACY_STATUS_NONE)
++            return false;
+ 
+         uint256 _time = confirmAt[_root];
+         if (_time == 0) {
+```
+
+**Why it stops the exploit.** The forged message was never proven, so `process()` evaluates
+`acceptableRoot(messages[hash])` = `acceptableRoot(0x00…0)`. On the original code that reached
+`confirmAt[0x00…0]`, which the bad re-initialization had set to 1, and returned true. The patched
+`acceptableRoot()` rejects `0x00…0` before it reads `confirmAt`, so `process()` reverts with
+`!proven` before the message is marked processed or `BridgeRouter.handle()` is called. This holds
+on the live state, where `confirmAt[0x00…0]` is still 1: the `acceptableRoot()` change is what
+blocks the replay, and the `initialize()` change keeps a fresh deployment from writing that entry
+in the first place. In the replay the attacker gets 0 WBTC instead of 100 and the BridgeRouter
+keeps its 1,028.25072399 WBTC.
+
+**Provenance.** Nomad's own fix commit (above), merged on 4 September 2022 ahead of the
+relaunch. It matches remediation item 1 above; for item 2 Nomad did not make `initialize()`
+revert on a zero root, it skips the pre-approval instead.
+
+**Verified with Foundry.** The patched source
+([patch/src/packages/contracts-core/contracts/Replica.sol](patch/src/packages/contracts-core/contracts/Replica.sol))
+compiles with the on-chain contract's exact settings (solc 0.7.6; the original source reproduces
+the deployed bytecode) and is etched over the Replica logic contract `0xB923…7bd8` that the
+Replica proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xb92336759618f55bd0f8313bd843604592e27bd8.hex)).
+[test/NomadBridge_patch.sol](test/NomadBridge_patch.sol) runs the PoC's message against both
+versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2022-08-NomadBridge_exp --match-path test/NomadBridge_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedMessageDrainsBridge` (control, original code) | PASS: the never-proven message is processed; attacker receives 100 WBTC, BridgeRouter loses 100 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `process()` reverts with `!proven` while `confirmAt[0x00…0]` is still 1; attacker 0 WBTC, BridgeRouter keeps 1,028.25072399 WBTC, message not marked processed |
+| `test_patched_provenMessageStillProcessed` (functionality) | PASS: a leaf proven against a root confirmed by governance is processed and pays the recipient 100 WBTC; a replay of it reverts with `!proven` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Replica. "Go to the fix" stops on the new `return false` in
+`acceptableRoot()` for the zero root, just before `process()` reverts with `!proven`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile under `forge test`):

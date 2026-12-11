@@ -1,0 +1,10 @@
+--- a/Binemon.sol
++++ b/Binemon.sol
+@@ -1212,6 +1212,7 @@
+     }
+ 
+     function sweepTokenForMarketing() public nonReentrant {
++        require(_msgSender() == owner() || _msgSender() == addressForMarketing, "Binemon: caller cannot sweep");
+         uint256 contractTokenBalance = balanceOf(address(this));
+         if (contractTokenBalance >= tokenForMarketing) {
+             swapTokensForEth(tokenForMarketing);

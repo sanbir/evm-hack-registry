@@ -52,6 +52,77 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 7. **L227** — Payout debits the empty USDC pool: _payout runs poolAmount[USDC] -= pnl = 0 - 500e18 against a pool that holds no USDC.
 8. **L235** — Underflow bricks the position: That subtraction underflows and reverts, so the PUT is permanently unexercisable and the holder's 500e18 payout is stranded.
 
+## Fix
+
+**Check a PUT against its own payout token's balance, not only the total stablecoin value.**
+`OperationalTreasury` now tracks the USD locked by open PUTs per payout token (`lockedPutUSD`,
+a new mapping appended after the existing state), and `_checkEnoughLiquidity` also requires
+`lockedPutUSD[buyToken] + sizeUSD` to fit in the pool's balance of `buyToken`. The original
+total-value check stays, nothing else changes, and the existing storage is not moved.
+
+```diff
+     uint256 public nextId;
+     mapping(uint256 => Position) public positions;
++    mapping(address => uint256) public lockedPutUSD; // FIX: USD locked by open PUTs, per payout token (appended state)
+ 
+-    function _checkEnoughLiquidity(Position memory pos, uint256 availableStable, uint256 lockedUSD) internal pure {
++    function _checkEnoughLiquidity(Position memory pos, uint256 availableStable, uint256 lockedUSD, uint256 availableBuyToken, uint256 lockedBuyToken) internal pure {
+         if (pos.opType == OptionType.CALL) {
+             // --- SNIPPED in the finding (CALL branch; not the vulnerable path) ---
+         } else if (pos.opType == OptionType.PUT) {
+-            if (lockedUSD + pos.sizeUSD > availableStable) { // @> VULN: gates on TOTAL stablecoin value, not on pos.buyToken's balance -> a USDC PUT opens while poolAmount[USDC]==0
++            if (lockedUSD + pos.sizeUSD > availableStable) { // total stablecoin value: kept, but on its own it ignores which token pays out
+                 revert NotEnoughLiquidityPut(pos.sizeUSD, availableStable, lockedUSD);
+             }
++            if (lockedBuyToken + pos.sizeUSD > availableBuyToken) { // FIX: the payout token alone must cover every PUT that pays out in it
++                revert NotEnoughLiquidityPut(pos.sizeUSD, availableBuyToken, lockedBuyToken);
++            }
+         }
+     }
+ 
+-        _checkEnoughLiquidity(pos, availableStable, strg.ledger.state.lockedUSD);
++        _checkEnoughLiquidity(pos, availableStable, strg.ledger.state.lockedUSD, (strg.ledger.state.poolAmount[buyToken] * assetPrice[buyToken]) / 1e8, lockedPutUSD[buyToken]);
+ 
+         strg.ledger.state.lockedUSD += sizeUSD;
++        lockedPutUSD[buyToken] += sizeUSD; // FIX: lock the notional against the payout token too
+```
+
+**Why it stops the exploit.** The attack opens a USDC PUT of 3500e18 while the pool holds 0 USDC
+and 3500 USDXL. The total-value check still passes (0 + 3500e18 is not above 3500e18), but the new
+check compares 0 + 3500e18 with the pool's USDC value of 0, so `openPut` reverts
+`NotEnoughLiquidityPut(3500e18, 0, 0)`. No position exists, so there is no later exercise whose
+`poolAmount[USDC] -= pnl` underflows, and no 500e18 payout is stranded. PUTs whose payout token is
+in the pool open and pay out as before.
+
+**Provenance.** Pashov Audit Group's recommendation for this finding: track per-`buyToken` locked
+amounts and validate them against the individual balances, both when a PUT is opened and in the
+withdrawal-impact check. The report lists a fixes-review commit (`a4430e7` in
+`Hyperhyperfi/protocol`), but that repository is not public, so the shipped change could not be
+compared. The patch implements the open-side check. The reproduction has no LP withdrawal path
+(the report's Scenario 2), so the matching withdrawal check has nothing to attach to here. Like
+`lockedUSD` in this reduction, the new per-token lock is not released on exercise.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol](patch/src/test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol);
+[test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis_patch.sol](test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_putUnexercisable_strandsPayout` (control, original code) | PASS: USDC PUT opens with 0 USDC in the pool, exercise reverts, 500e18 payout stranded |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `NotEnoughLiquidityPut(3500e18, 0, 0)`; no PUT opened, `lockedUSD` 0, nothing stranded |
+| `test_patched_fundedPutOpensAndPaysOut` (functionality) | PASS: with 3500 USDC in the pool the PUT opens and the exercise pays the holder 500 USDC |
+| `test_patched_putLimitIsPerPayoutToken` (functionality) | PASS: in the attack's pool (0 USDC, 3500 USDXL) USDXL PUTs open up to 3500e18 and the next one is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed treasury. "Go to the fix" stops on the new per-token check in
+`_checkEnoughLiquidity`, just before `openPut` reverts.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

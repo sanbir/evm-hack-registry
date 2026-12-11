@@ -1,0 +1,68 @@
+--- a/test/45408-cancelling-bytes320-allows-timelock-takeover-spearbit-none-c.sol
++++ b/test/45408-cancelling-bytes320-allows-timelock-takeover-spearbit-none-c.sol
+@@ -56,7 +56,7 @@
+     uint256 public constant EXECUTOR_ROLE = 2;
+     uint256 public constant CANCELLER_ROLE = 3;
+ 
+-    /// @dev Slot of operation `id` is `xor(shl(72, id), _TIMELOCK_SLOT)`.
++    /// @dev Slot of operation `id` is `keccak256(id || bytes9(_TIMELOCK_SLOT))`.
+     /// The slot itself stores `not(minDelay)`.
+     uint256 private constant _TIMELOCK_SLOT = 0x477f2812565c76a73f;
+ 
+@@ -109,9 +109,11 @@
+     }
+ 
+     function cancel(bytes32 id) public virtual onlyRole(CANCELLER_ROLE) {
+-        // @> VULN: bytes32(0) selects _TIMELOCK_SLOT; this block sstores 0 over the min-delay word
++        // FIX (Solady PR 1231): the slot is a hash of the id, so no id can select _TIMELOCK_SLOT
+         assembly {
+-            let s := xor(shl(72, id), _TIMELOCK_SLOT) // Operation slot.
++            mstore(0x09, _TIMELOCK_SLOT)
++            mstore(0x00, id)
++            let s := keccak256(0x00, 0x29) // Operation slot.
+             let p := sload(s)
+             if or(and(1, p), iszero(p)) {
+                 mstore(0x00, 0xd639b0bf) // `TimelockInvalidOperation(bytes32,uint256)`.
+@@ -119,8 +121,7 @@
+                 mstore(0x40, 6) // `(1 << OperationState.Waiting) | (1 << OperationState.Ready)`
+                 revert(0x1c, 0x44)
+             }
+-            sstore(s, 0) // Clears the operation's storage slot. bytes32(0) clears _TIMELOCK_SLOT.
+-            // FIX: s := keccak256(abi.encodePacked(id, bytes9(_TIMELOCK_SLOT)))
++            sstore(s, 0) // Clears the operation's storage slot.
+             log2(0x00, 0x00, _CANCELLED_EVENT_SIGNATURE, id)
+         }
+     }
+@@ -171,7 +172,9 @@
+         id = keccak256(abi.encode(target, to, amount));
+         uint256 ready = block.timestamp + delay;
+         assembly {
+-            let s := xor(shl(72, id), _TIMELOCK_SLOT)
++            mstore(0x09, _TIMELOCK_SLOT)
++            mstore(0x00, id)
++            let s := keccak256(0x00, 0x29)
+             if sload(s) { revert(0, 0) }
+             sstore(s, shl(1, ready))
+         }
+@@ -181,7 +184,9 @@
+     function execute(bytes32 id) external onlyRole(EXECUTOR_ROLE) {
+         Op memory op = ops[id];
+         assembly {
+-            let s := xor(shl(72, id), _TIMELOCK_SLOT)
++            mstore(0x09, _TIMELOCK_SLOT)
++            mstore(0x00, id)
++            let s := keccak256(0x00, 0x29)
+             let p := sload(s)
+             if or(or(and(1, p), iszero(p)), lt(timestamp(), shr(1, p))) {
+                 revert(0, 0)
+@@ -189,7 +194,9 @@
+         }
+         Treasury(op.target).pay(op.to, op.amount);
+         assembly {
+-            let s := xor(shl(72, id), _TIMELOCK_SLOT)
++            mstore(0x09, _TIMELOCK_SLOT)
++            mstore(0x00, id)
++            let s := keccak256(0x00, 0x29)
+             let p := sload(s)
+             sstore(s, or(1, p))
+         }

@@ -85,6 +85,97 @@ The liquidity provider cannot withdraw 1000 underlying. The tokens are not paid 
 
 Add an unlock for options whose payoff is 0 or whose exercise window has passed, and call it from a permissionless settle path. Do not leave `lockedToken` decreasable only from `exerciseOrLiquidate`.
 
+## Fix
+
+**Settle worthless or expired options and unlock their collateral.** `exerciseOrLiquidate` no
+longer returns 0 when `isPayoffAvailable` is false: from maturity on, a worthless or expired option
+is settled. The pool records each writer's call collateral in `lockedTokenOf` (a mapping appended
+after the last state variable), and the new `_unlockLiquidity` is the counterpart of
+`_lockLiquidity`. Profitable exercise inside the window is unchanged apart from clearing the
+exerciser's record. No existing variable is moved and no function signature changes.
+
+```diff
+     uint256 public lockedUsd;
++    mapping(address => uint256) public lockedTokenOf; // FIX: call collateral locked per writer (appended)
+ 
+     function openCall(uint256 sizeUa) external {
+         token.transferFrom(msg.sender, address(this), sizeUa);
++        lockedTokenOf[msg.sender] = lockedTokenOf[msg.sender] + sizeUa; // FIX: record whose collateral it is
+         _lockLiquidity(CALL, sizeUa);
+     }
+ 
+     function _lockLiquidity(uint8 opType, uint256 size) internal {
+         if (opType == CALL) {
+-            // @> VULN: locked underlying has no unlock when payoff is 0 or the window is missed.
++            // FIX: this lock is now paired with _unlockLiquidity (exercise or settle).
+             lockedToken = lockedToken + size;
+ 
+     function exerciseOrLiquidate(uint256 payoff) external returns (uint256 released) {
+         if (!isPayoffAvailable(payoff)) {
+-            return 0;
++            // FIX: an option that is worthless at maturity, or past its window, is settled:
++            // its collateral is unlocked and returned to the writer instead of staying locked.
++            if (block.timestamp < maturity) return 0;
++            uint256 back = lockedTokenOf[msg.sender];
++            lockedTokenOf[msg.sender] = 0;
++            _unlockLiquidity(CALL, back);
++            token.transfer(msg.sender, back);
++            return back;
+         }
+         uint256 out = lockedToken;
+         lockedToken = 0;
++        lockedTokenOf[msg.sender] = 0; // FIX: the exerciser's lock record goes with the unlock
+         token.transfer(msg.sender, out);
+         return out;
+     }
++
++    /// FIX: the unlock that _lockLiquidity was missing.
++    function _unlockLiquidity(uint8 opType, uint256 size) internal {
++        if (opType == CALL) {
++            lockedToken = lockedToken - size;
++        } else if (opType == PUT) {
++            lockedUsd = lockedUsd - size;
++        }
++    }
+```
+
+**Why it stops the exploit.** The harm is the failed exit: a worthless call inside the window gets
+0 back from `exerciseOrLiquidate(0)` and its 1000 underlying stay locked. With the fix the same call
+settles the option at maturity, `lockedToken` drops from 1000 to 0 and the 1000 go back to the
+depositor. The run's check that nothing was released (`require(released == 0)`) reverts with
+`withdraw succeeded` and the whole run is rolled back. Replaying the same steps without that check,
+`exerciseOrLiquidate(0)` returns 1000, the pool holds 0 and the depositor holds 1000.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: implement an unlock mechanism for
+options that expire worthless or are not exercised in the window. The report names a fixes-review
+commit in the Hyperhyperfi/protocol repository, but that repository is not public and the report
+gives no fix detail for this finding, so the code is ours. It follows the write-up's Remediation:
+the unlock sits on the existing permissionless exit rather than a new owner-only function. In this
+reduction the collateral belongs to the depositor who opened the call, so the settle returns it to
+that writer; in the real protocol the unlock only decreases `lockedToken`, which frees the pool's
+liquidity for LP withdrawals.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol](patch/src/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol);
+[test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti_patch.sol](test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_locks_tokens_with_no_withdraw` (control, original code) | PASS: 1000 locked, exercise releases 0, pool holds 1000, depositor 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw succeeded`; the same steps release 1000, `lockedToken` 0, pool 0, depositor 1000 |
+| `test_patched_settleReturnsOnlyOwnCollateral` (functionality) | PASS: two writers (1000 and 500); each settle returns only the caller's own collateral, a second settle returns 0 |
+| `test_patched_expiredOptionIsSettled` (functionality) | PASS: a profitable option past its window settles and returns its 1000 |
+| `test_patched_exerciseAndPreMaturityUnchanged` (functionality) | PASS: nothing is released before maturity; a profitable exercise in the window still releases the 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops in `exerciseOrLiquidate`, where the
+worthless option is settled instead of returning 0.
+
 ## How to reproduce
 
 ```bash

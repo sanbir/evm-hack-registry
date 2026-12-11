@@ -1,0 +1,11 @@
+--- a/CoinToken.sol
++++ b/CoinToken.sol
+@@ -571,7 +571,7 @@
+         return _tCharityTotal;
+     }
+ 
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,,) = _getValues(tAmount);

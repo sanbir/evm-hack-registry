@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the flash loan with safeTransfer and require the vault to gain at least the fee",
+  "summary": "`flashLoanSimple` now moves the loan with `asset.safeTransfer(receiver, amount)`, which needs no allowance, instead of `safeTransferFrom(address(this), …)`, which needed `allowance[vault][vault]` and always reverted. The repayment check compares the balance delta with `fee` instead of `amount + fee`, because `balanceBefore` is read before the principal leaves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/abstract/As4626.sol",
+    "note": "Pashov (H-03) recommended replacing safeTransferFrom with safeTransfer. Astrolab's fixes-review commit f34c311 (named in the Pashov report) does that and also changes the repayment check from `< toRepay` to `< fee` and drops `toRepay`; with safeTransfer alone, the old check would still reject an honest repayment. The patch applies both lines of the shipped fix. The patched copy of Exploit.run() also gives the borrower the 1% fee (one added line, the same mint the run already makes for its control borrower): on the original code that line changes nothing, since the borrow reverts at transferFrom before the borrower pays, but without it no vault, fixed or not, could be repaid."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58100-h-03-flash-loan-not-working-due-to-transferfrom-issue-pashov.sol",
+      "patched": "patch/src/test/58100-h-03-flash-loan-not-working-due-to-transferfrom-issue-pashov.sol"
+    }
+  ],
+  "test": "test/58100-h-03-flash-loan-not-working-due-to-transferfrom-issue-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "borrow did not revert",
+    "label": "Reverts with borrow did not revert: the 250,000 USDC flash loan goes through and is repaid with the 2,500 USDC fee, so the run's check that the borrow failed fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 72,
+    "title": "Fix: the vault sends its own USDC with transfer",
+    "text": "flashLoanSimple calls asset.safeTransfer(receiver, amount), inlined to token.transfer(to, value). transfer debits the caller's own balance and reads no allowance, so the 250,000 USDC leaves the vault even though allowance[vault][vault] is still 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Same run: the vault is funded with 250,000 USDC",
+      "text": "run() starts as before. balanceOf(vault) becomes 250,000e6, and the vault has still never approved itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The borrower holds the 2,500 USDC fee",
+      "text": "The one added line of the patched run: the honest borrower is given the 1% fee, as the run already does for its control borrower. On the original code this changes nothing, because the borrow reverts before the borrower pays."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The borrower requests a 250,000 USDC flash loan",
+      "text": "flashLoanSimple(receiver, 250,000e6) is called on the patched vault. Cash and maxLoan cover it, and the fee is quoted at 250,000 * 100 / 10,000 = 2,500 USDC."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "Fix: the loan leaves with transfer",
+      "text": "The inlined safeTransfer calls USDC.transfer(receiver, 250,000e6). transfer debits the vault's own balance and reads no allowance, so the principal moves although allowance[vault][vault] is 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 47,
+      "occurrence": 5,
+      "title": "The borrower repays 252,500 USDC",
+      "text": "Inside executeOperation the borrower calls USDC.transfer(vault, amount + fee). USDC debits it 252,500e6: the 250,000 principal plus the 2,500 fee."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 129,
+      "title": "Fix: the repayment check accepts the fee",
+      "text": "balanceBefore was 250,000e6 and the vault now holds 252,500e6. The delta, 2,500e6, is not below the fee, so the loan completes. The old check against amount + fee would have reverted here."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "occurrence": 10,
+      "title": "The borrow did not fail, so the run reverts",
+      "text": "The control loan on the fixed vault runs as before. Then run() requires the first borrow to have reverted. It went through, so require(vulnReverted) reverts with borrow did not revert (via-IR attributes that revert to this line) and the whole run is rolled back."
+    }
+  ]
+}

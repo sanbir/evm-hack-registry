@@ -84,6 +84,56 @@ The liquidator receives the borrower's 100 COLL. The borrower is solvent if the 
 
 Call `_addToken(msg.sender, CE_ID)` in the same branch that mints ceTokens from a repay overpayment. `healthFactor` should then include that balance before a borrow or a liquidation is allowed.
 
+## Fix
+
+**List the ceToken id when repay mints ceTokens from an overpayment.** `Core.repay` calls
+`_addToken(msg.sender, CE_ID)` in the branch that mints ceTokens for the excess, the same call
+`deposit` makes for collateral. The call replaces the VULN comment line, so no line moves. The
+storage layout and the interface are unchanged.
+
+```diff
+         debt[msg.sender] = owed - pay;
+         uint256 excess = payment - pay;
+         if (excess != 0) {
+-            // @> VULN: ceTokens minted by repay are not pushed onto users[user]
++            _addToken(msg.sender, CE_ID); // FIX: list the ceToken id so healthFactor counts it
+             balance[msg.sender][CE_ID] += excess;
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs the 50 ceTokens from the 250 repay to stay off
+`users[user]`. With the fix the borrower's list holds id 1 (100 COLL) and id 2 (50 ceTokens). The
+run's check that the list length is still 1 reverts with `ceToken id was listed`, the whole run
+is rolled back, the liquidator holds 0 COLL and the borrower keeps 100 COLL. Rebuilding the same
+position on the patched `Core` (deposit 100, borrow 200, repay 250, borrow 120), `healthFactor`
+returns 150 collateral against 120 debt and `liquidate` reverts with `Healthy`.
+
+**Provenance.** Zokyo's recommendation for this finding
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md)):
+add the ceToken with `_addToken(...)` when `repay(...)` mints ceTokens. The report marks the
+finding Resolved but gives no fix commit, and no public Cedro source with the fix was found. The
+patch is the same change as the PoC's own `CoreFixed` control; there the call follows the balance
+update, here it precedes it, which makes no difference.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol](patch/src/test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol);
+[test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa_patch.sol](test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unlisted_cetokens_let_a_healthy_user_be_liquidated` (control, original code) | PASS: liquidator seizes 100 COLL; 50 ceTokens left unlisted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ceToken id was listed`; liquidator 0 COLL, borrower keeps 100; rebuilt position reads 150 vs 120 and `liquidate` reverts with `Healthy` |
+| `test_patched_repayListsCeTokenOnce` (functionality) | PASS: partial and exact repays clear debt and mint nothing; two overpayments mint 5 + 7 ceTokens and list `CE_ID` once (health 112); a 113 debt is still liquidated |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `_addToken` call in `repay`.
+
 ## How to reproduce
 
 ```bash

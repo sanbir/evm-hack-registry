@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Raise (1 - x) to the power, not x, in the ADL factor",
+  "summary": "`getAutoDeleverageFactor` now returns `(1 - unscaledDeleverageFactor)^z` instead of `unscaledDeleverageFactor^z`. The factor is 1 when the debt ratio reaches the ADL start threshold and falls to 0 at the end threshold, so a trader settling at the start of ADL is paid the full 100 USD profit instead of 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2025-01-zaros-part-2/s/797",
+    "note": "The CodeHawks finding (AuditVault #49978) recommends `UD60x18_UNIT.sub(unscaledDeleverageFactor).pow(autoDeleverageExponentZX18)`. Zaros' production repository is private and no public fix commit was found (the contest repo Cyfrin/2025-01-zaros-part-2 still has the x^z line). In this PoC `UD60x18_UNIT` is a plain uint256 constant, so the patch wraps it (`UD60x18.wrap(UD60x18_UNIT)`), the same expression the PoC's MarketFixed uses. Only that line changes (plus two comments); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol",
+      "patched": "patch/src/test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol"
+    }
+  ],
+  "test": "test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "factor",
+    "label": "Reverts with factor: the ADL factor at the start threshold is 1, not 0, so no profit is withheld and the market keeps 0 USD"
+  },
+  "fix": {
+    "contract": "0x0c2e20caca8ef0820859171fdde8ea32ee78b8c6",
+    "line": 175,
+    "title": "Fix: the profit is multiplied by a factor of 1",
+    "text": "getAutoDeleverageFactor now returns (1 - x)^z. At a debt ratio of 0.5, the ADL start threshold, x is (0.5 - 0.5) / (0.8 - 0.5) = 0, so the factor is (1 - 0)^1 = 1 and the payout is 100 * 1 = 100 USD. viaIR inlines the factor into settle, so this payout line is where the corrected factor takes effect."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Same run: settlement prices a 100 USD profit",
+      "text": "run() starts as before. Delegated credit is 1,000 USD and debt is 500 USD, so the debt ratio is 0.5, the ADL start threshold. The end threshold is 0.8 and the exponent is 1."
+    },
+    {
+      "contract": "0x0c2e20caca8ef0820859171fdde8ea32ee78b8c6",
+      "line": 170,
+      "title": "ADL is on (unchanged)",
+      "text": "isAutoDeleverageTriggered is true for a ratio greater than or equal to the start threshold. The trigger check is not part of the fix."
+    },
+    {
+      "contract": "0x0c2e20caca8ef0820859171fdde8ea32ee78b8c6",
+      "line": 175,
+      "title": "Fix: the profit is multiplied by 1",
+      "text": "x is (0.5 - 0.5) / (0.8 - 0.5) = 0. The patched factor is (1 - x)^z = (1 - 0)^1 = 1, so the payout is 100 * 1 = 100 USD instead of 0."
+    },
+    {
+      "contract": "0x0c2e20caca8ef0820859171fdde8ea32ee78b8c6",
+      "line": 177,
+      "title": "The market pulls the 100 USD profit",
+      "text": "The full PnL is transferred in from the settler, as before."
+    },
+    {
+      "contract": "0x0c2e20caca8ef0820859171fdde8ea32ee78b8c6",
+      "line": 178,
+      "title": "The trader is paid the full 100 USD",
+      "text": "payout is 100 USD, so the market transfers all of it to the trader. kept becomes 100 - 100 = 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "The zero factor never appears",
+      "text": "The run requires the stored factor to be 0. It is 1e18, so require(market.lastFactor() == 0) reverts with factor and the whole run is rolled back: the market holds 0 USD."
+    }
+  ]
+}

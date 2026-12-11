@@ -1,0 +1,58 @@
+--- a/test/58155-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol
++++ b/test/58155-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol
+@@ -102,13 +102,14 @@
+         if (srcRep != dstRep) {
+             if (srcRep != address(0)) {
+                 uint32 srcRepNum = numCheckpoints[srcRep];
+-                uint[] storage srcRepOld = srcRepNum > 0
++                uint[] memory srcRepOld = srcRepNum > 0 // FIX: snapshot the old list (it may be the slot rewritten below)
+                     ? checkpoints[srcRep][srcRepNum - 1].tokenIds
+                     : checkpoints[srcRep][0].tokenIds;
+                 uint32 nextSrcRepNum = _findWhatCheckpointToWrite(srcRep);
+                 uint[] storage srcRepNew = checkpoints[srcRep][nextSrcRepNum]
+                     .tokenIds;
+                 checkpoints[srcRep][nextSrcRepNum].timestamp = block.timestamp; // faithful: elided checkpoint ts write
++                delete checkpoints[srcRep][nextSrcRepNum].tokenIds; // FIX: rebuild the written checkpoint from scratch
+                 // All the same except what owner owns
+                 for (uint i = 0; i < srcRepOld.length; i++) {
+                     uint tId = srcRepOld[i];
+@@ -117,18 +118,19 @@
+                     }
+                 }
+ 
+-                numCheckpoints[srcRep] = srcRepNum + 1;
++                numCheckpoints[srcRep] = nextSrcRepNum + 1; // FIX: a reused checkpoint is not counted again
+             }
+ 
+             if (dstRep != address(0)) {
+                 uint32 dstRepNum = numCheckpoints[dstRep];
+-                uint[] storage dstRepOld = dstRepNum > 0
++                uint[] memory dstRepOld = dstRepNum > 0 // FIX: snapshot the old list (it may be the slot rewritten below)
+                     ? checkpoints[dstRep][dstRepNum - 1].tokenIds
+                     : checkpoints[dstRep][0].tokenIds;
+                 uint32 nextDstRepNum = _findWhatCheckpointToWrite(dstRep);
+                 uint[] storage dstRepNew = checkpoints[dstRep][nextDstRepNum]
+                     .tokenIds;
+                 checkpoints[dstRep][nextDstRepNum].timestamp = block.timestamp; // faithful: elided checkpoint ts write
++                delete checkpoints[dstRep][nextDstRepNum].tokenIds; // FIX: rebuild the written checkpoint from scratch
+                 uint ownerTokenCount = ownerToNFTokenCount[owner];
+                 require(
+                     dstRepOld.length + ownerTokenCount <= MAX_DELEGATES,
+@@ -137,7 +139,7 @@
+                 // All the same
+                 for (uint i = 0; i < dstRepOld.length; i++) {
+                     uint tId = dstRepOld[i];
+-                    dstRepNew.push(tId); // @> VULN: on a same-block move dstRepNew ALIASES dstRepOld (checkpoint reuse), so this pushes onto the array whose .length is re-read each iteration -> unbounded duplication of delegated tokenIds
++                    dstRepNew.push(tId); // fixed: dstRepOld is a memory snapshot and dstRepNew was cleared, so each old id is copied exactly once
+                 }
+                 // Plus all that's owned
+                 for (uint i = 0; i < ownerTokenCount; i++) {
+@@ -145,7 +147,7 @@
+                     dstRepNew.push(tId);
+                 }
+ 
+-                numCheckpoints[dstRep] = dstRepNum + 1;
++                numCheckpoints[dstRep] = nextDstRepNum + 1; // FIX: a reused checkpoint is not counted again
+             }
+         }
+     }

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the slice's own length instead of copying the word before it",
+  "summary": "`_release` now stores `data.length` in memory and copies only the bytes from `data.offset`, as Solady did in PR 1237. The word before the slice (the `amount` argument) is never read, so the encoded length is 32 and the 1000 ether amount cannot reach the transfer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Vectorized/solady/pull/1237",
+    "note": "Spearbit recommended writing `pointer.length` to memory instead of copying it together with the data; Solady shipped exactly that in PR 1237 (merge commit c312283), replacing `calldatacopy(add(m, 0xc0), sub(data.offset, 0x20), add(0x20, data.length))` in Lifebuoy and ERC1155 with `mstore(..., data.length)` plus `calldatacopy(..., data.offset, data.length)`. The patch applies the same two lines to this PoC's `_release`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol",
+      "patched": "patch/src/test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol"
+    }
+  ],
+  "test": "test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "taken",
+    "label": "Reverts with \"taken\": claim pays the slice length (32 wei), not 1000; the revert leaves all 1000 PAY in the vault"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 53,
+    "title": "Fix: the length is written from data.length",
+    "text": "The assembly block no longer copies from 32 bytes before the slice. `mstore(m, data.length)` writes the slice's real length, 32, and `calldatacopy` copies only the slice itself. The amount argument at byte 4, 1000 ether, is never read."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same attack: call claim with amount 1000",
+      "text": "run() is unchanged. The amount 1000 ether sits at byte 4 of calldata and the caller's address at byte 36."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 53,
+      "title": "Fix: the length is written from data.length",
+      "text": "The via-IR build runs _release's assembly block here, interleaved with claim(). Instead of copying the previous word, it stores data.length, 32, and copies the 32-byte slice after it. The amount word is not read."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 42,
+      "title": "The slice is still pointed at byte 36",
+      "text": "claim() builds the same crafted pointer: offset 36, length 32. The word before it is still the amount, but nothing reads it any more."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Only 32 wei is transferred",
+      "text": "The first word is now the real length, 32, and the recipient is still decoded from the slice. The transfer moves 32 wei, not 1000 PAY."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The attack reverts",
+      "text": "claim returned 32, so require(taken == 1000 ether) fails with \"taken\". The revert undoes the 32 wei transfer too; the vault keeps all 1000 PAY."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/contracts/token_stake/TokenStake.sol
++++ b/contracts/token_stake/TokenStake.sol
+@@ -629,7 +629,7 @@
+ 
+         StakeTokenPools memory stakeTokenPool = stakeTokenPools[_stakedUserToken.poolId];
+         address stakeToken = stakeTokenPool.stakeToken;
+-        uint256 withdrawTokenValue = usdToToken(stakeToken, _stakedUserToken.totalValueStakeUsd);
++        uint256 withdrawTokenValue = _stakedUserToken.totalValueStake;
+         require(IERC20(stakeToken).balanceOf(address(this)) >= withdrawTokenValue, "TS:E");
+         require(IERC20(stakeToken).transfer(_stakedUserToken.userAddress, withdrawTokenValue), "TS:U");
+ 

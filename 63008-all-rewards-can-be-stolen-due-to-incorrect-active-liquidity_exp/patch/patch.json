@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the down tick iterator inclusive of the start tick",
+  "summary": "zeroForOneCreditRewards now seeds the down iterator with `tick + 1`, as Sorella's `TickIteratorLib.reset` does after the fix, so a credit that starts exactly on boundary tick 20 crosses tick 20 and applies its `liquidityNet`. The attacker's JIT liquidity is counted in the growth denominator, so it earns only its pro-rata share instead of the whole pool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SorellaLabs/l2-angstrom/commit/c01b6c7f6649514a5966151e632a45ad46b1ca4b",
+    "note": "Sorella fixed the finding in commit c01b6c7 (verified by Cyfrin): TickIteratorLib.reset sets `self.currentTick = startTick + 1` so `_advanceToNextDown`, which searches strictly below currentTick, yields the start tick itself. The PoC's reduced model has no reset(); the same change is made where it seeds the iterator (`_advanceToNextDown(tick + 1)`), and the model's crossing guard `next < tick` becomes `next <= tick` so the now-yielded start tick is crossed. `_advanceToNextDown` itself is unchanged, as in the real fix. This matches Cyfrin's recommendation (seed reset() with currentTick + 1)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63008-all-rewards-can-be-stolen-due-to-incorrect-active-liquidity.sol",
+      "patched": "patch/src/test/63008-all-rewards-can-be-stolen-due-to-incorrect-active-liquidity.sol"
+    }
+  ],
+  "test": "test/63008-all-rewards-can-be-stolen-due-to-incorrect-active-liquidity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker out-earned honest LP",
+    "label": "Reverts with attacker out-earned honest LP: the JIT position earns 500 RWD, the same as the honest LP, so the PoC's own check fails and nothing is paid out"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 136,
+    "title": "Fix: the iterator is seeded with tick + 1",
+    "text": "zeroForOneCreditRewards calls _advanceToNextDown(tick + 1), as Sorella's fixed reset() does. The search for the next initialized tick strictly below 21 now finds the boundary tick 20 itself, instead of jumping to 10 and skipping the attacker's upper bound."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "Same attack: JIT liquidity on [10,20) at tick 20",
+      "text": "run() starts as before: the honest LP holds 1e18 on [0,50), 1000 RWD is funded, the tick is moved to the boundary 20 and the attacker adds L' = 1e18 on [10,20). At tick 20 that range is not active yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "Credit a 1000 RWD tax from the boundary",
+      "text": "zeroForOneCreditRewards(1000e18) runs while the current tick sits exactly on tick 20, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 136,
+      "title": "Fix: the iterator includes the start tick",
+      "text": "The iterator is seeded with tick + 1 = 21, so _advanceToNextDown returns 20, the boundary tick, instead of 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 156,
+      "title": "The boundary net is applied: L = 2e18",
+      "text": "Crossing tick 20 downward subtracts its liquidityNet of -1e18, so the attacker's 1e18 joins the honest 1e18. Active liquidity for the credit is 2e18 instead of 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 170,
+      "title": "Growth per unit of liquidity is 500",
+      "text": "growthDelta = 1000e18 * 1e18 / 2e18 = 500e18. In the vulnerable run the denominator was 0 and growth was 1e39."
+    },
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "The attacker claims only its share",
+      "text": "removeLiquidity and claimTo pay the attacker 500 RWD (1e18 x 500e18 / 1e18), not the 2000 RWD it took before. The honest LP's claim is also 500 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "The PoC's own check fails",
+      "text": "require(rewardsStolen > honestPending) sees 500 vs 500 and reverts. The whole run is rolled back: no RWD is minted to the attacker."
+    }
+  ]
+}

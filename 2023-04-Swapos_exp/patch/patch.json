@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Scale the reserve product in the K check by 10000**2, the same scale as the adjusted balances",
+  "summary": "`swap()` scales each fee-adjusted balance by `10000` (the 0.1% fee is `amountIn * 10` out of `10000`), so their product carries `10000**2`; the right-hand side of the `SwaposV2: K` check now uses `10000**2` instead of Uniswap's `1000**2`. Both sides are compared at the same scale again, so 10 wei of WETH can no longer buy 98% of the pool's SWP.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BeosinAlert/status/1647552192243728385",
+    "note": "Beosin's incident alert names the cause as a 'judgment error in the k-value' of the pair; CertiK's alert (https://twitter.com/CertiKAlert/status/1647530789947469825) reports the same exploit. No Swapos post-mortem, fix commit or patched redeploy was found (web search was unavailable in this session, so this rests on the alerts already cited by the write-up and on the verified pair source). The code fix is ours: the one-constant correction on the K-check line of the verified SwaposV2Pair, keeping the 0.1% fee the balance side encodes (remediation item 1, its 10 bps variant). The same correction is the one analysts give for the identical Uranium and Nimbus bugs. No storage, constructor or interface change; uint112 reserves squared times 1e8 stay below 2**252, so the larger constant cannot overflow."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f",
+      "chainId": 1,
+      "contractName": "SwaposV2Pair",
+      "files": [
+        "contracts/SwaposV2Pair.sol"
+      ]
+    }
+  ],
+  "test": "test/Swapos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SwaposV2: K",
+    "label": "Reverts with SwaposV2: K: the swap is refused, the pair keeps its 145,658.16 SWP and 133.39 WETH"
+  },
+  "fix": {
+    "contract": "0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f",
+    "file": "contracts/SwaposV2Pair.sol",
+    "line": 182,
+    "title": "Fix: reserves are scaled by 10000², the same as the balances",
+    "text": "The balance side is `(balance·10000 − in·10)` for each token, so its product carries 10000² = 10⁸. The reserve side now also carries `10000**2` instead of `1000**2` (10⁶). With 3,000 SWP left and only 10 wei of WETH paid in, the post-swap product is about 2% of the pre-swap one, so the check fails and `swap()` reverts with `SwaposV2: K`. The revert also undoes the optimistic transfer: the SWP never leaves the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: mint 3 WETH",
+      "text": "The exploit wraps 3 ETH into WETH, exactly as in the vulnerable run. Only 10 wei of it is meant to reach the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Donate 10 wei of WETH to the pair",
+      "text": "A 10 wei WETH transfer straight to the pair, so the next `swap()` sees `amount1In = 10`."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "Ask for 142,658.16 SWP",
+      "text": "`swap(142,658.16 SWP, 0, this, \"\")`: the same request that drained 97.9% of the SWP reserve against the unpatched pair."
+    },
+    {
+      "contract": "0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f",
+      "file": "contracts/SwaposV2Pair.sol",
+      "line": 170,
+      "title": "The pair still sends the SWP first",
+      "text": "The optimistic transfer is unchanged: the exploit briefly holds the 142,658.16 SWP. Whether it may keep it is decided by the K check."
+    },
+    {
+      "contract": "0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f",
+      "file": "contracts/SwaposV2Pair.sol",
+      "line": 177,
+      "title": "amount1In is the donated 10 wei",
+      "text": "No WETH was requested out, so the pair counts the 10 wei above `reserve1` as the input paid for the SWP."
+    },
+    {
+      "contract": "0x8ce2f9286f50fbe2464bfd881fab8effc8dc584f",
+      "file": "contracts/SwaposV2Pair.sol",
+      "line": 182,
+      "title": "Fix: the corrected K check reverts",
+      "text": "With the reserve product scaled by `10000**2`, the post-swap balance product is about 0.02 of the pre-swap one, not twice it. `swap()` reverts with `SwaposV2: K`, the transaction unwinds and the pool keeps its 145,658.16 SWP."
+    }
+  ]
+}

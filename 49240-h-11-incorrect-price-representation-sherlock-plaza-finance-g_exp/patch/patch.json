@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the Q64.96 TWAP price to an 18-decimal price before returning it",
+  "summary": "`latestRoundData()` now passes `getPriceX96FromSqrtPriceX96(...)` through the report's conversion `10**30 * Q96 / priceX96` and returns 3245959692053023671448 (about 3245.96 USDC per WETH) instead of the raw 2.44e37. A consumer that reads the answer as an 18-decimal Chainlink price values 1 wei of collateral at 3245 wei, not 24.408 tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-12-plaza-finance-judging/issues/1016",
+    "note": "Sherlock issue 1016 recommends converting priceX96 to an 18-decimal price with 10**(18 + decimals1 - decimals0) * Q96 / priceX96 (the Salty.IO approach); for the report's USDC(6)/WETH(18) pool that is the PoC's existing fairPrice18(). Plaza fixed the issue in Convexity-Research/plaza-evm PR #158, which is not public. A later public copy of plaza-evm (github.com/VagnerAndrei26/Scarab, src/BondOracleAdapter.sol) shows the shipped shape: latestRoundData returns getAdjustedPriceFromSqrtPriceX96, which converts out of Q96 into the liquidity token's decimals and reports them via decimals(). The PoC's vault is hard-wired to 18 decimals, so the patch uses the report's 18-decimal conversion; both remove the same root cause (the raw Q64.96 value in the answer slot). One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol",
+      "patched": "patch/src/test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol"
+    }
+  ],
+  "test": "test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "priceX96",
+    "label": "Reverts with priceX96: the answer is the 18-decimal 3245.96, not the raw Q64.96 value, so nothing is borrowed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 70,
+    "title": "Fix: the answer is converted to 18 decimals",
+    "text": "latestRoundData squares the report's sqrt to priceX96 = 24408239790603697707980053009065971527 as before, then returns fairPrice18(priceX96) = 10**30 * Q96 / priceX96 = 3245959692053023671448: about 3245.96 USDC per WETH with 18 decimals, the scale a Chainlink consumer expects."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: the oracle is read first",
+      "text": "run() starts exactly as before and calls latestRoundData on the adapter the vault uses."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 45,
+      "title": "The pool returns the same tick window",
+      "text": "tickCumulatives[1] is 12000000 over the 60 second twap, tick 200000, unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "The sqrt price is the report's",
+      "text": "sqrtPriceX96 is 1390618563380010078436460929963734, and squaring it over 2^96 still gives priceX96 = 2.4408e37."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "Fix: the answer is converted to 18 decimals",
+      "text": "The return now passes priceX96 through 10**30 * Q96 / priceX96. The answer is 3245959692053023671448, about 3245.96 USDC per WETH, instead of the raw Q64.96 number."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The mis-scaled answer never appears",
+      "text": "run() needs the raw priceX96 to fund and drain the vault. It got the 18-decimal price, so require(raw == priceX96) reverts with priceX96 before the vault is funded or borrowed from. At this answer, borrow(1) would pay 3245 wei."
+    }
+  ]
+}

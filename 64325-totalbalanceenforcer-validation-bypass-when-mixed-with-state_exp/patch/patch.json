@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count the pending TotalBalance enforcers and validate only on the last afterAllHook",
+  "summary": "`BalanceTracker` gets a `validationRemaining` counter: each `beforeAllHook` increments it, each `afterAllHook` decrements it and returns early while it is still above zero. The last enforcer sharing the key therefore validates the final balance, after any mid-chain payment, instead of finding a tracker that an earlier enforcer already deleted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/MetaMask/delegation-framework/pull/144/commits/906027ccb12dea6e0f32527bbff64f3b89c71881",
+    "note": "Cyfrin recommended a validationsRemaining countdown in BalanceTracker. MetaMask fixed it in PR 144: commit 906027c adds validationRemaining to ERC20TotalBalanceChangeEnforcer (increment in beforeAllHook, decrement in afterAllHook, return while > 0, then validate and delete). The merged PR also renamed the enforcers to *MultiOperationIncreaseBalanceEnforcer and dropped decrease limits; NativeTokenMultiOperationIncreaseBalanceEnforcer on main keeps the same counter. The patch adopts only the counter, in this PoC's reduced native-token enforcer; decrease limits stay as in the PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64325-totalbalanceenforcer-validation-bypass-when-mixed-with-state.sol",
+      "patched": "patch/src/test/64325-totalbalanceenforcer-validation-bypass-when-mixed-with-state.sol"
+    }
+  ],
+  "test": "test/64325-totalbalanceenforcer-validation-bypass-when-mixed-with-state_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TotalBalance: decrease exceeded",
+    "label": "Reverts with TotalBalance: decrease exceeded: Bob's 3 ETH payment is rolled back and Alice keeps her 10 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 49,
+    "occurrence": 2,
+    "title": "Fix: the last enforcer on the key validates",
+    "text": "Dave's afterAllHook decrements validationRemaining from 1 to 0, so it does not return early. It goes on to check Alice's final balance, which already includes Bob's 3 ETH payment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same attack: run the 3-enforcer chain",
+      "text": "run() funds Alice with 10 ETH and calls executeChain exactly as before: Alice TotalBalance (max 1 ETH decrease), Bob payment (3 ETH), Dave TotalBalance (max 0.5 ETH decrease), one shared tracker key."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 37,
+      "occurrence": 4,
+      "title": "Both caveats register on the key",
+      "text": "Each beforeAllHook adds its decrease limit and increments validationRemaining. After Dave's, the tracker holds balanceBefore 10 ETH, expectedDecrease 1.5 ETH and validationRemaining 2."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 49,
+      "occurrence": 1,
+      "title": "Alice's afterAllHook defers",
+      "text": "validationRemaining drops to 1: another enforcer on this key has yet to run, so Alice's hook returns without validating and without deleting the tracker. Bob's payment enforcer then moves 3 ETH out of Alice's account."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 49,
+      "occurrence": 2,
+      "title": "Dave's afterAllHook is the last one",
+      "text": "validationRemaining drops to 0, so this time the hook does not return early. In the vulnerable run it found a deleted tracker here and skipped the check."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 57,
+      "title": "The 3.3 ETH decrease is caught",
+      "text": "Alice's balance fell from 10 ETH to 6.7 ETH, a 3.3 ETH decrease against the 1.5 ETH the two caveats allow. The require reverts with TotalBalance: decrease exceeded, undoing the payment and the primary transfer."
+    }
+  ]
+}

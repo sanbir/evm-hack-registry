@@ -1,0 +1,29 @@
+--- a/test/49145-h-12-handlers-receive-cross-chain-callback-will-always-set-t.sol
++++ b/test/49145-h-12-handlers-receive-cross-chain-callback-will-always-set-t.sol
+@@ -51,13 +51,22 @@
+ 
+     function receive_cross_chain_callback(uint256 id, uint8 crossChainMsgStatus) external returns (bool) {
+         Created memory createdTx = created[id];
+-        if (mode == MODE_MINT_BURN) {
+-            token.transfer(sink, createdTx.amount);
++        if (crossChainMsgStatus == MSG_SUCCESS) { // FIX: burn and settle only when the destination succeeded
++            if (mode == MODE_MINT_BURN) {
++                token.transfer(sink, createdTx.amount);
++            }
++            created[id] = Created({amount: createdTx.amount, status: SETTLED});
+         }
+-        created[id] = Created({amount: createdTx.amount, status: SETTLED}); // @> VULN: crossChainMsgStatus is ignored, Failed still becomes SETTLED
+-        // FIX: if (crossChainMsgStatus != SUCCESS) { created[id].status = FAILED; return true; }
++        if (crossChainMsgStatus == MSG_FAILED) {
++            created[id].status = FAILED; // FIX: a failed destination marks the source tx FAILED; the escrow stays
++        }
+         return true;
+     }
++
++    // FIX: destination message status codes (1 = Failed, as the callback in the exploit passes) and the FAILED tx status
++    uint8 public constant MSG_FAILED = 1;
++    uint8 public constant MSG_SUCCESS = 2;
++    uint8 public constant FAILED = 3;
+ }
+ 
+ contract Exploit {

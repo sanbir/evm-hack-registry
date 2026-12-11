@@ -1,0 +1,12 @@
+--- a/test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol
++++ b/test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol
+@@ -78,7 +78,8 @@
+     }
+ 
+     function finishWithdraw(address to, uint256 amount) external {
+-        node.withdraw(to, amount); // @> VULN: creditedNodeETH is not decreased by amount
++        node.withdraw(to, amount);
++        creditedNodeETH -= amount; // FIX: the paid amount leaves the credited balance too
+     }
+ 
+     function startSnapshot() external returns (uint256 nodeBalanceWei) {

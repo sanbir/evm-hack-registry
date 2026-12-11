@@ -343,6 +343,99 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price the Curve LP from its virtual price, not from the pool's token balances.**
+`latestAnswer()` stops reading `balanceOf(curvePool)` and prices one tricrypto2 LP token as
+`3 * get_virtual_price() * cbrt(pUSDT * pBTC * pETH)`, the standard fair LP price for a 3-coin
+Curve crypto pool, using the same three Chainlink feeds. A small `_cbrt` helper (integer Newton
+cube root) is added. Nothing else changes: same storage layout (the now-unused token variables
+stay), same interface, same constants, same Yearn `pricePerShare()` step.
+
+```diff
+     function latestAnswer() public view returns (uint256) {
+-        uint256 crvPoolBtcVal = WBTC.balanceOf(address(CRV3CRYPTO)) * uint256(BTCFeed.latestAnswer()) * 1e2;
+-        uint256 crvPoolWethVal = WETH.balanceOf(address(CRV3CRYPTO)) * uint256(ETHFeed.latestAnswer()) / 1e8;
+-        uint256 crvPoolUsdtVal = USDT.balanceOf(address(CRV3CRYPTO)) * uint256(USDTFeed.latestAnswer()) * 1e4;
++        uint256 usdtPrice = uint256(USDTFeed.latestAnswer()) * 1e10;
++        uint256 btcPrice = uint256(BTCFeed.latestAnswer()) * 1e10;
++        uint256 ethPrice = uint256(ETHFeed.latestAnswer()) * 1e10;
+ 
+-        uint256 crvLPTokenPrice = (crvPoolBtcVal + crvPoolWethVal + crvPoolUsdtVal) * 1e18 / crv3CryptoLPToken.totalSupply();
++        uint256 crvLPTokenPrice = 3 * CRV3CRYPTO.get_virtual_price() * _cbrt(usdtPrice * btcPrice * ethPrice) / 1e18;
+ 
+         return (crvLPTokenPrice * vault.pricePerShare()) / 1e18;
+     }
+ 
+     function decimals() public pure returns (uint8) {
+         return 18;
+     }
++
++    // Fair LP pricing for a 3-coin Curve crypto pool: 3 * virtual_price * cbrt(pUSDT * pBTC * pETH).
++    // virtual_price follows the pool invariant D, which a swap does not move (only fees raise it),
++    // so pushing tokens through the pool cannot inflate the price the way balanceOf() could.
++    // Integer cube root: Newton's method from an overestimate, rounds down.
++    function _cbrt(uint256 x) internal pure returns (uint256 z) {
++        if (x == 0) return 0;
++        uint256 bits;
++        for (uint256 t = x; t > 0; t >>= 1) bits++;
++        z = uint256(1) << (bits / 3 + 1);
++        while (true) {
++            uint256 next = (2 * z + x / (z * z)) / 3;
++            if (next >= z) return z;
++            z = next;
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack's 2,677.5 WBTC → 75.4M USDT swap rewrites the pool's
+balances, but not its invariant `D`: `get_virtual_price()` only rises by the swap fee. In the
+forge test the same dump moves the patched price from 979.65 to 986.11 (+0.66%), while the
+original feed goes from 979.62 to 2,862.91. At the honest price the attacker's 225 WBTC
+position supports about $3.87M of borrowing, so `anDola.borrow(10,133,949 DOLA)` is refused
+(`borrowAllowed` returns `INSUFFICIENT_LIQUIDITY`, `borrowFresh` returns
+`COMPTROLLER_REJECTION` and sends nothing). The exploit ignores that error code, then tries to
+sell 10.13M DOLA it never received; DOLA's `transferFrom` reverts with
+`SafeMath: subtraction underflow` and the whole transaction unwinds. `anDola` keeps its
+10,133,949 DOLA and the attacker gains no WBTC.
+
+**Provenance.** The post-mortems ([rekt.news](https://rekt.news/inverse-rekt2), Inverse's
+June 16 incident summary, BlockSec, CertiK) all name the cause: the feed computed the LP price
+directly from the balances of the assets in the Curve pool. Inverse's response was operational
+(borrowing on Frontier was paused); it published no fixed `YVCrv3CryptoFeed`,
+and [InverseFinance/yVault-feeds](https://github.com/InverseFinance/yVault-feeds/blob/master/src/YVCrv3CryptoFeed.sol)
+still holds the vulnerable version. The code fix is ours. It is Remediation item 1 above, and
+it follows Inverse's own sibling feeds in that repository, which price Curve LP tokens from
+`get_virtual_price()` (`YVCrvStETHFeed`, `YVCrvDolaFeed`) or the pool's `lp_price()`
+(`YVCVXETHFeed`); tricrypto2 has no `lp_price()`, so the fair price is computed from the
+virtual price and the Chainlink feeds the contract already uses.
+
+**Verified with Foundry.** The patched source ([patch/src/YVCrv3CryptoFeed.sol](patch/src/YVCrv3CryptoFeed.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.13, optimizer 200 runs)
+and etched over the live feed at the fork block
+([patch/runtime/](patch/runtime/0xe8b3bc58774857732c6c1147bfc9b9e5fb6f427c.hex)).
+[test/InverseFinance_patch.sol](test/InverseFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-06-InverseFinance_exp --match-path test/InverseFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsDola` (control, original code) | PASS: attacker keeps 53.24524305 WBTC; `anDola` lends 10,133,949.19 DOLA that is never repaid |
+| `test_vulnerable_swapInflatesPrice` (control, original code) | PASS: the 2,677.5 WBTC dump lifts the feed from 979.62 to 2,862.91 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SafeMath: subtraction underflow`; `anDola` cash stays 10,133,949.19 DOLA, no DOLA debt, no WBTC for the attacker |
+| `test_patched_swapDoesNotMovePrice` (feed) | PASS: honest price 979.65 (original feed 979.62); after the dump 986.11 (+0.66%) |
+| `test_patched_honestBorrowStillWorks` (market still works) | PASS: a 225 WBTC position may borrow $3,845,592 ($3,869,640 after the dump); borrowing half succeeds, borrowing past the limit is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed feed. "Go to the fix" jumps to the new LP price line, evaluated
+inside the Comptroller's check of the 10.13M DOLA borrow.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

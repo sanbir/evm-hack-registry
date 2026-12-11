@@ -335,6 +335,94 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Round the cTokens burned by redeemUnderlying up, not down.** In `redeemFresh()` the patch
+multiplies the truncated `redeemTokens` back by the exchange rate and, if the result is less than
+the underlying the caller asked for, burns one more hToken. Nothing else changes: no storage
+layout change, no interface change; mint, borrow, liquidation and the exchange-rate formula are
+untouched. The same `CToken.sol` is compiled into the hToken implementation `CErc20Delegate`
+(`0x7100CBCa…`, which hWBTC and the other ERC20 markets delegatecall) and into `CEther`, so both
+are patched.
+
+```diff
+             (vars.mathErr, vars.redeemTokens) = divScalarByExpTruncate(redeemAmountIn, Exp({mantissa: vars.exchangeRateMantissa}));
+             if (vars.mathErr != MathError.NO_ERROR) {
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens UP: never burn fewer cTokens than redeemAmountIn is worth */
++            (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++            if (vars.mathErr != MathError.NO_ERROR) {
++                return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++            }
++            if (vars.redeemAmount < redeemAmountIn) {
++                vars.redeemTokens = vars.redeemTokens + 1;
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+```
+
+**Why it stops the exploit.** The donation still inflates the hWBTC exchange rate to `2.5015e28`
+(one share = 25,015,031,908 sats, about 250.15 WBTC; the "~25,015 WBTC" figures above are off by
+a factor of 100), and the borrow of hETH's whole cash still goes through: at that point the 2 dust
+shares really are backed by the ~500 WBTC donation, so the loan is over-collateralized. The theft
+was the next step, `redeemUnderlying(50,030,063,815)`, which divided to 1.99999… and burned only 1
+of the 2 shares while paying out the whole donation. With the fix, 1 share is worth less than the
+amount asked for, so the redeem costs both shares; burning both would leave the borrow without
+collateral, so the Comptroller rejects it (`redeemUnderlying` returns error 3,
+`COMPTROLLER_REJECTION`) and the WBTC stays in hWBTC. The attacker cannot get the 500 WBTC back to
+repay the Aave flash loan; in this PoC the exploit's own liquidation-amount formula, run on the
+still-inflated rate, divides by zero first (`Panic(0x12)`). Either way the whole transaction
+reverts, the borrow included, and every market keeps its cash (hETH 1,021.915 ETH, hUSDC
+1,233,516.76 USDC). The empty-market rate inflation itself (Remediation items 1–2) is still
+possible, but it no longer pays: the inflated shares stay fully backed by the attacker's own
+donation.
+
+**Provenance.** Hundred Finance paused its markets after the hack and shipped no code fix or
+patched redeploy that we could find; its
+[post-mortem](https://blog.hundred.finance/15-04-23-hundred-finance-hack-post-mortem-d895b618cf33)
+was not reachable for us (HTTP 403).
+[BlockSec's analysis](https://blocksec.com/blog/6-hundred-finance-incident-catalyzing-the-wave-of-precision-related-exploits-in-vulnerable-forked-protocols)
+names the cause as the redeem rounding 1.99999… shares down to 1 on an empty market, which is
+root-cause point 3 above. The fix is the one Venus, another Compound v2 fork, added to
+`_redeemFresh` in
+[isolated-pools commit aa96690](https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e)
+("Code4Rena Fixes"), ported to Hundred's `CToken.sol` (Solidity 0.5.16, `CarefulMath` style). One
+deviation: Venus skips the round-up when the truncated amount is 0; this patch rounds that case up
+to 1 hToken as well, so a dust redeem can never burn 0 hTokens. The Remediation list above does
+not include this fix.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/protocol/token/CToken.sol](patch/src/contracts/protocol/token/CToken.sol))
+is compiled with the on-chain contracts' exact compiler settings (v0.5.16, the patched build of the
+unchanged source reproduces the deployed bytecode) and etched over `CErc20Delegate` and `CEther`
+at the fork block ([patch/runtime/](patch/runtime/0x7100cbca885905f922a19006cf7fd5d0e1bbb26c.hex)).
+[test/HundredFinance_2_patch.sol](test/HundredFinance_2_patch.sol) runs the PoC's attack (same
+calls, same amounts) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-04-HundredFinance_2_exp --match-path test/HundredFinance_2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsEveryMarket` (control, original code) | PASS: attacker gets 1,021.915 ETH and 1,233,516.76 USDC; hETH cash 1,021.915 → 0.00000027 ETH, hUSDC 1,233,516.76 → 0.000283 USDC |
+| `test_vulnerable_redeemUnderlyingBurnsOneShare` (control, key step) | PASS: `redeemUnderlying` returns 0, 1 of the 2 dust shares is left, 499.99999999 WBTC come back |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x12)`; all seven markets' cash and hWBTC's cash unchanged, attacker gets 0 ETH and 0 USDC |
+| `test_patched_redeemUnderlyingBurnsBothShares` (key step, patched) | PASS: `redeemUnderlying` returns 3 (`COMPTROLLER_REJECTION`), both shares left, 0 WBTC recovered |
+| `test_patched_redeemUnderlyingStillWorks` (functionality) | PASS: hUSDC `redeemUnderlying(4,000 USDC)` pays exactly 4,000 USDC and burns 19,978,372,343,887 hUSDC, the fewest worth at least that; the rest redeems back to 10,000 USDC within 1 unit; `CEther.redeemUnderlying(0.4 ETH)` pays exactly 0.4 ETH |
+
+The PoC's own `testExploit` fails on this setup with or without the patch test (an out-of-gas
+revert inside the last market's drain, hFRAX); that failure predates the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the round-up line in `redeemFresh()`,
+where the cost of taking the donation back goes from 1 to 2 hWBTC.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo fails to

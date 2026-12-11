@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check marketHelper against the Cluster whitelist before using it",
+  "summary": "exitPositionAndRemoveCollateral() now requires `cluster.isWhitelisted(0, marketHelper)`, as it already did for `bigBang`. An attacker-supplied helper can no longer build the `Module[]`/`bytes[]` payload that BigBang runs with Magnetar's approvals, so the call reverts before any collateral moves.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-02-tapioca-findings/issues/179",
+    "note": "Recommended mitigation of Code4rena 2024-02 Tapioca H-02: check the helper contract against a whitelist. Tapioca confirmed it (0xRektora: 'it's better to be safe than sorry'; 0xWeiss: sponsor confirmed), but no fix commit is linked and the tapioca-periph and TapiocaZ repositories are no longer public, so the shipped code could not be checked. The check follows the pattern the finding quotes from Tapioca's MagnetarMintCommonModule (`if (!cluster.isWhitelisted(0, marketHelper)) revert Magnetar_TargetNotWhitelisted(marketHelper);`), written as a `require` like the reduction's existing bigBang check. It replaces the `// FIX:` placeholder comment on line 149, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol",
+      "patched": "patch/src/test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol"
+    }
+  ],
+  "test": "test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Magnetar_TargetNotWhitelisted(marketHelper)",
+    "maxProfitWei": "0",
+    "label": "Reverts with Magnetar_TargetNotWhitelisted(marketHelper): the victim keeps all 500 collateral, the attacker gets none"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 149,
+    "title": "Fix: the unwhitelisted helper is rejected",
+    "text": "Magnetar now asks the Cluster whether marketHelper is whitelisted, as it already does for bigBang. The attacker's MaliciousMarketHelper is not, so the call reverts with Magnetar_TargetNotWhitelisted(marketHelper) before the helper is ever called. No payload is built, BigBang never runs it, and Magnetar's approval from the victim stays unused."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same setup: the victim holds 500 collateral",
+      "text": "run() starts exactly as before. The victim has 500 collateral in BigBang and has given Magnetar an unlimited approval; the attacker has nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Call with the malicious marketHelper",
+      "text": "The attacker calls exitPositionAndRemoveCollateral with itself as the user, the whitelisted BigBang, and its own MaliciousMarketHelper."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 147,
+      "title": "The market check passes, as before",
+      "text": "BigBang is whitelisted in the Cluster, so this check passes. On the original code this was the only address Magnetar checked."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 149,
+      "title": "Fix: the helper check reverts",
+      "text": "The helper is not whitelisted, so the call reverts with Magnetar_TargetNotWhitelisted(marketHelper). The revert unwinds the whole run: the victim keeps all 500 collateral and the attacker receives none."
+    }
+  ]
+}

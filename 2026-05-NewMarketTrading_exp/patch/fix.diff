@@ -1,0 +1,11 @@
+--- a/contracts/modules/SquidRouterModule.sol
++++ b/contracts/modules/SquidRouterModule.sol
+@@ -167,6 +167,8 @@
+         );
+ 
+         require(module == address(this), InvalidModuleAddress(module));
++        // The payload's delegate must be the caller (directly or via the DelegateBundler)
++        require(_getDelegate() == delegate, "caller is not the delegate");
+ 
+         // Send all bridged tokens to the safe
+         bridgedToken.safeTransfer(safe, bridgedTokenAmount);

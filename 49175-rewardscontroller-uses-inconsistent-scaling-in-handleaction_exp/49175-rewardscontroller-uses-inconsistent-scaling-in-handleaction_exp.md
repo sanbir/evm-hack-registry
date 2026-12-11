@@ -69,6 +69,58 @@ Alice cannot withdraw. 100e18 aWETH remains in the market and the caller receive
 
 In the minipool branch, replace `scaledTotalSupply(assetID)` with `totalSupply(assetID)` so `diff` is computed in the same units as `userBalance`. That is the change verified in commit `92f8ffaf`.
 
+## Fix
+
+**Read the minipool's totalSupply instead of its scaledTotalSupply in handleAction.** The minipool
+branch of `handleAction` reads `totalSupply(assetID)` instead of `scaledTotalSupply(assetID)`. That
+is the only change: the storage layout, the interface and the rest of `handleAction` are as before.
+This is the fix Cod3x shipped in commit
+[92f8ffaf](https://github.com/Astera-Finance/astera/commit/92f8ffaf6ae37e95031de47edd1d73585d205c6a).
+
+```diff
+     function handleAction(address user, uint256, uint256 userBalance) external {
+         if (isMini[user] == true) {
+             (uint256 assetID,) = IAERC6909(user).getIdForUnderlying(IAToken(msg.sender).WRAPPER_ADDRESS());
+-            // @> VULN: scaledTotalSupply is minipool-scaled; userBalance is main-pool-scaled
+-            uint256 totalSupplyAsset = IAERC6909(user).scaledTotalSupply(assetID);
++            // FIX: totalSupply is main-pool-scaled, the same units as userBalance
++            uint256 totalSupplyAsset = IAERC6909(user).totalSupply(assetID);
+             uint256 diff = totalSupplyAsset - userBalance;
+```
+
+**Why it stops the exploit.** The harm is the underflow `95.2e18 - 100e18` inside the transfer hook,
+which reverts the withdraw and leaves 100e18 in the market. With the fix `totalSupplyAsset` is
+105e18, on the same main-pool scale as the 100e18 `userBalance`, so `diff` is 5e18 and the withdraw
+transfers the 100e18 to the caller. The run's own check that the withdraw reverted
+(`require(withdrew == false, "withdraw reverted")`) then fails and the run is rolled back. Replaying
+the same steps on the patched contracts, the caller receives 100e18, the market ends at 0, and
+`totalDiff` records 5e18.
+
+**Provenance.** Spearbit's recommendation (Cod3x Lend review, December 2024) is to use
+`totalSupply` to keep the units consistent. Cod3x applied exactly that line to
+`RewardsController.handleAction` in commit `92f8ffaf` (the Cod3x Lend code now lives in
+Astera-Finance/astera), and Spearbit verified the fix. The patch applies the same one-line change to
+this PoC's controller.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol](patch/src/test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol);
+[test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction_patch.sol](test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_reverts_and_deposit_stuck` (control, original code) | PASS: withdraw reverts, 100e18 stuck in the market, caller holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw reverted`; replayed steps pay the caller 100e18, market ends at 0, diff 5e18 |
+| `test_patched_handleActionTracksDiff` (functionality) | PASS: diff 5e18 at balance 100e18, then 45e18 at 60e18 with `totalDiff` replaced, not added; regular users untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed controller. "Go to the fix" stops on the `totalSupply` read that
+replaces `scaledTotalSupply`.
+
 ## How to reproduce
 
 ```bash

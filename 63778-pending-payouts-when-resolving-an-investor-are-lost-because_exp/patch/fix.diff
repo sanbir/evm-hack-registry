@@ -1,0 +1,27 @@
+--- a/test/63778-pending-payouts-when-resolving-an-investor-are-lost-because.sol
++++ b/test/63778-pending-payouts-when-resolving-an-investor-are-lost-because.sol
+@@ -119,7 +119,7 @@
+ 
+     // ── VERBATIM vulnerable function from the finding ──────────────────────────
+     function _resolvePay(address oldAddress, address newAddress) internal {
+-        _getHolderManagementStorage()._resolvedPay[newAddress] = SafeCast.toUint128(_claimPayout(oldAddress)); // @> migrates payout into _resolvedPay[newAddress], but NO function ever reads it -> funds locked; also overwrites any prior value
++        _getHolderManagementStorage()._resolvedPay[newAddress] += SafeCast.toUint128(_claimPayout(oldAddress)); // FIX: accumulate (a second resolve to newAddress no longer overwrites); claimPayout pays it out
+         emit PaymentResolved(oldAddress, newAddress);
+     }
+     // ───────────────────────────────────────────────────────────────────────────
+@@ -129,11 +129,11 @@
+         _resolvePay(oldAddress, newAddress);
+     }
+ 
+-    /// @notice The ONLY payout claim path. It pays the caller's own settled
+-    ///         payout and NEVER consults _resolvedPay -> migrated amounts are
+-    ///         unreachable.
++    /// @notice Pays the caller's own settled payout plus any payout resolveUser migrated to it.
+     function claimPayout() external {
+-        uint256 amount = _claimPayout(msg.sender);
++        HolderManagementStorage storage $ = _getHolderManagementStorage();
++        uint256 amount = _claimPayout(msg.sender) + $._resolvedPay[msg.sender]; // FIX: the migrated payout is claimable by newAddress
++        $._resolvedPay[msg.sender] = 0; // FIX: cleared before the transfer, so it is paid once
+         dividendToken.transfer(msg.sender, amount);
+     }
+ 

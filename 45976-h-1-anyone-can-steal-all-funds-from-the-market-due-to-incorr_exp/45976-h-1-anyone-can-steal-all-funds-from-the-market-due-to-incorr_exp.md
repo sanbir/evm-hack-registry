@@ -76,6 +76,67 @@ The attacker deposits 40 and withdraws 60 in the same call. The extra 20 is the 
 
 Sum the price adjustments of every pending intent on the account and add that sum to collateral inside `validate`, which is the mitigation in the report.
 
+## Fix
+
+**Add the price gap of every pending intent to the health check.** `validate` now sums
+`amount * (oraclePrice - price)` over every intent still pending on the account (added where the
+account is the taker, subtracted where it is the maker) and adds that sum to collateral next to
+the new intent's own gap. No state is added; the storage layout and the interface are unchanged.
+This is the fix Perennial shipped ([perennial-v2 PR 553](https://github.com/equilibria-xyz/perennial-v2/pull/553)).
+
+```diff
+-    /// validate from InvariantLib — only the guarantee passed in this call.
++    /// validate from InvariantLib — every pending intent plus the one passed in this call.
+     function validate(address account, int256 amount, int256 price) public view returns (int256 health) {
+         int256 pnl = amount * (oraclePrice - price) / 1 ether;
+-        // @> VULN: health adds only this intent's price gap and ignores every other pending intent
+-        health = collateral[account] + pnl;
++        // FIX: add the price gap of every intent still pending on this account
++        int256 pendingAdjustment;
++        for (uint256 i = 0; i < intents.length; i++) {
++            Intent memory intent = intents[i];
++            int256 gap = intent.amount * (oraclePrice - intent.price) / 1 ether;
++            if (intent.taker == account) pendingAdjustment += gap;
++            if (intent.maker == account) pendingAdjustment -= gap;
++        }
++        health = collateral[account] + pendingAdjustment + pnl;
+         require(health >= 0, "health");
+     }
+```
+
+**Why it stops the exploit.** The attack reuses the same 40 of collateral for three -20 intents.
+With the fix the first intent sees 40 - 20 = 20, the second sees 40 - 20 - 20 = 0 (still allowed),
+and the third sees 40 - 40 - 20 = -20, so `submit` reverts with `health`. The revert unwinds the
+whole run: nothing is settled, the maker withdraws nothing, the market keeps the LP's 60 CASH and
+the attacker ends with the 40 it started with.
+
+**Provenance.** In PR 553 ("Use pending priceOverride in margin check") `Market._loadUpdateContext`
+sums `priceAdjustment` over the account's pending guarantees (`latestId + 1` to `currentId`) at the
+latest oracle price, and `InvariantLib.validate` adds that sum to collateral alongside the new
+guarantee's adjustment. That is also panprog's recommended mitigation. In this model the pending
+guarantees are the entries of `intents`, so `validate` loops over them. The PoC's own
+`MarketFixed` (used by the control test) keeps a stored `pendingPnl` counter instead; the patch
+follows the shipped approach of recomputing the pending adjustment on every check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol](patch/src/test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol);
+[test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr_patch.sol](test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_three_intents_withdraw_20_of_lp_collateral` (control, original code) | PASS: maker withdraws 60 against a 40 deposit, taker at -20, 40 of the LP's 60 left |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `health`; market keeps 60 CASH, attacker keeps 40, no collateral credited, nothing pending |
+| `test_patched_intentsWithinCollateralStillSettle` (functionality) | PASS: two -20 intents accepted (health 20, then 0), a third refused, a +10 intent accepted; settle leaves taker 10 and maker 30, both withdraw, the LP's 60 stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the health check that rejects the
+third intent.
+
 ## How to reproduce
 
 ```bash

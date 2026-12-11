@@ -1,0 +1,33 @@
+--- a/test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol
++++ b/test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol
+@@ -104,18 +104,25 @@
+ 
+             // ============ VULNERABLE LINES (verbatim, RedemptionFacet.sol#L267-L268) ============
+             ShortRecord storage currentSR = shortRecords[p.shorter][p.shortId];
++            if (currentSR.status == SR.Closed) currentSR = shortRecords[address(this)][TAPP_SHORT_ID];
+             currentSR.collateral += p.colRedeemed;
+             currentSR.ercDebt += p.ercDebtRedeemed;
+-            // @> VULN: no check that currentSR.status != SR.Closed before crediting it.
+-            //          If the Short Record was closed (exit/liquidate/transfer) between the
+-            //          proposal and this dispute, the credited collateral lands on a dead
+-            //          struct that NO user-facing function will ever pay out again.
+-            // FIX: skip (or redirect) the credit when currentSR.status == SR.Closed.
++            // FIX (DittoETH's shipped fix): a Short Record closed before the dispute is not
++            //      credited; the proposed collateral/debt go to the TAPP's Short Record,
++            //      which is always open, so nothing lands on a dead struct.
+             // ====================================================================================
+             incorrectCollateral += p.colRedeemed;
+         }
+         dethCollateral += incorrectCollateral;
+     }
++
++    // FIX: the protocol's own (TAPP) Short Record, created open when the market is
++    // created (OwnerFacet.createMarket: createShortRecord(asset, address(this), SR.FullyFilled, ...)).
++    uint8 internal constant TAPP_SHORT_ID = 2; // C.SHORT_STARTING_ID
++
++    constructor() {
++        shortRecords[address(this)][TAPP_SHORT_ID] = ShortRecord(0, 0, SR.FullyFilled);
++    }
+ }
+ 
+ /// @dev Tiny helper so the redeemer/disputer roles have their own addresses, without

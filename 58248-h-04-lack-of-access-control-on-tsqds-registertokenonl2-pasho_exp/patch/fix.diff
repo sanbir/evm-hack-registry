@@ -1,0 +1,24 @@
+--- a/test/58248-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol
++++ b/test/58248-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol
+@@ -166,7 +166,7 @@
+         uint256 valueForGateway,
+         uint256 valueForRouter,
+         address creditBackAddress
+-    ) public payable { // @> VULN: no onlyOwner/admin restriction — anyone can front-run and register a wrong L2 token address
++    ) public payable onlyOwner { // FIX: only the token owner may register the L2 counterpart (one-time, irreversible)
+         require(!shouldRegisterGateway, "ALREADY_REGISTERED");
+         shouldRegisterGateway = true;
+ 
+@@ -179,6 +179,12 @@
+         );
+ 
+         shouldRegisterGateway = false;
++    }
++
++    // FIX: Ownable-style guard on the existing `owner` (audit recommendation).
++    modifier onlyOwner() {
++        require(msg.sender == owner, "Ownable: caller is not the owner");
++        _;
+     }
+ }
+ 

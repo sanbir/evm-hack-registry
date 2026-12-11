@@ -322,6 +322,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Record the new bid before refunding the previous bidder.** `makeBid()` caches the previous
+bidder and amount, writes `bidAddress` / `bidEther` first, and sends the refund last
+(Checks-Effects-Interactions). This is remediation item 1 above, and nothing more: no storage
+layout change, no interface change, no new modifier.
+
+```diff
+     function makeBid() external payable {
+         require(msg.value > newBidEtherMin(), "bid is too low");
+-        if (bidAddress != address(0)) {
+-            _sendEther(bidAddress, bidEther);
+-        }
++        address prevBidder = bidAddress;
++        uint256 prevBid = bidEther;
+         bidAddress = msg.sender;
+         bidEther = msg.value;
+         if (auctionEndTime == 0)
+             auctionEndTime = block.timestamp + auctionStartTimer;
+         else auctionEndTime += auctionBidAddsTimer;
++        if (prevBidder != address(0)) {
++            _sendEther(prevBidder, prevBid);
++        }
+     }
+```
+
+**Why it stops the exploit.** The attack works because the refund re-enters `makeBid()` while
+`bidEther` still holds the large stale bid, so every nested call refunds that stale amount again
+for a 5% bid. With the fix, by the time the refund runs `bidEther` already equals the attacker's
+own new bid. Re-entry is still possible, but each nested refund returns only the bid placed one
+call earlier, so the loop just moves the attacker's own ETH back and forth. The ~20 ETH of other
+bidders' funds never leaves `Game`.
+
+**Provenance.** No public post-mortem or fixed redeploy of `Game` was found. The patch is the
+minimal Checks-Effects-Interactions reorder of `makeBid()`; a `nonReentrant` guard (item 2) would
+also block the loop but adds a storage slot.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/game/Game.sol](patch/src/contracts/game/Game.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `Game` at the fork block
+([patch/runtime/](patch/runtime/0x52d69c67536f55efefe02941868e5e762538dbd6.hex)).
+[test/Game_patch.sol](test/Game_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-Game_exp --match-path test/Game_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsEscrow` (control, original code) | PASS: attacker 0.6 → 31.3083 ETH, `Game` loses 30.712 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker ends with 0.599999999999999999 ETH (no profit); `Game` only refunds the prior bidder |
+| `test_patched_outbidRefundsPreviousBidder` (auction still works) | PASS: outbid records the new bid and refunds the old bidder exactly once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `makeBid()`. "View the fix" shows this diff; the walkthrough follows
+the attack until it stops paying.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

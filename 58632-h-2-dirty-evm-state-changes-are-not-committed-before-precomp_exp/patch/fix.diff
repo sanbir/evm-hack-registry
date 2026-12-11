@@ -1,0 +1,19 @@
+--- a/test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol
++++ b/test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol
+@@ -44,13 +44,14 @@
+     }
+ 
+     function stake(uint256 amount) external {
+-        // @> VULN: stake spends the Cosmos balance without committing the dirty EVM transfer first
++        commit(msg.sender); // FIX: commit the dirty EVM state before the Cosmos side reads it
+         cosmosBalance[msg.sender] -= amount;
++        evmBalance[msg.sender] -= amount; // FIX: mirror the spend in the EVM view (the precompile's SubBalance)
+         delegated[msg.sender] += amount;
+         share.mint(msg.sender, amount);
+     }
+ 
+-    function commit(address who) external {
++    function commit(address who) public {
+         cosmosBalance[who] = evmBalance[who];
+         cosmosBalance[DEAD] = evmBalance[DEAD];
+     }

@@ -1,0 +1,20 @@
+--- a/test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol
++++ b/test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol
+@@ -102,10 +102,15 @@
+     function distributeRewards() external {
+         address[] memory activeGauges = controller.getActiveGauges();
+         uint256 count;
+-        uint256 each = token.balanceOf(address(this)) / activeGauges.length;
++        uint256 eligible; // FIX: only gauges registered for the token share the balance
+         for (uint256 i = 0; i < activeGauges.length; i++) {
++            if (gaugeRewardTokens[activeGauges[i]][address(token)]) eligible += 1;
++        }
++        uint256 each = token.balanceOf(address(this)) / eligible;
++        for (uint256 i = 0; i < activeGauges.length; i++) {
+             address gauge = activeGauges[i];
+-            activeCycleGauges[address(token)].push(gauge); // @> VULN: no gaugeRewardTokens[gauge][token] check
++            if (!gaugeRewardTokens[gauge][address(token)]) continue; // FIX: skip gauges not registered for the token
++            activeCycleGauges[address(token)].push(gauge);
+             count += 1;
+             if (count >= MAX_ACTIVE_GAUGES) break;
+             token.transfer(gauge, each);

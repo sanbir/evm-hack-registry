@@ -1,0 +1,11 @@
+--- a/test/65379-if-multiple-users-call-defaultsessionassertresults-all-but-t.sol
++++ b/test/65379-if-multiple-users-call-defaultsessionassertresults-all-but-t.sol
+@@ -204,7 +204,7 @@
+ 
+     function assertionResolvedCallback(bytes32 assertionId, bool assertedTruthfully) public {
+         require(msg.sender == address(optimisticOracle), NotOptimisticOracle(msg.sender));
+-        // FIX (4c5483f): if (assertions[assertionId].resolved) { return; }
++        if (assertions[assertionId].resolved || winners[assertions[assertionId].sessionId].length != 0) return; // FIX: no revert
+         if (assertedTruthfully) {
+             assertions[assertionId].resolved = true;
+             recordResults(assertions[assertionId].sessionId, assertionId);

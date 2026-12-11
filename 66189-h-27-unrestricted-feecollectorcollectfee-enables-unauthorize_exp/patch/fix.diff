@@ -1,0 +1,20 @@
+--- a/test/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize.sol
++++ b/test/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize.sol
+@@ -51,6 +51,7 @@
+     error InvalidFeeAmount();
+     error FeeTypeDoesNotExist();
+     error TokenNotSupported();
++    error TargetNotCaller();
+ 
+     function support(address token, bytes32 feeType) external {
+         feeTypes[feeType] = feeType;
+@@ -61,7 +62,8 @@
+         if (amount == 0 || amount > MAX_FEE_AMOUNT) revert InvalidFeeAmount();
+         if (feeTypes[feeType] == bytes32(0)) revert FeeTypeDoesNotExist();
+         if (!isTokenSupported[token]) revert TokenNotSupported();
+-        MockUSDC(token).transferFrom(target, address(this), amount); // @> VULN: no caller check. Anyone can pull target's allowance. FIX: only the lending pool may collect, inside the borrow.
++        if (target != msg.sender) revert TargetNotCaller(); // FIX: the collector only spends the caller's own allowance.
++        MockUSDC(token).transferFrom(target, address(this), amount);
+         collected[token] += amount;
+         return true;
+     }

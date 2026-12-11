@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the settled amount by the token's decimals",
+  "summary": "`settleProjectOwnerFunds` now sets `_amountToWithdraw = users.amount * 10 ** usdt.decimals()`. The 1000 whole USDT on the whitelist is posted, deducted and transferred as 1000000000 raw units, so the project owner is paid in full and nothing is stranded in the treasury.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-06-30-Devve.md",
+    "note": "Zokyo recommends converting users.amount to the token's decimals (for USDT, multiplying by 10**6). The report marks the finding Resolved but links no fix commit, and Devve's treasury source is not public. The patch multiplies by 10 ** usdt.decimals(), which is 10**6 for this USDT, in place on the audited line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol",
+      "patched": "patch/src/test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol"
+    }
+  ],
+  "test": "test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the owner was paid the full 1000000000 raw units, not 1000, so no shortfall stays in the treasury"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 59,
+    "title": "Fix: the whole-token amount is scaled to raw USDT units",
+    "text": "_amountToWithdraw is users.amount * 10 ** usdt.decimals(): 1000 * 10**6 = 1000000000. That scaled amount is what fundsWithdrawn records, what projectTotalCollectedInUSDT loses and what the USDT transfer sends."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: 1000000000 raw USDT go into the treasury",
+      "text": "run() starts as before. The project's 1000 USDT is seated on the treasury as 1000000000 raw units and recorded as collected."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "The settlement caller is the treasury owner (unchanged)",
+      "text": "settleProjectOwnerFunds is owner-gated and inETH is false, so the USDT branch runs as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "Fix: 1000 whole USDT becomes 1000000000 raw units",
+      "text": "users.amount is multiplied by 10 ** usdt.decimals(). With 6 decimals the amount to withdraw is 1000000000, not 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "The transfer sends the full 1000000000",
+      "text": "The project owner receives 1000 USDT in raw units and the treasury balance drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The short payment never happens",
+      "text": "The run requires the owner to have been paid only 1000 raw units. It was paid 1000000000, so require(paid == PAID) reverts with paid and the whole run is rolled back."
+    }
+  ]
+}

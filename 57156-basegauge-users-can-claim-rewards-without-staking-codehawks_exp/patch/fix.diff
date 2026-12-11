@@ -1,0 +1,13 @@
+--- a/test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol
++++ b/test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol
+@@ -95,8 +95,8 @@
+     }
+ 
+     function earned(address account) public view virtual returns (uint256) {
+-        // @> VULN: weight is the veRAAC balance, so an account with zero stake is still paid
+-        return (getUserWeight(account) * (getRewardPerToken() - userStates[account].rewardPerTokenPaid) / 1e18)
++        // FIX: weight is the staked balance, so an account with zero stake accrues nothing
++        return (balances[account] * (getRewardPerToken() - userStates[account].rewardPerTokenPaid) / 1e18)
+             + userStates[account].rewards;
+     }
+ 

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price kHYPE from global stake and claim totals",
+  "summary": "Each `StakingManager` now reports its stakes and claims to one global ledger on the shared `ValidatorManager` (`recordStake` / `recordClaim`), and `getExchangeRatio` reads the global `totalStaked` / `totalClaimed` from it. The numerator is now as global as the rewards, slashing and kHYPE supply it is combined with, so every manager quotes the same true rate (1.1, not 0.35 or 0.85).",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/a3913ca2b9d021df45a428e0185ee4f4f45509ae/src/StakingAccountant.sol",
+    "note": "Pashov recommended that a shared contract track global staking totals and that StakingManagers query them. Kinetiq shipped this as StakingAccountant: managers call recordStake/recordClaim on it, and its _getExchangeRatio computes (global totalStaked + rewards - global totalClaimed - slashing) / kHYPE supply (code as published for the April 2025 Code4rena contest; the audited lst repo and its fixes-review commit 48cfade are private). The patch puts the same ledger on the PoC's shared ValidatorManager, as the audit recommendation words it, because a new contract would change the PoC's CREATE order and addresses. Kinetiq gates recordStake/recordClaim with onlyAuthorizedManager; this reduction has no access control anywhere (kHYPE.mint and reportReward are open too), so the ledger functions are left open as well. The managers' local totalStaked/totalClaimed are still updated, as in Kinetiq's later StakingManager; storage layout of StakingManager is unchanged and the ValidatorManager variables are appended."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol",
+      "patched": "patch/src/test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol"
+    }
+  ],
+  "test": "test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sm1 ratio",
+    "label": "Reverts with sm1 ratio: SM1 quotes the true 1.1 rate, not 0.35, so a 50 kHYPE redemption is worth 55 HYPE, not 17.5"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol",
+    "line": 74,
+    "title": "Fix: the rate uses global stake and claim totals",
+    "text": "getExchangeRatio reads totalStaked (200) and totalClaimed (0) from the shared ValidatorManager, which every manager reports to, instead of SM1's own 50. With the global 20 rewards and the 200 kHYPE supply: (200 + 20) / 200 = 1.1, the same rate SM2 computes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same run: UserA stakes 50 on SM1",
+      "text": "run() starts as before. SM1's local totalStaked becomes 50."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol",
+      "line": 88,
+      "title": "The stake is also recorded globally",
+      "text": "stake() now calls validatorManager.recordStake(50). UserB's 150 through SM2 is recorded the same way next, so the global ledger holds 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Global rewards +20",
+      "text": "ValidatorManager records 20 HYPE of rewards shared by both managers, as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol",
+      "line": 74,
+      "title": "Fix: SM1 prices from global totals",
+      "text": "(200 staked + 20 rewards - 0 claimed - 0 slashed) / 200 kHYPE = 1.1, instead of the hybrid (50 + 20) / 200 = 0.35."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The broken 0.35 never appears",
+      "text": "The run requires SM1 to quote 0.35. It got 1.1, so require reverts with sm1 ratio and the whole run is rolled back. On the same state, kHYPEToHYPE(50) on SM1 is 55 HYPE, the fair value."
+    }
+  ]
+}

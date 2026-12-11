@@ -389,6 +389,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop selling the contract's fee tokens inside user sells.** `_transfer()` loses the block that
+called `swapTokensForEth()` whenever a sell reached the pair with the contract's fee balance above
+`_taxSwapThreshold`. The fee tokens are sold only by the tax wallet, through the `manualSwap()`
+function the contract already has. Nothing else changes: no storage variable is added, removed or
+moved, and the external interface is the same.
+
+```diff
+             if(to == uniswapV2Pair && from!= address(this) ){
+                 taxAmount = amount.mul((_buyCount>_reduceSellTaxAt)?_finalSellTax:_initialSellTax).div(100);
+             }
+ 
+-            uint256 contractTokenBalance = balanceOf(address(this));
+-            if (!inSwap && to == uniswapV2Pair && swapEnabled && contractTokenBalance > _taxSwapThreshold && _buyCount > _preventSwapBefore) {
+-                if (block.number > lastSellBlock) {
+-                    sellCount = 0;
+-                }
+-                require(sellCount < 3, "Only 3 sells per block!");
+-                swapTokensForEth(min(amount, min(contractTokenBalance, _maxTaxSwap)));
+-                uint256 contractETHBalance = address(this).balance;
+-                if (contractETHBalance > 0) {
+-                    sendETHToFee(address(this).balance);
+-                }
+-                sellCount++;
+-                lastSellBlock = block.number;
+-            }
++            // No automatic swap of the contract's fee tokens inside a transfer: it let any
++            // seller time a dump into this pair. The tax wallet sells them with manualSwap().
+         }
+ 
+         if(taxAmount>0){
+```
+
+**Why it stops the exploit.** The attack sells HOPPY, pushes the contract's fee balance just over
+the threshold, then sells again so that the token first dumps its own 4,206.9B HOPPY into the same
+pair, and finally buys back cheap. With the fix the second sell is an ordinary sale: the contract
+keeps its 4,206.9B HOPPY and the price moves only by the attacker's own 4,206.9B HOPPY, which now
+pays 2.2802 WETH instead of 1.7443. Buying back the 7,560.09B HOPPY owed to the flash pool would
+then cost 4.6985 WETH, more than the 3.9074 WETH cap the attack passes and more than the 4.4432
+WETH it got from both sells. The router reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`,
+the flash loan unwinds, the pair keeps its 19.31 WETH and the attacker gets 0 WETH.
+
+**Provenance.** No post-mortem, fix commit or redeployed Hoppy contract is known; the only
+incident reference is the ChainAegis alert, and the owner had already renounced (`owner()` is
+`0x0` at the fork block), so the live token could not be changed. The patch is ours: item 1 of the
+Remediation above, using the contract's existing tax-wallet-only `manualSwap()` as the way to
+sell fees. Item 2 (`amountOutMin = 0` in `swapTokensForEth()`) is left as is; after the fix only
+the tax wallet's own `manualSwap()` call reaches that swap.
+
+**Verified with Foundry.** The patched source ([patch/src/Hoppy.sol](patch/src/Hoppy.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0xe5c6f5fef89b64f36bfccb063962820136bac42f.hex)).
+[test/HoppyFrogERC_patch.sol](test/HoppyFrogERC_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-04-HoppyFrogERC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackerProfitsWeth` (control, original code) | PASS: attacker 0 → 0.3788 WETH; the pair loses 2.6590 WETH, 2.2802 ETH of it to the tax wallet |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2Router: EXCESSIVE_INPUT_AMOUNT`; attacker 0 WETH, pair still 19.31 WETH, contract fee balance unchanged at 4,000B HOPPY |
+| `test_patched_tradingAndManualSwapWork` (functionality) | PASS: a 0.1 ETH buy gets 124.69B HOPPY and sells back for 0.0994 ETH with the fee balance above the threshold and untouched; the tax wallet's `manualSwap()` sells the fee balance for 2.8450 ETH, and other callers are rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the second sell's transfer, which now
+books the sale without dumping the contract's HOPPY.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

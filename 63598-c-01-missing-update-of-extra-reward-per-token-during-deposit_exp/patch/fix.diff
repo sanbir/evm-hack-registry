@@ -1,0 +1,22 @@
+--- a/test/63598-c-01-missing-update-of-extra-reward-per-token-during-deposit.sol
++++ b/test/63598-c-01-missing-update-of-extra-reward-per-token-during-deposit.sol
+@@ -131,15 +131,15 @@
+ 
+     function deposit(uint256 amount, address receiver) external {
+         address[] memory rewardTokens = REWARD_VAULT.getRewardTokens();
+-        // FIX: _updateExtraRewardState(rewardTokens);
+-        // Missing update — pending vault rewards not folded into extraRewardPerToken
++        _updateExtraRewardState(rewardTokens); // FIX: fold pending vault rewards into extraRewardPerToken first
++        // (uses totalSupply before this deposit, so rewards already in the vault go to existing stakers)
+         Checkpoint storage checkpoint = checkpoints[receiver];
+-        // Settle existing (using stale index)
++        // Settle existing (using the up-to-date index)
+         for (uint256 i; i < rewardTokens.length; i++) {
+             address t = rewardTokens[i];
+             checkpoint.rewards[t] = _earned(receiver, t);
+             // 3. Keep track of the Extra reward tokens checkpoints at deposit time
+-            checkpoint.rewardPerTokenPaid[rewardTokens[i]] = extraRewardPerToken[rewardTokens[i]]; // @> VULN: checkpoints against stale extraRewardPerToken (no _updateExtraRewardState) so new depositors share pending extra rewards
++            checkpoint.rewardPerTokenPaid[rewardTokens[i]] = extraRewardPerToken[rewardTokens[i]]; // FIX: checkpoints against the index updated above, so new depositors do not share earlier rewards
+         }
+ 
+         stakingToken.transferFrom(msg.sender, address(this), amount);

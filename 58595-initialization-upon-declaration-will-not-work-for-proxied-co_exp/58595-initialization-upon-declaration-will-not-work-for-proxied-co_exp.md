@@ -82,6 +82,75 @@ The user who unstakes 1,000 through the proxy receives 1,000. The fee rate on th
 
 Set `unstakeFeeRate` inside `initialize`, which delegatecalls into the proxy's storage. Do not rely on a declaration initializer for a proxied contract. That is the change in commit `e2bac5c`.
 
+## Fix
+
+**Set the unstake fee in the proxy's initializer, not on the declaration.** `unstakeFeeRate`
+loses its declaration initializer, and `setToken`, the proxy's setup call in this model (it plays
+the part of Kinetiq's `initialize()`, which sets the token), now also writes `unstakeFeeRate = 10`.
+The storage layout and the external interface are unchanged; the stale `VULN` comment above the
+transfer is removed. This is the fix Kinetiq shipped in commit `e2bac5c`: the post-fix
+[StakingManager](https://github.com/code-423n4/2025-04-kinetiq/blob/57785695fc6e29b784b53a45541ede5f3efbd218/src/StakingManager.sol#L198)
+declares `uint256 public unstakeFeeRate;` and sets `unstakeFeeRate = 10;` inside `initialize()`.
+
+```diff
+ contract StakingManager {
+-    uint256 public unstakeFeeRate = 10;
++    uint256 public unstakeFeeRate; // FIX: no declaration initializer, it would only write the implementation
+     EthToken public ethToken;
+ 
+     constructor(EthToken token) {
+@@
+         uint256 feeRate = unstakeFeeRate;
+         uint256 fee = amount * feeRate / 100;
+         payout = amount - fee;
+-        // @> VULN: the declaration initializer never wrote the proxy slot, so the fee is 0 and this transfer pays the full amount
+         ethToken.transfer(to, payout);
+     }
+ 
+@@
+ 
+     function setToken(EthToken token) external {
+         ethToken = token;
++        unstakeFeeRate = 10; // FIX: the proxy setup call writes the fee into proxy storage
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack relies on the proxy's fee slot still being 0 when the
+user unstakes. With the fix, `setToken` runs inside the proxy's delegatecall, so the fee rate 10
+is written to proxy storage before anyone unstakes. Unstaking 1,000 through the proxy charges a
+fee of 100 and pays 900, and the proxy keeps the 100. The run's own checks expect the buggy state,
+starting with an implementation fee rate of 10; the patched implementation no longer carries its
+own fee (as in Kinetiq's fixed contract), so `run()` reverts with `implementation fee is 10` and
+everything is rolled back. Replaying the proxy flow by hand on the patched code (fund, `setToken`,
+unstake 1,000) pays 900.
+
+**Provenance.** Spearbit's recommendation (Kinetiq LST review, March 2025) was to initialize these
+variables inside `initialize()`; Kinetiq answered "Fixed in e2bac5c" and Cantina confirmed the fix
+implements the recommendation. The `e2bac5c` commit is in a private repository; the patch follows
+the post-fix `StakingManager` published in the Code4rena Kinetiq repository (linked above). The
+PoC's `StakingManager` has no `initialize()`, so the fee write goes into `setToken`, its proxy
+setup call that sets the token, as Kinetiq's `initialize()` does.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol](patch/src/test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol);
+[test/58595-initialization-upon-declaration-will-not-work-for-proxied-co_patch.sol](test/58595-initialization-upon-declaration-will-not-work-for-proxied-co_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_proxy_skips_fee` (control, original code) | PASS: proxy fee rate 0, the user receives 1,000 instead of the fair 900 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `implementation fee is 10`; nothing is paid out; the same proxy flow by hand pays 900 and the proxy keeps 100 |
+| `test_patched_proxyUnstakeChargesFee` (functionality) | PASS: behind a fresh proxy `setToken` writes the token and fee 10; 200 unstaked pays 180, 0 pays 0, `initializeFee` keeps 10 and 100 unstaked pays 90 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `StakingManager`. "Go to the fix" stops on the line in `setToken` that
+writes the fee into the proxy's storage.
+
 ## How to reproduce
 
 ```bash

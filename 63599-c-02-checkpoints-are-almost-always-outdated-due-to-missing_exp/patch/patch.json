@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Override _update so every transfer moves the sender's checkpoint to the recipient",
+  "summary": "StrategyWrapper now overrides the ERC20 `_update` hook: on a transfer (both sides non-zero) it subtracts the amount from the sender's `userCheckpoints` balance and adds it to the recipient's. A holder who received wrapper tokens by transfer therefore has a matching checkpoint, and `redeem` no longer underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/StakeDAO-security-review_2025-07-21.md",
+    "note": "Pashov Audit Group's recommendation for C-02 is to override `_update` and update checkpoints there; StakeDAO marked the finding Acknowledged. The deployed StakeDAO StrategyWrapper (verified source behind MonolithicCurveMorphoMarketFactory 0xf863337ee1a65ec8c95392c8aa8eded86b7b80f on Ethereum) took a different route: `transfer`/`transferFrom` revert unless the caller is the lending protocol, and a liquidator must call `claimLiquidation(liquidator, victim, amount)` to move the checkpoint balance. That design needs a lending protocol and an extra call that this synthetic model (a plain holder-to-holder transfer, then `redeem`) does not have, so the patch follows the audit recommendation. The override is the one the PoC already uses in its `StrategyWrapperFixed` control; mint and burn stay checkpointed in `deposit`/`redeem`. Storage layout, constructor and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63599-c-02-checkpoints-are-almost-always-outdated-due-to-missing.sol",
+      "patched": "patch/src/test/63599-c-02-checkpoints-are-almost-always-outdated-due-to-missing.sol"
+    }
+  ],
+  "test": "test/63599-c-02-checkpoints-are-almost-always-outdated-due-to-missing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected Bob redeem to revert (checkpoint underflow)",
+    "label": "Reverts with the PoC's own check: Bob's redeem succeeded, so no wrapper tokens are locked and nothing is marked at the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 171,
+    "title": "Fix: the transfer moves the checkpoint to Bob",
+    "text": "The new `_update` override runs on Alice's transfer: Alice's checkpoint balance drops from 1000e18 to 0 and Bob's rises from 0 to 1000e18. Bob's checkpoint matches the 1000e18 wrapper tokens he holds, so his redeem can no longer underflow."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Same attack: Alice transfers 1000e18 to Bob",
+      "text": "Alice deposits 1000e18 underlying and gets 1000e18 wrapper tokens, then moves all of them to Bob with a plain `transfer`, the stand-in for a Morpho Blue collateral seizure. This is the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 169,
+      "title": "Fix: the new _update override runs",
+      "text": "The transfer goes through `_update`, which StrategyWrapper now overrides. After the base balance update, a transfer (both sides non-zero) also syncs checkpoints; mint and burn stay with deposit and redeem."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 171,
+      "title": "Fix: Bob gets a checkpoint",
+      "text": "Alice's checkpoint balance goes from 1000e18 to 0 and Bob's from 0 to 1000e18, so Bob's checkpoint now matches the wrapper tokens he holds."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 160,
+      "title": "redeem no longer underflows",
+      "text": "Bob's redeem runs `checkpoint.balance -= amount` against 1000e18 instead of 0. The result is 0 and the call goes on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 162,
+      "title": "Bob gets his underlying",
+      "text": "Bob's 1000e18 wrapper tokens are burned and the wrapper pays him 1000e18 underlying. Nothing stays locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 306,
+      "title": "The lock never happens",
+      "text": "The PoC requires Bob's redeem to have reverted. It succeeded, so `require(bobRedeemReverted)` reverts with its own message and the run rolls back: no LOCKED-STRATEGY-TOKEN reaches the sink."
+    }
+  ]
+}

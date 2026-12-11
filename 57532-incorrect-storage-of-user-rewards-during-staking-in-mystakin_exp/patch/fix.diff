@@ -1,0 +1,13 @@
+--- a/test/57532-incorrect-storage-of-user-rewards-during-staking-in-mystakin.sol
++++ b/test/57532-incorrect-storage-of-user-rewards-during-staking-in-mystakin.sol
+@@ -84,8 +84,8 @@
+     function stake(uint256 amount) external {
+         UserInfo storage u = userInfo[msg.sender];
+         uint256 claimable = claimableAmount(msg.sender);
+-        // @> VULN: claimable already includes unclaimedAmount, so this doubles it
+-        u.unclaimedAmount += claimable;
++        // FIX: claimable already includes unclaimedAmount, so store the total instead of adding it again
++        u.unclaimedAmount = claimable;
+         if (amount > 0) {
+             stakeToken.transferFrom(msg.sender, address(this), amount);
+             u.amount += amount;

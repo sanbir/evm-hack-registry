@@ -318,6 +318,85 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Restrict the four ownerWithdraw* functions to the owner.** `ownerWithdraw`, `ownerWithdrawTo`,
+`ownerWithdrawAll` and `ownerWithdrawAllTo` get the `onlyOwner` modifier that `FlippazOne` already
+inherits from `Ownable` and already uses on its admin setters. Each change replaces the blank in
+`public  {` with `onlyOwner`, so no line moves; storage layout, interface and the functions'
+bodies (including the timing guard on `ownerWithdraw` / `ownerWithdrawTo`) are unchanged.
+
+```diff
+-    function ownerWithdraw() public  {
++    function ownerWithdraw() public onlyOwner {
+         require(auctionEnded || block.timestamp > auctionEndTimestamp, "Cannot withdraw until auction is ended");
+         (bool success, ) = owner().call{value: highestBid}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawTo(address toAddress) public  {
++    function ownerWithdrawTo(address toAddress) public onlyOwner {
+         require(auctionEnded || block.timestamp > auctionEndTimestamp, "Cannot withdraw until auction is ended");
+         (bool success, ) = toAddress.call{value: highestBid}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawAll() public  {
++    function ownerWithdrawAll() public onlyOwner {
+         (bool success, ) = owner().call{value: address(this).balance}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawAllTo(address toAddress) public  {
++    function ownerWithdrawAllTo(address toAddress) public onlyOwner {
+         (bool success, ) = toAddress.call{value: address(this).balance}("");
+         require(success, "Failed to withdraw funds.");
+     }
+```
+
+**Why it stops the exploit.** The attack's only real step is a stranger calling
+`ownerWithdrawAllTo(alice)`. With the fix, `onlyOwner` checks `owner() == msg.sender` before the
+body runs; the attacker is not the owner, so the call reverts with
+`Ownable: caller is not the owner` and the `toAddress.call{value: address(this).balance}` never
+executes. The attacker's 2 ETH `bid()` still goes through, but it is now an ordinary bid: alice
+receives 0 and the auction keeps all 3.15 ETH (the earlier 1.15 ETH of bids plus the attacker's
+2 ETH, still booked in `bids[attacker]`).
+
+**Provenance.** The incident thread cited by DeFiHackLabs
+([bertcmiller](https://twitter.com/bertcmiller/status/1544496577338826752)) names the cause: a
+withdrawal function that lets anyone drain all the contract's ETH, which MEV bots fought over a
+few hours after launch. No fix commit or fixed redeploy of `FlippazOne` was found, so the code
+change is ours: item 1 of the Remediation above, using the contract's own modifier. It only
+restores the intended access boundary; the owner can still sweep `address(this).balance`
+(Remediation item 2 is a separate design change and is not part of this patch).
+
+**Verified with Foundry.** The patched source
+([patch/src/FlippazOne.sol](patch/src/FlippazOne.sol)) is compiled with the on-chain contract's
+exact compiler settings (0.8.15, 200 runs) and etched over `FlippazOne` at the fork block
+([patch/runtime/](patch/runtime/0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944.hex)).
+[test/FlippazOne_patch.sol](test/FlippazOne_patch.sol) runs the same two calls against both
+versions. The offline fork state holds only the slots the original PoC touched, so `owner()`
+reads as zero there; the owner-side tests store the real owner (the deployer,
+`0x7F377Ee9…d9D3`) into `Ownable._owner` (slot 7).
+
+```bash
+_shared/run_poc.sh 2022-07-FlippazOne_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_contractDrained` (control, original code) | PASS: alice receives 3.15 ETH, `FlippazOne` left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `ownerWithdrawAllTo` reverts with `Ownable: caller is not the owner`; alice 0 ETH, `FlippazOne` keeps 3.15 ETH, `bids[attacker]` = 2 ETH |
+| `test_patched_nonOwnerCannotWithdraw` (all four variants) | PASS: after the auction ends, a non-owner's call to each `ownerWithdraw*` reverts; balance unchanged |
+| `test_patched_ownerCanStillWithdraw` (owner payout works) | PASS: the owner collects the 2 ETH `highestBid` after the auction end (and is refused before it), then sweeps the remaining 1.15 ETH |
+| `test_patched_outbidBidderCanWithdraw` (bidding works) | PASS: two bids of 2 and 3 ETH; the outbid bidder gets 2 ETH back via `bidderWithdraw` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `onlyOwner` check that
+rejects the attacker's `ownerWithdrawAllTo` call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

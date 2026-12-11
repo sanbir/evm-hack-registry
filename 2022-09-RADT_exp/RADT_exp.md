@@ -386,6 +386,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept WRAP reward moves only while TWN itself is calling WRAP.** `TWN` sets a new `_inWrap`
+flag around its own `_wrap.withdraw(...)` call in `transfer()` / `transferFrom()`, and its
+`fallback()` refuses a reward move unless that flag is set. Nothing else changes: the new `bool`
+is appended after `_wrap` (it packs into `_wrap`'s slot, whose upper bytes were unused), and the
+external interface is the same.
+
+```diff
+     IWRAP private _wrap = IWRAP(0x01112eA0679110cbc0ddeA567b51ec36825aeF9b);
++    bool private _inWrap; // true only while transfer/transferFrom is calling _wrap
+@@
+     function transfer(address to, uint256 amount) public returns (bool) {
+         address owner = _msgSender();
+         _transfer(owner, to, amount);
++        _inWrap = true;
+         _wrap.withdraw(owner,to,amount);
++        _inWrap = false;
+         return true;
+     }
+@@
+         _spendAllowance(from, spender, amount);
+         _transfer(from, to, amount);
++        _inWrap = true;
+         _wrap.withdraw(from,to,amount);
++        _inWrap = false;
+         return true;
+     }
+@@
+     fallback() external {
+         require(address(_wrap) == _msgSender());
++        require(_inWrap, "TWN: reward move outside a transfer");
+         _receiveReward();
+     }
+```
+
+**Why it stops the exploit.** The attack only works because WRAP's `withdraw(from, to, amount)`
+is public and `TWN` then lets WRAP move any balance: the attacker picks `to = pair` and an
+oversized `amount`, and WRAP moves the pair's RADT out through `fallback()`. With the fix, a
+reward move is accepted only inside `TWN`'s own call to WRAP, where `from`, `to` and `amount` are
+those of a real transfer the sender paid for. The attacker's direct `wrap.withdraw(0x68Dbf…, pair,
+89,759.38 RADT)` reaches `fallback()` with `_inWrap == false`, so the first move (893.29 RADT out of
+the pair) reverts with `TWN: reward move outside a transfer`. The revert unwinds the flash loan:
+the pair keeps its 94,453.47 USDT and 8,163.66 RADT, and the attacker ends with 0 USDT instead of
+89,012.35. The 1,000 USDT buy before it still goes through with WRAP's two reflection moves (it is a real transfer), until the revert unwinds it.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy from the RADT-DAO team was found
+(searched the DeFiHackLabs entry and its [BlockSec alert](https://twitter.com/BlockSecTeam/status/1573252869322846209),
+other security-firm write-ups and the web), so the patch is ours. The WRAP contract that exposes
+the public `withdraw` is unverified and cannot be patched here; the fix closes the `TWN` side of the
+root cause (Remediation items 1 and 3 above): the token stops honouring balance moves it did not
+start. Small correction to the Key info table: the verified `TWN` source was compiled with the
+optimizer **on, 200 runs** (the patch build reproduces the on-chain bytecode with these settings),
+not 1 run.
+
+**Verified with Foundry.** The patched source ([patch/src/TWN.sol](patch/src/TWN.sol)) is compiled
+with the on-chain contract's exact compiler settings and etched over the live `TWN` at the fork
+block ([patch/runtime/](patch/runtime/0xdc8cb92aa6fc7277e3ec32e3f00ad7b8437ae883.hex)).
+[test/RADT_patch.sol](test/RADT_patch.sol) runs the same attack against both versions. Against this
+folder's offline `anvil_state.json` the real (obfuscated) WRAP implementation pays its first
+reflection to `address(0)` and reverts, so `test/RADT_exp.sol` fails on the original code too; the
+patch test therefore etches the same WRAP stand-in the EVM Playground uses, which replays WRAP's
+observed payouts from [output.txt](output.txt) for the exploit's three `withdraw` calls.
+
+```bash
+_shared/run_poc.sh 2022-09-RADT_exp --match-path test/RADT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets 89,012.349 USDT; pair USDT 94,453.47 → 5,441.12 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TWN: reward move outside a transfer`; attacker 0 USDT, pair keeps 94,453.47 USDT / 8,163.66 RADT |
+| `test_patched_directWithdrawOnPairReverts` | PASS: a plain `wrap.withdraw(holder, pair, …)` call reverts; pair RADT unchanged |
+| `test_patched_buyStillPaysReflections` (functionality) | PASS: a 1,000 USDT buy gives 78.488 RADT and pays the same reflection to the same two holders |
+| `test_patched_transferAndTransferFromStillWork` (functionality) | PASS: `transfer` / `transferFrom` move balances and spend the allowance; WRAP cannot move balances after they return |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `TWN`. "Go to the fix" stops on the `fallback()` check that refuses
+the reward move WRAP makes for the attacker's direct `withdraw` call.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo bundles several

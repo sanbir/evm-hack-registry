@@ -334,6 +334,49 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let the global vesting epoch advance at most once per block.** `_snap()` now records the block of the last wrap in a new `_lastSnapBlock` slot (appended after the last state variable, so the existing storage layout is unchanged) and advances `_snapshot.epoch` only on the first wrap of a block. Nothing else changes: `wrap()`, `unwrap()`, the `_englove()` reward and the `_deglove()` vesting formula are untouched, and so is the external interface.
+
+```diff
+   mapping(address => uint256) private _balance;
+   mapping(address => mapping(address => uint256)) private _allowance;
+-
++  uint256 private _lastSnapBlock;
+ 
+...
+     Snapshot memory snap = _snapshot;
+ 
+ 
+-    if ((snap.cumulative - snap.last) >= _EPOCH)
++    if ((snap.cumulative - snap.last) >= _EPOCH && block.number > _lastSnapBlock)
+     {
+       _snapshot.epoch = snap.epoch + 1;
+       _snapshot.last = snap.cumulative;
+...
+     _snapshot.cumulative = snap.cumulative + uint112(wrapping);
++    _lastSnapBlock = block.number;
+   }
+```
+
+**Why it stops the exploit.** The GLOVE that `_englove()` mints is creditless: it cannot be sold until `_deglove()` vests it on unwrap, in proportion to the global epochs elapsed since the wrap. The attack only pays because the attacker can move that clock himself, inside one transaction, with flash-loaned USDT recycled through wrap/unwrap. On the patched contract the first wrap of the transaction records the block, and every later wrap in the same block skips the epoch advance. The 80 farm wraps and 101 pump cycles add 18.1M WUSD of volume and move the epoch by 0 (180 epochs on the original code). Every farmed helper therefore unwraps with 0 elapsed epochs, `_deglove()` vests nothing and burns its 2 GLOVE, and the dumps find no GLOVE to sell. The attack still completes and repays the flash loan, but both pools keep all their USDC and USDT, the GLOVE supply ends where it started, and the exploit ends with 0 USDC instead of 13,891.42.
+
+**Provenance.** Derived. WUSD.fi published no post-mortem, statement or fix. The [ExVul alert](https://x.com/exvulsec/status/2058803971947385330) names the Sybil-farmable `_englove()` reward, and the third-party write-ups only list generic recommendations (identity checks, pausing `mintCreditless`). A per-address claim ledger in `_englove()` cannot stop Sybils, because every new address starts with a clean record. The defect that turns the free mint into sellable GLOVE is the vesting clock: it is driven by cumulative wrapped volume, which a flash-loaned principal can supply within one transaction. With one advance per block, 100 epochs of vesting take at least 100 blocks during which the Sybil positions must stay funded, which a flash loan cannot do. Volume above one epoch per block is discarded (`last` jumps to `cumulative`), so it cannot be banked for later blocks either. The fix does not make the reward Sybil-proof against an attacker who keeps real capital locked for 100+ blocks. That attacker earns the same 2 GLOVE per 100,000 WUSD locked as any other user, which is how the reward is designed to pay. Items 2 and 3 of the Remediation section above (time-based vesting) describe stronger, larger redesigns.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/WUSD.sol](patch/src/contracts/WUSD.sol). Test: [test/WUSD_patch.sol](test/WUSD_patch.sol). It etches the patched runtime the EVM Playground runs (`patch/runtime/0x068e…efa5.hex`) over WUSD and runs the Playground's `WUSDExploit` unchanged. The attack needs about 71–74M gas, above the forked block's 60M limit, so the tests run with `--disable-block-gas-limit`.
+
+```bash
+_shared/run_poc.sh 2026-05-WUSD_exp --match-path test/WUSD_patch.sol --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sybilGloveDrainsPools` (control, original code) | PASS: 180 epochs advanced, 160 GLOVE vested and sold, 13,891.42 USDC + 13,967.00 USDT drained from the pools |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 0 epochs advanced, 0 GLOVE vested, GLOVE supply unchanged, 0 USDC / 0 USDT drained, exploit holds 0 USDC |
+| `test_patched_holderVestsAfter100Blocks` (functionality) | PASS: wrapping 600,000 WUSD in one block advances at most one epoch; with one wrap per block over 101 blocks a holder's full unwrap vests all 2 GLOVE and returns the 100,000 USDT principal |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops on the second Sybil wrap's `_snap()`, where the epoch advance is skipped because a wrap already happened in this block.
+
 ## How to reproduce
 
 ```bash

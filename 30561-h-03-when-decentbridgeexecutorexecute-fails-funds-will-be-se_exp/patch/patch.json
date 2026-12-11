@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Carry an explicit refund address in the payload and refund it instead of the source sender",
+  "summary": "The source router now encodes a `_refundAddress` chosen by the user next to `from`, and `DecentBridgeExecutor` refunds that address (renamed from `from`) when the target call fails or leaves WETH unused. `from`, the source-chain adapter, is no longer a refund recipient, so a failed delivery pays the user instead of a phantom address.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/decentxyz/decent-bridge/commit/7f734da4036d1d7b505aae2791a7e8a4b1d84820",
+    "note": "Decent fixed H-03 in decent-bridge commit 7f734da (\"refund logic\") and finished it in 092ad9d (\"fix compile errors\", https://github.com/decentxyz/decent-bridge/commit/092ad9dd72356f1e42cfbc04dbec295e7f8f003a): _getCallParams encodes a caller-supplied _refundAddress after _toAddress, onOFTReceived decodes it and calls executor.execute(_refundAddress, ...), and the executor's `from` parameter becomes `refundAddress` for both the failure and the leftover refund. The audit recommendation (pass the user refund address to executor.execute instead of _from) is the destination half of the same change. This PoC's Exploit doubles as the user and the destination router (it decodes the payload the way onOFTReceived does and calls the executor), so the payload-format change reaches three of its lines: it passes the user as refund address, decodes the new field and hands it to execute. The ETH path, LayerZero refundAddress (commit dcd98a9) and the dcntEth fallback transfer are not part of this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol",
+      "patched": "patch/src/test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol"
+    }
+  ],
+  "test": "test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "refund to phantom",
+    "label": "Reverts with \"refund to phantom\": the failed call's 10 WETH went back to the user's refund address, not to the source-adapter address"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "title": "Fix: the failed call refunds the user's refund address",
+    "text": "The target call failed, so the executor returns the full 10 WETH. It now pays `refundAddress`, the destination address the user put in the payload, instead of `from`, the source-chain adapter that does not exist on this chain."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same transfer, now with a refund address",
+      "text": "The source adapter builds the cross-chain payload as before; the caller now also passes the user (0xBEEF) as the refund address."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 119,
+      "title": "The payload carries `_refundAddress`",
+      "text": "abi.encode still records the source adapter as `from`, but adds the user's `_refundAddress` right after `_toAddress`. Only that field is used for refunds on the destination."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Destination executes with the failing target",
+      "text": "The destination decodes the payload and calls executor.execute(_refundAddress, failingTarget, ...). The target reverts, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Fix: 10 WETH refunded to the user",
+      "text": "weth.transfer(refundAddress, amount) pays 0xBEEF. The source-adapter address receives nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The misdirected refund no longer happens",
+      "text": "run() checks that the phantom adapter address got the 10 WETH. It did not, so the check reverts with \"refund to phantom\"."
+    }
+  ]
+}

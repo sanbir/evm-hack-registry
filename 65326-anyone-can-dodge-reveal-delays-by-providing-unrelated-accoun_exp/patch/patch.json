@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the committed account to be the member being slashed",
+  "summary": "`slashReveal()` now looks up the member that owns the revealed private key itself and reverts `RLN__InvalidCommitment` unless it is the `account` the commitment was made against, as Status shipped in commit 62021fc. A commit against an unused account can no longer be revealed for someone else's key, so the reveal-delay queue on the real account cannot be skipped.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/62021fce4df10101598e02004049d7a14e7f2d00",
+    "note": "Cyfrin recommended validating `account` against `members[poseidonHash(privateKey)]` at reveal time; Status did exactly that in commit 62021fc by inlining `_slash()` into `slashReveal()` and adding `if (account != member.userAddress) revert RLN__InvalidCommitment();` before paying the reward. The patch applies that change to the PoC's RLN (its `slash()` stands for `_slash()` and is inlined and removed the same way); the commit's `MemberSlashed` event is left out because the reduction has no events."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65326-anyone-can-dodge-reveal-delays-by-providing-unrelated-accoun.sol",
+      "patched": "patch/src/test/65326-anyone-can-dodge-reveal-delays-by-providing-unrelated-accoun.sol"
+    }
+  ],
+  "test": "test/65326-anyone-can-dodge-reveal-delays-by-providing-unrelated-accoun_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RLN__InvalidCommitment",
+    "maxProfitWei": "0",
+    "label": "Reverts with RLN__InvalidCommitment: the attacker gets no SLASH-REWARD and Bob stays registered for the queued slashers"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 176,
+    "title": "Fix: the reveal is bound to the slashed member and reverts",
+    "text": "The private key belongs to Bob (`0xB0B0`), but the commitment was made against the unused account `0xBEEF`. `slashReveal()` now compares the two before paying anything: they differ, so it reverts `RLN__InvalidCommitment`. The revert unwinds the whole run, so no reward is minted and Bob's queue stays in force."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 352,
+      "title": "Same attack: an honest slasher commits first",
+      "text": "run() starts exactly as before. The honest slasher commits against Bob, the true account, and takes the first slot in Bob's reveal queue."
+    },
+    {
+      "contract": "exploit",
+      "line": 358,
+      "title": "The attacker is queued on the true account",
+      "text": "The attacker's own commit against Bob gets a reveal time one hour in the future, so its same-block reveal is tried and fails."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 162,
+      "title": "The queue still applies",
+      "text": "`block.timestamp < revealStartTime`: the reveal window has not started, so it reverts `RLN__RevealWindowNotStarted` and the exploit catches it, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 368,
+      "title": "Commit against an unused account",
+      "text": "The attacker commits the same hash against `0xBEEF`, an account nobody has used, so its reveal time is the current block: no delay. This step is unchanged by the fix."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 176,
+      "title": "Fix: the account does not own the key",
+      "text": "The commitment checks pass, the private key is hashed and resolves to Bob. `0xBEEF != 0xB0B0`, so the reveal reverts `RLN__InvalidCommitment` before `karma.slash` runs. The attacker gets no SLASH-REWARD."
+    }
+  ]
+}

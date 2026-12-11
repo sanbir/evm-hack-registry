@@ -1,0 +1,14 @@
+--- a/contracts/USM.sol
++++ b/contracts/USM.sol
+@@ -247,9 +247,9 @@
+         (fumOut, adjGrowthFactor) = fumFromFund(ls, fumSupply, msg.value, debtRatio_, isDuringPrefund());
+         require(fumOut >= minFumOut, "Limit not reached");
+ 
+-        // 5. Update the in-memory LoadedState's bidAskAdjustment and price:
++        // 5. Update the in-memory LoadedState's bidAskAdjustment (only - see below):
+         ls.bidAskAdjustment = ls.bidAskAdjustment.wadMulUp(adjGrowthFactor);
+-        ls.ethUsdPrice = ls.ethUsdPrice.wadMulUp(adjGrowthFactor);
++        // The mid ethUsdPrice is NOT slid here: it values the USM liability in ethBuffer, so inflating it hands USM backing to FUM.
+ 
+         // 6. Update the stored state and mint the user's new FUM:
+         _storeState(ls);

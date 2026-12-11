@@ -1,0 +1,13 @@
+--- a/test/58580-h-3-attacker-can-steal-an-high-value-token-due-to-lack-of-sw.sol
++++ b/test/58580-h-3-attacker-can-steal-an-high-value-token-due-to-lack-of-sw.sol
+@@ -92,8 +92,8 @@
+         returns (uint256 outputAmount)
+     {
+         if (swapData.length == 0) {
+-            // FIX: require(toToken == zrc20, "swap required");
+-            return amount; // @> VULN: empty swapData returns amount without requiring toToken == zrc20 — 1:1 drain of a different high-value target
++            require(toToken == zrc20, "INVALID_TOKEN_AMOUNT: TOKEN_NOT_MATCH"); // FIX: no swap is only valid when input token == target token
++            return amount; // same token in and out: nothing to swap, 1:1 is correct
+         }
+         MockERC20(zrc20).approve(address(swapRouter), amount);
+         return swapRouter.mixSwap(zrc20, toToken, amount);

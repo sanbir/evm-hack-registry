@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Key the 24h free-mint limit by the partner token id",
+  "summary": "`partnerFreeMint` now takes the partner token id, requires the caller to own it, and stamps `lastMinted[partnerTokenId]` instead of `lastMinted[msg.sender]`, as Heurist did in zkImagine-NFT. Moving partner token 1 to a fresh wallet no longer resets the limit, so the second wallet's mint reverts with `24h`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/heurist-network/zkImagine-NFT/commit/7e99122577305c1b005b70d9bc50ff7d14a1b5e2",
+    "note": "Zokyo recommended tracking each partner NFT id's last mint. Heurist shipped that in commit 7e99122 (\"using token id in partnerNFT to limit the PartnerFreeMint\"): partnerFreeMint gained a partnerNFTtokenId argument, the ownership check became ownerOf(tokenId), and nextMint is keyed by [partnerNFTAddress][tokenId]. The patch applies the same change to the PoC's single-partner Collection (lastMinted retyped in place to be keyed by the token id). Heurist checks that the recipient `to` owns the id; the PoC's model checks the caller (msg.sender), so the patch keeps msg.sender. Because the function now needs the token id, the patched Exploit and Wallet pass id 1 in their mint calls; the attack sequence is otherwise unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37688-unrestricted-repeated-minting-via-partner-nft-transfer-explo.sol",
+      "patched": "patch/src/test/37688-unrestricted-repeated-minting-via-partner-nft-transfer-explo.sol"
+    }
+  ],
+  "test": "test/37688-unrestricted-repeated-minting-via-partner-nft-transfer-explo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "24h",
+    "label": "Reverts with 24h on the second wallet's mint: nothing is minted and the treasury keeps its 3 RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 57,
+    "occurrence": 9,
+    "title": "Fix: partner token 1 is still inside its 24h window",
+    "text": "The second wallet has never minted, but the limit is no longer per wallet. `lastMinted[1]` was stamped by the first mint in this same block, so the check fails and the call reverts with 24h. The revert unwinds the second wallet's call and the whole run(), including the first mint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Same attack: the first wallet mints",
+      "text": "The exploit holds partner token 1 and calls `partnerFreeMint`, now naming the token id it mints with."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "The stamp goes on token 1, not the wallet",
+      "text": "`lastMinted[1]` records this block. Whoever holds token 1 next inherits the 24h wait."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "1 reward token is paid",
+      "text": "The first, legitimate mint transfers 1 RWD from the treasury, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Move partner token 1",
+      "text": "The same NFT is transferred to the second wallet."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The second wallet tries to mint",
+      "text": "It owns token 1 now and has never minted, which was enough on the original code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "occurrence": 9,
+      "title": "Fix: the 24h check reverts",
+      "text": "Token 1 was stamped in this block, so the mint reverts with 24h. run() reverts with it: no mint, and the treasury keeps all 3 RWD."
+    }
+  ]
+}

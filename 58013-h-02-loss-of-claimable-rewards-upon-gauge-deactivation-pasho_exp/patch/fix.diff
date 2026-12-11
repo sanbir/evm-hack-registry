@@ -1,0 +1,35 @@
+--- a/test/58013-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol
++++ b/test/58013-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol
+@@ -58,10 +58,12 @@
+     mapping(address => uint256) public claimable;
+     mapping(address => uint256) public supplyIndex;
+     mapping(address => uint256) public weights;
++    address public minter; // FIX: rewards of a killed gauge are returned here
+ 
+     constructor(address _base) {
+         base = _base;
+         emergencyCouncil = msg.sender;
++        minter = msg.sender; // FIX: the deployer is the distributor that notifies rewards
+     }
+ 
+     function addGauge(address _gauge, uint256 weight) external {
+@@ -93,6 +95,8 @@
+             uint _share = (uint(_supplied) * _delta) / 1e18;
+             if (isAlive[_gauge]) {
+                 claimable[_gauge] += _share;
++            } else {
++                RewardToken(base).transfer(minter, _share); // FIX: a dead gauge's share goes back to the minter
+             }
+         }
+     }
+@@ -101,8 +105,9 @@
+         require(msg.sender == emergencyCouncil, "not emergency council");
+         require(isAlive[_gauge], "gauge already dead");
+         isAlive[_gauge] = false;
+-        // @> VULN: accrued claimable rewards are deleted. claim pays 0, and revive does not put them back.
++        uint256 _claimable = claimable[_gauge]; // FIX: keep the accrued amount before clearing it
+         claimable[_gauge] = 0;
++        if (_claimable > 0) RewardToken(base).transfer(minter, _claimable); // FIX: return it to the minter, nothing stays stuck
+     }
+ 
+     function reviveGauge(address _gauge) external {

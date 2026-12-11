@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the GaugeManager call createGauge",
+  "summary": "`createGauge` gets Blackhole's `onlyGaugeManager` modifier (`require(msg.sender == gaugeManager, \"N_G_M\")`), with the manager set by the factory's owner through `setGaugeManager`. An outside caller can no longer trigger the 1e10 farming seed, so the factory's pre-funded reward balance stays put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://snowtrace.io/address/0x824dbc85B7609F294148b122A2cB826Ab13F0296#code",
+    "note": "The C4 recommendation was access control on createGauge. Blackhole mitigated it in commit 584ff47 of BlackHoleDEX/SmartContracts (listed in code-423n4/2025-06-blackhole-mitigation, mitigation confirmed), but that commit is not publicly reachable (GitHub returns 404). The verified source of the deployed GaugeFactoryCL implementation on Avalanche (0x824dbc85…, the 'New Implementation' in Blackhole's docs) shows the shipped fix: an onlyGaugeManager modifier on createGauge plus a gaugeManager variable set by setGaugeManager (onlyAllowed: owner or GAUGE_ADMIN). The patch adopts that part only; the same commit range also changed the seed amount and community fee (other findings). The reduced factory has no Ownable, so `owner` (the deployer) stands in for onlyAllowed. In this synthetic model the Exploit's constructor is the protocol's deploy-and-prefund step; run() is the outside attacker and never sets a manager."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58334-h-02-reward-token-in-gaugefactorycl-can-be-drained-by-anyone.sol",
+      "patched": "patch/src/test/58334-h-02-reward-token-in-gaugefactorycl-can-be-drained-by-anyone.sol"
+    }
+  ],
+  "test": "test/58334-h-02-reward-token-in-gaugefactorycl-can-be-drained-by-anyone_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "N_G_M",
+    "label": "Reverts with N_G_M on the first createGauge: the factory keeps all 5e10 reward tokens, no farm is seeded"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 202,
+    "title": "Fix: createGauge rejects a caller that is not the GaugeManager",
+    "text": "createGauge now runs the onlyGaugeManager check before anything else. The attacker's contract is not the registered GaugeManager, so the call reverts with N_G_M before createEternalFarming can approve and pull the 1e10 seed. The revert unwinds run(), so the factory still holds all 5e10 reward tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "Same attack: the factory holds 5e10 reward",
+      "text": "run() starts exactly as before and reads the factory's pre-funded balance of 5e10 reward tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "First createGauge call goes out",
+      "text": "The attacker calls createGauge with its own farming contract and pool, the same arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 202,
+      "title": "Fix: the caller is not the GaugeManager",
+      "text": "onlyGaugeManager compares msg.sender with the registered gaugeManager. The attacker is not it, so the call reverts with N_G_M. createEternalFarming never runs: no approval, no pull, no farm, and run() reverts with the same reason. The factory keeps 5e10."
+    }
+  ]
+}

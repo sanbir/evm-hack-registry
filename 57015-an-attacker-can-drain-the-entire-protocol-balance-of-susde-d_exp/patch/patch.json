@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the yield out of the amount subtracted from depositedBase",
+  "summary": "In the yield phase, `_redeemYield` now holds `previewYield` in its own `yield` variable: the sUSDe sent is still `previewWithdraw(assets + yield)`, but only the principal `assets` is subtracted from `depositedBase`. The base no longer shrinks faster than principal is redeemed, so later redemptions do not count the other depositor's principal as yield.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Strata-Money/contracts/commit/903d0528eedf784a34a393bd9210adb28451b27c",
+    "note": "Strata's fix for Cyfrin C01 (commit 903d052) computes `uint yield = previewYield(caller, shares)`, sizes the sUSDe transfer with `sUSDe.previewWithdraw(assets + yield)` and passes `assets` (no yield) as the base to `MetaVault._withdraw`. The commit also adds a `baseAssetsYield` parameter to `MetaVault._withdraw` that is only used in the `Withdraw` event; the PoC's `_settle` emits no events, so that part is not ported. Cyfrin's recommendation (an `assetsPlusYield` variable) is the same accounting change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol",
+      "patched": "patch/src/test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol"
+    }
+  ],
+  "test": "test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker did not take all sUSDe",
+    "label": "Reverts with \"attacker did not take all sUSDe\": the five redemptions pay 7 sUSDe and leave 3 in the vault, so the drain never happens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 105,
+    "title": "Fix: yield sizes the transfer but stays out of assets",
+    "text": "previewYield goes into its own yield variable and the sUSDe amount is previewWithdraw(assets + yield). assets is still the 1 share of principal, and that is all _settle subtracts from depositedBase. On the first pass the yield is 1 USDe, so 2 sUSDe go out and depositedBase falls from 10 to 9, not to 8."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: the first depositor stakes 5",
+      "text": "run() starts exactly as before. The vault mints 5 sUSDe and depositedBase is 5."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Same setup: second deposit, yUSDe move, yield phase, 5 USDe donated",
+      "text": "The vault holds 10 sUSDe and depositedBase is 10. After the donation the 10 shares redeem for 15 USDe, so the yield is 5."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "yUSDe redeems 1 share, five times",
+      "text": "Each call is the same 1-share redemption as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 105,
+      "title": "Fix: the yield only sizes the transfer",
+      "text": "previewWithdraw(assets + yield) gives the sUSDe to send. assets itself is not increased, so it stays at the 1 share of principal."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 125,
+      "title": "depositedBase falls by principal only",
+      "text": "Each pass subtracts 1. After five passes depositedBase is 5, the other depositor's principal, and the redeemer has received 2 + 1 + 1 + 2 + 1 = 7 sUSDe."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The drain never happens",
+      "text": "The redeemer holds 7 sUSDe and the vault still holds 3, so require(balance == 10) reverts with \"attacker did not take all sUSDe\" and the whole run is rolled back."
+    }
+  ]
+}

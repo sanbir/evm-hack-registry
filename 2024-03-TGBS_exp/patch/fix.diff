@@ -1,0 +1,11 @@
+--- a/contracts/tgbs.sol
++++ b/contracts/tgbs.sol
+@@ -953,7 +953,7 @@
+ 
+     function _burnPool() private lockTheSwap returns (bool) {
+         if (_burnBlock < block.number && _burnBlock > 0) {
+-            _burnBlock += 28800 / 24;
++            _burnBlock = block.number + 28800 / 24;
+             uint256 burnAmount = (balanceOf(_swapPair) * 3) / 1000;
+             if (burnAmount > 1) {
+                 super._burn(_swapPair, burnAmount);

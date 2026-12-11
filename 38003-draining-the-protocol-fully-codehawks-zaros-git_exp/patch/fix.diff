@@ -1,0 +1,39 @@
+--- a/test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol
++++ b/test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol
+@@ -91,19 +91,19 @@
+         int256 newSkew = skew + sizeDelta;
+         int256 newMarkPrice = markPrice(newSkew);
+ 
+-        // The EXISTING position's unrealized PnL, valued at the mark price
+-        // AFTER this order's OWN price impact — the order manufactures the
+-        // margin room used to approve itself.
+-        int256 unrealizedPnl = size * newMarkPrice - costBasis;
+-        int256 marginBalance = int256(collateral) + unrealizedPnl; // @> VULN: self-referential margin balance
++        // The EXISTING position's unrealized PnL, valued at the price it
++        // could be closed at: the skew WITHOUT this trader's own position,
++        // so no order (this one or an earlier one) can fund its own approval.
++        int256 unrealizedPnl = size * markPrice(skew - size) - costBasis; // FIX: close-out price, not newMarkPrice
++        int256 marginBalance = int256(collateral) + unrealizedPnl;
+ 
+         int256 newSize = size + sizeDelta;
+         uint256 requiredMargin = uint256(newSize) * uint256(newMarkPrice) * IMR_NUM / IMR_DEN;
+ 
+         require(marginBalance >= int256(requiredMargin), "insufficient margin");
+-        // FIX: value the EXISTING position's unrealized PnL at the PRE-order
+-        // mark price (before applying this order's own price impact), so a
+-        // new order cannot use its own price impact to fund its own approval.
++        // FIX: this check and marginBalanceUsd() both value the position at
++        // its close-out price, so the trader's own skew (from this order or
++        // earlier ones) never shows up as spendable margin.
+ 
+         costBasis += sizeDelta * newMarkPrice;
+         size = newSize;
+@@ -119,7 +119,7 @@
+     }
+ 
+     function marginBalanceUsd() public view returns (int256) {
+-        int256 mp = markPrice(skew);
++        int256 mp = markPrice(skew - size); // FIX: close-out price, excludes the trader's own skew
+         int256 unrealizedPnl = size * mp - costBasis;
+         return int256(collateral) + unrealizedPnl;
+     }

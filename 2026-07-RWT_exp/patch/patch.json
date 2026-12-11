@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the holder's allowance before burn() destroys someone else's tokens",
+  "summary": "`burn(_From, _amount)` now spends `_From`'s allowance to the caller whenever the caller burns tokens it does not own, like `ERC20Burnable.burnFrom`. A role holder can still burn its own balance or tokens a holder approved, but it can no longer delete the AMM pair's RWT reserve: the pair never approves anyone, so `burn(pair, …)` reverts and the burn-then-`sync()` repricing never happens.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of RWT was found: the PoC header and the write-up only name the cause (a role holder can burn tokens straight out of the pair's balance), and a web search for an official response could not be completed in this session. The fix is the consent model from remediation item 1 of the write-up: burning another address's tokens spends that address's allowance (OpenZeppelin's `_spendAllowance`, already used by RWT's own `transferFrom`). One added line; no storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf8a36777415c09feaff3dc78dcbb3ed00ce989cd",
+      "chainId": 56,
+      "contractName": "RWT",
+      "files": ["RWT/RWT.sol"]
+    }
+  ],
+  "test": "test/RWT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts: burn(pair, …) needs the pair's allowance, so the first sell() fails and the 1,000,000 USDT flash loan cannot be repaid; the pair keeps its 158,742.65 USDT and 110.16M RWT"
+  },
+  "fix": {
+    "contract": "0xf8a36777415c09feaff3dc78dcbb3ed00ce989cd",
+    "file": "RWT/RWT.sol",
+    "line": 132,
+    "title": "Fix: burning the pair's tokens needs the pair's allowance",
+    "text": "The sell contract calls burn(pair, 71,968,716.70 RWT). The caller is not the pair, so burn() first spends the pair's allowance to the caller. The pair has approved nothing, so _spendAllowance reverts with ERC20InsufficientAllowance(sellContract, 0, 71,968,716.70 RWT) before a single token is burned. The whole sell() call is rolled back, so the pair's RWT reserve is never deleted and sync() never reprices it."
+  },
+  "story": [
+    {
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "file": "BEP20USDT.sol",
+      "line": 528,
+      "title": "Same attack: a 1,000,000 USDT flash loan lands",
+      "text": "The attacker replays the exact on-chain calldata against the unverified AttackContract, which borrows 1,000,000 USDT from the Moolah pool. This first USDT transfer is identical to the vulnerable run."
+    },
+    {
+      "contract": "0xc1c2ef25372f12ce18d35044446064b720c4aa27",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "title": "Initial buy: 93,612 USDT for 36.7M RWT",
+      "text": "The sell contract's buy() swaps the attacker's USDT for 36,718,733.01 RWT through the router (minus the 15% buy fee). An ordinary swap: the pair checks its constant-product invariant here. The patched token does not touch transfers or swaps."
+    },
+    {
+      "contract": "0xc1c2ef25372f12ce18d35044446064b720c4aa27",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "occurrence": 9,
+      "title": "First sell(): 35,984,358 RWT for 235,902.72 USDT",
+      "text": "The attacker calls sell() with almost all of its RWT. The sell contract swaps it into the pair at the normal price, buys a little RWT back, adds liquidity and pays a dividend vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xf8a36777415c09feaff3dc78dcbb3ed00ce989cd",
+      "file": "RWT/RWT.sol",
+      "line": 77,
+      "title": "sell() calls RWT.burn(pair, 71,968,716.70 RWT)",
+      "text": "At the end of sell() the sell contract asks RWT to burn 71,968,716.70 of the pair's 72,553,665.94 RWT. onlyOwner still passes: the sell contract holds the role, and the patch leaves the role system alone."
+    },
+    {
+      "contract": "0xf8a36777415c09feaff3dc78dcbb3ed00ce989cd",
+      "file": "RWT/RWT.sol",
+      "line": 132,
+      "title": "Fix: the pair never approved this burn",
+      "text": "burn() now spends the holder's allowance when the caller burns someone else's tokens. The pair's allowance to the sell contract is 0, so the call reverts with ERC20InsufficientAllowance and the whole sell() is rolled back: no RWT burned, no sync(), no repricing."
+    },
+    {
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "file": "BEP20USDT.sol",
+      "line": 528,
+      "occurrence": 41,
+      "title": "The flash loan cannot be repaid",
+      "text": "AttackContract ignores the failed sell() and tries to repay the 1,000,000 USDT loan, but it has already paid USDT into the pair for its buys and got nothing back. The transfer fails with 'BEP20: transfer amount exceeds balance', the pool reverts with 'transferFrom reverted', and the whole transaction is undone: the attacker gains nothing and the pair keeps all 158,742.65 USDT."
+    }
+  ]
+}

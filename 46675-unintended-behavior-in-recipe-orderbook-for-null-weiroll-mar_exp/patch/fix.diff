@@ -1,0 +1,21 @@
+--- a/test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol
++++ b/test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol
+@@ -59,7 +59,7 @@
+     bool public immutable enforceRemaining;
+ 
+     error NotEnoughRemainingQuantity();
+-
++    error CannotFillZeroQuantityOrder(); // FIX: Royco commit 8b0d931d
+     constructor(bool enforce) {
+         enforceRemaining = enforce;
+     }
+@@ -74,8 +74,8 @@
+             require(orderHashToRemainingQuantity[orderHash] > 0, "no quantity");
+         }
+         if (fillAmount > orderHashToRemainingQuantity[orderHash]) revert NotEnoughRemainingQuantity();
++        if (fillAmount == 0) revert CannotFillZeroQuantityOrder(); // FIX: a zero fill (null or exhausted order) never reaches the transfers
+         orderHashToRemainingQuantity[orderHash] -= fillAmount;
+-
+         WeirollMarket memory market = marketIDToWeirollMarket[order.targetMarketID];
+         uint256 n = order.tokensRequested.length;
+         for (uint256 i; i < n; ++i) {

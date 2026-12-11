@@ -1,0 +1,54 @@
+--- a/JAY.sol
++++ b/JAY.sol
+@@ -1055,7 +1055,7 @@
+         address[] calldata erc1155TokenAddress,
+         uint256[] calldata erc1155Ids,
+         uint256[] calldata erc1155Amounts
+-    ) public payable {
++    ) public payable nonReentrant {
+         uint256 total = erc721TokenAddress.length;
+         if (total != 0) buyERC721(erc721TokenAddress, erc721Ids);
+ 
+@@ -1114,7 +1114,7 @@
+         address[] calldata erc1155TokenAddress,
+         uint256[] calldata erc1155Ids,
+         uint256[] calldata erc1155Amounts
+-    ) public payable {
++    ) public payable nonReentrant {
+         require(start, "Not started!");
+         uint256 total = erc721TokenAddress.length;
+         if (total != 0) buyJayWithERC721(erc721TokenAddress, erc721Ids);
+@@ -1182,7 +1182,7 @@
+     }
+ 
+     // Sell Jay
+-    function sell(uint256 value) public {
++    function sell(uint256 value) public nonReentrant {
+         require(value > MIN, "Dude tf");
+ 
+         uint256 eth = JAYtoETH(value);
+@@ -1197,7 +1197,7 @@
+     }
+ 
+     // Buy Jay (No NFT)
+-    function buyJayNoNFT() public payable {
++    function buyJayNoNFT() public payable nonReentrant {
+         require(msg.value > MIN, "must trade over min");
+         require(start, "Not started!");
+ 
+@@ -1335,5 +1335,15 @@
+         bytes calldata data
+     ) external pure returns (bytes4) {
+         return IERC1155Receiver.onERC1155Received.selector;
++    }
++
++    // Reentrancy lock shared by every function that prices JAY (appended slot)
++    bool private locked;
++
++    modifier nonReentrant() {
++        require(!locked, "ReentrancyGuard: reentrant call");
++        locked = true;
++        _;
++        locked = false;
+     }
+ }

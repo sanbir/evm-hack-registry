@@ -1,0 +1,45 @@
+--- a/test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol
++++ b/test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol
+@@ -39,18 +39,24 @@
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
+     mapping(address => mapping(address => uint256)) public allowance;
++    address public minter; // FIX: the minter role, appended after the existing state
+ 
+     constructor(address _owner) {
+         owner = _owner;
+     }
+ 
++    function setMinter(address _minter) external {
++        require(msg.sender == owner, "owner"); // FIX: only the token owner (admin) registers the minter
++        minter = _minter;
++    }
++
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+         totalSupply += amount;
+     }
+ 
+     function burnFrom(address from, uint256 amount) external {
+-        if (msg.sender != from && msg.sender != owner) {
++        if (msg.sender != from && msg.sender != owner && msg.sender != minter) { // FIX: the minter burns without allowance
+             require(allowance[from][msg.sender] >= amount, "ERC20InsufficientAllowance");
+             allowance[from][msg.sender] -= amount;
+         }
+@@ -98,7 +104,7 @@
+ 
+     function realizeLosses(uint256 lossesAmount) external {
+         require(msg.sender == admin, "admin");
+-        // @> VULN: burnFrom(vault) spends a vault-to-minter allowance the vault never granted
++        // FIX: hil skips the allowance check for its registered minter, so no vault approval is needed
+         hil.burnFrom(address(vault), lossesAmount);
+     }
+ }
+@@ -179,6 +185,7 @@
+         hil = new Hil(address(this));
+         vault = new Vault(hil, base);
+         minter = new Minter(hil, vault, address(this));
++        hil.setMinter(address(minter)); // FIX (deployment): register the Minter on hil, as the real deploy does
+         hil.mint(address(vault), 300 * UNIT);
+         base.mint(address(vault), 270 * UNIT);
+         vault.setShares(address(this), 200 * UNIT);

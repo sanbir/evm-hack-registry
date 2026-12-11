@@ -320,6 +320,68 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Sum the deposit amounts with SafeMath so the total cannot wrap.** `getArraySum()` now adds
+with `SafeMath.add`, the checked math the rest of `LockedDeal` already uses, and
+`CreatePoolsWrtTime` multiplies that sum by the number of finish times with `SafeMath.mul`
+(the same deposit total, also computed unchecked). This is remediation item 1 above for both
+spots, and nothing more: no storage layout change, no interface change, no compiler upgrade.
+
+```diff
+         require(_Owner.length == _StartAmount.length, "Amount Array Invalid");
+-        TransferInToken(_Token, msg.sender, getArraySum(_StartAmount) * _FinishTime.length);
++        TransferInToken(_Token, msg.sender, SafeMath.mul(getArraySum(_StartAmount), _FinishTime.length));
+         uint256 firstPoolId = Index;
+
+     function getArraySum(uint256[] calldata _array) internal pure returns(uint256) {
+         uint256 sum = 0;
+         for(uint i=0 ; i<_array.length ; i++){
+-            sum = sum + _array[i];
++            sum = SafeMath.add(sum, _array[i]); // FIX: checked sum, a wrapped total cannot under-collect the deposit
+         }
+         return sum;
+     }
+```
+
+**Why it stops the exploit.** The attack needs `getArraySum([type(uint256).max - pool_balance + 2, pool_balance])`
+to wrap to 1, so that `CreateMassPools` pulls 1 wei but credits a pool with the vault's whole
+balance. With the fix, adding the second element exceeds 2²⁵⁶ − 1 and the call reverts with
+`SafeMath: addition overflow` before any token is pulled or any pool is created. The revert
+unwinds the whole flash-loan transaction on the first (MNZ) leg: `LockedDeal` keeps its
+61,856,797.09 MNZ and its SIP, WOD and ECIO balances, and the attacker ends with nothing.
+
+**Provenance.** Incident analyses name the unchecked sum in `getArraySum()`, reached through
+`CreateMassPools()`, as the cause and recommend checked arithmetic (Solidity ≥ 0.8 or SafeMath)
+([SolidityScan](https://blog.solidityscan.com/poolz-finance-hack-analysis-still-experiencing-overflow-fcf35ab8a6c5/)).
+Poolz's response was operational (attacker addresses flagged, bridge porting frozen, liquidity
+restored); no fix commit or patched redeploy of this `LockedDeal` was found in Poolz's public
+repositories, so the code change is ours. It uses `SafeMath` calls rather than recompiling with
+0.8, so the patched contract stays on the deployed 0.6.12 settings.
+
+**Verified with Foundry.** The patched source ([patch/src/LockedDeal.sol](patch/src/LockedDeal.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LockedDeal` at the fork block
+([patch/runtime/](patch/runtime/0x8bfaa473a899439d8e07bf86a8c6ce5de42fe54b.hex)).
+[test/poolz_patch.sol](test/poolz_patch.sol) runs the same four-token attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-03-poolz_exp --match-path test/poolz_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVestingTokens` (control, original code) | PASS: `LockedDeal` MNZ 61,856,797.09 → 1 wei (SIP, WOD, ECIO likewise); attacker keeps 50.858 WBNB after repaying the loan |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SafeMath: addition overflow`; all four vesting balances unchanged, attacker holds 0 WBNB and 0 MNZ |
+| `test_patched_createMassPoolsStillWorks` (bulk lock still works) | PASS: 100 + 200 MNZ pools pull exactly 300 MNZ; the unlocked pool pays its owner, the locked one stays put |
+| `test_patched_createPoolsWrtTimeChecked` (other caller) | PASS: 50 MNZ × 2 finish times pulls 100 MNZ; an amount whose product would wrap reverts with `SafeMath: multiplication overflow` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LockedDeal`. "Go to the fix" stops on the checked sum in
+`getArraySum()` as it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC is run offline through the shared harness, which serves the fork from a local `anvil_state.json` snapshot (the `createSelectFork` in the test points at `http://127.0.0.1:8546`, block 26,475,403):

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let the auto-swap sell only the ATM it collected as fees",
+  "summary": "`_transfer` now keeps a counter of the ATM taken as trading fees (`_feeTokensToSwap`, appended after the last state variable) and the auto-swap sells at most that counter instead of `balanceOf(address(this))`. The ~8.8e29 ATM launch inventory the token holds is no longer dumped into the pair whenever someone sends ATM to it, so the transfer/skim loop only recycles the fees the attacker pays itself.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy of ATM was found (DeFiHackLabs lists the April 2024 incident with 'Link reference: Pending'; BlockSec's April 2024 review does not cover it). The root cause in the trace: the fee auto-swap sizes its sale by the trigger transfer (numTokensSellRate = 100%) and draws it from the contract's whole balance, which holds almost the entire supply as airdrop inventory. The fix separates fee income from that inventory. The zero amountOutMin and the 'transfer to the pair counts as a sell' rule are left as they are: a spot-price minimum is useless inside a manipulated transaction, and an ERC20 cannot tell a router sell from a raw transfer to the pair."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa5957e0e2565dc93880da7be32abcbdf55788888",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": ["Token.sol"]
+    }
+  ],
+  "test": "test/ATM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the flash-loan repayment: the attacker ends with 18,935.80 WBNB against 19,040.79 owed, and the pair keeps its 465.91 WBNB"
+  },
+  "fix": {
+    "contract": "0xa5957e0e2565dc93880da7be32abcbdf55788888",
+    "file": "Token.sol",
+    "line": 957,
+    "occurrence": 2,
+    "title": "Fix: the auto-swap can sell only collected fees",
+    "text": "On the attacker's first `ATM.transfer(pair, …)`, the amount the token may sell is now `_feeTokensToSwap`: the 20,716.6 ATM fee the attacker's own 70 WBNB buy paid, not the token's 8.8e29 ATM balance. `numTokensSellToFund` (669,839.5 ATM, 100% of the transfer) is capped to that counter, which is then reduced by what is sold."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: flash-borrow ~18,993 WBNB",
+      "text": "run() flash-borrows nearly all the WBNB in the PancakeSwap V3 pool, exactly as in the vulnerable run. It must repay 19,040.79 WBNB (0.25% fee) before the callback ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Pre-position into USDT",
+      "text": "All but 170 WBNB is swapped into USDT, ready to sandwich the token's WBNB->USDT dividend swaps."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Buy ATM with 70 WBNB",
+      "text": "The attacker receives 669,839.5 ATM; the 3% buy fee, 20,716.6 ATM, goes to the token contract and is now counted in `_feeTokensToSwap`."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "transfer() to the pair still triggers the auto-swap",
+      "text": "ATM.transfer(pair, 669,839.5 ATM) is still treated as a sell, so the token runs its fee swap before moving the tokens."
+    },
+    {
+      "contract": "0xa5957e0e2565dc93880da7be32abcbdf55788888",
+      "file": "Token.sol",
+      "line": 957,
+      "occurrence": 2,
+      "title": "Fix: only collected fees are for sale",
+      "text": "The sale is sized from `_feeTokensToSwap`, not from the token's balance, so the 669,839.5 ATM request is capped to the 20,716.6 ATM of fees."
+    },
+    {
+      "contract": "0xa5957e0e2565dc93880da7be32abcbdf55788888",
+      "file": "Token.sol",
+      "line": 979,
+      "title": "A small fee swap instead of an inventory dump",
+      "text": "distributeCurrency() swaps 20,371.4 ATM for 2.35 WBNB. In the vulnerable run this call dumped 658,675.6 ATM of inventory and pulled 66.88 WBNB out of the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The loop never pays: the repayment fails",
+      "text": "Each round now only re-sells the 3% fee the attacker just paid, so the pair never loses the 7 WBNB the loop waits for and all 100 + 15 rounds run. After unwinding the attacker holds 18,935.80 WBNB against 19,040.79 owed; the WBNB transfer reverts and the whole attack reverts with it."
+    }
+  ]
+}

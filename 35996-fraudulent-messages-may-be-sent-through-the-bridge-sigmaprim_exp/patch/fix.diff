@@ -1,0 +1,17 @@
+--- a/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol
++++ b/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol
+@@ -56,10 +56,10 @@
+ 
+     function processMessage(Message calldata m) external {
+         if (m.to == address(signal)) {
+-            // @> VULN: any caller can make the bridge call SignalService
+-            invoked = m.to;
+-            (bool ok,) = m.to.call(m.data);
+-            require(ok, "call");
++            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15577).
++            // The message is consumed without calling message.to, so the bridge can never
++            // become msg.sender of sendSignal and store a hash the caller chose.
++            // (invoked stays unset: nothing was called.)
+             return;
+         }
+         bytes32 h = keccak256(abi.encode(m.owner, m.to, m.value));

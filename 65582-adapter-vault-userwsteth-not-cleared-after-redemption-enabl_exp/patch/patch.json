@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the redeemer's wstETH attribution in the adapter on redeem",
+  "summary": "The adapter's view `calculateAmountToTransferWithYield` becomes the Bob-only, state-changing `processRedemption`, which deletes `_userWstETH[vaultId][user]` after computing the payout; `SablierBob.redeem` calls it. A redeemed address keeps no attribution, so shares transferred to it later carry only their own wstETH and cannot claim other depositors' WETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sablier-labs/lockup/commit/e7b4f7f22fa838da70d36e7555570fc3032f9705",
+    "note": "Sablier's fix for Cyfrin's finding: calculateAmountToTransferWithYield was replaced by processRedemption (onlySablierBob, not view) ending with `delete _userWstETH[vaultId][user]`, called from SablierBob.redeem. Cyfrin's sample clearUserWstETH also subtracted the user's wstETH from _vaultTotalWstETH; Sablier deliberately did not, because the vault total is the denominator of every later redeem against the fixed _wethReceivedAfterUnstaking, and decrementing it would overpay later redeemers. The patch follows the shipped fix. The real commit also moves the share burn after the adapter call; the PoC's redeem already calls the adapter before burning."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol",
+      "patched": "patch/src/test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol"
+    }
+  ],
+  "test": "test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BUG: _userWstETH not cleared",
+    "label": "Reverts with BUG: _userWstETH not cleared: A's attribution is 0 after its first redeem, so B's shares cannot be stacked on it; the whole run rolls back and the victim keeps its 100 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 128,
+    "title": "Fix: processRedemption deletes the redeemer's wstETH attribution",
+    "text": "After computing A's payout (100 / 300 of 330 = 110 WETH), processRedemption runs `delete _userWstETH[vaultId][user]`, so A's attribution drops from 100 to 0 before its shares are burned. The vault total stays 300: it is still the denominator for the other depositors' redeems."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 323,
+      "title": "Same attack: three depositors enter with 100 WETH each",
+      "text": "run() starts as before. Attacker A, attacker B and victim C each deposit 100 WETH; the adapter records `_userWstETH` = 100 for each and a vault total of 300."
+    },
+    {
+      "contract": "exploit",
+      "line": 336,
+      "title": "The vault unstakes: 300 wstETH becomes 330 WETH",
+      "text": "`unstakeTokensViaAdapter` records `_wethReceivedAfterUnstaking` = 330, the numerator of every redeem (unchanged by the fix)."
+    },
+    {
+      "contract": "exploit",
+      "line": 340,
+      "title": "Attacker A redeems",
+      "text": "`SablierBob.redeem` now calls the adapter's `processRedemption` instead of the old view, before burning A's shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 122,
+      "title": "A's payout is computed as before",
+      "text": "`_userWstETH[A]` is 100, so A is owed 100 * 330 / 300 = 110 WETH, its fair share."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 128,
+      "title": "Fix: A's attribution is deleted",
+      "text": "`delete _userWstETH[vaultId][user]` sets A's attribution to 0. The vault total stays 300. A redeemed address has nothing left for transferred shares to stack on."
+    },
+    {
+      "contract": "exploit",
+      "line": 346,
+      "title": "The stale attribution is gone, so the run reverts",
+      "text": "The attack needs A's attribution to still read 100 after redeeming. It reads 0, so `require(..., \"BUG: _userWstETH not cleared\")` reverts and the whole run rolls back: no share transfer, no inflated second redeem, and the victim keeps its 100 WETH."
+    }
+  ]
+}

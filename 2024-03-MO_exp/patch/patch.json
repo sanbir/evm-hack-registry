@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop borrow() from burning MO out of the oracle pair",
+  "summary": "borrow() no longer pulls MO out of the MO/USDT pair and `sync()`s it; the 10% MO that funded supplier and referral rewards is now charged to the borrower through the ApproveProxy. The pair `price()` reads is no longer moved by borrowing, so recycling the same collateral through borrow/redeem cannot inflate the loan price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/mo-dual-weaknesses-in-a-single-function",
+    "note": "Verichains' post-mortem names the cause as the burning of tokens within the pair combined with the market-price logic, and says transfers out of the pair should be restricted. No fix commit, patched redeploy or protocol statement was found (Verichains' second analysis and the DeFiHackLabs entry list none). The code change is ours: the pair claim/sync block is removed, and the 10% MO cut that paid for supplier MO rewards and the referral reward, previously taken from the pair, is charged to the borrower so those rewards stay backed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae7b6514af26bcb2332fea53b8dd57bc13a7838e",
+      "chainId": 10,
+      "contractName": "Loan",
+      "files": [
+        "contracts/Loan.sol"
+      ]
+    }
+  ],
+  "test": "test/MO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: price() never moves, so the final borrow needs the pair's whole ~447,676 MO reserve and fails; Loan keeps its 483,692.75 USDT"
+  },
+  "fix": {
+    "contract": "0xae7b6514af26bcb2332fea53b8dd57bc13a7838e",
+    "file": "contracts/Loan.sol",
+    "line": 305,
+    "title": "Fix: borrow() leaves the pair alone",
+    "text": "Where the vulnerable borrow() burned 90% of the borrowed MO out of the MO/USDT pair and sync()ed, the patched one pulls a 10% MO fee from the borrower instead. The pair's reserves, and so price(), do not change. Here the attacker's whole 6,214.7724 MO seed is already posted as collateral, so the fee transfer reverts and the first borrow is undone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: loop borrow -> redeem",
+      "text": "run() starts the same borrow/redeem loop with its 6,214.7724 MO seed (62,147,724 raw units, 4 decimals)."
+    },
+    {
+      "contract": "0xae7b6514af26bcb2332fea53b8dd57bc13a7838e",
+      "file": "contracts/Loan.sol",
+      "line": 177,
+      "title": "price() reads the untouched pool",
+      "text": "borrow() prices the collateral off the pair's spot reserves as before (price() = 925,516). In the patched contract nothing in borrow() changes those reserves."
+    },
+    {
+      "contract": "0xae7b6514af26bcb2332fea53b8dd57bc13a7838e",
+      "file": "contracts/Loan.sol",
+      "line": 305,
+      "title": "Fix: a fee from the borrower, not a burn from the pair",
+      "text": "Instead of burning MO out of the pair, borrow() pulls a 10% MO fee from the borrower. The attacker has no MO left after posting its collateral, so this reverts and the try/catch ends the loop after zero cycles. With more MO the loop would run, but every cycle would get the same loan and cost 10% of the collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "The final borrow needs the pair's whole MO reserve",
+      "text": "The pair still holds its full ~447,676 MO reserve, so MO.balanceOf(pair) - 1 is far more than the attacker owns. This borrow reverts and the whole run() is undone: no USDT leaves Loan or the pair."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the deducted game fee to the treasury in earlyEndGame",
+  "summary": "After paying the player the net payout, `earlyEndGame` now sends `gameFee` to `treasury` and reverts with `treasury` if that call fails. The 0.1 ETH fee of a 1 ETH pot reaches the treasury and nothing is left in the game.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Curio-security-review.md",
+    "note": "Pashov Audit Group H-01 recommends `(bool sent,) = treasury.call{value: gameFee}(\"\"); if (!sent) revert ValueTransferFailed();` at the end of earlyEndGame. The report lists a fixes-review commit (curio-research/flagship-contracts 25a268f), but that repository is not public (GitHub 404), so the shipped code could not be checked. The patch adds the recommended transfer after the player payment, using the PoC's require-string style (`require(tsent, \"treasury\")`, as in the file's own earlyEndGameFixed) instead of the custom error. The VULN comment on the deduction line is reworded; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34118-h-01-game-fee-locked-in-earlyendgame-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/34118-h-01-game-fee-locked-in-earlyendgame-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/34118-h-01-game-fee-locked-in-earlyendgame-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck",
+    "label": "Reverts with stuck: the 0.1 ETH fee went to the treasury, so nothing is left locked in the game"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 41,
+    "title": "Fix: the game fee is sent to the treasury",
+    "text": "After the player gets 0.9 ETH, earlyEndGame calls treasury with the 0.1 ETH gameFee and requires the call to succeed. The game's balance drops to 0 and the treasury holds the fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same run: the game is funded with 1 ETH",
+      "text": "run() starts as before. The pot is 1 ETH and the take rate is 10 percent."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The admin calls earlyEndGame",
+      "text": "The same normal end-of-game call as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 35,
+      "title": "The fee is 0.1 ETH (unchanged)",
+      "text": "gameFee is payout times 10 divided by 100, and the player's payout is reduced to 0.9 ETH as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 39,
+      "title": "The player is paid 0.9 ETH (unchanged)",
+      "text": "The call sends the net payout to the player."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 41,
+      "title": "Fix: the 0.1 ETH fee goes to the treasury",
+      "text": "treasury.call{value: gameFee} forwards the fee and the result is required. The game is left with 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Nothing is stuck in the game",
+      "text": "stuck reads the game balance after the early end. It is now 0, not 0.1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The locked-fee check fails",
+      "text": "The run requires 0.1 ETH to be stuck in the game. It found 0, so require(stuck == 0.1 ether) reverts with stuck and the whole run is rolled back."
+    }
+  ]
+}

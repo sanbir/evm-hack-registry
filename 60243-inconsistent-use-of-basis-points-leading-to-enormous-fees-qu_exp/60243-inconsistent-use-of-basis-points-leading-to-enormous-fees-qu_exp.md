@@ -37,3 +37,50 @@ cd 60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu_exp
 forge test -vv
 ```
 
+## Fix
+
+**Store the grace-fee cap in basis points: 400 for 4%.** `MAX_REPAY_GRACE_FEE` becomes 400
+instead of `4 * PRECISION`, so with `PRECISION` = 10,000 = 100% the cap is 4%. `repay` keeps its
+formula `totalPayable * repayGraceFee / PRECISION`. Nothing else changes: the storage layout,
+the interface and `PRECISION` are as before. This is the fix Altr shipped
+([commit 34a671e](https://github.com/lucidao-developer/altr-lending-smart-contracts/commit/34a671ebe036ab208f49628c2f41fbe967d882ea)).
+
+```diff
+ contract Lending {
+     uint256 public constant PRECISION = 10000;
+-    uint256 public constant MAX_REPAY_GRACE_FEE = 4 * PRECISION;
++    uint256 public constant MAX_REPAY_GRACE_FEE = 400; // FIX: 4% in basis points (PRECISION = 100%)
+```
+
+**Why it stops the exploit.** The harm is the fee: `1000 * 40000 / 10000 = 4000` pulled from a
+borrower repaying a 1,000 debt. With the cap at 400 the same line computes
+`1000 * 400 / 10000 = 40`. The run's check that the fee recipient received 4,000
+(`require(charged == 4_000 ether, "fee")`) reverts with `fee` and the whole run is rolled back.
+Repeating the same repayment outside the exploit, the fee recipient gets 40, the lender the
+1,000 principal, and the borrower keeps the other 3,960 it was funded with.
+
+**Provenance.** Quantstamp (ALT-1) recommended treating `PRECISION` as 100% and lowering every
+fee cap to match. Altr's fix commit did that in `Lending.sol`: `MAX_REPAY_GRACE_FEE = 400`, and
+likewise `MAX_PROTOCOL_FEE` 400, `MAX_BASE_ORIGINATION_FEE` 300, `MAX_LIQUIDATION_FEE` 1500 and
+`MAX_INTEREST_RATE` 2000, plus removing an extra `/ 100` from the interest and origination-fee
+formulas. This PoC's `Lending` models only the grace fee, so the patch takes that one line of
+the commit. As in the commit, the `repay` formula itself is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol](patch/src/test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol);
+[test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu_patch.sol](test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_grace_fee_is_4x` (control, original code) | PASS: fee recipient holds 4,000 on a 1,000 debt, 3,960 more than 4% |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee`; the same repayment charges 40, lender gets 1,000, borrower keeps 3,960 |
+| `test_patched_graceFeeIsFourPercent` (functionality) | PASS: cap 400 < `PRECISION`; 4% of 2,500 is 100, 4% of 50 is 2, principal paid in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same repayment against the fixed `Lending`. "Go to the fix" stops on the fee line, which now
+computes 40.

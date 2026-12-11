@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the group burn when live groups cannot cover the whole amount",
+  "summary": "`_burnGroupBalances` now ends with `if (debt > 0) revert InsufficientBalance(...)`, the check EVMAuth shipped. A burn of 4 against 2 live tokens reverts before the ERC1155 balance is cut or any collateral is released.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/evmauth/evmauth-core/blob/54a99e37f154844c6c4140f3ad1ed4ad14d7b474/src/base/TokenEphemeral.sol#L372-L374",
+    "note": "Trail of Bits (TOB-RADIUS-4) recommended checking that debt is zero at the end of _burnGroupBalances. The fix review (appendix D) marks it Resolved in commit 54a99e3: the renamed _deductFromBalanceRecords ends with `if (debt > 0) revert InsufficientBalance(account, amount - debt, amount, id)`. The patch adds that check and its error to the PoC's GroupVault, on the line that held the FIX comment and on a blank line, so no line numbers move. The settle call stays; it now always records 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n.sol",
+      "patched": "patch/src/test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n.sol"
+    }
+  ],
+  "test": "test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientBalance",
+    "maxProfitWei": "0",
+    "label": "Reverts with InsufficientBalance(available 2, requested 4): no collateral is released and the 500 treasury funding is rolled back with the run"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 97,
+    "title": "Fix: the burn reverts while debt is still 2",
+    "text": "After the loop, debt is 2: the expired group of 3 was skipped and the live group of 2 was cleared. The new check reverts with InsufficientBalance(account, 2, 4, 1). The revert undoes the group writes and stops the burn before the ERC1155 balance is cut by 4 or 400 collateral is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Same attack: the treasury is funded with 500 collateral",
+      "text": "run() starts as before. Five tokens at 100 collateral each back the position."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The position is seeded with an expired group and a live group",
+      "text": "Group 0 holds 3 tokens that already expired, group 1 holds 2 live tokens, and the ERC1155 balance is 5."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The expired group is skipped (unchanged)",
+      "text": "The loop is the same: expiresAt is 1, so group 0's 3 tokens are not counted toward the burn of 4."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "The live group of 2 is cleared and debt falls to 2",
+      "text": "The live balance of 2 is not greater than the debt of 4, so the else branch zeroes it and leaves debt at 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "Fix: the burn reverts while debt is still 2",
+      "text": "debt > 0, so _burnGroupBalances reverts with InsufficientBalance(account, 2, 4, 1). The whole run unwinds: no ERC1155 cut, no 400 collateral transfer, no bad debt, and the attacker receives nothing."
+    }
+  ]
+}

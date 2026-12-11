@@ -1,0 +1,25 @@
+--- a/test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol
++++ b/test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol
+@@ -121,17 +121,18 @@
+         games[onChainGameId].determinedMultiplier = multiplier;
+     }
+ 
+-    // ─── verbatim vulnerable claim() core (finding 65079, Freefall.sol#L219) ───
++    // ─── PATCHED claim() core (finding 65079, Freefall.sol#L219): bound to the game's token ───
+     function claim(address _tokenAddress, string calldata _gameId) external {
+-        Pool storage pool = liquidityPool[_tokenAddress]; // @> pool chosen from caller-supplied _tokenAddress, never checked == game.tokenAddress
+         uint256 onChainGameId = offChainGameIdToOnChainGameId[_gameId];
+         Game storage game = games[onChainGameId];
++        require(_tokenAddress == game.tokenAddress, "Invalid token for claim"); // FIX: the claim token must be the game's token
++        Pool storage pool = liquidityPool[game.tokenAddress]; // FIX: pool chosen from the game's token, not the caller's
+ 
+         // payout computed from game.tokenAddress's bet
+         uint256 payout = (game.betAmount * game.determinedMultiplier) / BASIS_POINTS;
+ 
+-        pool.balance -= payout;                                  // <-- drains wrong pool
+-        tokenTransfer(_tokenAddress, payout, msg.sender);        // <-- sends attacker chosen token
++        pool.balance -= payout;                                  // debits the game's own pool
++        tokenTransfer(game.tokenAddress, payout, msg.sender);    // FIX: pays in the game's token
+     }
+ 
+     function tokenTransfer(address _tokenAddress, uint256 amount, address to) internal {

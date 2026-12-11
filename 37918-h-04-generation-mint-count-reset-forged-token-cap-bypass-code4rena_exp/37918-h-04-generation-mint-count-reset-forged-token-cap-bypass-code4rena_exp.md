@@ -91,6 +91,54 @@ cap and invalidate rarity/economic assumptions. Preserve the pre-existing
 counter during rollover, or reject/queue forged entities until the target
 generation is active.
 
+## Fix
+
+**Keep the new generation's mint count when the generation rolls over.** `_incrementGeneration()`
+no longer writes `generationMintCounts[currentGeneration] = 0`; a comment takes the place of that
+line. Nothing else changes: the storage layout, the interface, `mintToken()` and `forge()` are as
+before.
+
+```diff
+         currentGeneration++;
+-        generationMintCounts[currentGeneration] = 0; // @> VULN: resets pre-forged entities from the next generation
++        // FIX: no reset; generationMintCounts[currentGeneration] keeps the entities already forged into it
+```
+
+**Why it stops the exploit.** The attack relies on the rollover wiping the count of the token
+forged into generation 2. With the fix, `generationMintCounts[2]` is still 1 after generation 1
+fills, so only two more ordinary mints fit before generation 2 closes. The exploit's check that the
+counter was wiped (`require(nft.generationMintCounts(2) == 0, 'counter was not reset')`) reverts and
+the whole run rolls back: no token is minted. Running the same sequence (one forge, six mints)
+without the exploit's checks, generation 2 ends with 3 entities, the forged one included, and the
+sixth mint goes to generation 3.
+
+**Provenance.** The Code4rena finding's recommendation
+([issue #219](https://github.com/code-423n4/2024-07-traitforge-findings/issues/219)): do not reset
+the `genMintCount` of the generation. TraitForge confirmed the issue; neither the report nor the
+issue links a fix commit. In this reduction `forge()` itself has no cap check, so forging several
+entities into a generation before it opens can still fill it past the cap; the finding and this
+patch cover only the reset.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol](patch/src/test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol);
+[test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena_patch.sol](test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_forgedEntityIsDroppedByGenerationRollover` (control, original code) | PASS: generation 2 holds 4 entities against a cap of 3 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `counter was not reset`; 0 tokens minted, generation 2 empty |
+| `test_patched_forgedEntityCountsTowardCap` (functionality) | PASS: forge + six mints, the rollover keeps generation 2's count at 1, generation 2 ends with 3 entities, the sixth mint is generation 3 |
+| `test_patched_mintingRollsOverAtCap` (functionality) | PASS: seven plain mints give generations of 3, 3 and 1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the rollover, which now advances the
+generation and leaves its count alone.
+
 ## How to reproduce
 
 ```bash

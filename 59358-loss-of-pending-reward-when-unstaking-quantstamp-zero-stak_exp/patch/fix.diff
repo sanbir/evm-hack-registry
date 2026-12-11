@@ -1,0 +1,23 @@
+--- a/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol
++++ b/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol
+@@ -117,14 +117,13 @@
+         // Return the staked principal to the user.
+         stakingToken.transfer(msg.sender, amount);
+ 
+-        if (staker.amountStaked - amount == 0) {
+-            if (!exit) {
+-                // Non-exit full unstake pays out owed rewards first.
+-                uint256 owed = staker.owedRewards;
+-                if (owed > 0) rewardsToken.transfer(msg.sender, owed);
+-            }
+-            delete stakers[msg.sender]; // @> wipes owedRewards even when exit=true and owedRewards>0
++        if (staker.amountStaked - amount == 0 && !exit) {
++            // Non-exit full unstake pays out owed rewards first.
++            uint256 owed = staker.owedRewards;
++            if (owed > 0) rewardsToken.transfer(msg.sender, owed);
++            delete stakers[msg.sender]; // nothing is staked or owed any more
+         } else {
++            // FIX: an exit only lowers amountStaked; owedRewards stays in the struct to claim later
+             staker.amountStaked -= amount;
+         }
+     }

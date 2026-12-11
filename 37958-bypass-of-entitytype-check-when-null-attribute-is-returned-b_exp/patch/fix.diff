@@ -1,0 +1,22 @@
+--- a/test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol
++++ b/test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol
+@@ -81,9 +81,10 @@
+         bytes32 didAttribute = reader.didOf(account);
+         require(didAttribute != bytes32(0), "no did");
+         bytes32 businessAttribute = reader.businessOf(account);
++        require(businessAttribute != bytes32(0), "null attribute"); // FIX: a missing Quadrata attribute fails closed
+         EntityType entityType = requiredType;
+         if (entityType != EntityType.Any) {
+-            bool isBusiness = reader.isBusinessEqual(businessAttribute, true) && !reader.isExpired(account); // @> VULN: null business is not a business, so Individual deals skip both reverts
++            bool isBusiness = reader.isBusinessEqual(businessAttribute, true) && !reader.isExpired(account); // only an explicit, unexpired business flag reaches here as true
+             if (entityType == EntityType.Individual && isBusiness) {
+                 revert EntityTypeCheckFailed(account);
+             }
+@@ -91,7 +92,6 @@
+                 revert EntityTypeCheckFailed(account);
+             }
+         }
+-        // FIX: require(businessAttribute != bytes32(0), "null attribute");
+         dealToken.mint(account, ALLOCATION);
+         eligible[account] = true;
+         return true;

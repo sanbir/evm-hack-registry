@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Claim the Curve gauge rewards through a reward manager on exit",
+  "summary": "The strategy gets the claim path of Notional's `CurveRewardManager`: `_executeClaim()` calls the gauge's `claim_rewards()`, run by `exit()` after the LP is unstaked and by a new `claimRewardTokens()` at any time. The 1000 CRV accrued in the gauge reaches the strategy instead of staying stranded there.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/notional-exponent/pull/28",
+    "note": "MixBytes recommended a reward manager for the Curve gauge; Notional shipped one in PR #28 ('fix: adding direct curve gauge claim', merge 3837794): CurveRewardManager._executeClaim() calls ICurveGauge.claim_rewards() and MINTER.mint(gauge), and the existing AbstractRewardManager runs it from claimRewardTokens() and from updateAccountRewards(), which RewardManagerMixin._burnShares calls after the shares are burned. _unstakeLpTokens itself was not changed. The PoC's strategy has no reward manager, so the patch inlines that claim path: exit() calls _executeClaim() after _unstakeLpTokens, and claimRewardTokens() exposes it. The minter call is left out because the PoC's gauge double pays CRV through claim_rewards() and has no minter. Reward accounting per vault share is outside this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63525-inability-to-claim-rewards-from-the-curve-gauge-mixbytes-non.sol",
+      "patched": "patch/src/test/63525-inability-to-claim-rewards-from-the-curve-gauge-mixbytes-non.sol"
+    }
+  ],
+  "test": "test/63525-inability-to-claim-rewards-from-the-curve-gauge-mixbytes-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy path delivered rewards",
+    "label": "Reverts with buggy path delivered rewards: the strategy received the 1000 CRV on exit, so no LOCKED-CRV is marked"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 208,
+    "occurrence": 3,
+    "title": "Fix: exit() claims the gauge rewards after unstaking",
+    "text": "Once _unstakeLpTokens has withdrawn the 100 LP (still without the reward flag), exit() runs _executeClaim(), which calls the gauge's claim_rewards(). The 1000 CRV accrued to the strategy is transferred to it instead of staying in the gauge."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 173,
+      "occurrence": 2,
+      "title": "Same run: the strategy exits",
+      "text": "run() starts as before: the strategy has staked 100 LP in the Curve gauge and the gauge has accrued 1000 CRV to it. Now exit(100 LP) is called."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 194,
+      "occurrence": 2,
+      "title": "Unstake is unchanged",
+      "text": "_unstakeLpTokens still calls withdraw(poolClaim) without the reward flag, as in Notional's fix: the 100 LP comes back and the 1000 CRV stays claimable in the gauge."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 208,
+      "occurrence": 3,
+      "title": "Fix: the reward manager's claim runs",
+      "text": "exit() then calls _executeClaim(), the claim Notional's CurveRewardManager runs after shares are burned. claim_rewards() moves the 1000 CRV from the gauge to the strategy. Back in run(), require(buggyStrategyCrv == 0) reverts with buggy path delivered rewards, so no LOCKED-CRV is marked at the sink."
+    }
+  ]
+}

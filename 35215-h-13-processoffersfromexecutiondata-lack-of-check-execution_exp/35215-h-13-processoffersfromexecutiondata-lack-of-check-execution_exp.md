@@ -78,6 +78,75 @@ The lender's 1,000 WETH is committed for 730 days instead of 365. Interest at 1,
 
 Require `executionData.duration <= offer.duration` for every offer in the execution, which is the check Gondi added.
 
+## Fix
+
+**Reject an execution duration longer than the signed offer duration.** `_validateOfferExecution`
+now receives the execution duration, and its zero-duration check gains a second condition:
+`offer.duration == 0 || _duration > offer.duration` reverts with `invalid duration`. `emitLoan`
+passes `executionDuration` in. Nothing else changes: no storage layout change, and `emitLoan`
+keeps its interface. This is the fix Gondi shipped (florida-contracts PR #382, confirmed in the
+[C4 mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/91)).
+
+```diff
+-    /// Audited _validateOfferExecution duration check, and nothing else on duration.
+-    function _validateOfferExecution(LoanOffer calldata offer, bytes calldata signature) private view {
++    /// _validateOfferExecution duration check as Gondi fixed it: the execution term must fit the signed term.
++    function _validateOfferExecution(LoanOffer calldata offer, uint256 _duration, bytes calldata signature) private view {
+         this.checkSignature(offer.lender, hashOffer(offer), signature);
+         require(block.timestamp <= offer.expirationTime, "offer expired");
+-        if (offer.duration == 0) {
+-            revert("zero duration");
++        if (offer.duration == 0 || _duration > offer.duration) { // FIX: execution duration <= signed duration
++            revert("invalid duration");
+         }
+         if (offer.aprBps == 0) {
+             revert("zero interest");
+         }
+         require(offer.principalAddress == address(token), "token");
+     }
+ 
+     function emitLoan(LoanOffer calldata offer, uint256 executionDuration, bytes calldata signature) external {
+-        _validateOfferExecution(offer, signature);
++        _validateOfferExecution(offer, executionDuration, signature);
+         uint256 amount = offer.principalAmount;
+-        // @> VULN: executionDuration is not required to be <= offer.duration
++        // executionDuration <= offer.duration was enforced by _validateOfferExecution above
+         uint256 booked = amount + getInterest(amount, offer.aprBps, executionDuration);
+```
+
+**Why it stops the exploit.** The attack fills the lender's 365-day signature with an execution
+duration of 730 days. The signature still verifies, but the duration check now compares the two:
+730 days > 365 days, so `emitLoan` reverts with `invalid duration` before any interest is booked
+or any WETH moves. The whole run is rolled back: no 200 WETH of booked interest, 0 WETH escrowed
+instead of 100, and with the lender's 1,000 WETH posted the lender keeps all of it. A fill one
+second past the signed term already reverts; a fill at exactly 365 days goes through.
+
+**Provenance.** Gondi's mitigation changed the check in `_validateOfferExecution` to
+`if (offer.duration == 0 || _duration > offer.duration) revert InvalidDurationError();` and passed
+`executionData.duration` in. The fix PR is in a private repository; the code is quoted in the C4
+mitigation reviews ([#91](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/91),
+[#61](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/61)), which confirm
+it. The synthetic uses string reverts, so `InvalidDurationError` becomes `"invalid duration"`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol](patch/src/test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol);
+[test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution_patch.sol](test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_loan_runs_a_year_past_the_signature` (control, original code) | PASS: stored 730 days against signed 365 days, 100 WETH extra interest escrowed, 1,200 WETH booked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `invalid duration`; nothing stored or escrowed; with 1,000 WETH posted the lender keeps it; 365 days + 1 second also reverts |
+| `test_patched_fillAtSignedDurationWorks` (functionality) | PASS: a 365-day fill pays the borrower 1,000 WETH and books 1,100 WETH with 0 extra interest; a zero-duration offer still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed loan. "Go to the fix" stops on the duration check that rejects
+730 days against the signed 365.
+
 ## How to reproduce
 
 ```bash

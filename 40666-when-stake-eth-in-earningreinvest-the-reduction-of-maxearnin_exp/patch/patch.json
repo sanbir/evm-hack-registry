@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw the earning before reducing maxEarning in earningReinvest",
+  "summary": "`earningReinvest` now calls `earningWithdraw` first and only then reads and cuts `maxEarning`. The `shareCommission` write inside withdraw happens before the cut, so the cut is applied to the post-commission 1090 and stores 90 instead of being overwritten back to 1090.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf",
+    "note": "Cantina competition (cccz) recommends moving earningWithdraw above the maxEarning reduction; Goat answered that the fix has been applied, but no public fix commit was found (the public mirror of the audited repo only holds the audited snapshot ab6e963). The patch is that reorder, applied to this PoC's Goat.earningReinvest: two lines move, line count and everything else unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol",
+      "patched": "patch/src/test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol"
+    }
+  ],
+  "test": "test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reduction did not stick",
+    "label": "Reverts with reduction did not stick: the cut lands after commission, so maxEarning is 90, not 1090"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 105,
+    "title": "Fix: the reduced cap is stored after commission",
+    "text": "earningWithdraw has already run, so shareCommission has raised sharedA to 1090 and withdraw has lifted maxEarning to 1090. The cut is taken from that value and updateMaxEarning stores 1090 - 1000 * 100 / 100 = 90. Nothing runs after it that could write the cap back up."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same seed as before",
+      "text": "maxEarning is 1000, sharedA is 1000 and the earning balance is 1100. sPercent is 10, so 100 of the balance has not been commissioned yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Reinvest 1000 ETH earnings at max duration",
+      "text": "The same call as in the vulnerable run: duration 100 equals maxDuration, so the cut is the full 1000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 97,
+      "title": "Withdraw now runs first",
+      "text": "earningReinvest calls earningWithdraw before it touches maxEarning, so the commission step happens before the cut, not after it."
+    },
+    {
+      "contract": "0x939e9b4715a89b70ec4128ce71848bf5760bcdbd",
+      "line": 52,
+      "title": "Commission is still 90",
+      "text": "Pending is 1100 - 1000 = 100. commissioned = 100 * 90 / 100 = 90, and sharedA becomes 1090."
+    },
+    {
+      "contract": "0x939e9b4715a89b70ec4128ce71848bf5760bcdbd",
+      "line": 58,
+      "title": "withdraw raises the cap to 1090 (unchanged)",
+      "text": "1090 > 1000, so maxEarning is set to 1090. This write used to wipe out the cut; now it happens before the cut."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 105,
+      "title": "Fix: the cut sticks",
+      "text": "maxEarning is read back as 1090 and reduced by 1000. updateMaxEarning stores 90, the cap the reinvest is meant to leave."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The overwritten cap never appears",
+      "text": "The run requires the stored cap to be 1090. It is 90, so require(brokenCap == 1090) reverts with reduction did not stick and the whole run is rolled back."
+    }
+  ]
+}

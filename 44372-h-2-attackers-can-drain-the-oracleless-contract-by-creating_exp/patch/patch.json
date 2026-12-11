@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only call whitelisted swap targets in fill",
+  "summary": "`fill` now starts with `validateTarget(target)`, which requires the target to be on a whitelist the deployer curates, the check Oku added to `OracleLess.fillOrder`. An order filler can no longer point the contract at a target of their choosing, so the malicious target is rejected before it runs and `payout` is never reached.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/b449d794cadc5125a6631447c48fb160d94bbeca",
+    "note": "The finding recommends whitelisting token, target and txData. Oku's audit-fix PR (gfx-labs/oku-custom-order-types#1) first answered issue 357 with an order-creation fee (a578f55), which deters spam but does not stop the drain. Oku then added a target whitelist in commit b449d79: AutomationMaster.safeTargets, curated by owner-approved target setters, and fillOrder calls MASTER.validateTarget(target) first; a token whitelist on OracleLess followed (2752c14). The synthetic model has no AutomationMaster and no tokens, so the patch puts the target whitelist (same toggle semantics and revert strings) on OracleLess itself, with the deployer as the target setter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating.sol",
+      "patched": "patch/src/test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating.sol"
+    }
+  ],
+  "test": "test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Target !Valid",
+    "label": "Reverts with Target !Valid: the malicious target is never called, OracleLess keeps its 1000 funds"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 15,
+    "title": "Fix: fill rejects the attacker's target",
+    "text": "The exploit calls `vault.fill(address(target))` exactly as before. The patched `fill` first runs `validateTarget(target)`: the MaliciousTarget is not on the whitelist, so the call reverts with `Target !Valid` before `target.call` is made. `drain` and `payout` never run, and `run()` reverts with the same reason."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 13,
+      "title": "Same attack: OracleLess and the malicious target are deployed",
+      "text": "run() starts as before: it deploys OracleLess holding 1000 funds and a MaliciousTarget whose `drain()` calls `payout` on it. Nothing whitelists that target."
+    },
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "The fill call goes out with the attacker's target",
+      "text": "The exploit asks OracleLess to fill with `target = MaliciousTarget`, the same call that zeroed the funds in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "Fix: the target is not whitelisted",
+      "text": "fill checks `safeTargets[target]` first and reverts with `Target !Valid`. The revert unwinds the whole run: no external call is made and OracleLess keeps all 1000 funds."
+    }
+  ]
+}

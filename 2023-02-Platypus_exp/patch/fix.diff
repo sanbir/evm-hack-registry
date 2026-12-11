@@ -1,0 +1,26 @@
+--- a/contracts/MasterPlatypusV4.sol
++++ b/contracts/MasterPlatypusV4.sol
+@@ -578,11 +578,6 @@
+     function emergencyWithdraw(uint256 _pid) public nonReentrant {
+         PoolInfo storage pool = poolInfo[_pid];
+         UserInfo storage user = userInfo[_pid][msg.sender];
+-
+-        if (address(platypusTreasure) != address(0x00)) {
+-            (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
+-            require(isSolvent, 'remaining amount exceeds collateral factor');
+-        }
+ 
+         // reset rewarder before we update lpSupply and sumOfFactors
+         IBoostedMultiRewarder rewarder = pool.rewarder;
+@@ -600,6 +595,11 @@
+         user.factor = 0;
+         user.rewardDebt = 0;
+ 
++        if (address(platypusTreasure) != address(0x00)) {
++            (bool isSolvent, ) = platypusTreasure.isSolvent(msg.sender, address(poolInfo[_pid].lpToken), true);
++            require(isSolvent, 'remaining amount exceeds collateral factor');
++        }
++
+         emit EmergencyWithdraw(msg.sender, _pid, user.amount);
+     }
+ 

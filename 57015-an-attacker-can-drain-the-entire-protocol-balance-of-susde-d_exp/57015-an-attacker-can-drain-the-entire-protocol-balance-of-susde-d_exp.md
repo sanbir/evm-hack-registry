@@ -84,6 +84,66 @@ The yUSDe caller receives the protocol's entire sUSDe balance, 10 shares, includ
 
 Keep the yield inside the amount passed to `previewWithdraw`. Pass only the base assets, without yield, to the `depositedBase` subtraction.
 
+## Fix
+
+**Keep the yield out of the amount subtracted from depositedBase.** In the yield-phase branch
+of `_redeemYield`, `previewYield` now goes into its own `yield` variable. The sUSDe sent is
+still `previewWithdraw(assets + yield)`, but `assets`, the principal, is what `_settle`
+subtracts from `depositedBase`. No storage, interface or other function changes. This is the
+fix Strata shipped ([commit 903d052](https://github.com/Strata-Money/contracts/commit/903d0528eedf784a34a393bd9210adb28451b27c)).
+
+```diff
+         if (PreDepositPhase.YieldPhase == currentPhase()) {
+-            // @> VULN: yield is added into assets, and depositedBase is later decreased by that sum.
+-            assets += previewYield(caller, shares);
+-            uint256 sUSDeAssets = susde.previewWithdraw(assets);
++            // @> FIX: yield is kept out of assets, so depositedBase falls only by the principal.
++            uint256 yield = previewYield(caller, shares);
++            uint256 sUSDeAssets = susde.previewWithdraw(assets + yield);
+             _settle(caller, receiver, owner, assets, sUSDeAssets, shares);
+         }
+```
+
+The comment above `depositedBase -= baseAssets;` in `_settle` is updated to match; that line
+itself is unchanged.
+
+**Why it stops the exploit.** The drain needs each redemption to cut `depositedBase` by more
+than the principal redeemed, so that the next `previewYield` counts the other depositor's
+principal as yield. With the fix each 1-share redemption cuts the base by exactly 1. The five
+redemptions pay 2 + 1 + 1 + 2 + 1 = 7 sUSDe, the vault keeps 3 and `depositedBase` ends at 5,
+the other depositor's principal. The exploit's check that it took all 10 sUSDe fails with
+`attacker did not take all sUSDe` and the run is rolled back.
+
+**Provenance.** Strata's commit computes `yield` separately, sizes the transfer with
+`sUSDe.previewWithdraw(assets + yield)` and passes `assets` as the base to
+`MetaVault._withdraw`. It also adds a `baseAssetsYield` parameter to `MetaVault._withdraw` that
+only feeds the `Withdraw` event; this PoC's `_settle` emits no events, so that part is not
+ported. Cyfrin's recommendation (an `assetsPlusYield` variable) is the same accounting change.
+The fix does not touch the round-up in `previewWithdraw`, which the report flags separately in
+its `@audit` comment. With this PoC's 0-decimal sUSDe every pass rounds up to a whole share, so
+the redeemer's 7 sUSDe (10.5 USDe) is a little more than the 10 USDe of principal and yield it
+is owed, and the 3 sUSDe left back the other depositor's 5 principal with 4.5 USDe. The
+round-up is at most one unit of sUSDe per redemption, which is dust at sUSDe's real 18 decimals.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol](patch/src/test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol);
+[test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d_patch.sol](test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_takes_the_whole_susde_balance` (control, original code) | PASS: the redeemer holds all 10 sUSDe, the vault 0, `depositedBase` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attacker did not take all sUSDe`; the same steps without that check pay 7 sUSDe, the vault keeps 3, `depositedBase` 5 |
+| `test_patched_yieldAndPrincipalRedeemCorrectly` (vault still works) | PASS: a yUSDe holder redeems 10 principal + 20 yield for 15 sUSDe (30 USDe), then the other depositor redeems 10 pUSDe for 5 sUSDe (10 USDe); vault and `depositedBase` end at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the first redemption's
+`previewWithdraw(assets + yield)`, where the yield sizes the transfer without entering `assets`.
+
 ## How to reproduce
 
 ```bash

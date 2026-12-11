@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the voter create CL gauges",
+  "summary": "`CLGaugeFactory.createGauge` now starts with `require(msg.sender == voter, \"Only voter can create gauge\")`, the fix Pashov recommended for H-06. An outside caller can no longer consume the pool's one-shot gauge slot or choose the internal bribe that receives the pool's fees.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "The patch adopts the report's recommended one-line voter check at the top of createGauge verbatim. The report lists a fixes-review commit (Kittenswap/contracts bb528db) but that repository is not public and the report has no per-finding fix status, so the shipped code could not be checked. In the patched copy the now-implemented `FIX:` comment above the function is removed and the `@> VULN` marker on the setGaugeAndPositionManager call is reworded, so the lines from the gauge deployment on keep their numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol",
+      "patched": "patch/src/test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol"
+    }
+  ],
+  "test": "test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only voter can create gauge",
+    "label": "Reverts with \"Only voter can create gauge\": no gauge is pinned and the pool keeps its 5000 FEE"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 114,
+    "title": "Fix: createGauge rejects a caller that is not the voter",
+    "text": "The first statement of `createGauge` now checks `msg.sender == voter`. The caller here is the attacker's contract, not the `Voter`, so the call reverts with \"Only voter can create gauge\" before a gauge is deployed or `setGaugeAndPositionManager` runs. The pool's gauge slot stays empty and its 5000 FEE stay on the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Same attack: the pool holds 5000 FEE",
+      "text": "`run()` starts exactly as before. 5000 FEE of swap fees sit on the CL pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The pool gauge slot is empty",
+      "text": "`pool.gauge()` is still `address(0)`, so the one-shot `setGaugeAndPositionManager` has not been used yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Attacker calls createGauge",
+      "text": "The attacker calls the factory directly and passes their own address as the internal bribe, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 114,
+      "title": "Fix: only the voter may create a gauge",
+      "text": "`msg.sender` is the exploit contract, not the `Voter`, so the require fails with \"Only voter can create gauge\". No gauge is deployed, the pool's slot stays empty for the voter, and `run()` reverts with the 5000 FEE still on the pool."
+    }
+  ]
+}

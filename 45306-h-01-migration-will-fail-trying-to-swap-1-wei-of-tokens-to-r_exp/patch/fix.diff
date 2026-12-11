@@ -1,0 +1,13 @@
+--- a/test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol
++++ b/test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol
+@@ -114,8 +114,8 @@
+         if (sqrtPriceX96Start > sqrtPriceX96) {
+             pool.swap(address(this), true, int256(uint256(tokenAmount)), sqrtPriceX96, "");
+         } else {
+-            // @> VULN: 1 wei stops at constrainedTickUpper and cannot reach sqrtPriceX96
+-            pool.swap(address(this), false, int256(uint256(1)), sqrtPriceX96, "");
++            // FIX: swap the amount that moves the price from sqrtPriceX96Start to sqrtPriceX96
++            pool.swap(address(this), false, int256(uint256(sqrtPriceX96 - sqrtPriceX96Start)), sqrtPriceX96, "");
+         }
+         (uint160 sqrtPriceX96New,,,,,,) = pool.slot0();
+         adjustFailed_ = sqrtPriceX96 != sqrtPriceX96New;

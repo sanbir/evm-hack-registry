@@ -392,6 +392,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Credit a self-transfer from the sender's debited balance, not a stale copy.** In `_transfer`,
+when `from == to`, the recipient's new `rOwned` is computed from the sender's local copy that was
+just debited (`t.rOwnedFrom`), instead of from the second copy read before the debit. The same
+change is made in the branch where both accounts are excluded from reflections (`rOwned` and
+`tOwned`); the other two branches need `from != to`. Nothing else changes: no storage layout, no
+interface, no new state.
+
+```diff
+             // Transfer between non-excluded addresses
+             else if (!fromAddressData.isExcluded && !toAddressData.isExcluded) {
+                 t.rOwnedFrom = t.rOwnedFrom - rAmount;
+-                t.rOwnedTo = t.rOwnedTo + rTransferAmount;
++                t.rOwnedTo = (from == to ? t.rOwnedFrom : t.rOwnedTo) + rTransferAmount;
+                 // Update temporary from and to balance
+                 t.fromBalance = tokenFromReflection(t.rOwnedFrom);
+                 t.toBalance = tokenFromReflection(t.rOwnedTo);
+             }
+             // Transfer between both excluded addresses
+             else if (fromAddressData.isExcluded && toAddressData.isExcluded) {
+                 t.tOwnedFrom = fromAddressData.tOwned - amount;
+                 t.rOwnedFrom = t.rOwnedFrom - rAmount;
+-                t.rOwnedTo = t.rOwnedTo + rTransferAmount;
+-                t.tOwnedTo = toAddressData.tOwned + tTransferAmount;
++                t.rOwnedTo = (from == to ? t.rOwnedFrom : t.rOwnedTo) + rTransferAmount;
++                t.tOwnedTo = (from == to ? t.tOwnedFrom : toAddressData.tOwned) + tTransferAmount;
+                 // Update temporary from and to balance
+                 t.fromBalance = t.tOwnedFrom;
+                 t.toBalance = t.tOwnedTo;
+```
+
+**Why it stops the exploit.** The attack relies on `transfer(self, balance)` ending with
+`rOwned + rTransferAmount`, because the write-back of `t.rOwnedTo` (computed from the pre-debit
+copy) overwrites the debited `t.rOwnedFrom`. With the fix both locals hold the same value, the old
+`rOwned` minus `rAmount` plus `rTransferAmount`, so a self-transfer only pays the reflection fee
+(`taxFee` = 25, i.e. 2.5%, at the fork block). In the patched run the attacker's 57.54M DN shrinks
+to 51.22M over the five self-transfers instead of growing to 344.5M; after donating 2.56M DN to the
+pair it sells 48.66M DN for 1,987.6 WETH, less than the 2,000 WETH it spent, so the 2,001 WETH loan
+repayment reverts. The pool keeps its 59.09 WETH.
+
+**Provenance.** No DeezNutz post-mortem, fix commit or fixed redeploy was found (web search,
+rekt.news, the DeFiHackLabs entry; the PoC's analysis link points to an unrelated tweet), so this
+fix is derived. It follows how upstream
+[DN404's `_transfer`](https://github.com/Vectorized/dn404/blob/main/src/DN404.sol) stays correct for
+`from == to`: it writes the sender's debited balance first and reads the recipient's balance
+afterwards, so the credit starts from the debited value. This is remediation item 1 above, applied
+to the existing locals instead of rewriting the write-back. Note: the write-up above says `taxFee`
+was 0 at the fork block; `getTaxFee()` returns 25 (2.5%) there, which is why each vulnerable
+self-transfer grows the balance by about 1.98× instead of 2×.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/DN404Reflect.sol](patch/src/contracts/DN404Reflect.sol)) is compiled with
+the on-chain contract's exact compiler settings and etched over the live `DeezNutz` at the fork
+block ([patch/runtime/](patch/runtime/0xb57e874082417b66877429481473cf9fcd8e0b8a.hex)).
+[test/DeezNutz404_patch.sol](test/DeezNutz404_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-DeezNutz404_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferDrainsPool` (control, original code) | PASS: attacker keeps 47.142 WETH; pair WETH 59.088 → 10.946 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts at the loan repayment; attacker 0 WETH, pair keeps 59.088 WETH and its DN |
+| `test_patched_selfTransferKeepsBalance` (self-transfers) | PASS: 5 self-transfers take 19.95 DN to 17.58 DN, exactly the 2.5% fee each time; supply unchanged |
+| `test_patched_transferBetweenHoldersWorks` (ordinary transfer) | PASS: sender debited `amount`, recipient credited `amount` minus 2.5%, and the recipient can sell into the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" jumps to the corrected credit line on
+the first self-transfer; the walkthrough follows the attack to the failed loan repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

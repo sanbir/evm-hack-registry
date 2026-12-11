@@ -124,6 +124,96 @@ sequenceDiagram
 
 And/or stop encoding the adapter as `from` in `_getCallParams`.
 
+## Fix
+
+**Carry an explicit refund address in the payload and refund it instead of the source sender.**
+The source router encodes a `_refundAddress` chosen by the user right after `_toAddress`, and
+`DecentBridgeExecutor` refunds that address (its `from` parameter becomes `refundAddress`) both
+when the target call fails and for WETH the call leaves unused. `from` is still encoded but is no
+longer paid anything. This is the fix Decent shipped in decent-bridge
+([7f734da](https://github.com/decentxyz/decent-bridge/commit/7f734da4036d1d7b505aae2791a7e8a4b1d84820),
+completed in [092ad9d](https://github.com/decentxyz/decent-bridge/commit/092ad9dd72356f1e42cfbc04dbec295e7f8f003a)).
+
+```diff
+     function _executeWeth(
+-        address from,
++        address refundAddress,
+         address target,
+         uint256 amount,
+         bytes memory callPayload
+@@
+         if (!success) {
+-            weth.transfer(from, amount); // @> VULN: refunds `from` = SOURCE-chain adapter address, not the user
++            weth.transfer(refundAddress, amount); // FIX: refund the user's destination refund address, not `from`
+             return;
+         }
+ 
+         uint256 remainingAfterCall = amount - (balanceBefore - weth.balanceOf(address(this)));
+-        weth.transfer(from, remainingAfterCall);
++        weth.transfer(refundAddress, remainingAfterCall);
+     }
+ 
+     function execute(
+-        address from,
++        address refundAddress,
+@@
+     function buildPayload(
+         address _toAddress,
++        address _refundAddress,
+         bool deliverEth,
+         bytes memory additionalPayload
+     ) external view returns (bytes memory payload) {
+         payload = abi.encode(
+             MT_ETH_TRANSFER_WITH_PAYLOAD,
+-            msg.sender, // @> VULN: source BridgeAdapter encoded as refund `from` (wrong on dest)
++            msg.sender, // `from` stays the source sender; it is no longer used for refunds
+             _toAddress,
++            _refundAddress, // FIX: explicit refund address chosen by the user, valid on the destination
+             deliverEth,
+             additionalPayload
+         );
+```
+
+The rest of [patch/fix.diff](patch/fix.diff) passes the new field through: `execute` hands
+`refundAddress` to `_executeWeth`, `SourceBridgeAdapter.makePayload` forwards a `refund`
+argument, and `Exploit.run()`, which in this reduction also plays the user and the destination
+router, passes the user as refund address, decodes the extra field and calls
+`executor.execute(_refundAddress, ...)` instead of `execute(_from, ...)`.
+
+**Why it stops the exploit.** The loss comes from the failure branch paying `from`, the source
+chain's `DecentBridgeAdapter`, which has no counterpart at that address on the destination. With
+the fix the failing target call returns the full 10 WETH to the user's refund address (0xBEEF);
+the source-adapter address receives nothing. `run()` checks that the phantom address got the
+10 WETH, so it now reverts with `refund to phantom`.
+
+**Provenance.** The Code4rena recommendation was to pass "the user refund address" to
+`executor.execute` in `onOFTReceived` instead of `_from`; Decent implemented it end to end by
+adding `_refundAddress` to the payload in `_getCallParams` and renaming the executor parameter.
+The patch follows those commits. Their ETH path, the LayerZero `refundAddress` change and the
+`dcntEth` fallback transfer to `_refundAddress` are outside this reduction. The Remediation
+sketch above (`executor.execute(_to, ...)`) is not what Decent shipped: `_to` is the target
+contract, not the user.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol](patch/src/test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se.sol);
+[test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se_patch.sol](test/30561-h-03-when-decentbridgeexecutorexecute-fails-funds-will-be-se_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_failed_execute_refunds_wrong_address` (control, original code) | PASS: 10 WETH refunded to the source-adapter address, user gets 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `refund to phantom`; the source-adapter address holds 0 WETH |
+| `test_patched_failedCallRefundsUser` (failed call, step by step) | PASS: user refunded the full 10 WETH, source-adapter address 0, executor 0 |
+| `test_patched_successfulCallRefundsRemainder` (honest flow) | PASS: target pulls 4 WETH, the unused 6 WETH go to the user |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same transfer against the fixed contracts. "Go to the fix" stops on the refund that now pays the
+user's refund address.
+
 ## How to reproduce
 
 ```bash

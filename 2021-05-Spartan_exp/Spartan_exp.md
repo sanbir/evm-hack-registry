@@ -415,6 +415,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price LP redemptions off the pool's stored reserves, not its token balance.**
+`Utils.calcLiquidityShare()` values LP units against the pool's stored `baseAmount` /
+`tokenAmount` instead of `balanceOf(pool)` (remediation item 1 above). Only the `Utils`
+contract changes: the `Pool` is untouched, `calcLiquidityShare` keeps its signature, and no
+storage is added. This is the change Spartan made to its V1 `Utils` after the attack
+([`V1SP/utilsM.sol`](https://github.com/spartan-protocol/spartanswap-contracts/blob/master/V1SP/utilsM.sol#L383-L394)).
+
+```diff
+     function calcBasePPinToken(uint) external view returns (uint);
++    function BASE() external view returns(address);
+ }
+ 
+     function calcLiquidityShare(uint units, address token, address pool, address member) public view returns (uint share){
+         // share = amount * part/total
+         // address pool = getPool(token);
+-        uint amount = iBEP20(token).balanceOf(pool);
++        uint amount;
++        if(token == iPOOL(pool).BASE()){
++            amount = iPOOL(pool).baseAmount();
++        }else{
++            amount = iPOOL(pool).tokenAmount();
++        }
+         uint totalSupply = iBEP20(pool).totalSupply();
+         return(amount.mul(units)).div(totalSupply);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `removeLiquidity()` to pay out tokens that were
+transferred into the pool but never added to its stored reserves. With the fix the donation is
+not part of `baseAmount` / `tokenAmount`, so the attacker's 830,464.6 LP units redeem for
+1,789,875.6 SPARTA + 13,580.61 WBNB (on the original code: 2,317,347.8 SPARTA + 18,137.74 WBNB).
+The second `addLiquidity()` only turns the leftover donation into ordinary LP units (1,216,441.1),
+which redeem for their share of the stored reserves. After selling the SPARTA back the attacker
+holds 96,393.60 WBNB against a 100,300.90 WBNB flash-loan repayment, so the repayment reverts and
+the pool keeps its 29,893.32 WBNB and 11,000,170.65 SPARTA.
+
+**Provenance.** After the attack Spartan deployed an update to its `Utils` contract against the
+`calcLiquidityShare` vector. Spartan's repository keeps that version as `V1SP/utilsM.sol`: the
+deployed `Utils` with `calcLiquidityShare` reading `iPOOL(pool).baseAmount()` /
+`tokenAmount()`. Two details differ from it. The shipped code picks the reserve with
+`token == BASE`, `Utils`' own storage variable; the patch asks the pool for its `BASE()`, the
+same SPARTA address, because the replayed fork state only carries the storage slots the original
+transaction touched, and `Utils`' `BASE` slot is not one of them (it would read as zero). The
+shipped version also dropped `view`; the patch keeps it, since the function still writes nothing.
+
+**Verified with Foundry.** The patched source ([patch/src/Utils.sol](patch/src/Utils.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Utils`
+at the fork block ([patch/runtime/](patch/runtime/0xcaf0366af95e8a03e269e52ddb3dbb8a00295f91.hex)).
+[test/Spartan_patch.sol](test/Spartan_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-05-Spartan_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 1,026.71 WBNB; pool WBNB 29,893.32 → 28,565.70 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on the flash-loan repayment; pool balances, stored reserves and LP supply unchanged |
+| `test_patched_removeLiquidityPaysStoredReserveShare` (functionality) | PASS: an LP adds 36,553.13 SPARTA + 100 WBNB and, after a 5,000 WBNB donation, removes for exactly `units × reserve / totalSupply` (36,553.33 SPARTA + 99.9994 WBNB); the donation is not paid out |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Utils`. "Go to the fix" stops where `calcLiquidityShare()` reads
+the stored `baseAmount` during the first `removeLiquidity()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

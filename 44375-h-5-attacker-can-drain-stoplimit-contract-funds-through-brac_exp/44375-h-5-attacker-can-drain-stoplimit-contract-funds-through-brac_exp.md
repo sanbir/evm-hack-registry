@@ -82,6 +82,60 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Stop giving Bracket an unlimited allowance on StopLimit's funds.** In the PoC, StopLimit's
+setup stands in for `performUpkeep`'s `updateApproval`, which topped Bracket's allowance up to
+`type(uint256).max`. The patched StopLimit leaves Bracket an allowance of 0 instead. That is
+the only code change: storage layout and every contract's interface are unchanged, and the
+`Exploit` makes the same calls (its `@>` comment is reworded).
+
+```diff
+-contract StopLimit { Token public token; constructor(Token t,address bracket){token=t; t.mint(address(this),1000); t.approve(bracket,type(uint256).max);} }
++contract StopLimit { Token public token; constructor(Token t,address bracket){token=t; t.mint(address(this),1000); t.approve(bracket,0);} } // FIX: no standing allowance for Bracket; each fill approves exactly order.amountIn and resets it to 0
+ contract Bracket { Token public token; constructor(Token t){token=t;} function drain(StopLimit stop,uint256 n) external { token.transferFrom(address(stop),msg.sender,n); } }
+ contract Exploit { bool public harmed; event Proof(uint256 stolen);
+     function run() external { Token t=new Token(); Bracket b=new Bracket(t); StopLimit s=new StopLimit(t,address(b));
+-        // @> token.approve(address(bracket), type(uint256).max) in performUpkeep
++        // FIX: StopLimit leaves Bracket no allowance (was type(uint256).max in performUpkeep)
+         b.drain(s,1000); harmed=t.balanceOf(address(this))==1000; emit Proof(t.balanceOf(address(this))); require(harmed,"allowance limited"); }
+```
+
+**Why it stops the exploit.** The attack uses Bracket's attacker-controlled call
+(`Bracket.drain` here, the `target`/`txData` call in `Bracket.performUpkeep` in the real code) to
+run `token.transferFrom(StopLimit, attacker, 1000)`. Bracket can only spend StopLimit's tokens
+through the allowance StopLimit gave it. With the fix that allowance is 0, so `require(a>=n)` in
+`transferFrom` reverts with empty data and `run()` reverts with it. StopLimit keeps all 1000
+tokens and the attacker gets nothing.
+
+**Provenance.** The Sherlock judging thread
+([issue #700](https://github.com/sherlock-audit/2024-11-oku-judging/issues/700)) records that Oku
+fixed this in [gfx-labs/oku-custom-order-types PR #1](https://github.com/gfx-labs/oku-custom-order-types/pull/1).
+There `StopLimit.performUpkeep` drops `updateApproval` and instead sets Bracket's allowance to 0,
+calls `safeIncreaseAllowance(address(BRACKET_CONTRACT), order.amountIn)` for the fill, and sets it
+back to 0 after `fillStopLimitOrder`. That matches the finding's mitigation: approve only what the
+fill needs. The PoC has no `performUpkeep` or fill, only the approval in StopLimit's setup, so the
+patch keeps what Oku's fix leaves between upkeeps: an allowance of 0.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac.sol](patch/src/test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac.sol);
+[test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac_patch.sol](test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Bracket pulls all 1000 tokens out of StopLimit to the attacker, `Proof(1000)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: Bracket's allowance is 0; `drain` and `run()` revert with empty data; StopLimit keeps 1000, attacker 0, `harmed` false |
+| `test_patched_exactOrderHandoffStillWorks` (exact-amount hand-off) | PASS: StopLimit approves exactly 250 for one order, Bracket moves those 250, the allowance is then 0 and the other 750 cannot be pulled |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed StopLimit. "Go to the fix" stops on the drain call in `run()` as
+its revert comes back.
+
 ## How to reproduce
 
 ```bash

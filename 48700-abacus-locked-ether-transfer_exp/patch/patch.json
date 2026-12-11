@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move the locked ETH with the position in transferFrom",
+  "summary": "`transferFrom` now moves the sender's whole trader profile: the ETH locked behind the position goes to the recipient together with the position, and the sender's `ethLocked` drops to 0. The sender can no longer keep the locked ETH of a position it gave away, and the recipient can adjust what it received.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48700.md",
+    "note": "OtterSec's report (Robert Chen) found that Abacus Vault.transferFrom moved a trader's positions but not the ETH locked behind them: totalTransferRequested was never computed, so the sender's ethLocked was reduced by 0 and the recipient's new position was created with 0 locked. The report recommends computing totalTransferRequested from the positions moved; its Patch note says Abacus instead changed transferFrom to transfer the entire trader profile to the new user, fixed in commit 56e1ef8. The finding links no public repository, so the shipped diff could not be checked; this patch follows the shipped approach. The original reduced model kept a single global ethLocked = 100 that transferFrom never touches, which cannot tell a correct transfer from a buggy one; the patched copy restores the minimal per-trader accounting (positions and ethLockedOf per trader; seed() stands in for a purchase locking 100, ethLocked() returns the caller's own locked ETH, adjust() stands in for internalAdjustment) and transferFrom moves the sender's locked ETH to the recipient together with the position. The locked ETH is added to the recipient's balance rather than overwriting it, so a recipient that already holds a profile loses nothing. The Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48700-abacus-locked-ether-transfer.sol",
+      "patched": "patch/src/test/48700-abacus-locked-ether-transfer.sol"
+    }
+  ],
+  "test": "test/48700-abacus-locked-ether-transfer_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: the 100 locked behind the position moves to 0xBEEF with it, so the exploit's ethLocked() reads 0, success stays false and the exploit gains 0"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 28,
+    "occurrence": 5,
+    "title": "Fix: the locked ETH moves with the position",
+    "text": "`bug.transferFrom(address(this), address(0xBEEF))` has returned. The patched `transferFrom` moved the whole trader profile: the position and the 100 locked behind it now belong to 0xBEEF, and the exploit's locked ETH is 0. On the original code the position moved and the locked 100 stayed behind."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 28,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same calls as in the vulnerable run. `bug.seed(address(this))` gives the exploit one position with 100 ETH locked behind it."
+    },
+    {
+      "contract": "exploit",
+      "line": 28,
+      "occurrence": 5,
+      "title": "Fix: the locked ETH moves with the position",
+      "text": "`bug.transferFrom(address(this), address(0xBEEF))` moves the position to 0xBEEF and, in the patched code, the 100 locked behind it too. The exploit is left with no position and 0 locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 28,
+      "occurrence": 7,
+      "title": "The recipient holds the position",
+      "text": "`bug.positions(address(0xBEEF))` returns 1: the position moved, exactly as on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 28,
+      "occurrence": 9,
+      "title": "No locked ETH left behind",
+      "text": "`bug.ethLocked()` returns the exploit's own locked ETH: 0. On the original code this read 100, ETH still credited to a sender that no longer holds the position."
+    },
+    {
+      "contract": "exploit",
+      "line": 28,
+      "occurrence": 10,
+      "title": "The attack has no effect",
+      "text": "`ethLocked() == 100` is false, so `success` stays false and the exploit gains 0."
+    }
+  ]
+}

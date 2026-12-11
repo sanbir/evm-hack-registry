@@ -1,0 +1,32 @@
+--- a/test/49876-stuck-rebase-rewards-due-to-internal-balance-tracking-mixbyt.sol
++++ b/test/49876-stuck-rebase-rewards-due-to-internal-balance-tracking-mixbyt.sol
+@@ -46,16 +46,23 @@
+ 
+     function deposit(address token_, uint256 amount) external {
+         require(token_ == address(token), "token");
++        uint256 cash = token.balanceOf(address(this));
+         token.transferFrom(msg.sender, address(this), amount);
+-        totalSupply[token_] += amount;
+-        // @> VULN: userSupply[token][msg.sender] += amount ignores later rebases.
+-        userSupply[token_][msg.sender] += amount;
++        // FIX: userSupply and totalSupply hold shares of the vault's balance, so a rebase accrues to holders.
++        uint256 shares = totalSupply[token_] == 0 ? amount : amount * totalSupply[token_] / cash;
++        require(shares > 0, "zero shares");
++        totalSupply[token_] += shares;
++        userSupply[token_][msg.sender] += shares;
+     }
+ 
+     function withdraw(address token_, uint256 amount) external returns (uint256) {
+-        require(userSupply[token_][msg.sender] >= amount, "supply");
+-        userSupply[token_][msg.sender] -= amount;
+-        totalSupply[token_] -= amount;
++        uint256 all = totalSupply[token_];
++        uint256 cash = token.balanceOf(address(this));
++        // FIX: burn the shares `amount` is worth at the current balance, rounded up in the vault's favour.
++        uint256 shares = (amount * all + cash - 1) / cash;
++        require(userSupply[token_][msg.sender] >= shares, "supply");
++        userSupply[token_][msg.sender] -= shares;
++        totalSupply[token_] = all - shares;
+         token.transfer(msg.sender, amount);
+         return amount;
+     }

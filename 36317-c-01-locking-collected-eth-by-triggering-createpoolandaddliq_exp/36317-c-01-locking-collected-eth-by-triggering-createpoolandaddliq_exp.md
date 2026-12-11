@@ -206,6 +206,67 @@ sequenceDiagram
     }
 ```
 
+## Fix
+
+**Revert `createPoolAndAddLiquidity` when trading is already disabled.** The function now
+requires `tokenData.tradingEnabled` before it sets it to `false`, so each token goes through pool
+creation exactly once. The check takes the place of the comment block above the existing write,
+so no other line moves; storage layout and interface are unchanged.
+
+```diff
+     function createPoolAndAddLiquidity(address tokenAddress) external returns (address) {
+         TokenData memory tokenData = tokenDatas[tokenAddress];
+         require(address(tokenData.token) != address(0), "Token does not exist");
+         require(tokenData.tokensSold >= tradeableSupply, "Not enough tokens sold to create pool");
+ 
+-        // @> VULN: sets tradingEnabled to false but never checks whether it was
+-        // ALREADY false -- this function can be triggered repeatedly for the
+-        // same token, each time pulling MORE ETH out of the shared contract
+-        // balance (funded by every token's buyers, not just this one).
+-        // FIX: require(tokenDatas[tokenAddress].tradingEnabled, "Already disabled");
++        // FIX: revert if trading is already disabled -- this token's pool was
++        // already created, and a second call would spend ETH from the shared
++        // contract balance that was collected for OTHER tokens. Each token can
++        // now go through pool creation exactly once.
++        require(tokenData.tradingEnabled, "Already disabled");
+         tokenDatas[tokenAddress].tradingEnabled = false;
+ 
+         // Convert ETH from contract to WETH -- pulled from the SHARED balance.
+```
+
+**Why it stops the exploit.** The attack needs a second `createPoolAndAddLiquidity(attackerToken)`
+after the first one has already disabled trading and spent the attacker's own 10 ETH. With the
+fix that second call reverts with `Already disabled` before `weth.deposit` runs, so the victim
+token's 10 ETH is never pulled out of the shared balance. In the PoC the revert unwinds the whole
+`run()`; replayed step by step, the market still holds the victim's 10 ETH after the blocked call
+and the victim token's own pool creation succeeds with it.
+
+**Provenance.** This is Pashov Audit Group's recommendation for C-01 ("if `tradingEnabled` is
+false, revert the operation"). The report names a fixes-review commit in
+`serious-market/serious-core`, but that repository is not public, so the code Serious shipped
+could not be checked. The PoC's control test already used the same check in a standalone
+`SeriousMarketProtocolFixed`; the patch applies it to the PoC's own `SeriousMarketProtocol`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol](patch/src/test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol);
+[test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq_patch.sol](test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_pool_creation_locks_other_tokens_eth` (control, original code) | PASS: the attacker's token is pooled twice, the 20 ETH shared pot drops to 0 and the victim token's pool creation fails |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Already disabled`; no ETH pooled, no WETH minted, the attacker's 20 ETH stays with it |
+| `test_patched_secondCallRevertsAndVictimKeepsItsEth` (same steps, state checked) | PASS: after the blocked second call the market still holds the victim's 10 ETH; the victim's pool is then created and exactly 20 WETH backs the two pools |
+| `test_patched_poolCreationStillWorks` (honest flow) | PASS: an unfunded token cannot pool; a funded token pools once with 10 ETH, trading is disabled and later buys revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the new check in the attacker's
+second `createPoolAndAddLiquidity` call, where it reverts.
+
 ## How to reproduce
 
 ```bash

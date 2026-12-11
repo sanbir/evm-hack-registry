@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the loan-to-value at origination and allow liquidation of unhealthy loans during the term",
+  "summary": "`pawn()` now rejects an offer above 80% of the collateral value, and `liquidate()` also opens before the deadline once the debt exceeds 85% of the collateral value. The 1,800 offer against a 2,000 valuation (90% LTV) is refused, so no position is opened and no bad debt can build up.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Shiny-Security-Review.md",
+    "note": "Shieldify's H-01 recommends (A) enforcing a maximum LTV on-chain at origination and (B) health-factor liquidation during the term. Shiny acknowledged the finding and shipped no fix (status Acknowledged in the report), so the patch implements A and B. In this reduction `collateralValue` stands for the valuation an on-chain oracle would supply (the model has no oracle contract; `updateCollateralValue` plays the price feed), so the checks use it; the 80% cap and 85% liquidation threshold are illustrative parameters. Oracle staleness and decimals handling from the recommendation have no counterpart in the model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64681-h-01-protocol-insolvency-risk-lack-on-chain-oracle.sol",
+      "patched": "patch/src/test/64681-h-01-protocol-insolvency-risk-lack-on-chain-oracle.sol"
+    }
+  ],
+  "test": "test/64681-h-01-protocol-insolvency-risk-lack-on-chain-oracle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LTV too high",
+    "label": "Reverts with LTV too high: the 90% LTV loan is never opened, so no 200 of bad debt"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 51,
+    "occurrence": 1,
+    "title": "Fix: the 90% LTV offer is refused",
+    "text": "The exploit asks `pawn(2000, 1800, 1000)` as before. The patched `pawn()` requires `offerAmount * 10_000 <= collateralValue * 8_000`: 18,000,000 > 16,000,000, so it reverts with `LTV too high`. No position is stored and `run()` reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same run: run() is called",
+      "text": "The borrower starts the run exactly as before, against the patched Pawn the Exploit deployed in its constructor. The Pawn has no positions yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "occurrence": 1,
+      "title": "A 1,800 offer against a 2,000 appraisal",
+      "text": "The backend-signed offer of 1,800 is sent to `pawn()` with a collateral value of 2,000 and a deadline of 1,000, the same call as in the vulnerable run. That is a 90% loan-to-value."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "occurrence": 1,
+      "title": "Fix: origination checks the LTV",
+      "text": "The patched `pawn()` caps the loan at 80% of the collateral value, 1,600. 1,800 is above it, so the call reverts with `LTV too high` and `run()` reverts with it. The collateral drop, the early-liquidation attempt and the 200 of bad debt never happen: the Pawn has no position and lends nothing."
+    }
+  ]
+}

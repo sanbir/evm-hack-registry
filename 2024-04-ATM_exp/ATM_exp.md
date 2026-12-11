@@ -336,6 +336,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let the auto-swap sell only the ATM it collected as fees.** `_transfer` keeps a counter of the
+ATM it takes as trading fees (`_feeTokensToSwap`) and the auto-swap sells at most that counter,
+instead of `balanceOf(address(this))`. The new variable is appended after the token's last state
+variable; no existing storage, interface, fee rate or setter changes.
+
+```diff
+-        uint256 contractTokenBalance = balanceOf(address(this));
++        uint256 contractTokenBalance = _feeTokensToSwap; // fees collected, not the whole balance
+ 
+         bool canSwap = contractTokenBalance >= swapAtAmount;
+ ...
+             swapping = true;
+ 
++            _feeTokensToSwap -= numTokensSellToFund;
+             distributeCurrency(numTokensSellToFund);
+ 
+             swapping = false;
+ ...
+             amount = amount.sub(fees);
+             super._transfer(from, address(this), fees);
++            _feeTokensToSwap += fees;
+ ...
+     uint256 public totalFundAmountReceive;
++    // ATM collected as fees and not yet sold: the only ATM the auto-swap may sell
++    uint256 private _feeTokensToSwap;
+```
+
+**Why it stops the exploit.** The token contract holds almost the whole supply (about 8.8e29 ATM)
+as launch/airdrop inventory, and the vulnerable auto-swap sells 100% of the trigger transfer's size
+out of that balance. The attacker's first `ATM.transfer(pair, 669,839.5 ATM)` made the token dump
+658,675.6 ATM of inventory and pull 66.88 WBNB out of the pair; `skim()` then handed the
+attacker's ATM back, so each round cost it only the 3% fee. With the fix the same transfer can only
+sell the fees trades have paid: 20,716.6 ATM, which is the fee on the attacker's own 70 WBNB buy.
+The token swaps 20,371.4 ATM for 2.35 WBNB instead, and every later round only re-sells the 3% the
+attacker has just paid. The pair never loses the 7 WBNB the PoC's loop waits for, so the loops
+run all 100 + 15 transfer/skim rounds, and after unwinding the attacker holds 18,935.80 WBNB against
+19,040.79 WBNB owed. The flash-loan repayment reverts, and the pair keeps its 465.91 WBNB.
+
+**Provenance.** No post-mortem or fixed redeploy of ATM was found: DeFiHackLabs lists the incident
+with "Link reference: Pending", and BlockSec's April 2024 review does not cover it. The fix is
+derived from the trace above. It deliberately leaves two items of the Remediation list alone:
+a minimum output computed from the pool's spot price does not help inside a manipulated
+transaction, and an ERC20 cannot tell a router sell (`transferFrom(user, pair, …)`) from a raw
+transfer to the pair. What made those two rules dangerous is that the token's own inventory was
+for sale.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0xa5957e0e2565dc93880da7be32abcbdf55788888.hex)).
+[test/ATM_patch.sol](test/ATM_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-ATM_exp --match-path test/ATM_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: attacker keeps 217.96 WBNB; the pair's WBNB goes from 465.91 to 63.15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts at the flash-loan repayment; attacker 0 WBNB, pair still 465.91 WBNB, token inventory unchanged |
+| `test_patched_sellSwapsOnlyCollectedFees` (functionality) | PASS: a 1 WBNB buy pays a 339.5 ATM fee; selling the 10,979.7 ATM returns 0.936 WBNB, and the auto-swap sells that fee, not the inventory |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the attacker's first transfer to the
+pair, where the sale is now sized from the collected fees.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

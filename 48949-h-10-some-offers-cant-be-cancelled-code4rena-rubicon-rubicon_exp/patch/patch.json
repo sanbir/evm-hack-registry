@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Route the 6-arg offer through the sorted order book",
+  "summary": "The SimpleMarket-style `offer(pay_amt, pay_gem, buy_amt, buy_gem, owner, recipient)` now inserts the new offer into the sorted book (`_sort`), as Rubicon's fixed `RubiconMarket` does by overriding that overload to call its sorted `offer(..., 0, true, owner, recipient)` path. `cancel` then finds the offer sorted, unlinks it with `_unsort` and refunds the maker, so no offer is left that is neither sorted nor hidden.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://optimistic.etherscan.io/address/0xd4dcb4e92b0f434f1297d5239a3aad875e25f675#code",
+    "note": "Code4rena 2023-04-rubicon H-10 recommends overriding SimpleMarket's 6-arg offer in RubiconMarket so it calls offer(pay_amt, pay_gem, buy_amt, buy_gem, 0, true, owner, recipient). Rubicon shipped exactly that override: it is in the verified RubiconMarket implementation behind the Optimism market proxy 0x7a512d3609211e719737E82c7bb7271eC05Da70d (implementation 0xd4dcb4e9…f675), where the sorted path is _matcho -> super.offer -> _sort. No public fix commit was found (RubiconDeFi/rubi-protocol-v2 has no post-audit commits). The PoC flattens SimpleMarket and RubiconMarket into one contract with no sorted insertion at all and a stub for the sorted cancel branch, so the patch adds _sort at the end of the 6-arg offer (matching is not modelled) and the minimal sorted list it needs, modelled on RubiconMarket._sort/_find/_unsort with one appended _prev mapping, and replaces the stub with require(_unsort(id)) as the real cancel does."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48949-h-10-some-offers-cant-be-cancelled-code4rena-rubicon-rubicon.sol",
+      "patched": "patch/src/test/48949-h-10-some-offers-cant-be-cancelled-code4rena-rubicon-rubicon.sol"
+    }
+  ],
+  "test": "test/48949-h-10-some-offers-cant-be-cancelled-code4rena-rubicon-rubicon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cancel should fail",
+    "label": "Reverts with cancel should fail: the maker's cancel succeeds and refunds the 90 PAY, so nothing is locked in the market"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 96,
+    "title": "Fix: the 6-arg offer is inserted into the sorted book",
+    "text": "After escrowing the maker's 90 PAY and storing the offer, offer() now calls _sort(id), the step Rubicon's fixed RubiconMarket reaches through its sorted offer path. The pair's book was empty, so the offer becomes its best offer and isOfferSorted(id) is true."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 248,
+      "title": "Same run: the maker places an offer through the 6-arg API",
+      "text": "run() starts as before. The maker approves and calls offer(90e18 PAY, 100e18 BUY, owner, recipient); the market pulls the 90 PAY into escrow."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 96,
+      "title": "Fix: the offer goes into the sorted book",
+      "text": "offer() now calls _sort(id). With no other offer on the pair, the new offer becomes _best[PAY][BUY]."
+    },
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "The maker cancels",
+      "text": "tryCancel calls RubiconMarket.cancel for the offer id, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 133,
+      "title": "cancel takes the sorted branch",
+      "text": "isOfferSorted(id) is true, so cancel unlinks the offer with _unsort instead of falling through to require(_hide(id), \"can't hide\")."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 143,
+      "title": "The maker gets the 90 PAY back",
+      "text": "The offer is deleted and its 90 PAY is transferred back to the maker. cancel returns true."
+    },
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Nothing is locked: the run's check reverts",
+      "text": "The run requires the cancel to fail. It succeeded, so require(!cancelled, \"cancel should fail\") reverts and the whole run is rolled back: the market holds 0 PAY and the maker keeps its 90 PAY.",
+      "occurrence": 3
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+--- a/test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol
++++ b/test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol
+@@ -88,12 +88,17 @@
+         collection.mintFromBridge(address(this), id);
+     }
+ 
+-    // FIX: function collectionTransferOwnership(address collection, address newOwner) external onlyOwner {
+-    //          ERC721Bridgeable(collection).transferOwnership(newOwner);
+-    //      }
++    // FIX: admin forwarders for the collections this bridge owns, as L2 has them.
++    function collectionTransferOwnership(address _collection, address _newOwner) external onlyOwner {
++        ERC721Bridgeable(_collection).transferOwnership(_newOwner);
++    }
+ 
++    function collectionUpgrade(address _collection, address _newImpl, bytes calldata _data) external onlyOwner {
++        ERC721Bridgeable(_collection).upgradeToAndCall(_newImpl, _data);
++    }
++
+     fallback() external payable {
+-        // @> VULN: collectionTransferOwnership and collectionUpgrade are not implemented, so the call reverts.
++        // Unknown selectors still revert; the two admin calls above no longer reach here.
+         revert NotSupportedError();
+     }
+ 

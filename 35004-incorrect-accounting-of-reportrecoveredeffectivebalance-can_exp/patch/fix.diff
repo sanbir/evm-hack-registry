@@ -1,0 +1,11 @@
+--- a/test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol
++++ b/test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol
+@@ -31,7 +31,7 @@
+ 
+     function finalizeReport() external {
+         uint256 recovered = reportRecoveredEffectiveBalance; // STORY: read recovery
+-        int256 rewards = int256(rewardsBuggy); // @> VULN: reportRecoveredEffectiveBalance is omitted from rewards
++        int256 rewards = int256(rewardsBuggy) + int256(recovered); // FIX: the recovered effective balance is part of rewards
+         recovered;
+         int256 change = rewards - int256(activeRewards); // STORY: change
+         uint256 bal = startBal + uint256(change); // STORY: reward adj

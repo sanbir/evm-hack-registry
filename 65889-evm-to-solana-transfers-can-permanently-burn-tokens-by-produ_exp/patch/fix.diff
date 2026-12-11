@@ -1,0 +1,18 @@
+--- a/test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol
++++ b/test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol
+@@ -90,13 +90,13 @@
+         detail.attributeValues = new uint256[](0);
+         detail.attributeExpirations = new int256[](0);
+         investorId = detail.investorId;
++        require(_targetChain != 1 || _value <= type(uint64).max, "value exceeds Solana u64"); // FIX: Wormhole chain 1 = Solana
+         bytes memory encoded = _encodePayload(
+             _targetChain, _value, bytes32(uint256(uint160(msg.sender))), _destinationAddress, detail
+         );
+         uint64 sequence = wormholeCore.publishMessage(0, encoded, 1);
+         require(sequence == 1, "published");
+-        dsToken.burn(msg.sender, _value, BRIDGE_REASON); // @> VULN: burn runs even when Solana cannot decode _value
+-        // FIX: if (_targetChain == SOLANA && _value > type(uint64).max) revert();
++        dsToken.burn(msg.sender, _value, BRIDGE_REASON); // only reached once the u64 cap above has passed
+     }
+ 
+     function _encodePayload(

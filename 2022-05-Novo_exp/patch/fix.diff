@@ -1,0 +1,25 @@
+--- a/NOVO.sol
++++ b/NOVO.sol
+@@ -2950,14 +2950,14 @@
+ 
+         _transfer(sender, recipient, amount);
+ 
+-        // _approve(
+-        //     sender,
+-        //     _msgSender(),
+-        //     _allowances[sender][_msgSender()].sub(
+-        //         amount,
+-        //         "BEP20: transfer amount exceeds allowance"
+-        //     )
+-        // );
++        _approve(
++            sender,
++            _msgSender(),
++            _allowances[sender][_msgSender()].sub(
++                amount,
++                "BEP20: transfer amount exceeds allowance"
++            )
++        );
+ 
+         if (recipient == address(uniswapV2Router)) {
+             // airdrop the staking rewards

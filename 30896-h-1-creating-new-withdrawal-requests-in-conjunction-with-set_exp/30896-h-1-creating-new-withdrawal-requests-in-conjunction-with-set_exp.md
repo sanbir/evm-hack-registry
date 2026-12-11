@@ -116,6 +116,56 @@ Bob transfers 10 ether into the queue and cannot withdraw it. `withdrawRemaining
 
 Increment `currentEpoch` when the epoch is queued for EigenLayer settlement, which is what Rio did in `queueCurrentEpochSettlement`. Requests that arrive after that point belong to the next epoch and can be settled on their own.
 
+## Fix
+
+**Advance the epoch when it is queued for EigenLayer settlement.** `queueCurrentEpochSettlement`
+now ends with `currentEpoch[asset] += 1`, right after it stores the aggregate root. That one line
+is the whole change: no storage layout change, no interface change, and `settleEpochFromEigenLayer`
+is untouched. This is the fix Rio shipped ([rio-org/rio-sherlock-audit pull 1](https://github.com/rio-org/rio-sherlock-audit/pull/1)).
+
+```diff
+         if (epochWithdrawals.sharesOwed == 0) revert NO_SHARES_OWED_IN_EPOCH();
+         if (epochWithdrawals.settled) revert EPOCH_ALREADY_SETTLED();
+         epochWithdrawals.aggregateRoot = aggregateRoot;
++        currentEpoch[asset] += 1; // FIX: later requests go to the next epoch
+     }
+```
+
+**Why it stops the exploit.** The stuck state needs Bob's request to land in epoch 0 after epoch 0
+was queued and settled. With the fix, `currentEpoch` is 1 as soon as epoch 0 is queued, so epoch 0
+keeps exactly what EigenLayer is withdrawing for (Alice's 10 owed, 10 received) and Bob's 10 is
+booked on epoch 1. The later `withdrawRemaining` then sees no aggregate root on epoch 1, settles it
+through `settleCurrentEpoch` instead of reverting `WITHDRAWALS_ALREADY_QUEUED_FOR_EPOCH`, and Bob
+claims his 10. The PoC's `run()` checks that the epoch is still 0 after settlement, so on the
+patched queue it reverts with `epoch was incremented` and nothing is left in the queue.
+
+**Provenance.** In Sherlock judging issue 4 the Rio team answered that
+`currentEpochsByAsset[asset] += 1;` should be called in `queueCurrentEpochSettlement`; Sherlock
+records the fix in rio-org/rio-sherlock-audit pull 1 (a private repository), and the Lead Senior
+Watson signed off on it. The public
+[rio-org/rio-monorepo `RioLRTWithdrawalQueue.sol`](https://github.com/rio-org/rio-monorepo/blob/45f221184349f6858e1d70621f23ac91d2fb0668/packages/protocol/contracts/restaking/RioLRTWithdrawalQueue.sol)
+has the increment right after `epochWithdrawals.aggregateRoot = aggregateRoot;`, which is where
+the patch puts it. The PoC's own `RioLRTWithdrawalQueueFixed` control model is left as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol](patch/src/test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol);
+[test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set_patch.sol](test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_lateWithdrawRevertsAndLeavesTen` (control, original code) | PASS: epoch after settle 0, later withdraw reverts, `10000000000000000000` stuck in the queue, Bob 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `epoch was incremented`; replaying the steps, Bob's 10 is in epoch 1, the later withdraw settles it, Bob is paid `10000000000000000000` and the queue ends at 0 |
+| `test_patched_epochsSettleAndPayInOrder` (queue still works) | PASS: a deposit-pool epoch and two EigenLayer epochs settle in order, each pays its own withdrawers, a second queue call on an empty epoch reverts, the queue ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed queue. "Go to the fix" stops where Bob's request is booked on
+epoch 1; the added line itself has no step of its own in the via-IR recording.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.md

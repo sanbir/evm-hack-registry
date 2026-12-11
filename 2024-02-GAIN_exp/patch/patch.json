@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Report every balance with the same divisor that transfers use",
+  "summary": "`balanceOf()` now returns `_gonBalances[who] / _gonsPerFragment` for every account, the same gons-per-token rate `transfer()` uses to move tokens. A SideA/SideB holder such as the GAIN/WETH pair can no longer show ~8.6e11 times more GAIN than it can actually move, so `skim()`/`sync()` have no inflated balance to exploit.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official GainOS post-mortem, fix commit or patched redeploy was found (DeFiHackLabs' PoC has an empty @Analysis; searches for GainOS/GAIN Feb 2024 only return the unrelated Sept 2025 Griffin AI GAIN incident). The trace shows the real mechanism: transfer() turns amounts into gons with the global _gonsPerFragment, but balanceOf() divides a SideA/SideB holder's gons by TOTAL_GONS/_sideX. At the fork block _sideA (2.797e26) is ~8.6e11x _totalSupply (3.25e14, capped at MAX_SUPPLY), so the pair (already on SideA) reports 1.8e26 GAIN while transfer() can move only 2.09e14. skim() pays out the 'excess' in those inflated units and sync() then books the shrunken balance. The fix is the write-up's remediation 1: one divisor for every account, the one transfer() and the contract's own getLiquidityBacking() already use. Sides are still assigned and getDivineWisdom() is left unchanged (a display view nothing on-chain reads). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xde59b88abefa5e6c8aa6d742eee0f887dab136ac",
+      "chainId": 1,
+      "contractName": "GAIN",
+      "files": [
+        "GAIN.sol"
+      ]
+    }
+  ],
+  "test": "test/GAIN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2: K",
+    "label": "Reverts with UniswapV2: K at the first swap: the pair's honest GAIN balance (2.09e14) is far below the 1.8e26 reserve it synced from the inflated SideA view, so nothing is drained and the pair keeps its 6.4989 WETH"
+  },
+  "fix": {
+    "contract": "0xde59b88abefa5e6c8aa6d742eee0f887dab136ac",
+    "file": "GAIN.sol",
+    "line": 759,
+    "occurrence": 5,
+    "title": "Fix: balanceOf() reports what transfer() can move",
+    "text": "balanceOf() now divides every account's gons by _gonsPerFragment, the rate transfer() uses. The pair is on SideA, so the old code divided its gons by TOTAL_GONS/_sideA and reported 1.8e26 GAIN; the patched call returns 2.09e14, the amount the pair can actually send. skim() can no longer pay out an inflated 'excess', and a sync() would book the real balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: flash-loan 0.1 WETH",
+      "text": "run() borrows 0.1 WETH from the Uniswap V3 USDT/WETH pool, exactly as in the vulnerable run. The callback does the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "The seed swap asks the pair for 100,000 GAIN",
+      "text": "The borrowed WETH has been sent to the GAIN/WETH pair, and swap(0, 100000) asks for a tiny amount of GAIN. The pair sends it first and then checks its balances."
+    },
+    {
+      "contract": "0x31d80ea33271891986d873b397d849a92ef49255",
+      "file": "UniswapV2Pair.sol",
+      "line": 469,
+      "title": "The pair reads its GAIN balance",
+      "text": "swap() calls GAIN.balanceOf(pair) to work out what came in. In the vulnerable run this returned the SideA view, about 1.8e26 GAIN, matching the reserve the pool had synced from it."
+    },
+    {
+      "contract": "0xde59b88abefa5e6c8aa6d742eee0f887dab136ac",
+      "file": "GAIN.sol",
+      "line": 759,
+      "occurrence": 5,
+      "title": "Fix: the balance uses the transfer divisor",
+      "text": "balanceOf() now returns _gonBalances[pair] / _gonsPerFragment, about 2.09e14 GAIN: what the pair can really transfer. The ~8.6e11x SideA inflation is gone, so the skim()/sync() steps later in the attack would have nothing to work with."
+    },
+    {
+      "contract": "0x31d80ea33271891986d873b397d849a92ef49255",
+      "file": "UniswapV2Pair.sol",
+      "line": 477,
+      "title": "The K check rejects the swap",
+      "text": "With 2.09e14 GAIN against a stored reserve of 1.8e26, balance0 x balance1 is far below reserve0 x reserve1, so swap() reverts with UniswapV2: K. The flash loan unwinds and the pair keeps its 6.4989 WETH."
+    }
+  ]
+}

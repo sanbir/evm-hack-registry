@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let each owner use the excess-profit value only once",
+  "summary": "`withdrawProfit()` now records in `excessProfitUsed[msg.sender]` that the caller has used the excess-profit value and reverts on a second use. The value can no longer be replayed, so the second withdrawal in the attack reverts and nothing is paid out twice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/469",
+    "note": "Sherlock H-5 (issue 469) recommends that one admin signature and its excessProfitCumulativeValue can be used only for one CDS owner's specific deposit index. The sponsor marked it Will Fix and Sherlock lists Autonomint/Blockchain PR #15 as the fix, but that repository is private, so the shipped code could not be inspected. The reduced model has no signature and one deposit per owner, so the patch applies the recommendation's intent there: the value is consumed per owner on first use. Storage is appended after the last variable; the interface only gains the excessProfitUsed getter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45458-autonomint-excess-profit.sol",
+      "patched": "patch/src/test/45458-autonomint-excess-profit.sol"
+    }
+  ],
+  "test": "test/45458-autonomint-excess-profit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "excess profit already used",
+    "label": "Reverts with excess profit already used: the second withdrawal is refused and the whole attack rolls back, 0 withdrawn instead of 200"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 3,
+    "title": "Fix: the second withdrawProfit() reverts",
+    "text": "The second call reaches the patched withdrawProfit() (line 7), which finds excessProfitUsed set for this caller and reverts with excess profit already used. The revert surfaces here in attack() and unwinds the whole transaction, the first withdrawal included: withdrawn stays 0 instead of 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Same attack: withdraw the profit twice",
+      "text": "attack() calls withdrawProfit() twice with the same excess-profit value of 100, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "First withdrawal pays and consumes the value",
+      "text": "The first call passed the new check, set excessProfitUsed for the caller and added 100 to withdrawn. attack() now makes the second call with the same value."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Fix: the replay reverts",
+      "text": "withdrawProfit() (line 7) finds the value already used and reverts with excess profit already used. attack() never reaches the withdrawn == 200 check, and the revert rolls back the first payout: withdrawn stays 0."
+    }
+  ]
+}

@@ -69,6 +69,65 @@ flowchart TD
 
 Read and enforce `active`; return zero for inactive entries and continue the queue. Wrap untrusted strategy calls in `try/catch` so one removed/reverting strategy cannot freeze all withdrawals.
 
+## Fix
+
+**Skip removed (inactive) strategies in the withdrawal queue.** `PrimeStrategy.withdraw` now reads
+the registry entry's `active` flag together with `kind` and returns 0 when the strategy is
+inactive, before the `kind` dispatch. Removal (`delete strategies[strategy]`), the storage layout
+and the interface are unchanged; the line numbers stay the same.
+
+```diff
+     function withdraw(uint256 shortfall) external returns (uint256 withdrawn) {
+-        (StrategyKind kind,) = registry.strategies(priority);
+-        // @> VULN: active is ignored; deleted PairAsset entries can also
+-        // become SingleAsset and still reach the external withdrawal call.
++        (StrategyKind kind, bool active) = registry.strategies(priority);
++        // FIX: a removed (inactive) strategy is skipped: withdraw 0 and let the queue move on.
++        if (!active) return 0;
+         if (kind == StrategyKind.SingleAsset) {
+             withdrawn = SingleAssetStrategy(priority).withdraw(shortfall);
+         }
+```
+
+**Why it stops the exploit.** After `removeStrategy` the deleted entry still reads as
+`kind = SingleAsset (0)`, which is what let the vault call the removed strategy. It also reads as
+`active = false`, and the vault now checks that first: `vault.withdraw(100)` returns 0 without
+calling the removed strategy, which keeps its 100 units. The run's check that the removed strategy
+paid out 100 (`require(withdrawnAfterRemoval == 100, ...)`) reverts with
+`removed strategy was skipped` and the whole run is rolled back. The PoC models only the bypass
+path; applied to the audited `PrimeStrategy` as recommended (in `_withdrawSingle()` and
+`_withdrawPair()`), the same early return also closes the DoS path: a removed `PairAsset` strategy
+returns 0 instead of reaching the `kind` check that reverts, so the withdrawal loop moves on.
+
+**Provenance.** Shieldify's H-01 recommendation
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Prime-Vaults-Security-Review.md)):
+read `(kind, active)` from the registry, return 0 for inactive strategies, and keep the `kind`
+checks for active ones. The team marked the finding Fixed (fixes review commit `ec4fef8` of
+`prime-vaults/prime-vaults-strategy`), but that repository is not public, so the shipped code
+could not be checked. The PoC's `PrimeStrategy` folds `_withdrawSingle()` into `withdraw`, so the
+check goes there. The optional `try/catch` around strategy calls in the recommendation is not
+needed for this bug and is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol](patch/src/test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol);
+[test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals_patch.sol](test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_removed_strategy_still_called_after_registry_delete` (control, original code) | PASS: the removed strategy is still called and pays out 100; entry reads `kind = 0`, `active = false` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `removed strategy was skipped`; the strategy keeps 100 units; repeating the steps, `withdraw(100)` returns 0 |
+| `test_patched_activeStrategyStillWithdraws` (functionality) | PASS: an active strategy pays 40, then the remaining 60; a removed strategy is skipped and pays again once re-added |
+| `test_patched_unregisteredStrategySkipped` (functionality) | PASS: a strategy that was never registered is not called |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on `vault.withdraw(100)`, which now returns
+0 because the removed strategy is skipped.
+
 ## How to reproduce
 
 ```bash

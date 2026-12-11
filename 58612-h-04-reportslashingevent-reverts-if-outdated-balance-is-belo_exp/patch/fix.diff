@@ -1,0 +1,36 @@
+--- a/test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol
++++ b/test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol
+@@ -129,17 +129,11 @@
+     {
+         require(amount > 0, "Invalid slash amount");
+ 
+-        Validator storage val = _validators[_validatorIndexes.get(validator)];
+-        require(val.balance >= amount, "Insufficient stake for slashing"); // @> VULN: compares the new slash against the STALE previously-reported val.balance; when the real balance has grown past the stored one this reverts, and (called inside generatePerformance's loop) reverts the whole hourly oracle update -> DoS
+-
+-        // Update balances
+-        unchecked {
+-            // These operations cannot overflow:
+-            // - val.balance >= amount (checked above)
+-            // - totalBalance >= val.balance (invariant maintained by the contract)
+-            val.balance -= amount;
+-            totalBalance -= amount;
+-        }
++        _validatorIndexes.get(validator); // unknown validators still revert
++        // FIX: no comparison with the stale stored val.balance (the oracle's balance
++        // report refreshes it); the slash is recorded the way rewards are.
++        totalSlashing += amount;
++        validatorSlashing[validator] += amount;
+ 
+         emit SlashingReported(validator, amount);
+     }
+@@ -148,6 +142,10 @@
+     function balanceOfValidator(address validator) external view returns (uint256) {
+         return _validators[_validatorIndexes.get(validator)].balance;
+     }
++
++    // FIX: slashing totals, appended after the last state variable (layout kept)
++    uint256 public totalSlashing;
++    mapping(address => uint256) public validatorSlashing;
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

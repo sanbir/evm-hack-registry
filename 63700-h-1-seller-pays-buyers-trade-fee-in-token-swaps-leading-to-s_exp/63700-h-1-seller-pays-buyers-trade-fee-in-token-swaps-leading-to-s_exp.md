@@ -77,6 +77,67 @@ The seller receives 594 USDC on a 600 USDC price. The 6 USDC difference is the b
 
 Transfer `paymentAmount` to the seller and transfer `tradeFee` from the buyer to the treasury as a separate debit, which is the JIT minting order and the fix described on issue 60.
 
+## Fix
+
+**Pay the seller the full price and charge the buyer's fee on top.** In `_executeTokenSwap` the
+seller's amount `net` is now `paymentAmount` instead of `paymentAmount - tradeFee`. The fee is
+still computed from the buyer's rate and transferred from the buyer to the treasury on its own,
+as `_executeJITMinting` does. Nothing else changes: the storage layout (including the stored
+`netPayment`, which now holds the full price) and the interface are as before.
+
+```diff
+         paymentAmount = (fillAmount * price) / FEE_DENOMINATOR;
+         uint256 buyerFeeRate = tradeFeeRate;
+         tradeFee = (paymentAmount * buyerFeeRate) / FEE_DENOMINATOR;
+-        // @> VULN: the buyer's trade fee is deducted from the seller's proceeds instead of charged on top
+-        uint256 net = paymentAmount - tradeFee;
++        // FIX: the seller is paid the full price; the buyer's fee is a separate debit to the treasury
++        uint256 net = paymentAmount;
+         netPayment = net;
+         fairSeller = paymentAmount;
+         fairBuyerCost = paymentAmount + tradeFee;
+```
+
+**Why it stops the exploit.** The harm is the seller's 6 shortfall: on a 600 payment with the
+default 100 bps fee the vulnerable code pays the seller 594 and the buyer spends only 600. With
+the fix `netPayment` is 600, the treasury still receives its 6 and the seller receives 600, so
+the buyer's whole 606 deposit is spent. The run's check that the seller got the short 594
+(`require(market.netPayment() == 594 ether, "net")`) reverts with `net` and the whole run is
+rolled back. Settling the same swap on the patched controller afterwards pays the seller 600 and
+the treasury 6 and leaves 0 of the 606 deposit. A buyer who deposits only the 600 price can no
+longer complete the swap: the settlement reverts instead of short-paying the seller.
+
+**Provenance.** The mitigation in Sherlock
+[issue 60](https://github.com/sherlock-audit/2025-10-index-fun-order-book-contest-judging/issues/60):
+drop `netPayment = paymentAmount - tradeFee` and transfer `paymentAmount` to the seller, with
+`tradeFee` charged to the buyer as a separate transfer. Sherlock records that the protocol fixed
+the issue in `index-fun/orderbook-solidity` PR 51. That repository is not public, so the shipped
+diff could not be checked; the statement under Background that the sponsor deleted `netPayment`
+describes the recommendation, not a diff we could read. This model keeps `netPayment` as a stored
+value that the run checks, so the patch sets it to the full payment instead of deleting it. Only
+`_executeTokenSwap` is modelled here; the real contract needs the same change in both branches
+of `_executeAgainstMatcher`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol](patch/src/test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol);
+[test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s_patch.sol](test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_seller_receives_594_of_600` (control, original code) | PASS: seller 594, treasury 6, shortfall 6 against the 600 price |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `net`; seller and treasury hold 0; the same swap then pays the seller 600 and the treasury 6, deposit left 0 |
+| `test_patched_swapPaysSellerFullPriceAndChargesFeeOnTop` (functionality) | PASS: for 600/6, 1,000/10 and 1/0.01 the seller gets the full payment, the treasury the fee, and the buyer is debited both |
+| `test_patched_buyerMustCoverFeeOnTop` (functionality) | PASS: a 600 deposit for a 600 swap with a 6 fee reverts; the seller is never paid less than the price |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed controller. "Go to the fix" stops where `netPayment` stores the full
+600 payment.
+
 ## How to reproduce
 
 ```bash

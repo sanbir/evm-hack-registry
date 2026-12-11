@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refresh sharePrice from the current backing before every deposit and withdrawal",
+  "summary": "`_depositETH` and `messageReceivedL2` now call `updateSharePrice()` first, so shares are converted with an index that already counts the 50 ETH of yield. The refreshed index rounds up, so the 100 shares pay 149.999… ETH of the 150 ETH backing instead of 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov H-04 recommends recalculating and updating the share price during deposits, withdrawals and LayerZero fee quotes. The report lists a fixes-review commit (df7a1d6) in Nexus-2023/NativeYield, but that repository is not public, so the shipped change could not be checked. The patch calls the PoC's existing updateSharePrice() at the top of both conversions. One deviation: the refresh rounds the shares-per-asset index up. With the plain floor division (the formula in the PoC and in the write-up's diff) the full withdrawal computes 150 ETH + 150 wei against a 150 ETH balance and reverts on underflow, so an honest last withdrawer could never exit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol",
+      "patched": "patch/src/test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol"
+    }
+  ],
+  "test": "test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price never refreshed",
+    "label": "Reverts with price never refreshed: the withdrawal paid 149.999… ETH, not 100, so the run's stale-price check fails and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 61,
+    "title": "Fix: the withdrawal re-derives sharePrice from the 150 ETH backing",
+    "text": "messageReceivedL2 now calls updateSharePrice() before pricing the shares. With 100 shares against 150 ETH, sharePrice becomes ceil(100e18 * 1e18 / 150e18) = 666666666666666667 instead of staying at the stale 1e18. Rounding up keeps the payout at or below the backing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same run: 100 ETH is deposited",
+      "text": "run() starts as before. The deposit now refreshes the price first, but no shares exist yet, so the price stays 1e18 and the depositor receives 100 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "50 ETH of yield arrives",
+      "text": "pokeYield still does not touch sharePrice. The backing is 150 ETH for 100 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The L2 withdrawal message is executed",
+      "text": "messageReceivedL2 id 3 prices the user's 100 shares, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 58,
+      "occurrence": 4,
+      "title": "Fix: updateSharePrice() runs before the payout",
+      "text": "The new call at the top of the id 3 branch enters updateSharePrice(). It reads the vault's asset balance, 150 ETH, and nETHMinted, 100 shares."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 61,
+      "title": "sharePrice now counts the yield",
+      "text": "ceil(100e18 * 1e18 / 150e18) = 666666666666666667. The stale 1e18 is gone."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 80,
+      "title": "The 100 shares pay the full position",
+      "text": "100e18 * 1e18 / 666666666666666667 = 149999999999999999925 wei, about 150 ETH. Only 75 wei of rounding dust stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The stale-price check fails",
+      "text": "The run requires sharePrice to still be 1e18. It is not, so require reverts with price never refreshed and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock unstaking in the deposit block and draw shortfalls from ready validators first",
+  "summary": "`requestUnstake` now reverts while `block.number` is still the caller's deposit block, and a remaining shortfall is first taken from ready (not yet active) validators before any active validator is exited. A stake followed by an unstake can no longer turn into a 32 ETH exit of an earning validator.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan.md",
+    "note": "Cyfrin recommended (1) an unstake lock period after a deposit and (2) removing ETH from ready validators before exiting active ones. Casimir fixed the finding in casimir-contracts commit 4a5cd145c247d9274c3f21f9e9c1b5557a230a01 and Cyfrin verified it, but that repository is not public (GitHub 404) and the published Cyfrin report is an abbreviated summary without finding detail, so the shipped code could not be checked. The patch implements both recommended items in the PoC's model: a one-block lock using the depositBlock the PoC already records, and a ready-validator release before exitValidators. The lock alone would only stop the same-block variant; the ready-first draw keeps a next-block unstake from exiting the active validator."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan.sol",
+      "patched": "patch/src/test/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan.sol"
+    }
+  ],
+  "test": "test/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unstake locked",
+    "label": "Reverts with unstake locked: the active validator keeps its 32 ETH and the withdrawal queue gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 103,
+    "title": "Fix: an unstake in the deposit block reverts",
+    "text": "requestUnstake first checks that the current block is later than the caller's deposit block. The 1 ETH stake was made earlier in this same transaction, so the check fails with \"unstake locked\" before any shortfall is computed. No exit is requested and no 32 ETH leaves the active validator. In a later block the shortfall would first be taken from the ready validator this deposit filled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Same attack: seed the active validator with 32 ETH",
+      "text": "run() starts exactly as before. One honest validator is active with a full 32 ETH stake."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "The active validator records 32 ETH",
+      "text": "activeValidatorStake is 32 ETH and the withdrawal queue is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Stake 1 ETH on top of 31 ETH unassigned",
+      "text": "The 1 ETH deposit brings the unassigned balance to 32 ETH, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "The deposit block is recorded",
+      "text": "stake() stores the current block number for the attacker. The vulnerable code wrote this too but never read it; the patched requestUnstake does."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 97,
+      "title": "distributeStakes opens a ready validator",
+      "text": "The 32 ETH unassigned balance moves to readyValidatorStake. The active validator's 32 ETH is untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "Unstake the 1 ETH in the same transaction",
+      "text": "The attacker asks to unstake the 1 ETH it just deposited, in the same block."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Fix: the unstake reverts with unstake locked",
+      "text": "block.number equals the deposit block, so the require fails. The whole run is rolled back: active stake stays 32 ETH, requestedExits stays 0 and the queue receives nothing."
+    }
+  ]
+}

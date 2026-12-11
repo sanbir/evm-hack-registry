@@ -196,6 +196,88 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse bucket takes from buckets priced above the auction's neutral price.** `bucketTake()` in the
+pool implementation (`ERC20Pool`, `0x05bB4F63…21`) now reads the neutral price stored when the loan
+was kicked and reverts with a new `BucketPriceGtNeutralPrice()` error if the chosen bucket is priced
+above it. Nothing else changes: same storage layout, same external interface, same linked
+libraries; `take()`, `repayDebt()` and the auction math are untouched.
+
+```diff
+ import {
+     _getCollateralDustPricePrecisionAdjustment,
++    _priceAt,
+     _roundToScale,
+     _roundUpToScale
+ }                                               from './libraries/helpers/PoolHelper.sol';
+ ...
++    /// @notice The bucket's price is above the neutral price of the auction it would take.
++    error BucketPriceGtNeutralPrice();
++
+ ...
+     ) external override nonReentrant {
+ 
+         PoolState memory poolState = _accruePoolInterest();
++
++        // The bucket's lenders pay the bucket price for the collateral: directly in a deposit take,
++        // and through the taker's LP reward (bucket price - auction price) in an arb take.
++        // Never let a bucket priced above the auction's neutral price repay the auctioned debt.
++        uint256 neutralPrice = auctions.liquidations[borrowerAddress_].neutralPrice;
++        if (neutralPrice != 0 && _priceAt(index_) > neutralPrice) revert BucketPriceGtNeutralPrice();
+ 
+         TakeResult memory result = TakerActions.bucketTake(
+```
+
+**Why it stops the exploit.** The drain is the first leg. Just over an hour after the kick (the
+take cooldown) the auction price is still ~32 × the reference price, ~32.7 WETH per cbETH, and `bucketTake(borrower, false, 2000)`
+spends bucket 2000's whole 49.34 WETH deposit on 1.51 cbETH of collateral. Bucket 2000 sits at
+index 2000, ~46,777 WETH per cbETH, and an arb take pays the taker LP worth
+(bucket price − auction price) × collateral, so the taker redeems the full 1.51 cbETH and the
+bucket's lenders are left with almost nothing: they effectively bought collateral at the bucket
+price. With the debt mostly repaid that way, a 3.47 WETH `take()` settles the auction and the
+borrower pulls back its remaining 46.51 cbETH. The neutral price of this auction is 1.0268 WETH per
+cbETH (the price above which Ajna already penalizes the kicker), so the patched pool refuses
+bucket 2000 in both the arb-take and the deposit-take form. The rest of the script then fails on
+its own: the settling `take()` now has to pay the whole 52.82 WETH of debt (including the 7% take
+penalty) from the taker's WETH, and `repayDebt()` cannot pull collateral from a loan still in
+auction (`AuctionActive()`). Bucket 2000 keeps its 49.34 WETH and the 48.13 cbETH stay pledged. A
+plain `take()` above the neutral price is still allowed: it spends the taker's own WETH, not lender
+deposits.
+
+**Provenance.** Derived; no code fix to adopt was found. Ajna pools are immutable and have no
+governance or pause, the `ajna-core` repository has no commit after February 2024, and the current
+`TakerActions._takeBucket` on `master` still only checks that the auction price does not exceed the
+bucket price. The Ajna post linked below could not be read. Our fix implements remediation item 1
+above with the pool's own reference instead of an external feed: lender deposits may be used to buy
+auctioned collateral only at or below the auction's neutral price. It sits in `ERC20Pool.bucketTake`
+because the bucket-take logic itself lives in the separately deployed `TakerActions` library. The
+fork state does not say who owns bucket 2000's LP; what the trace does show is that bucket 2000's
+deposit, not the taker's WETH, repaid 49.34 WETH of the 52.82 WETH debt (49.36 WETH plus the 7%
+take penalty).
+
+**Verified with Foundry.** The patched source ([patch/src/src/ERC20Pool.sol](patch/src/src/ERC20Pool.sol))
+is compiled with the on-chain implementation's exact compiler settings and library addresses
+(the bytecode of the unpatched source matches the deployed code), and etched over the pool's
+implementation at the fork block ([patch/runtime/](patch/runtime/0x05bb4f6362b02f17c1a3f2b047a8b23368269a21.hex)).
+[test/AjnaFinance_patch.sol](test/AjnaFinance_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-AjnaFinance_exp --match-path test/AjnaFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTakeDrainsCollateral` (control, original code) | PASS: bucket 2000 spends 49.34 WETH; the taker ends with 48.127 cbETH for 3.474 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `bucketTake` reverts with `BucketPriceGtNeutralPrice()` (arb and deposit take); `take` and `repayDebt` revert; bucket 2000 keeps 49.34 WETH, the borrower keeps 48.13 cbETH pledged, the taker gets 0 cbETH |
+| `test_patched_bucketTakeBelowNeutralPriceStillWorks` (liquidation still works) | PASS: 6.5 h after the kick a keeper arb-takes into a bucket at 0.980 WETH/cbETH: it buys all 48.13 cbETH for 34.59 WETH of deposit and earns 12.23 LP; lenders' cost 0.973 WETH per cbETH. A bucket at 1.030 (above the neutral price) is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" jumps to the new check in `bucketTake()`,
+where the first leg reverts before any deposit moves.
+
+---
+
 ## How to reproduce
 
 ```bash

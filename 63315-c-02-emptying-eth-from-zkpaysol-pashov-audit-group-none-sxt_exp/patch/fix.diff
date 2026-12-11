@@ -1,0 +1,33 @@
+--- a/test/63315-c-02-emptying-eth-from-zkpaysol-pashov-audit-group-none-sxt.sol
++++ b/test/63315-c-02-emptying-eth-from-zkpaysol-pashov-audit-group-none-sxt.sol
+@@ -54,7 +54,8 @@
+ 
+     constructor() { _assets[NATIVE_ADDRESS] = PaymentAsset(true); }
+ 
+-    function isSupported(mapping(address => PaymentAsset) storage a, address asset, PaymentType) internal view returns (bool) {
++    function isSupported(mapping(address => PaymentAsset) storage a, address asset, PaymentType paymentType) internal view returns (bool) {
++        if (asset == NATIVE_ADDRESS && paymentType == PaymentType.Query) return false; // FIX: query() is ERC20-only, the native token is never a query payment asset
+         return a[asset].supported;
+     }
+ 
+@@ -82,15 +83,12 @@
+             revert("AssetIsNotSupportedForThisMethod");
+         }
+ 
+-        if (assetAddress == NATIVE_ADDRESS) {
+-            actualAmountReceived = tokenAmount; // @> VULN: credits tokenAmount for NATIVE without checking msg.value == tokenAmount, so a caller sending 0 ETH is credited a large ETH payment
+-        } else {
+-            uint256 balanceBefore = IERC20(assetAddress).balanceOf(address(this));
+-            IERC20(assetAddress).safeTransferFrom(msg.sender, address(this), tokenAmount);
+-            uint256 balanceAfter = IERC20(assetAddress).balanceOf(address(this));
++        // FIX: no NATIVE branch any more: the amount credited is always what actually arrived
++        uint256 balanceBefore = IERC20(assetAddress).balanceOf(address(this));
++        IERC20(assetAddress).safeTransferFrom(msg.sender, address(this), tokenAmount);
++        uint256 balanceAfter = IERC20(assetAddress).balanceOf(address(this));
+ 
+-            actualAmountReceived = uint248(balanceAfter - balanceBefore);
+-        }
++        actualAmountReceived = uint248(balanceAfter - balanceBefore);
+ 
+         amountInUSD = convertToUsd(_assetsRef, assetAddress, actualAmountReceived);
+     }

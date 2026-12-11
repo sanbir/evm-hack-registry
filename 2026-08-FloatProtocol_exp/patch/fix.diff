@@ -1,0 +1,32 @@
+--- a/contracts/Hypervisor.sol
++++ b/contracts/Hypervisor.sol
+@@ -95,6 +95,7 @@
+             pool.burn(limitLower, limitUpper, 0);
+         }
+ 
++        _checkPriceChange();
+         uint160 sqrtPrice = TickMath.getSqrtRatioAtTick(currentTick());
+         uint256 price = FullMath.mulDiv(uint256(sqrtPrice).mul(uint256(sqrtPrice)), PRECISION, 2**(96 * 2));
+ 
+@@ -421,6 +422,21 @@
+     // @return tick Uniswap pool's current price tick
+     function currentTick() public view returns (int24 tick) {
+         (, tick, , , , , ) = pool.slot0();
++    }
++
++    uint32 constant TWAP_INTERVAL = 3600; // 1 hour
++    int24 constant MAX_TWAP_DEVIATION = 200; // ticks, ~2%
++
++    // Revert if the spot tick that deposit() prices shares at has moved more than
++    // MAX_TWAP_DEVIATION ticks away from the pool's TWAP over TWAP_INTERVAL
++    function _checkPriceChange() internal view {
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_INTERVAL;
++        secondsAgos[1] = 0;
++        (int56[] memory tickCumulatives, ) = pool.observe(secondsAgos);
++        int24 twapTick = int24((tickCumulatives[1] - tickCumulatives[0]) / TWAP_INTERVAL);
++        int24 deviation = currentTick() - twapTick;
++        require(deviation <= MAX_TWAP_DEVIATION && deviation >= -MAX_TWAP_DEVIATION, "Price change Overflow");
+     }
+ 
+     function _uint128Safe(uint256 x) internal pure returns (uint128) {

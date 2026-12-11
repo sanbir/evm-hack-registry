@@ -78,6 +78,59 @@ flowchart TD
 
 The router loses 400 tokens on this settlement, which is the whole owner share of a 60% take. The admin is paid 1000 instead of 600. The report's table shows the same formula zeroes the router share for every take from just over 50% through 90%.
 
+## Fix
+
+**Multiply the hook fee by the take before dividing by 1e18.** The admin cut in `onAfterSwap`
+becomes `hookFee * quantAMMFeeTake / WAD` instead of `hookFee / (WAD / quantAMMFeeTake)`. That
+one line is the whole change: storage layout, constructor and interface are untouched. This is
+the fix QuantAMM shipped ([commit c742f09, "H-06 admin fee divide"](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/c742f09fea9980a93046148fa8805145cc507ba8)).
+
+```diff
+             if (fixedMode) {
+                 // FIX: multiply before dividing
+                 adminCut = hookFee * quantAMMFeeTake / WAD;
+             } else {
+-                adminCut = hookFee / (WAD / quantAMMFeeTake); // @> VULN: denominator floors, so a 60% take becomes 100%
++                adminCut = hookFee * quantAMMFeeTake / WAD; // FIX: multiply before dividing, so a 60% take is 60%
+             }
+             ownerCut = hookFee - adminCut;
+```
+
+**Why it stops the exploit.** The loss comes from flooring `1e18 / 0.6e18` to 1 before the fee is
+divided by it. Multiplying first applies the 60% take at full precision: on the 1000 token fee the
+admin cut is `1000e18 * 0.6e18 / 1e18 = 600e18` and the router keeps 400e18. The PoC's `run()`
+checks that the admin was paid the whole 1000, so on the patched hook it reverts with
+`admin took 1000` and nothing is settled. Settling the same state again pays the admin 600 and
+the router 400.
+
+**Provenance.** QuantAMM's commit c742f09 (branch `uplift-only-corrections`) replaces
+`hookFee / (1e18 / quantAMMFeeTake)` with `hookFee * quantAMMFeeTake / 1e18` in
+`UpliftOnlyExample.onAfterSwap`, which is also the Codehawks report's recommendation. The same
+commit adds a 1-wei adjustment to the exit-fee path in `onAfterRemoveLiquidity`; that part is
+unrelated to this finding and the PoC has no such path, so only the `onAfterSwap` line is adopted.
+The PoC's `fixedMode` branch already held the fixed formula and is left as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol](patch/src/test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol);
+[test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro_patch.sol](test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sixty_percent_take_pays_admin_everything` (control, original code) | PASS: admin fee 1000, router fee 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `admin took 1000`; the hook keeps the 1000 fee, then settles 600 to the admin and 400 to the router |
+| `test_patched_feeSplitMatchesTake` (functionality) | PASS: the split equals `hookFee * take / 1e18` at 0%, 10%, 30%, 40%, 50%, 50.01%, 60%, 90% and 100% |
+| `test_patched_fixedModeUnchanged` (functionality) | PASS: the `fixedMode` branch still splits 600 / 400 |
+| `testFuzz_patched_splitConservesFee` (fuzz, 256 runs) | PASS: admin cut is the exact multiply-first share and the two cuts add up to the fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the admin cut line, which now
+computes 600e18 instead of 1000e18.
+
 ## How to reproduce
 
 ```bash

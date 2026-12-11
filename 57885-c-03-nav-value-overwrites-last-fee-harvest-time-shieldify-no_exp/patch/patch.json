@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give the harvest-time storage key its own identifier",
+  "summary": "`LAST_HARVEST_PERFORMANCE_FEE_TIME` becomes `keccak256(abi.encode(\"LAST_HARVEST_PERFORMANCE_FEE_TIME\"))` instead of the NAV id. The harvest timestamp and the NAV land in different slots, so writing the NAV no longer replaces the timestamp and the performance-fee harvest is not blocked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
+    "note": "Shieldify's C-03 recommendation, adopted verbatim: define LAST_HARVEST_PERFORMANCE_FEE_TIME as keccak256(abi.encode(\"LAST_HARVEST_PERFORMANCE_FEE_TIME\")). Harmonix answered \"Fixed\" and the report lists a fixes-review commit (9fd411cb) in harmonixfi/core-contracts, but that repository is not public, so the shipped diff could not be checked. The patch changes the one constant (and two comments); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57885-c-03-nav-value-overwrites-last-fee-harvest-time-shieldify-no.sol",
+      "patched": "patch/src/test/57885-c-03-nav-value-overwrites-last-fee-harvest-time-shieldify-no.sol"
+    }
+  ],
+  "test": "test/57885-c-03-nav-value-overwrites-last-fee-harvest-time-shieldify-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "keys collide",
+    "label": "Reverts with keys collide: the harvest-time key and the NAV key differ, so no NAV write can replace the timestamp and the 100 ether fee stays collectable"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 34,
+    "title": "Fix: the harvest time has its own id",
+    "text": "LAST_HARVEST_PERFORMANCE_FEE_TIME is now keccak256(abi.encode(\"LAST_HARVEST_PERFORMANCE_FEE_TIME\")), not keccak256(abi.encode(\"NAV\")). _timeKey() hashes this id with the fund key, so the harvest-time slot and the NAV slot are different and store[navKey] = nav can no longer overwrite the last harvest time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same run: compare the two keys",
+      "text": "run() starts as before. Its first step asks the Fund for the harvest-time key and the NAV key and requires them to be equal, the collision the rest of the attack relies on."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 56,
+      "title": "The time key takes the harvest-time constant",
+      "text": "distinctKey is false, as in the vulnerable run, so _timeKey() uses VaultStore.LAST_HARVEST_PERFORMANCE_FEE_TIME."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 34,
+      "title": "Fix: that constant is its own hash",
+      "text": "The constant is keccak256(abi.encode(\"LAST_HARVEST_PERFORMANCE_FEE_TIME\")). Before the fix it was keccak256(abi.encode(\"NAV\")), the NAV id."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 57,
+      "title": "The harvest-time slot",
+      "text": "The time key is keccak256(abi.encode(FUND_KEY, id)) with the new id."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 61,
+      "occurrence": 5,
+      "title": "The NAV slot is a different hash",
+      "text": "_navKey() hashes FUND_KEY with the NAV id. The two keys no longer match, so a NAV write cannot land on the harvest timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "occurrence": 18,
+      "title": "The run reverts: keys collide",
+      "text": "require(timeKey == navKey) fails with keys collide. setVaultState and the blocked harvest never run; the Fund keeps its 100 ether fee balance, and the same setVaultState in the forge test keeps the timestamp at 0 and the harvest pays the 100 ether."
+    }
+  ]
+}

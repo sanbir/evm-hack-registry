@@ -1,0 +1,13 @@
+--- a/token.sol
++++ b/token.sol
+@@ -264,7 +264,9 @@
+     }
+ 
+     function _erc721ToErc20(uint256 _tokenId) internal {
+-        // require(ownerOf(_tokenId) == msg.sender, "P404: not owner");
++        // FIX: only the owner may redeem (address(this) after an authorized safeTransferFrom)
++        address nftOwner = ownerOf(_tokenId);
++        require(nftOwner == msg.sender || nftOwner == address(this), "P404: not owner");
+         IERC721Burnable(erc721).burn(_tokenId);
+         _mint(
+             msg.sender,

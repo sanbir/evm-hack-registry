@@ -364,6 +364,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price the burn reward from pool reserves that moved in the same block.**
+`burnToHolder()` reads the Burns/WBNB pair's `blockTimestampLast` and reverts if the reserves were
+updated in the current block, before `getAmountsOut()` prices the BNB reward. Everything else is
+unchanged: same storage layout, no constructor change, same external interface. The only other
+edit adds the `uniswapPair()` getter, which `BurnsDeFi` already exposes, to the `burnsToken`
+interface so the guard can find the pair.
+
+```diff
+ interface burnsToken {
+     function burnToholder(
+         address to,
+         uint256 amount,
+         uint256 balance
+     ) external payable;
+ 
+     function launch() external view returns (bool);
++
++    function uniswapPair() external view returns (address);
+ }
+```
+
+```diff
+         address[] memory path = new address[](2);
+         path[0] = address(_burnsToken);
+         path[1] = uniswapRouter.WETH();
++        // A swap earlier in this block (e.g. a flash-loan pump in the same transaction)
++        // must not set the price at which BNB is paid out for burned Burns.
++        (, , uint32 reservesUpdatedAt) = IUniswapV2Pair(_burnsToken.uniswapPair()).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "price moved this block");
+ 
+         uint256 deserved = uniswapRouter.getAmountsOut(amount, path)[
+             path.length - 1
+```
+
+**Why it stops the exploit.** The attack needs `burnToHolder()` to price its burn right after its
+own pump: 250,000 flash-loaned BUSDT become 807.3 WBNB that go into the Burns/WBNB pair, so 34,392
+Burns are suddenly "worth" 50 BNB. That pump is a swap on the same pair in the same transaction,
+so it sets `blockTimestampLast` to the current block's timestamp. The patched `burnToHolder()` sees
+this and reverts with `price moved this block` on the first burn, before any reward is booked. The
+revert unwinds the pump and the flash loan: the exploiter gets 0 BUSDT, no reward is credited, the
+Burns token keeps its 334.20 BNB and the pool's reserves are unchanged.
+
+**Provenance.** We found no BurnsDeFi post-mortem, fix commit or fixed redeploy of `BurnsBuild`;
+the PoC links only the [@pennysplayer alert](https://twitter.com/pennysplayer/status/1754342573815238946)
+and an analysis of the similar Citadel Finance incident. The patch is derived from the root cause
+above: `burnToHolder()` pays BNB at the pair's instantaneous price. It removes the atomic
+(flash-loan) manipulation, the same change made for the other same-transaction spot-price exploits
+in this registry. A TWAP (Remediation item 1) would also cover a price held across blocks, but it
+needs stored price observations that the patched contract, placed over the deployed one, could not
+initialize. The pair comes from the Burns token's own `uniswapPair()`, which `BurnsDeFi` created
+with the same PancakeSwap factory and router that `getAmountsOut()` prices from; the factory's
+storage is not in the PoC's offline state, so `getPair()` could not be used. The guard also
+refuses an honest burn made in the same block as any swap on the pair; the user can retry in the
+next block. One correction to the sections above: the BNB paid out by `receiveRewards` is
+311,480,345,900,000,000,000 wei, i.e. **311.48 BNB**, not ~31.15 BNB, and it comes from the Burns
+token's BNB balance (334.20 BNB at the fork block), which `burnToholder` forwards to `BurnsBuild`
+during each burn.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/burnsBuild.sol](patch/src/contracts/burnsBuild.sol)) is compiled with the
+on-chain contract's exact compiler settings (Solidity 0.8.23, optimizer 200 runs) and etched over
+the live `BurnsBuild` at the fork block
+([patch/runtime/](patch/runtime/0x4fb9657ac5d311dd54b37a75cfb873b127eb21fd.hex)).
+[test/BurnsDefi_patch.sol](test/BurnsDefi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-BurnsDefi_exp --match-path test/BurnsDefi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBnb` (control, original code) | PASS: the Burns token's BNB falls by 288.76 BNB net (334.20 → 45.45); the exploiter ends with 64,309.63 BUSDT and 56,298.93 Burns |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `price moved this block`; exploiter BUSDT 0; Burns token keeps 334.20 BNB; no reward credit; pool reserves unchanged |
+| `test_patched_honestBurnAndClaimStillWork` (functionality) | PASS: a user buys 6,675.98 Burns for 1 BNB; burning them in the same block reverts; one block later the burn goes through, 0.983 BNB moves to `BurnsBuild` at the pool's price, the reward principal is recorded, and `receiveRewards` pays the 0.0833 BNB that `canRewards()` reports |
+| `test_patched_guardReadsThePricingPair` (functionality) | PASS: the token's `uniswapPair()` is the Burns/WBNB pair `getAmountsOut()` prices from |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burnToHolder()`. "Go to the fix" jumps to the new `require`, where
+the first burn reverts right after the pump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

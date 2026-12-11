@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap each receiver's cooldown queue and limit what others can add to it",
+  "summary": "`UnstakeCooldown.transfer` now refuses a request for `to` from anyone other than `to` once `to` already has 40 requests, and merges a receiver's own requests into the last slot once it has 70, the limits Strata shipped. Nobody can grow another user's queue without bound, so `finalize` always runs over at most 70 entries.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Strata-Money/contracts-tranches/commit/da327dcef2eb95e35e066a01d0cfec9b16f1f4d1",
+    "note": "Strata fixed finding 63223 in commits ea7371d (COOLDOWN_WORKER_ROLE on UnstakeCooldown.transfer / ERC20Cooldown.transfer), da327dc (PUBLIC_REQUEST_SLOTS_CAP = 40 for requests where the initiating account is not the receiver, MAX_ACTIVE_REQUEST_SLOTS = 70 after which requests extend the last one) and 9b5ac62 (ERC20Cooldown only). The patch applies the two limits from da327dc to this PoC's reduced UnstakeCooldown, with the caller as the initiating account. The worker role is left out: in this self-contained model the Exploit deploys the cooldown and is the only caller, so a role held by the deployer would not change the run; in Strata it stops callers from bypassing the CDO, which passes the share owner as `initialFrom`. Also left out: da327dc's merge of requests made in the same block, a gas optimisation that is not needed to bound the queue."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol",
+      "patched": "patch/src/test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol"
+    }
+  ],
+  "test": "test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExternalReceiverRequestLimitReached",
+    "label": "Reverts with ExternalReceiverRequestLimitReached on the 40th spam request: the victim's queue stops at 40 entries and finalize stays bounded"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol",
+    "line": 86,
+    "occurrence": 81,
+    "title": "Fix: the 40th spam request for the victim reverts",
+    "text": "`transfer` now checks the receiver's queue before taking the request. The caller is not the victim, and the victim already holds 40 requests (the legitimate 1000 USDe one plus 39 one-wei spams), so `require(from == to || count < PUBLIC_REQUEST_SLOTS_CAP)` fails with ExternalReceiverRequestLimitReached. The revert unwinds `run()`: the 80-request spam never completes and the finalize measurement never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: the victim's legitimate request",
+      "text": "run() starts as before: a 1000 USDe unstake request is created for the victim, the first entry in its queue."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The 1-wei spam for the victim starts",
+      "text": "The loop sends 1-wei `transfer` calls with the victim as receiver, aiming for 80 extra entries."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol",
+      "line": 98,
+      "title": "Spam still lands below the cap",
+      "text": "While the victim has fewer than 40 requests, a request from another account is accepted and pushed, as before. The cap bounds the queue; it does not block third-party requests outright.",
+      "occurrence": 4
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol",
+      "line": 86,
+      "occurrence": 81,
+      "title": "Fix: the cap is reached and the call reverts",
+      "text": "On the 40th spam call the victim's queue already holds 40 entries, so the soft limit for requests created by someone other than the receiver reverts with ExternalReceiverRequestLimitReached. The whole attack transaction is rolled back; finalize for the victim would iterate at most 40 entries."
+    }
+  ]
+}

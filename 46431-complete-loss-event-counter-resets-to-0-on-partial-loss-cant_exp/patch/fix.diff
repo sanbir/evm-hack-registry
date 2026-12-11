@@ -1,0 +1,12 @@
+--- a/test/46431-complete-loss-event-counter-resets-to-0-on-partial-loss-cant.sol
++++ b/test/46431-complete-loss-event-counter-resets-to-0-on-partial-loss-cant.sol
+@@ -106,8 +106,8 @@
+             newEvents = previousComplete == MAX_COMPLETE_LOSS_EVENTS ? previousComplete : previousComplete + 1;
+         } else if (currentBalance < previousBalance) {
+             newLoss = lossAccum.mulDiv(currentBalance, previousBalance);
+-            // @> VULN: partial loss never assigns newStrategyCompleteLossEvents, so the counter is stored as 0
+             newYield = yieldAccum.mulDiv(newLoss, lossAccum);
++            newEvents = previousComplete; // FIX: a partial loss keeps the complete-loss counter
+         } else {
+             newYield = yieldAccum;
+             newLoss = lossAccum;

@@ -1,0 +1,32 @@
+--- a/test/65374-users-can-participate-in-an-infinite-number-of-games-they-ha.sol
++++ b/test/65374-users-can-participate-in-an-infinite-number-of-games-they-ha.sol
+@@ -127,13 +127,13 @@
+     mapping(uint256 => address[]) public winners;
+     mapping(uint256 => mapping(address => bool)) public hasClaimed;
+     mapping(uint256 => uint256) public questionOfGame; // gameId => questionId (for legit path)
+-    mapping(uint256 => uint256) public gameOfQuestion; // reverse (for fix comparison only)
++    mapping(uint256 => uint256) public gameOfQuestion; // questionId => gameId (the game the question belongs to)
+     PromptStrategy public prompt;
+     uint256 public nextGameId = 1;
+     uint256 public nextQuestionId = 1;
+ 
+     error NotJoined(address player, uint256 gameId);
+-
++    error InvalidSessionIdForQuestion(uint256 questionId, uint256 expectedSessionId, uint256 actualSessionId);
+     constructor(PromptStrategy _prompt) {
+         prompt = _prompt;
+     }
+@@ -162,11 +162,11 @@
+         prompt.revealQuestion(_gameId, questionOfGame[_gameId], address(this));
+     }
+ 
+-    /// @dev Verbatim-shape SessionManager.commitReaction — only checks join on _gameId.
++    /// @dev SessionManager.commitReaction — checks join on _gameId and that _questionId belongs to _gameId.
+     function commitReaction(uint256 _gameId, uint256 _questionId, bytes32 _commit) external {
+         require(games[_gameId].state == SessionState.Ongoing, "not ongoing");
+         require(contestants[_gameId][msg.sender], NotJoined(msg.sender, _gameId));
+-        // FIX: require(gameOfQuestion[_questionId] == _gameId, "question not in game");
++        require(gameOfQuestion[_questionId] == _gameId, InvalidSessionIdForQuestion(_questionId, gameOfQuestion[_questionId], _gameId)); // FIX: the question must belong to _gameId
+         prompt.commitReaction(_gameId, _questionId, _commit, msg.sender);
+     }
+ 

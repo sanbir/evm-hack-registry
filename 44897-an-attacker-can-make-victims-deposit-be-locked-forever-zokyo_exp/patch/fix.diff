@@ -1,0 +1,15 @@
+--- a/test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol
++++ b/test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol
+@@ -52,9 +52,9 @@
+ 
+     function deposit(uint256 amount, address receiver) external {
+         token.transferFrom(msg.sender, address(this), amount);
+-        assets[receiver] += amount;
+-        // @> VULN: depositing for receiver resets their unlock to now + lockTime.
+-        userTimelock[receiver] = block.timestamp + lockTime;
++        assets[msg.sender] += amount;
++        // FIX: no deposit for others: the caller is credited and only the caller's unlock moves.
++        userTimelock[msg.sender] = block.timestamp + lockTime;
+     }
+ 
+     function depositFixed(uint256 amount, address receiver) external {

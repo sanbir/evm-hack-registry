@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the surplus check that blocks the tax refund in claim",
+  "summary": "`claim` no longer has `require(left > 0, \"TokenSale: Nothing to claim\")`. When the sale did not oversell, `left` is 0 but the tax-free refund is still owed, so the claim now reaches `usdc.safeTransferFrom(marketingWallet, msg.sender, refundTaxAmount)` and pays the investor's 100 USDC back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-03-zap-protocol-judging/issues/58",
+    "note": "Sherlock 2024-03 Zap Protocol H-2 recommends removing the require check. The issue carries the sponsor's Won't Fix and Sponsor Confirmed labels and links no fix commit, so the patch follows the recommendation. The require line becomes a two-line comment so the line numbers of the rest of the file stay the same; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31191-h-2-if-token-does-not-oversell-users-cannot-claim-tax-refund.sol",
+      "patched": "patch/src/test/31191-h-2-if-token-does-not-oversell-users-cannot-claim-tax-refund.sol"
+    }
+  ],
+  "test": "test/31191-h-2-if-token-does-not-oversell-users-cannot-claim-tax-refund_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim must revert",
+    "label": "Reverts with claim must revert: claim paid the 100 USDC refund, so the run's check that the refund stayed stuck fails and nothing is left in the marketing wallet"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 184,
+    "title": "Fix: the tax refund is paid even though left is 0",
+    "text": "With require(left > 0) gone, claim goes on to the tax branch. The tax-free allocation (1,000 x PCT_BASE) covers the 1,000 USDC share, so refundTaxAmount is the full s.taxAmount and safeTransferFrom moves 100 USDC from the marketing wallet back to the investor."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 261,
+      "title": "Same run: the investor is funded with the 100 USDC tax",
+      "text": "run() starts as before. The sale charged 10 percent on a 1,000 USDC deposit, and that 100 USDC is what a tax-free allocation returns."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 137,
+      "title": "100 USDC tax lands in the marketing wallet",
+      "text": "seedUnsold seats a finished sale that did not oversell (supply in value is twice the 1,000 sold) and pulls the tax into marketing, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "The investor claims",
+      "text": "run() calls claim() through a low-level call, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 172,
+      "title": "No oversell, so _claim still returns left of 0",
+      "text": "_claim is unchanged: share is the full 1,000 deposit and left is 0. There is no longer a require that turns this into Nothing to claim."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 184,
+      "title": "Fix: the 100 USDC refund is paid",
+      "text": "The tax-free allocation covers the share, so refundTaxAmount is the full 100 USDC and it moves from the marketing wallet to the investor. claimed is set and claim returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "claimReverted is false, so the run reverts",
+      "text": "The claim succeeded, so claimReverted is false and the next check, require(claimReverted), reverts with claim must revert. The whole run is rolled back: no refund is left stuck in the marketing wallet."
+    }
+  ]
+}

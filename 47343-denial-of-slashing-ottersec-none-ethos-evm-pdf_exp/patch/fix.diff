@@ -1,0 +1,21 @@
+--- a/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol
++++ b/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol
+@@ -75,6 +75,9 @@
+     // A slash that cannot finish inside this budget reverts. One short entry fits.
+     uint256 public constant SLASH_GAS = 130000;
+     uint96 public constant STAKE_N = uint96(1000 ether);
++    // FIX: bound the list and each key, so a full list of the longest keys still scans inside SLASH_GAS
++    uint256 public constant MAX_DELEGATIONS = 3;
++    uint256 public constant MAX_PUBKEY_LENGTH = 32;
+ 
+     MockToken public stakeToken;
+     address public operator;
+@@ -100,6 +103,8 @@
+         if (maxLen != 0) {
+             require(delegatedValidators.length < maxLen, "length cap");
+         }
++        require(delegatedValidators.length < MAX_DELEGATIONS, "length cap"); // FIX: the list cannot grow without bound
++        require(bytes(validatorPubkey).length <= MAX_PUBKEY_LENGTH, "pubkey length"); // FIX: nor can the cost of one compare
+         delegatedValidators.push(
+             Delegation({validatorPubkey: validatorPubkey, endTimestamp: type(uint256).max, stake: STAKE_N})
+         );

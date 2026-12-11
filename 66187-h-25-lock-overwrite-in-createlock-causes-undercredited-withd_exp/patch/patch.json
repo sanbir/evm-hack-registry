@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert in createLock when the user already has a lock",
+  "summary": "`createLock` now reverts with `LockFound` when `locks[user].amount` is nonzero, instead of writing the new struct over the live lock. The second `lock(1000, 0)` reverts, so a user can never be debited for a lock that has no record.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.md",
+    "note": "Pashov Audit Group (Regnum Aurum review 2025-05-06, H-25) recommends disallowing multiple locks per user: read locks[msg.sender] and revert LockFound when amount != 0. The original report has since been removed from pashov/audits (the link in the finding returns 404); the finding text survives in AuditVault. No fix commit for this finding is public; Regnum Aurum's later veRAACToken (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest docs) was redesigned around multiple lock positions per user, a rewrite rather than a patch. The recommendation places the check at the top of veRAACToken.lock(); the patch places the same check in createLock, the function the finding blames, right before the assignment it protects. In the real code createLock is an internal LockManager function called only by lock(), so the two placements are equivalent; in this PoC createLock is public, so the check there covers every path. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol",
+      "patched": "patch/src/test/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol"
+    }
+  ],
+  "test": "test/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LockFound",
+    "label": "Reverts with LockFound: the second lock is refused and no RAAC is left in veRAAC without a lock record"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "occurrence": 2,
+    "title": "Fix: the second lock is refused",
+    "text": "createLock checks locks[user].amount before writing. The first lock left 1000 there, so the second call reverts with LockFound instead of replacing the record. The revert undoes the second transferFrom and, since run() does not catch it, the whole run: veRAAC holds 0 RAAC and no lock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: the user locks 1000 RAAC",
+      "text": "run() mints 2000 RAAC, approves veRAAC and calls lock(1000, 0) exactly as before. The exploit's veRAAC is deployed with guardSecondLock = false."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The new check passes for the first lock",
+      "text": "The user has no lock yet, so locks[user].amount is 0 and createLock goes on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "The first lock is recorded",
+      "text": "locks[user] is written with amount 1000, and totalLocked becomes 1000. Debit and record match."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The user locks 1000 again",
+      "text": "The second lock(1000, 0) pulls another 1000 RAAC and calls createLock, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "occurrence": 2,
+      "title": "Fix: LockFound, nothing is overwritten",
+      "text": "locks[user].amount is 1000, so createLock reverts with LockFound. The revert unwinds the second debit and the whole run: veRAAC ends with 0 RAAC, totalLocked 0 and no lock, and no 1000 RAAC is stranded."
+    }
+  ]
+}

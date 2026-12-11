@@ -1,0 +1,35 @@
+--- a/test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol
++++ b/test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol
+@@ -101,7 +101,7 @@
+     }
+ 
+     address public _manager;
+-    FulfillableRegistry private _registryContract;
++    FulfillableRegistry public _registryContract; // FIX: readable, so the manager can look up the service
+     mapping(address => uint256) public _releaseablePools;
+     uint256 private _locked;
+ 
+@@ -145,7 +145,7 @@
+     }
+ }
+ 
+-/// @title Audited manager — registerFulfillment exists, beneficiaryWithdraw does not.
++/// @title Patched manager — registerFulfillment plus the missing beneficiaryWithdraw.
+ contract BandoFulfillmentManagerV1 {
+     address public _escrow;
+ 
+@@ -157,6 +157,14 @@
+         MockToken(token).transferFrom(msg.sender, _escrow, amount);
+         BandoERC20FulfillableV1(_escrow).registerFulfillment(serviceID, token, amount);
+     }
++
++    /// FIX: release a fulfilled balance through the manager. Only the service's fulfiller
++    ///      may trigger it, and the escrow pays the beneficiary recorded in the registry.
++    function beneficiaryWithdraw(uint256 serviceID, address token) external {
++        FulfillableRegistry registry = BandoERC20FulfillableV1(_escrow)._registryContract();
++        require(registry.getService(serviceID).fulfiller == msg.sender, "Only the fulfiller can withdraw");
++        BandoERC20FulfillableV1(_escrow).beneficiaryWithdraw(serviceID, token);
++    }
+ }
+ 
+ /// @title Control: the same manager plus the missing withdraw. Pays the beneficiary N.

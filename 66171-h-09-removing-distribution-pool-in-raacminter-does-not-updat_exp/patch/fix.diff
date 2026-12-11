@@ -1,0 +1,13 @@
+--- a/test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol
++++ b/test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol
+@@ -64,8 +64,8 @@
+             totalWeight = totalWeight - poolInfo[pool].weight;
+             delete poolInfo[pool];
+         } else {
+-            delete poolInfo[pool]; // @> VULN: weight is cleared before it is subtracted from totalWeight
+-            totalWeight = totalWeight - poolInfo[pool].weight;
++            totalWeight = totalWeight - poolInfo[pool].weight; // FIX: subtract the live weight before the delete
++            delete poolInfo[pool];
+         }
+     }
+ 

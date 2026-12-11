@@ -1,0 +1,11 @@
+--- a/test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol
++++ b/test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol
+@@ -26,7 +26,7 @@
+ 
+     function mint(address referral) external payable virtual {
+         require(msg.value == MINT_FEE, "fee");
+-        // @> VULN: referral is not checked, so the minter can pass their own address
++        require(referral != address(0) && referral != msg.sender && authorized[referral], "referral"); // FIX
+         (bool ok,) = referral.call{value: REFERRAL_FEE}("");
+         require(ok, "pay");
+         minted[msg.sender] += 1;

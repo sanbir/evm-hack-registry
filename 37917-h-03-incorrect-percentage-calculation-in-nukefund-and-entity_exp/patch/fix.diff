@@ -1,0 +1,55 @@
+--- a/test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol
++++ b/test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol
+@@ -45,7 +45,8 @@
+ ///         keeps the remainder in the fund that eventually pays out nukers.
+ contract NukeFund {
+     address public devAddress;
+-    uint256 public taxCut = 10; // default: owner intends 10% dev cut
++    uint256 private constant BPS = 10_000; // FIX: denominator of basis points
++    uint256 public taxCut = 1000; // FIX: 10% in basis points (was 10, used as a divisor)
+     uint256 private fundBalance;
+ 
+     constructor(address _devAddress) {
+@@ -53,6 +54,7 @@
+     }
+ 
+     function setTaxCut(uint256 _taxCut) external {
++        require(_taxCut <= BPS, "Tax cut cannot exceed 100%"); // FIX: a share cannot exceed 100%
+         taxCut = _taxCut;
+     }
+ 
+@@ -62,8 +64,7 @@
+ 
+     // Fallback function to receive ETH and update fund balance
+     receive() external payable {
+-        uint256 devShare = msg.value / taxCut; // @> VULN: intended "taxCut%" but computes 1/taxCut, not taxCut/100
+-        // FIX: uint256 devShare = (msg.value * taxCut) / 10_000; // taxCut expressed in basis points
++        uint256 devShare = (msg.value * taxCut) / BPS; // FIX: the dev's share is taxCut basis points of the deposit
+         uint256 remainingFund = msg.value - devShare; // Calculate remaining funds to add to the fund
+         fundBalance += remainingFund;
+         (bool success, ) = payable(devAddress).call{value: devShare}("");
+@@ -76,20 +77,21 @@
+ ///         the dev and the lister ("forger") using the SAME broken formula.
+ contract EntityForging {
+     address public devAddress;
+-    uint256 public taxCut = 10; // default: owner intends 10% dev cut
++    uint256 public taxCut = 1000; // FIX: 10% in basis points (was 10, used as a divisor)
++    uint256 private constant BPS = 10_000; // FIX: denominator of basis points
+ 
+     constructor(address _devAddress) {
+         devAddress = _devAddress;
+     }
+ 
+     function setTaxCut(uint256 _taxCut) external {
++        require(_taxCut <= BPS, "Tax cut cannot exceed 100%"); // FIX: a share cannot exceed 100%
+         taxCut = _taxCut;
+     }
+ 
+     function forgeWithListed(address forgerReceiver) external payable {
+         uint256 forgingFee = msg.value;
+-        uint256 devFee = forgingFee / taxCut; // @> VULN: same bug — 1/taxCut instead of taxCut%
+-        // FIX: uint256 devFee = (forgingFee * taxCut) / 10_000;
++        uint256 devFee = (forgingFee * taxCut) / BPS; // FIX: the dev's fee is taxCut basis points of the forging fee
+         uint256 forgerShare = forgingFee - devFee;
+         (bool s1, ) = payable(devAddress).call{value: devFee}("");
+         require(s1, "EntityForging: dev fee transfer failed");

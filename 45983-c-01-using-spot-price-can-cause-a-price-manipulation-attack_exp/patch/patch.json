@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price from the pool's stored timepoint instead of the globalState spot",
+  "summary": "`_sqrtPriceX96FromPoolAndInterval` now returns the pool's stored timepoint (`pool.twap()`, the model's Algebra `getTimepoints` average) instead of `globalState()`. A same-transaction skew of the spot no longer changes the quoted price, so 10 TKN is valued at 10 DAI and the loan is the fair 8, not 32.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/blob/53ac7647c3b64fc8a757145de68ee677510009f5/contracts/twaputils/V3TwapKimUtilities.sol",
+    "note": "Pashov recommended Algebra's getTimepoints. At the fix-review commit 53ac764 (listed in the report), Peapods changed V3TwapKimUtilities._sqrtPriceX96FromPoolAndInterval to take the interval and, for a non-zero interval, compute the arithmetic mean tick from the plugin's getTimepoints([interval, 0]); globalState is only used when the interval is 0. The PoC's model has no interval or plugin: Pool.twap is the stored timepoint average. The patch replaces the globalState read with that timepoint read in place (one line), the same branch the PoC's control already uses; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45983-c-01-using-spot-price-can-cause-a-price-manipulation-attack.sol",
+      "patched": "patch/src/test/45983-c-01-using-spot-price-can-cause-a-price-manipulation-attack.sol"
+    }
+  ],
+  "test": "test/45983-c-01-using-spot-price-can-cause-a-price-manipulation-attack_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lent 32",
+    "label": "Reverts with lent 32: the oracle quotes the stored price 1, the loan is the fair 8 DAI, and the rolled-back run leaves all 32 DAI in the lender"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 77,
+    "title": "Fix: the price is the stored timepoint, not the spot",
+    "text": "The utility now returns pool.twap(), the stored timepoint average, instead of globalState(). The skew earlier in this transaction moved only the spot, so the quoted sqrt price is still 2^96 (price 1)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: the spot sqrt price is doubled",
+      "text": "run() starts as before and writes 2^97 into the pool's spot, which would be price 4. The stored timepoint stays at 2^96."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 45,
+      "title": "The spot slot is overwritten (unchanged)",
+      "text": "skew writes the spot storage only. The TWAP slot is still 2^96."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "The borrower posts 10 TKN",
+      "text": "borrow pulls the 10 TKN and asks the Kim utility for the sqrt price, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 77,
+      "title": "Fix: the stored timepoint is the price",
+      "text": "The utility reads pool.twap(), 2^96, not the 2^97 spot. The collateral is priced at 1 DAI per TKN."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 102,
+      "title": "The loan is the fair 8 DAI",
+      "text": "Price 1 times 10 collateral is 10, and 80% of 10 is 8. The lender then transfers 8 DAI and would keep 24 of its 32."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The exploit's 32 DAI check fails",
+      "text": "The run requires a 32 DAI loan. It got 8, so require reverts with lent 32 and the whole run is rolled back: the lender keeps all 32 DAI and the borrower keeps its 10 TKN."
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+--- a/test/50038-h-02-lzreceive-call-for-releaseoneid-results-in-oog-error-pa.sol
++++ b/test/50038-h-02-lzreceive-call-for-releaseoneid-results-in-oog-error-pa.sol
+@@ -11,7 +11,7 @@
+ 
+ contract NFTShadow {
+     uint128 private constant _BASE_OWNERSHIP_UPDATE_COST = 80_000;
+-    uint128 private constant _INCREMENTAL_OWNERSHIP_UPDATE_COST = 20_000;
++    uint128 private constant _INCREMENTAL_OWNERSHIP_UPDATE_COST = 600_000; // FIX: was 20_000; covers one destination mint (~426k here)
+ 
+     mapping(uint256 => address) public ownerOf;
+     mapping(uint256 => bool) public exists;
+@@ -30,9 +30,9 @@
+     /// @dev Vulnerable gas-option calculator — VERBATIM formula from the report.
+     function getSendOptions(uint256[] calldata tokenIds) public view returns (uint128 totalGasRequired) {
+         // Keep as view (not pure) so the playground recorder attributes PCs to this contract.
+-        // @> VULN: incremental 20k/token is far below real mint/transfer cost (~46.7k+)
++        // FIX: the per-token cost now covers one destination unlock/mint (constant above)
+         totalGasRequired = _BASE_OWNERSHIP_UPDATE_COST
+-            + (_INCREMENTAL_OWNERSHIP_UPDATE_COST * uint128(tokenIds.length)); // @> VULN
++            + (_INCREMENTAL_OWNERSHIP_UPDATE_COST * uint128(tokenIds.length));
+         // FIX: raise base/incremental; allow user override of lzReceive gas.
+         // silence unused state read so compiler keeps view linkage
+         if (mintWorkUnits == type(uint256).max) totalGasRequired = 0;

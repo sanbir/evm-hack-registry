@@ -1,0 +1,16 @@
+--- a/test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol
++++ b/test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol
+@@ -43,10 +43,10 @@
+     function receiveToken(CanonicalERC20 calldata, address, address, uint256) external pure {}
+ 
+     function onMessageRecalled(bytes calldata messageData) external {
+-        address token;
++        CanonicalERC20 memory ctoken;
+         uint256 amount;
+-        (, token,, amount) = abi.decode(messageData[4:], (CanonicalERC20, address, address, uint256));
+-        // @> VULN: token is the user, so the real token amount is not refunded
++        (ctoken,,, amount) = abi.decode(messageData[4:], (CanonicalERC20, address, address, uint256));
++        address token = ctoken.addr; // FIX: the token is CanonicalERC20.addr, not the user word
+         decoded = token;
+         if (token == address(real)) {
+             require(real.transfer(srcOwner, amount), "pay");

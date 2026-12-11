@@ -451,6 +451,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Forbid proposals from calling the voting token the Governor holds in escrow.** `execute()` now
+rejects any proposal whose `_target` is `votingToken`. The new `require` sits on what was a blank
+line, so no other line moves. Storage layout, the external interface, quorum, threshold and timing
+are unchanged, and proposals to any other target run as before.
+
+```diff
+     require(proposal.txHash == txHash, "Governance::execute: Invalid proposal");
+     require(state(_proposalId) == ProposalState.ReadyForExecution, "Governance::execute: Cannot be executed");
+-
++    require(_target != address(votingToken), "Governance::execute: cannot call the voting token");
+     (bool success, bytes memory returnData) = _target.call.value(_value)(_data);
+     require(success, "Governance::execute: Transaction execution reverted.");
+     proposal.executed = true;
+```
+
+**Why it stops the exploit.** Every BUILD the Governor holds is a voter's deposit, locked by
+`lockVotes` and owed back through `withdraw()`. The attack passes a proposal whose body is
+`BUILD.approve(attacker, max)`, and `execute()` runs it with the Governor as `msg.sender`. With the
+patch, the proposal still passes its hash and state checks, but `execute()` reverts with
+`Governance::execute: cannot call the voting token` before the call. No allowance is granted, so
+the `transferFrom` drain never happens. The Governor keeps all 329,224.64 BUILD, and the whale
+voter can withdraw its 321,442.04 BUILD after its lock expires. A `transfer` or `increaseAllowance`
+proposal on BUILD is rejected the same way.
+
+**Provenance.** Build Finance shipped no fix. The attacker took the governance, minting keys and
+treasury, and the DAO stopped operating. [Beosin's analysis](https://beosin.com/resources/beosin-analysis-build-finances-governance-takeover-incident)
+blames the low voting thresholds and recommends OpenZeppelin's Governor. Higher fixed thresholds
+would not stop this PoC, where a single voter locks 321,442 BUILD, about 64 times the quorum. The
+fix is ours, derived from the flaw the PoC exploits: the contract that escrows voters' BUILD can
+spend that escrow through its own arbitrary-call `execute()`. It is the narrow form of Remediation
+item 2. Rejecting the voting token in `propose()` as well would fail earlier, but the check in
+`execute()` also covers proposals already queued when the patch lands. It also keeps the Playground's
+setup, which proposes before the recorded run.
+
+**Verified with Foundry.** The patched source ([patch/src/Governance.sol](patch/src/Governance.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.6.12, optimizer off). The
+unpatched source compiles to the same bytecode as the deployed contract. The patched runtime is
+etched over the live `Governance` at the fork block
+([patch/runtime/](patch/runtime/0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583.hex)).
+[test/BuildF_patch.sol](test/BuildF_patch.sol) runs the PoC's attack (seed, propose, whale vote,
+warp, execute, drain) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-02-BuildF_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: attacker takes 329,224.64 BUILD, `Governance` left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute` reverts with `cannot call the voting token`; `Governance` keeps 329,224.64 BUILD, the attacker gets 0 and no allowance; the voter withdraws its 321,442.04 BUILD |
+| `test_patched_honestProposalExecutes` (functionality) | PASS: a proposal calling another contract executes (`store(42)`, state `Executed`), and the proposer withdraws its locked BUILD |
+
+The same run also passes the original `test()` in `test/BuildF_exp.sol`, which now drains
+329,224.64 BUILD. Its approve calldata is built from `address(this)`, so the revert described under
+"How to reproduce" below no longer occurs.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Governance`. "Go to the fix" jumps to the new `require` in
+`execute()`, where the run reverts before the Governor can approve the attacker.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness. The fork is pinned to mainnet block 14,235,712 and served

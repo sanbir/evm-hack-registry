@@ -1,0 +1,13 @@
+--- a/test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol
++++ b/test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol
+@@ -52,8 +52,8 @@
+             balanceOf[FEE_RECIPIENT] += shares;
+             feeMinted += shares;
+         }
+-        feesUpdatedAt = uint64(block.timestamp); // @> VULN: clock moves even when share value did not and no fee was minted
+-        // FIX: if (fee == 0) return; do not write feesUpdatedAt
++        if (fee > 0) feesUpdatedAt = uint64(block.timestamp); // FIX: the fee clock moves only when a fee was minted
++        // (VaultCraft's shipped AsyncVault: if (mgmtFee > 0) fees.feesUpdatedAt = uint64(block.timestamp);)
+     }
+ }
+ 

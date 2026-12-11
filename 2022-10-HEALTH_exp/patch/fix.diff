@@ -1,0 +1,11 @@
+--- a/token.sol
++++ b/token.sol
+@@ -796,7 +796,7 @@
+                 _balances[uniswapV2Pair] = _balances[uniswapV2Pair].sub(burnValue);
+                 _balances[_burnAddress] = _balances[_burnAddress].add(burnValue);
+                 if (block.timestamp >= pairStartTime.add(jgTime)) {
+-                    pairStartTime += jgTime;
++                    pairStartTime = block.timestamp; // FIX: forfeit missed intervals: at most one pool burn per jgTime
+                 }
+                 emit Transfer(uniswapV2Pair,_burnAddress, burnValue);
+                 IPancakePair(uniswapV2Pair).sync();

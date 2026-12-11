@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Seize the vault's Gamma hypervisor shares in liquidate",
+  "summary": "After the accepted-token sweep, `liquidate` loops over the vault's `hypervisors` array and transfers each non-zero share balance to the protocol. Gamma collateral is seized with the rest, so a liquidated borrower has nothing left to withdraw once `minted` is zeroed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/the-standard/smart-vault/commit/c6af5d21fc20244531c0202b70eb9392a6ea9b6a",
+    "note": "Cyfrin recommended that collateral held in yield positions also be subject to liquidation. The Standard fixed it in commit c6af5d2 by adding a loop over `hypervisors` to `SmartVaultV4.liquidate` (Cyfrin verified). The patch adopts that loop verbatim except for the recipient: the same commit also changed `liquidate` to pay a `_liquidator` argument instead of `protocol()`, an unrelated refactor; this PoC's vault still sends seized collateral to `protocol()`, so the hypervisor shares go there too. The follow-up commit 23c573c (move the native transfer last, revoke roles before liquidating) addresses Cyfrin's reentrancy remark, not this finding, and is not applied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol",
+      "patched": "patch/src/test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol"
+    }
+  ],
+  "test": "test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "seized the gamma shares",
+    "label": "Reverts with seized the gamma shares: liquidate moves all 1000e18 Gamma shares to the treasury, so the run's 'nothing was seized' check fails and the borrower withdraws nothing"
+  },
+  "fix": {
+    "contract": "0xd4fd8bd5dc6cb3178d2fa8eebd9a3b9840481ded",
+    "line": 404,
+    "title": "Fix: liquidate transfers the hypervisor shares to the protocol",
+    "text": "After the accepted-token sweep (which finds 0 free WETH), the new loop walks the vault's hypervisors. The vault holds 1000e18 Gamma shares, so all of them are transferred to the protocol treasury. The position that made the vault liquidatable is now actually seized."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 578,
+      "title": "Same attack: deposit 1000 WETH into the smart vault",
+      "text": "run() starts exactly as before. At the opening $2 price the 1000 WETH is 2000 USD of collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 579,
+      "title": "Move the WETH into a Gamma hypervisor",
+      "text": "depositYield leaves the vault holding 1000e18 hypervisor shares and 0 free WETH. The vault records the hypervisor in its hypervisors array."
+    },
+    {
+      "contract": "exploit",
+      "line": 580,
+      "title": "Mint 1800 USDs, then the price halves",
+      "text": "The vault mints 1800 USDs. After the drop to $1 the Gamma collateral is worth 1000 USD and max mintable is 909090909090909090909, so the vault is liquidatable."
+    },
+    {
+      "contract": "exploit",
+      "line": 588,
+      "title": "The manager liquidates the underwater vault",
+      "text": "liquidate sets liquidated, zeroes minted and sweeps accepted tokens. The vault's free WETH is 0, so that sweep moves nothing, as before."
+    },
+    {
+      "contract": "0xd4fd8bd5dc6cb3178d2fa8eebd9a3b9840481ded",
+      "line": 404,
+      "title": "Fix: the Gamma shares are seized",
+      "text": "The new hypervisor loop finds 1000e18 shares on the vault and transfers them to the protocol treasury. Shares left on the vault: 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 589,
+      "title": "The treasury holds the 1000e18 shares",
+      "text": "seizedShares reads 1000e18 on the protocol treasury. The run requires it to be 0, so the next check reverts with seized the gamma shares and the whole run is rolled back. The borrower never reaches withdrawYield or removeCollateral and walks away with no WETH."
+    }
+  ]
+}

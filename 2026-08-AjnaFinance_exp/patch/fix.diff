@@ -1,0 +1,33 @@
+--- a/src/ERC20Pool.sol
++++ b/src/ERC20Pool.sol
+@@ -37,6 +37,7 @@
+ 
+ import {
+     _getCollateralDustPricePrecisionAdjustment,
++    _priceAt,
+     _roundToScale,
+     _roundUpToScale
+ }                                               from './libraries/helpers/PoolHelper.sol';
+@@ -432,6 +433,9 @@
+         _transferQuoteTokenFrom(msg.sender, result.quoteTokenAmount);
+     }
+ 
++    /// @notice The bucket's price is above the neutral price of the auction it would take.
++    error BucketPriceGtNeutralPrice();
++
+     /**
+      *  @inheritdoc IPoolTakerActions
+      *  @dev    === Write state ===
+@@ -447,6 +451,12 @@
+     ) external override nonReentrant {
+ 
+         PoolState memory poolState = _accruePoolInterest();
++
++        // The bucket's lenders pay the bucket price for the collateral: directly in a deposit take,
++        // and through the taker's LP reward (bucket price - auction price) in an arb take.
++        // Never let a bucket priced above the auction's neutral price repay the auctioned debt.
++        uint256 neutralPrice = auctions.liquidations[borrowerAddress_].neutralPrice;
++        if (neutralPrice != 0 && _priceAt(index_) > neutralPrice) revert BucketPriceGtNeutralPrice();
+ 
+         TakeResult memory result = TakerActions.bucketTake(
+             auctions,

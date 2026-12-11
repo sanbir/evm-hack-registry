@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to quote when the slot0 tick deviates from the pool's 30-minute TWAP",
+  "summary": "`_calculateQuote()` in both converters now reads the pool's 30-minute time-weighted tick with `observe()` and reverts with `PriceDeviatesFromTwap` when the `slot0` tick is more than 100 ticks (~1%) away from it. A same-transaction dump can no longer set the price that sizes the protocol's BTX: either the pool has no 30-minute history after the dump (`observe` reverts `OLD`) or the crashed spot fails the deviation check.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2098314846765015062",
+    "note": "No post-mortem, fix commit or redeployed converter was found: the protocol's GitHub (beatswap-labs/btx-token-contracts) still lists the two exploited converters and has no commit after 2025-12-19; the security alerts only name the slot0 spot-price cause. The fix is ours: a spot-vs-TWAP deviation bound (the write-up's Remediation items 1 and 3) added to _calculateQuote() of both converters, using only internal constants and a new custom error. No storage, constructor or external interface change. The pool currently keeps a single observation (observationCardinality 1); the protocol should also raise it with increaseObservationCardinalityNext so deposits are not refused for 30 minutes after every trade."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1e647faadb05f2124bfccfc003edc06d1a90bf5d",
+      "chainId": 56,
+      "contractName": "LiquidityVestingConvert",
+      "files": ["project/contracts/LiquidityVestingConvert.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0x9a7a92240fbac4030b65a6e61239928d6bcc716f",
+      "chainId": 56,
+      "contractName": "LiquidityVestingConvertOnce",
+      "files": ["project/contracts/LiquidityVestingConvertOnce.sol"]
+    }
+  ],
+  "test": "test/BeatXswapVestingOracle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OLD",
+    "label": "Reverts with OLD: the oracle pool has no 30-minute history after the dump, so deposit() refuses to price; both converters keep all their BTX"
+  },
+  "fix": {
+    "contract": "0x1e647faadb05f2124bfccfc003edc06d1a90bf5d",
+    "file": "project/contracts/LiquidityVestingConvert.sol",
+    "line": 355,
+    "title": "Fix: the quote needs a 30-minute TWAP, and the dump left none",
+    "text": "_calculateQuote() now asks the pool for its tick cumulatives 30 minutes ago and now, and compares the average tick with the slot0 tick. The pool stores a single observation, and the attacker's dump in this block overwrote it, so observe() has nothing 30 minutes old and reverts with OLD. With a longer observation history the same check reverts with PriceDeviatesFromTwap instead: the dumped tick is about 6,400 ticks from the TWAP, the bound is 100. Either way deposit() never sizes protocol BTX from the crashed price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: dump BTX into the oracle pool",
+      "text": "The exploit sells its 150k seeded BTX into the 0.01% Pancake V3 pool that both converters price from, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "slot0 has moved",
+      "text": "After the dump the oracle pool's slot0 tick is 39979, up from 33530 before the swap: about 1.9x more BTX per USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "deposit() on the unlimited converter",
+      "text": "deposit(10,000 USDT) on LiquidityVestingConvert. As before, 7,500 USDT goes to the treasury and 2,500 USDT is to be paired with protocol BTX sized by _calculateQuote()."
+    },
+    {
+      "contract": "0x1e647faadb05f2124bfccfc003edc06d1a90bf5d",
+      "file": "project/contracts/LiquidityVestingConvert.sol",
+      "line": 352,
+      "title": "The spot tick is read, but no longer trusted alone",
+      "text": "_calculateQuote() still reads slot0, now keeping its tick so it can be checked against the time-weighted price before any BTX is committed."
+    },
+    {
+      "contract": "0x1e647faadb05f2124bfccfc003edc06d1a90bf5d",
+      "file": "project/contracts/LiquidityVestingConvert.sol",
+      "line": 355,
+      "title": "Fix: observe() finds no 30-minute history and reverts",
+      "text": "The dump wrote the pool's only observation in this block, so a 30-minute lookback is older than anything the pool remembers: observe() reverts with OLD. The whole attack transaction is rolled back; the converters keep 1,240,403 and 1,832,090 BTX."
+    }
+  ]
+}

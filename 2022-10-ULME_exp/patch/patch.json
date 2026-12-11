@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let buyMiner() spend only the caller's own USDT",
+  "summary": "`buyMiner(user, usdt)` now starts with `require(user==_msgSender())`, so the USDT it pulls with `transferFrom(user, …)` can only come from the account that sent the call. A third party can no longer spend other holders' standing USDT allowance to the ULME contract.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2022/221025_ULME",
+    "note": "Post-mortems (DeFiHackAnalysis; Fairyproof weekly recap) name the cause: `buyMiner` is public and does not validate the `user` whose USDT allowance it spends. ULME's response was operational: about 4 hours after the attack `_usdt_token` was pointed at a new contract without `transferFrom`, so every `buyMiner` call reverts. No fixed redeploy of the token was found. The code fix of the named cause (the caller must be `user`) is ours; it keeps the `user` parameter instead of removing it, so the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+      "chainId": 56,
+      "contractName": "UniverseGoldMountain",
+      "files": [
+        "UniverseGoldMountain.sol"
+      ]
+    }
+  ],
+  "test": "test/ULME_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: no victim USDT reaches the pool, the back-run returns less than was borrowed and the DODO repayment fails"
+  },
+  "fix": {
+    "contract": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+    "file": "UniverseGoldMountain.sol",
+    "line": 978,
+    "title": "Fix: only the user can spend the user's USDT",
+    "text": "`buyMiner` now requires `user == _msgSender()`. The exploit calls `buyMiner(victim, …)` from its own address, so the check fails before `transferFrom` runs and no victim's allowance is touched. The exploit's `try/catch` swallows the revert; all 100 calls end the same way."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same attack: flash-loan the war chest",
+      "text": "The exploit flash-borrows all of dodo1's USDT and, inside the callback, all of dodo2's: 559,044 USDT in total, exactly as in the vulnerable run. Both loans must be repaid before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Front-run: swap USDT for ULME",
+      "text": "All 559,044 USDT goes into the pool for ULME, pumping the price as before. The front-run does not touch `buyMiner`, so the patch changes nothing here."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Same loop: buyMiner(victim, …) for every approver",
+      "text": "The exploit walks its list of holders who approved ULME for USDT and calls `buyMiner(victim, 100 * take / 110 - 1)` for each one, exactly as in the vulnerable run. The first call targets the largest victim, `0x4A00…7203`."
+    },
+    {
+      "contract": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+      "file": "UniverseGoldMountain.sol",
+      "line": 978,
+      "title": "Fix: buyMiner() refuses a caller who is not the user",
+      "text": "The new first line of `buyMiner` requires `user == _msgSender()`. The caller is the exploit, not the victim, so the call reverts with `buyMiner: caller is not user` before `transferFrom` can touch the victim's allowance. The exploit's `try/catch` swallows the revert, and the same happens to all 100 calls in the loop."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "Back-run: the sandwich has nothing to eat",
+      "text": "No victim USDT entered the pool, so the price was pushed only by the attacker's own buy. Selling the ULME back returns about 480,514 USDT after ULME's 10% transfer fee and the swap fees, less than the 559,044 USDT borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "occurrence": 2,
+      "title": "The DODO repayment fails and the attack reverts",
+      "text": "dodo2 is repaid (282,294 USDT), leaving about 198,220 USDT for dodo1's 276,751 USDT loan. The transfer reverts with `BEP20: transfer amount exceeds balance` and the whole transaction rolls back: no victim loses any USDT."
+    }
+  ]
+}

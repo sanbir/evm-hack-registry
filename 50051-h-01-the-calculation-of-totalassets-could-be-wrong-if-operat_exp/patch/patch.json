@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the booked operator fee from totalAssets",
+  "summary": "`totalAssets()` now returns balance + staked + rewards `- operatorFeeAmount`, as Liquid Ron shipped. The operator's claimable fee is no longer priced into shares, so fetching it does not move `totalAssets` and a depositor redeems exactly what `previewRedeem` promised.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OwlOfMoistness/liquid_ron/commit/c30c35b1b5a4adcc46f1d20506a9816f1fec275c",
+    "note": "Liquid Ron's mitigation of Code4rena 2025-01 H-01 (listed in code-423n4/2025-02-liquid-ron-mitigation, mitigation confirmed by the review): commit c30c35b changes totalAssets() to `super.totalAssets() + getTotalStaked() + getTotalRewards() - operatorFeeAmount`, the same as the warden's recommendation. The patch applies that one-line change to the PoC's reduced formula (balance + totalStaked + totalRewards); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50051-h-01-the-calculation-of-totalassets-could-be-wrong-if-operat.sol",
+      "patched": "patch/src/test/50051-h-01-the-calculation-of-totalassets-could-be-wrong-if-operat.sol"
+    }
+  ],
+  "test": "test/50051-h-01-the-calculation-of-totalassets-could-be-wrong-if-operat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ta includes fee",
+    "label": "Reverts with ta includes fee: totalAssets reports 100 ETH, not 110, once the 10 ETH fee is booked, so the fee never inflates User2's share price"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 32,
+    "title": "Fix: totalAssets subtracts the booked fee",
+    "text": "totalAssets() now returns address(this).balance + totalStaked + totalRewards - operatorFeeAmount. The vault holds 110 ETH, 10 of which is the operator's booked fee, so it reports 100 ETH: the fee is a liability to the operator, not depositor assets, and withdrawing it later leaves totalAssets unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: User1 deposits 100 ETH",
+      "text": "run() starts as before. User1 is the first depositor and gets 100 shares for 100 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Operator books a 10 ETH fee",
+      "text": "10 ETH of rewards arrive in the vault and harvest books all 10 as operatorFeeAmount. The ETH sits in the vault balance, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 32,
+      "title": "Fix: the fee is subtracted",
+      "text": "totalAssets() returns 110 ETH of balance minus the 10 ETH fee = 100 ETH. The share price stays at 1.0 instead of being inflated by the operator's fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The inflated total never appears",
+      "text": "The run requires totalAssets to be 110 ETH (fee included) before User2 deposits. It got 100 ETH, so require reverts with ta includes fee and the whole run is rolled back: no deposit is priced against the fee and User2 loses nothing."
+    }
+  ]
+}

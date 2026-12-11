@@ -68,6 +68,69 @@ LEND emissions on this chain are paid to users whose debt was executed elsewhere
 
 Size `borrowerAmount` from borrows executed on this chain (`crossChainCollaterals` plus same-chain debt) and exclude `crossChainBorrows`.
 
+## Fix
+
+**Size borrower LEND rewards from the debt executed on this chain.** `distributeBorrowerLend` now
+adds a new view, `borrowWithInterestExecutedHere`, to same-chain debt instead of
+`borrowWithInterest`. The new view sums the `crossChainCollaterals` rows whose `destEid` is this
+chain, which are the cross-chain borrows this chain's pool actually lent. `borrowWithInterest` is
+left as it is, since Lend-V2's liquidity and liquidation code still uses it. Storage layout and the existing interface
+are unchanged.
+
+```diff
+         Double memory deltaIndex = Double({mantissa: sub_(borrowIndex, borrowerIndex)});
+-        uint256 borrowerAmount = div_(add_(borrowWithInterest(borrower, lToken_), borrowWithInterestSame(borrower, lToken_)), Exp({mantissa: LToken(lToken_).borrowIndex()})); // @> VULN: borrowWithInterest counts crossChainBorrows and ignores borrows executed on this chain
++        uint256 borrowerAmount = div_(add_(borrowWithInterestExecutedHere(borrower, lToken_), borrowWithInterestSame(borrower, lToken_)), Exp({mantissa: LToken(lToken_).borrowIndex()})); // FIX: reward base is debt executed on this chain, not crossChainBorrows
+         uint256 borrowerDelta = mul_(borrowerAmount, deltaIndex);
+         lendAccrued[borrower] = add_(lendAccrued[borrower], borrowerDelta); // STORY: accrue
+     }
+@@
++
++    // FIX: cross-chain borrows executed on this chain are the crossChainCollaterals rows with destEid == here
++    function borrowWithInterestExecutedHere(address borrower, address _lToken) public view returns (uint256 borrowedAmount) {
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][lTokenToUnderlying[_lToken]];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == CURRENT_EID) {
++                borrowedAmount += (collaterals[i].principle * LToken(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** Bob's only position on this chain is a `crossChainBorrows` row for a
+borrow executed on chain 2, so his borrower amount is now 0 and the index move from 1e36 to 2e36
+accrues him nothing. Alice's `crossChainCollaterals` row has `destEid` 1, so her amount is
+10000e18 and she accrues the 10000 LEND. Bob's claim mints 0, the Exploit's own
+`require(bobLend == 10000e18, "bob")` fails, and `run()` reverts with `bob`.
+
+**Provenance.** Sherlock issue #669 recommends a new helper that aggregates `crossChainCollaterals`
+for borrows executed on this chain, and using only that (with same-chain debt) in
+`distributeBorrowerLend`, without `crossChainBorrows`. LEND confirmed the issue, and Sherlock lists
+fix commit `tenfinance/Lend-V2@c01cbec`. That repository is private (GitHub returns 404), so the
+shipped code could not be checked, and the patch implements the recommendation. The helper counts
+every row with `destEid` equal to this chain, whatever its `srcEid`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol](patch/src/test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol);
+[test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr_patch.sol](test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bob_is_paid_and_alice_is_not` (control, original code) | PASS: Bob is minted 10000 LEND, Alice accrues 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob`; Bob holds and has accrued 0 LEND |
+| `test_patched_rewardsFollowDebtExecutedHere` (functionality) | PASS: Bob accrues 0, Alice accrues and claims 10000 LEND; `borrowWithInterest` still returns Bob's 10000 |
+| `test_patched_executedHereSumsOnlyThisChain` (functionality) | PASS: rows of 3000 and 2000 executed here are summed, a 5000 row executed on chain 3 is skipped; accrual on 5000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `borrowerAmount` line, which now
+returns 0 for Bob.
+
 ## How to reproduce
 
 ```bash

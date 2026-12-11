@@ -443,6 +443,77 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject a token pull that delivers less than the pool records.** `_pullUnderlying()` now reads
+the pool's token balance before and after `transferFrom` and requires the increase to equal the
+`amount` that the swap (or join, or `rebind`) has just added to `_records[token].balance`. This
+is remediation item 1 above in its strict form: the pool keeps booking the requested amount, but
+refuses any transfer that does not actually deliver it. No storage layout change, no interface
+change, `gulp()` untouched.
+
+```diff
+     function _pullUnderlying(address erc20, address from, uint amount)
+         internal
+     {
++        uint balanceBefore = IERC20(erc20).balanceOf(address(this));
+         bool xfer = IERC20(erc20).transferFrom(from, address(this), amount);
+         require(xfer, "ERR_ERC20_FALSE");
++        // The records were credited with `amount`: the pool must really hold `amount` more.
++        require(bsub(IERC20(erc20).balanceOf(address(this)), balanceBefore) == amount, "ERR_ERC20_BAD_AMOUNT");
+     }
+```
+
+**Why it stops the exploit.** The whole attack rests on the STA record running ahead of the real
+STA balance: every STA sale credits the record with 100% of the amount while STA's 1% burn
+delivers only 99%, until `swapExactAmountOut` + `gulp(STA)` can pin the reserve at 1 wei. With
+the fix the first STA sale already fails. The opening WETH→STA buy (~226.96 WETH in) goes through
+as before, because WETH has no transfer fee and the pool's balance grows by exactly the booked
+amount. Selling the 784,542 STA back then reverts with `ERR_ERC20_BAD_AMOUNT`, the revert unwinds
+the dYdX callback and the flash loan, and the pool keeps all 455.92 WETH. The attacker ends with
+0 WETH instead of 455.87.
+
+Once the records cannot drift, `gulp()` is harmless again: it can only absorb tokens that really
+arrived (donations), which is what it was written for. The trade-off is explicit: a
+fee-on-transfer token can still be bought out of the pool, but nobody can sell one into it, which
+matches Balancer's position after the incident that such tokens are not supported.
+
+**Provenance.** [Balancer's post-mortem](https://medium.com/balancer-protocol/incident-with-non-standard-erc20-deflationary-tokens-95a0f6d46dea)
+names the cause: the pool credits its internal balance with the amount it asked for, STA burns 1%
+per transfer, and `gulp()` syncs the record to the drained real balance. Balancer's response was
+operational (reimbursing the affected liquidity providers and keeping deflationary tokens off its
+BAL liquidity-mining whitelist); the deployed V1 `BPool` is immutable and no code fix shipped for it. The repair
+[SlowMist's analysis](https://slowmist.medium.com/detailed-analysis-of-balancer-hack-de8bd86020de)
+gives is to check that the contract actually received the tokens during the swap. This patch is
+that check, written by us in `BPool`'s own style, in the one helper every swap and join uses to
+pull tokens in. Supporting fee-on-transfer tokens instead (pricing the swap on the measured delta)
+would mean reordering every swap function; restricting `gulp()` alone would leave the record
+drift, which the attacker could still trade against.
+
+**Verified with Foundry.** The patched source ([patch/src/BPool.sol](patch/src/BPool.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.5.12, the builder matched
+the deployed bytecode) and etched over the live pool at the fork block
+([patch/runtime/](patch/runtime/0x0e511aa1a137aad267dfe3a6bfca0b856c1a3682.hex)).
+[test/Balancer_20200628_patch.sol](test/Balancer_20200628_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2020-06-Balancer_20200628_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolWethDrained` (control, original code) | PASS: pool WETH 455.924 → 0.058; attacker keeps 455.866402218883570637 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERR_ERC20_BAD_AMOUNT`; pool WETH stays 455.924, STA balance and STA record unchanged, attacker 0 WETH |
+| `test_patched_staSaleShortfallRejected` (where the fix bites) | PASS: 10 WETH buys 50,506.08 STA; selling it back reverts with `ERR_ERC20_BAD_AMOUNT` |
+| `test_patched_wethSwapRebindAndGulpStillWork` (pool still works) | PASS: a 10 WETH → 51,016.25 STA swap, the controller adding 10 WETH via `rebind`, and `gulp` of a 10 WETH donation all work; WETH record == real balance (485.924) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the balance check in
+`_pullUnderlying()` that rejects the first STA sale.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

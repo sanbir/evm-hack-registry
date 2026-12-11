@@ -1,0 +1,28 @@
+--- a/test/63524-redeemnative-reentrancy-enables-permanent-fund-freeze-system.sol
++++ b/test/63524-redeemnative-reentrancy-enables-permanent-fund-freeze-system.sol
+@@ -106,7 +106,7 @@
+     address public lendingRouter;
+     address public tradeTarget; // malicious token used as "swap path"
+     bool private _inRedeem;
+-
++    modifier nonReentrant() { require(!_inRedeem, "REENTRANCY"); _inRedeem = true; _; _inRedeem = false; } // FIX: one lock shared by every vault entry point
+     constructor(MockERC20 yt, MockERC20 a) {
+         yieldToken = yt;
+         asset = a;
+@@ -128,14 +128,14 @@
+     }
+ 
+     /// @dev Called by router during reentrancy — transfers N yield tokens + updates accounting.
+-    function processWithdrawRequest(address to, uint256 n) external {
++    function processWithdrawRequest(address to, uint256 n) external nonReentrant { // FIX: withdraw entry is guarded too
+         require(msg.sender == lendingRouter, "router");
+         yieldToken.transfer(to, n);
+         s_yieldTokenBalance -= n; // first subtraction of N
+     }
+ 
+     /// @notice Instant redeem with external trade (reentrancy surface).
+-    function redeemNative(uint256 shares, address /*receiver*/) external {
++    function redeemNative(uint256 shares, address /*receiver*/) external nonReentrant {
+         require(balanceOf[msg.sender] >= shares, "shares");
+         _burnShares(msg.sender, shares);
+     }

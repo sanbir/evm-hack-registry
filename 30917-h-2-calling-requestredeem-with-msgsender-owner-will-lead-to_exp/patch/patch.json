@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the redeem request id on the receiver, not the owner",
+  "summary": "`_createRedeemRequest` now writes `lastRedeemRequestId[receiver]`, the same address whose `redeemRequestBalance` it just credited. A delegated request is then found by the receiver's `claimRedeem`, so the 20 assets parked in the claimable silo are paid out instead of locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AmphorProtocol/asynchronous-vault/pull/103",
+    "note": "Amphor's \"Sherlock fixes\" PR #103 (merged 2024-03-25) replaces lastRedeemRequestId[owner] = epochId with if (lastRedeemRequestId[receiver] != epochId) lastRedeemRequestId[receiver] = epochId; in _createRedeemRequest. This matches the finding's recommendation. The patch adopts only that hunk; the PR's other changes (NoClaimAvailable reverts, direct silo-to-receiver transfer) address other findings and are not applied."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol",
+      "patched": "patch/src/test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol"
+    }
+  ],
+  "test": "test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "delegate claimed assets",
+    "label": "Reverts with delegate claimed assets: the delegate's claim pays out the 20 assets, so nothing is locked in the claimable silo"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 157,
+    "title": "Fix: the request id is written on the receiver",
+    "text": "_createRedeemRequest now sets lastRedeemRequestId[receiver] = epochId (when it is not already that epoch), the same address whose redeemRequestBalance it just credited with 20 shares. The delegate, who is the receiver, gets request id 1; the share owner's id stays 0. The claim path, which looks up both values by msg.sender, can now find the request."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "Same run: the delegate files a redeem for the owner's 20 shares",
+      "text": "Everything before this is unchanged: the owner deposited 20 assets, approved the delegate and the vault was closed. The delegate calls requestRedeem with itself as receiver and the share owner as owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 155,
+      "title": "The 20 shares are credited to the delegate's bucket (unchanged)",
+      "text": "epochs[1].redeemRequestBalance[delegate] increases by 20 shares, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 157,
+      "title": "Fix: the request id goes to the same address",
+      "text": "The check finds lastRedeemRequestId[delegate] is 0, not the current epoch 1, so it writes 1 there. The bucket and the id now sit under one key, the receiver, which is the key claimRedeem uses."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 132,
+      "title": "settle() parks 20 assets in the claimable silo (unchanged)",
+      "text": "The pending shares are burned, 20 assets move to the claimable silo and epochId advances to 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "The delegate claims",
+      "text": "After settle the delegate calls claimRedeem, exactly as in the vulnerable run. This time its request id points at epoch 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 171,
+      "title": "The claim finds epoch 1 and pulls 20 assets",
+      "text": "lastRedeemRequestId[delegate] is 1 and its bucket holds 20 shares, so previewClaimRedeem returns 20 assets. The vault pulls them out of the claimable silo and sends them to the delegate."
+    },
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "The owner's claim pays 0, and the run reverts",
+      "text": "The share owner was not the receiver, so its claim pays 0, as intended. The run then requires the delegate to have been paid 0; it was paid 20 assets, so require(delegatePayout == 0) reverts with delegate claimed assets and the whole run is rolled back. Nothing is locked in the claimable silo."
+    }
+  ]
+}

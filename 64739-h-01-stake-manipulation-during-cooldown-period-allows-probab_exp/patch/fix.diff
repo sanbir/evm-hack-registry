@@ -1,0 +1,24 @@
+--- a/test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol
++++ b/test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol
+@@ -44,6 +44,7 @@
+     }
+ 
+     function join(address who, uint256 amount) external {
++        require(!cooldown, "frozen"); // FIX: no stake changes once the round has locked
+         if (who == attacker) {
+             stakeA += amount;
+         } else {
+@@ -54,10 +55,10 @@
+         }
+     }
+ 
+-    function joinDuringCooldown(uint256 amount) external {
++    function joinDuringCooldown(uint256) external {
+         require(cooldown, "cooldown");
+-        // @> VULN: cooldown is already set and the attacker stake still grows
+-        stakeA += amount;
++        // FIX: the stakes the roll is measured against are frozen; nothing is added
++        revert("frozen");
+     }
+ 
+     function spin() external {

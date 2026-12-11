@@ -102,6 +102,61 @@ The borrower is blocked from the **20** repay that would have saved the position
 
 If `repayPause[id]` is set, `liquidate` for that id must revert as well. Clearing the two flags should not be required as two independent actions.
 
+## Fix
+
+**Make liquidate revert while repay is paused for the position.** `liquidate` gains one check,
+`require(!protocolPause && !repayPause[id], "repay paused")`: the same two flags that make
+`repayRequest` revert. The check replaces the `VULN` comment line, so no other line moves. The
+storage layout and the interface are unchanged.
+
+```diff
+     function liquidate(bytes32 id) external returns (uint256 seized) {
+         uint256 debt = debtOf[id];
+         uint256 collateral = collateralOf[id];
+         require(collateral != 0 && debt != 0, "empty");
+-        // @> VULN: repayPause[id] is not checked, so liquidation runs while repay is paused
++        require(!protocolPause && !repayPause[id], "repay paused"); // FIX: no liquidation while the borrower cannot repay
+         require(debt * 100 > collateral * 80, "healthy");
+         seized = debt * 110 / 100;
+```
+
+**Why it stops the exploit.** The harm needs `liquidate` to run on the 90-debt, 100-collateral
+position while the borrower's **20** repay is blocked by `repayPause[id]`. With the fix that call
+reverts with `repay paused` before the LTV check. The revert unwinds `run()`: no collateral is
+seized, the liquidator holds **0** COL, and the position is never left with **1** collateral.
+Called directly on the seeded, underwater position with repay paused, `liquidate` reverts and the
+position keeps all **100** collateral and its **90** debt. With repay open, liquidation works as
+before (an underwater 90/100 position is liquidated for **99**).
+
+**Provenance.** Zokyo's recommendation: if repayment is paused, liquidation should be paused as
+well. Cedro acknowledged the finding ("We consider this scenario"); the
+[report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md)
+records no fix commit for it. The patch checks both conditions under which `repayRequest`
+reverts, the per-id `repayPause[id]` and the global `protocolPause`, so `liquidate` cannot run
+in either state. The same report's follow-up finding (borrowers liquidated as soon as repay
+resumes) recommends a grace period after unpausing; that is a separate change and is not part of
+this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol](patch/src/test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol);
+[test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ_patch.sol](test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repay_reverts_and_collateral_is_seized` (control, original code) | PASS: repay reverts, 99 collateral seized, 1 left, borrower still holds 20 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `repay paused`; 0 seized, liquidator holds 0 COL |
+| `test_patched_liquidationPausedWithRepay` (fix in isolation) | PASS: with `repayPause` set, and again with `protocolPause` set, `liquidate` reverts; position keeps 100 collateral and 90 debt |
+| `test_patched_liquidationAndRepayStillWork` (functionality) | PASS: repay open, 99 seized from a 90/100 position; after unpausing, a 20 repay leaves 70 debt and `liquidate` reverts `healthy` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Pool. "Go to the fix" stops on the new pause check in `liquidate`,
+where the call now reverts.
+
 ## Sources
 
 - [AuditVault finding 37522](https://github.com/Auditware/AuditVault/blob/main/findings/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.md)

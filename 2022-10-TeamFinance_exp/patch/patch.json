@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Bind the migrated LP pair and amount to the deposit being migrated",
+  "summary": "`migrate()` now requires `params.pair == lockedToken[_id].tokenAddress` and `params.liquidityToMigrate == lockedToken[_id].tokenAmount`. A lock owner can still migrate their own locked LP, but a deposit can no longer authorize moving LP that the locker holds for other deposits.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/analysis-review-of-team-finance-exploit-f439c2f63e2",
+    "note": "SlowMist's analysis names the cause: migrate() does not check that the token of the migration (params.pair) is the token the user locked. Team Finance's incident response was operational (it paused the contract); no published fix commit was found, and the implementation now behind the proxy (0x6dd27f2b…, deployed June 2024) has no migrate() at all. The code fix is ours: it adds the missing pair check plus the matching amount check (otherwise a small lock of the victim's own LP token would still authorize migrating the locker's whole balance of it). Equality, not <=, because migrate() retires the whole deposit afterwards (_removeERC20Deposit). Owner-side choices (percentageToMigrate, recipient, pool price) are left as they were: with the binding, they only affect the caller's own LP."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x48d118c9185e4dbafe7f3813f8f29ec8a6248359",
+      "chainId": 1,
+      "contractName": "LockToken",
+      "files": ["LockToken.sol"]
+    }
+  ],
+  "test": "test/TeamFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pair does not match deposit",
+    "label": "Reverts with \"Pair does not match deposit\" on the first migrate(): no LP burned, 0 DAI to the attacker"
+  },
+  "fix": {
+    "contract": "0x48d118c9185e4dbafe7f3813f8f29ec8a6248359",
+    "file": "LockToken.sol",
+    "line": 1550,
+    "title": "Fix: the pair must be the deposit's own token",
+    "text": "Deposit `lockIds[0]` is a lock of worthless KNDX, but `params.pair` is the FEG/WETH pair whose LP the locker holds for another project. The new check compares `params.pair` with `lockedToken[_id].tokenAddress`, finds KNDX ≠ FEG/WETH, and reverts before any LP is approved to the V3Migrator."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Same attack: create a cheap KNDX lock",
+      "text": "run() starts as before: preWorks() locks 1e9 wei of worthless KNDX four times to get deposit ids this contract owns, then extends their unlock time."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Aim at someone else's locked LP",
+      "text": "liquidityToMigrate is the LockToken proxy's whole FEG/WETH LP balance (15,000 LP held for another project), and params.pair is that FEG/WETH pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Call migrate() with the KNDX deposit id",
+      "text": "migrate(lockIds[0], params{pair = FEG/WETH, pct = 1, recipient = this}) goes to the patched LockToken, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x48d118c9185e4dbafe7f3813f8f29ec8a6248359",
+      "file": "LockToken.sol",
+      "line": 1547,
+      "title": "The caller owns the deposit",
+      "text": "The existing checks pass: the KNDX lock is still locked, its withdrawalAddress is the exploit contract, and it has not been withdrawn. These checks were already there in the vulnerable code."
+    },
+    {
+      "contract": "0x48d118c9185e4dbafe7f3813f8f29ec8a6248359",
+      "file": "LockToken.sol",
+      "line": 1550,
+      "title": "Fix: the pair does not match the deposit",
+      "text": "The deposit's token is KNDX, the requested pair is FEG/WETH, so migrate() reverts with \"Pair does not match deposit\". No LP is approved, burned or refunded, and run() reverts with it: the four victim pairs keep their locked LP."
+    }
+  ]
+}

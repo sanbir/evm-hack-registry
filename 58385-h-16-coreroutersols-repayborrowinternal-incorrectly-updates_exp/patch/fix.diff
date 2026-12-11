@@ -1,0 +1,20 @@
+--- a/test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol
++++ b/test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol
+@@ -74,12 +74,12 @@
+         if (!_isSameChain) {
+             crossChainDebt[borrower] = borrowedAmount - repayAmountFinal;
+         }
+-        // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            delete sameChainDebt[borrower]; // @> VULN: this delete runs even when _isSameChain is false
++        // Update same-chain borrow balances, but only when a same-chain debt was repaid
++        if (_isSameChain && repayAmountFinal == borrowedAmount) {
++            delete sameChainDebt[borrower];
+             delete borrowedAsset[borrower];
+-            // FIX: if (_isSameChain) { delete sameChainDebt[borrower]; delete borrowedAsset[borrower]; }
+-        } else {
++            // FIX: a cross-chain repay (_isSameChain false) skips both branches; sameChainDebt is untouched
++        } else if (_isSameChain) {
+             sameChainDebt[borrower] = borrowedAmount - repayAmountFinal;
+         }
+     }

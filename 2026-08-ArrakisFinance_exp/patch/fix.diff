@@ -1,0 +1,24 @@
+--- a/contracts/ArrakisVaultV1.sol
++++ b/contracts/ArrakisVaultV1.sol
+@@ -816,4 +816,21 @@
+             );
+         }
+     }
++
++    /// @dev block in which an account last received freshly minted shares
++    mapping(address => uint256) private _mintBlock;
++
++    /// @dev shares minted (or passed on) in a block cannot be burned in that block,
++    /// so mint and burn can never be sandwiched around a price move in one transaction
++    function _beforeTokenTransfer(
++        address from,
++        address to,
++        uint256
++    ) internal override {
++        if (to == address(0)) {
++            require(_mintBlock[from] != block.number, "burn in mint block");
++        } else if (from == address(0) || _mintBlock[from] == block.number) {
++            _mintBlock[to] = block.number;
++        }
++    }
+ }

@@ -187,6 +187,128 @@ loss limit. This never reads a shared balance and cannot be inflated by a nested
 swap. Aera adopted this in **PR 319** (and can then make part of the slippage
 hooks before-only). The exact fix is out of scope for this reduced repro.
 
+## Fix
+
+**Book each swap's loss before it runs, from amountIn and amountOutMinimum.** The slippage hook
+no longer measures what a swap received as a `tokenOut` balance delta. Its before-hook values the
+swap from its own parameters, `value(amountIn) - amountOutMinimum`, adds that to the daily loss
+and enforces the limit; the after-hook and its balance read are gone. The DEX enforces the minimum
+on the swap's own output. This is the design Aera shipped in PR 319 (Spearbit report 5.1.1,
+"Fixed in PR 319", verified). The model's `submit(bool, uint256)` had no minimum-output
+parameter, so the patch adds a 3-argument overload; the 2-argument call means
+`amountOutMinimum = 0`. Storage layout is unchanged.
+
+```diff
+-    /// @notice Before-hook: cache the vault's tokenOut balance in this swap's slot.
+-    function beforeSwap(uint256 swapId, address tokenOut) external {
+-        // BaseSlippageHooks caches tokenOut balance before the swap executes.
+-        balanceBefore[msg.sender][swapId] = IERC20(tokenOut).balanceOf(msg.sender);
+-    }
+-
+-    /// @notice After-hook: derive the received amount, accumulate the loss, and
+-    ///         enforce the daily loss limit.
+-    function afterSwap(uint256 swapId, address, /*tokenIn*/ address tokenOut, uint256 amountIn) external {
++    /// @notice Before-hook: book the swap's worst-case loss from its own
++    ///         parameters and enforce the daily loss limit. No after-hook.
++    function beforeSwap(uint256 amountIn, uint256 amountOutMinimum) external {
+         address vault = msg.sender;
+ 
+-        // FIX: derive the received amount from the swap's own return value /
+-        //      input parameters (e.g. params.amountOutMinimum) — never from a
+-        //      shared balance delta that a nested swap can inflate.
+-        uint256 actualAmountOut = IERC20(tokenOut).balanceOf(vault) - balanceBefore[vault][swapId]; // @> VULN: balance-delta double-counts a nested swap's output (BaseSlippageHooks.sol#L118-119,#L132-133)
++        // FIX (Aera PR 319): value the loss from the swap's own input parameters
++        //      (amountIn and the guaranteed amountOutMinimum) before the swap
++        //      runs, never from a shared balance delta a nested swap can inflate.
+ 
+         // value both legs in the numeraire (DAI); loss is floored at zero
+         uint256 valueIn = amountIn * fairRate;
+-        uint256 valueOut = actualAmountOut;
++        uint256 valueOut = amountOutMinimum;
+         uint256 loss = valueIn > valueOut ? valueIn - valueOut : 0;
+ ...
+-    function swapGood(address vault, uint256 amountIn) external returns (uint256 out) {
++    function swapGood(address vault, uint256 amountIn, uint256 amountOutMinimum) external returns (uint256 out) {
+         weth.transferFrom(vault, address(this), amountIn); // WETH stays in the fair pool
+         out = amountIn * FAIR_RATE;
++        require(out >= amountOutMinimum, "Too little received"); // FIX: the DEX enforces the minimum
+         dai.transfer(vault, out);
+     }
+ ...
+-    function swapBad(address vault, uint256 amountIn) external returns (uint256 out) {
++    function swapBad(address vault, uint256 amountIn, uint256 amountOutMinimum) external returns (uint256 out) {
+ ...
+         out = BAD_DAI_OUT;
++        require(out >= amountOutMinimum, "Too little received"); // FIX: the DEX enforces the minimum
+         dai.transfer(vault, out);
+ ...
+     /// @notice Guardian submits one WETH->DAI swap (bad = high-slippage route).
++    ///         FIX: without a declared minimum output, amountOutMinimum = 0.
+     function submit(bool bad, uint256 amountIn) external {
++        submit(bad, amountIn, 0);
++    }
++
++    /// @notice Guardian submits one WETH->DAI swap with a minimum output.
++    function submit(bool bad, uint256 amountIn, uint256 amountOutMinimum) public {
+         require(msg.sender == guardian, "NotGuardian");
+ 
+-        uint256 id = ++swapNonce;
+-        hook.beforeSwap(id, address(dai)); // tokenOut = DAI
++        ++swapNonce;
++        hook.beforeSwap(amountIn, amountOutMinimum); // FIX: loss booked before the swap
+ 
+         weth.approve(address(router), amountIn);
+         if (bad) {
+-            router.swapBad(address(this), amountIn);
++            router.swapBad(address(this), amountIn, amountOutMinimum);
+         } else {
+-            router.swapGood(address(this), amountIn);
++            router.swapGood(address(this), amountIn, amountOutMinimum);
+         }
+-
+-        hook.afterSwap(id, address(weth), address(dai), amountIn);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the outer swap's after-hook reading the
+vault's DAI balance after a nested fair swap has added 20 000 DAI to it. The patched hook reads no
+balance. The bad swap declares no minimum, so the before-hook books 10 WETH × 2000 − 0 = 20 000 DAI
+of loss, above the 1000 DAI limit, and reverts with `ExceedsDailyLoss` before the router is called.
+No WETH moves: the attacker sink holds 0 WETH and the vault keeps all 20 WETH. Declaring a high
+minimum does not help either: the router checks it against the bad swap's own 1 DAI output and
+reverts with `Too little received`, rolling back the nested swap too.
+
+**Provenance.** Spearbit recommended valuing the loss from the swap's input parameters (for an
+exact-input swap, the value of `amountIn` minus the value of `amountOutMinimum`) and making the
+slippage hooks before-only. Aera fixed it in PR 319 ([Spearbit report, 5.1.1](https://github.com/aera-finance/aera-contracts-public/blob/main/v3/audits/spearbit/2025-06-05.pdf)).
+The PR is not public; the shipped design shows in the later Cantina review of Aera v3
+([2025-06-25.pdf](https://github.com/aera-finance/aera-contracts-public/blob/main/v3/audits/spearbit/2025-06-25.pdf)),
+where `UniswapV3DexHooks.exactInputSingle` only calls `_handleBeforeExactInputSingle(tokenIn,
+tokenOut, recipient, amountIn, amountOutMinimum)` to perform the slippage and daily-loss checks.
+The patch reduces that to this PoC's model: the overload carries the minimum, and `MockRouter`
+enforces it the way Uniswap's router does.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol](patch/src/test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol);
+[test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua_patch.sol](test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_bypassesDailyLossLimit` (control, original code) | PASS: 10 WETH to the attacker sink, recorded loss 0, vault holds 20 001 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ExceedsDailyLoss`; sink 0 WETH, vault keeps 20 WETH, nothing booked |
+| `test_patched_fairSwapWithMinimumStillWorks` (functionality) | PASS: two fair swaps with a 19 990 DAI minimum each pay 20 000 DAI; booked loss 10 then 20 DAI |
+| `test_patched_declaredMinimumEnforcedOnNestedBadSwap` | PASS: bad swap claiming a 19 990 DAI minimum with a nested fair swap reverts with `Too little received`; vault keeps 20 WETH |
+| `test_patched_dailyLimitStillEnforced` | PASS: a fair swap whose minimum allows 2000 DAI of slippage reverts with `ExceedsDailyLoss` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the daily-limit check in the
+before-hook, which now reverts before the bad swap runs.
+
 ## How to reproduce
 
 ```bash

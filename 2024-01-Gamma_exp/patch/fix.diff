@@ -1,0 +1,18 @@
+--- a/contracts/Clearing.sol
++++ b/contracts/Clearing.sol
+@@ -30,6 +30,7 @@
+   uint256 public priceThreshold = 100;
+   uint256 constant MAX_UINT = 2**256 - 1;
+   uint256 public constant PRECISION = 1e36;
++  uint256 constant MAX_PRICE_THRESHOLD = 102; /// FIX: hard bound on any configured threshold (2% move vs the TWAP)
+ 
+   struct Position {
+     bool zeroDeposit;
+@@ -220,6 +221,7 @@
+ 
+     uint160 sqrtPriceBefore = getSqrtTwapX96(pos, _twapInterval);
+     uint256 priceBefore = FullMath.mulDiv(uint256(sqrtPriceBefore).mul(uint256(sqrtPriceBefore)), PRECISION, 2**(96 * 2));
++    if (_priceThreshold > MAX_PRICE_THRESHOLD) _priceThreshold = MAX_PRICE_THRESHOLD; /// FIX: a too-wide config cannot open the band
+     if (price.mul(100).div(priceBefore) > _priceThreshold || priceBefore.mul(100).div(price) > _priceThreshold)
+       revert("Price change Overflow");
+   }

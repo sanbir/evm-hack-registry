@@ -1,0 +1,13 @@
+--- a/src/WHALE.sol
++++ b/src/WHALE.sol
+@@ -1072,6 +1072,10 @@
+         uint256 spotPriceNow
+     ) internal returns (uint256 usdtBalance) {
+         usdtBalance = USDT.balanceOf(pair);
++        // The pair is never an LP source (`pair.skim(pair)` moves WHALE pair -> pair).
++        // Layer 8 skips the pair, so WHALE never syncs its hashrate `userIndex`: crediting
++        // it would back-pay the whole static accumulator on its first harvest.
++        if (from == pair) return usdtBalance;
+ 
+         // Compute `expectedLp` BEFORE writing any stage. Both Router and non-Router
+         // callers run the same logic — discrimination happens via `usdtBalance >

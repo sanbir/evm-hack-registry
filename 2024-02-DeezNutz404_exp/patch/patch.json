@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit a self-transfer from the sender's debited balance, not a stale copy",
+  "summary": "In `_transfer`, the recipient's new `rOwned` (and `tOwned` for excluded accounts) is now computed from the sender's already-debited value when `from == to`, instead of from a copy read before the debit. A self-transfer then only pays the reflection fee instead of minting `amount`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Vectorized/dn404/blob/main/src/DN404.sol",
+    "note": "No official DeezNutz post-mortem, fix commit or fixed redeploy was found (searched the web, rekt.news, DeFiHackLabs; the PoC's analysis link points to an unrelated tweet). The fix follows how upstream DN404's `_transfer` stays safe for `from == to`: it writes the sender's debit first and reads the recipient's balance afterwards, so the credit starts from the debited value. Applied in place to the two branches a self-transfer can take (both accounts non-excluded, both excluded); the other branches need `from != to`. No storage, interface or other logic changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb57e874082417b66877429481473cf9fcd8e0b8a",
+      "chainId": 1,
+      "contractName": "DeezNutz",
+      "files": [
+        "contracts/DN404Reflect.sol"
+      ]
+    }
+  ],
+  "test": "test/DeezNutz404_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the 2,001 WETH loan repayment: the self-transfers mint nothing, selling the DN returns 1,987.6 WETH, less than was borrowed, and the pool keeps its 59.09 WETH"
+  },
+  "fix": {
+    "contract": "0xb57e874082417b66877429481473cf9fcd8e0b8a",
+    "file": "contracts/DN404Reflect.sol",
+    "line": 585,
+    "occurrence": 1,
+    "title": "Fix: the credit starts from the debited balance",
+    "text": "For `from == to`, `t.rOwnedTo` is now `t.rOwnedFrom + rTransferAmount`, where `t.rOwnedFrom` was debited one line above. Both write-backs then store the same value, the old balance minus the 2.5% reflection fee, so `transfer(self, balance)` no longer doubles the balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: flash-loan 2,000 WETH",
+      "text": "run() flash-borrows 2,000 WETH from the Balancer Vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Buy DN with the borrowed WETH",
+      "text": "The callback swaps all 2,000 WETH for ~57.5M DN on the DN/WETH pool. Buying does not touch the patched lines."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Self-transfer the whole balance, five times",
+      "text": "transfer(self, balanceOf(self)) runs five times, the calls that doubled the balance before. Now the balance goes 57.54M → 51.22M DN: each self-transfer only pays the 2.5% reflection fee."
+    },
+    {
+      "contract": "0xb57e874082417b66877429481473cf9fcd8e0b8a",
+      "file": "contracts/DN404Reflect.sol",
+      "line": 585,
+      "occurrence": 1,
+      "title": "Fix: the credit starts from the debited balance",
+      "text": "With from == to, t.rOwnedTo is computed from t.rOwnedFrom, which already has rAmount subtracted. Both write-backs store the old balance minus the fee, so nothing is minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Selling the real DN returns less than the loan",
+      "text": "After donating 5% (2.56M DN) to the pair, the attacker sells the remaining 48.66M DN for 1,987.6 WETH, less than the 2,000 WETH it spent."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The repayment reverts",
+      "text": "WETH.transfer(msg.sender, 2001 ether) fails for lack of balance. The flash loan and every swap unwind, and the pool keeps its 59.09 WETH of LP liquidity."
+    }
+  ]
+}

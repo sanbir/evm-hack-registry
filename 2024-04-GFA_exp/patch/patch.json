@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the GFA token write the Reward books",
+  "summary": "`Reward`'s four state-changing functions (`init`, `setReward`, `generateReward`, `releaseCoin`) get an `onlyToken` modifier that requires `msg.sender` to be the GFA token that created it. A direct `setReward()` call can no longer fabricate a pending reward, so there is no `waitRelease` balance for the token's claim branch to pay out of the mine pool.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/ChainAegis/status/1779809931962827055",
+    "note": "The ChainAegis alert (the only reference in DeFiHackLabs) names the cause, but no post-mortem, fix commit or patched redeploy of Reward was found. The fix is the write-up's remediation items 1 and 5: restrict Reward's mutating functions to the token. The natural source form is an immutable `token = msg.sender` set in the constructor; an etch patch cannot add immutables, so the token's address (which created this Reward with `new Reward()`) is a constant. No storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de",
+      "chainId": 56,
+      "contractName": "Reward",
+      "files": [
+        "contracts/Reward.sol"
+      ]
+    }
+  ],
+  "test": "test/GFA_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: the attack completes but mints nothing, so 30 BUSD in comes back as 28.12 BUSD (-1.88 BUSD in fees) and the 8,000,000-GFA mine pool is untouched"
+  },
+  "fix": {
+    "contract": "0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de",
+    "file": "contracts/Reward.sol",
+    "line": 256,
+    "occurrence": 1,
+    "title": "Fix: setReward() rejects any caller but the token",
+    "text": "setReward() now runs the onlyToken check first. The exploit calls it directly, so msg.sender is the exploit contract, not the GFA token, and the call reverts with \"Reward: caller is not the token\". The exploit's low-level call swallows the revert, but no reward entry, no rewardKeys push and no remain are recorded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: buy a small GFA stake with 30 BUSD",
+      "text": "attack() swaps the seeded 30 BUSD for GFA exactly as in the vulnerable run. The patched Reward is not involved yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "The exploit calls Reward.setReward() directly",
+      "text": "Same call as before: setReward(exploit, 400,000,000 GFA, 40,000,000 GFA, 12222), trying to register a pending reward the exploit never pawned for."
+    },
+    {
+      "contract": "0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de",
+      "file": "contracts/Reward.sol",
+      "line": 256,
+      "occurrence": 1,
+      "title": "Fix: only the token may write the books",
+      "text": "The onlyToken modifier compares msg.sender with the GFA token. The caller is the exploit, so setReward() reverts with \"Reward: caller is not the token\" and nothing is recorded."
+    },
+    {
+      "contract": "0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de",
+      "file": "contracts/Reward.sol",
+      "line": 256,
+      "occurrence": 3,
+      "title": "generateReward() is refused too",
+      "text": "The direct generateReward(100) call hits the same check and reverts. There is no fabricated entry to mature anyway, so the exploit's waitRelease stays 0."
+    },
+    {
+      "contract": "0x278ce7151bfd1b035e8bc99e15b4d9773969d4ed",
+      "file": "BEP20Token.sol",
+      "line": 874,
+      "title": "The claim pays out 0 GFA",
+      "text": "The 10,000-wei transfer still triggers the token's claim branch. The token itself calls releaseCoin(), which passes the check, but waitRelease is 0, so _basicTransfer moves 0 GFA out of the 8,000,000-GFA mine pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The dump returns less than the seed",
+      "text": "The exploit sells only the GFA it bought and gets 28.12 BUSD back for its 30 BUSD (-1.88 BUSD, the token's buy/sell fees and swap fees). The pool keeps its BUSD."
+    }
+  ]
+}

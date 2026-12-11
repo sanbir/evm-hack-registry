@@ -1,0 +1,11 @@
+--- a/test/63401-h-01-parameter-change-skews-getters-pashov-audit-group-none.sol
++++ b/test/63401-h-01-parameter-change-skews-getters-pashov-audit-group-none.sol
+@@ -181,7 +181,7 @@
+         }
+ 
+         return calculateLiquidityIndex(
+-            calculateLiquidityRate(rateData.currentUtilizationRate, rateData.currentUsageRate, rateData.protocolFeeRate, reserve.totalUsage), // @> VULN: recomputes the rate with the CURRENT protocolFeeRate instead of the cached currentLiquidityRate, so a fee change skews the value returned to every getNormalizedIncome consumer
++            rateData.currentLiquidityRate, // FIX: accrue with the cached rate updateState books, not a rate recomputed from the live protocolFeeRate
+             timeDelta,
+             reserve.liquidityIndex
+         );

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow only TaikoL1 to call SgxVerifier.verifyProof",
+  "summary": "verifyProof gets an `onlyTaiko` modifier that reverts `RESOLVER_DENIED` unless the caller is the registered TaikoL1, the access control Taiko added in PR #15514. A copied proof can no longer be submitted by someone else first, so the instance rotation stays available to `TaikoL1.proveBlock` and the assigned prover is paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15514",
+    "note": "Sigma Prime recommended restricting verifyProof to TaikoL1 and the verifiers of the tiered proving hierarchy; Taiko did exactly that in PR #15514 (merge commit 47b07bb): a modifier `onlyTaikoOrCombinedVerifier` that reverts RESOLVER_DENIED unless msg.sender is resolve(\"taiko\") or resolve(\"tier_sgx_and_pse_zkevm\"). This model has no AddressManager and no combined verifier, so the patched SgxVerifier stores the allowed caller in an appended `taiko` slot that TaikoL1 sets once from its constructor (`bindTaiko`, rejected once set), and the modifier checks only that address. The PR's other change (binding the signed hash to chainId and the verifier address) addresses replay across deployments, not this bug, and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol",
+      "patched": "patch/src/test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol"
+    }
+  ],
+  "test": "test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RESOLVER_DENIED",
+    "label": "Reverts with RESOLVER_DENIED: the instance does not rotate, so TaikoL1 can still prove the block and pay the prover 5 TKO"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 51,
+    "title": "Fix: the front-runner is not TaikoL1, so verifyProof reverts",
+    "text": "`onlyTaiko` compares the caller with the TaikoL1 that registered itself when it was deployed. The front-runner's address does not match, so the call reverts with RESOLVER_DENIED before the signature is even checked. `instances[1]` keeps the old instance, which is exactly what TaikoL1's own `proveBlock` call needs to succeed with the same proof."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Same attack: post the 5 TKO block reward",
+      "text": "run() starts exactly as before. TaikoL1 receives the reward that proveBlock pays to the assigned prover."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Submit the prover's proof first",
+      "text": "The front-runner calls verifyProof directly with the prover's signature, the same call that rotated the instance in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "Fix: only TaikoL1 may call verifyProof",
+      "text": "The caller is the front-runner, not the registered TaikoL1, so the call reverts with RESOLVER_DENIED. The instance is not replaced, the reward transfer is rolled back with the rest of run(), and the prover's later proveBlock with the same proof still succeeds."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price shares with virtual shares and a virtual asset",
+  "summary": "`deposit` and `withdraw` now compute shares against `totalSupply + VIRTUAL_SHARES` (1e3) and `assets + 1`, and the empty-vault 1:1 branch is gone. A 1 wei first deposit mints 1000 shares instead of a lone 1 wei share, so a donation can no longer round the next deposit down to 0 shares; donated WETH is shared with the virtual shares, so the attacker loses it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Radiant-security-review-June.md",
+    "note": "Pashov H-01 recommends virtual assets and virtual shares (OpenZeppelin's ERC-4626 inflation defense), or a dead-share deposit in the deploy block. The report gives no client response or fix status; its fixes-review commit (radiant-capital/v2-core d64d0bb) is in a repository that is not public, so the shipped fix could not be checked. The patch applies the virtual-offset recommendation to both conversions (deposit and withdraw), as OpenZeppelin does; the write-up's control contract VaultFixed offsets only the mint. Offset 1e3 matches VaultFixed's OFFSET."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol",
+      "patched": "patch/src/test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol"
+    }
+  ],
+  "test": "test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "one share",
+    "label": "Reverts with one share: the 1 wei deposit mints 1000 shares, not a lone 1 wei share; no WETH moves and the profit is 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 66,
+    "title": "Fix: the first deposit is priced with virtual shares",
+    "text": "shares = amount1 * (totalSupply + VIRTUAL_SHARES) / (pool0PricedInToken1 + pool1 + 1). The vault is empty, so the 1 wei deposit mints 1 * 1000 / 1 = 1000 shares. There is no longer a 1-share supply for a donation to inflate: after a 1 WETH donation a 0.5 WETH deposit still mints 999 shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: deposit 1 wei",
+      "text": "run() starts as before. The attacker deposits 1 wei of WETH into the empty vault, expecting a single 1 wei share."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "title": "Fix: 1 wei mints 1000 shares",
+      "text": "There is no 1:1 branch for an empty vault any more. The mint is 1 * (0 + 1000) / (0 + 0 + 1) = 1000 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "The attacker is credited 1000 shares",
+      "text": "With 1000 real shares next to 1000 virtual ones, a later donation is split with the virtual shares and a 0.5 WETH deposit cannot round down to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The attack's precondition fails",
+      "text": "run() requires the deposit to mint exactly 1 share, the tiny supply a donation would inflate. It got 1000, so require reverts with one share. The whole run is rolled back: the vault holds 0 WETH and the profit is 0."
+    }
+  ]
+}

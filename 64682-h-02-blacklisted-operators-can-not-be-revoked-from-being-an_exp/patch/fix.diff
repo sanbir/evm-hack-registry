@@ -1,0 +1,27 @@
+--- a/test/64682-h-02-blacklisted-operators-can-not-be-revoked-from-being-an.sol
++++ b/test/64682-h-02-blacklisted-operators-can-not-be-revoked-from-being-an.sol
+@@ -105,17 +105,17 @@
+     //  Vulnerable overrides — sRWA.sol
+     // ============================================================
+     function setApprovalForAll(address operator, bool approved) public virtual {
+-        // Reverts for blacklisted operators even when approved==false (revocation).
+-        // Victim cannot clear a blacklisted operator's approval.
+-        // FIX: if (_isBlacklisted[operator] && approved == true) revert Blacklisted();
+-        if (_isBlacklisted[operator]) revert Blacklisted(); // @> VULN: blocks revoke of blacklisted op
++        // FIX: only a new grant (approved == true) to a blacklisted operator is refused.
++        // Revoking (approved == false) always goes through, so an owner can remove
++        // an operator that the admin has blacklisted.
++        if (_isBlacklisted[operator] && approved) revert Blacklisted(); // FIX: revoke always allowed
+         _setApprovalForAll(msg.sender, operator, approved);
+     }
+ 
+     function approve(address to, uint256 tokenId) public virtual {
+-        // Blocks blacklisted `to`, but does NOT block blacklisted msg.sender —
+-        // so a blacklisted operator can still re-approve an unblacklisted attacker.
+-        // FIX: if (_isBlacklisted[msg.sender]) revert Blacklisted();
++        // FIX: a blacklisted caller (e.g. a blacklisted operator) can no longer hand
++        // out per-token approvals; a blacklisted `to` is still refused as before.
++        if (_isBlacklisted[msg.sender]) revert Blacklisted(); // FIX: block blacklisted callers
+         if (_isBlacklisted[to]) revert Blacklisted();
+         _approve(to, tokenId, msg.sender, true);
+     }

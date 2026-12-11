@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Approve DAI to sDAI before depositing",
+  "summary": "`DSRStrategy.deposit` now calls `dai.approve(address(sdai), _value)` before `sdai.deposit`. sDAI's `transferFrom` has an allowance to spend, so the 1,000 DAI in the strategy becomes 1,000 sDAI instead of being stuck behind a reverting deposit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group H-02 recommends IERC20(DAI_ADDRESS).approve(DSR_DEPOSIT_ADDRESS, _value) before sDAI.deposit. The report lists a fixes-review commit (df7a1d6) in Nexus-2023/NativeYield, but that repository is not public, so the shipped code could not be checked. The patch is the recommendation in this model's names (dai, sdai), one added line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol",
+      "patched": "patch/src/test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol"
+    }
+  ],
+  "test": "test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit must revert",
+    "label": "Reverts with deposit must revert: deposit(1000) succeeds and mints 1,000 sDAI, so the run's check that the DAI got stuck fails and nothing is left in the strategy"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 78,
+    "title": "Fix: the strategy approves sDAI for _value first",
+    "text": "deposit now calls dai.approve(address(sdai), 1000e18) before sdai.deposit. The allowance sDAI's transferFrom spends is no longer 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: 1,000 DAI is funded into the strategy",
+      "text": "The depositor approves the strategy and fund() pulls the DAI, as before. This is the balance deposit() is supposed to move into the DSR."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "The strategy's DAI balance is 1,000",
+      "text": "fund() uses transferFrom. No sDAI has been minted yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "deposit(1000) is called",
+      "text": "The run expects this call to revert, as it does on the original code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 78,
+      "title": "Fix: the strategy approves sDAI for 1,000 DAI",
+      "text": "dai.approve(address(sdai), _value) runs before the deposit. The allowance that was 0 is now 1,000 DAI."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "sDAI pulls the DAI and succeeds",
+      "text": "transferFrom spends the 1,000 DAI allowance and moves the DAI to sDAI. The strategy is credited 1,000 sDAI and deposit returns 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "deposit returned, so the run reverts",
+      "text": "The try branch sees a successful deposit, so depositReverted stays false and require(depositReverted) reverts with deposit must revert (via-IR attributes that check to the try line). The whole run is rolled back; no DAI is left stuck in the strategy.",
+      "occurrence": 4
+    }
+  ]
+}

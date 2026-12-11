@@ -366,6 +366,138 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Mint BUNNY for the performance fee the vault paid, not for what zapping it produced.**
+`BunnyMinterV2.mintFor` (and `mintForV2`, which now just calls it) stops turning the fee LP into
+BUNNY-BNB. It no longer calls `removeLiquidity` and swaps the proceeds through PancakeSwap. The fee
+goes to the treasury as is, and BUNNY is minted for `valueOfAsset(asset, _performanceFee)`, the value
+of the LP the vault actually handed over. The now-unused `_zapAssetsToBunnyBNB` is deleted (not shown below) and one
+`TREASURY` constant is added. No storage variable or function signature changes. This is the fix
+PancakeBunny shipped in BunnyMinterV2 after the incident
+([commit 8dba553c](https://github.com/PancakeBunny-finance/Bunny/commit/8dba553c2ad497962bfed24f8e5453c6838d9c81),
+"fix vulnerabilities").
+
+```diff
+     address public constant DEPLOYER = 0xe87f02606911223C2Cf200398FFAF353f60801F7;
+     address private constant TIMELOCK = 0x85c9162A51E03078bdCd08D4232Bab13ed414cC3;
+     address private constant DEAD = 0x000000000000000000000000000000000000dEaD;
++    address public constant TREASURY = 0x0989091F27708Bc92ea4cA60073e03592B94C0eE;
+ 
+     uint public constant FEE_MAX = 10000;
+ 
+ ...
+ 
+     /* ========== V1 FUNCTIONS ========== */
+ 
+-    function mintFor(address asset, uint _withdrawalFee, uint _performanceFee, address to, uint) external payable override onlyMinter {
++    function mintFor(address asset, uint _withdrawalFee, uint _performanceFee, address to, uint) public payable override onlyMinter {
+         uint feeSum = _performanceFee.add(_withdrawalFee);
+         _transferAsset(asset, feeSum);
+ 
+ ...
+             return;
+         }
+ 
+-        uint bunnyBNBAmount = _zapAssetsToBunnyBNB(asset, feeSum, false);
+-        if (bunnyBNBAmount == 0) return;
++        if (asset == address(0)) { // means BNB
++            (bool success,) = TREASURY.call{value: feeSum}(new bytes(0));
++            require(success, "!safeTransferETH");
++        } else {
++            IBEP20(asset).safeTransfer(TREASURY, feeSum);
++        }
+ 
+-        IBEP20(BUNNY_BNB).safeTransfer(BUNNY_POOL, bunnyBNBAmount);
+-        IStakingRewards(BUNNY_POOL).notifyRewardAmount(bunnyBNBAmount);
+-
+-        (uint valueInBNB,) = priceCalculator.valueOfAsset(BUNNY_BNB, bunnyBNBAmount);
+-        uint contribution = valueInBNB.mul(_performanceFee).div(feeSum);
++        (uint contribution,) = priceCalculator.valueOfAsset(asset, _performanceFee);
+         uint mintBunny = amountBunnyToMint(contribution);
+         if (mintBunny == 0) return;
+         _mint(mintBunny, to);
+ ...
+ 
+     /* ========== PancakeSwap V2 FUNCTIONS ========== */
+ 
+-    function mintForV2(address asset, uint _withdrawalFee, uint _performanceFee, address to, uint) external payable override onlyMinter {
+-        uint feeSum = _performanceFee.add(_withdrawalFee);
+-        _transferAsset(asset, feeSum);
+-
+-        if (asset == BUNNY) {
+-            IBEP20(BUNNY).safeTransfer(DEAD, feeSum);
+-            return;
+-        }
+-
+-        uint bunnyBNBAmount = _zapAssetsToBunnyBNB(asset, feeSum, true);
+-        if (bunnyBNBAmount == 0) return;
+-
+-        IBEP20(BUNNY_BNB).safeTransfer(BUNNY_POOL, bunnyBNBAmount);
+-        IStakingRewards(BUNNY_POOL).notifyRewardAmount(bunnyBNBAmount);
+-
+-        (uint valueInBNB,) = priceCalculator.valueOfAsset(BUNNY_BNB, bunnyBNBAmount);
+-        uint contribution = valueInBNB.mul(_performanceFee).div(feeSum);
+-        uint mintBunny = amountBunnyToMint(contribution);
+-        if (mintBunny == 0) return;
+-        _mint(mintBunny, to);
++    function mintForV2(address asset, uint _withdrawalFee, uint _performanceFee, address to, uint timestamp) external payable override onlyMinter {
++        mintFor(asset, _withdrawalFee, _performanceFee, to, timestamp);
+     }
+ 
+     /* ========== BunnyChef FUNCTIONS ========== */
+```
+
+**Why it stops the exploit.** The 6.95M BUNNY did not come from the attacker's tiny fee. In the
+vulnerable minter, `_zapAssetsToBunnyBNB` ran `removeLiquidity` on the WBNB/USDT v2 pair. That
+burned every LP token the pair held, including the LP from the attacker's 15,000-WBNB zap that it
+had just sent to the pair. The USDT that came out was then swapped to WBNB through the v1 pool the
+attacker had crashed, so the minter ended up holding BUNNY-BNB LP backed by ~2.3M WBNB. It priced
+that LP and minted 5 BUNNY per BNB. The patched minter never touches the pairs: it prices only
+`_performanceFee` of the vault's LP. In the same manipulated state, `getReward()` mints
+0.000054 BUNNY instead of 6,947,997, so the attacker cannot repay its flash loans and the whole
+transaction reverts with `not making proift` (the PoC's own repayment check). Nothing is minted
+and the WBNB/BUNNY pool keeps its WBNB.
+
+**Provenance.** The `mintFor`/`mintForV2` change is taken verbatim from PancakeBunny's commit, with
+two exceptions. `SafeToken.safeTransferETH` is inlined as the same `call` + `require`. The
+`priceCalculator` constant stays at the calculator deployed at the fork block (`0x542c06…`): the
+commit also switched to a new Chainlink-based calculator (`0xF5BF8A…`) that did not exist yet, so
+it is not part of this patch. That old calculator still values a WBNB-pair LP from the pair's
+current WBNB balance. With the fix this only scales the value of the fee itself (here
+0.000054 vs 0.000051 BUNNY for an honest claim), not the millions the zap path produced. Other
+parts of the commit (sending the 15% dev share to the treasury instead of staking it, removing
+unused constants) are unrelated and left out. Note on the sections above: `BunnyMinterV2` is not
+off-source; its implementation `0x819eea71…` behind the `BunnyMinter` proxy is verified on BscScan.
+Its real mint call is `amountBunnyToMint(contribution)` with
+`contribution = valueInBNB * _performanceFee / feeSum`, not `amountBunnyToMintForBunnyBNB`.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/bunny/BunnyMinterV2.sol](patch/src/contracts/bunny/BunnyMinterV2.sol)) is
+compiled with the on-chain implementation's exact compiler settings (the original recompiles to the
+on-chain bytecode). It is etched over `0x819eea71…` at the fork block
+([patch/runtime/](patch/runtime/0x819eea71d3f93bb604816f1797d4828c90219b5d.hex)).
+[test/PancakeBunny_patch.sol](test/PancakeBunny_patch.sol) runs the PoC's attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2021-05-PancakeBunny_exp --match-path test/PancakeBunny_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitMintsBunnyAndProfits` (control, original code) | PASS: 7,990,199.24 BUNNY minted (6,947,999.34 to the attacker + 15% dev share); attacker keeps 49,353.77 WBNB + 3,810,822.52 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `not making proift`; BUNNY supply unchanged, WBNB/BUNNY pool keeps its WBNB, attacker ends with 0 WBNB and 0 USDT |
+| `test_patched_manipulatedGetRewardMintsFairAmount` (same manipulated state, funded with dealt WBNB so `getReward()` completes) | PASS: original minter mints 6,947,997.43 BUNNY to the attacker, patched minter 0.000054 |
+| `test_patched_honestRewardAndWithdrawStillWork` (functionality) | PASS: an honest 1-WBNB depositor's `getReward()` sends the 30% fee (159,475,427,091,202 LP wei) to the treasury, pays the rest to the user and mints 0.000051 BUNNY plus the 15% dev share; `withdrawAll()` returns the principal (less at most the 0.5% early-withdrawal fee, which also goes through the patched `mintForV2`) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed minter. "Go to the fix" jumps to the `valueOfAsset(asset, _performanceFee)`
+line in `BunnyMinterV2`, which mints about 10.7 BUNNY in this replay instead of ~6.95M. The BUNNY
+sells for 4.27 WBNB and the flash-loan repayment reverts with `not making profit`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

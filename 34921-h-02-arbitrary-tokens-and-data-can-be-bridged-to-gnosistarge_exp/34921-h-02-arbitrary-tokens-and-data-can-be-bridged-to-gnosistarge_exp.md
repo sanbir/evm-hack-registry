@@ -76,6 +76,75 @@ sequenceDiagram
     Note over D,T: 100 OLAS drained to attacker target
 ```
 
+## Fix
+
+**Remove the onTokenBridged callback so staking data only arrives through the authenticated AMB.**
+`GnosisTargetDispenserL2` loses its `onTokenBridged` function; nothing else changes (same storage,
+same constructor, `receiveMessage` and the base contract untouched). This is the fix Olas shipped
+([autonolas-tokenomics PR #156](https://github.com/valory-xyz/autonolas-tokenomics/pull/156)):
+OLAS is bridged with a plain `relayTokens()` that triggers no callback, and the staking data goes
+through the AMB, whose L1 sender `_receiveMessage` checks.
+
+```diff
+         address processor = IBridge(l2MessageRelayer).messageSender();
+         _receiveMessage(msg.sender, processor, data);
+     }
+-
+-    /// @dev Processes the data received together with the token transfer from L1.
+-    function onTokenBridged(address, uint256, bytes calldata data) external {
+-        // Check for the message to come from the L2 token relayer
+-        if (msg.sender != l2TokenRelayer) {
+-            revert TargetRelayerOnly(msg.sender, l2TokenRelayer);
+-        }
+ 
+-        // @> VULN: the L1 sender is never checked. `l1DepositProcessor` is hardcoded
+-        // as the trusted source, so ANY token bridge routed here (by anyone) is
+-        // processed as authentic L1 staking data.
+-        _receiveMessage(l2MessageRelayer, l1DepositProcessor, data);
+-    }
++    // FIX: `onTokenBridged` is removed. The Omnibridge mediator does not forward the L1 sender,
++    // so data that arrives with a token transfer cannot be authenticated. OLAS now arrives via a
++    // plain `relayTokens()` (no callback) and staking data only via the AMB `receiveMessage` above,
++    // whose L1 sender `_receiveMessage` checks against `l1DepositProcessor`.
+ }
+```
+
+**Why it stops the exploit.** The attack needs the mediator's callback to hand the forged
+`(targets, amounts)` payload to `_receiveMessage` with `l1DepositProcessor` filled in as the
+sender. With the callback gone, the mediator's `onTokenBridged` call matches no function on the
+dispenser (there is no fallback) and reverts with empty data. The revert unwinds the JUNK credit
+and `run()`: `_processData` never runs, the dispenser keeps all 100 OLAS, the attacker's target
+gets 0 and the batch nonce stays 0. The only data path left, `receiveMessage`, rejects any L1
+sender other than the deposit processor with `WrongMessageSender`.
+
+**Provenance.** The warden recommended exactly this split (tokens via `relayTokens()`, data via
+`requireToPassMessage()`, remove `onTokenBridged()`), and Olas implemented it in PR #156 (merge
+commit `10bdd73`). The patch adopts the L2 part that removes the root cause. Olas also deleted the
+then-unused `l2TokenRelayer` immutable and its constructor parameter; the patch keeps them so the
+deployment and the PoC's `Exploit` constructor stay unchanged. The L1 half of PR #156
+(`GnosisDepositProcessorL1` switching to `relayTokens` plus `requireToPassMessage`) is outside
+this PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol](patch/src/test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol);
+[test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge_patch.sol](test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testArbitraryBridgedDataRedistributesWithheldOLAS` (control, original code) | PASS: 100 OLAS moved from the dispenser to the attacker's target, forged batch processed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; dispenser keeps 100 OLAS, attacker gets 0, batch nonce 0 |
+| `test_patched_ambStakingDataFromL1ProcessorStillDistributes` (functionality) | PASS: OLAS credited without a callback, AMB message from the L1 processor deposits 60 OLAS to an honest target, 40 stay |
+| `test_patched_ambDataFromOtherL1SenderReverts` (origin check) | PASS: AMB data from any other L1 sender reverts with `WrongMessageSender`; dispenser keeps 100 OLAS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed dispenser. "Go to the fix" stops on the dispenser's entry, where the
+`onTokenBridged` call finds no function and reverts.
+
 ## Reproduce
 
 ```bash

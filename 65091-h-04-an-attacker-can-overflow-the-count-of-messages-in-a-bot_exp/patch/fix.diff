@@ -1,0 +1,13 @@
+--- a/test/65091-h-04-an-attacker-can-overflow-the-count-of-messages-in-a-bot.sol
++++ b/test/65091-h-04-an-attacker-can-overflow-the-count-of-messages-in-a-bot.sol
+@@ -53,8 +53,8 @@
+             // We need to push because initializing an array with a static
+             // length will cause a copy from memory to storage, making
+             // the compiler unhappy.
+-            b.msgs.push(batch.msgs[i]); // @> VULN: push without max-size check — cut batches can exceed maxMsgsPerBottomUpBatch
+-            // FIX: require(b.msgs.length < maxMsgsPerBottomUpBatch) before push, or refuse over-full cuts
++            require(b.msgs.length < maxMsgsPerBottomUpBatch, "MaxMsgsPerBatchExceeded"); // FIX: a cut batch never exceeds the max
++            b.msgs.push(batch.msgs[i]);
+             unchecked {
+                 ++i;
+             }

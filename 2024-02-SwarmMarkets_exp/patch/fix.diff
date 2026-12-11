@@ -1,0 +1,11 @@
+--- a/contracts/token/XTokenWrapper.sol
++++ b/contracts/token/XTokenWrapper.sol
+@@ -121,7 +121,7 @@
+      */
+     function unwrap(address _xToken, uint256 _amount) external returns (bool) {
+         address tokenAddress = xTokenToToken[_xToken];
+-        require(tokenAddress != address(0), "xToken is not registered");
++        require(tokenAddress != address(0) && tokenToXToken[tokenAddress] == _xToken, "xToken is not registered");
+         require(_amount > 0, "amount to wrap should be positive");
+ 
+         IXToken(_xToken).burnFrom(_msgSender(), _amount);

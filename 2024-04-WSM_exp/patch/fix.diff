@@ -1,0 +1,31 @@
+--- a/PresaleBSCV5Flat.sol
++++ b/PresaleBSCV5Flat.sol
+@@ -811,6 +811,7 @@
+   bool public isClaimLive;
+   uint256 public newUserDepositsCount;
+   mapping(address => uint256) public newUserDeposits;
++  uint256 public WSMPrice;
+ 
+   event SaleTimeSet(uint256 _start, uint256 _end, uint256 timestamp);
+   event SaleTimeUpdated(bytes32 indexed key, uint256 prevValue, uint256 newValue, uint256 timestamp);
+@@ -895,13 +896,16 @@
+   }
+ 
+   function fetchPrice(uint256 amountOut) public returns (uint256) {
+-    bytes memory data = abi.encodeWithSelector(quoter.quoteExactOutputSingle.selector, 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c, 0x62694D43Ccb9B64e76e38385d15e325c7712A735, 3000, amountOut, 0);
+-    (bool success, bytes memory result) = address(quoter).call(data);
+-    require(success, 'Call to Quoter failed');
+-    uint256 amountIn = abi.decode(result, (uint256));
++    require(WSMPrice > 0, 'WSM price not set');
++    uint256 amountIn = (amountOut * WSMPrice) / baseDecimals;
+     return amountIn + ((amountIn * percent) / 100);
+   }
+ 
++  function setWSMPriceInBNB(uint256 _priceInWEI) external {
++    require(msg.sender == admin || msg.sender == owner(), 'caller not admin or owner');
++    WSMPrice = _priceInWEI;
++  }
++
+   function setPercent(uint256 _percent) external onlyOwner {
+     percent = _percent;
+   }

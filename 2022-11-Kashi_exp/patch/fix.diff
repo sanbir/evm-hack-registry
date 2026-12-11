@@ -1,0 +1,22 @@
+--- a/CauldronMediumRiskV1.sol
++++ b/CauldronMediumRiskV1.sol
+@@ -1047,7 +1047,8 @@
+     /// @dev Checks if the user is solvent in the closed liquidation case at the end of the function body.
+     modifier solvent() {
+         _;
+-        require(_isSolvent(msg.sender, exchangeRate), "Cauldron: user insolvent");
++        (, uint256 _exchangeRate) = updateExchangeRate();
++        require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");
+     }
+ 
+     /// @notice Gets the exchange rate. I.e how much collateral to buy 1e18 asset.
+@@ -1328,7 +1329,8 @@
+         }
+ 
+         if (status.needsSolvencyCheck) {
+-            require(_isSolvent(msg.sender, exchangeRate), "Cauldron: user insolvent");
++            (, uint256 _exchangeRate) = updateExchangeRate();
++            require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");
+         }
+     }
+ 

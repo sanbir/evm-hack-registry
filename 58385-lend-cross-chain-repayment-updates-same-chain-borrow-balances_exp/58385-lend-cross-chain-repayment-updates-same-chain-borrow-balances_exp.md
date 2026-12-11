@@ -64,6 +64,75 @@ The EVM Playground pins each step to the exact executed source line in `0xbd4fd5
 5. **L280** — Cross-chain amount validated: With _isSameChain false, borrowedAmount is the 30e18 cross-chain debt from borrowWithInterest, so this nonzero check passes.
 6. **L296** — Same-chain debt wiped unconditionally: Root cause: with no if(_isSameChain) guard, this cross-chain repay calls removeBorrowBalance and deletes Alice's untouched 100e18 same-chain debt for free.
 
+## Fix
+
+**Update the same-chain borrow record only on same-chain repayments.** `repayBorrowInternal`
+wraps the `// Update same-chain borrow balances` block in `if (_isSameChain)`. A cross-chain
+repayment still pulls the funds and repays the market, but it no longer deletes or rewrites the
+borrower's same-chain `borrowBalance`. Nothing else changes (no new state, same interface).
+
+```diff
+         require(LErc20Interface(_lToken).repayBorrow(repayAmountFinal) == 0, "Repay failed");
+ 
+         // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            lendStorage.removeBorrowBalance(borrower, _lToken); // @> VULN: runs for cross-chain repays too (no `if (_isSameChain)` guard) — deletes the borrower's untouched same-chain borrowBalance, erasing a debt that was never repaid
+-            lendStorage.removeUserBorrowedAsset(borrower, _lToken);
+-        } else {
+-            lendStorage.updateBorrowBalance(
+-                borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
+-            );
++        if (_isSameChain) { // FIX: only a same-chain repayment touches the same-chain borrowBalance record
++            if (repayAmountFinal == borrowedAmount) {
++                lendStorage.removeBorrowBalance(borrower, _lToken);
++                lendStorage.removeUserBorrowedAsset(borrower, _lToken);
++            } else {
++                lendStorage.updateBorrowBalance(
++                    borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
++                );
++            }
+         }
+ 
+         // Emit RepaySuccess event
+```
+
+**Why it stops the exploit.** The attack repays Alice's 30e18 cross-chain debt with
+`_isSameChain = false` and relies on the same-chain block running anyway. With the guard that
+block is skipped: the market is still repaid 30e18 (total borrows 130e18 → 100e18), but Alice's
+same-chain `borrowBalance` stays at 100e18. The PoC's own success check
+`require(sameChainDebtAfter == 0)` then reverts with `same-chain debt not wiped`, the run is
+rolled back and the same-chain lenders lose nothing. Same-chain repayments (`_isSameChain = true`)
+run the block exactly as before.
+
+**Provenance.** This is the mitigation from the Sherlock report
+([issue #782](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/782)):
+update same-chain borrow records only when `_isSameChain` is true. The sponsor marked the issue
+fixed in a `tenfinance/Lend-V2` commit, but that repository is not public, so the shipped code
+could not be compared. The report's sample diff also adds an unconditional
+`removeUserBorrowedAsset` after the guarded block; the patch leaves it out, because on a full
+cross-chain repay it would drop the lToken from the borrower's borrowed-asset list while the
+same-chain debt is still owed. In the audited code the cross-chain repay path
+(`CrossChainRouter._updateRepaymentState`) already maintains the cross-chain records and that list.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol](patch/src/test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol);
+[test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances_patch.sol](test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_crossChainRepay_wipesSameChainDebt` (control, original code) | PASS: 30e18 cross-chain repay, same-chain debt 100e18 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `same-chain debt not wiped`; same-chain debt stays 100e18, nothing minted to the loss probe |
+| `test_patched_crossChainRepayKeepsSameChainDebt` (same repay, without the PoC's final check) | PASS: market total borrows 130e18 → 100e18, same-chain debt still 100e18 |
+| `test_patched_sameChainRepayStillUpdatesBalance` (functionality) | PASS: same-chain repay of 40e18 leaves 60e18; a max repay clears the record |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" shows the new `if (_isSameChain)` guard.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

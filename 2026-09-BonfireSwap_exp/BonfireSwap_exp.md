@@ -182,6 +182,62 @@ sequenceDiagram
 4. **Tell holders to revoke.** Allowances already granted to `0x17e801…` stay spendable until the functions are removed or the token blocks that spender. Revocation is the user-side mitigation; it is not a fix for the router.
 5. **Remove or gate the sibling entrypoints.** `simpleTransfer` and `loggedTransfer` share `_safeTransferFrom(token, to, …)`. Fixing only `transfer` leaves the same bug one function over.
 
+## Fix
+
+**Only let a holder push their own BONFIRE through transfer() and loggedTransfer().** Both
+functions that pull tokens from the caller-supplied `to` now first require `msg.sender == to`.
+`simpleTransfer()` and `simpleLoggedTransfer()` reach them through internal calls, so they get
+the same check. `sell`, the skim path, the storage layout and the external interface are unchanged.
+
+```diff
+     function transfer(address to, uint amountAIn, address beneficiary, uint deadline) public ensure(deadline) returns (uint amountAOut, uint amountBOut) {
++        require(msg.sender == to, 'BonfireSwap: FORBIDDEN');
+         _safeTransferFrom(tokenAddress, to, pancakePair, amountAIn);
+         (amountAOut, amountBOut) = skimPools(beneficiary);
+     }
+ 
+     function loggedTransfer(address to, uint amountAIn, address beneficiary, uint deadline, string memory purpose) public ensure(deadline) returns (uint amountAOut, uint amountBOut) {
++        require(msg.sender == to, 'BonfireSwap: FORBIDDEN');
+         _safeTransferFrom(tokenAddress, to, pancakePair, amountAIn);
+         (amountAOut, amountBOut) = skimPools(beneficiary);
+         logbook.commissionedEvent(to, tokenAddress, amountAIn, amountAOut, amountBOut, purpose);
+```
+
+**Why it stops the exploit.** The attack only works because the router spends a victim's
+standing allowance for whoever names that victim as `to`. On the patched router the attack
+contract's first call, `transfer(0xefF2…4096, 2644.18 BONFIRE, attacker, now)`, fails the caller
+check and reverts with `BonfireSwap: FORBIDDEN` before `transferFrom` runs. The revert unwinds
+the whole `drain()`: all five holders keep their BONFIRE (the largest still holds
+5,875.946668764761448339), the attacker collects no BONFIRE and gains 0 BNB instead of
+58.780939117409582177. A holder calling with their own address as `to` works as before.
+
+**Provenance.** SlowMist's analysis ([PANews report](https://www.panews.io/articles/01a0a931-ae81-7226-b65f-179fd3b16281),
+[SlowMist on X](https://x.com/SlowMist_Team/status/2100064586980528458)) names the cause: the
+router never checks that the caller is the address whose tokens it pulls. No fix commit, patched
+redeploy or project statement was found, so this code fix is ours. It is option 1 of the
+Remediation above, applied to both functions that call `_safeTransferFrom(tokenAddress, to, …)`.
+The patched router recompiles with the original compiler settings (v0.8.7, optimizer 200 runs).
+
+**Verified with Foundry.** The patched router is
+[patch/src/contracts/BonfireSwap.sol](patch/src/contracts/BonfireSwap.sol);
+[test/BonfireSwap_patch.sol](test/BonfireSwap_patch.sol) runs the PoC's `BonfireForcedSeller`
+with the same six pulls against the original and the patched runtime on the same fork block.
+
+```bash
+_shared/run_poc.sh 2026-09-BonfireSwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedHolders` (control, original code) | PASS: attacker gains 58.780939117409582177 BNB; the largest holder loses 5,287.99 BONFIRE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `drain()` reverts with `BonfireSwap: FORBIDDEN`; all five holders' balances and the pair's balance unchanged, attacker gains 0 BNB |
+| `test_patched_siblingEntryPointsBlocked` | PASS: a third party calling `simpleTransfer` or `loggedTransfer` for a holder also reverts with `BonfireSwap: FORBIDDEN` |
+| `test_patched_holderCanTransferOwnTokens` (functionality) | PASS: the holder pushes 100 BONFIRE of their own twice (`transfer`, then `simpleTransfer`); the skim pays their beneficiary 84.37 and then 168.74 BONFIRE in total |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the new caller check in
+`transfer()`, where the first pull reverts.
+
 ## How to reproduce
 
 The PoC runs **fully offline** from the committed `anvil_state.json`. No RPC.

@@ -49,3 +49,62 @@ flowchart TD
     E --> F["Pool PT balance is 1200"]
     F --> G["100 PT is outside totalSupplyPt"]
 ```
+
+## Fix
+
+**Send the pool's index with the mint and have the minter mint at it.** `swapSyForYt` now calls
+`minter.mintAt(syOut, poolIndex, ...)` instead of `minter.mint(syOut, ...)`, so the minter prices
+the mint with the index the pool used for `ytOut`. The PoC's `YTMinter` already has that
+index-taking `mintAt`; it is unchanged, and so are the storage layout and the interface. This is
+the fix FIVA shipped for this finding (PR #155 and PR #170, per Trail of Bits' fix review).
+
+```diff
+     function swapSyForYt(uint256 syIn) external returns (uint256 ytOut) {
+         uint256 syOut = syIn;
+         ytOut = syOut * poolIndex / DIVIDER;
+-        // @> VULN: ytOut uses the pool index, which can lag the minter index
++        // FIX: the mint below is priced with this same pool index, not the minter's own
+         sy.transferFrom(msg.sender, address(this), syIn);
+         totalSupplySy += syIn;
+         totalSupplyPt += ytOut;
+         ptLocked += ytOut;
+-        lastMinted = minter.mint(syOut, msg.sender, address(this));
++        lastMinted = minter.mintAt(syOut, poolIndex, msg.sender, address(this)); // FIX: send the pool index to the minter
+     }
+```
+
+**Why it stops the exploit.** The loss needs the minter to mint with a different index than the
+one the pool booked. The race window is still there (minter index 1.2, pool index 1.1), but the
+1000 SY swap now mints 1000 * 1.1 = 1100 PT to the pool and 1100 YT to the user, the same 1100
+the pool added to `totalSupplyPt`. The pool holds 1100 PT against 1100 booked, so 0 PT is stuck
+(was 1200 held, 100 stuck), and `ptLocked` returns to 0.
+
+**Provenance.** Trail of Bits' [fix review](https://github.com/trailofbits/publications/blob/master/reviews/2025-05-FIVA-yieldtokenizationprotocol-securityreview.pdf)
+(Appendix D) marks TOB-FIVA-13 resolved in PR #155 and PR #170: the Pool sends its
+`storage::index` with the messages to the YTMinter, and the YTMinter uses that index instead of
+its stored one to mint and redeem. This is the report's short-term recommendation. The FIVA PRs
+are not public, so the patch applies the described change to this PoC's Solidity model of the
+FunC handlers. The report also mentions the YT-to-SY redeem direction; this PoC models only the
+SY-to-YT swap. The fix review notes that a swapper can still get a slightly better price in the
+window when the two indexes differ, and rates that as limited because the index moves by a small
+amount per update.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol](patch/src/test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol);
+[test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss_patch.sol](test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sticks_100_pt` (control, original code) | PASS: 1100 booked, 1200 minted, 100 PT stuck, user got 1200 YT |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: minter index 1.2, pool index 1.1; 1100 booked, 1100 minted, 0 PT stuck, `ptLocked` 0 |
+| `test_patched_swapMintsBookedAmount` (functionality) | PASS: two honest swaps (1000 and 500 SY at 1.1) give 1650 YT, 1650 PT on the pool, book 1650 |
+| `test_patched_minterIndexLowerStillMatchesBook` (functionality) | PASS: minter index 1.0 below the pool's 1.1; 1100 minted, pool PT equals the book |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the `mintAt` call that passes the
+pool's index to the minter.

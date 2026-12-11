@@ -1,0 +1,69 @@
+--- a/test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol
++++ b/test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol
+@@ -101,31 +101,31 @@
+         _wethReceivedAfterUnstaking[vaultId] = amountReceivedFromUnstaking;
+     }
+ 
+-    /// @dev VERBATIM reduction of calculateAmountToTransferWithYield.
+-    ///      Reads `_userWstETH` but never clears it — so after a redeem the
+-    ///      stale balance can be compounded via a subsequent share transfer.
+-    function calculateAmountToTransferWithYield(
++    /// @dev FIX (Sablier e7b4f7f): the view calculateAmountToTransferWithYield
++    ///      becomes the state-changing processRedemption, callable only by Bob,
++    ///      which clears the redeemer's `_userWstETH` after computing the payout.
++    function processRedemption(
+         uint256 vaultId,
+         address user,
+         uint128 /* shareBalance */
+-    ) external view returns (uint128 transferAmount, uint128 feeAmountDeductedFromYield) {
++    ) external onlyBob returns (uint128 transferAmount, uint128 feeAmountDeductedFromYield) {
+         uint256 totalWstETH = _vaultTotalWstETH[vaultId];
+         uint256 totalWeth = _wethReceivedAfterUnstaking[vaultId];
+         if (totalWstETH == 0 || totalWeth == 0) {
+             return (0, 0);
+         }
+ 
+-        // @> VULN: reads stale `_userWstETH` that is NEVER cleared on redeem;
+-        //    burns skip onShareTransfer, so attribution survives and can be
+-        //    compounded when more shares are later transferred to `user`.
+-        //    FIX: clear `_userWstETH[vaultId][user]` (and decrement total) in a
+-        //    state-changing processRedemption called from redeem.
++        // Burns skip onShareTransfer, so the redeemer's attribution is cleared
++        // here, after the payout is computed (see the end of this function).
++        // The vault total is NOT decremented: it stays the denominator of every
++        // other depositor's payout, as in Sablier's fix.
+         uint256 userWstETH = _userWstETH[vaultId][user];
+ 
+         uint128 userWethShare = uint128((userWstETH * totalWeth) / totalWstETH);
+         // feeOnYield = 0 in this synthetic (isolates the stale-state theft)
+         transferAmount = userWethShare;
+         feeAmountDeductedFromYield = 0;
++        delete _userWstETH[vaultId][user]; // FIX: clear the redeemer's wstETH attribution
+     }
+ 
+     /// @dev VERBATIM reduction of updateStakedTokenBalance — proportional move.
+@@ -242,8 +242,8 @@
+         isStakedInAdapter = false;
+     }
+ 
+-    /// @dev Vulnerable redeem: burns shares, pays out from stale `_userWstETH`,
+-    ///      never clears adapter attribution.
++    /// @dev Patched redeem: processRedemption computes the payout and clears
++    ///      the redeemer's adapter attribution, then the shares are burned.
+     function redeem(address user) external returns (uint128 transferAmount) {
+         uint128 shareBalance = uint128(shareToken.balanceOf(user));
+         require(shareBalance > 0, "no shares");
+@@ -255,10 +255,10 @@
+ 
+         uint128 feeAmountDeductedFromYield;
+         (transferAmount, feeAmountDeductedFromYield) =
+-            adapter.calculateAmountToTransferWithYield(VAULT_ID, user, shareBalance);
++            adapter.processRedemption(VAULT_ID, user, shareBalance);
+ 
+-        // *** BUG: no adapter.clearUserWstETH(VAULT_ID, user) here ***
+-        // FIX: adapter.processRedemption / clearUserWstETH after the calc.
++        // FIX: processRedemption cleared the adapter's `_userWstETH[user]`
++        // before the shares are burned below.
+ 
+         shareToken.burn(user, shareBalance);
+         require(WETH.transfer(user, transferAmount), "pay");

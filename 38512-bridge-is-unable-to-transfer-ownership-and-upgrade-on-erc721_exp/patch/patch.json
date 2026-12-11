@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give the L1 bridge admin forwarders to transfer and upgrade its collections",
+  "summary": "Starklane gains `collectionTransferOwnership` and `collectionUpgrade`, both `onlyOwner`, which call `transferOwnership` and `upgradeToAndCall` on an `ERC721Bridgeable` the bridge owns. The admin's hand-off no longer falls into the reverting fallback, so the collection moves to the replacement and the old bridge loses `mintFromBridge`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.md",
+    "note": "The CodeHawks report (said017, AuditVault 38512) recommends adding collectionTransferOwnership and collectionUpgrade to the L1 Bridge, mirroring L2's collection_transfer_ownership and collection_upgrade. ArkProject's public repo (ArkProjectNFTs/bridge, main, dev and fix/audit branches as of 2026-12) has no such functions in any apps/blockchain/ethereum/src file, so no shipped fix was found. The patch adds both forwarders where the PoC's FIX comment stood, gated by the bridge's existing onlyOwner; the fallback still reverts every other selector. Storage layout and the existing interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol",
+      "patched": "patch/src/test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721.sol"
+    }
+  ],
+  "test": "test/38512-bridge-is-unable-to-transfer-ownership-and-upgrade-on-erc721_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ownership transfer must revert",
+    "label": "Reverts with ownership transfer must revert: the hand-off succeeds on the patched bridge, so the run is rolled back and the old bridge mints 0 NFTs"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 93,
+    "title": "Fix: the bridge forwards transferOwnership to the collection",
+    "text": "Starklane now implements collectionTransferOwnership. The admin's call is checked by onlyOwner and forwarded as ERC721Bridgeable(_collection).transferOwnership(0xB0B). The bridge is the collection owner, so the transfer succeeds instead of reverting in the fallback."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same run: the bridge owns the collection",
+      "text": "run() starts as before. ERC721Bridgeable.initialize recorded the bridge as owner, so only the bridge can call mintFromBridge."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Admin asks the bridge to transfer collection ownership",
+      "text": "The same low-level call: collectionTransferOwnership(collection, 0xB0B), sent by the bridge admin."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 93,
+      "title": "Fix: the selector now exists and is forwarded",
+      "text": "The call no longer reaches the fallback. The bridge, as collection owner, calls transferOwnership(0xB0B) on the collection."
+    },
+    {
+      "contract": "0x939e9b4715a89b70ec4128ce71848bf5760bcdbd",
+      "line": 33,
+      "title": "The collection accepts the bridge as owner",
+      "text": "transferOwnership's onlyOwner check passes because the caller is the bridge, and the owner is set to 0xB0B. From here the old bridge is locked out of mintFromBridge."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The hand-off worked, so the run reverts",
+      "text": "The call returned true, so transferReverted is false and require(transferReverted) fails with ownership transfer must revert. The run is rolled back before any mint: the old bridge holds 0 NFTs."
+    }
+  ]
+}

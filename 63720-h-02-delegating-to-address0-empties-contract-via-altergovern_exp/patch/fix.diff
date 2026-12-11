@@ -1,0 +1,17 @@
+--- a/test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol
++++ b/test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol
+@@ -102,11 +102,11 @@
+         if (staker.governanceDelegatee == newDelegatee) revert("DelegateeUnchanged");
+         if (staker.amountStaked == 0) revert("ZeroTokenStake");
+ 
+-        // FIX: revert if newDelegatee == address(0); do not treat 0 as undelegated for transfers
++        if (newDelegatee == address(0)) revert("ZeroDelegatee"); // FIX: address(0) stays the "never delegated" sentinel
+         DelegationSurrogate newSurrogate = _fetchOrDeploySurrogate(newDelegatee);
+ 
+-        if (staker.governanceDelegatee == address(0)) { // @> VULN: after address(0) delegate, re-pulls amountStaked from contract (rewards)
+-            // First time delegation (or after delegating to 0): pull from THIS contract
++        if (staker.governanceDelegatee == address(0)) {
++            // First time delegation: the staker's tokens are still in THIS contract
+             stakingToken.transfer(address(newSurrogate), staker.amountStaked);
+         } else {
+             DelegationSurrogate oldSurrogate = storedSurrogates[staker.governanceDelegatee];

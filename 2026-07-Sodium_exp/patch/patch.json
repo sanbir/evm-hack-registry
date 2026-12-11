@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the Sodium network's session-add proof during userOp validation",
+  "summary": "`_validateSignature` now verifies the `_authProof` of an `executeWithSodiumAuthSession` userOp against the wallet's Sodium network auth contract before it can return 0, and returns 1 (signature failure) when the proof is not confirmed. A self-issued EIP-1271 signer posing as a new session key no longer passes validation, so EntryPoint rejects the userOp before it bills the wallet anything.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched Sodium implementation was found: the incident is not in the DeFiHackLabs README, the registry write-up found no public alert, and on Arbitrum the drained wallets still point at the same implementation 0xb5bc46df…. The fix implements the write-up's first remediation item: run the check that validateAddSessionProof only ran in execution (EIP-712 AddSession hash -> ISodiumAuth.verifyProof) inside validation. It uses a staticcall and returns 1 instead of reverting, as ERC-4337 expects for a failed authorization, and it requires verifyProof to return true (validateAddSessionProof ignores its bool). The proof's 'sessionExpires > block.timestamp' check stays in execution only, because ERC-4337 validation must not read the block timestamp. No storage, constructor or interface change; one private view helper is added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "chainId": 42161,
+      "contractName": "Sodium",
+      "files": [
+        "contracts/Sodium.sol"
+      ]
+    }
+  ],
+  "test": "test/Sodium_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "create failed",
+    "label": "Reverts with \"create failed\": every forged userOp fails validation, the drainer earns no gas refunds and its CREATE reverts; no wallet loses any ETH"
+  },
+  "fix": {
+    "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+    "file": "contracts/Sodium.sol",
+    "line": 176,
+    "title": "Fix: validation demands the session-add proof",
+    "text": "Before the sessionKey == signer comparison, _validateSignature now checks the userOp's _authProof with the Sodium network auth contract. The attacker's proof is empty and is not confirmed, so validateUserOp returns 1 instead of 0. EntryPoint rejects the op and reverts handleOps, which also undoes the ~0.54 ETH prefund the wallet had just forwarded: nothing is billed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 27,
+      "title": "Same attack: one CREATE runs the whole drainer",
+      "text": "run() deploys the real historical creation code. Its constructor deploys the always-valid EIP-1271 signer and builds one executeWithSodiumAuthSession userOp per victim wallet, with callGasLimit = 0 and a ~4,062 gwei maxFeePerGas, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 358,
+      "title": "The self-issued signer still passes the signature check",
+      "text": "checkValidSodiumSignature is unchanged: the signer named in the signature bytes is the attacker's EIP-1271 contract, and its isValidSignature says yes. On the original code this plus sessionKey == signer was all validation needed."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 176,
+      "title": "Fix: the session-add proof is checked in validation",
+      "text": "The executeWithSodiumAuthSession branch now calls _hasValidAddSessionProof before anything else can make the op valid."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 420,
+      "title": "The Sodium network does not confirm the attacker's proof",
+      "text": "The helper hashes the AddSession data (EIP-712) and staticcalls verifyProof with the attacker's _authProof, which is empty, so it returns false. In this replay the wallet's auth-contract slot is not in the fork snapshot (the original attack never read it), so the call goes to address(0) and returns no data; on Arbitrum the real auth contract reverts on an empty proof. Either way the proof is not verified."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 177,
+      "title": "Validation fails: nothing is billed",
+      "text": "validateUserOp returns 1. EntryPoint checks the gas validation used before it reads that result: the added check pushes this op past the attacker's tight 33,550 verificationGasLimit, so handleOps reverts with \"AA40 over verificationGasLimit\" (with more gas it would be \"AA24 signature error\"). The revert undoes the wallet's ~0.54 ETH prefund. The drainer ignores the failed call, but it now earns no gas refunds: at the first wallet with an empty EntryPoint deposit its 1-wei depositTo has no ETH to send, and run() reverts with \"create failed\". No wallet loses anything."
+    }
+  ]
+}

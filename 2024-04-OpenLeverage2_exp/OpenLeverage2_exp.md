@@ -326,6 +326,86 @@ Running `forge test -vvvvv` against a BSC archive fork at block 37,470,328:
 
 ---
 
+## Fix
+
+**Refuse to open a borrowing position for an address that already owes the pool.** `OPBorrowing.borrow()`
+now reverts with `BMB` when the borrower has no collateral in the market but already has debt in the
+market's borrow pool. One line changes, on what was a blank line, so every other line number stays the
+same. No storage layout change, no interface change.
+
+```diff
+         controller.collBorrowAllowed(marketId, borrower, collateralIndex);
+ 
+         BorrowVars memory borrowVars = toBorrowVars(marketId, collateralIndex);
+-
++        require(activeCollaterals[borrower][marketId][collateralIndex] > 0 || OPBorrowingLib.borrowStored(borrowVars.borrowPool, borrower) == 0, "BMB");
+         MarketConf storage marketConf = marketsConf[marketId];
+         collateral = OPBorrowingLib.transferIn(borrower, IERC20(borrowVars.collateralToken), wETH, collateral);
+```
+
+**Why it stops the exploit.** `OpenLevV1` (margin trading) and `OPBorrowing` borrow from the same
+LPool, and the pool keeps one debt balance per address. `OPBorrowing.liquidate()` treats the
+borrower's whole pool debt (`borrowCurrent`) as its own position's debt, and when the collateral
+cannot cover it, `repayBorrowEndByOpenLev()` closes the account's debt. The controller is meant to
+keep the two products apart: `collBorrowAllowed()` rejects a borrower whose `activeTrades[...].held`
+is non-zero. But `marginTrade()` borrows first (`borrowBehalf`, line 125 of `OpenLevV1.sol`) and
+writes `trade.held` only after the swap (line 162), and the 1inch swap calls an attacker-chosen
+executor. From that callback the attacker opened an `OPBorrowing` position with 1,000,000 wei of
+BUSDT collateral, sitting on top of the 33.13 WBNB margin-trade debt. Self-liquidating it repaid
+0.0148 WBNB (essentially the market's insurance fund) and wrote the rest of the 33.13 WBNB off. In a later block
+`payoffTrade()` repaid the now-zero debt and paid out the whole position. With the fix, the callback's
+`borrow()` sees 33.13 WBNB of pool debt and no collateral and reverts with `BMB`; the executor's
+`require` turns that into `Call to borrow not successful` and the whole first transaction reverts.
+No position is opened, nothing is liquidated or written off, and the pool keeps its 154.00 WBNB of
+cash.
+
+**Provenance.** No post-mortem or fix commit was found: the DeFiHackLabs entry lists the analysis
+as pending, and OpenLeverage's GitHub repositories have no fix commit. About two weeks after the
+attack OpenLeverage upgraded both proxies (`OPBorrowing` implementation
+`0x5CeB6D3d151a9dcbbae42b930aE6018d53B2484d`, block 37,965,680, and `OpenLevV1` implementation
+`0xd39A7F7434f5674871f37919c4B98803Ed160aBa`, block 37,965,570; both verified on
+[Sourcify](https://sourcify.dev/server/v2/contract/56/0x5CeB6D3d151a9dcbbae42b930aE6018d53B2484d)).
+The new code replaces `OPBorrowing.borrow()` / `addMarket()` and `OpenLevV1.marginTrade()` /
+`marginTradeFor()` / `payoffTrade()` with `revert("Paused")`, which retires the products rather
+than fixing them. This patch is ours. It enforces the invariant that the controller's `BMB` check
+was meant to hold (an `OPBorrowing` position never shares pool debt with a margin trade) at the
+point where the re-entrant call got past that check. The root cause is the shared per-address
+pool debt, not price manipulation or self-liquidation alone as the sections above suggest: the
+attacker's swap in the callback moved the BUSDT/WBNB price only slightly, and the position was
+liquidatable because its "debt" was the margin trade's 33.13 WBNB. Remediation item 2 (a reentrancy
+lock across `OpenLevV1` and `OPBorrowing`) would also block this path; item 3 (forbid
+self-liquidation) would not, since any other account could liquidate the position with the same
+write-off.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/OPBorrowing.sol](patch/src/contracts/OPBorrowing.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the `OPBorrowing` implementation at the fork block
+([patch/runtime/](patch/runtime/0xd3150b1242315e16845fe21b536f53a82b6b85a5.hex)).
+[test/OpenLeverage2_patch.sol](test/OpenLeverage2_patch.sol) runs the PoC's attack against both
+versions. Its control test replays the second transaction with `vm.roll`, which keeps the first
+transaction's state:
+
+```bash
+_shared/run_poc.sh 2024-04-OpenLeverage2_exp --match-path test/OpenLeverage2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_marginDebtWrittenOff` (control, original code) | PASS: `marginTrade` borrows 33.127665 WBNB; after the self-liquidation the attacker's pool debt is 0 while the position (22,492.68 shares) stays open; 3 blocks later `payoffTrade` pays out 22,492.06 BUSDT and takes no WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `Call to borrow not successful` (inner `BMB`); pool cash stays 154.004391 WBNB, total borrows unchanged, no position opened, attacker keeps only its 5 BNB seed |
+| `test_patched_borrowerWithForeignDebtRejected` (the guard) | PASS: an address with margin debt in the WBNB pool gets `BMB` from `borrow()` |
+| `test_patched_borrowAndRepayStillWork` (functionality) | PASS: a new borrower deposits 1,000 BUSDT and borrows 0.5 WBNB, borrows 0.1 more on the same position, repays 0.6 and gets the 1,500 BUSDT collateral back |
+
+The functionality test restores `twaLiquidity[24]` to its on-chain value (8,135.77 WBNB /
+4,962,110.07 BUSDT at block 37,470,328) because the offline state snapshot only holds the slots the
+PoC itself reads.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `borrow()`. "Go to the fix" jumps to the new `require` in
+`OPBorrowing.sol`, where the callback's `borrow()` now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not compile as a whole under `forge test`):

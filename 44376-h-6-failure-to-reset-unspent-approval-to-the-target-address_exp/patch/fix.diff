@@ -1,0 +1,22 @@
+--- a/test/44376-h-6-failure-to-reset-unspent-approval-to-the-target-address.sol
++++ b/test/44376-h-6-failure-to-reset-unspent-approval-to-the-target-address.sol
+@@ -125,8 +125,8 @@
+         uint256 initialTokenOut = order.tokenOut.balanceOf(address(this));
+ 
+         //approve
+-        order.tokenIn.approve(target, order.amountIn); // @> VULN: approval granted to untrusted target and NEVER reset to 0 after the call
+-        // FIX: after the call below, order.tokenIn.approve(target, 0);
++        order.tokenIn.approve(target, order.amountIn); // approval to the untrusted target, for this fill only
++        // FIX: whatever the target did not spend is revoked right after the call (below)
+ 
+         //perform the call
+         (bool success, bytes memory reason) = target.call(txData);
+@@ -135,7 +135,7 @@
+             revert TransactionFailed(reason);
+         }
+ 
+-        // MISSING: order.tokenIn.approve(target, 0);
++        order.tokenIn.approve(target, 0); // FIX: revoke the unspent allowance, no residual approval survives the fill
+ 
+         uint256 finalTokenIn = order.tokenIn.balanceOf(address(this));
+         require(finalTokenIn >= initialTokenIn - order.amountIn, "over spend");

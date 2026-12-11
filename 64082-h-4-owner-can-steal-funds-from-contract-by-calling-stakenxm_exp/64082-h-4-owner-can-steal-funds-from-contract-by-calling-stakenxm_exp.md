@@ -82,6 +82,68 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Stake only into the pool fixed at initialization, not a caller-supplied address.** `stakeNxm`
+loses its pool-address parameter: this is the fix EaseDeFi shipped
+([stNXM-Contracts commit 448a741](https://github.com/EaseDeFi/stNXM-Contracts/commit/448a741b44d3588c490b62134ca9e330e270a8ed)),
+where `stakeNxm(_amount, _trancheId, _requestTokenId)` stakes into `tokenIdToPool[_requestTokenId]`
+and the pool addresses are set once in `initializeExternals`. In this single-pool model the
+`pool` slot plays `tokenIdToPool`: the patched `StNXM` sets it once at construction to the same
+hardcoded Nexus Mutual pool (`STAKING_POOL`, a constant), and `stakeNxm(amount)` stakes into it.
+The storage layout and `getRewards()` are unchanged.
+
+```diff
+-contract StNXM { uint256 public wrapped=1000; address public pool; function stakeNxm(uint256 amount,address poolAddress) external { wrapped-=amount; pool=poolAddress; IStakingPool(poolAddress).depositTo(amount); } function getRewards() external returns(uint256){uint256 r=IStakingPool(pool).withdraw(7); wrapped+=r; return r;} }
++contract StNXM { uint256 public wrapped=1000; address public pool; address public constant STAKING_POOL=0x5A44002A5CE1c2501759387895A3b4818C3F50b3; constructor(){ pool=STAKING_POOL; } function stakeNxm(uint256 amount) external { wrapped-=amount; IStakingPool(pool).depositTo(amount); } function getRewards() external returns(uint256){uint256 r=IStakingPool(pool).withdraw(7); wrapped+=r; return r;} }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `stakeNxm(uint256,address)` calldata.
+It goes through a one-function interface, because the patched contract no longer declares that
+function:
+
+```diff
+-        staker.stakeNxm(100,address(fake)); reward=staker.getRewards(); harmed=reward==1000; emit Proof(reward); require(harmed,"pool validated"); }
++        IStNXMV1(address(staker)).stakeNxm(100,address(fake)); reward=staker.getRewards(); harmed=reward==1000; emit Proof(reward); require(harmed,"pool validated"); }
+ }
++
++// The pre-fix entry point. The attacker keeps sending the same calldata (same selector and
++// arguments) as in the vulnerable run; the patched StNXM no longer takes a pool address.
++interface IStNXMV1 { function stakeNxm(uint256 amount,address poolAddress) external; }
+```
+
+**Why it stops the exploit.** The attack needs `StNXM` to record a pool chosen by the caller, so
+that `getRewards()` books whatever that pool's `withdraw` returns (1000 in the vulnerable run,
+taking `wrapped` from 900 to 1900). With the fix no pool address is taken from the caller:
+`StNXM` has no function for the old selector and no fallback, so `stakeNxm(100, fakePool)`
+reverts with empty data and `run()` reverts with it. The fake pool is never recorded,
+`wrapped` stays at 1000 and no reward is booked.
+
+**Provenance.** The Sherlock finding (issue 251) recommends validating the pool address in
+`stakeNxm`; EaseDeFi instead removed the parameter, and the patch follows that. The real fix also
+keeps the `_trancheId`/`_requestTokenId` arguments, which this model does not have. An `onlyOwner`
+check would not change this PoC's outcome: the `Exploit` deploys `StNXM` itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm.sol](patch/src/test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm.sol);
+[test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm_patch.sol](test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the fake pool is recorded; `getRewards()` books 1000, `wrapped` 900 → 1900 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data on `stakeNxm(100, fakePool)`; reward 0, no harm recorded |
+| `test_patched_cannotRedirectToFakePool` | PASS: a direct `stakeNxm(uint256,address)` call fails; `pool` stays `STAKING_POOL`, `wrapped` stays 1000 |
+| `test_patched_stakeAndRewardsThroughRealPool` | PASS: staking 100 reaches the pool fixed at initialization (`wrapped` 900); `getRewards()` books its real reward of 3 (`wrapped` 903) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `StNXM`. "Go to the fix" stops on the `stakeNxm` call, which now
+reverts.
+
 ## How to reproduce
 
 ```bash

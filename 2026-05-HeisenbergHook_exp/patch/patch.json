@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Set poolKey once: reject every later pool initialize",
+  "summary": "`_beforeInitialize` now reverts when `poolInitialized` is already true, so the first ETH/HEIST pool stays the only pool the hook serves. A sibling pool can no longer rebind `poolKey`, and `processFees`/`processBurn` keep swapping through the real pool instead of an attacker's thin one.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/exvulsec/status/2053184363182047697",
+    "note": "No post-mortem, fix commit or patched redeploy of HeisenbergHook was found; the only public analysis is the ExVul alert. The patch implements item 1 of the write-up's remediation (one-shot poolKey), which is also what the contract's own NatSpec promises (`poolKey` is 'Set on first beforeInitialize'; `PoolKeySet` is 'Emitted when the pool key is captured on first initialize') but never enforced. It reuses the existing `PoolNotSupported` error and adds one check: no storage layout, interface, immutable or constructor change. Slippage bounds on processFees/processBurn (remediation item 3) are separate hardening against sandwiching on the real pool and are not part of this minimal patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbea90eed6b2d07e8d66894969ed6d0a5ba242ac8",
+      "chainId": 1,
+      "contractName": "HeisenbergHook",
+      "files": [
+        "src/HeisenbergHook.sol"
+      ]
+    }
+  ],
+  "test": "test/HeisenbergHook_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The attack CREATE reverts inside the flash loan: 0 ETH profit, the hook keeps its pending HEIST fees and burn ETH"
+  },
+  "fix": {
+    "contract": "0xbea90eed6b2d07e8d66894969ed6d0a5ba242ac8",
+    "file": "src/HeisenbergHook.sol",
+    "line": 287,
+    "title": "Fix: a second pool initialize is rejected",
+    "text": "The real ETH/HEIST pool was initialized long before the attack, so `poolInitialized` is true. When the attacker initializes a fee=0 sibling pool with this hook, `_beforeInitialize` now reverts with `PoolNotSupported` instead of overwriting `poolKey`. PoolManager's initialize reverts, the revert unwinds the Morpho flash-loan callback and the whole attack contract creation, and `processFees`/`processBurn` are never pointed at the thin pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "Same attack: deploy the historical attack contract",
+      "text": "attack() CREATEs the attacker's original initcode, exactly as in the vulnerable run. The whole attack runs inside that contract's constructor."
+    },
+    {
+      "contract": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "file": "src/Morpho.sol",
+      "line": 423,
+      "title": "Morpho flash-loans 10 WETH",
+      "text": "flashLoan sends 10 WETH to the attack contract and calls back into it. The pool hijack and the fee dump were meant to run in this callback."
+    },
+    {
+      "contract": "0xbea90eed6b2d07e8d66894969ed6d0a5ba242ac8",
+      "file": "src/HeisenbergHook.sol",
+      "line": 320,
+      "title": "A small buy on the real pool still works",
+      "text": "The attacker first swaps 0.01 ETH for HEIST on the real fee=3000 / tickSpacing=60 pool. The hook's beforeSwap runs normally: the patch does not touch swaps."
+    },
+    {
+      "contract": "0xbea90eed6b2d07e8d66894969ed6d0a5ba242ac8",
+      "file": "src/HeisenbergHook.sol",
+      "line": 287,
+      "title": "Fix: the sibling pool cannot be initialized",
+      "text": "Next the attacker initializes a fee=0 / tickSpacing=1 ETH/HEIST pool with this hook. `poolInitialized` is already true, so `_beforeInitialize` reverts with `PoolNotSupported` instead of overwriting `poolKey`. The revert unwinds the flash-loan callback, the loan and the attack contract's constructor."
+    },
+    {
+      "contract": "exploit",
+      "line": 241,
+      "title": "Nothing to forward",
+      "text": "The CREATE returns address(0) and attack() has 0 ETH to forward. The hook still holds its 5,261.49 HEIST of pending fees and 0.158 ETH of pending burn ETH, and `processFees`/`processBurn` still route through the real pool."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the index-scaled amount when RToken is burned",
+  "summary": "`burn` now transfers `amountScaled = rayMul(amount, index)` to the receiver and returns it as the underlying paid, instead of the unscaled `amount`. At index 2e27, burning 1000 RToken pays 2000 crvUSD, so no accrued interest is left behind in RToken.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.md",
+    "note": "The Codehawks finding (RAAC, February 2025) recommends using the computed amountScaled instead of discarding it. In this PoC's model the RToken balance holds unscaled deposit units and the index is the growth factor, so the scaled value belongs in the underlying payout; passing it to _burn as the finding literally says would burn 2000 from a 1000 balance and underflow. The patch therefore burns `amount` and pays `amountScaled`, which is also what the PoC's own RTokenFixed does. No fix commit is linked from the finding. RAAC's later code (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest, a snapshot of gundam-foundation/contracts) redesigned RToken: it mints each user's accrued interest as RToken (_mintUserInterest) before burning an underlying-denominated amount. That redesign changes the mint/index bookkeeping and does not map onto this PoC's two-argument mint, so the patch takes the recommendation's intent instead. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol",
+      "patched": "patch/src/test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol"
+    }
+  ],
+  "test": "test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "interest stuck",
+    "label": "Reverts with interest stuck: burn pays the full 2000 crvUSD and RToken is left with 0, so the PoC's check for 1000 of stranded interest fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 68,
+    "title": "Fix: the transfer pays amountScaled",
+    "text": "asset.transfer now sends amountScaled, rayMul(1000e18, 2e27) = 2000e18. The depositor receives the 1000 principal and the 1000 of interest the index says it is owed, and RToken's crvUSD balance drops to 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same run: the depositor burns 1000 RToken at index 2e27",
+      "text": "run() starts as before. RToken holds 2000 crvUSD: the 1000 principal and 1000 of interest."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "amountScaled is 2000 (unchanged)",
+      "text": "rayMul(1000e18, 2e27) is 2000e18, the underlying this burn owes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "1000 RToken are burned (unchanged)",
+      "text": "_burn subtracts amount from the balance: the depositor's 1000 RToken, its whole balance, are destroyed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Fix: the transfer pays amountScaled",
+      "text": "asset.transfer sends 2000 crvUSD instead of 1000. Principal and interest both reach the depositor."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Nothing is left inside RToken",
+      "text": "stuck reads RToken's crvUSD balance: 0, not the 1000 of interest the vulnerable burn left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The stranded-interest check fails",
+      "text": "The run requires 1000 to be stuck in RToken. It is 0, so require(stuck == DEPOSIT) reverts with interest stuck and the run is rolled back."
+    }
+  ]
+}

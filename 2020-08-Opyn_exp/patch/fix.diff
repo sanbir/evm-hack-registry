@@ -1,0 +1,25 @@
+--- a/oToken.sol
++++ b/oToken.sol
+@@ -1492,6 +1492,13 @@
+         uint256 oTokensToExercise,
+         address payable[] memory vaultsToExerciseFrom
+     ) public payable {
++        // ETH underlying is paid once for the whole call, not once per vault
++        if (isETH(underlying)) {
++            require(
++                msg.value == underlyingRequiredToExercise(oTokensToExercise),
++                "Incorrect msg.value"
++            );
++        }
+         for (uint256 i = 0; i < vaultsToExerciseFrom.length; i++) {
+             address payable vaultOwner = vaultsToExerciseFrom[i];
+             require(
+@@ -1872,7 +1879,7 @@
+         // 4. Transfer in underlying, burn oTokens + pay out collateral
+         // 4.1 Transfer in underlying
+         if (isETH(underlying)) {
+-            require(msg.value == amtUnderlyingToPay, "Incorrect msg.value");
++            // paid in exercise(): msg.value covers all vaults of the call
+         } else {
+             require(
+                 underlying.transferFrom(

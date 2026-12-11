@@ -1,0 +1,14 @@
+--- a/test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol
++++ b/test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol
+@@ -62,9 +62,9 @@
+ 
+     function getVotingPowerAtBlock(address user, uint256 blockTime) public view returns (uint256) {
+         Lock memory position = locks[user];
++        uint256 totalTime = position.end - position.start; // FIX: decay over the position's own duration, not maxLockDuration
+         uint256 timeElapsed = blockTime - position.start;
+-        uint256 totalTime = MAX_LOCK;
+-        return calculateExpectedBalanceAfterDecay(position.amount, totalTime, timeElapsed, MAX_LOCK); // @> VULN: totalTime is maxLockDuration, not position.end - position.start
++        return calculateExpectedBalanceAfterDecay(position.amount, totalTime, timeElapsed, MAX_LOCK);
+     }
+ 
+     function getVotingPowerFixed(address user, uint256 blockTime) public view returns (uint256) {

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject tokens without decimals() instead of assuming 18",
+  "summary": "`bridgeToken` now reads the token's `decimals()` through `_safeDecimals`, which reverts with `DecimalsAreUnknown` when the call fails instead of falling back to 18, as Linea shipped. An ERC721 has no `decimals()`, so bridging it reverts and the NFT transfer is rolled back with it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Consensys/zkevm-monorepo/commit/35c7807756ccac2756be7da472f5e6ce0fd9b16a",
+    "note": "Cyfrin recommended making TokenBridge::_safeDecimals revert when decimals() fails (ERC165 detection was the alternative). Linea did that in commit 35c7807 (PR 3249, private zkevm-monorepo; the result is public in Consensys/linea-contracts b17e7c7, contracts/tokenBridge/TokenBridge.sol): the old `return success && data.length == 32 ? abi.decode(data, (uint8)) : 18;` became a revert with DecimalsAreUnknown(token). In the real bridge, bridgeToken calls _safeDecimals after safeTransferFrom while it builds the token metadata for a token's first bridging, so the revert also undoes the transfer. The PoC's reduced TokenBridge sends no metadata, so the patch adds the shipped _safeDecimals verbatim (abi.encodeWithSignature for the selector) and calls it at the same point, right after the transfer, on every bridging."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33298-tokenbridgebridgetoken-allows-1-way-erc721-bridging-causing.sol",
+      "patched": "patch/src/test/33298-tokenbridgebridgetoken-allows-1-way-erc721-bridging-causing.sol"
+    }
+  ],
+  "test": "test/33298-tokenbridgebridgetoken-allows-1-way-erc721-bridging-causing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DecimalsAreUnknown",
+    "label": "Reverts with DecimalsAreUnknown(nft): the NFT transfer is rolled back, no L2 unit is credited, nothing is locked in the bridge"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 38,
+    "title": "Fix: a token without decimals() is rejected",
+    "text": "_safeDecimals asked the NFT contract for decimals(). An ERC721 has no such function, so the staticcall failed. The vulnerable bridge would have treated the token as an 18-decimal ERC20; the patched one reverts with DecimalsAreUnknown(nft). The revert undoes the transferFrom a moment earlier, so token ID 5 never ends up in the bridge and no fungible unit is credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "Same attack: mint NFT ID 5",
+      "text": "run() starts as before: the user contract owns token ID 5 and approves the bridge for it."
+    },
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Bridge the NFT as if it were an ERC20",
+      "text": "bridgeToken(nft, 5, user) is called with the token ID in the amount slot, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 22,
+      "title": "The transferFrom still succeeds",
+      "text": "The ERC721's transferFrom(user, bridge, 5) has the same shape as the ERC20 call, so the NFT moves to the bridge for now. The transfer itself is unchanged by the fix."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 32,
+      "title": "The bridge asks for decimals()",
+      "text": "_safeDecimals staticcalls decimals() on the token, as Linea's bridge does when it builds a token's metadata. The NFT contract has no decimals(), so the call fails."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 38,
+      "title": "Fix: DecimalsAreUnknown, everything rolls back",
+      "text": "Instead of assuming 18 decimals, _safeDecimals reverts with DecimalsAreUnknown(nft). The revert unwinds the transfer and run() itself: token ID 5 is not locked in the bridge and no L2 unit is credited."
+    }
+  ]
+}

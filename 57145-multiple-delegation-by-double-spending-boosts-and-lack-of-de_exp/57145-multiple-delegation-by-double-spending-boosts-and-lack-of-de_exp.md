@@ -77,6 +77,62 @@ The reward pot pays 200 tokens against a 100 token boost. The extra 100 is taken
 
 Keep a `remaining` balance initialized to the ve balance and subtract `amount` inside `delegateBoost`. Reject the call when `remaining` is below `amount`.
 
+## Fix
+
+**Count every delegation against the delegator's ve balance.** `BoostController` gets one new
+mapping, `delegatedBoost`, declared after `totalDelegated` so the existing storage layout is
+unchanged. `delegateBoost` requires `delegatedBoost + amount` to fit in the ve balance and adds
+`amount` to it. The function's signature, revert strings and the other state are unchanged.
+
+```diff
+     mapping(address => uint256) public totalDelegated;
+-
++    mapping(address => uint256) public delegatedBoost; // FIX: boost already delegated, per delegator
+     constructor(VeToken _ve, Reward _reward) {
+...
+         uint256 userBalance = ve.balanceOf(msg.sender);
+-        if (userBalance < amount) revert("InsufficientVeBalance");
++        if (userBalance < delegatedBoost[msg.sender] + amount) revert("InsufficientVeBalance"); // FIX: cap the sum
+         UserBoost storage delegation = userBoosts[msg.sender][to];
+         if (delegation.amount > 0) revert("BoostAlreadyDelegated");
+-        // @> VULN: amount is stored for `to` and never deducted from the boost that can still be delegated
++        delegatedBoost[msg.sender] += amount; // FIX: spend the delegated boost
+         delegation.amount = amount;
+```
+
+**Why it stops the exploit.** The attack needs the second `delegateBoost(user3, 100 ether, 7 days)`
+to pass the balance check with the same 100 veRAAC. After the first call `delegatedBoost` is 100,
+so the second check is 100 + 100 > 100 and the call reverts with `InsufficientVeBalance`. That
+revert unwinds `run()`: `claimRewards` is never reached and the reward pot keeps all 200 RWD.
+`claimRewards` zeroes `totalDelegated` but not `delegatedBoost`, so claiming does not free the
+boost for a second round of delegations either.
+
+**Provenance.** The report recommends deducting the delegated amount from the delegator's boost
+balance. Its sample code adds a `from` parameter and decrements `userBoosts[msg.sender][from].amount`,
+which changes the interface and underflows when that row is empty. The patch keeps the intent
+with a delegator-wide counter checked against the ve balance. No RAAC fix commit for this finding
+was found. The PoC's `BoostControllerFixed` control uses a `remaining` balance that anyone can set
+through an unguarded `setRemaining`; the patch does not copy that.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de.sol](patch/src/test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de.sol);
+[test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de_patch.sol](test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_same_boost_is_delegated_twice_and_paid` (control, original code) | PASS: two delegations of 100, ve balance still 100, 200 RWD paid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientVeBalance`; the pot keeps 200 RWD, the delegator gets 0, no second delegation |
+| `test_patched_splitDelegationUpToBalanceStillWorks` (functionality) | PASS: 60 + 40 delegated to two recipients, one more wei reverts, the claim pays 100 and 100 stays in the pot, a new delegation after the claim reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed controller. "Go to the fix" stops on the balance check that refuses
+the second delegation.
+
 ## How to reproduce
 
 ```bash

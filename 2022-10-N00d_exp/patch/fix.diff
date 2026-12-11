@@ -1,0 +1,36 @@
+--- a/SushiBar.sol
++++ b/SushiBar.sol
+@@ -737,13 +737,23 @@
+ contract SushiBar is ERC20("n00d with X", "Xn00d"){
+     using SafeMath for uint256;
+     IERC20 public sushi;
++    bool private _entered; // FIX: reentrancy lock (packs into sushi's slot, after the address)
+ 
+     constructor(IERC20 _sushi) public {
+         sushi = _sushi;
++    }
++
++    // FIX: no enter()/leave() may start while another one is still running
++    // (an ERC777 tokensToSend/tokensReceived hook fires inside the transfer).
++    modifier nonReentrant() {
++        require(!_entered, "SushiBar: reentrant call");
++        _entered = true;
++        _;
++        _entered = false;
+     }
+ 
+     // Enter the bar. Pay some SUSHIs. Earn some shares.
+-    function enter(uint256 _amount) public {
++    function enter(uint256 _amount) public nonReentrant {
+         uint256 totalSushi = sushi.balanceOf(address(this));
+         uint256 totalShares = totalSupply();
+         if (totalShares == 0 || totalSushi == 0) {
+@@ -756,7 +766,7 @@
+     }
+ 
+     // Leave the bar. Claim back your SUSHIs.
+-    function leave(uint256 _share) public {
++    function leave(uint256 _share) public nonReentrant {
+         uint256 totalShares = totalSupply();
+         uint256 what = _share.mul(sushi.balanceOf(address(this))).div(totalShares);
+         _burn(msg.sender, _share);

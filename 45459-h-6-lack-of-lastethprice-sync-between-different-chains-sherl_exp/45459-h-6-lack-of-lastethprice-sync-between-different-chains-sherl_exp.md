@@ -73,6 +73,82 @@ flowchart TD
 
 Alice's balance goes from 1000 USDA to 6000. The fair withdrawal is 4000 USDA, so 2000 USDA is taken from the treasury float that backs the other depositors. The synced control pays exactly 4000 and leaves the second leg at zero.
 
+## Fix
+
+**Keep lastEthPrice in the shared omnichain data next to cumulativeValue.** `Omni`, which
+already holds the shared `cumulativeValue`, gets one `lastEthPrice` checkpoint. Every
+`CdsChain` measures the ETH move from it and writes the new price back to it. The chain's own
+`lastEthPrice` slot stays as a mirror, so no storage variable moves; `Omni` only gains a
+variable after its last one and a setter.
+
+```diff
+     uint256 public vaultBal = 1200 ether;
++    uint128 public lastEthPrice; // FIX: one ETH price checkpoint, shared like cumulativeValue
+ ...
++    function setLastEthPrice(uint128 price) external {
++        lastEthPrice = price;
++    }
+ ...
+         lastEthPrice = _lastEthPrice;
++        if (_omni.lastEthPrice() == 0) _omni.setLastEthPrice(_lastEthPrice); // FIX: seed the shared checkpoint once
+     }
+ ...
+     function updateLastEthPrice(uint128 ethPrice) public {
+-        lastEthPrice = ethPrice; // @> VULN: [S3] only this chain's lastEthPrice moves. The other chain still books 3500→4000.
+-        // FIX: write the same lastEthPrice into every chain that shares omni.cumulativeValue.
++        lastEthPrice = ethPrice;
++        omni.setLastEthPrice(ethPrice); // FIX: [S3] the checkpoint moves for every chain that shares omni.cumulativeValue
+     }
+ 
+     function deposit(uint128 ethPrice, uint256 amount) external {
+         require(ethPrice != 0, "price");
+         require(usda.transferFrom(msg.sender, address(treasury), amount), "pull");
+         CalculateValueResult memory result = calculateCumulativeValue(
+-            ethPrice, omni.totalCdsDepositedAmount(), lastEthPrice, omni.vaultBal()
++            ethPrice, omni.totalCdsDepositedAmount(), omni.lastEthPrice(), omni.vaultBal() // FIX: shared checkpoint
+         );
+ ...
+-        if (ethPrice != lastEthPrice) {
++        if (ethPrice != omni.lastEthPrice()) { // FIX: compare against the shared checkpoint
+             this.updateLastEthPrice(ethPrice);
+         }
+```
+
+**Why it stops the exploit.** Cathy's OP deposit books the 3500 to 4000 move (3e11) and now
+writes 4000 into the shared checkpoint. Dean's Mode deposit measures from that 4000, so its leg
+is 0 instead of 2e11. The cumulative index stays at 3e11 and Alice's withdrawal is 4000 USDA, not
+6000. The PoC's `run()` requires the repeated 2e11 leg, so on the patched code it reverts with
+`mode repeated the 500 move` and nothing leaves the treasury. A later move seen first on Mode
+(4000 to 4500) is still booked, once.
+
+**Provenance.** The report's mitigation is "sync the lastEthPrice with the other chain"
+([Sherlock issue 533](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/533)).
+Autonomint confirmed it and Sherlock lists the fix as Autonomint/Blockchain PR 15, but that
+repository is private, so the shipped code could not be checked. The patch implements the
+recommendation in this model by moving the checkpoint into `Omni`, the model's stand-in for
+`omniChainData`, the data that already carries the shared cumulative value.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol](patch/src/test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol);
+[test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl_patch.sol](test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repeated_eth_move_overpays_alice` (control, original code) | PASS: second leg 2e11, Alice paid 6000 USDA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `mode repeated the 500 move`; Alice keeps 1000 USDA, treasury keeps 20000 |
+| `test_patched_ethMoveBookedOncePaysFairShare` (same deposits, step by step) | PASS: OP adds 3e11, Mode adds 0, shared price 4000, Alice paid 4000 USDA |
+| `test_patched_laterMoveOnOtherChainStillBooked` | PASS: 4000 to 4500 on Mode adds 2e11, index 5e11 |
+| `test_patched_syncedControlStillPays4000` | PASS: the PoC's synced control still pays 4000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on Mode's deposit reading the shared
+4000 checkpoint.
+
 ## How to reproduce
 
 ```bash

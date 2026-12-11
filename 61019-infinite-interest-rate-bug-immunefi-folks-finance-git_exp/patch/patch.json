@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert when total debt exceeds total deposits in calcUtilisationRatio",
+  "summary": "`calcUtilisationRatio` now reverts with `RatioExceedsOne` when `totalDebt > totalDeposits`, the guard Folks Finance shipped in PR #225. Utilisation can no longer pass 100%, so the attacker's 1e18 borrow against a 1e5 pool reverts instead of exploding the interest rates.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/xchain-contracts/commit/91ab9a3c9a2aa465053459719d20146947c3772f",
+    "note": "Folks Finance commit 91ab9a3 \"add extra checks to math lib (#225)\" adds `if (totalDebt > totalDeposits) revert RatioExceedsOne();` to MathUtils.calcUtilisationRatio. The same commit adds the matching guard to calcStableBorrowRatio and calcStableDebtToTotalDebtRatio and routes the borrow/withdraw liquidity checks through calcAvailableLiquidity; the patch adopts only the calcUtilisationRatio guard, the part that removes this bug (the PoC never uses stable debt). The guard line is verbatim; RatioExceedsOne is already declared in the PoC's MathUtils."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61019-infinite-interest-rate-bug-immunefi-folks-finance-git.sol",
+      "patched": "patch/src/test/61019-infinite-interest-rate-bug-immunefi-folks-finance-git.sol"
+    }
+  ],
+  "test": "test/61019-infinite-interest-rate-bug-immunefi-folks-finance-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RatioExceedsOne()",
+    "label": "Reverts with RatioExceedsOne(): the 1e18 borrow is refused, the rate never explodes and the honest 50,000 stays in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 134,
+    "occurrence": 4,
+    "title": "Fix: utilisation above 100% reverts",
+    "text": "updateInterestRates asks for the utilisation of 1e18 debt over 1e5 deposits. The new guard sees totalDebt > totalDeposits and reverts with RatioExceedsOne before any rate is computed. The revert unwinds updateWithBorrow and the whole run: no rate of ~4e31, no accrual, no withdrawal."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 588,
+      "title": "Same attack: the honest user deposits 50,000",
+      "text": "run() starts as before: it lists a fresh pool and an honest co-depositor puts in 50,000 wei of the token."
+    },
+    {
+      "contract": "exploit",
+      "line": 592,
+      "title": "The attacker deposits 50,000 dust",
+      "text": "The attacker adds its own 50,000 wei, so totalDeposits is 1e5. The utilisation guard runs here too and passes: there is no debt yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 595,
+      "title": "The attacker pushes 1e18 of debt",
+      "text": "updateWithBorrow(1e18) books the borrow, exactly as in the vulnerable run (in production: donate, then borrow)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 440,
+      "title": "Rates are recomputed from the new debt",
+      "text": "updateInterestRates calls the utilisation function with totalDebt = 1e18 and totalDeposits = 1e5, which used to return 1e31, 1e13 times the 100% mark (1e18)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 134,
+      "occurrence": 4,
+      "title": "Fix: the ratio check reverts",
+      "text": "totalDebt > totalDeposits, so calcUtilisationRatio reverts with RatioExceedsOne. The revert rolls back the borrow and the run: the attacker gets nothing and the pool keeps the honest 50,000."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record only the revenue that is not already accounted for",
+  "summary": "`checkpoint()` now keeps `accountedRevenue[token]`, the revenue already recorded in `epochRevenues` and not yet paid out, and records only `thisBalance - accountedRevenue[token]` as the epoch's new revenue. Unclaimed revenue from an earlier epoch is no longer counted again, so claimable revenue stays equal to the tokens the handler holds.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/30651-sc-critical-insolvency-in-revenuehandlersol-because-unclaim...",
+    "note": "Django's Immunefi Boost report (30651, listed in AuditVault as 38111) has no recommended mitigation and no fix status; the AuditVault finding has none either. A duplicate report on the same line (31263) only suggests recording the received revenue instead of the whole balance. The alchemix-v2-dao repository's RevenueHandler.sol is unchanged since April 2024 (main still has amountReceived = thisBalance), so no shipped fix was found. The patch is our own: one new mapping appended after the last state variable, and checkpoint() counts only the unaccounted part of the balance. The PoC's reduction has no claim(); in the real contract claim() would subtract what it pays from accountedRevenue. This is the write-up's Remediation, written so it does not underflow once claims reduce the balance."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol",
+      "patched": "patch/src/test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol"
+    }
+  ],
+  "test": "test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: claimable should double with no new revenue",
+    "label": "Reverts: the second checkpoint records 0 new revenue, claimable stays 1000 token = the real balance"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 72,
+    "occurrence": 3,
+    "title": "Fix: only the unaccounted balance is new revenue",
+    "text": "On the second checkpoint thisBalance is still 1000 token, but all 1000 is already in accountedRevenue from the first checkpoint. amountReceived is 1000 - 1000 = 0, so epoch 2 records no revenue and the unclaimed 1000 is not counted twice."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Same run: the first checkpoint",
+      "text": "run() starts as before. 1000 token of revenue sits in the RevenueHandler and checkpoint() is called for the first epoch."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 73,
+      "occurrence": 1,
+      "title": "The 1000 is recorded and accounted",
+      "text": "Nothing was accounted yet, so amountReceived is the full 1000. accountedRevenue becomes 1000 and epoch 1 records 1000: claimable 1000, matching the balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "An epoch passes with no new revenue",
+      "text": "Nothing is transferred in. The balance stays 1000 token, all of it unclaimed."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 72,
+      "occurrence": 3,
+      "title": "Fix: the unclaimed 1000 is not new",
+      "text": "thisBalance (1000) minus accountedRevenue (1000) is 0. The vulnerable code used the whole 1000 here."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 76,
+      "occurrence": 3,
+      "title": "Epoch 2 records 0",
+      "text": "epochRevenues for epoch 2 grows by 0. Claimable stays 1000, equal to the tokens the handler holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The insolvency never appears",
+      "text": "run() requires claimable to have doubled to 2000. It is 1000, so the require reverts and the run is rolled back: the handler stays solvent."
+    }
+  ]
+}

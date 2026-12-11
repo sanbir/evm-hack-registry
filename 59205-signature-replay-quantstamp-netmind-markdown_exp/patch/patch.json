@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark each distribution digest as used and reject it a second time",
+  "summary": "`Payment` now keeps a `used` mapping of executed distribution digests: after the signature check, `distribute()` reverts with `replay` if the digest was already executed, otherwise records it before paying out. The authorized signature still works once, but the same bytes can no longer pay the GPU provider and `feeTo` again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://certificate.quantstamp.com/full/net-mind/e7dfdc3c-7589-4fc8-b3d8-4872c783a735/index.html",
+    "note": "Quantstamp recommended a per-paymentId nonce in the digest. NetMind instead fixed it in commit ca190112e3f1651680f8330f808100b95b11b239 (per the report's Update): distribute(), agentDistribute() and refund() mark the digest as used and refuse a digest already seen. No public copy of the fix commit was found; the check is written as if/revert (same Error(string) data as require) so the via-IR source map gives it its own line; the patch implements that described fix in the PoC's distribute(), the only one of the three functions the PoC models. The signed digest format is unchanged, so existing signatures still verify once."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59205-signature-replay-quantstamp-netmind-markdown.sol",
+      "patched": "patch/src/test/59205-signature-replay-quantstamp-netmind-markdown.sol"
+    }
+  ],
+  "test": "test/59205-signature-replay-quantstamp-netmind-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "replay",
+    "label": "Reverts with replay: the second use of the signature is rejected, the run rolls back and the GPU provider gets no extra NMT"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 97,
+    "occurrence": 2,
+    "title": "Fix: the replayed digest is rejected",
+    "text": "The first distribute() stored the digest in used. The second call rebuilds the same digest from the same payment id, GPU provider, 2 NMT, 1 NMT and expiry, and the signature still recovers to the authorized signer, but used[digest] is already true, so the call reverts with replay. Nothing more is paid and the revert unwinds the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Bob deposits 10 NMT",
+      "text": "The payment balance is 10 NMT, the amount in the finding. Setup is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "The authorized signature is used once",
+      "text": "distribute is called with the precomputed signature over payment id 1, the GPU provider, 2 NMT, 1 NMT and the expiry."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "occurrence": 1,
+      "title": "The digest has not been used yet",
+      "text": "The signature recovers to the authorized signer and used[digest] is false, so the call goes on; the next line stores the digest in used before any NMT moves."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "title": "2 NMT goes to the GPU provider",
+      "text": "The first, legitimate use pays the signed GPU fee, then 1 NMT goes to feeTo. distributed is 3 NMT."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "The same signature is submitted again",
+      "text": "The second call is the replay, with byte-for-byte the same arguments and signature."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "occurrence": 2,
+      "title": "Fix: the replay reverts",
+      "text": "The signature still verifies, but used[digest] is already true, so distribute reverts with replay. The GPU provider is not paid a second time; the revert rolls back everything the exploit did in this run."
+    }
+  ]
+}

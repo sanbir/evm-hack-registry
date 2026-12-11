@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Commit at mint, roll from the mint block's hash in a later reveal",
+  "summary": "`publicMint()` and `freeMint()` no longer roll and pay in the same transaction: they record a ticket (minter, block number, mint kind). The new `revealLucky(tokenId)` rolls in a later block from `blockhash(mintBlock)` and the token id, which nobody can read while the mint executes, so a minter can no longer pick a winning block.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/1nf0s3cpt/status/1576117129589317633",
+    "note": "No post-mortem, fix commit or patched redeploy of luckytiger was found: the DeFiHackLabs entry only links the attack tx and an analyst tweet, and web searches for the project turned up nothing else. The fix is the write-up's Remediation items 1, 2 and 4 in their smallest form: a commit-reveal against the hash of the mint's block (Chainlink VRF would need a coordinator, a subscription and constructor wiring that an etched runtime cannot carry). Storage layout is unchanged (one struct mapping appended after tokenId_luckys); the only interface change is the added revealLucky(uint256). Residual risk, stated in the write-up: a block producer can still bias the hash of a block it builds."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+      "chainId": 1,
+      "contractName": "luckytiger",
+      "files": ["luckytiger.sol"]
+    }
+  ],
+  "test": "test/LuckyTiger_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No payout in the mint transaction: the attacker pays 10 × 0.01 ETH for 10 tickets and gets nothing back (−0.1 ETH)"
+  },
+  "fix": {
+    "contract": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+    "file": "luckytiger.sol",
+    "line": 1418,
+    "title": "Fix: the mint only records a ticket",
+    "text": "publicMint() stores the minter, block.number and the mint kind in luckyTickets and returns. There is no roll and no send in this transaction any more, so there is nothing for the attacker to predict here: the result is drawn later by revealLucky() from blockhash(mintBlock), a value that does not exist yet while the mint runs."
+  },
+  "story": [
+    {
+      "contract": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+      "file": "luckytiger.sol",
+      "line": 1414,
+      "title": "Same attack: pay the 0.01 ETH stake",
+      "text": "The attacker calls publicMint() with 0.01 ETH at the timestamp it picked because keccak256(block.difficulty, block.timestamp) % 2 == 1, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+      "file": "luckytiger.sol",
+      "line": 1416,
+      "title": "The NFT is minted as before",
+      "text": "_safeMint(msg.sender, 1) is unchanged: an honest or dishonest minter still gets the token for the stake."
+    },
+    {
+      "contract": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+      "file": "luckytiger.sol",
+      "line": 1418,
+      "title": "Fix: a ticket instead of a roll",
+      "text": "The mint records LuckyTicket(minter, block.number, false) and ends. The block.difficulty/block.timestamp roll the attacker gamed is gone, and no ETH leaves the contract in this transaction."
+    },
+    {
+      "contract": "0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967",
+      "file": "luckytiger.sol",
+      "line": 1418,
+      "occurrence": 10,
+      "title": "Ten mints, ten stakes kept",
+      "text": "All ten publicMint() calls end the same way: ten tickets, 0.1 ETH paid in, nothing refunded. Whether a ticket wins is decided by revealLucky() from the hash of this block, which the attacker could not read when it chose the block, so it is a fair 50/50 again."
+    }
+  ]
+}

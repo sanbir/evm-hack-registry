@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restart the accrual clock on every balance update, not only when something is minted",
+  "summary": "`updateUserBalance()` now sets `userBalanceTime[_user] = block.timestamp` whenever the user already has a timer, even when `getUserCanMint()` is 0. VTF arriving at an address that held nothing therefore starts accruing from the moment it arrives, so a pre-seeded helper can no longer claim two days of 1%/day reward on a balance it received a second ago.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/slowmist-an-analysis-of-the-attack-on-the-vtf-token-a36a77ae01d2",
+    "note": "SlowMist's analysis: the attacker deployed 400 contracts two days before the attack, each calling updateUserBalance to start its timer, and the reward check later passed because userBalanceTime was non-zero and far behind the current timestamp. No fix commit or fixed redeploy of VTF was found. The code change is ours: updateUserBalance only reset the timer when it minted, so a timer started on an empty address never restarted when tokens arrived (receipt calls updateUserBalance(to) before the balance moves, while canMint is still 0). Moving the reset out of the canMint > 0 branch removes that. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc6548caf18e20f88cc437a52b6d388b0d54d830d",
+      "chainId": 56,
+      "contractName": "VTF",
+      "files": [
+        "VTF.sol"
+      ]
+    }
+  ],
+  "test": "test/VTF_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the 400-helper chain mints no VTF, selling the 77,853 VTF back returns about 80,998 USDT, short of the 100,000 USDT flash loan, and the pool keeps its 59,084 USDT"
+  },
+  "fix": {
+    "contract": "0xc6548caf18e20f88cc437a52b6d388b0d54d830d",
+    "file": "VTF.sol",
+    "line": 1123,
+    "occurrence": 2,
+    "title": "Fix: the helper's clock restarts before its VTF arrives",
+    "text": "VTF._transfer calls updateUserBalance(to) before it moves the balance. Helper #0 still holds nothing, so canMint is 0, but its timer (started two days ago) is now reset to the current block anyway. The 77,853 VTF that land a moment later start accruing from now, so the two days the helper spent empty no longer count."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: flash-loan 100,000 USDT",
+      "text": "run() borrows 100,000 USDT from the DODO pool, exactly as in the vulnerable run. The 400 helpers were deployed and their timers set two days earlier, while they held no VTF."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "occurrence": 2,
+      "title": "Hand the bought VTF to helper #0",
+      "text": "The buy returned 77,853 VTF. The exploit transfers all of it to helper #0, the first of the 400 pre-seeded addresses."
+    },
+    {
+      "contract": "0xc6548caf18e20f88cc437a52b6d388b0d54d830d",
+      "file": "VTF.sol",
+      "line": 1123,
+      "occurrence": 2,
+      "title": "Fix: the clock restarts on receipt",
+      "text": "Inside that transfer, updateUserBalance(helper #0) runs while the helper is still empty. Nothing is minted, but userBalanceTime is set to the current block instead of being left two days in the past."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Helper #0 claims and forwards",
+      "text": "claim() calls updateUserBalance(self) and forwards its whole balance to helper #1, as before. In the vulnerable run this is where 2% was minted at every hop."
+    },
+    {
+      "contract": "0xc6548caf18e20f88cc437a52b6d388b0d54d830d",
+      "file": "VTF.sol",
+      "line": 1123,
+      "occurrence": 3,
+      "title": "Nothing to mint",
+      "text": "The helper's timer was restarted when its VTF arrived, so zero seconds have passed and getUserCanMint is 0. Every one of the 400 hops goes the same way: the chain hands back exactly the 77,853 VTF that went in."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Sell the VTF back",
+      "text": "The exploit sells its 77,853 VTF. After the buy and sell taxes this returns about 80,998 USDT, where the inflated balance fetched 158,419 USDT in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "occurrence": 2,
+      "title": "The loan cannot be repaid",
+      "text": "Repaying 100,000 USDT fails with BEP20: transfer amount exceeds balance. The whole transaction reverts: no VTF minted, and the VTF/USDT pool keeps its 59,084 USDT."
+    }
+  ]
+}

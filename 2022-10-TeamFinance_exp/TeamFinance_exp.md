@@ -366,6 +366,77 @@ Aggregate ≈ **$15.8M** at the time of the attack. The PoC ran with `gas: 12,91
 
 ---
 
+## Fix
+
+**Bind the migrated LP pair and amount to the deposit being migrated.** `migrate()` now requires
+`params.pair == lockedToken[_id].tokenAddress` and
+`params.liquidityToMigrate == lockedToken[_id].tokenAmount` before it approves anything to the
+V3Migrator. Nothing else changes: same storage layout, same external interface, same owner and
+unlock-time checks.
+
+```diff
+         require(block.timestamp < lockedERC20.unlockTime, "Unlock time already reached");
+         require(_msgSender() == lockedERC20.withdrawalAddress, "Unauthorised sender");
+         require(!lockedERC20.withdrawn, "Already withdrawn");
++        //only this deposit's own LP, and all of it, may be migrated
++        require(params.pair == lockedERC20.tokenAddress, "Pair does not match deposit");
++        require(params.liquidityToMigrate == lockedERC20.tokenAmount, "Amount does not match deposit");
+ 
+         uint256 totalSupplyBeforeMigrate = nonfungiblePositionManager.totalSupply();
+```
+
+**Why it stops the exploit.** The exploit-time `migrate()` already checked that the caller owns
+deposit `_id` and that it is still locked; the attacker passed those checks with its own KNDX
+locks. What it never checked was that the LP being migrated belongs to that deposit. With the
+fix, the first call (`_id` = a KNDX lock, `params.pair` = FEG/WETH) reverts with
+`Pair does not match deposit` before any LP is approved or burned, and the attack transaction
+reverts with it. The locker keeps all four victim balances (15,000 FEG/WETH LP,
+17,000.04 USDC/CAW LP, 53,597,710,631,078 USDC/TSUKA LP, 253.409 KNDX/WETH LP) and the attacker
+gets 0 DAI, 0 CAW and 0 ETH. The amount check closes the next variant: without it, a small lock of
+the victim's own LP token would still authorize migrating the locker's whole balance of that
+token.
+
+**Provenance.** SlowMist's [analysis](https://slowmist.medium.com/analysis-review-of-team-finance-exploit-f439c2f63e2)
+names the cause: the migration does not check that the token being migrated is the token the
+user locked. Team Finance's response was to pause the contract; we found no published fix
+commit, and the implementation now behind the proxy (`0x6dd27f2b…`, deployed in June 2024, shipped here as
+[contracts_LockToken.sol](sources/LockToken_6dd27f/contracts_LockToken.sol)) has no `migrate()` at
+all. The two checks above are therefore our code fix of the named cause, applied to the verified
+exploit-time implementation `0x48d118c9…`. Equality rather than `<=` for the amount, because
+`migrate()` retires the whole deposit afterwards (`_removeERC20Deposit`). The owner's own choices
+(`percentageToMigrate`, `recipient`, pool price) are left as they were; after the fix they only
+affect the caller's own LP. Note that the exploit-time `migrate()` source is verified on Etherscan
+(it is the source the Playground shows), so the wrapper does not need to be reconstructed from
+the trace: it does check the caller and the unlock time, and refunds to `_msgSender()`.
+
+**Verified with Foundry.** The patched source ([patch/src/LockToken.sol](patch/src/LockToken.sol))
+is compiled with the on-chain implementation's exact compiler settings (the unpatched source
+reproduces the deployed bytecode) and etched over the exploit-time implementation behind the
+proxy ([patch/runtime/](patch/runtime/0x48d118c9185e4dbafe7f3813f8f29ec8a6248359.hex)).
+[test/TeamFinance_patch.sol](test/TeamFinance_patch.sol) runs the same locks and the same four
+`migrate()` calls against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-TeamFinance_exp --match-path test/TeamFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsLockedLP` (control, original code) | PASS: the locker's LP of all four pairs is burned; attacker ends with 6,539,633.08 DAI, 73,168,963,767,872.29 CAW and 823.83 ETH (821.2 ETH stolen plus the unspent part of its 3 ETH fee budget) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pair does not match deposit`; all four LP balances unchanged; attacker holds 0 DAI, 0 CAW, 0 ETH |
+| `test_patched_ownerMigratesOwnLockedLP` (feature still works) | PASS: a user locks 29.57 USDC/CAW LP and migrates it; the old deposit is retired, a new deposit locks V3 position 345899 for the user, the NFT is held by the locker, and the LP held for others is untouched |
+| `test_patched_smallLockCannotMigrateOthersLP` | PASS: a lock of the same USDC/CAW LP token cannot migrate the locker's whole balance (`Amount does not match deposit`) |
+
+The test clears one-byte code stubs that `anvil_state.json` holds at the three V3 pool addresses
+the attack creates; without that, `createPool()` hits a `CreateCollision` in this harness, which
+is also why the original `testExploit()` fails under `_shared/run_poc.sh`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `migrate()`. "Go to the fix" stops on the new pair check in
+`LockToken.sol`, where the first migration reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

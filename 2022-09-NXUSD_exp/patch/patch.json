@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the LP token from the reserve product, not the reserve sum",
+  "summary": "`JLPWAVAXUSDCOracle._get()` now values the USDC/WAVAX JLP token as `2·sqrt(reserveWAVAX·reserveUSDC·pAVAX·pUSDC)/totalSupply` (the fair-LP formula) instead of `(reserveWAVAX·pAVAX + reserveUSDC·pUSDC)/totalSupply`. A swap keeps the reserve product `k`, so dumping flash-loaned USDC into the pool no longer inflates the collateral price, and the 998,000 NXUSD borrow is insolvent.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/nereus-protocol/post-mortem-flash-loan-exploit-in-single-nxusd-market-343fa32f0c6",
+    "note": "Nereus's post-mortem attributes the exploit to a missed step in the JLP price calculation: the oracle priced the LP from the pool's live reserves and totalSupply, so a single flash-loan-funded swap moved it. The incident response was operational (the exploited JLP market was liquidated and paused, the bad debt covered from the treasury); no fixed oracle was published. This code fix is ours: it removes the named cause with the standard fair-LP valuation (Alpha Homora), the write-up's remediation item 1. The square root is Uniswap V2's Math.sqrt. A TWAP (the other common suggestion) would need new state and a keeper; the fair-LP formula needs neither and keeps the oracle a stateless view. Storage (none), constants and the IOracle interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf955a6694c6f5629f5ecd514094b3bd450b59000",
+      "chainId": 43114,
+      "contractName": "JLPWAVAXUSDCOracle",
+      "files": ["contracts/oracles/JLPWAVAXUSDCOracle.sol"]
+    }
+  ],
+  "test": "test/NXUSD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Cauldron: user insolvent",
+    "label": "Reverts with Cauldron: user insolvent: the 0.0453 LP is worth ~$508k at the fair price, no NXUSD is borrowed and the attacker keeps 0 USDC"
+  },
+  "fix": {
+    "contract": "0xf955a6694c6f5629f5ecd514094b3bd450b59000",
+    "file": "contracts/oracles/JLPWAVAXUSDCOracle.sol",
+    "line": 27,
+    "title": "Fix: the LP is priced from sqrt(k), which the swap cannot move",
+    "text": "The oracle now computes 2·sqrt(reserveWAVAX·reserveUSDC)·sqrt(pAVAX·pUSDC)/totalSupply. The 50.46M USDC corner swap shifts the reserves along the curve but leaves their product k almost unchanged (only the 0.3% fee grows it), so the price stays near the real ~$11.2M per LP instead of jumping to ~$30.58M."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: flash-loan 51,000,000 USDC",
+      "text": "run() borrows 51M USDC from Aave exactly as in the vulnerable run; executeOperation() performs the attack and must repay in the same transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Mint a sliver of USDC/WAVAX LP",
+      "text": "buyWAVAXAndAddLP() swaps 280k USDC to WAVAX and adds liquidity, minting the 0.0453 LP the attacker will post as collateral. At the fair price this LP is worth about $508k."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Corner swap: dump the rest of the USDC into the pool",
+      "text": "The attacker still swaps ~50.46M USDC into the Trader Joe pair. The USDC reserve balloons, but the WAVAX reserve shrinks to match, so the product of the reserves stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "updateExchangeRate() asks the oracle",
+      "text": "CauldronV2 caches whatever its oracle returns, as before. The oracle is now the patched one."
+    },
+    {
+      "contract": "0xf955a6694c6f5629f5ecd514094b3bd450b59000",
+      "file": "contracts/oracles/JLPWAVAXUSDCOracle.sol",
+      "line": 27,
+      "title": "Fix: the price comes from sqrt(k), not the reserve sum",
+      "text": "2·sqrt(reserveWAVAX·reserveUSDC·pAVAX·pUSDC)/totalSupply ignores where on the curve the pool sits. The cached rate stays at roughly the honest ~$11.2M per LP instead of the manipulated ~$30.58M."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "cook() reverts: Cauldron: user insolvent",
+      "text": "The batch tries to borrow 998,000 NXUSD against 0.0453 LP. At the fair price that collateral supports at most 75% of ~$508k (~$381k), so the solvency check fails, the whole flash-loan transaction reverts and the Cauldron lends nothing."
+    }
+  ]
+}

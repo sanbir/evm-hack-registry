@@ -1,0 +1,19 @@
+--- a/test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol
++++ b/test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol
+@@ -85,11 +85,11 @@
+         uint256 fluxPerVe = IMockVeALCX(veALCX).fluxPerVeALCX();
+         uint256 fluxMul = IMockVeALCX(veALCX).fluxMultiplier();
+ 
+-        // @> VULN: unnecessary "/ veMax" immediately followed by "* veMax" —
+-        // integer division truncates (bpt * veMul) before scaling back up,
+-        // silently discarding the remainder as dust every single claim.
+-        claimableFlux = (((bpt * veMul) / veMax) * veMax * (fluxPerVe + BPS)) / BPS / fluxMul;
+-        // FIX: claimableFlux = (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul;
++        // FIX: the redundant "/ veMax" and "* veMax" are removed, so no
++        // remainder of (bpt * veMul) % veMax is truncated away; the only
++        // rounding left is the final division, as in the real-number formula.
++        claimableFlux = (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul;
++        // (veMax cancels out of the formula; it is no longer used here.)
+     }
+ 
+     function nftClaim(uint256 _tokenId) external {

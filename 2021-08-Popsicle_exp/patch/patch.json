@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Sync both holders' reward debt before PLP shares are transferred",
+  "summary": "SorbettoFragola now overrides `_beforeTokenTransfer` to run `_updateFeesReward(from)` and `_updateFeesReward(to)` before PLP moves between holders, and `_updateFeesReward` writes `userInfo[account]` instead of `userInfo[msg.sender]`. A fresh recipient's reward debt starts at the current `tokenPerShareStored` instead of 0, so bounced shares earn no phantom fees.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/popsicle-rekt",
+    "note": "The post-mortems (rekt.news, citing Popsicle's and PeckShield's write-ups) name the cause: fee accounting is not updated when PLP moves between addresses, so each receiving contract claims the same fees again. Popsicle did not patch SorbettoFragola; it retired the vaults and moved to PopsicleV3Optimizer, which compounds fees and has no per-user fee ledger. The code fix here is ours: it is the write-up's Remediation (transfer hook + userInfo[account]), applied to the verified SorbettoFragola source of both USDC/WETH vaults the Playground attacks."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0xd63b340f6e9cccf0c997c83c8d036fa53b113546", "chainId": 1, "contractName": "SorbettoFragola", "files": ["SorbettoFragola.sol"] },
+    { "kind": "etch", "address": "0x6f3f35a268b3af45331471eabf3f9881b601f5aa", "chainId": 1, "contractName": "SorbettoFragola", "files": ["SorbettoFragola.sol"] }
+  ],
+  "test": "test/Popsicle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeERC20: low-level call failed",
+    "label": "Reverts when Aave pulls back the flash loan: the bounced shares earned no fees, so the attacker cannot pay the premium and both vaults keep their liquidity"
+  },
+  "fix": {
+    "contract": "0xd63b340f6e9cccf0c997c83c8d036fa53b113546",
+    "file": "SorbettoFragola.sol",
+    "line": 2825,
+    "occurrence": 1,
+    "title": "Fix: the transfer syncs the recipient's reward debt",
+    "text": "The new `_beforeTokenTransfer` hook runs `_updateFeesReward(to)` before the PLP balance moves. It sets `receiver1`'s `token0PerSharePaid` / `token1PerSharePaid` to the current `tokenPerShareStored` while its balance is still 0, so the recipient is credited nothing for fees earned before it held the shares. `_updateFeesReward` now writes `userInfo[account]`, so this lands on the recipient's ledger and not on the sender's."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: flash-loan USDC + WETH from Aave V2",
+      "text": "run() borrows 30M USDC and 13,000 WETH from Aave V2, exactly as in the vulnerable run. Loan plus a 0.09% premium must be repaid at the end of the same call."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Deposit to mint PLP",
+      "text": "The attacker deposits into the first USDC/WETH vault and gets PLP shares. Minting does not go through the new hook's sync (deposit() already ran updateVault)."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Bounce the shares to a fresh receiver",
+      "text": "transfer(receiver1, bal), the step that used to leave receiver1's reward debt at 0. In the patched vault this transfer goes through the new hook."
+    },
+    {
+      "contract": "0xd63b340f6e9cccf0c997c83c8d036fa53b113546",
+      "file": "SorbettoFragola.sol",
+      "line": 2825,
+      "occurrence": 1,
+      "title": "Fix: the recipient's ledger is synced first",
+      "text": "_updateFeesReward(receiver1) runs while receiver1 still holds 0 PLP: its rewards stay 0 and its reward debt is set to the current tokenPerShareStored."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "occurrence": 2,
+      "title": "collectFees(0,0) from receiver1 now credits nothing",
+      "text": "_fee0Earned computes balance x (tokenPerShareStored - token0PerSharePaid), and the two are now equal. The same happens for receiver2, so the bounce no longer multiplies the fee claim."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The harvest has nothing to claim",
+      "text": "After withdrawing its own deposit, the attacker asks receiver2 to collect the vault's whole idle balance. receiver2 is owed nothing, so collectFees reverts with A0R and the helper swallows the failure. No liquidity is burned."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Outcome: the flash loan cannot be repaid",
+      "text": "The attacker only has its own deposits back, less than loan plus premium. Aave's pull of the repayment fails, the whole transaction reverts, and both vaults keep their Uniswap V3 liquidity and idle USDC."
+    }
+  ]
+}

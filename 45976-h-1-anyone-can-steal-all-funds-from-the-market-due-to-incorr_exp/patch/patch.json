@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the price gap of every pending intent to the health check",
+  "summary": "`validate` now sums `amount * (oraclePrice - price)` over every intent still pending on the account and adds that to collateral, next to the new intent's own gap. The same 40 can no longer back three -20 intents: the third one sees 40 - 40 - 20 = -20 and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/553",
+    "note": "Perennial's fix (PR 553, \"Use pending priceOverride in margin check\"): Market._loadUpdateContext sums priceAdjustment over the account's pending guarantees (latestId + 1 to currentId) at the latest oracle price, and InvariantLib.validate adds that sum to collateral alongside the new guarantee's adjustment. It matches panprog's recommended mitigation. In this model the pending guarantees are the entries of intents[], so validate loops over them, adding the gap where the account is the taker and subtracting it where it is the maker (the counterparty side of a guarantee). No new state; layout and interface unchanged. The PoC's MarketFixed keeps a stored pendingPnl counter instead; the patch follows the shipped recompute-on-check approach."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol",
+      "patched": "patch/src/test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr.sol"
+    }
+  ],
+  "test": "test/45976-h-1-anyone-can-steal-all-funds-from-the-market-due-to-incorr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "health",
+    "label": "Reverts with health: the third intent is refused, nothing is withdrawn and the market keeps the LP's 60 CASH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 74,
+    "occurrence": 7,
+    "title": "Fix: the third intent fails the summed health check",
+    "text": "validate now adds the two pending -20 gaps to the taker's 40 before the new one: 40 - 40 - 20 = -20. require(health >= 0) fails with health, and the revert unwinds the whole run: the deposit, both earlier submits and the planned settle and withdraw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same attack: the taker deposits 40 collateral",
+      "text": "run() starts as before. The LP already holds 60 in the market; the attacker controls both the taker and the maker."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "One intent at 120 still looks healthy",
+      "text": "Nothing is pending yet, so the patched check is the same as before: 40 + 1 * (100 - 120) = 20."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The first intent is accepted",
+      "text": "Health is 20. The intent is pushed and is now pending on the taker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 15,
+      "title": "The second intent now counts the first",
+      "text": "pendingAdjustment is -20 from the first intent. Health is 40 - 20 - 20 = 0, which is still allowed: the taker can afford exactly two."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The third intent is submitted on the same 40",
+      "text": "In the vulnerable run this call passed with health 20. Now validate sees both pending intents."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "occurrence": 7,
+      "title": "Fix: health is -20 and the submit reverts",
+      "text": "40 - 40 - 20 = -20 fails require(health >= 0). The whole run reverts: nothing is settled, the maker withdraws nothing and the market keeps the LP's 60."
+    }
+  ]
+}

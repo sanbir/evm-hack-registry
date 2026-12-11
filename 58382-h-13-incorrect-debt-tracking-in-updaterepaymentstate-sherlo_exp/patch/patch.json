@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the borrowed-asset flag only when no cross-chain row and no same-chain principal remain",
+  "summary": "After a full cross-chain repay, `updateRepaymentState` now removes the borrowed asset only if the repaid row was the last cross-chain row and `sameChainDebt(borrower)` is 0. The 250 of same-chain principal keeps the flag set, so the collateral check still sees the debt and releases nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/672",
+    "note": "Sherlock issue 672 recommends reading userCrossChainCollaterals.length before removeCrossChainCollateral. The audited code (and this PoC) already reads it from a memory snapshot taken before the removal, so that recommendation changes nothing here. The sponsor marked the issue Will Fix and Sherlock links fix commit tenfinance/Lend-V2@98220010, but that repository is private (404), so the shipped change could not be checked. The patch adds the missing condition the write-up's Remediation names: the borrowed asset is cleared only when no same-chain principal remains either. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol",
+      "patched": "patch/src/test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol"
+    }
+  ],
+  "test": "test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "books say zero",
+    "label": "Reverts with books say zero: tracked debt stays 250, no collateral is released, the borrower gets 0 USD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 110,
+    "title": "Fix: same-chain principal keeps the borrowed asset listed",
+    "text": "The snapshot length is still 1, but sameChainDebt(borrower) is 250, not 0. The condition is false, so removeUserBorrowedAsset is not called and the borrowed-asset flag stays set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Same run: one cross-chain borrow and 250 of same-chain debt",
+      "text": "run() seeds the position as before: cross-chain principal 100, same-chain debt 250, 250 of collateral, asset listed."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The 100 cross-chain debt is repaid in full",
+      "text": "repayAmountFinal equals borrowedAmount, so the cleanup branch runs and the cross-chain row is removed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 110,
+      "title": "Fix: same-chain principal keeps the flag",
+      "text": "The snapshot length is 1, but sameChainDebt(borrower) is 250. The condition is false and the borrowed asset stays listed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 114,
+      "title": "Tracked debt is 250",
+      "text": "The flag is still set, so tracked debt follows the same-chain balance: 250, equal to the fair debt."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "The collateral check sees the listed asset",
+      "text": "releaseIfUnlisted finds the borrowed asset listed and pays out nothing. The 250 of collateral stays in the book."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The zero-debt books never appear",
+      "text": "The run requires tracked debt of 0. It is 250, so require(tracked == 0) reverts with books say zero and the whole run is rolled back: the borrower holds 0 USD."
+    }
+  ]
+}

@@ -301,6 +301,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject zero-quantity buys in the marketplace.** `TreasureMarketplace.buyItem` now requires
+`_quantity > 0` before anything moves, and `_quantity == 1` when the item is an ERC721. These are
+the two buy-path checks from the fix Treasure committed on 3 March 2022, right after the exploit
+([commit cf27ad4, "fix 0 quantity bug"](https://github.com/TreasureProject/treasure-marketplace-contracts/commit/cf27ad491276b0a833d229949e3237b5e13506f2)),
+copied verbatim into the verified marketplace. Nothing else changes: same storage layout, same
+interface, and the router `TreasureMarketplaceBuyer` is untouched.
+
+```diff
+         Listing memory listedItem = listings[_nftAddress][_tokenId][_owner];
++        require(_quantity > 0, "Nothing to buy");
+         require(listedItem.quantity >= _quantity, "not enough quantity");
+ 
+         // Transfer NFT to buyer
+         if (IERC165(_nftAddress).supportsInterface(INTERFACE_ID_ERC721)) {
++            require(_quantity == 1, "Cannot buy multiple ERC721");
+             IERC721(_nftAddress).safeTransferFrom(_owner, _msgSender(), _tokenId);
+         } else {
+```
+
+**Why it stops the exploit.** The attack passes `_quantity = 0`, so the router pulls
+`6969e18 * 0 = 0` MAGIC and forwards the zero quantity to `marketplace.buyItem`. That call now
+reverts with `Nothing to buy` before the ERC721 transfer. The revert unwinds the router call, so
+SmolBrain #3557 stays with its seller and the listing is unchanged (quantity 1 at 6,969 MAGIC).
+The router keeps computing `totalPrice` from the caller's `_quantity`, but every quantity it can
+forward is now one the marketplace charges in full for: an ERC721 can only be bought with
+`_quantity == 1`, at the full listing price.
+
+**Provenance.** Treasure's commit cf27ad4 also rewrote the marketplace (upgradeable, pausable,
+router merged into `buyItem`, price oracle removed). The patch adopts only its two quantity checks
+in `buyItem`; the rest of that commit is a redesign, not part of this bug's fix. The real fix
+lives in the inner marketplace, not in the router where the zero-payment arithmetic happens: the
+marketplace is the contract that moves the NFT, and it now refuses to move it for a zero quantity
+no matter who calls it.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/TreasureMarketplace.sol](patch/src/contracts/TreasureMarketplace.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live
+`TreasureMarketplace` at the fork block
+([patch/runtime/](patch/runtime/0x2e3b85f85628301a0bce300dee3a6b04195a15ee.hex)).
+[test/TreasureDAO_patch.sol](test/TreasureDAO_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-03-TreasureDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_zeroQuantityBuyStealsNft` (control, original code) | PASS: #3557 moves to the attack contract, seller receives 0 MAGIC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Nothing to buy`; #3557 stays with `0x52B24…0e165`, attacker holds 0 SmolBrains, listing unchanged |
+| `test_patched_honestBuyPaysFullPrice` (marketplace still works) | PASS: a quantity-1 buy through the router delivers #3557; seller gets 6,620.55 MAGIC, fee recipient 348.45 MAGIC, listing consumed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed marketplace. "Go to the fix" stops on the `_quantity > 0` check that
+now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

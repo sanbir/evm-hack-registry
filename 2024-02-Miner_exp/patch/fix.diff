@@ -1,0 +1,11 @@
+--- a/ERC_X.sol
++++ b/ERC_X.sol
+@@ -1947,7 +1947,7 @@
+         unchecked {
+             // Overflow not possible: value <= fromBalance <= totalSupply.
+             _balances[from] = fromBalance - value;
+-
++            toBalance = _balances[to]; // re-read after the debit: when from == to, never credit a stale balance
+             // Overflow not possible: balance + value is at most totalSupply, which we know fits into a uint256.
+             _balances[to] = toBalance + value;
+         }

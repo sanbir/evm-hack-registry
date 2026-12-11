@@ -1,0 +1,29 @@
+--- a/test/30559-h-01-anyone-can-update-the-address-of-the-router-in-the-dcnt.sol
++++ b/test/30559-h-01-anyone-can-update-the-address-of-the-router-in-the-dcnt.sol
+@@ -51,18 +51,23 @@
+     mapping(address => uint256) public balanceOf;
+     mapping(address => mapping(address => uint256)) public allowance;
+     address public router;
++    address public owner = msg.sender; // FIX: the deployer, standing in for the Ownable owner OFTV2 inherits
+ 
+     modifier onlyRouter() {
+         require(msg.sender == router);
+         _;
+     }
+ 
++    modifier onlyOwner() {
++        require(msg.sender == owner, "Ownable: caller is not the owner");
++        _;
++    }
++
+     /**
+      * @param _router the decentEthRouter associated with this eth
+      */
+-    function setRouter(address _router) public {
+-        router = _router; // @> VULN: no access control — anyone can become the router and mint/burn
+-        // FIX: onlyOwner modifier on setRouter
++    function setRouter(address _router) public onlyOwner {
++        router = _router; // FIX: onlyOwner, as Decent shipped in decent-bridge 8f9e3a6
+     }
+ 
+     function mint(address _to, uint256 _amount) public onlyRouter {

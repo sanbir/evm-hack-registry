@@ -1,0 +1,11 @@
+--- a/test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol
++++ b/test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol
+@@ -80,7 +80,7 @@
+         uint256 liquidatorShare = amount - protocolSeizeShare;
+         collateral.transfer(liquidator, liquidatorShare);
+         seizedForLiquidator = liquidatorShare;
+-        _send(amount, LIQUIDATION_SUCCESS, repayAmount); // @> VULN: success payload reuses the seize amount. FIX: send repayAmount.
++        _send(repayAmount, LIQUIDATION_SUCCESS, repayAmount); // FIX: the success payload carries the repay, not the seize
+     }
+ 
+     function _handleLiquidationSuccess(uint256 amount) internal {

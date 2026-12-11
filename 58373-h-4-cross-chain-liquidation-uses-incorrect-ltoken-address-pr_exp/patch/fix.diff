@@ -1,0 +1,28 @@
+--- a/test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol
++++ b/test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol
+@@ -25,9 +25,10 @@
+ 
+ contract LendStorage {
+     mapping(address => address) public lTokenToUnderlying;
+-
++    mapping(address => address) public underlyingTolToken; // FIX: reverse map, as LEND's LendStorage keeps
+     function setUnderlying(address lToken, address underlying) external {
+         lTokenToUnderlying[lToken] = underlying;
++        underlyingTolToken[underlying] = lToken; // FIX
+     }
+ }
+ 
+@@ -90,10 +91,10 @@
+     }
+ 
+     function _handleLiquidationSuccess(Payload memory payload) private {
+-        address underlying = lendStorage.lTokenToUnderlying(payload.destlToken); // @> VULN: destlToken is the Chain A lToken, which Chain B does not map
+-        // FIX: look up Chain B's lToken from payload.srcToken and match srcEid/currentEid
++        address lToken = lendStorage.underlyingTolToken(payload.srcToken); // FIX: Chain B's lToken for the borrowed asset
++        // FIX: match the borrow on payload.srcToken and Chain B's lToken, never the Chain A destlToken
+         (bool found,) = findCrossChainCollateral(
+-            payload.sender, underlying, currentEid, 0, payload.destlToken, payload.srcToken
++            payload.sender, payload.srcToken, currentEid, 0, lToken, payload.srcToken
+         ); // S5
+         if (!found) return;
+         debt[payload.sender] = 0;

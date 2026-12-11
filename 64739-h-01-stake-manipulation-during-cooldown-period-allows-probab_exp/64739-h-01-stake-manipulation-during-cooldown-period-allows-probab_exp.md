@@ -85,6 +85,66 @@ The attacker wins **100 PRIZE** that roll 50 would have given to the victim. The
 
 Reject stake increases once `cooldown` is true. Freeze the stakes that the roll is measured against.
 
+## Fix
+
+**Freeze both stakes once the cooldown flag is set.** `join` and `joinDuringCooldown` now revert
+`frozen` once `cooldown` is true, so neither stake can change after the round has locked. Stakes
+placed before that still count in full. Nothing else changes: `spin`, the storage layout and the
+function selectors stay as they were.
+
+```diff
+     function join(address who, uint256 amount) external {
++        require(!cooldown, "frozen"); // FIX: no stake changes once the round has locked
+         if (who == attacker) {
+             stakeA += amount;
+         } else {
+@@
+-    function joinDuringCooldown(uint256 amount) external {
++    function joinDuringCooldown(uint256) external {
+         require(cooldown, "cooldown");
+-        // @> VULN: cooldown is already set and the attacker stake still grows
+-        stakeA += amount;
++        // FIX: the stakes the roll is measured against are frozen; nothing is added
++        revert("frozen");
+     }
+```
+
+**Why it stops the exploit.** The attack needs one step: raise the attacker's stake from 1 to
+1,001 after the victim's join has set `cooldown`, so that roll 50 lands in the attacker's range.
+With the fix `joinDuringCooldown(1000)` reverts `frozen`, and so would `join` for either seat. The
+revert rolls back all of `run()`: no stake is booked, `spin` never runs and the wheel keeps its
+100 PRIZE. Replayed step by step, the stake stays at 1 and roll 50 selects the victim.
+
+**Provenance.** Shieldify recommended a stake cap that limits any single player's share of the
+pool. The team marked H-01 Fixed at fixes-review commit `890fba3` of
+`xgrisha666x/revolver-contract`, but that repository is not public, so the shipped change could
+not be read. A cap only bounds the advantage; it does not stop a seated player from moving the
+odds after the round locks, which is the cause this finding is named after. The patch removes
+that cause and is our own. The PoC's model has two seats, both filled when `cooldown` starts, so
+every join during cooldown is a stake increase. In the real Wheel the cooldown is a 60-second
+gathering window; the equivalent fix there is to reject more stake from an already-seated player
+after the session activates.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol](patch/src/test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.sol);
+[test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab_patch.sol](test/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cooldown_stake_wins_the_prize` (control, original code) | PASS: the stake grows to 1,001 during cooldown, roll 50 selects the attacker and it receives 100 PRIZE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `frozen`; replaying the steps, both `joinDuringCooldown(1000)` and `join` revert `frozen`, the stake stays 1, roll 50 selects the victim and the wheel keeps 100 PRIZE |
+| `test_patched_stakesBeforeCooldownStillCount` (functionality) | PASS: a top-up to 1,001 before the second seat fills is counted, roll 50 selects that seat and it is paid 100 PRIZE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wheel. "Go to the fix" stops on the `frozen` revert in
+`joinDuringCooldown`, before any stake is added.
+
 ## Sources
 
 - [AuditVault finding 64739](https://github.com/Auditware/AuditVault/blob/main/findings/64739-h-01-stake-manipulation-during-cooldown-period-allows-probab.md)

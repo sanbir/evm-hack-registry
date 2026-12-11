@@ -1,0 +1,14 @@
+--- a/test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol
++++ b/test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol
+@@ -66,9 +66,9 @@
+         require(block.timestamp >= endTime, "Too early to finish");
+         uint256 price = priceAt(priceTimestamp);
+         if (windowed) {
+-            // @> VULN: a report up to 10 minutes after endTime is accepted
++            // FIX: only a report from endTime to 1 minute after it is accepted (Xyro's fix)
+             require(
+-                priceTimestamp - endTime <= 10 minutes || block.timestamp - priceTimestamp <= 10 minutes,
++                priceTimestamp - endTime <= 1 minutes,
+                 "Old chainlink report"
+             );
+         } else {

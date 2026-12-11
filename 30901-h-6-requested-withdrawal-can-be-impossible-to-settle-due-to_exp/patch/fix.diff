@@ -1,0 +1,70 @@
+--- a/test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol
++++ b/test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol
+@@ -177,7 +177,7 @@
+     AssetRegistry public assetRegistry;
+     DepositPool public depositPool;
+     OperatorRegistry public operatorRegistry;
+-    uint256 public sharesOwedCurrentEpoch;
++    uint256 public assetsOwedCurrentEpoch; // FIX: the epoch's claim is kept in assets, not in shares
+ 
+     constructor(address assetRegistry_, address depositPool_, address operatorRegistry_) {
+         assetRegistry = AssetRegistry(assetRegistry_);
+@@ -190,10 +190,10 @@
+     //  restaking/RioLRTCoordinator.sol:L99-116 (Rio Network)
+     // ============================================================
+     function requestWithdrawal(uint256 assetAmount) external returns (uint256 sharesOwed) {
+-        // The withdrawal is locked in as a FIXED share count, valued at the
+-        // CURRENT exchange rate, at request time.
++        // FIX: record the amount being redeemed. Its share value is no longer
++        // locked in here; rebalance() computes it at the settlement-time rate.
+         sharesOwed = assetRegistry.convertToSharesFromAsset(assetAmount);
+-        sharesOwedCurrentEpoch += sharesOwed;
++        assetsOwedCurrentEpoch += assetAmount;
+     }
+ 
+     // ============================================================
+@@ -201,22 +201,22 @@
+     //  restaking/RioLRTCoordinator.sol:L118-151 + L239-267 (Rio Network)
+     // ============================================================
+     function rebalance() external {
+-        uint256 sharesOwed = sharesOwedCurrentEpoch;
++        uint256 sharesOwed = assetRegistry.convertToSharesFromAsset(assetsOwedCurrentEpoch); // FIX: valued now
+         if (sharesOwed == 0) return;
+ 
+         (, uint256 sharesSent) = depositPool.transferMaxAssetsForShares(sharesOwed);
+         uint256 sharesRemaining = sharesOwed - sharesSent;
+ 
+         if (sharesRemaining == 0) {
+-            sharesOwedCurrentEpoch = 0;
++            assetsOwedCurrentEpoch = 0;
+             return;
+         }
+ 
+-        // @> VULN: `sharesRemaining` is the ORIGINAL sharesOwed (locked in at
+-        // the OLD exchange rate) minus whatever the deposit pool could cover
+-        // at the NEW (appreciated) rate — the two legs are valued at
+-        // DIFFERENT rates, so the difference no longer corresponds to a
+-        // share count operators can necessarily supply.
++        // FIX: `sharesOwed` is no longer the share count locked in at
++        // request time: it is computed above from the redeemed amount at the
++        // CURRENT exchange rate, the same rate the deposit pool used for
++        // `sharesSent`, so `sharesRemaining` is the real shortfall the pool
++        // could not cover.
+         // RioLRTCoordinator.sol:L252 (sharesRemaining = sharesOwed - sharesSent).
+         uint256 sharesQueued = operatorRegistry.deallocateStrategyShares(sharesRemaining);
+ 
+@@ -224,8 +224,13 @@
+         // exactly the requested share shortfall.
+         if (sharesRemaining != sharesQueued) revert INCORRECT_NUMBER_OF_SHARES_QUEUED();
+ 
+-        sharesOwedCurrentEpoch = 0;
++        assetsOwedCurrentEpoch = 0;
+     }
++
++    /// @notice Share value of the current epoch's withdrawals at the CURRENT rate.
++    function sharesOwedCurrentEpoch() external view returns (uint256) {
++        return assetRegistry.convertToSharesFromAsset(assetsOwedCurrentEpoch);
++    }
+ }
+ 
+ /// @notice Orchestrator. Deploys the reduced Rio stack, has Alice deposit

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a withdraw in the same block as the last deposit",
+  "summary": "`withdraw()` now always requires `block.timestamp > depositTs[msg.sender]`, the deposit-timestamp check Sperax shipped; before, the check only ran when the `sameBlockGuard` flag was on, and the Exploit builds the Farm with it off. A flash-loaned deposit can no longer be withdrawn in its own block, so the loan cannot be repaid and the inflated `weight` snapshot is rolled back with the whole run.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Sperax/Demeter-Protocol/commit/e1359d81959883d4485f09e48e28afa970627d89",
+    "note": "Quantstamp recommended a deposit timestamp in the Deposit struct and refusing withdrawals in the same block. Sperax shipped exactly that in Demeter-Protocol commit e1359d8 (Audit Fixes: QS-3): depositTs is set in deposit()/increaseDeposit() and _validateNotRecentDeposit reverts WithdrawTooSoon when depositTs == block.timestamp in withdraw()/decreaseDeposit(). The PoC's Farm already records depositTs on every deposit; the patch makes the existing check unconditional in withdraw() (the PoC has no decreaseDeposit). It keeps the PoC's revert string instead of the WithdrawTooSoon custom error; the condition is equivalent because depositTs is never in the future. Layout, constructor and interface are unchanged; the sameBlockGuard immutable is now unused."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59251-reward-inflation-through-a-flash-loan-quantstamp-sperax-fa.sol",
+      "patched": "patch/src/test/59251-reward-inflation-through-a-flash-loan-quantstamp-sperax-fa.sol"
+    }
+  ],
+  "test": "test/59251-reward-inflation-through-a-flash-loan-quantstamp-sperax-fa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same-block deposit+withdraw",
+    "label": "Reverts with same-block deposit+withdraw: the flash loan is never repaid, the run unwinds and the attacker gets 0 RWD instead of 1,000,001"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 132,
+    "title": "Fix: the same-block withdraw reverts",
+    "text": "withdraw() now always checks block.timestamp > depositTs[msg.sender]. The flash-loaned deposit set depositTs to this block's timestamp a moment ago, so the check fails with same-block deposit+withdraw. The revert propagates through onFlashLoan and flashLoan, so the loan is never repaid and the whole run, including the 1,000,001 weight snapshot, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Same attack: the attacker stakes its 1 FARM",
+      "text": "run() starts exactly as before. The honest staker and the attacker each deposit 1 FARM, so each has a weight of 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "Flash loan of 1,000,000 FARM",
+      "text": "The attacker borrows 1,000,000 FARM from the lender; the lender calls back onFlashLoan, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "occurrence": 3,
+      "title": "The flash deposit stamps depositTs",
+      "text": "deposit(1,000,000) records depositTs = block.timestamp for the attacker. The vulnerable Farm did this too; it just never checked the value because sameBlockGuard was false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 126,
+      "occurrence": 3,
+      "title": "Weight snapshot is 1,000,001 (unchanged)",
+      "text": "_calibrate still snapshots the flash-inflated balance: weight = 1,000,001. The fix does not touch calibration; it stops the borrowed tokens from leaving in this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Same-block withdraw of the loan",
+      "text": "onFlashLoan calls farm.withdraw(1,000,000) to get the tokens back for repayment, in the same block as the deposit."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 132,
+      "title": "Fix: withdraw refuses the same block",
+      "text": "block.timestamp > depositTs[msg.sender] is false, so withdraw reverts with same-block deposit+withdraw. The loan cannot be repaid and the whole run reverts: the 1,000,001 weight snapshot is undone, no RWD is claimed and the Farm keeps its 2,000,002 RWD reserve."
+    }
+  ]
+}

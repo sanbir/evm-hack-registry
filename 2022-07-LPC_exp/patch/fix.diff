@@ -1,0 +1,13 @@
+--- a/LPC.sol
++++ b/LPC.sol
+@@ -1232,8 +1232,8 @@
+ 
+         totalHolders = totalHolders_;
+ 
+-        _balances[sender] = senderBalance.sub(amount);        
+-        _balances[recipient] = recipientBalance.add(recipientAmount);
++        _balances[sender] = _balances[sender].sub(amount); // FIX: debit the live balance, not a stale snapshot
++        _balances[recipient] = _balances[recipient].add(recipientAmount); // FIX: credit re-reads the slot, so a self-transfer keeps the debit
+         emit Transfer(sender, recipient, recipientAmount);
+ 
+         _afterTokenTransfer(sender, recipient, amount);

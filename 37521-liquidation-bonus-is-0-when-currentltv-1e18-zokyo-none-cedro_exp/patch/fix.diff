@@ -1,0 +1,19 @@
+--- a/test/37521-liquidation-bonus-is-0-when-currentltv-1e18-zokyo-none-cedro.sol
++++ b/test/37521-liquidation-bonus-is-0-when-currentltv-1e18-zokyo-none-cedro.sol
+@@ -43,14 +43,14 @@
+     }
+ 
+     function liquidate(uint256 currentLTV, uint256 debt, address liquidator) external virtual returns (uint256 seized) {
+-        uint256 discount;
++        uint256 discount = config.liqMaxDiscount; // FIX: at or above 1e18 LTV the max bonus applies
+         if (currentLTV < WAD) {
+             discount = 1e36 / currentLTV - 999000000000000000;
+             if (discount > config.liqMaxDiscount) {
+                 discount = config.liqMaxDiscount;
+             }
+         }
+-        // @> VULN: currentLTV >= 1e18 leaves discount at 0, so the bonus is not paid
++        // FIX: below 1e18 the formula above replaces the default, capped at liqMaxDiscount
+         lastDiscount = discount;
+         seized = debt * (WAD + discount) / WAD;
+         lastSeized = seized;

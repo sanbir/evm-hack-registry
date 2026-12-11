@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the claim before calling out to the receiver",
+  "summary": "Vesting.claim() now sets `index = 1` and `claimed = true` before it calls the receiver (Checks-Effects-Interactions). A re-entrant `claim()` from the payout callback then fails the `already claimed` check, so the vesting can only be claimed once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-03-zap-protocol-judging/issues/157",
+    "note": "Zap's response on the issue: \"Moved the updations above the transfers. Also, added a reentrancy guard\" (fix PR Lithium-Ventures/zap-contracts-labs#2, not public). The patch applies the reorder, which is also the reporter's recommended diff and removes the root cause; the additional ReentrancyGuard is defense in depth and is not needed to stop this attack."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31192-h-3-reentrancy-in-vestingsolclaim-will-allow-users-to-drain.sol",
+      "patched": "patch/src/test/31192-h-3-reentrancy-in-vestingsolclaim-will-allow-users-to-drain.sol"
+    }
+  ],
+  "test": "test/31192-h-3-reentrancy-in-vestingsolclaim-will-allow-users-to-drain_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "already claimed",
+    "label": "Reverts with \"already claimed\": the re-entrant second claim is rejected and the whole run is rolled back"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 10,
+    "occurrence": 4,
+    "title": "Fix: the re-entrant claim() is refused",
+    "text": "The patched claim() (lines 6-7) writes index = 1 and claimed = true before it calls the receiver. So when reenter() calls vesting.claim() again from inside the payout callback, require(index==0, \"already claimed\") fails and the nested call reverts. reenter() does not catch it, so the revert unwinds the outer claim() and run() too."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 9,
+      "occurrence": 1,
+      "title": "Same attack: deploy Vesting and claim",
+      "text": "run() deploys the Vesting contract and calls claim(address(this)), exactly as in the vulnerable run. index is 0, so the first claim passes the \"already claimed\" check."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "occurrence": 1,
+      "title": "The payout callback still fires",
+      "text": "Vesting calls the attacker's reenter(), the model of the native-token .call payout. In the patched claim() this happens after index = 1 and claimed = true are written."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "occurrence": 3,
+      "title": "The attacker re-enters claim()",
+      "text": "On the first callback reenter() increments calls and calls vesting.claim(address(this)) again, hoping to pass the index check a second time."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "occurrence": 4,
+      "title": "Fix: the second claim reverts",
+      "text": "index is already 1, so the nested claim() reverts with \"already claimed\". The revert bubbles out of reenter()."
+    },
+    {
+      "contract": "exploit",
+      "line": 9,
+      "occurrence": 5,
+      "title": "Outcome: nothing claimed twice",
+      "text": "The revert unwinds the outer claim() and run(): no double claim is recorded, and the Proof event with calls = 2 is never emitted."
+    }
+  ]
+}

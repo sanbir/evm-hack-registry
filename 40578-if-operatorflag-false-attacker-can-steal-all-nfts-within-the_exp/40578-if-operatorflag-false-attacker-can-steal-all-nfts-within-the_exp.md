@@ -86,6 +86,55 @@ The victim's **1000** USDC leaves with NFT **1**. Their managed position remains
 
 Keep `operatorFlag` set so rebalance requires an operator, which is the report's recommendation, and do not let the callback choose an NFT the position does not already control.
 
+## Fix
+
+**Keep the operator flag up so only operators can rebalance.** `Core` now starts with
+`operatorFlag = true`, so `rebalance` always runs the operator check. Only that line changes:
+the storage layout, the `if (operatorFlag)` gate and the interface stay as they were.
+
+```diff
+ contract Core {
+     PositionNFT public nft;
+-    bool public operatorFlag;
++    bool public operatorFlag = true; // FIX: keep the operator flag up, so rebalance needs an operator
+     uint256 public permissionlessRebalances;
+     mapping(address => bool) public isOperator;
+```
+
+**Why it stops the exploit.** The attack needs the core to send both position NFTs to the
+attacker's callback and accept the ids it returns. With the flag up, `rebalance` hits
+`require(isOperator[msg.sender], "operator")` first. The attacker's contract is not an operator, so
+`run()` reverts with `operator` before any NFT moves. The victim position still points at NFT 1,
+the core still holds it, the 1000 USDC stays in custody and the attacker redeems 0.
+
+**Provenance.** The patch takes the first part of Cantina's recommendation ("keep the operator
+flag up"; the report also asks for `nonReentrant` on `withdraw` and for rejecting empty
+`callbackParams`). Mellow's fix, [commit 736eef90](https://github.com/mellow-finance/mellow-alm-toolkit/commit/736eef90ecfa896b12b5f193e68bf95030eb475e),
+gives `withdraw` and `rebalance` the `nonReentrant` modifier but keeps the gate optional
+(`if (operatorFlag) _requireAtLeastOperator()`), so it does not keep the flag up by itself. The
+report's attack re-enters `withdraw` from an ERC777 hook during `rebalance`. This reduction has
+no reentrancy: the attacker withdraws after `rebalance` returns, so a reentrancy guard would not
+change this run. The PoC's own `CoreGuarded` control already models the flag-up gate; the patch
+applies it to `Core`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol](patch/src/test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol);
+[test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the_patch.sol](test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_swaps_the_victim_nft_out` (control, original code) | PASS: 1000 USDC redeemed, victim position now points at NFT 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `operator`; victim position keeps NFT 1, 1000 USDC still in custody, attacker has 0 |
+| `test_patched_operatorRebalanceAndWithdrawStillWork` (functionality) | PASS: a non-operator is rejected, an operator rebalances both positions, the owners withdraw and redeem 1000 and 5 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the operator check that now reverts.
+
 ## How to reproduce
 
 ```bash

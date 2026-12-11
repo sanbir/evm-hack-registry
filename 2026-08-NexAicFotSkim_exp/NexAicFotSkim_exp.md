@@ -204,6 +204,62 @@ super._transfer(from, to, amount);
 
 ---
 
+## Fix
+
+**Return after the router branch so a router transfer moves the amount once.** `NEX._transfer`
+now returns right after the fee-free `super._transfer` of the `isRouter` branch, so the final
+`super._transfer` runs only for ordinary transfers and sells. This is remediation item 1 above
+and nothing more: one added line, no storage layout change, no interface change.
+
+```diff
+         if (isRouter){
+             super._transfer(from, to, amount);
++            return;
+         } else if (isSell){
+             uint256 daoTokens = amount.mul(daoFee).div(100);
+             uint256 nodeTokens = amount.mul(nodeFee).div(100);
+```
+
+**Why it stops the exploit.** The attack depends on `pair.skim(router)` sending the excess NEX
+twice, which leaves the pair with 1 wei of NEX before `sync()`. With the fix the pair sends the
+31.74M NEX excess to the router once and keeps the 31.74M NEX it held before the donation, so
+`sync()` writes the same reserves (31.74M NEX / 83.26M AIC). The 19,354 NEX the attacker has left
+then buys only 47,579 AIC instead of almost the whole AIC side, the 43.09M AIC flash swap cannot
+be repaid, and `pancakeCall` reverts with `cannot repay flash`. The revert unwinds everything:
+the NEX/AIC pair keeps its 40.28M AIC and the attacker receives no BNB (32.36 BNB on the original
+code).
+
+**Provenance.** No public post-mortem, fix commit or patched redeploy of NEX was found; the only
+public analysis is the [TenArmorAlert post](https://x.com/TenArmorAlert/status/2084461507312857521).
+The patch is the minimal control-flow fix the root cause calls for: the router branch is meant to
+skip fees, not to send twice. With the `return` the router case stays fee-free and sends once;
+sells (6% dao fee) and plain transfers take the same path as before.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/flatten/nexus_nex.sol](patch/src/contracts/flatten/nexus_nex.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.18, optimizer 200 runs) and
+etched over the live `NEX` at the fork block
+([patch/runtime/](patch/runtime/0xae04ae29bdb7ab7eb249d3afa7bc3d37564e8cf9.hex)).
+[test/NexAicFotSkim_patch.sol](test/NexAicFotSkim_patch.sol) runs the PoC's own exploit contract
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-NexAicFotSkim_exp --match-path test/NexAicFotSkim_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gains 32.361267289208020008 BNB; the pair's AIC goes from 40,279,208.82 to 0.000000000000004589 |
+| `test_vulnerable_transferToRouterDebitsTwice` (control, original code) | PASS: a 100 NEX transfer to the router debits the sender 200 NEX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `cannot repay flash`; pair NEX and AIC (40,279,208.82) unchanged, attacker BNB unchanged |
+| `test_patched_skimToRouterSendsExcessOnce` | PASS: after a 100 NEX donation (94 NEX credited), `skim(router)` sends 94 NEX once and `sync()` leaves both reserves unchanged |
+| `test_patched_transfersAndSellStillWork` (functionality) | PASS: a 100 NEX transfer to the router moves exactly 100 NEX; a 500 NEX sell through the router pays 30 NEX to the dao wallet, 470 NEX to the pair and AIC to the seller |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `NEX`. "Go to the fix" jumps to the `return` in the router branch at
+the moment `skim(router)` sends the excess once.
+
+---
+
 ## How to reproduce
 
 ```bash

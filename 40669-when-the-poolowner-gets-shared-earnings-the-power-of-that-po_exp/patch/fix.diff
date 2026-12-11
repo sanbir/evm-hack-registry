@@ -1,0 +1,21 @@
+--- a/test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol
++++ b/test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol
+@@ -74,15 +74,17 @@
+         (sponsor, sAmount) = getSponsorPart(account_, amount);
+         if (sAmount > 0) {
+             _transfer(account_, sponsor, sAmount);
++            _reCalFs(sponsor); // FIX: the sponsor's earning changed, refresh its fs now
+         }
+         sharedA[account_] = balanceOf[account_];
+         if (sharedA[account_] > maxEarningOf[account_]) {
+             maxEarningOf[account_] = sharedA[account_];
+         }
++        _reCalFs(account_); // FIX: the payer's balance (and maybe maxEarning) changed too
+     }
+ 
+     function _transfer(address from, address to, uint256 amount) internal {
+-        // @> VULN: shared earnings change balances here and fs is not recomputed.
++        // Shared earnings change balances here; shareCommission refreshes fs for both sides.
+         balanceOf[from] -= amount;
+         balanceOf[to] += amount;
+     }

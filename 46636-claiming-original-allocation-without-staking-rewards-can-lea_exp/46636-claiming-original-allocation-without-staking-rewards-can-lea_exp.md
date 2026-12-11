@@ -79,6 +79,65 @@ The vester receives the 100 usualS principal and permanently loses the 100 USUAL
 
 Call `_updateReward(msg.sender)` at the start of `claimOriginalAllocation`, and remove the `balanceOf == 0` revert from `claimReward`, which is the patch in the Cantina report.
 
+## Fix
+
+**Checkpoint rewards before the vested allocation leaves the staking balance.**
+`claimOriginalAllocation` calls `_updateReward(msg.sender)` right after its authorization check,
+while the vested usualS still counts as staked, and `claimReward` no longer reverts when
+`balanceOf` is 0. Nothing else changes: the storage layout and the external interface are as
+before.
+
+```diff
+     function claimOriginalAllocation() external {
+         if (originalAllocation[msg.sender] == 0) revert NotAuthorized();
++        _updateReward(msg.sender); // FIX: snapshot the accrued reward while the vested balance still counts
+         uint256 amount = _available(msg.sender);
+         if (amount == 0) revert AlreadyClaimed();
+         originalClaimed[msg.sender] += amount;
+         balanceOf[msg.sender] -= amount;
+         totalSupply -= amount;
+-        // @> VULN: staking balance is cleared here with no _updateReward, so the accrued reward is never snapshotted
+         require(usualS.transfer(msg.sender, amount), "usualS");
+     }
+ 
+     function claimReward() external returns (uint256) {
+-        if (balanceOf[msg.sender] == 0) revert InsufficientUsualSAllocation();
++        // FIX: no zero-balance revert, so rewards snapshotted before the balance was cleared stay claimable
+         _updateReward(msg.sender);
+```
+
+**Why it stops the exploit.** The loss comes from clearing the 100 usualS staking balance before
+`earned()` is written to `rewards[user]`. With the fix, `_updateReward` stores the 100 USUAL first,
+so `earned()` is still 100 after the balance is 0, and `claimReward` (no longer blocked by the
+balance check) pays it. The run's check that the reward was wiped (`require(earnedAfter == 0)`)
+reverts with `wiped`, so the run is rolled back and no USUAL is left in UsualSP. Replaying the
+same calls as the vester pays out 100 USUAL and 100 usualS and leaves UsualSP empty.
+
+**Provenance.** Both changes are Cantina's recommendation (Usual phase 2 review, October 2024).
+Usual answered that it was fixed in commit `b84ef3f2`, with `removeOriginalAllocation`, which this
+PoC does not model, fixed in `c2af66ad`. Usual's contracts repository is not public, so the shipped
+diff could not be checked; the patch follows the report's sample code and places the call where
+it does.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46636-claiming-original-allocation-without-staking-rewards-can-lea.sol](patch/src/test/46636-claiming-original-allocation-without-staking-rewards-can-lea.sol);
+[test/46636-claiming-original-allocation-without-staking-rewards-can-lea_patch.sol](test/46636-claiming-original-allocation-without-staking-rewards-can-lea_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claim_allocation_first_locks_rewards` (control, original code) | PASS: 100 USUAL owed, `claimReward` reverts, 100 USUAL stuck in UsualSP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `wiped`; the same calls as the vester pay 100 USUAL, 0 left in UsualSP |
+| `test_patched_bothClaimOrdersPayOnce` (functionality) | PASS: reward-first and vest-first both pay 100 USUAL and 100 usualS once; a second claim pays 0; `AlreadyClaimed` and `NotAuthorized` still hold |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed UsualSP. "Go to the fix" stops on the `_updateReward` call that
+snapshots the 100 USUAL before the vest is paid out.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,39 @@
+--- a/contracts/LaunchpadFactoryAuto.sol
++++ b/contracts/LaunchpadFactoryAuto.sol
+@@ -120,8 +120,8 @@
+ 
+         positionIdOf[token] = IPositionManager(POSITION_MANAGER).nextTokenId();
+         bytes[] memory calls = new bytes[](2);
+-        calls[0] = initCalldata;
+-        calls[1] = modifyCalldata;
++        calls[0] = _checkedInit(initCalldata);
++        calls[1] = _checkedMint(modifyCalldata);
+         IPositionManager(POSITION_MANAGER).multicall(calls);
+ 
+         if (sb.totalPayIn > 0) _seedBuys(token, p.pairedStock, sb);
+@@ -241,6 +241,25 @@
+         IUniversalRouter(UNIVERSAL_ROUTER).execute(hex"10", inputs, block.timestamp + 300);
+     }
+ 
++    // The factory owns every launch's LP NFT, so it must never run caller-chosen PositionManager
++    // calls as itself. launch() only needs initializePool and a MINT_POSITION + SETTLE_PAIR plan.
++    bytes4 private constant INITIALIZE_POOL = 0xf7020405; // initializePool(PoolKey,uint160)
++    bytes private constant MINT_AND_SETTLE = hex"020d";   // MINT_POSITION, SETTLE_PAIR
++
++    function _checkedInit(bytes calldata data) internal pure returns (bytes memory) {
++        require(data.length >= 4 && bytes4(data[:4]) == INITIALIZE_POOL, "init: not initializePool");
++        return data;
++    }
++
++    function _checkedMint(bytes calldata data) internal pure returns (bytes memory) {
++        require(data.length >= 4 && bytes4(data[:4]) == IPositionManager.modifyLiquidities.selector, "modify: not modifyLiquidities");
++        (bytes memory unlockData, uint256 deadline) = abi.decode(data[4:], (bytes, uint256));
++        (bytes memory actions, bytes[] memory params) = abi.decode(unlockData, (bytes, bytes[]));
++        require(keccak256(actions) == keccak256(MINT_AND_SETTLE), "modify: not mint+settle");
++        // Re-encode with the factory's own action plan; only the mint/settle params come from the caller.
++        return abi.encodeCall(IPositionManager.modifyLiquidities, (abi.encode(MINT_AND_SETTLE, params), deadline));
++    }
++
+     function launchesCount() external view returns (uint256) {
+         return launches.length;
+     }

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the token admin in removeAddrFromBlacklist",
+  "summary": "`removeAddrFromBlacklist` now requires `msg.sender == ADMIN`, the owner check Zokyo recommended by analogy with the module's other mutating functions. Passing the current list no longer authorizes a removal, so the blacklisted holder's call reverts and its 1,000 HYDRO stays frozen.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-04-23-Hydro.md",
+    "note": "Zokyo recommended taking the Owner object as an argument and checking that its owner field equals the transaction sender, as the module's other mutating functions do. The report marks the item Invalid and links no fix; no public Hydro source or fix commit was found (GitHub code search for remove_addr_from_blacklist returns only copies of the report). The patch applies the recommendation. In this PoC the Exploit deploys HydroToken, so the token's constructor-set `owner` is the blacklisted holder itself and a plain `msg.sender == owner` check would not stop it (the write-up's 'the caller is not the owner' is inaccurate for the model); the HydroToken constructor takes no owner argument. The patched token therefore pins the admin as a constant (ADMIN, standing for the holder of Hydro's Owner object), on a previously blank line. A constant takes no storage slot; the constructor, storage layout, external interface and line numbers are unchanged. The file's HydroTokenFixed control contract is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35502-anyone-could-remove-anyone-from-the-blacklist-zokyo-none-hyd.sol",
+      "patched": "patch/src/test/35502-anyone-could-remove-anyone-from-the-blacklist-zokyo-none-hyd.sol"
+    }
+  ],
+  "test": "test/35502-anyone-could-remove-anyone-from-the-blacklist-zokyo-none-hyd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner",
+    "label": "Reverts with owner: the holder stays on the DenyList and its 1,000 HYDRO does not move"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 36,
+    "title": "Fix: only the admin may remove an address from the DenyList",
+    "text": "removeAddrFromBlacklist now requires msg.sender == ADMIN before it touches the DenyList. The caller here is the blacklisted holder, not the admin, so the call reverts with owner. denylist[holder] stays true and the 1,000 HYDRO cannot be transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same attack: the holder is on the DenyList",
+      "text": "run() starts exactly as before. 1,000 HYDRO was minted to this address and then blacklisted, so transfer reverts while the flag is set."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Pass the current list and this address",
+      "text": "The holder calls removeAddrFromBlacklist with the one-address list and its own address, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "The list check still passes",
+      "text": "The loop finds the holder's address in the list it passed, so require(found) holds. On the original code this was the only check before the flag was cleared."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 36,
+      "title": "Fix: the admin check rejects the holder",
+      "text": "require(msg.sender == ADMIN) fails: the caller is the blacklisted holder. The call reverts with owner before denylist[who] is written, so the holder stays denied and its 1,000 HYDRO stays where it is."
+    }
+  ]
+}

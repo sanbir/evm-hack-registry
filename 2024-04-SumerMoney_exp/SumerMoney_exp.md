@@ -394,6 +394,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Repay the borrow before refunding the overpayment, and cap the refund call at 5300 gas.**
+`repayBorrowBehalf()` runs `repayBorrowBehalfInternal()` first and only then refunds
+`received - borrows`, through a call that forwards 5300 gas. Nothing else changes: same storage
+layout, same interface, same full-repay semantics. This is the shape of the fix Sumer shipped in
+its redeployed `CEther` implementation
+([`0x12330179…c0459d` on Basescan](https://basescan.org/address/0x12330179cf1168ff6aac765a8beaaf7ed8c0459d#code)).
+
+```diff
+   function repayBorrowBehalf(address borrower) external payable {
+     uint256 received = msg.value;
+     uint256 borrows = CEther(payable(this)).borrowBalanceCurrent(borrower);
++    (uint256 err, ) = repayBorrowBehalfInternal(borrower, borrows);
++    requireNoError(err, 'repayBorrowBehalf failed');
+     if (received > borrows) {
+       // payable(msg.sender).transfer(received - borrows);
+-      (bool success, ) = msg.sender.call{value: received - borrows}('');
++      (bool success, ) = msg.sender.call{gas: 5300, value: received - borrows}('');
+       require(success, 'Address: unable to send value, recipient may have reverted');
+     }
+-    (uint256 err, ) = repayBorrowBehalfInternal(borrower, borrows);
+-    requireNoError(err, 'repayBorrowBehalf failed');
+   }
+```
+
+**Why it stops the exploit.** The attack needs the 1-wei refund to reach the Helper while sdrETH
+counts the just-returned ~150.36 ETH both as cash and as an outstanding borrow, which doubles the
+exchange rate. With the fix the Helper's debt is already cleared and `totalBorrows` reduced when the
+refund goes out, so the rate the callback sees is the honest 1.000000141 (the patch test's
+`attack()` reads it before running out of gas; see its `-vvvv` trace) instead of 2.000000282. The 5300-gas stipend closes the window a second way:
+`attack()` is entered but runs out of gas before its first borrow, so nothing is borrowed from
+sdrcbETH or sdrUSDC and the 150 ETH deposit is not redeemed. In the PoC the Helper then claims the
+hard-coded agreement #311, which no longer exists, and the whole flash loan reverts with
+`Not beneficiary`; the markets keep all their USDC and cbETH.
+
+**Provenance.** Sumer's current `CEther` implementation behind the sdrETH proxy (read from its
+EIP-1967 slot; verified source on Basescan) has
+`repayBorrowBehalfInternal(borrower, msg.value)` first, then
+`msg.sender.call{gas: 5300, value: msg.value - actualRepay}('')`. Its newer `CToken` caps a repay
+at the debt and returns the amount actually repaid; the vulnerable `CToken` does not (a repay above
+the debt underflows), so the patch keeps the old `borrows` argument and adopts only the reorder and
+the gas stipend. The redeploy also renamed the revert string to `'refund failed'`; the patch keeps
+the original one. This matches Remediation item 1 above, plus the stipend.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/CToken/CEther.sol](patch/src/contracts/CToken/CEther.sol)) is compiled with
+the on-chain implementation's exact settings (solc 0.8.19, via-IR, 200 runs) and etched over the
+`CEther` implementation the sdrETH proxy delegates to
+([patch/runtime/](patch/runtime/0x23811c17bac40500decd5fb92d4feb972ae1e607.hex)).
+[test/SumerMoney_patch.sol](test/SumerMoney_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-SumerMoney_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsMarkets` (control, original code) | PASS: rate inside the refund callback 2.000000282; attacker takes 310,570.845597 USDC + 10.877097943908610977 cbETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Not beneficiary`; sdrUSDC, sdrcbETH and sdrETH balances unchanged, attacker holds 0 USDC / 0 cbETH |
+| `test_patched_callbackCannotReenter` (same attack, agreement ids lined up so the run completes) | PASS: `attack()` never takes effect, the Helper's ETH debt is 0, attacker gets 0 USDC / 0 cbETH; its 150 ETH deposit is still worth 150 ETH at rate 1.000000141 |
+| `test_patched_repayBorrowBehalfRefundsOverpayment` (functionality) | PASS: Bob repays Alice's 1 ETH debt sending 2 ETH; her debt is 0 and Bob pays exactly 1 ETH net |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `repayBorrowBehalf()`. "Go to the fix" jumps to the refund call that
+now goes out after the repay with 5300 gas.
+
+---
+
 ## How to reproduce
 
 ```bash

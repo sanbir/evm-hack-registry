@@ -71,6 +71,77 @@ Lenders are short 11 on this position. The books show no remaining debt, so the 
 
 Fetch the current index inside `burn`, add `balanceIncrease` only when it is the interest the user still owes, and `_burn` the `rayDiv` of the amount actually paid. A full repayment must pass the current `balanceOf`, not the principal from an earlier index.
 
+## Fix
+
+**Burn the repayment in scaled units at the current usage index.** `burn` reads the pool's
+normalized debt once, uses it for the interest check, the stored user index and the conversion
+`amount.rayDiv(borrowIndex)`, and passes that scaled amount to `_burn`. The no-op
+`amount = amount` is gone. The storage layout and the external interface are unchanged (the
+`index` argument is still accepted but no longer used).
+
+```diff
+         uint256 userBalance = balanceOf(from);
+         uint256 balanceIncrease = 0;
+-        if (_indexOf[from] != 0 && _indexOf[from] < index) {
+-            uint256 borrowIndex = LendingPool(reservePool).getNormalizedDebt();
+-            balanceIncrease = userBalance.rayMul(borrowIndex) - userBalance.rayMul(_indexOf[from]); // @> VULN: this interest is computed and then discarded
+-            amount = amount;
++        uint256 borrowIndex = LendingPool(reservePool).getNormalizedDebt(); // FIX: the current index, the one balanceOf uses
++        if (_indexOf[from] != 0 && _indexOf[from] < borrowIndex) {
++            balanceIncrease = userBalance.rayMul(borrowIndex) - userBalance.rayMul(_indexOf[from]); // reported only
++            // FIX: amount is not adjusted: userBalance already includes the accrued interest
+         }
+ 
+-        _indexOf[from] = uint128(index);
++        _indexOf[from] = uint128(borrowIndex);
+ 
+         if (amount > userBalance) {
+             amount = userBalance;
+         }
+ 
+-        uint256 amountScaled = amount.rayDiv(index);
++        uint256 amountScaled = amount.rayDiv(borrowIndex); // FIX: repayment converted to scaled units at the current index
+ 
+         if (amountScaled == 0) revert("InvalidAmount");
+ 
+-        _burn(from, amount); // burns the unscaled repayment, not amountScaled
++        _burn(from, amountScaled); // FIX: burn scaled units, so the interest above the repayment stays owed
+         return (amount, totalSupply(), amountScaled, balanceIncrease);
+```
+
+**Why it stops the exploit.** The harm is `_burn` subtracting the raw 110 from a scaled balance
+of 110, which zeroes a 121 debt. With the fix the 110 repayment becomes 110 / 1.1 = 100 scaled
+units; the scaled balance goes from 110 to 10, and `balanceOf` still shows 11 owed. The run's
+check `require(debtAfter == 0, "debt not forgiven")` reverts, so the whole run is rolled back.
+Replaying the same steps without that check leaves exactly 11 of debt after the 110 repayment.
+
+**Provenance.** The finding's recommendation: read the usage index inside `burn`, scale with it,
+and burn `amountScaled`. Its sample diff also burns `amount + balanceIncrease` and keeps writing
+the removed `index` parameter. `balanceOf` already includes the accrued interest, so adding
+`balanceIncrease` would charge it twice; the patch takes only the scaling part and stores the
+index it used. No fix commit for this finding was found; RAAC's later code (the
+[Guardian contest snapshot](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/main/contracts/core/tokens/DebtToken.sol))
+replaced this `DebtToken` with per-position debt accounting.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol](patch/src/test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol);
+[test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod_patch.sol](test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_forgives_accrued_interest` (control, original code) | PASS: debt 121, 110 paid, debt left 0, borrower keeps 11 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `debt not forgiven`; replayed, 100 scaled units are burned and 11 of debt remains |
+| `test_patched_repaymentsSettleAtCurrentIndex` (functionality) | PASS: 20 of 50 repaid at index 1.0 leaves 30; at 1.1 a 121 debt minus 55 leaves 66; an overpayment is capped at 66 and clears the position |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops in `_burn`, where 100 scaled units are
+subtracted instead of the raw 110.
+
 ## How to reproduce
 
 ```bash

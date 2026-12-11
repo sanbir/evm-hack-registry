@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let SwapImpl.initialize() run only once",
+  "summary": "`initialize()` now reverts with `AlreadyInitialized()` once it has run, using an `initialized` flag appended after the existing state. The deployment-time call still configures the proxy; an attacker's second call can no longer swap in a malicious `permit2`, so the proxy never approves it for its WETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/WishWish-security-review_2025-11-04.md",
+    "note": "Pashov Audit Group recommended making initialize() revert once it has run, following WishWishToken.init(), which reverts with AlreadyInitialized() when owner() is already set and initializes the owner at the end. The report marks C-01 Resolved at fixes-review commit 58b0c86 of Sofamon/wishwish-contracts, but that repository is not public, so the shipped code could not be checked. This PoC's SwapImpl has no owner, so the patch adds a dedicated `initialized` flag that plays the role of the owner slot in the recommended pattern."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63937-c-01-anyone-can-re-initialize-the-swapproxy-pashov-audit-gro.sol",
+      "patched": "patch/src/test/63937-c-01-anyone-can-re-initialize-the-swapproxy-pashov-audit-gro.sol"
+    }
+  ],
+  "test": "test/63937-c-01-anyone-can-re-initialize-the-swapproxy-pashov-audit-gro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AlreadyInitialized()",
+    "label": "Reverts with AlreadyInitialized(): the malicious permit2 gets no allowance and no WETH is drained (0 of 100)"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 73,
+    "occurrence": 2,
+    "title": "Fix: the second initialize() reverts",
+    "text": "The deployment-time call set `initialized`. When the attacker calls `initialize()` again with its own router and permit2, the guard sees the flag and reverts with `AlreadyInitialized()` before any state is written or any approval is granted. The revert unwinds `run()` as a whole, so nothing is drained."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: the proxy is initialized honestly",
+      "text": "run() starts exactly as before: the deployment-time `initialize()` sets the honest router and permit2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "The first call sets the once-flag",
+      "text": "`initialized` is still false on the first call, so the guard passes and the call marks the proxy as initialized before configuring it."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Royalties arrive in the proxy",
+      "text": "100 WETH of royalties are minted to the proxy, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The attacker re-initializes",
+      "text": "The attacker calls `initialize()` again with itself as router and its malicious contract as permit2, the same call that handed over the WETH before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 2,
+      "title": "Fix: AlreadyInitialized()",
+      "text": "The flag is set, so the call reverts before writing the new permit2 or approving it. The malicious permit2 has no allowance, `drain` never runs and the proxy's 100 WETH stay put."
+    }
+  ]
+}

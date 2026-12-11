@@ -1,0 +1,47 @@
+--- a/test/35205-h-03-function-distribute-lacks-access-control-allowing-anyon.sol
++++ b/test/35205-h-03-function-distribute-lacks-access-control-allowing-anyon.sol
+@@ -127,10 +127,16 @@
+     }
+ }
+ 
+-/// @notice Reduced LiquidationDistributor. distribute() has NO access control.
++/// @notice Reduced LiquidationDistributor. distribute() is restricted to the liquidator.
+ contract LiquidationDistributor {
+     LoanManagerRegistry public immutable registry;
++    address public owner;
++    address public getLiquidator; // FIX: the only contract allowed to call distribute()
+ 
++    error InvalidCallerError();
++    error LiquidatorCannotBeUpdatedError();
++    event LiquidatorSet(address liquidator);
++
+     struct Tranche {
+         address lender;
+         uint256 loanId;
+@@ -147,11 +153,24 @@
+ 
+     constructor(LoanManagerRegistry _registry) {
+         registry = _registry;
++        owner = msg.sender;
+     }
+ 
+-    /// @notice @> VULN: no access control — anyone can call with a crafted loan.
+-    ///         FIX: only allow Loan contracts to call distribute().
++    function setLiquidator(address _liquidator) external {
++        require(msg.sender == owner, "UNAUTHORIZED");
++        if (_liquidator == address(0)) {
++            revert LiquidatorCannotBeUpdatedError();
++        }
++        getLiquidator = _liquidator;
++
++        emit LiquidatorSet(_liquidator);
++    }
++
++    /// @notice FIX: only the owner-set liquidator can call distribute().
+     function distribute(address originator, Loan memory loan, uint256 amount) external {
++        if (msg.sender != getLiquidator) {
++            revert InvalidCallerError();
++        }
+         // Pull "settlement" funds (attacker-chosen token) from the caller.
+         MockERC20 token = MockERC20(loan.principalAddress);
+         token.transferFrom(msg.sender, address(this), amount);

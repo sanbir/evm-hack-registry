@@ -1,0 +1,21 @@
+--- a/test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol
++++ b/test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol
+@@ -55,13 +55,13 @@
+     }
+ 
+     function _checkAndSaveWL(bytes calldata extraData) internal returns (uint256) {
+-        (uint256 approvedPurchaseAmount, bytes32 hash, bytes memory signature) =
++        (uint256 approvedPurchaseAmount, bytes32 code, bytes memory signature) =
+             abi.decode(extraData, (uint256, bytes32, bytes));
+-        if (_usedCodes[hash]) revert InvalidCode();
+-        // @> VULN: the signer is checked, but the hash is not bound to msg.sender
++        if (_usedCodes[code]) revert InvalidCode();
++        bytes32 hash = keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code)); // FIX: digest bound to the caller
+         if (_recover(hash, signature) != authorizedWLSigner) revert InvalidSignature();
+-        // FIX: recompute hash as keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code))
+-        _usedCodes[hash] = true;
++        // FIX: the contract builds the digest itself; the code, not a caller-supplied hash, is spent
++        _usedCodes[code] = true;
+         return approvedPurchaseAmount;
+     }
+ 

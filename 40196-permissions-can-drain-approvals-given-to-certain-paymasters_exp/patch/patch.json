@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the paymaster allowlist in validation, before the paymaster is called",
+  "summary": "`validateUserOp` now reverts `DisabledPaymaster` when the user operation's paymaster is not in `isPaymasterEnabled`, and `beforeCalls` no longer carries that check. EntryPoint validates the account before it calls the paymaster, so a non-allowlisted ERC-20 paymaster is rejected before it can pull the wallet's approval.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Coinbase-Session-Keys-Spearbit-Security-Review-September-2024.pdf",
+    "note": "Spearbit recommended moving the paymaster allowlist check into the validation phase (finding 40196). Coinbase shipped a different fix, PR 53 (https://github.com/coinbase/smart-wallet-permissions/pull/53): the cosigner became immutable, its signature is checked in validation, the on-chain isPaymasterEnabled allowlist was removed, and the cosigner refuses to sign user operations whose paymaster is not on an off-chain allowlist that excludes ERC-20 paymasters. That fix moves the paymaster decision off-chain, and this synthetic model has no cosignature to check, so the patch applies the audit's recommendation: the same isPaymasterEnabled check, run in validateUserOp. In the real contract, reading that unkeyed mapping during validation breaks the ERC-4337 storage rules; Spearbit suggested carrying the allowed paymaster in the Permission struct instead. The synthetic EntryPoint does not enforce those rules."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol",
+      "patched": "patch/src/test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol"
+    }
+  ],
+  "test": "test/40196-permissions-can-drain-approvals-given-to-certain-paymasters_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DisabledPaymaster(0xE3a787A4E4d21C593625713f44F859D64D7ccfCE)",
+    "label": "Reverts with DisabledPaymaster in validation: the wallet keeps its 1,000 USDC, the paymaster gets 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 80,
+    "title": "Fix: validation rejects the non-allowlisted paymaster",
+    "text": "validateUserOp now reads isPaymasterEnabled for the user operation's paymaster. The charging paymaster is not enabled, so validation reverts DisabledPaymaster before EntryPoint reaches validatePaymasterUserOp. No transferFrom runs, and the revert unwinds the whole user operation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Same attack: the wallet approves the charging paymaster for 1,000 USDC",
+      "text": "The account's pre-approval to an ERC-20 paymaster, outside the permission system, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "A different paymaster is the one on the allowlist",
+      "text": "setPaymasterEnabled marks only the allowlisted paymaster. The charging paymaster stays disabled."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The permission submits the user operation",
+      "text": "handleOp is called with the charging paymaster and a 1,000 USDC charge, the same call as before."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 120,
+      "title": "EntryPoint validates the account first",
+      "text": "validateUserOp runs before the paymaster is called. In the vulnerable code it returned success without reading the allowlist."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "Fix: the allowlist check now runs in validation",
+      "text": "isPaymasterEnabled for the charging paymaster is false, so validateUserOp reverts DisabledPaymaster. validatePaymasterUserOp is never called: the wallet keeps its 1,000 USDC and the paymaster gets nothing."
+    }
+  ]
+}

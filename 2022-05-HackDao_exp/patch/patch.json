@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the sell fee out of the amount, never from the sender's remaining balance",
+  "summary": "`_transfer` no longer charges an extra 12% fee on top of `amount` when the recipient is `uniswapV2Pair`; every taxed transfer now credits `amount - fee` and debits the sender exactly `amount`. A Pancake pair that `skim()`s its excess to the HackDao/USDT pair can then no longer lose reserve tokens it never sent, so `sync()` has nothing to collapse.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/hackerdao-incident-analysis",
+    "note": "CertiK's incident analysis names the cause: the token charges an extra fee during the transfer when the recipient is the Hackerdao-USDT pool, and the attacker used skim() so the Hackerdao-WBNB pool paid out more than it sent, cutting its reserve (BlockSec's tweet, cited by the PoC, describes the same skim abuse). No fixed token was deployed and no code fix was published; the code change is ours: the sell branch's extra debit is removed and the fee is taken out of `amount` as the default branch already does. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x94e06c77b02ade8341489ab9a23451f68c13ec1c",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/HackDao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the final sell returns less WBNB than the 1,900 WBNB flash loan, so the repayment fails; the HackDao/WBNB pair keeps its WBNB"
+  },
+  "fix": {
+    "contract": "0x94e06c77b02ade8341489ab9a23451f68c13ec1c",
+    "file": "Token.sol",
+    "line": 489,
+    "occurrence": 5,
+    "title": "Fix: the skim to the USDT pair costs the WBNB pair only what it sends",
+    "text": "Pair1.skim(Pair2) sends the WBNB pair's 7,952.49 HackDao excess to the token's uniswapV2Pair. The original token treated this as a sell and took a further 12% (954.3 HackDao) from the WBNB pair's remaining balance, pushing it to 112.08, below its 1,066.38 reserve. Now the fee comes out of the amount: the USDT pair is credited 88% and the WBNB pair is debited exactly 7,952.49, so its balance stays at its 1,066.38 reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: flash-borrow 1,900 WBNB from DODO",
+      "text": "run() approves the router and flash-borrows 1,900 WBNB from the DODO pool, exactly as in the vulnerable run. The corner buy that follows is unchanged: the attacker gets ~9,036.92 HackDao and the WBNB pair's reserve0 drops to ~1,066.38."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Re-inject the HackDao into the WBNB pair",
+      "text": "The attacker sends all its HackDao back to the WBNB pair, which is credited 88%. The pair now holds ~9,018.87 HackDao against a reserve of ~1,066.38, an excess of ~7,952.49."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "skim() the excess to the USDT pair",
+      "text": "Pair1.skim(Pair2) transfers the ~7,952.49 excess to the HackDao/USDT pair, the token's uniswapV2Pair. In the vulnerable run this 'sell' cost the WBNB pair an extra 12% on top."
+    },
+    {
+      "contract": "0x94e06c77b02ade8341489ab9a23451f68c13ec1c",
+      "file": "Token.sol",
+      "line": 489,
+      "occurrence": 5,
+      "title": "Fix: no extra fee from the sending pair",
+      "text": "The patched _transfer takes the 12% fee out of the amount: the USDT pair receives ~6,998.19 and the WBNB pair loses exactly the ~7,952.49 it sent. Its HackDao balance stays at its ~1,066.38 reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "sync() has nothing to collapse",
+      "text": "Pair1.sync() sets reserve0 to the live balance, which now equals the old reserve (~1,066.38). In the vulnerable run this call dropped reserve0 to ~112.08."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "The final sell pays about 1,786.66 WBNB",
+      "text": "The USDT pair skims ~6,998.19 HackDao back (the WBNB pair is credited 88%, ~6,158.41). Priced against the intact ~1,066.38 reserve, the sell returns ~1,786.66 WBNB, less than the 1,900 WBNB the attacker spent on the buy."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Repaying the flash loan reverts",
+      "text": "WBNB.transfer(dodo, 1,900 WBNB) fails: the attacker holds only ~1,786.66 WBNB. The revert unwinds the whole transaction, so the WBNB pair keeps its 196.81 WBNB."
+    }
+  ]
+}

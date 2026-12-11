@@ -86,6 +86,66 @@ The stability cut does not bind. The user keeps a 1090 earning cap instead of 90
 
 Call `earningWithdraw` before reading and reducing `maxEarning`, which is the patch Goat applied. The subtraction then uses the post-commission value and is not overwritten by it.
 
+## Fix
+
+**Withdraw the earning before reducing maxEarning in earningReinvest.** `earningWithdraw` moves
+from after the `if (isEth_)` block to before it, so the cap is read and cut only after withdraw's
+`shareCommission` has run. That is the only change: the storage layout, the interface and the cut
+formula are as before.
+
+```diff
+     ) external {
+         address account = msg.sender;
++        // FIX: withdraw (and its shareCommission write of maxEarning) runs before the reduction.
++        earningWithdraw(isEth_, amount_, payable(address(this)), 0);
+         if (isEth_) {
+             uint256 realDuration = duration_;
+             if (realDuration > maxDuration) {
+                 realDuration = maxDuration;
+             }
+             uint256 maxEarning = earning.maxEarningOf(account);
+             maxEarning -= amount_ * realDuration / maxDuration;
+             earning.updateMaxEarning(account, maxEarning);
+         }
+-        // @> VULN: withdraw runs after the reduction, and shareCommission writes maxEarning back up.
+-        earningWithdraw(isEth_, amount_, payable(address(this)), 0);
+         _stake();
+     }
+```
+
+**Why it stops the exploit.** The cut was lost because withdraw ran last: `shareCommission` raised
+`sharedA` to 1090 and the `sharedA > maxEarning` branch wrote the cap back from 0 to 1090. With the
+fix that write happens first (cap 1000 → 1090), and the cut of 1000 is then taken from 1090, so the
+stored `maxEarning` is 90. The run's check that the cap was overwritten to 1090
+(`require(brokenCap == 1090)`) reverts with `reduction did not stick` and the run is rolled back.
+The same seed and reinvest, done directly against the patched `Goat`, leave `sharedA` at 1090 and
+`maxEarning` at 90.
+
+**Provenance.** The Cantina competition report (finding by cccz,
+[report](https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf)) recommends moving
+`earningWithdraw` above the reduction, and Goat answered that the fix has been applied. No public
+fix commit was found (the public mirror of the audited repository holds only the audited
+snapshot), so the patch is the recommendation applied to this PoC's `Goat.earningReinvest`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol](patch/src/test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol);
+[test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin_patch.sol](test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_user_earns_above_the_reduced_cap` (control, original code) | PASS: credited earning 1090, stored `maxEarning` 1090, reduced cap 90 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reduction did not stick`; replayed directly, `sharedA` 1090 and `maxEarning` 90 |
+| `test_patched_reinvestCutsCapByDurationShare` (functionality) | PASS: half duration stores 1090 - 500 = 590, a duration above the maximum is clamped to 90 (same as the fixed-order control), the non-ETH path keeps 1090 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `earningReinvest`. "Go to the fix" stops on `updateMaxEarning`, which
+now stores the reduced cap of 90 after the commission.
+
 ## How to reproduce
 
 ```bash

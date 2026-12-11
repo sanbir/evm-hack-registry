@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop re-copying stored token ids into the same-block checkpoint",
+  "summary": "When `moveToken` reuses the checkpoint already written in this block, it no longer appends the list's stored ids onto that same list. It adds only the moved `tokenId`, and an id already in the list is not stored again, so token 7 is counted once and the claim pays 100, not 200.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov H-04 recommends adjusting _moveAllDelegates/_moveTokenDelegates for the case where the operation runs in the same block, without sample code; the report records no fix commit and no KittenSwap response. Velodrome v1 (the fork parent, velodrome-finance/v1 VotingEscrow.sol) still has the bug, and Velodrome v2 replaced token-list delegation entirely, so there is no upstream code fix to adopt. The patch implements the recommendation in the PoC's model: in the reused same-block checkpoint the destination list already holds the previous ids, so the copy is dropped and only the moved id is appended, once (in the real code the srcRep != dstRep guard keeps an id from moving to the delegatee that already has it). The PoC's VotingEscrowFixed control instead reverts any second same-block write, which would also block an honest second delegation in the same block; the patch keeps that working. Storage layout is unchanged; the self-call helper appendDuplicate(dst, bound) becomes appendToken(dst, bound, tokenId)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol",
+      "patched": "patch/src/test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol"
+    }
+  ],
+  "test": "test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "voting power is not 2",
+    "label": "Reverts with voting power is not 2: token 7 is stored once, power is 1, and the run (with its 100 claim) is rolled back, so the escrow keeps all 200"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: token 7 is already in the list, so nothing is appended",
+    "text": "The second move reuses this block's checkpoint, as before. appendToken no longer copies tokenAt[dst][0] into the next slot: it adds only the moved id, and finds token 7 already stored at index 0, so it returns. The list stays [7] and votes() stays 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: fund 200 of vote rewards",
+      "text": "run() starts as before. The escrow holds 200, two votes at 100 each. One real vote should pay 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Delegate token 7",
+      "text": "The first move opens a checkpoint at this timestamp and stores token 7 once (unchanged)."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Move again in the same block",
+      "text": "The second move still finds the checkpoint stamped with this block and reuses it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: no copy, and token 7 is not stored twice",
+      "text": "appendToken checks the list for the moved id. Token 7 is already at index 0, so it returns without writing. The list stays [7]."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Voting power reads as 1",
+      "text": "votes() is the list length: 1. The claim on the next line pays 1 x 100 = 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The duplicate never appears",
+      "text": "The run requires power == 2. It is 1, so it reverts with voting power is not 2 and everything is rolled back: the voter holds 0 and the escrow keeps all 200."
+    }
+  ]
+}

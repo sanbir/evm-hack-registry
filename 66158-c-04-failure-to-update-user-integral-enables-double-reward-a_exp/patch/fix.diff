@@ -1,0 +1,12 @@
+--- a/test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol
++++ b/test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol
+@@ -81,8 +81,8 @@
+             RewardData storage rd = rewardData[token];
+             uint256 pending = _calculatePendingRewards(token, msg.sender);
+             if (pending > 0) {
+-                // @> VULN: credits the full pending amount and never writes userData.integral, so the same gap is paid again on claim
+                 rewards[token][msg.sender] += pending;
++                userRewardData[token][msg.sender].integral = rd.rewardPerTokenStored; // FIX: close the checkpoint claimRewards reads
+                 userRewardData[token][msg.sender].lastUpdate = block.timestamp;
+                 userRewardPerTokenPaid[token][msg.sender] = rd.rewardPerTokenStored;
+             }

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the deposit and redeem fee as amount * BP / (BP + FEE)",
+  "summary": "`previewDeposit` and `previewRedeem` now divide the gross amount by `(BP + FEE)` (Astrolab's `revSubBp`) instead of taking `FEE` bps off it (`subBp`). They become the exact inverses of `previewMint` and `previewWithdraw`, so deposit(110) mints 100 shares and redeem(110) pays 100 assets: the fee is 10, as on mint and withdraw, not 11.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/abstract/As4626.sol#L469-L514",
+    "note": "Pashov's recommendation (convertToShares(amount) * base / (base + fee), and the same for previewRedeem) is what Astrolab shipped in the fixes review commit f34c311: previewDeposit and previewRedeem call AsMaths.revSubBp = mulDiv(amount, BP_BASIS, BP_BASIS + basisPoints). That commit also adds receiver/owner-based fee exemption and rounding flags to convertTo*; those belong to other findings and are left out. The PoC's vault has a constant 1:1 price and fee, so the fix is the same formula written inline."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58102-h-05-fee-calculation-mismatch-in-mint-deposit-redeem-and-wit.sol",
+      "patched": "patch/src/test/58102-h-05-fee-calculation-mismatch-in-mint-deposit-redeem-and-wit.sol"
+    }
+  ],
+  "test": "test/58102-h-05-fee-calculation-mismatch-in-mint-deposit-redeem-and-wit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit mints 99",
+    "label": "Reverts with deposit mints 99: the deposit of 110 mints the fair 100 shares, so the run's check for the short 99 fails and nothing is redeemed short"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 86,
+    "occurrence": 1,
+    "title": "Fix: the deposit fee is taken from inside the gross amount",
+    "text": "The deposit's share count is now 110 * 10000 / 11000 = 100. The 110 paid already includes the 10 percent fee, so the depositor gets 100 shares and the vault keeps 10, the same fee mint(100) charges. The vulnerable subBp gave 99 and kept 11. After the fix previewDeposit (line 80) and previewRedeem compute the same expression, and the via-IR compiler runs both through this one line, so the deposit stops here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same run: mint of 100 costs 110",
+      "text": "run() starts as before. previewMint is unchanged: 100 * 11000 / 10000 = 110, a 10 asset fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Deposit 110 assets",
+      "text": "The second account pays 110 into the vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "occurrence": 1,
+      "title": "Fix: deposit mints 100, not 99",
+      "text": "previewDeposit now returns 110 * 10000 / 11000 = 100 shares (the compiler shares this line with previewRedeem's identical formula). The fee is 10, the same as on mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Redeem 110 shares",
+      "text": "The shareholder burns 110 shares, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "occurrence": 2,
+      "title": "Redeem pays 100, not 99",
+      "text": "previewRedeem returns 110 * 10000 / 11000 = 100 assets. The exit fee is 10, the same as withdraw(100) charges, not 11."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The short deposit never happens",
+      "text": "The run requires the deposit to have minted the short 99. It got 100, so require reverts with deposit mints 99 and the whole run is rolled back: no one is overcharged."
+    }
+  ]
+}

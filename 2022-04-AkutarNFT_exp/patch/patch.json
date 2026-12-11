@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "AkuAuction is verified and the Playground bundle has its source, but the Playground replay cannot reach the code the fix changes. A replay runs at one block timestamp, so the recorded attack is only the reverting contract's bid() while the auction is live; the harm happens later, after expiresAt, in processRefunds() and claimProjectFunds(), which the replay never executes. The fix is in those two functions (bid() is unchanged), so in Patched mode the recorded bid would run exactly as before and no \"Go to the fix\" locator could resolve (scripts/_verify-poc.mjs --patch requires one). The forge test covers the full sequence instead: patch/build-runtime.py checks that patch/verified/AkuAuction.sol recompiles to the deployed runtime (solc 0.8.13, optimizer 200 runs; every code byte, only the CBOR metadata hash differs), compiles patch/src/AkuAuction.sol with the same settings, carries the four immutables over, and writes patch/runtime/<AkuAuction>.hex, which test/AkutarNFT_patch.sol etches.",
+  "title": "Credit refunds for bidders to withdraw, and gate the project's claim on the bidder index",
+  "summary": "`processRefunds()` no longer sends ETH: it records each bidder's refund in `pendingRefunds` and bidders pull it with a new `withdrawRefund()`, so a bidder contract that reverts on receiving ETH can no longer revert the whole batch. `claimProjectFunds()` now compares `refundProgress` with `bidIndex` (both bidder indexes, instead of the NFT count `totalBids`) and leaves the unwithdrawn refunds in the contract.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/calvwang9/akutars-auction-post-mortem",
+    "note": "Akutar never shipped a fixed auction: the 11,539 ETH stayed locked in the deployed contract and there is no fix commit or redeploy. The code fix is ours, built from the post-mortems: calvwang9's post-mortem recommends pull payments for refunds (or not reverting on a failed push) and gives the corrected check `require(refundProgress >= bidIndex, \"Refunds not yet processed\")`; BlockSec (https://blocksec.com/blog/how-akutar-nft-loses-34-m-usd) names the same two bugs, says the claim check should compare refundProgress with the bid index, and lists 'a function that allows a user to get the refund by himself' among its fixes. BlockSec's other options (only EOAs may bid, pay in WETH) were not taken: an EOA-only check breaks smart-contract wallets and, since EIP-7702, an EOA can carry code that reverts on receipt; pull payments remove the DoS for every kind of bidder. The new state (`pendingRefunds`, `totalPendingRefunds`) is declared after `akuNFTs`, the last existing variable, so the storage layout is unchanged; `claimProjectFunds()` sends `balance - totalPendingRefunds` so the owner's sweep cannot take refunds bidders have not withdrawn yet. bid(), _bid() and emergencyWithdraw() are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf42c318dbfbaab0eee040279c6a2588fa01a961d",
+      "chainId": 1,
+      "contractName": "AkuAuction",
+      "files": [
+        "AkuAuction.sol"
+      ],
+      "verifiedSource": "https://etherscan.io/address/0xF42c318dbfBaab0EEE040279C6a2588Fa01a961d#code",
+      "original": "patch/verified/AkuAuction.sol",
+      "runtimeBuilder": "patch/build-runtime.py",
+      "compiler": "solc 0.8.13, optimizer enabled, 200 runs, default EVM version"
+    }
+  ],
+  "test": "test/AkutarNFT_patch.sol"
+}

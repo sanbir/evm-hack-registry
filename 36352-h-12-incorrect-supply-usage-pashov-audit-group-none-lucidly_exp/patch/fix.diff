@@ -1,0 +1,22 @@
+--- a/test/36352-h-12-incorrect-supply-usage-pashov-audit-group-none-lucidly.sol
++++ b/test/36352-h-12-incorrect-supply-usage-pashov-audit-group-none-lucidly.sol
+@@ -100,7 +100,8 @@
+ 
+     function removeLiquidity(uint256 lpAmount, address receiver) external virtual returns (uint256) {
+         uint256 _numTokens = numTokens;
+-        uint256 _prevSupply = lp.totalSupply();
++        uint256 _prevSupply = supply; // FIX: the invariant supply, not the circulating LP
++        supply = _prevSupply - lpAmount; // FIX: update the invariant supply first, as yETH does
+         lp.burn(msg.sender, lpAmount);
+         uint256 _virtualBalanceProd = PRECISION;
+         for (uint256 i; i < _numTokens; ++i) {
+@@ -110,8 +111,7 @@
+             uint256 vb = prev - dvb;
+             virtualBalances[i] = vb;
+             if (i == 0) paid0 = dvb;
+-            // @> VULN: totalSupply() after the burn, not the invariant supply
+-            uint256 _ts = lp.totalSupply();
++            uint256 _ts = supply; // FIX: the product reads the updated invariant supply
+             uint256 _base = FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_ts, __weight), vb);
+             uint256 _pow = _powDown(_base, FixedPointMathLib.rawMul(__weight, _numTokens));
+             _virtualBalanceProd = FixedPointMathLib.rawDiv(

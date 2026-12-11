@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price LP redemptions off the internal quote reserve, not the live quote balance",
+  "summary": "`removeLiquidity` sized the quote-token payout from `IERC20(quoteToken).balanceOf(address(this))` while subtracting it from `internalBalances.quoteTokenReserveQty`. It now uses the internal quote reserve, like every other quote-side path (the quote token never rebases), so USDC.e transferred straight into the pool is never paid out and the internal quote reserve can no longer be clamped to ~0.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/liqtags/crypto-rekts/blob/main/rekts/ElasticSwap.md",
+    "note": "Incident summaries (the crypto-rekts entry citing BlockSec's and SolidityScan's analyses; the kismp123/DeFi-Security-Incident write-up) name the cause: addLiquidity accounts with the internal reserves while removeLiquidity prices off the live pool balance. No protocol fix commit or patched redeploy was found (the ElasticSwap GitHub org is gone; the Quillaudits/SolidityScan posts were not reachable). The code fix is ours: the one line in removeLiquidity that reads the quote token's live balance now reads internalBalances.quoteTokenReserveQty. The base token keeps its balanceOf read, which is the AMM's intended rebase handling."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4ae1da57f2d6b2e9a23d07e264aa2b3bbcaed19a",
+      "chainId": 43114,
+      "contractName": "Exchange",
+      "files": ["src/contracts/Exchange.sol"]
+    }
+  ],
+  "test": "test/ElasticSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": the internal quote reserve stays at ~196,885 USDC.e, the exploit swap would need 19.7M USDC.e, and the pool keeps all its TIC and USDC.e"
+  },
+  "fix": {
+    "contract": "0x4ae1da57f2d6b2e9a23d07e264aa2b3bbcaed19a",
+    "file": "src/contracts/Exchange.sol",
+    "line": 194,
+    "title": "Fix: redemptions read the internal quote reserve",
+    "text": "removeLiquidity now takes the quote reserve from internalBalances.quoteTokenReserveQty (393,770.26 USDC.e) instead of the live balance (787,540.53 USDC.e after the attacker's donation). The attacker's half of the LP gets back 196,885.13 USDC.e, not 393,770.26; the donated 393,770.26 USDC.e stays in the pool and the internal quote reserve stays at 196,885.13 USDC.e instead of being clamped to 2 wei."
+  },
+  "story": [
+    { "contract": "exploit", "line": 76, "title": "Flash-borrow 51,112 TIC", "text": "run() starts the same attack: a flash swap of 51,112 TIC from the TIC/WAVAX pair." },
+    { "contract": "exploit", "line": 82, "title": "Nested flash-borrow 766,685 USDC.e", "text": "Inside the TIC callback the exploit flash-borrows 766,685 USDC.e from the Joe pair; the manipulation runs in this inner callback." },
+    { "contract": "exploit", "line": 94, "title": "Mirror the pool into LP tokens", "text": "addLiquidity deposits the pool's own balances (41,532.65 TIC + 196,885.13 USDC.e) and mints the attacker half of the LP supply, as before." },
+    { "contract": "exploit", "line": 95, "title": "Donate 393,770.26 USDC.e", "text": "The exploit transfers 393,770.26 USDC.e straight into the Exchange, so the live USDC.e balance is now twice the internal quote reserve." },
+    { "contract": "0x4ae1da57f2d6b2e9a23d07e264aa2b3bbcaed19a", "file": "src/contracts/Exchange.sol", "line": 194, "title": "The fix: redemption ignores the donation", "text": "removeLiquidity prices the quote payout off the internal reserve. The attacker gets back 196,885.13 USDC.e (its deposit), the donation stays in the pool, and the internal quote reserve stays at 196,885.13 USDC.e instead of 2 wei." },
+    { "contract": "exploit", "line": 100, "title": "The drain swap cannot be paid for", "text": "The exploit sizes its swap as 100x the internal quote reserve: 19,688,513.15 USDC.e instead of 200 wei. Pulling that much USDC.e from the attacker fails with \"ERC20: transfer amount exceeds balance\" and the whole transaction reverts." }
+  ]
+}

@@ -388,6 +388,106 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Block removing borrowing collateral while LTV-0 collateral props up the health factor.**
+`LendingPool` gets one internal check, `_validateZeroLtvCollateral`. It runs in `withdraw()`, in
+`setUserUseReserveAsCollateral(asset, false)` and in `finalizeTransfer()` (uToken transfers). While
+a user has debt and holds collateral with LTV 0 but a non-zero liquidation threshold, it can only
+remove collateral whose LTV is also 0. This is the rule Aave v3 applies to zero-LTV collateral
+(`ValidationLogic.validateHFAndLtv`). Nothing else changes: no storage, no interface, no change to
+deposits, borrows, repayments or liquidations.
+
+```diff
+       _reservesCount,
+       _addressesProvider.getPriceOracle()
+     );
++    _validateZeroLtvCollateral(asset, msg.sender);
+ 
+     reserve.updateState();
+ ...
+     );
++    if (!useAsCollateral) _validateZeroLtvCollateral(asset, msg.sender);
+ 
+     _usersConfig[msg.sender].setUsingAsCollateral(reserve.id, useAsCollateral);
+ ...
+     );
++    if (from != to) _validateZeroLtvCollateral(asset, from);
+ 
+     uint256 reserveId = _reserves[asset].id;
+ ...
++  /**
++   * @dev A reserve with LTV 0 but a non-zero liquidation threshold gives no borrowing power, yet still
++   * counts toward the health factor. While `user` has debt and holds such collateral, it may only
++   * remove (withdraw, transfer, disable) collateral whose LTV is 0 too (Aave v3 `validateHFAndLtv`).
++   **/
++  function _validateZeroLtvCollateral(address asset, address user) internal view {
++    DataTypes.UserConfigurationMap memory userConfig = _usersConfig[user];
++    DataTypes.ReserveData storage reserve = _reserves[asset];
++    if (
++      !userConfig.isBorrowingAny() ||
++      !userConfig.isUsingAsCollateral(reserve.id) ||
++      reserve.configuration.getLtv() == 0
++    ) {
++      return;
++    }
++    for (uint256 i = 0; i < _reservesCount; i++) {
++      if (!userConfig.isUsingAsCollateral(i)) {
++        continue;
++      }
++      (uint256 ltv, uint256 liquidationThreshold, , , ) =
++        _reserves[_reservesList[i]].configuration.getParams();
++      require(ltv != 0 || liquidationThreshold == 0, Errors.VL_TRANSFER_NOT_ALLOWED);
++    }
++  }
+```
+
+**Why it stops the exploit.** The attack only works because the flash-loaned WETH can leave once
+the borrows are open: the withdrawal's health-factor check counts sUSDE at 80% of $1.04 and
+reports 13.38. With the patch, the health-factor check still passes, but the new check sees an
+indebted position whose WETH (non-zero LTV) would be replaced by sUSDE (LTV 0, threshold 80%). It
+reverts with `VL_TRANSFER_NOT_ALLOWED` (`"6"`). The WETH stays locked, the Morpho flash loan
+cannot be repaid, and the whole transaction unwinds. All seven reserves keep their liquidity
+(350.19 WETH, 1,282,635.02 DAI, …), and the attacker gets nothing and owes nothing. The other
+ways to take the WETH out (disabling it as collateral, transferring the uWETH) revert the same way.
+An honest borrower whose collateral all has a non-zero LTV can still withdraw and transfer while
+in debt, subject to the usual health-factor check.
+
+**Provenance.** UwU Lend published no post-mortem or code fix for the second attack. CertiK named
+the cause: the protocol
+[still treated sUSDE as legitimate collateral](https://cointelegraph.com/news/uwu-lend-second-hack-20m-reimbursement)
+after the first hack. The configuration fix is remediation item 1 above (set sUSDE's liquidation
+threshold to 0 together with its LTV). That is a parameter change, not code. The code fix is ours:
+it ports Aave v3's zero-LTV collateral rule into `LendingPool`, so that LTV 0 alone stops an asset
+from replacing collateral that backs a borrow. We patched `LendingPool` because it is the only
+contract on the call path whose verified source recompiles to the on-chain bytecode. The
+health-factor math lives in the linked `ValidationLogic` library, which has no source view here.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/protocol/lendingpool/LendingPool.sol](patch/src/contracts/protocol/lendingpool/LendingPool.sol))
+is compiled with the implementation's exact compiler settings and library links. It is then
+etched over the `LendingPool` implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d.hex)).
+[test/UwuLend_Second_patch.sol](test/UwuLend_Second_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-06-UwuLend_Second_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsReserves` (control, original code) | PASS: attacker keeps 350.19 WETH, 1,282,635.02 DAI, 943,394.06 USDT, …; $3,730,710.39 of debt left behind at health factor 13.38 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `"6"`; all seven reserves unchanged (uWETH keeps 350.19 WETH, uDAI 1,282,635.02 DAI); attacker holds no WETH or DAI and has no debt |
+| `test_patched_transferAndDisableCollateralBlocked` (other exits) | PASS: with 60M sUSDE as collateral and DAI debt, withdrawing WETH, disabling it as collateral and transferring the uWETH all revert with `"6"`; after repaying, the full 1,000 WETH withdraws |
+| `test_patched_depositBorrowWithdrawStillWork` (functionality) | PASS: deposit 10 WETH, borrow 5,000 DAI, withdraw 2 WETH and transfer 1 uWETH while in debt, repay, exit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LendingPool`. "Go to the fix" jumps to the `require` in
+`_validateZeroLtvCollateral` that rejects the WETH withdrawal.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -409,6 +409,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to mint USDF until the token price is caught up to today.** After its own `_compute()`,
+`deposit()` now requires `currentPeriod` to equal today's day. One added `require`, nothing else:
+`_compute()` keeps its 30-day-per-call gas bound, and the storage layout and external interface
+are unchanged. On a vault that is more than 30 days behind, a depositor (or anyone) first calls the
+permissionless `compute()` until the price is current.
+
+```diff
+         // Refresh the current timelime, if needed
+         _compute();
+ 
++        // FIX: _compute() advances at most 30 days per call; never mint at a price that is not caught up to today
++        require(currentPeriod == DateUtils.diffDays(_startOfYearTimestamp, block.timestamp), "Token price not up to date"); // solhint-disable-line not-rely-on-time
++
+         // Make sure the sender can cover the deposit (aka: has enough USDC/ERC20 on their wallet)
+         require(underlyingTokenInterface.balanceOf(msg.sender) >= depositAmount, "Insufficient funds");
+```
+
+**Why it stops the exploit.** The attack needs USDF minted at a price that the same transaction can
+raise afterwards. At the fork block the vault's stored day is 1159 and today is day 1237. The deposit's
+`_compute()` reaches only day 1189, so the old code minted at the stale 1.256957 price and the two
+`compute()` calls then lifted it to 1.271405 for the withdrawals. With the fix, the deposit sees day
+1189 ≠ 1237 and reverts with `Token price not up to date` before any USDF is minted. The revert
+unwinds every flash loan; the vault keeps all 14,778.313371 USDC.e. Once the price is current, a
+deposit and a withdrawal see the same price, so a same-block round trip returns at most the deposit
+minus the withdrawal fee.
+
+**Provenance.** No Fractal post-mortem, fix commit or patched redeploy was found; the only public
+report is the [Defimon alert](https://x.com/DefimonAlerts/status/2058619391776878967). A Zellic review
+of Fractal had already flagged a related `Vault.sol` issue, risk-free yield from a deposit timed around a
+period change ("An attacker may claim risk-free rewards without risking their staked capital"), listed
+as acknowledged rather than fixed. The patch is ours: the smallest form of remediation item 1 above (never price a
+mint at a rate that is not fully caught up). It does not remove the 30-day `break`, because that loop
+bound limits gas on a vault that has been idle for months.
+
+**Verified with Foundry.** The patched source ([patch/src/Vault.sol](patch/src/Vault.sol)) is compiled
+with the on-chain implementation's exact compiler settings (it reproduces the deployed bytecode
+unpatched) and etched over the `Vault` implementation behind the proxy
+([patch/runtime/](patch/runtime/0x038c8535269e4adc083ba90388f15788174d7da7.hex)).
+[test/FractalProtocol_patch.sol](test/FractalProtocol_patch.sol) runs the same exploit contract against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-FractalProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: vault 14,778.313371 → 0.000001 USDC.e, attacker profit 13,707.715574 USDC.e |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Token price not up to date`; vault keeps 14,778.313371 USDC.e, no USDF minted, stored day stays 1159 |
+| `test_patched_depositAfterCatchUpAtCurrentPrice` (vault still works) | PASS: a deposit on the stale vault reverts; after `compute()` to day 1237 (price 1.271405) 1,000 USDC.e mints 786.531435 USDF, a further `compute()` does not move the price, and withdrawing it returns 999.5 USDC.e |
+
+The original `testExploit` in this folder fails `setUp()` with `CreateCollision` on the offline
+anvil state (the state already has code at the test contract's first `CREATE` address); the patch
+test deploys the same exploit contract with `CREATE2`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" stops on the new check, which reverts
+because the vault is still at day 1189 of 1237.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

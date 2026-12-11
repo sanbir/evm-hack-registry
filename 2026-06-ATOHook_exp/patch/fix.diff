@@ -1,0 +1,13 @@
+--- a/lib/solady/src/utils/ReentrancyGuard.sol
++++ b/lib/solady/src/utils/ReentrancyGuard.sol
+@@ -15,8 +15,8 @@
+     /*                          STORAGE                           */
+     /*.•°:°.´+˚.*°.˚:*.´•*.+°.•°:´*.´•*.•°.•°:°.´:•˚°.*°.˚:*.´+°.•*/
+ 
+-    /// @dev large enough to avoid collisions with lower slots
+-    uint256 private constant _REENTRANCY_GUARD_SLOT = 0x02215292eb9609279094554c6e223f800950648ddfa3da30329838d6c170928d;
++    /// @dev Equivalent to: `uint72(bytes9(keccak256("_REENTRANCY_GUARD_SLOT")))` (upstream Solady).
++    uint256 private constant _REENTRANCY_GUARD_SLOT = 0x929eee149b4bd21268;
+ 
+     /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
+     /*                      REENTRANCY GUARD                      */

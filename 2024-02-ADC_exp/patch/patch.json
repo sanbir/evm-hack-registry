@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make calcStepIncome() internal",
+  "summary": "`calcStepIncome()` was `public`, so anyone could credit any player with step income computed from a caller-supplied `value_`. It is now `internal`, reachable only through MainPool's own referral payout (`calcStepByList()`), so an outside call has no function to hit and reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/EXVULSEC/status/1753294675971313790",
+    "note": "EXVULSEC's alert (the reference in the DeFiHackLabs entry, which tags the incident incorrect-access-control) names the unprotected calcStepIncome() as the cause. No fix commit, patched redeploy or protocol post-mortem was found for ADC. The code fix is ours: the function's only caller in the verified source is the internal calcStepByList(), so changing its visibility from public to internal removes the entry point and changes nothing else (no storage, no other function)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8",
+      "chainId": 1,
+      "contractName": "MainPool",
+      "files": [
+        "MainPool.sol"
+      ]
+    }
+  ],
+  "test": "test/ADC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in Help_'s constructor: no 36.1 ETH of fake income, no withdraw(), the treasury keeps its ETH"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 82,
+    "occurrence": 3,
+    "title": "Fix: calcStepIncome() is no longer callable from outside",
+    "text": "Help_'s constructor still sends calcStepIncome(529, 36_099_999_999_999_999_900, 100) to MainPool. In the patched MainPool the function is `internal`, so no function matches that selector and, with no fallback, the call reverts with empty data. Help_'s constructor reverts with it, the `new Help_` here fails, and attack() reverts: no step income is written and withdraw() is never called."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: deploy Help_ with 18 ETH",
+      "text": "ADCDrain deploys Help_ with the attacker's 18 ETH, exactly as in the vulnerable run. Everything the attack needs happens inside Help_'s constructor."
+    },
+    {
+      "contract": "0xae2c7af5fc2ddf45e6250a4c5495e61afc7acf50",
+      "line": 95,
+      "title": "Help_ buys the ADC entry ticket",
+      "text": "The constructor calls Ticket.buyADC() with 3 ETH and receives the ADC it needs to join the game. Ticket is unchanged."
+    },
+    {
+      "contract": "0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8",
+      "line": 186,
+      "title": "Help_ joins the game as player 529",
+      "text": "joinGame() with 15 ETH registers Help_ as player 529 and books the deposit into the pools. The patch does not touch joinGame()."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "occurrence": 3,
+      "title": "Fix: the call to calcStepIncome() reverts",
+      "text": "The next call, calcStepIncome(529, 36.1 ETH, 100), finds no public function in the patched MainPool and reverts. The whole Help_ deployment unwinds, including the ticket purchase and the 15 ETH deposit, and attack() reverts. MainPool keeps its ETH and the attacker makes no profit."
+    }
+  ]
+}

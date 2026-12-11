@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit each campaign's rate to the campaign's own reward token",
+  "summary": "allocateOrder now adds previewRateAfterDeposit(campaignIds[i]) to tokenToRate[campaignToToken(campaignIds[i])] instead of tokenToRate[tokensRequested[i]]. A dummy campaign can only raise the rate of its own dummy token, so the REAL requirement of 100 is compared with 0 and the fill reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco-iam/commit/f455475d32eb11cbddc090dd11d48a5f943dcad9",
+    "note": "Cantina (Kurt Barry) recommended keying the rate by campaignToToken(campaignIds[i]); Royco applied exactly that one-line change in commit f455475d ('[VaultOrderbook.sol] Assign to correct cache key'). The patch applies the same line to this PoC's VaultOrderbook (its IVault.campaignToToken already returns an address, so no address() cast is needed)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol",
+      "patched": "patch/src/test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol"
+    }
+  ],
+  "test": "test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OrderConditionsNotMet()",
+    "label": "Reverts with OrderConditionsNotMet: the LP keeps its 1,000 BASE, the allocator gets nothing"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 96,
+    "title": "Fix: the dummy rate is credited to the dummy token",
+    "text": "The rate of campaignIds[0] is now added under campaignToToken(campaignIds[0]), the campaign's own reward token. The dummy campaign's 1,000 lands on tokenToRate[DUMMY]; tokenToRate[REAL] stays 0, because no REAL campaign was passed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same setup: the LP approves the book for 1,000 BASE",
+      "text": "run() starts as before. The LP's order asks for REAL at a rate of 100, and its 1,000 BASE are approved to the order book."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "The allocator fills the order with the dummy campaign",
+      "text": "campaignIds[0] is still the permissionless dummy campaign whose preview rate is 1,000; tokensRequested[0] is still REAL."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 96,
+      "title": "Fix: the rate goes to the campaign's own token",
+      "text": "tokenToRate[campaignToToken(campaignIds[i])] += rate: the vault reports DUMMY for the dummy campaign, so the 1,000 is credited to DUMMY, not to REAL."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 100,
+      "title": "The requested 100 REAL is compared with 0",
+      "text": "The check reads tokenToRate[REAL], which no campaign in this call touched. 100 > 0 is true."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 101,
+      "title": "OrderConditionsNotMet: the fill reverts",
+      "text": "The order is not filled. transferFrom never runs, so the LP keeps its 1,000 BASE and the allocator receives nothing."
+    }
+  ]
+}

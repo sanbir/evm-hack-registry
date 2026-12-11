@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count cross-chain collateral records by destination chain only",
+  "summary": "The collaterals branch of `borrowWithInterest` now includes a record when `destEid == currentEid`, dropping the `srcEid == currentEid` clause that no cross-chain borrow can satisfy. The borrower's 100e18 cross-chain debt is counted again, so the repay guard passes and the PoC's own check that the debt reads as 0 reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/946",
+    "note": "Sherlock Lend H-23 mitigation: rewrite the always-false condition `destEid == currentEid && srcEid == currentEid`. The sponsor marked the issue fixed in tenfinance/Lend-V2 commit 8df0853, but that repository is private (404), so the shipped code could not be checked. The recommendation does not give code; the patch keeps the `destEid == currentEid` half, the counterpart of the borrows branch's `srcEid == currentEid`: a crossChainCollaterals record lives on the destination chain, so it belongs to this chain exactly when its destEid is this chain."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58392-lend-cross-chain-collateral-is-miscalculated-in-borrowwithinterest.sol",
+      "patched": "patch/src/test/58392-lend-cross-chain-collateral-is-miscalculated-in-borrowwithinterest.sol"
+    }
+  ],
+  "test": "test/58392-lend-cross-chain-collateral-is-miscalculated-in-borrowwithinterest_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bug not triggered: cross-chain debt should be miscounted as 0",
+    "label": "Reverts: borrowWithInterest now reports the full 100e18 cross-chain debt, so the PoC's own bug check fails and no DEBT is booked to the harm probe"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 120,
+    "title": "Fix: the record on this chain is matched by destEid",
+    "text": "The record has srcEid = 1 and destEid = 2, and this is chain 2. The old condition also demanded srcEid == 2, which a cross-chain borrow never has. The patched condition only checks destEid == currentEid, so the record matches and its debt is added."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 117,
+      "title": "Same scenario: the collaterals branch",
+      "text": "run() sets LendStorage to chain 2, records the borrower's 100e18 cross-chain debt with srcEid = 1 and destEid = 2, and asks borrowWithInterest for it, exactly as before. crossChainBorrows is empty here, so the function walks crossChainCollaterals."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "title": "Fix: the record is matched by destEid",
+      "text": "destEid == currentEid is 2 == 2, so the record is included and 100e18 * 1e18 / 1e18 = 100e18 is added. The dropped srcEid == currentEid clause (1 == 2) is what used to skip it and return 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 117,
+      "occurrence": 6,
+      "title": "The repay path reads the debt again",
+      "text": "run() then tries the cross-chain repay. CoreRouter.repayCrossChain calls borrowWithInterest for the same borrower and lToken."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "occurrence": 3,
+      "title": "The repay guard now passes",
+      "text": "The same record matches again, so repayCrossChain sees 100e18 and its require(borrowedAmount > 0) passes: the debt can be repaid. Back in run(), the PoC's own check require(reportedDebt == 0) fails, the call reverts with \"bug not triggered\" and no DEBT is booked to the harm probe."
+    }
+  ]
+}

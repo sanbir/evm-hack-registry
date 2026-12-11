@@ -1,0 +1,15 @@
+--- a/test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol
++++ b/test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol
+@@ -89,9 +89,9 @@
+         uint8 v
+     ) internal {
+         uint256 nonce = nonceOf[borrower];
+-        // @> VULN: chain id is not in the borrow hash, so this signature is valid on every chain
+-        bytes32 borrowHash = keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce));
+-        // FIX: keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce, block.chainid))
++        // FIX: block.chainid is part of the borrow hash, so a signature is valid on one chain only
++        bytes32 borrowHash =
++            keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce, block.chainid));
+         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", borrowHash));
+         require(ecrecover(digest, v, r, s) == borrower, "signer");
+         nonceOf[borrower] = nonce + 1;

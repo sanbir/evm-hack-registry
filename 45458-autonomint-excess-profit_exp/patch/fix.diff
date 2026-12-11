@@ -1,0 +1,11 @@
+--- a/test/45458-autonomint-excess-profit.sol
++++ b/test/45458-autonomint-excess-profit.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 45458: Autonomint excess profit withdrawal. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public excessProfitCumulativeValue = 100; uint256 public withdrawn; function withdrawProfit() external { withdrawn += excessProfitCumulativeValue; }
++    uint256 public excessProfitCumulativeValue = 100; uint256 public withdrawn; mapping(address => bool) public excessProfitUsed; function withdrawProfit() external { require(!excessProfitUsed[msg.sender], "excess profit already used"); excessProfitUsed[msg.sender] = true; withdrawn += excessProfitCumulativeValue; }
+ }
+ 
+ contract Exploit {

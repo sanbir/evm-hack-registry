@@ -1,0 +1,12 @@
+--- a/test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol
++++ b/test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol
+@@ -119,7 +119,8 @@
+     }
+ 
+     function leverage(uint256 collateral) external returns (uint256 eggOut) {
+-        sonic.transferFrom(msg.sender, address(this), collateral); // @> VULN: no require(start), so this opens at the floor while buy reverts
++        require(start, "Trading must be initialized"); // FIX: same start check as buy, before any collateral moves
++        sonic.transferFrom(msg.sender, address(this), collateral);
+         uint256 loan = collateral;
+         borrowed[msg.sender] += loan;
+         borrowReserve -= loan;

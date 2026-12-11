@@ -81,6 +81,81 @@ Carol loses her entire 300,000 USDC treasury share, 60 percent of the 500,000 US
 
 Do not subtract ARM that is already entitled to a beneficiary. Subtract only the unentitled residue of `RevenueLock` and `ArmadaCrowdfund`, or count a pending release and claim as circulating until the user redeems.
 
+## Fix
+
+**Subtract only RevenueLock's locked ARM from the redemption denominator.** `circulatingSupply`
+subtracts `lockedAtWindDown()`, the lock's unvested ARM, instead of `arm.balanceOf(revenueLock)`.
+The model's lock (`Holder`) gains that view. Nothing else changes: the redemption contract's
+storage layout, `redeem` and the payout formula are as before. This is the RevenueLock half of the
+fix Armada shipped ([commit d188e7b](https://github.com/ship-armada/armada-poc/commit/d188e7b64dd965e5b984632fe55802656161b7f5)).
+
+```diff
+     function circulatingSupply() public returns (uint256 supply) {
+-        // @> VULN: the full RevenueLock balance is subtracted, including ARM already entitled to a user who has not released
+-        supply = arm.totalSupply() - arm.balanceOf(treasury) - arm.balanceOf(revenueLock) - arm.balanceOf(crowdfund)
++        // FIX: subtract only RevenueLock's locked (unvested) ARM; entitled ARM awaiting release() stays circulating
++        supply = arm.totalSupply() - arm.balanceOf(treasury) - IRevenueLockRedemption(revenueLock).lockedAtWindDown() - arm.balanceOf(crowdfund)
+             - arm.balanceOf(address(this));
+         lastSupply = supply;
+     }
+ 
+ contract Holder {
++    // FIX: the lock reports its locked (unvested) ARM. ARM already entitled to a beneficiary is not part of it.
++    uint256 public lockedAtWindDown;
++    address private immutable deployer = msg.sender;
++
++    function setLocked(uint256 amount) external {
++        require(msg.sender == deployer, "lock: not deployer");
++        lockedAtWindDown = amount;
++    }
++
+     function push(Token t, address to, uint256 amount) external {
+ 
++// FIX: the redemption contract reads the lock's locked portion (Armada added RevenueLock.lockedAtWindDown()).
++interface IRevenueLockRedemption {
++    function lockedAtWindDown() external view returns (uint256);
++}
+```
+
+**Why it stops the exploit.** The attack relies on the denominator dropping Carol's 1.8M ARM
+while it waits in the lock. Her milestone was met, so none of it is locked, and the patched
+denominator is 12M - 7.8M treasury - 0 locked - 1.2M crowdfund = 3M instead of 1.2M. Alice and Bob
+each get 100,000 USDC. Carol's later release does not change the denominator, and her redeem pays
+her 300,000 USDC. The PoC's `run()` checks that it saw the 1.2M denominator, so it reverts with
+`denom` and is rolled back: the early holders keep no USDC and the redemption contract keeps all
+500,000.
+
+**Provenance.** Armada fixed the finding in commits
+[d188e7b](https://github.com/ship-armada/armada-poc/commit/d188e7b64dd965e5b984632fe55802656161b7f5)
+and [f130397](https://github.com/ship-armada/armada-poc/commit/f1303976135390acdef1f0683646363f796780d7).
+`circulatingSupply` now subtracts `RevenueLock.lockedAtWindDown()`, the unvested part of the
+allocation, frozen at wind-down. It also subtracts only the crowdfund's unsold residue
+(`balanceOf(crowdfund) - armStillOwed()`) instead of its whole balance. This PoC models the
+RevenueLock variant, so the patch applies the RevenueLock half. In Armada, `lockedAtWindDown()`
+is derived from the revenue milestones. In the model, the lock's deployer sets it as a stand-in
+for that math. It is 0 here because Carol's milestone was met. The model's crowdfund is a plain
+address whose 1.2M ARM nobody is entitled to, so subtracting its balance is still correct here.
+The `armStillOwed()` half is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol](patch/src/test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol);
+[test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl_patch.sol](test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_early_redeemers_take_carols_share` (control, original code) | PASS: Alice and Bob get 250,000 USDC each, Carol 0 and her redeem reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `denom` and the treasury keeps 500,000 USDC. The same redemption sequence then pays Alice 100,000, Bob 100,000 and Carol 300,000 USDC |
+| `test_patched_lockedArmExcludedAndReleaseInvariant` (functionality) | PASS: with 900,000 ARM still locked, the denominator is 2.1M. Releasing Carol's vested 900,000 ARM does not change it. Payouts are 142,857.142857 / 142,857.142857 / 214,285.714286 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed redemption contract. "Go to the fix" stops on the denominator
+line, which now returns 3M.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the shifted key tail before the first 32 bytes in swapValidatorDetails",
+  "summary": "`swapValidatorDetails` now stores `shr(128, part2)` at `key+0x30` first and `part1` at `key+0x20` second, for both keys. The later `part1` write covers the tail's 16 zero bytes, so each loaded BLS key equals the 48 bytes in storage and no deposit goes to a pubkey nobody holds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rio-org/rio-monorepo/blob/45f221184349f6858e1d70621f23ac91d2fb0668/packages/protocol/contracts/utils/ValidatorDetails.sol#L146-L162",
+    "note": "Sherlock issue 84 recommends mstoring _part2 before _part1 for both keys; Sherlock records the fix in rio-org/rio-sherlock-audit PR 2, a repository that is not public. Rio's published ValidatorDetails.sol (rio-monorepo, lines 146-162) has exactly that order for key1 and key2. The patch applies the same reorder to the PoC's two keys; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol",
+      "patched": "patch/src/test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol"
+    }
+  ],
+  "test": "test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "middle",
+    "label": "Reverts with middle: the swapped keys are intact, so nothing is deposited and the beacon deposit holds 0 ETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 115,
+    "title": "Fix: part1 is written after the tail and covers its zero padding",
+    "text": "The shifted tail was already stored at key+0x30 by the block above, leaving bytes 16..31 zero. This assembly block's only write, mstore(key+0x20, part1), runs second and puts e472a2b5d0471addbe490b97ed99c6eb back into bytes 16..31, so key1 is the full 48-byte key from storage."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Same run: the report's 48-byte BLS key is stored for validator 0",
+      "text": "part1 is 0x95cfcb859956953f9834f8b14cdaa939e472a2b5d0471addbe490b97ed99c6eb and the tail 0x8af94bc3ba4d4bfa93d087d522e4b78d is left-aligned in the next slot, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "swapValidatorDetails loads both keys",
+      "text": "A second key is stored at index 1 and the swap loads both into 48-byte arrays, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 111,
+      "title": "The shifted tail is written first",
+      "text": "This assembly block now holds mstore(key+0x30, shr(128, part2)) and runs before part1 is written. Its 16 zero bytes land on bytes 16..31, which part1 has not filled yet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 115,
+      "title": "Fix: part1 overwrites the zero padding",
+      "text": "This block's mstore(key+0x20, part1) fills bytes 0..31, including e472a2b5d0471addbe490b97ed99c6eb at 16..31. key1 now equals the stored key."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 118,
+      "title": "The second key is loaded in the same order",
+      "text": "key2's block stores its tail first and its part1 second, so both pubkeys that would be deposited are the operator's real keys."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "No zeroed middle: the run reverts before any deposit",
+      "text": "The run requires bytes 16..31 of the loaded key to be zero. They hold e472a2b5d0471addbe490b97ed99c6eb, so require(middleZero) reverts with middle. No 32 ETH deposit is made to a broken pubkey and the beacon deposit holds 0 ETH."
+    }
+  ]
+}

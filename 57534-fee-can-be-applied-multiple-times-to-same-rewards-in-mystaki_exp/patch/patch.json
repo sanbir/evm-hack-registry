@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the claim fee on pending rewards only, not on the already-net unclaimed balance",
+  "summary": "`claimableAmount` now takes `FEE_BPS` of `pending[user]` only. `unclaimedAmount[user]` was stored after its fee was taken, so it is added to the payout in full instead of being charged a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-08-17-Magic%20Yearn.md",
+    "note": "Zokyo (Magic Yearn, 2022-08-17) recommends applying the fee only to rewards that do not include the unclaimed amount. The re-audit marks the finding Verified with a client comment, and the report links no fix commit; no public Magic Yearn source was found. The patch changes the fee base in claimableAmount from gross to pending[user], one line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57534-fee-can-be-applied-multiple-times-to-same-rewards-in-mystaki.sol",
+      "patched": "patch/src/test/57534-fee-can-be-applied-multiple-times-to-same-rewards-in-mystaki.sol"
+    }
+  ],
+  "test": "test/57534-fee-can-be-applied-multiple-times-to-same-rewards-in-mystaki_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second fee",
+    "label": "Reverts with second fee: the 1,000 RWD stored net is paid with a 0 fee, so no second 100 RWD fee reaches the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 51,
+    "title": "Fix: the fee is charged on pending rewards only",
+    "text": "fee is now pending[user] * FEE_BPS / 10_000. The 1,000 RWD in unclaimedAmount already had its fee taken when it was stored, and pending is 0, so the fee is 0 and the payout is the full 1,000 RWD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same run: 1,000 RWD is stored net of fee",
+      "text": "run() starts as before. creditNet stores 1,000 RWD in unclaimedAmount, a balance whose fee was already taken."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Claim the net balance",
+      "text": "claim() prices the balance through claimableAmount, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "Fix: the fee base is pending only",
+      "text": "fee = pending[user] * FEE_BPS / 10_000 = 0. The already-net 1,000 RWD is not charged again."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "lastFee is 0",
+      "text": "claim records a 0 fee and a 1,000 RWD payout. Nothing is sent to the fee sink."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The user is paid the full 1,000 RWD",
+      "text": "The whole stored net balance is transferred to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The second fee never appears",
+      "text": "The run requires a 100 RWD second fee. It got 0, so require(feeTaken == 100 ether) reverts with second fee and the whole run is rolled back: the sink holds 0 RWD."
+    }
+  ]
+}

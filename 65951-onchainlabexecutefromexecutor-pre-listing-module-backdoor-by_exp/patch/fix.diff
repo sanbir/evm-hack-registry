@@ -1,0 +1,32 @@
+--- a/test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol
++++ b/test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol
+@@ -33,6 +33,8 @@
+     address public nftOwner;
+     Asset public asset;
+     mapping(address => bool) public executorInstalled;
++    mapping(address => address) public ownerAtInstall; // FIX: NFT owner when the executor was installed
++    error ExecutorOwnerMismatch();
+ 
+     constructor(Asset _asset, address owner) {
+         asset = _asset;
+@@ -42,7 +44,9 @@
+     function installModule(uint256 moduleType, address module, bytes calldata) external {
+         require(moduleType == MODULE_TYPE_EXECUTOR, "type");
+         require(msg.sender == nftOwner, "owner");
++        state++; // FIX: installing a module is visible in state
+         executorInstalled[module] = true;
++        ownerAtInstall[module] = nftOwner; // FIX: bind the executor to the current owner
+     }
+ 
+     function transferNft(address buyer) external {
+@@ -51,8 +55,9 @@
+     }
+ 
+     function executeFromExecutor(address to, uint256 value, bytes calldata) external {
++        state++; // FIX: every executor call is visible in state
+         require(executorInstalled[msg.sender], "not executor");
+-        // @> VULN: executeFromExecutor does not bump state and does not check the NFT owner, so a pre-listing executor still drains
++        if (nftOwner != ownerAtInstall[msg.sender]) revert ExecutorOwnerMismatch(); // FIX: owner changed since install
+         asset.transfer(to, value);
+     }
+ }

@@ -1,0 +1,14 @@
+--- a/NovaBox.sol
++++ b/NovaBox.sol
+@@ -245,6 +245,11 @@
+     if (indexes[sender] == 0) {
+       _totalTokens = _totalTokens.add(contributionsToken[sender]);
+       _totalWei = _totalWei.add(contributionsEth[sender]);
++      // a new member starts at the current dividend totals: no claim on earlier fees
++      last6EthDivPoints[sender] = total6EthDivPoints;
++      last4EthDivPoints[sender] = total4EthDivPoints;
++      last6TokenDivPoints[sender] = total6TokenDivPoints;
++      last4TokenDivPoints[sender] = total4TokenDivPoints;
+ 
+       // add the sender to the list
+       lastIndex++;

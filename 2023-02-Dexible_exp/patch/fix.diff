@@ -1,0 +1,47 @@
+--- a/contracts/dexible/baseContracts/SwapHandler.sol
++++ b/contracts/dexible/baseContracts/SwapHandler.sol
+@@ -42,6 +42,7 @@
+         
+         for(uint i=0;i<request.routes.length;++i) {
+             SwapTypes.RouterRequest calldata rr = request.routes[i];
++            require(DexibleStorage.load().approvedRouters[rr.router], "Router not approved"); //FIX
+             IERC20(rr.routeAmount.token).safeApprove(rr.spender, rr.routeAmount.amount);
+             (bool s, ) = rr.router.call(rr.routerData);
+ 
+--- a/contracts/dexible/baseContracts/ConfigBase.sol
++++ b/contracts/dexible/baseContracts/ConfigBase.sol
+@@ -108,4 +108,22 @@
+         DexibleStorage.load().stdGasAdjustment = IStandardGasAdjustments(con);
+         emit StdGasAdjustmentChanged(con);
+     }
++
++    //FIX: only allowlisted routers can be called by fill()
++    event RouterAdded(address router);
++    event RouterRemoved(address router);
++
++    function addRouters(address[] calldata routers) external onlyAdmin {
++        DexibleStorage.DexibleData storage ds = DexibleStorage.load();
++        for(uint i=0;i<routers.length;++i) {
++            ds.approvedRouters[routers[i]] = true;
++            emit RouterAdded(routers[i]);
++        }
++    }
++
++    function removeRouter(address router) external onlyAdmin {
++        DexibleStorage.DexibleData storage ds = DexibleStorage.load();
++        delete ds.approvedRouters[router];
++        emit RouterRemoved(router);
++    }
+ }
+--- a/contracts/dexible/DexibleStorage.sol
++++ b/contracts/dexible/DexibleStorage.sol
+@@ -86,6 +86,9 @@
+ 
+         //whitelisted relay wallets
+         mapping(address => bool) relays;
++
++        //FIX: allowlisted router contracts that fill() may call
++        mapping(address => bool) approvedRouters;
+     }
+ 
+     function load() internal pure returns (DexibleData storage ds) {

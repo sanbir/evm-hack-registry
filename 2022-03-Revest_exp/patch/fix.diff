@@ -1,0 +1,74 @@
+--- a/contracts/Revest.sol
++++ b/contracts/Revest.sol
+@@ -63,7 +63,7 @@
+         address[] memory recipients,
+         uint[] memory quantities,
+         IRevest.FNFTConfig memory fnftConfig
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+         // Get the next id
+         uint fnftId = getFNFTHandler().getNextId();
+         // Get or create lock based on time, assign lock to ID
+@@ -89,7 +89,7 @@
+         address[] memory recipients,
+         uint[] memory quantities,
+         IRevest.FNFTConfig memory fnftConfig
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+         // copy the fnftId
+         uint fnftId = getFNFTHandler().getNextId();
+         // Initialize the lock structure
+@@ -118,7 +118,7 @@
+         address[] memory recipients,
+         uint[] memory quantities,
+         IRevest.FNFTConfig memory fnftConfig
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+         uint fnftId = getFNFTHandler().getNextId();
+ 
+         {
+@@ -141,7 +141,7 @@
+         return fnftId;
+     }
+ 
+-    function withdrawFNFT(uint fnftId, uint quantity) external override revestNonReentrant(fnftId) {
++    function withdrawFNFT(uint fnftId, uint quantity) external override nonReentrant {
+         address fnftHandler = addressesProvider.getRevestFNFT();
+         // Check if this many FNFTs exist in the first place for the given ID
+         require(quantity <= IFNFTHandler(fnftHandler).getSupply(fnftId), "E022");
+@@ -162,7 +162,7 @@
+         emit FNFTWithdrawn(_msgSender(), fnftId, quantity);
+     }
+ 
+-    function unlockFNFT(uint fnftId) external override {
++    function unlockFNFT(uint fnftId) external override nonReentrant {
+         // Works for value locks or time locks
+         IRevest.LockType lock = getLockManager().lockTypes(fnftId);
+         require(lock == IRevest.LockType.AddressLock || lock == IRevest.LockType.ValueLock, "E008");
+@@ -175,7 +175,7 @@
+         uint fnftId,
+         uint[] memory proportions,
+         uint quantity
+-    ) external override returns (uint[] memory) {
++    ) external override nonReentrant returns (uint[] memory) {
+         // Check if the user making this call has ANY FNFT's
+         require(getFNFTHandler().getBalance(_msgSender(), fnftId) > 0, "E032");
+         // Checking if the FNFT is allowing splitting
+@@ -200,7 +200,7 @@
+     function extendFNFTMaturity(
+         uint fnftId,
+         uint endTime
+-    ) external returns (uint) {
++    ) external nonReentrant returns (uint) {
+         uint supply = getFNFTHandler().getSupply(fnftId);
+         uint balance = getFNFTHandler().getBalance(_msgSender(), fnftId);
+ 
+@@ -236,7 +236,7 @@
+         uint fnftId,
+         uint amount,
+         uint quantity
+-    ) external override returns (uint) {
++    ) external override nonReentrant returns (uint) {
+         IRevest.FNFTConfig memory fnft = getTokenVault().getFNFT(fnftId);
+         require(fnftId < getFNFTHandler().getNextId(), "E007");
+         require(fnft.isMulti, "E034");

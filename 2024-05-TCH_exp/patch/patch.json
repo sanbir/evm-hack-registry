@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only canonical signatures in burnToken()",
+  "summary": "`splitSignature()` no longer remaps `v` 0/1 to 27/28 and now rejects high-`s` signatures, so every authorized burn message has exactly one accepted encoding. `keccak256(signature)` then becomes a sound replay key: a used signature cannot be re-encoded into a fresh one, and the first tampered `burnToken()` call reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DecurityHQ/status/1791180322882629713",
+    "note": "Decurity's alert attributes the loss to replayed, v-tampered burnToken() signatures; no fix commit or patched redeploy of TCHtoken was found (the X post could not be fetched in this session). The patch is the standard canonical-signature check (as in OpenZeppelin ECDSA: v must be 27/28, s in the lower half order). It keeps the existing usedSignatures mapping, so the 34 already-recorded legitimate signatures stay used on the forked state; no storage, interface or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5d78cfc8732fd328015c9b73699de9556ef06e8e",
+      "chainId": 56,
+      "contractName": "TCHtoken",
+      "files": [
+        "tch.sol"
+      ]
+    }
+  ],
+  "test": "test/TCH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid signature 'v' value",
+    "label": "Reverts with \"Invalid signature 'v' value\" on the first replayed burn: no TCH is burned from the pool and the attacker gains 0 BUSDT"
+  },
+  "fix": {
+    "contract": "0x5d78cfc8732fd328015c9b73699de9556ef06e8e",
+    "file": "tch.sol",
+    "line": 1632,
+    "title": "Fix: a v-tampered signature is rejected",
+    "text": "splitSignature() now requires v to be exactly 27 or 28 instead of adding 27 to 0/1. The first replayed signature (nonce 150, its v byte flipped from 0x1c to 0x01) fails here, so it never recovers the authorized signer, nothing is burned from the pair and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: flash-loan 2,500,000 BUSDT",
+      "text": "run() flash-borrows 2.5M BUSDT from the BUSDT/USDC PancakeSwap-V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Buy a large TCH position",
+      "text": "The borrowed BUSDT is swapped into TCH as before. The patch does not touch transfers or swaps, so this step behaves exactly as on the original token."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Start replaying the tampered burn signatures",
+      "text": "_burnTch() submits the first of the 34 harvested signatures with its trailing v byte flipped to 0x00/0x01."
+    },
+    {
+      "contract": "0x5d78cfc8732fd328015c9b73699de9556ef06e8e",
+      "file": "tch.sol",
+      "line": 1607,
+      "title": "The raw-bytes replay check still passes",
+      "text": "keccak256 of the tampered bytes has never been seen, so this guard lets it through, as before. The fix does not rely on this line."
+    },
+    {
+      "contract": "0x5d78cfc8732fd328015c9b73699de9556ef06e8e",
+      "file": "tch.sol",
+      "line": 1632,
+      "title": "Fix: non-canonical v reverts",
+      "text": "splitSignature() rejects v = 1 instead of turning it into 28. The burn reverts before any pool TCH is moved, and the revert unwinds the buy and the flash loan: the attacker ends with 0 BUSDT."
+    }
+  ]
+}

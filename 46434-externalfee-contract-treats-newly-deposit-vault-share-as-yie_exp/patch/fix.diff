@@ -1,0 +1,44 @@
+--- a/test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol
++++ b/test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol
+@@ -59,7 +59,7 @@
+     }
+ 
+     function depositShares(uint256 depositAmount) external returns (uint256 credited) {
+-        require(shares.transferFrom(msg.sender, address(this), depositAmount), "pull"); // STORY2
++        // FIX: no transfer here any more; the strategy pulls the shares after its fee snapshot
+         uint256 assetsDeposited = _fees_deposited(address(shares), depositAmount);
+         credited = assetsDeposited - performanceFees;
+         lastCredited = credited; // STORY6
+@@ -80,13 +80,13 @@
+         if (performanceFeeBps == 0) {
+             lastBalance = 0;
+             isSet = false;
+-            return depositAmount;
++            return _connector_deposit(depositAmount);
+         }
+-        uint256 currentBalance = shares.balanceOf(address(this)); // STORY3 deposit already included
+-        uint256 performanceFee = _calculateFees(currentBalance, performanceFeeBps); // @> VULN: deposit counted as yield
+-        // FIX: snapshot the balance before the user's transfer, and fee only the increase above that
+-        assetsDeposited = depositAmount;
+-        lastBalance = currentBalance + assetsDeposited; // STORY5 also double-counts the deposit
++        uint256 currentBalance = shares.balanceOf(address(this)); // balance before the deposit arrives
++        uint256 performanceFee = _calculateFees(currentBalance, performanceFeeBps); // only growth above lastBalance is yield
++        // FIX: the user's shares are pulled only now, after the fee snapshot above
++        assetsDeposited = _connector_deposit(depositAmount);
++        lastBalance = currentBalance + assetsDeposited; // balance before + the deposit
+         performanceFees = performanceFee;
+         isSet = true;
+         if (performanceFee > 0) require(shares.transfer(feeRecipient, performanceFee), "skim"); // STORY4
+@@ -97,6 +97,12 @@
+         if (current <= baseline) return 0;
+         return (current - baseline) * bps / 10_000;
+     }
++
++    /// The strategy pulls the deposit itself (Balmy's connector deposit step), after the fee snapshot.
++    function _connector_deposit(uint256 depositAmount) internal returns (uint256 assetsDeposited) {
++        require(shares.transferFrom(msg.sender, address(this), depositAmount), "pull");
++        assetsDeposited = depositAmount;
++    }
+ }
+ 
+ contract Exploit {

@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Execute the last pending message, the one pop() removes",
+  "summary": "`executeMessages` now reads `s_pendingMessagesToExecute[length - 1]` instead of `[0]`, so the message it runs is the message `pop()` deletes. A retry can no longer delete a message it never ran: with two queued deliveries the first retry delivers token 2 and the second delivers token 1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf",
+    "note": "Cantina (finding 3.1.2) recommends per-message nonces or, as the simple fix, executing the message from the last index because Solidity arrays only support pop(). Sweep n' Flip answered 'Fixed on snf-bridge-contracts-v1 PR 9 and PR 13'; that repository is not public. The post-fix executeMessages quoted in the same report (finding 3.4.7) reads s_pendingMessagesToExecute[lastIndex], the last-index approach. The patch applies that change to the reduced adapter in place; layout, interface and the rest of the loop are unchanged. Cantina noted the shipped fixes did not fully mitigate the issue and added a new function with another critical bug; that new function is not modelled here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol",
+      "patched": "patch/src/test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol"
+    }
+  ],
+  "test": "test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token 1 should be delivered",
+    "label": "Reverts with token 1 should be delivered: the first retry delivers token 2, the message it removes; msg1 stays queued, so no NFT delivery is lost"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 69,
+    "title": "Fix: the retry runs the message pop() will remove",
+    "text": "executeMessages reads the last pending payload, s_pendingMessagesToExecute[length - 1], instead of the first. With [msg1, msg2] the first retry runs msg2 (token 2), and the pop() at the end of the loop removes that same msg2. msg1 stays in the queue for the next retry."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same run: two failed deliveries are queued",
+      "text": "run() starts as before. Token 1's and token 2's messages sit in s_pendingMessagesToExecute and both NFTs are locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "First retry: executeMessages(1)",
+      "text": "Deliveries are re-enabled and the operator retries one pending message, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 69,
+      "title": "Fix: the last message (msg2) is executed",
+      "text": "The adapter reads the last pending payload, token 2's message, and delivers it to the Bridge."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 79,
+      "title": "pop() removes msg2, the message just delivered",
+      "text": "The removed element is the one that ran. Token 2 is delivered and released; token 1's message is still queued and token 1 is still waiting for its retry."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "occurrence": 6,
+      "title": "The lost-message sequence cannot happen",
+      "text": "The run requires the first retry to have delivered token 1 (the vulnerable order). Token 2 went first, so require reverts with token 1 should be delivered and the run is rolled back. Replaying the same calls in the patch test delivers token 2, then token 1, and leaves nothing locked."
+    }
+  ]
+}

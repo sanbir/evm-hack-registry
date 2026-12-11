@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop withdrawTeam() from sweeping the staked LP",
+  "summary": "`withdrawTeam()` now refuses `LPInstance`, so stakers' LP can leave the contract only through `unStakeLP()`. The contract's LP balance, which `getPerTokenReward()` uses as the reward divisor, can then never fall below the LP actually staked, and the attacker cannot shrink it to dust to inflate the reward index.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.chaincatcher.com/en/article/2083274",
+    "note": "Beosin's analysis (relayed by ChainCatcher) names two causes: getReward() divides by the LP the contract holds, and anyone can call withdrawTeam() to send that LP to the TEAM address. No fix, redeploy or project statement was found. The code fix is ours, aimed at the cause that lets the divisor drop below the staked amount: withdrawTeam() can no longer move LPInstance. Replacing the live balance with a tracked totalLPStaked would need a new storage variable that starts at 0 on the deployed contract, while about 1,652 LP of earlier stakes are already in it, so it cannot be etched onto the live contract without a migration. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6666625ab26131b490e7015333f97306f05bf816",
+      "chainId": 56,
+      "contractName": "sDAO",
+      "files": [
+        "sDAO.sol"
+      ]
+    }
+  ],
+  "test": "test/SDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sDAO: staked LP cannot be withdrawn",
+    "label": "Reverts with \"sDAO: staked LP cannot be withdrawn\": no reward is minted, the attacker gets no USDT, the pool keeps its 15,307 USDT"
+  },
+  "fix": {
+    "contract": "0x6666625ab26131b490e7015333f97306f05bf816",
+    "file": "sDAO.sol",
+    "line": 117,
+    "title": "Fix: withdrawTeam() cannot take the staked LP",
+    "text": "withdrawTeam(Pair) now reverts because the token is LPInstance. The ~1,894 LP that stakers deposited stays in sDAO, so the reward divisor cannot be emptied and refilled with 0.013 LP. The revert unwinds the whole flash-loan callback: no reward claim, no dump, no profit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: flash-loan 500 USDT from DODO",
+      "text": "run() sets up its approvals and borrows 500 USDT from the DODO pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Stake half the LP (unchanged)",
+      "text": "After swapping 250 USDT for SDAO and adding liquidity, the attacker stakes about 241.98 LP. sDAO now holds about 1,894 LP: the 1,652 LP of earlier stakers plus the attacker's."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Pump the reward pot (unchanged)",
+      "text": "Sending its SDAO to the pair still fires the 7% hook and adds about 198.69 SDAO to totalStakeReward. Shared over 1,894 LP, the attacker's honest share would be about 25 SDAO."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Try to sweep the staked LP",
+      "text": "The attacker calls withdrawTeam(Pair) to empty sDAO's LP balance, the divisor of the reward index."
+    },
+    {
+      "contract": "0x6666625ab26131b490e7015333f97306f05bf816",
+      "file": "sDAO.sol",
+      "line": 117,
+      "title": "Fix: the sweep reverts",
+      "text": "require(_token != address(LPInstance)) fails. Staked LP can now leave only through unStakeLP(), so the divisor stays at the real staked amount. The revert unwinds the flash loan and the whole attack: no SDAO minted, no USDT taken from the pool."
+    }
+  ]
+}

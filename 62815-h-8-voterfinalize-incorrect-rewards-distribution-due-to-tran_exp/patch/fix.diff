@@ -1,0 +1,14 @@
+--- a/test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol
++++ b/test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol
+@@ -103,9 +103,9 @@
+ 
+     function finalize() external {
+         uint256 toRewards = WETH.balanceOf(address(this));
+-        // @> VULN: WETH is sent before setTokensPerInterval, so distribute spends it at the old rate
+-        WETH.transfer(address(distributor), toRewards);
++        // FIX: set the new rate first; distribute settles the old rate against the pre-deposit balance
+         distributor.setTokensPerInterval(toRewards / WEEK);
++        WETH.transfer(address(distributor), toRewards);
+     }
+ }
+ 

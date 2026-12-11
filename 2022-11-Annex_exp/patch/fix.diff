@@ -1,0 +1,10 @@
+--- a/Liquidator.sol
++++ b/Liquidator.sol
+@@ -990,6 +990,7 @@
+         address token0 = IPancakePair(msg.sender).token0();
+         address token1 = IPancakePair(msg.sender).token1();
+         require(msg.sender == IPancakeFactory(FACTORY).getPair(token0, token1));
++        require(sender == address(this), "Untrusted initiator");
+ 
+         if (repayAToken == seizeAToken) {
+             uint amount = amount0 != 0 ? amount0 : amount1;

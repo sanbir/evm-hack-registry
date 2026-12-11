@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a split amount larger than the locked balance",
+  "summary": "`split` now requires `0 < _splitAmount <= value` before computing `value - _splitAmount`. Both children then hold a non-negative amount and together equal the burned lock, so a 100 LOCK lock can no longer be split into -9,900 and 10,000.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group C-01 recommends validating that _amount does not exceed the locked amount of the split token. The report lists a fixes-review commit (Kittenswap/contracts bb528db), but that repository is not public (GitHub returns 404), so the shipped code could not be read. The patch implements the recommendation as one require before the subtraction; it also rejects a non-positive int128 cast (an _amount of 2^127 or more), which would otherwise inflate the first child. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol",
+      "patched": "patch/src/test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol"
+    }
+  ],
+  "test": "test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "amount",
+    "label": "Reverts with amount: no 10,000 lock is minted, no vote is cast and the governor keeps its 10,000 BRIBE"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 91,
+    "title": "Fix: the split amount must fit inside the lock",
+    "text": "split now checks _splitAmount <= value before the subtraction. The lock holds 100 ether and the attacker asks for 10,000 ether, so the require fails with amount. The revert unwinds the split, the attacker's create_lock and the honest locker's vote: nothing is minted and no BRIBE moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Same attack: the honest locker deposits 100",
+      "text": "run() starts exactly as before. A real lock of 100 LOCK votes no."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "Attacker deposits 100 as well",
+      "text": "The attacker locks 100 LOCK. create_lock is unchanged by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Attacker splits for 10000",
+      "text": "split is called with 10,000 ether, one hundred times the locked balance, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 91,
+      "title": "Fix: the oversized split reverts",
+      "text": "require(_splitAmount > 0 && _splitAmount <= value) fails: 10,000 ether is more than the 100 ether lock. No -9,900 child and no 10,000 child are minted, so there is nothing to vote or claim with. The whole run reverts and the governor keeps all 10,000 BRIBE."
+    }
+  ]
+}

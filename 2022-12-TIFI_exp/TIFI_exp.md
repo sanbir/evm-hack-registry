@@ -329,6 +329,102 @@ flowchart TD
    and consider checks-effects-interactions ordering so external-call-driven price moves cannot retroactively
    satisfy the health invariant.
 
+## Fix
+
+**Refuse to price collateral from TiFi DEX reserves that moved in the same block.**
+`LendingPool.getPriceWBNB()` now recomputes the token/WBNB pair that the `GetPrice` oracle reads
+(the same CREATE2 `pairFor` over `GetPrice.factory()` that `GetPrice` uses) and reverts with
+`TIFI: PRICE_MOVED_THIS_BLOCK` if that pair's reserves were updated in the current block, before
+it takes `getTokenToBNBPrice()`. Every caller of `getPriceWBNB()` (the health check behind
+`borrow()` and `withdraw()`, liquidations, `totalBorrowInBNB()`) gets the guard. Nothing else
+changes: same storage layout, no constructor or immutable change, same external interface (one
+`internal` constant, one `internal` helper, and two interface declarations at the end of the file),
+and in any block where the pair has not been traded the price is exactly what `GetPrice` returned
+before.
+
+```diff
+   // Get the price of a token based on WBNB
+   function getPriceWBNB(address _token) internal view returns (uint256) {
+-    return _token == getPrice.WBNB() ? 1e18 : getPrice.getTokenToBNBPrice(_token);
++    address wbnb = getPrice.WBNB();
++    if (_token == wbnb) return 1e18;
++    // GetPrice returns the spot reserve ratio of the token/WBNB pair: refuse it if the reserves moved in this block
++    (, , uint32 reservesUpdatedAt) = IPriceSourcePair(priceSourcePair(_token, wbnb)).getReserves();
++    require(reservesUpdatedAt != uint32(block.timestamp), "TIFI: PRICE_MOVED_THIS_BLOCK");
++    return getPrice.getTokenToBNBPrice(_token);
+   }
+ 
++  // init code hash of the TiFi DEX pairs (TiFiLibrary.pairFor, as used by GetPrice)
++  bytes32 internal constant PRICE_PAIR_INIT_CODE_HASH = 0xc31ec15b1417af7fcb2af88dc9ad20b3bcb26af8a9a63fd6b076ee1940da9c3e;
++
++  // The token/WBNB pair whose reserves GetPrice reads
++  function priceSourcePair(address _token, address _wbnb) internal view returns (address) {
++    (address token0, address token1) = _token < _wbnb ? (_token, _wbnb) : (_wbnb, _token);
++    bytes32 salt = keccak256(abi.encodePacked(token0, token1));
++    address factory = IPriceSourceFactory(address(getPrice)).factory();
++    return address(uint160(uint256(keccak256(abi.encodePacked(hex"ff", factory, salt, PRICE_PAIR_INIT_CODE_HASH)))));
++  }
+```
+
+```diff
++// The pair and factory views of the price source used by the same-block check in getPriceWBNB
++interface IPriceSourcePair {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++}
++
++interface IPriceSourceFactory {
++  function factory() external view returns (address);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the health check to value its 500 BUSD at the price
+it has just manufactured: the 5 WBNB swap moves the WBNB/BUSD pair from 0.64 WBNB / 186.32 BUSD to
+5.64 WBNB / 21.16 BUSD, and on the original code `borrow()` then priced BUSD at 0.254 BNB, enough
+to borrow the whole reserve of 529,570,181,341.49 TIFI. That swap ran in the same transaction, so
+the pair set `blockTimestampLast` to the current block. In the patched health check the TIFI debt
+still prices normally (its pair did not move), but the BUSD collateral does not: `getPriceWBNB()`
+reverts with `TIFI: PRICE_MOVED_THIS_BLOCK`. The revert unwinds the borrow, the swap, the deposit
+and the flash swap: the pool keeps all 529,570,181,341.49 TIFI and the attacker ends with 0 WBNB
+instead of 87.14 WBNB.
+
+**Provenance.** [PeckShield's alert](https://twitter.com/peckshield/status/1601492605535399936)
+and the DeFiHackLabs entry ("FlashLoan price manipulation") name the cause; we found no TiFi
+post-mortem, fix commit or patched redeploy (the web search budget ran out during this session, so
+the search was limited to those two sources), so the code change is ours. `GetPrice`
+(`0x9D1FC5…`) is unverified, so the guard sits in the verified `LendingPool`. Its pair lookup is
+taken from `GetPrice` itself: `GetPrice.factory()` returns the TiFi DEX factory `0xb3456550…`,
+its bytecode carries the pair init code hash `0xc31ec15b…`, and CREATE2 over those two gives
+exactly the WBNB/BUSD pair `0x76Fc4931…` and the TIFI/WBNB pair `0x707B6F02…` that `GetPrice`
+calls in the trace. (That BUSD feed pair is a TiFi DEX pair, reached through the TiFi router
+`0xC8595392…`, not a PancakeSwap pair as the sections above call it.) A Chainlink feed or a TWAP
+(Remediation item 1) would also resist a manipulation held across blocks, but needs new feeds or
+stored price observations that a contract placed over the deployed one cannot initialize; this
+patch removes the atomic, flash-funded manipulation only, the same guard as the patches for the
+2021-05 JulSwap and 2021-11 Ploutoz spot-price exploits. The guard also makes a borrow, withdraw
+or liquidation revert in a block where one of the user's priced pairs was traded; the caller can
+retry in the next block.
+
+**Verified with Foundry.** The patched source ([patch/src/LendingPool.sol](patch/src/LendingPool.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.17, optimizer 200
+runs; the builder reproduced the on-chain bytecode) and etched over the live `LendingPool` at the
+fork block ([patch/runtime/](patch/runtime/0x8a6f7834a9d60090668f5db33fec353a7fb4704b.hex)).
+[test/TIFI_patch.sol](test/TIFI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-TIFI_exp --match-path test/TIFI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: the pool's TIFI goes from 529,570,181,341.49 to 0; the attacker nets 87.138130026273038368 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TIFI: PRICE_MOVED_THIS_BLOCK`; the pool keeps 529,570,181,341.49 TIFI and its BUSD, the attacker holds 0 WBNB, the WBNB/BUSD pair's reserves are unchanged |
+| `test_patched_honestBorrowStillWorks` (functionality) | PASS: 500 BUSD deposited are worth 1.447 BNB of collateral; borrowing the whole TIFI reserve fails with `TIFI: ACCOUNT_UNHEALTHY`, borrowing 0.1% of it (529,570,181 TIFI, 0.103 BNB) goes through |
+| `test_patched_priceUsableInNextBlock` (functionality) | PASS: right after a 0.01 WBNB swap on the WBNB/BUSD pair a borrow reverts with `TIFI: PRICE_MOVED_THIS_BLOCK`; one block later the same borrow goes through |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LendingPool`. "Go to the fix" jumps to the new `require` in
+`getPriceWBNB()`, where the borrow's health check refuses the pumped BUSD price.
+
 ---
 
 ## How to reproduce

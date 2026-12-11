@@ -216,6 +216,83 @@ Per the report and the underlying design gap:
   (`_calcBaseAmountSellQuote`), not only the quote-denominated input — a cap
   on `baseAmount` itself would prevent the crashed-price payout blowup.
 
+## Fix
+
+**Make the Chainlink price check mandatory in the Wooracle.** `Wooracle.state()` now reports a
+price as feasible only when it lies within `bound` (1%) of a Chainlink reference price, and a
+token with no Chainlink feed is never feasible. This is the condition WOOFi shipped in
+`WooracleV2_2.price()` ([WooPoolV2 PR #113](https://github.com/woonetwork/WooPoolV2/pull/113),
+commit [3b9f67f](https://github.com/woonetwork/WooPoolV2/commit/3b9f67f28857db44e1e2c2ad87738bd0fcff0d20),
+"Check price range and make CLO check mandatory"). The pool, its `maxGamma`/`maxNotionalSwap`
+caps and the `Exploit` are unchanged; the oracle gains a reference price per token and the bound.
+
+```diff
+     mapping(address => State) public states;
++    mapping(address => uint128) public cloPrices; // Chainlink reference price, 8 decimals (0 = no feed)
++    uint256 public bound = 1e16; // max deviation of the Wooracle price from Chainlink (1%)
+ 
+     function setState(address token, uint128 price, uint64 spread, uint64 coeff, bool feasible) external {
+         states[token] = State(price, spread, coeff, feasible);
+     }
+ 
+-    function state(address token) external view returns (State memory) {
+-        return states[token];
++    function state(address token) external view returns (State memory s) {
++        s = states[token];
++        uint256 woPrice_ = s.price;
++        uint256 cloPrice_ = cloPrices[token];
++        // FIX (WooracleV2_2, WOOFi PR #113): the Chainlink check is mandatory. A token with no
++        // feed (cloPrice_ == 0) is never feasible, and a Wooracle price outside +-bound is not either.
++        bool woPriceInBound = cloPrice_ != 0 &&
++            ((cloPrice_ * (1e18 - bound)) / 1e18 <= woPrice_ && woPrice_ <= (cloPrice_ * (1e18 + bound)) / 1e18);
++        s.woFeasible = s.woFeasible && woPriceInBound;
+     }
+ 
++    function setCloPrice(address token, uint128 cloPrice) external {
++        cloPrices[token] = cloPrice;
++    }
++
+```
+
+**Why it stops the exploit.** The drain needs the pool to keep quoting WOO while ten pieces walk
+its price down to about 1% of the start. WOO has no Chainlink feed, so the patched oracle never
+reports its price as feasible and the pool's existing `require(st.woFeasible)` reverts the first
+piece with `WooPool: !ORACLE_FEASIBLE`. Nothing is sold or bought back: the pool keeps its
+200,000 WOO and 1,000,000 USDC and the price stays at 1.0 (on the original code the same run
+nets the attacker 175,242.68 WOO). For a token that does have a feed, the first 10,000 WOO
+piece still clears the per-swap `maxGamma` cap and sells at the crashed price (100 USDC), but it
+pushes the price out of the 1% band, so the next piece and the cheap buy-back both revert.
+
+**Provenance.** The finding has no written recommendation beyond handling tokens without a
+Chainlink feed differently. In the judging thread WOOFi answered that this deviation is caught by
+the Wooracle's Chainlink bound check and that tokens without a Chainlink feed would no longer be
+supported. The audited `WooracleV2_2.price()` skipped the bound when the Chainlink price was 0
+(`cloPrice_ == 0 || inBound`); PR #113 changed it to `cloPrice_ != 0 && inBound`, which is the
+condition applied here. The PoC's reduced Wooracle has no Chainlink leg, so the patch adds a
+reference price per token (set like the PoC's other oracle state, without access control) and
+the 1% bound. The cumulative per-transaction cap and the payout-quantity cap described under
+Remediation above are not what WOOFi shipped and are not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol](patch/src/test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol);
+[test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git_patch.sol](test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 10-piece dump plus one reverse swap, attacker ends with more than 100,000 WOO of profit |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `WooPool: !ORACLE_FEASIBLE`; reserves stay 200,000 WOO / 1,000,000 USDC, price 1.0 |
+| `test_patched_swapsWithChainlinkFeedStillWork` (pool still works) | PASS: with a feed at 1.0, selling 1 WOO returns 0.999901 USDC (price 0.999901) and 1 USDC buys about 1 WOO back; reserves match balances |
+| `test_patched_splitDumpStoppedByChainlinkBound` (bound with a feed) | PASS: first 10,000 WOO piece sells for 100 USDC and drops the price to 0.01; the second piece and the 5,050.5 USDC buy-back revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the pool's `woFeasible` check that
+now rejects the first WOO sale.
+
 ## How to reproduce
 
 ```bash

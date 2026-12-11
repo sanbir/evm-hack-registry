@@ -72,6 +72,62 @@ The victim cannot withdraw 1000. Each further 1-unit deposit from anyone resets 
 
 Stop taking a `receiver` other than the caller, or do not extend a timelock that is already set.
 
+## Fix
+
+**Credit and lock the depositor, not the receiver.** `deposit` adds the amount to
+`assets[msg.sender]` and sets `userTimelock[msg.sender]`; the `receiver` argument is no longer
+used. This is the fix Vaultka shipped in its Water vault
+([SakeV2 `Water.deposit`](https://github.com/Vaultka-Project/SakeV2-public-contracts/blob/main/contracts/Water.sol#L181-L201)).
+The signature, the storage layout, `withdraw` and the PoC's `depositFixed` control are unchanged.
+
+```diff
+     function deposit(uint256 amount, address receiver) external {
+         token.transferFrom(msg.sender, address(this), amount);
+-        assets[receiver] += amount;
+-        // @> VULN: depositing for receiver resets their unlock to now + lockTime.
+-        userTimelock[receiver] = block.timestamp + lockTime;
++        assets[msg.sender] += amount;
++        // FIX: no deposit for others: the caller is credited and only the caller's unlock moves.
++        userTimelock[msg.sender] = block.timestamp + lockTime;
+     }
+```
+
+**Why it stops the exploit.** The attack needs a deposit made by someone else to rewrite the
+victim's timelock. With the fix, `deposit(1, victim)` credits the 1 unit to the attacker and moves
+only the attacker's own unlock to now plus 30 days. The victim's timelock stays at the current
+timestamp, so `run()`'s check that the lock was reset fails with `lock reset` and the run is
+rolled back. Replaying the same calls step by step, the victim withdraws all 1000.
+
+**Provenance.** Zokyo recommended removing the ability to deposit for others. Its report notes
+that a first fix attempt let a user deposit to another account and withdraw at once, bypassing the
+lockup, and that the final fix (commit `7d32cf5`, not public) left `_receiver` in place with no
+function. Vaultka's public SakeV2 `Water.sol` and its verified Arbitrum Water implementations
+show that fix: `_deposit(_msgSender(), msg.sender, ...)` and
+`userTimelock[msg.sender] = block.timestamp + lockTime`. The patch makes the same change to the
+PoC's `Water`. The write-up's second remediation option, not extending a timelock that is already
+set (`depositFixed`), was not what Vaultka shipped: it never re-locks after the first deposit, so
+later top-ups would skip the lock.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol](patch/src/test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo.sol);
+[test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo_patch.sol](test/44897-an-attacker-can-make-victims-deposit-be-locked-forever-zokyo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_deposit_resets_the_mature_lock` (control, original code) | PASS: 1001 assets stuck, victim's timelock reset to 2592001, victim received 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `lock reset`; replayed by hand, the victim's timelock stays at 1, the dust is credited to the attacker, and the victim withdraws 1000 |
+| `test_patched_depositLocksAndWithdrawsAfterLock` | PASS: a deposit of 100 is credited to the caller, `withdraw` reverts with `locked` for 30 days, then pays back 100 |
+| `test_patched_depositForOtherCannotBypassLock` | PASS: naming another receiver credits the caller, who stays locked; the other account gets nothing and cannot withdraw |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the timelock write, which now moves
+the attacker's unlock instead of the victim's.
+
 ## How to reproduce
 
 ```bash

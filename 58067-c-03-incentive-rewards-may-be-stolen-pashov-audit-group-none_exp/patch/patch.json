@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward claims for a period that has not started",
+  "summary": "getRewardForPeriod() now reverts with `PeriodNotStarted` when `_period > getCurrentPeriod()`, as the auditors recommended. Incentives and votes booked on the next period stay in `VotingReward` until that period is the current one and its vote total is final, so the first voter can no longer take the whole incentive early.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group's C-03 recommendation: add an input check so a reward cannot be claimed for a future period. The report lists a fixes review commit (Kittenswap/contracts 83798b6), but that repository is not public, so the shipped code could not be checked. The patch adds the check after the existing ownership check and a new custom error; the error is named PeriodNotStarted because the PoC's own VotingRewardFixed (left unchanged) already declares FuturePeriod in a derived contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PeriodNotStarted",
+    "maxProfitWei": "0",
+    "label": "Reverts with PeriodNotStarted: Bob is paid 0 USDC, Alice's 500 USDC incentive is not handed out early"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 170,
+    "title": "Fix: the claim of a period that has not started reverts",
+    "text": "getRewardForPeriod() compares the requested period with getCurrentPeriod(). Bob asks for period 1 while the clock is still in period 0, so the call reverts with PeriodNotStarted before _getReward runs. No USDC moves and the revert unwinds the whole run, so Bob is paid nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Same attack: Alice incentivizes the next period",
+      "text": "run() starts exactly as before. Alice approves and calls incentivize with 500 USDC."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "The 500 USDC is booked on period 1",
+      "text": "incentivize is unchanged: tokenRewardsPerPeriod for getCurrentPeriod() + 1 grows by 500 USDC. That period has not started."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Bob votes 100 into the same period",
+      "text": "_deposit records Bob's votes on period 1 as before. He is the only voter so far, so earned() would give him all 500 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Bob claims period 1 right away",
+      "text": "getRewardForPeriod is called with getCurrentPeriod() + 1. On the original contract this paid Bob the 500 USDC."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 168,
+      "title": "The ownership check still passes",
+      "text": "Bob owns token 1, so isApprovedOrOwner is true. On the original contract this was the only gate."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 170,
+      "title": "Fix: 1 > 0, the claim reverts",
+      "text": "The requested period 1 is after the current period 0, so the call reverts with PeriodNotStarted. _getReward never runs, no USDC is transferred and the whole run is rolled back. Bob holds 0 USDC."
+    }
+  ]
+}

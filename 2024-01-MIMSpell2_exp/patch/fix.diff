@@ -1,0 +1,39 @@
+--- a/src/cauldrons/CauldronV4.sol
++++ b/src/cauldrons/CauldronV4.sol
+@@ -52,7 +52,6 @@
+     event LogInterestChange(uint64 oldInterestRate, uint64 newInterestRate);
+     event LogChangeBorrowLimit(uint128 newLimit, uint128 perAddressPart);
+     event LogChangeBlacklistedCallee(address indexed account, bool blacklisted);
+-    event LogRepayForAll(uint256 amount, uint128 previousElastic, uint128 newElastic);
+ 
+     event LogLiquidation(
+         address indexed from,
+@@ -688,28 +687,4 @@
+         blacklistedCallees[callee] = blacklisted;
+         emit LogChangeBlacklistedCallee(callee, blacklisted);
+     }
+-
+-    /// @notice Used to auto repay everyone liabilities'.
+-    /// Transfer MIM deposit to DegenBox for this Cauldron and increase the totalBorrow base or skim
+-    /// all mim inside this contract
+-    function repayForAll(uint128 amount, bool skim) public returns(uint128) {
+-        accrue();
+-        
+-        if(skim) {
+-            // ignore amount and take every mim in this contract since it could be taken by anyone, the next block.
+-            amount = uint128(magicInternetMoney.balanceOf(address(this)));
+-            bentoBox.deposit(magicInternetMoney, address(this), address(this), amount, 0);
+-        } else {
+-            bentoBox.transfer(magicInternetMoney, msg.sender, address(this), bentoBox.toShare(magicInternetMoney, amount, true));
+-        }
+-
+-        uint128 previousElastic = totalBorrow.elastic;
+-
+-        require(previousElastic - amount > 1000 * 1e18, "Total Elastic too small");
+-
+-        totalBorrow.elastic = previousElastic - amount;
+-
+-        emit LogRepayForAll(amount, previousElastic, totalBorrow.elastic);
+-        return amount;
+-    }
+ }

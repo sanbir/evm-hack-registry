@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the ERC-1155 contract call the mint hook",
+  "summary": "`onERC1155Received` now requires `msg.sender == address(erc1155Contract)`, replacing the inverted check that skipped minting for the real token contract and minted for every other caller. The hook can then only mint for tokens a real `safeTransferFrom` delivered, so a direct call with a made-up `amount` reverts.",
+  "provenance": {
+    "type": "derived",
+    "note": "The TSURU incident report (base.tsuru.wtf/usdtsuru-exploit-incident-report) no longer resolves and no fixed redeploy of TSURUWrapper could be located, so the protocol's own fix is unknown. The patch is the write-up's remediation item 1 and the same `msg.sender` check the contract's own onERC721Received already uses. It replaces the three-line inverted `if` in place: no storage, interface, constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da",
+      "chainId": 8453,
+      "contractName": "TSURUWrapper",
+      "files": ["TSURUWrapper.sol"]
+    }
+  ],
+  "test": "test/TSURU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Unauthorized token",
+    "label": "Reverts with \"Unauthorized token\": no TSURU minted, the pool keeps its ~137.9 WETH"
+  },
+  "fix": {
+    "contract": "0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da",
+    "file": "TSURUWrapper.sol",
+    "line": 1855,
+    "title": "Fix: only the ERC-1155 contract may trigger a mint",
+    "text": "The hook now requires `msg.sender == address(erc1155Contract)`. The exploit calls it directly from its own contract, so `msg.sender` is the exploit and the call reverts with \"Unauthorized token\" before `_safeMint` runs. When the real ERC-1155 contract calls it during a `safeTransferFrom` into the wrapper, `from` and `amount` describe tokens the wrapper actually received, and the mint goes ahead."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: call the receiver hook directly",
+      "text": "run() calls `onERC1155Received(0, self, 0, 418, \"\")` on the wrapper, exactly as in the vulnerable run. No ERC-1155 token is transferred."
+    },
+    {
+      "contract": "0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da",
+      "file": "TSURUWrapper.sol",
+      "line": 1851,
+      "title": "The token-id check still passes",
+      "text": "`id == tokenID` holds (both are 0). This check is unchanged; it never protected the mint."
+    },
+    {
+      "contract": "0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da",
+      "file": "TSURUWrapper.sol",
+      "line": 1855,
+      "title": "Fix: the caller is not the ERC-1155 contract",
+      "text": "`require(msg.sender == address(erc1155Contract))` fails for the exploit contract and reverts with \"Unauthorized token\". `_safeMint` never runs, no TSURU is minted, the swap is never reached, and the pool's ~137.9 WETH stays put."
+    }
+  ]
+}

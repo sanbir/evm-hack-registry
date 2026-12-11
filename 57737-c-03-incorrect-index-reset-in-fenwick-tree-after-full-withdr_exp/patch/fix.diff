@@ -1,0 +1,15 @@
+--- a/test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol
++++ b/test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol
+@@ -91,9 +91,9 @@
+     function fullWithdraw() external returns (uint256 amt) {
+         amt = prefix(MAX);
+         delete sortedKeys;
+-        if (resetAll) {
+-            for (uint256 i = 1; i <= MAX; i++) fenwicksTree[i] = 0;
+-        }
++        // FIX: a full withdrawal always clears every index 1..MAX, not only the 1-2-4-8 chain the next
++        // dirty deposit overwrites. The reset is no longer gated by resetAll.
++        for (uint256 i = 1; i <= MAX; i++) fenwicksTree[i] = 0;
+         require(token.transfer(msg.sender, amt), "pay");
+     }
+ 

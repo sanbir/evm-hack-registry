@@ -355,6 +355,106 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Cap the LP wrapper's unclaimed fees per token and sweep same-block fees to the protocol.** The
+fix is in the LP wrapper, not in `WrapperOracle`: `_limitFees()` in the wrapper implementation
+(`UniV3Wrapper` at `0xf6b3c1…`, behind the `USDC_USDC_LP` proxy) now caps token0 and token1 fees
+each against their own APR limit, instead of only when both tokens overflow. A second
+`_compound()` in the same block now collects the pending fees as protocol fees instead of
+returning early. Nothing else changes: same storage layout, same external interface, and
+`WrapperOracle` is untouched.
+
+```diff
+         /// @dev Calculating APR as a ratio of fees / liquidity is a rough estimate for the APR as it depends on
+-        /// the ratio of assets. We only limit fees when both token0 and token1 fees overflow.
++        /// the ratio of assets. Each token's fees are limited on their own, so fees earned in only one token are capped too.
+         uint256 max0 = (invested0 * maxAprPercent / 100) * passedTime / 365 days;
+         uint256 max1 = (invested1 * maxAprPercent / 100) * passedTime / 365 days;
+-        if (totalFees0 > max0 && totalFees1 > max1) {
+-            return (max0, max1);
+-        } else {
+-            return (totalFees0, totalFees1);
+-        }
++        amount0 = totalFees0 > max0 ? max0 : totalFees0;
++        amount1 = totalFees1 > max1 ? max1 : totalFees1;
+     }
+```
+
+```diff
+     function _compound() internal notPaused returns (uint256 amount0, uint256 amount1, uint128 liquidityAdded) {
+-        if (totalLiquidity == 0 || lastCompoundTime == block.timestamp) return (0, 0, 0);
++        if (totalLiquidity == 0) return (0, 0, 0);
++        if (lastCompoundTime == block.timestamp) {
++            // Second compound in this block: fees earned since the first one are protocol fees.
++            // They are collected but not added to balance0/balance1 (skim() sends them to the owner).
++            pool.burn(tickLower, tickUpper, 0);
++            pool.collect(address(this), tickLower, tickUpper, type(uint128).max, type(uint128).max);
++            return (0, 0, 0);
++        }
+         _collectFees();
+```
+
+**Why it stops the exploit.** `WrapperOracle` values the LP through
+`getAssetsBasedOnPrice()`, which adds the wrapper's unclaimed Uniswap V3 fees (after
+`_limitFees()`) to its liquidity. Near the end of the attack, after borrowing its LP back and
+withdrawing it, the attacker takes a 1 USDC flash on the USDC/USDCe pool and repays it with
+26,001 USDC. The excess is paid to the in-range LPs as fees, in USDC only. The wrapper's share is
+about 82 USDC, while the wrapper now holds only about 111 USDC of liquidity. Because no USDCe fees
+were paid, the old cap never applied: the wrapper reported 192.72 USDC of assets and the LP price
+rose from 1.0099e26 to 1.7568e26 (+74%), which is what let the aLP collateral cover every
+borrow. With the per-token cap, one second after the block's compound the USDC fee limit is
+essentially zero: the wrapper reports 110.79 USDC and the LP stays at 1.0099e26. The USDCe, USDC
+and USDT borrows still fit, but the 2,353 WETH borrow fails with `11` (collateral cannot cover
+the new borrow) and the whole transaction reverts, so the lending pool keeps all its reserves.
+The second change closes the same-block window for withdrawers: fees paid after the block's first
+compound no longer go to whoever withdraws next.
+
+**Provenance.** These are the two changes in Lava's post-mortem
+([hackmd.io/@LavaSecurity/03282024](https://hackmd.io/@LavaSecurity/03282024), as quoted by the
+[Quadriga case study](https://quadrigainitiative.com/casestudy/lavalendingflashloanattack.php)):
+limit fees "even if they are generated only with one token", and claim pending fees as protocol
+fees when `compound` runs a second time in one block. No fix commit or patched redeploy is public
+(the `USDC_USDC_LP` proxy still points at the same implementation), so the code is ours. Same-block
+fees are collected to the wrapper without crediting `balance0`/`balance1`, the same place the
+existing cap already leaves excess fees for `skim()` to send to the owner. Note that both changes
+Lava announced are in the wrapper's fee accounting, not in the 1:1 Chainlink price that the
+sections above describe as the root cause: in the trace the LP price only jumps after the 26,001 USDC
+flash fee, while the pool skew is needed to bring the wrapper's `[0, 2]` range into range so the
+fee accrues to it. (The "tick 16" in the trace output is `slot0`'s observation index; the pool
+tick goes from -1 to 1.)
+
+**Verified with Foundry.** The patched source
+([patch/src/src/UniV3/LiquidityProviderBase.sol](patch/src/src/UniV3/LiquidityProviderBase.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the `UniV3Wrapper` implementation at the fork block
+([patch/runtime/](patch/runtime/0xf6b3c18023c1e387a673b3101c73fc985290fbd9.hex)).
+[test/LavaLending_patch.sol](test/LavaLending_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-03-LavaLending_exp --match-path test/LavaLending_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsLendingPool` (control, original code) | PASS: all five reserves emptied; attacker keeps 20.33 WETH, 77,477 USDC, 96,215 USDCe, 60,349 USDT, 8.53 wstETH |
+| `test_vulnerable_usdcFeeDonationInflatesLpPrice` (control, original code) | PASS: a 26,001 USDC fee after the block's compound lifts the LP price from 1.0100e26 to 1.0295e26 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `11`; USDCe 48,527, USDC 52,755, USDT 60,349, WETH 20.33 and wstETH 8.53 stay in the pool |
+| `test_patched_usdcFeeDonationDoesNotMoveLpPrice` | PASS: the same donation moves the LP price by less than 0.00001% |
+| `test_patched_depositAndWithdrawStillWork` | PASS: a 10,000 USDC + USDCe deposit withdraws 9,999.999999 in the next block |
+| `test_patched_sameBlockFeesGoToProtocol` | PASS: a withdrawal in the same block as a 26,001 USDC fee returns the deposit only; 16,332.82 USDC of fees stay in the wrapper for `skim()` |
+
+The original `testExploit` in this folder fails at the fork block with `CreateCollision` (the
+address its `new Helper()` deploys to already holds code in the fork state), with or without the
+patch test; the patch test deploys its contracts with `CREATE2`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wrapper. "Go to the fix" stops at the capped USDC fees during the
+first drain borrow; the walkthrough follows the attack until the WETH borrow reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the locked SY in the PT-to-SY swap's balance check",
+  "summary": "handle_swap_pt_for_sy() now rejects `syOut > totalSupplySy - syLocked - MINIMUM_LIQUIDITY`, the same bound the other swaps use. A swap the unlocked SY cannot pay is rejected before the PT is pulled, so the user keeps it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-FIVA-yieldtokenizationprotocol-securityreview.pdf",
+    "note": "Trail of Bits' fix review marks TOB-FIVA-8 Resolved in FIVA PR #136 (github.com/Fiva-protocol/contracts_v2/pull/136, a private repository): the sy_out check in handle_swap_pt_for_sy now deducts the locked SY from the total SY supply. The patch applies that change to the PoC's Solidity model of the FunC check; it is also the report's short-term recommendation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57088-an-incorrect-balance-check-for-the-pt-to-sy-swap-can-lead-to.sol",
+      "patched": "patch/src/test/57088-an-incorrect-balance-check-for-the-pt-to-sy-swap-can-lead-to.sol"
+    }
+  ],
+  "test": "test/57088-an-incorrect-balance-check-for-the-pt-to-sy-swap-can-lead-to_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Swap rejected before the pull: the AMM takes 0 PT and the user keeps its 200 PT"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 73,
+    "title": "Fix: the check uses the unlocked SY",
+    "text": "The bound is now totalSupplySy - syLocked - MINIMUM_LIQUIDITY = 1000 - 900 - 1 = 99 SY. The swap asks for 200 SY, so the condition is true and the function returns 0 before pt.transferFrom runs. No PT moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same setup: 100 SY is unlocked",
+      "text": "run() seeds the pool exactly as before: totalSupplySy is 1000 and syLocked is 900, so 100 SY can actually be paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The user swaps 200 PT",
+      "text": "Same call as in the vulnerable run: 200 PT in, minSyOut 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "Fix: the check subtracts syLocked",
+      "text": "200 is more than 1000 - 900 - 1 = 99, so the swap fails the balance check and handle_swap_pt_for_sy returns 0. pt.transferFrom is never reached. The old check compared 200 with 999 and let it through."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The pool holds 0 PT",
+      "text": "ptTaken is 0. In the vulnerable run it was 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The user still has its 200 PT",
+      "text": "ptLeftOnUser is 200 and no SY left the locked reserve. The user can retry with an amount the unlocked SY can cover."
+    }
+  ]
+}

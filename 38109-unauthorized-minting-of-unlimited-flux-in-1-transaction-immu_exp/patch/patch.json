@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Gate poke() with onlyNewEpoch so FLUX accrues once per epoch",
+  "summary": "poke() now carries Voter.sol's own `onlyNewEpoch(_tokenId)` modifier, and `_vote()` records `lastVoted[_tokenId]` as the real Voter does. A second poke() for the same token in the same epoch reverts, so `accrueFlux` can add the position's claimable FLUX only once per epoch.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/30634-sc-critical-unauthorized-minting-of-unlimited-flux-in-tran...",
+    "note": "The report (infosec_us_team, Alchemix Boost) names the missing onlyNewEpoch(_tokenId) modifier on poke() as the root cause; a duplicate report on the same bug (#31196) proposes exactly 'function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId)'. No fix commit is public: alchemix-v2-dao's main branch (last push 2024-04-29, before the Boost) and its other branches still have an unguarded poke(). The modifier and the lastVoted write are copied from that repo's Voter.sol (onlyNewEpoch, DURATION = 2 weeks, lastVoted[_tokenId] = block.timestamp at the end of _vote); the PoC's reduced Voter lacked both, so they are added. Nothing else in the file changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol",
+      "patched": "patch/src/test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol"
+    }
+  ],
+  "test": "test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TOKEN_ALREADY_VOTED_THIS_EPOCH",
+    "label": "Reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH on the second poke(): no FLUX accrued or minted"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "occurrence": 9,
+    "title": "Fix: the second poke() in the same epoch reverts",
+    "text": "onlyNewEpoch requires the start of the current epoch to be later than lastVoted[_tokenId]. The first poke() set lastVoted to this block's timestamp, so the check fails and poke() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH. The revert unwinds run(), including the first accrual: the attacker ends with 0 FLUX."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Same attack: poke() in a loop",
+      "text": "run() starts exactly as before and calls voter.poke(TOKEN_ID) for the first of 4 times in one transaction."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "First poke() passes the epoch check",
+      "text": "lastVoted[1] is still 0, which is before the start of the current 2-week epoch, so onlyNewEpoch lets the call through."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 110,
+      "title": "One epoch's FLUX accrues, and the vote is recorded",
+      "text": "_vote() calls accrueFlux (unclaimed FLUX goes 0 -> 1 FLUX, the legitimate amount) and then stores lastVoted[1] = block.timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "occurrence": 4,
+      "title": "The attacker pokes again, same transaction",
+      "text": "The loop calls poke(TOKEN_ID) a second time, with no time passed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "occurrence": 9,
+      "title": "Fix: the repeat is refused",
+      "text": "The epoch start is no longer later than lastVoted[1], so poke() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH. run() is rolled back: no FLUX accrued, none minted (vulnerable run: 4 FLUX)."
+    }
+  ]
+}

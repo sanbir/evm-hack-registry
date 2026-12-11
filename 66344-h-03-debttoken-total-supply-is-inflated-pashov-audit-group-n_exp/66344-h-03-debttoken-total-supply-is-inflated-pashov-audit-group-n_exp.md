@@ -65,6 +65,78 @@ flowchart TD
 
 Borrowers are denied credit before the real debt reaches the cap. Here the refused amount is 400 against a 2500 cap while true debt is 2100. Any accounting that copies `totalSupply()` into `reserve.totalUsage` is high by the same 2000.
 
+## Fix
+
+**Scale only the borrowed principal in DebtToken.totalSupply.** `DebtToken` gets one new
+counter, `_scaledPrincipalSupply`, appended after its last state variable. `mint()` adds
+`amountScaled` to it, and `totalSupply()` multiplies that counter, not the whole scaled supply, by
+the usage index. The interface, the per-user balances and the existing storage slots are
+unchanged.
+
+```diff
+     address internal _lendingPool;
+     mapping(address => uint256) internal userIndex;
+-
++    uint256 internal _scaledPrincipalSupply; // FIX: scaled borrowed principal, tracked apart from minted interest
+     function setLendingPool(address pool) external {
+         require(_lendingPool == address(0), "pool set");
+         _lendingPool = pool;
+     }
+ 
+     function totalSupply() public view override(ERC20Scaled) returns (uint256) {
+-        return super.totalSupply().rayMul(ILendingPool(_lendingPool).getNormalizedDebt());
++        return _scaledPrincipalSupply.rayMul(ILendingPool(_lendingPool).getNormalizedDebt()); // FIX: only principal is scaled by the index
+     }
+ 
+     function mint(address onBehalfOf, uint256 amountScaled, uint256 poolUsageIndex) public virtual {
+         ...
+         if (positionIndex != 0 && positionIndex < poolUsageIndex) {
+             scaledBalanceIncrease = rawDebtBalance.rayMul(poolUsageIndex) - rawDebtBalance.rayMul(positionIndex); // @> VULN: interest already expressed in index units is minted into the scaled supply
+         }
+-        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // @> VULN: totalSupply() rayMuls this sum again, compounding the interest
+-        // FIX: mint only `amountScaled`. Leave interest inside the usage index.
++        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // unchanged: the balance still holds it, but totalSupply() no longer reads this sum
++        _scaledPrincipalSupply += amountScaled; // FIX: interest stays in the usage index, not in the supply
+         _mint(onBehalfOf, uint256(amountToMint.toUint128()));
+         userIndex[onBehalfOf] = poolUsageIndex;
+     }
+```
+
+**Why it stops the exploit.** The harm comes from `totalSupply()` multiplying the 1000 of interest
+that `mint()` folded into the scaled supply by the index a second time. With the fix the counter
+holds only scaled principal: 1000 at index 1.0, plus 100 / 2 = 50 after the index doubles, so
+`totalSupply()` returns 1050 × 2 = 2100, the real debt. The run's check that it reads the inflated
+4100 reverts with `reported supply` and the run is rolled back. Replaying the same steps on the
+patched token, `canBorrow(400)` is true and the 400 borrow goes through, landing exactly on the
+2500 cap.
+
+**Provenance.** Pashov Audit Group's recommendation for H-03: track the amount minted for
+borrowed principal separately and normalize only that by the usage index in `totalSupply()`. The
+May 2025 report is no longer in the `pashov/audits` repository and the protocol's repository is
+private, so no fix commit could be checked. The PoC's own control (`FixedDebtToken`) instead stops
+minting the interest at all; the patch follows the report, which keeps the per-user balances as
+they are. This PoC's `DebtToken` has no `burn`; in the real contract `burn` would also decrement
+the counter by the burned scaled principal.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol](patch/src/test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol);
+[test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n_patch.sol](test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_supply_denies_a_borrow_that_fits` (control, original code) | PASS: reported 4100, real debt 2100, the 400 borrow is refused |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reported supply`; replayed, the supply reads 2100 = real debt and the 400 borrow succeeds, reaching the 2500 cap |
+| `test_patched_supplyTracksRealDebtAndCapStillBinds` (functionality) | PASS: two borrowers across index 1.0 → 1.5 → 2.0, reported supply equals real debt (600, 1200, 1800); 700 fits the cap, 701 reverts with `SupplyCapExceeded` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed token. "Go to the fix" stops on `totalSupply()` returning 2100 instead
+of 4100.
+
 ## How to reproduce
 
 ```bash

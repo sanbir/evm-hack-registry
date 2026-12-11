@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint and burn compounding shares against virtual shares and virtual liquidity",
+  "summary": "CompoundSegment now prices every deposit, shrink and redeem as `(totalShares + VIRTUAL_SHARES) / (totalLiq + VIRTUAL_LIQ)` with `VIRTUAL_SHARES = 2^32 - 1` and `VIRTUAL_LIQ = 1`, the accounting Ammplify shipped in `LiqWalker`. A donation can no longer push one share above a deposit's worth, so the victim's 300e18 mints 4,294,967,281 shares instead of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/7d2f5fadc898c3ccbf9b1ab7e31bbd2387bea4b1",
+    "note": "The finding (Sherlock 2025-09-ammplify #417) suggests virtual balances as in OpenZeppelin's ERC4626, or a minimum share balance. Ammplify's public repo shows the response in src/walkers/Liq.sol: commit e1b6725 ('share inflation') and fdc9dba first offset only the first mint, then commit 7d2f5fa ('Switch to proper virtual share accounting') added VIRTUAL_LIQ = 1 and VIRTUAL_SHARES = type(uint32).max to both the add and the remove path of compounding Maker liquidity; that code is still on main. The patch applies the same constants to the PoC's reduced segment: the 1:1 first-deposit branch is dropped (the uniform formula covers it, as in Ammplify) and shrinkToShares/redeemAll use the same offsets. Ammplify also adds uncollected fees as equivalent liquidity, which the reduction does not model. The Sherlock judging repository was not reachable (404), so the link from the issue to these commits is from the code history, not a sponsor comment."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63172-h-6-user-can-lose-all-funds-when-creating-or-increasing-comp.sol",
+      "patched": "patch/src/test/63172-h-6-user-can-lose-all-funds-when-creating-or-increasing-comp.sol"
+    }
+  ],
+  "test": "test/63172-h-6-user-can-lose-all-funds-when-creating-or-increasing-comp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim should get 0 shares",
+    "label": "Reverts with victim should get 0 shares: the victim's 300e18 mints 4,294,967,281 shares, so nothing is stolen"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "occurrence": 7,
+    "title": "Fix: the victim's deposit is priced against virtual shares",
+    "text": "shares = liq * (totalShares + VIRTUAL_SHARES) / (totalLiq + VIRTUAL_LIQ). The attacker's single real share sits next to 2^32 - 1 virtual shares, so the 300e18 donation does not make one share worth more than the deposit: the victim's 300e18 mints 4,294,967,281 shares, about half the segment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: attacker seeds the minimum",
+      "text": "run() starts as before with a 1e6 deposit into the empty segment. With virtual shares it mints 1e6 * (2^32 - 1) shares instead of 1e6."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "First deposit uses the same formula",
+      "text": "There is no 1:1 first-deposit branch any more: the empty segment counts 2^32 - 1 virtual shares against 1 virtual liquidity, so the first depositor cannot set the share price."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Shrink to 1 share",
+      "text": "The attacker donates 1e18 and shrinks to a single share, as before. The virtual shares keep their slice of the segment, so one share is worth only a few hundred wei of liquidity."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Victim deposits 300e18",
+      "text": "The attacker has donated another 300e18 + 1. In the vulnerable run this made 1 share worth more than the whole deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "occurrence": 7,
+      "title": "Fix: victim mints 4,294,967,281 shares",
+      "text": "The mint divides by totalLiq + 1 but multiplies by totalShares + 2^32 - 1, so the victim gets about half of all shares for half of the liquidity, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The 0-share mint never happens",
+      "text": "The run requires the victim to hold 0 shares. It holds 4,294,967,281, so require(victimShares == 0) reverts with victim should get 0 shares and the whole run is rolled back: no deposit lost, nothing redeemed."
+    }
+  ]
+}

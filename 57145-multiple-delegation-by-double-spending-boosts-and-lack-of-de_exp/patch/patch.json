@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count every delegation against the delegator's ve balance",
+  "summary": "delegateBoost now keeps a per-delegator `delegatedBoost` total, requires `delegatedBoost + amount` to fit in the ve balance and adds each new delegation to it. The same 100 veRAAC can no longer be delegated to a second recipient, so the second call reverts and nothing is paid out.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de.md",
+    "note": "The report recommends deducting the delegated amount from the delegator's boost balance. Its sample code adds a `from` parameter and decrements `userBoosts[msg.sender][from].amount`, which changes the interface and underflows when no such row exists. The patch keeps the intent: a delegator-wide counter of boost already delegated, checked against the ve balance and never reset by claimRewards. No RAAC fix commit for this finding was found."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de.sol",
+      "patched": "patch/src/test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de.sol"
+    }
+  ],
+  "test": "test/57145-multiple-delegation-by-double-spending-boosts-and-lack-of-de_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientVeBalance",
+    "label": "Reverts with InsufficientVeBalance: the second delegation is refused and the reward pot keeps all 200 RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 57,
+    "occurrence": 5,
+    "title": "Fix: the second delegation of the same boost reverts",
+    "text": "delegateBoost now checks the ve balance against everything already delegated plus the new amount. The first call spent all 100, so 100 + 100 > 100 and the call reverts with InsufficientVeBalance. The revert unwinds run(), so claimRewards is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same attack: 100 boost is delegated to the first recipient",
+      "text": "run() starts exactly as before. The caller holds 100 veRAAC and nothing is delegated yet, so 0 + 100 fits in the balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 60,
+      "title": "The delegated 100 is now spent",
+      "text": "delegatedBoost for the caller goes from 0 to 100. Unlike totalDelegated, claimRewards never resets it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "The first delegation is booked as before",
+      "text": "totalDelegated rises to 100. The delegation row for user2 holds 100, exactly as on the vulnerable code."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The same 100 is delegated to a second recipient",
+      "text": "user3 is a new key, so BoostAlreadyDelegated would still let it through. The new balance check runs first."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "occurrence": 5,
+      "title": "Fix: 100 already delegated + 100 exceeds the 100 veRAAC",
+      "text": "The call reverts with InsufficientVeBalance. run() reverts with it, no reward is claimed and the pot keeps all 200 RWD."
+    }
+  ]
+}

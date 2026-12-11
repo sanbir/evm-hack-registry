@@ -1,0 +1,26 @@
+--- a/test/66181-h-19-users-may-fail-to-withdraw-from-lending-pool-pashov-aud.sol
++++ b/test/66181-h-19-users-may-fail-to-withdraw-from-lending-pool-pashov-aud.sol
+@@ -77,19 +77,10 @@
+     }
+ 
+     function withdrawFromVault(uint256 amount) internal {
+-        uint256 currentSharePrice = vault.pricePerShare(true);
+-        uint256 burnedShares = vault.withdraw(amount, address(this), address(this));
+-
+-        uint256 yield;
+-        if (currentSharePrice > lastSharePrice) {
+-            uint256 priceDiff = currentSharePrice - lastSharePrice;
+-            yield = (burnedShares * priceDiff) / 1 ether; // @> VULN: yield is taken out of the assets just withdrawn for the lender
+-            unclaimedRewards += yield;
+-        } else {
+-            yield = 0;
+-        }
+-        uint256 transferAmount = amount - yield;
+-        token.transfer(address(rtoken), transferAmount);
++        // FIX: no yield is skimmed out of a withdrawal. Yield stays in the vault as surplus over
++        // principal (lastSharePrice is untouched) and is harvested from there, not from the lender.
++        vault.withdraw(amount, address(this), address(this));
++        token.transfer(address(rtoken), amount); // FIX: the RToken receives everything withdrawn for it
+     }
+ }
+ 

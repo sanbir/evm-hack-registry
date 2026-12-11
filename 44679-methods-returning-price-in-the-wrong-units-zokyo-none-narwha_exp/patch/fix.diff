@@ -1,0 +1,13 @@
+--- a/test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol
++++ b/test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol
+@@ -51,8 +51,8 @@
+         if (totalSupply == 0) {
+             return 1e18;
+         }
+-        // @> VULN: non-zero supply returns a 6-decimal USDT unit, not the 1e18 unit
+-        return (balance() * 1e18) / totalSupply;
++        // FIX: scale the 6-decimal USDT balance up so both branches return the 1e18 unit
++        return (balance() * (10 ** (18 - USDT_DECIMALS)) * 1e18) / totalSupply;
+     }
+ 
+     function borrow(uint256 shares) external virtual {

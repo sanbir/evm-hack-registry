@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the real user as the owner of withdrawal requests made through the deposit pool",
+  "summary": "The unstaking vault gains `requestWithdrawalForUser(user, asset, amount)`, which stores `user` as the request owner, and `ElytraDepositPoolV1.requestWithdrawal` calls it with its own `msg.sender`, the user whose elyAsset it burns. The request is no longer owned by the pool, so the user's `completeWithdrawal` passes the owner check and pays out the 6e18 HYPE.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group C-02 recommends a separate requestWithdrawalForUser() in the unstaking vault, callable only by the deposit pool, that records the given user as the request owner. The finding is marked Resolved (fixes review commit 0722d6f in ElytraProtocol/contracts), but that repository is not public, so the shipped code could not be checked. The patch follows the recommendation: requestWithdrawal and requestWithdrawalForUser share one internal body that takes the owner as a parameter. The deposit-pool-only restriction is left out: this synthetic vault has no config or deposit-pool reference to check against, and the PoC's run (which deploys and wires everything itself) registers none. The restriction is not part of the root cause: the vault always pulls and burns the caller's own elyAsset, so a third party calling requestWithdrawalForUser can only pay for someone else's withdrawal. Storage layout and the existing functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63542-c-02-withdrawal-requests-through-deposit-pool-lost-permanent.sol",
+      "patched": "patch/src/test/63542-c-02-withdrawal-requests-through-deposit-pool-lost-permanent.sol"
+    }
+  ],
+  "test": "test/63542-c-02-withdrawal-requests-through-deposit-pool-lost-permanent_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "request not owned by pool",
+    "label": "Reverts with request not owned by pool: the user owns the request and was paid the 6e18 HYPE, so nothing is locked and no LOCKED-HYPE is marked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 181,
+    "title": "Fix: the request is recorded for the real user",
+    "text": "The pool now calls requestWithdrawalForUser with the user's address, and the shared request body stores that address as the owner instead of msg.sender (the pool). The user's 6e18 elyAsset is still burned, but the request it pays for belongs to the user."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 173,
+      "occurrence": 3,
+      "title": "Same run: the user's elyAsset is burned",
+      "text": "run() starts as before: the user approves the pool and calls pool.requestWithdrawal for 6e18. The patched pool forwards to requestWithdrawalForUser with the user's address, and the vault burns the 6e18 elyAsset as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 181,
+      "title": "Fix: the owner is the user, not the pool",
+      "text": "The request is stored with user set to the address the pool passed in. The request belongs to the user who burned the elyAsset, not to the deposit pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 185,
+      "title": "Request time is stamped (unchanged)",
+      "text": "The rest of the record is written as before: 6e18 elyAsset, 6e18 HYPE owed, block.timestamp, not completed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 191,
+      "title": "The user calls completeWithdrawal",
+      "text": "The user calls completeWithdrawal for the request it just made, the step that reverted on the vulnerable code."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 193,
+      "title": "The owner check passes: the user is paid",
+      "text": "msg.sender equals request.user, so the check passes and the vault pays the 6e18 HYPE to the user; its balance drops to 0. Back in run(), require(recordedUser == address(pool)) fails, so the run reverts with request not owned by pool and no LOCKED-HYPE is marked."
+    }
+  ]
+}

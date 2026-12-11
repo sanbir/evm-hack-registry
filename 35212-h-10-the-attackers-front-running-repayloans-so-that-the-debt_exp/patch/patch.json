@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the tranche lender merge tranches, and only its own",
+  "summary": "mergeTranches() now reverts with InvalidCallerError unless the caller is the lender of the merged tranches, the check Gondi shipped, and with MismatchError if the range spans another lender's tranche, as production's _mergeTranches already does. A third party can no longer rotate the loanId under a pending repayLoan, and no lender can fold someone else's tranche into a single claimable one.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/121",
+    "note": "Gondi did not ship a dedicated H-10 PR (sponsor comment on code-423n4/2024-04-gondi-findings issue 35). It mitigated the finding by restricting the loanId-rotating calls: mergeTranches became lender-only (florida-contracts branch fix/69, diff quoted in mitigation-findings issue 50: if (msg.sender != _loan.tranche[_minTranche].lender) revert InvalidCallerError()), addNewTranche became borrower-only (H-12) and lender refinances lock the loan. The mitigation review (issue 121, 'H-10 MitigationConfirmed') cites these. The reduced contract has only mergeTranches, so the patch adds the shipped caller check there. The reduction also omits production's same-lender check in _mergeTranches (MismatchError); without it the tranche lender could still merge another lender's tranche into its own, so the patch restores it. The audit recommendation 'do not delete _loanId' was not adopted: it would leave two live ids for one escrowed NFT. Gondi and the mitigation reviewer accept a residual case: a lender with two of its own tranches can still merge once just before a last-minute repay."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol",
+      "patched": "patch/src/test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol"
+    }
+  ],
+  "test": "test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidCallerError",
+    "label": "Reverts with InvalidCallerError: the loanId is never rotated, the borrower's repay stays valid and the NFT is never seized"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 168,
+    "title": "Fix: only the tranche lender can merge",
+    "text": "mergeTranches compares the caller (the Exploit contract) with the lender of the first merged tranche (lender A, 0xA1). They differ, so the call reverts with InvalidCallerError before a new loanId is written or the old one deleted. The revert unwinds the whole run(): no loan rotation, no blocked repay, no liquidation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 324,
+      "title": "Same setup: a 2-tranche loan with the NFT escrowed",
+      "text": "run() starts exactly as before. The borrower opens a loan with two tranches (60e18 from lender A, 40e18 from lender B) and the NFT goes into escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 326,
+      "title": "An honest repay would succeed",
+      "text": "tryRepay with the current loanId and loan struct passes the hash and expiry checks, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 333,
+      "title": "Front-run attempt: mergeTranches(0, 1)",
+      "text": "The attacker tries to merge both tranches into one, which would write a new loanId and delete the one the borrower's repay carries."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 168,
+      "title": "Fix: the caller is not the tranche lender",
+      "text": "msg.sender is the Exploit contract, not lender A, so mergeTranches reverts with InvalidCallerError. The loanId is not rotated, so the borrower's repay stays valid and there is no single-tranche loan to liquidate; the revert rolls back the whole attack."
+    }
+  ]
+}

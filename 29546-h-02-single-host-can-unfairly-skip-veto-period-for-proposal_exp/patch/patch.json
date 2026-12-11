@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let abdicateHost only burn host status, never transfer it",
+  "summary": "`abdicateHost` now reverts with `InvalidNewHostError` for any non-zero `newPartyHost`; a host can still give up the role (`address(0)`), but cannot move it to another wallet. One person can then never fill two host slots in turn, so `numHostsAccepted == numHosts` again needs every real host's accept.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/PartyDAO/party-protocol/commit/fe9228b685a554bc0cd79aa165f49aca5692ef33",
+    "note": "The warden (3docSec) recommended snapshotting host status per proposal, like voting power. Party confirmed the finding and instead removed host transfers: in the release that followed the audit (PartyDAO/party-protocol PR #324, commit fe9228b), abdicateHost reverts with InvalidNewHostError (\"Can only abdicate host\") unless newPartyHost is address(0). The patch applies that change to this PoC's reduced PartyGovernance; accept() and storage are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol",
+      "patched": "patch/src/test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol"
+    }
+  ],
+  "test": "test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidNewHostError()",
+    "label": "Reverts with InvalidNewHostError at abdicateHost: the alt wallet never becomes a host, the proposal never reaches Ready without Bob"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 75,
+    "title": "Fix: host status cannot be moved to a second wallet",
+    "text": "abdicateHost(aliceAlt) now reverts with InvalidNewHostError: a host may only burn the role (newPartyHost == address(0)), not hand it to another address. Alice stays the host, aliceAlt never becomes one, and the revert unwinds run() — the proposal is left without the 2 of 2 host accepts it needs to skip the veto period."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: Alice (host) accepts once",
+      "text": "The proposal has passed its vote threshold. Alice, one of the two hosts, accepts it exactly as in the vulnerable run — numHostsAccepted becomes 1 of 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Veto period still active: 1 of 2 hosts",
+      "text": "The proposal is still Passed, not Ready: Bob, the other host, has not accepted."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Alice tries to hand her host status to her alt wallet",
+      "text": "She calls abdicateHost(aliceAlt), the step that let her accept a second time on the original code."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 75,
+      "title": "Fix: the transfer reverts",
+      "text": "abdicateHost only accepts address(0) (burning the role). For aliceAlt it reverts with InvalidNewHostError, so the alt wallet never becomes a host and can never cast the second accept. run() reverts; Bob's veto window stays intact."
+    }
+  ]
+}

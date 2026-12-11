@@ -85,6 +85,55 @@ flowchart TD
 
 Approve DAI to the sDAI contract for `_value` immediately before `deposit`, as the review diff shows.
 
+## Fix
+
+**Approve DAI to sDAI before depositing.** `DSRStrategy.deposit` gains one line,
+`dai.approve(address(sdai), _value)`, in front of `sdai.deposit`. Nothing else changes: the
+storage layout, the interface and the return value are as before.
+
+```diff
+     function deposit(uint256 _value) public returns (uint256) {
+-        sdai.deposit(_value, address(this)); // @> VULN: no DAI.approve(sDAI) before deposit, so the pull reverts
++        dai.approve(address(sdai), _value); // FIX: sDAI may now pull _value DAI from the strategy
++        sdai.deposit(_value, address(this));
+         return 100;
+     }
+```
+
+**Why it stops the exploit.** The harm is the 1,000 DAI left in the strategy because sDAI's
+`transferFrom` spends a 0 allowance and the deposit reverts. With the approval in place,
+`deposit(1000)` succeeds: sDAI pulls the 1,000 DAI, the strategy is credited 1,000 sDAI and the
+allowance is spent back to 0. The run's check that the deposit reverted
+(`require(depositReverted, "deposit must revert")`) fails, so the whole run reverts with
+`deposit must revert` and no DAI is left stuck. Re-building the same state after the revert
+(1,000 DAI funded into the strategy) and calling `deposit(1000)` leaves the strategy with 0 DAI
+and 1,000 sDAI.
+
+**Provenance.** Pashov Audit Group's recommendation for H-02
+([Nexus review, 2024-11-29](https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md)):
+`IERC20(DAI_ADDRESS).approve(DSR_DEPOSIT_ADDRESS, _value)` before `sDAI(DSR_DEPOSIT_ADDRESS).deposit`.
+The report names a fixes-review commit (`df7a1d6`) in `Nexus-2023/NativeYield`, but that repository
+is not public, so the shipped code could not be checked. The patch is the recommended line written
+with this model's `dai` and `sdai` variables.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol](patch/src/test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol);
+[test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac_patch.sol](test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_deposit_reverts_and_dai_sticks` (control, original code) | PASS: deposit reverts, 1,000 DAI stuck in the strategy, 0 sDAI |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `deposit must revert`; on the same funded state `deposit(1000)` returns 100, the strategy holds 0 DAI and 1,000 sDAI, allowance back to 0 |
+| `test_patched_partialDepositsMintExactAmounts` (functionality) | PASS: deposits of 400 then 600 DAI mint exactly 400 and 1,000 sDAI with no leftover allowance; depositing more DAI than the strategy holds still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed strategy. "Go to the fix" stops on the new `dai.approve` line in `deposit`.
+
 ## How to reproduce
 
 ```bash

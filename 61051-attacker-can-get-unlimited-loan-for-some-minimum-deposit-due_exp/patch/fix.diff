@@ -1,0 +1,11 @@
+--- a/test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol
++++ b/test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol
+@@ -71,6 +71,8 @@
+     }
+ 
+     function increaseCollateral(UserLoan storage loan, uint8 poolId, uint256 fAmount) internal {
++        // FIX: ignore increase by zero amount (Folks Finance cb55809)
++        if (fAmount == 0) return;
+         if (loan.collaterals[poolId].balance == 0) {
+             if (!(countOnce && loan.colPools.length != 0)) loan.colPools.push(poolId);
+         }

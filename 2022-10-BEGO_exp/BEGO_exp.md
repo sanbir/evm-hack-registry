@@ -321,6 +321,59 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject an empty signer set in `isSigners()`.** The last line of `isSigners()` changes from
+`return true` to `return _signers.length > 0`, so the `isSigned` modifier passes only when at
+least one signature was supplied and every recovered address is a registered signer. Nothing
+else changes: same storage layout, same interface, same line numbers.
+
+```diff
+     function isSigners(address[] memory _signers) public view returns (bool){
+         for (uint8 i = 0; i < _signers.length; i++) {
+             if (!_containsSigner(_signers[i])) {
+                 return false;
+             }
+         }
+-        return true;
++        return _signers.length > 0; // FIX: an empty signer set authorizes nothing
+     }
+```
+
+**Why it stops the exploit.** The attack calls `mint(1e30, "t", attacker, [], [], [])`. The
+length check still passes and the `ecrecover` loop still runs zero times, but `isSigners([])` now
+returns `false`, so `require(isSigners(_signers), "bad-signers")` reverts before `_mint` runs.
+The attacker gets 0 BEGO, the `txHash` `"t"` is not consumed, the total supply is unchanged and
+the BEGO/WBNB pair keeps its 12.037253441575941372 WBNB.
+
+**Provenance.** PeckShield's alert ([tweet](https://twitter.com/peckshield/status/1582892058800685058))
+names the cause: BGEO's `mint()` is flawed and allows unlimited mints. No post-mortem, fix commit
+or fixed redeploy of `BGeoToken` was found, so the code fix is ours. It applies item 2 of the
+Remediation above in its smallest form: it keeps the contract's own policy (every supplied
+signature must recover to a registered signer) and requires at least one. A configurable quorum
+threshold (item 1) would need new state and an admin setter, which this patch does not add.
+
+**Verified with Foundry.** The patched source ([patch/src/BGeoToken.sol](patch/src/BGeoToken.sol))
+is compiled with the on-chain settings (solc 0.6.10, optimizer off) and etched over the live
+`BGeoToken` at the fork block ([patch/runtime/](patch/runtime/0xc342774492b54ce5f8ac662113ed702fc1b34972.hex)).
+[test/BEGO_patch.sol](test/BEGO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-BEGO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_emptySignatureMintDrainsPair` (control, original code) | PASS: attacker takes 12.037249252714479992 WBNB; pair WBNB 12.0373 → 0.0000042 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `mint()` reverts with `bad-signers`; attacker 0 BEGO and 0 WBNB, supply unchanged, pair keeps 12.0373 WBNB |
+| `test_patched_signedMintStillWorks` (bridge mint still works) | PASS: a registered signer's signature mints 500 BEGO to the receiver; an outsider's signature reverts `bad-signers`; replaying the `txHash` reverts `tx-hash-used` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `return` in `isSigners()` that
+now returns `false` for the empty signer set.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

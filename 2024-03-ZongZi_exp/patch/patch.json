@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price the burn reward from pool reserves that moved in the same block",
+  "summary": "`burnToHolder()` now reads `blockTimestampLast` from the WBNB/ZONGZI pair and reverts if its reserves were updated in the current block, before it prices the BNB payout with `getAmountsOut`. A flash-loan pump earlier in the same transaction can then no longer set the rate at which the ZONGZI treasury pays BNB for burned ZONGZI.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240325-zongzi---price-manipulation",
+    "note": "No ZongZi/ZZF post-mortem, fix commit or fixed redeploy was found (web search; DeFiHackLabs classes the incident as price manipulation and its analysis link is still 'Pending'; SlowMist's alert reported the ~$230K drain without a code-level analysis). The code fix is ours, aimed at the cause the write-up names: burnToHolder() sizes the BNB the ZONGZI token pays out with PancakeRouter.getAmountsOut() over the WBNB/ZONGZI pair's current reserves, which the attacker moved earlier in the same transaction. The patch rejects reserves updated in the current block, which removes the atomic (flash-loan) manipulation; this is remediation item 3(a) of the write-up and the same change made for the near-identical BurnsDeFi burnToHolder() patch in this registry. A Uniswap-V2 TWAP (remediation item 1) would also cover a price held across blocks, but it needs stored price observations that an etched contract cannot seed. The pair is read from the ZONGZI token's own public uniswapPair() (one getter added to the existing burnToken interface). No storage, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb7a254237e05ccca0a756f75fb78ab2df222911b",
+      "chainId": 56,
+      "contractName": "ZZF",
+      "files": [
+        "ZZF.sol"
+      ]
+    }
+  ],
+  "test": "test/ZongZi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price moved this block",
+    "label": "Reverts with \"price moved this block\" at burnToHolder(): no BNB leaves the ZONGZI token, nothing is credited, no WBNB profit"
+  },
+  "fix": {
+    "contract": "0xb7a254237e05ccca0a756f75fb78ab2df222911b",
+    "file": "ZZF.sol",
+    "line": 1349,
+    "title": "Fix: burnToHolder() rejects reserves that moved in this block",
+    "text": "burnToHolder() reads blockTimestampLast from the WBNB/ZONGZI pair before pricing the payout. The Helper's swaps a moment earlier set it to this block's timestamp, so the require fails before getAmountsOut() runs. The ZONGZI token pays no BNB, no reward is credited, and the revert unwinds the pump and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: size the flash loan",
+      "text": "attack() reads the WBNB/ZONGZI pair's WBNB balance and sizes the flash swap from it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Flash-borrow ~1,904 WBNB",
+      "text": "attack() opens the same BUSDT/WBNB flash swap; PancakeSwap calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The Helper pumps the WBNB/ZONGZI pair",
+      "text": "pancakeCall() hands the WBNB to a fresh Helper, which buys ZONGZI with it. The pair's WBNB reserve roughly doubles, so ZONGZI quotes far more BNB, and the pair records this block's timestamp as blockTimestampLast."
+    },
+    {
+      "contract": "0xb7a254237e05ccca0a756f75fb78ab2df222911b",
+      "file": "ZZF.sol",
+      "line": 1348,
+      "title": "burnToHolder() asks when the reserves last changed",
+      "text": "The Helper calls burnToHolder() with ZONGZI sized by getAmountsIn to be worth the token's whole BNB balance at the pumped rate. The patched function first reads blockTimestampLast from the ZONGZI token's pair, the pair getAmountsOut prices from."
+    },
+    {
+      "contract": "0xb7a254237e05ccca0a756f75fb78ab2df222911b",
+      "file": "ZZF.sol",
+      "line": 1349,
+      "title": "Fix: the burn reverts",
+      "text": "The reserves changed in this block, so burnToHolder() reverts with \"price moved this block\". The revert unwinds the whole transaction: the ZONGZI token keeps its BNB, no reward is booked and the attacker ends with no WBNB."
+    }
+  ]
+}

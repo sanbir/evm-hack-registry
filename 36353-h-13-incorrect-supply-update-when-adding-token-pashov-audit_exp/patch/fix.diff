@@ -1,0 +1,15 @@
+--- a/test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol
++++ b/test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol
+@@ -119,9 +119,9 @@
+         (uint256 _virtualBalanceProd, uint256 _virtualBalanceSum) = _prodSum();
+         uint256 prev = supply;
+         uint256 __supply;
+-        // @> VULN: amplification_ is the new pool state, but the supply update reads amplification
+-        (__supply, _virtualBalanceProd) = _calculateSupply(_numTokens, _virtualBalanceSum, amplification, _virtualBalanceProd, _virtualBalanceSum, true);
+-        // FIX: pass amplification_ into _calculateSupply
++        // FIX: amplification_ is the new pool state, so the supply update is solved with it
++        (__supply, _virtualBalanceProd) = _calculateSupply(_numTokens, _virtualBalanceSum, amplification_, _virtualBalanceProd, _virtualBalanceSum, true);
++        // (amplification_ is written to storage only after the supply update, as in yETH add_asset)
+         amplification = amplification_;
+         supply = __supply;
+         lp.mint(receiver, __supply - prev);

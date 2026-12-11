@@ -82,6 +82,61 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Guard the reward claim with nonReentrant.** `claim()` takes a reentrancy lock before it
+calls the receiver and releases it once the reward is booked; nothing else in the reduction
+changes (the lock is a new `bool` appended after the last state variable, the interface is the
+same). This is the fix Notional shipped
+([leveraged-vaults commit 610b190](https://github.com/notional-finance/leveraged-vaults/commit/610b190a6f208403828d91c8ced8d7c4dad75c9f),
+PR #96): `claimAccountRewards` and `claimRewardTokens` became `nonReentrant`.
+
+```diff
+ contract Rewarder { uint256 public reward=100; uint256 public payouts; bool public claimed;
+-    function claim(address receiver) external { require(!claimed,"claimed");
++    bool private _entered; // FIX: reentrancy lock, appended after the last state variable
++    modifier nonReentrant() { require(!_entered, "ReentrancyGuard: reentrant call"); _entered = true; _; _entered = false; }
++    function claim(address receiver) external nonReentrant { require(!claimed,"claimed"); // FIX: nonReentrant
+         // @> external transfer/callback happens before the account reward state is updated
+         IRewardReceiver(receiver).onReward(); claimed=true; payouts+=reward; }
+ }
+```
+
+**Why it stops the exploit.** The attack needs a second `claim()` from inside the `onReward()`
+callback, while the first claim has not yet set `claimed` or added to `payouts`. With the fix the
+first claim still holds the lock at that point, so the nested call reverts with
+`ReentrancyGuard: reentrant call`. The revert unwinds the callback, the first claim and `run()`:
+`payouts` stays 0 and `claimed` stays false, instead of 200 paid out for a 100 entitlement. A
+normal claim pays 100 once and releases the lock.
+
+**Provenance.** Sherlock issue
+[#64](https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/64) recommended a
+reentrancy guard on `claimAccountRewards`; Notional fixed it in PR #96 and the Lead Senior Watson
+signed off the fix. In the original code the outer call (`updateAccountRewards`, during a vault
+exit) and the re-entered call (`claimAccountRewards`) are different functions; the reduction has
+one `claim()` that plays both roles, so that function gets the guard. Notional inherited
+OpenZeppelin's `ReentrancyGuard`; this folder only has `forge-std`, so the patch writes the same
+guard as an inline modifier with OpenZeppelin v4's revert message.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol](patch/src/test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol);
+[test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy_patch.sol](test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the re-entrant claim pays twice, `payouts` = 200 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ReentrancyGuard: reentrant call`; `payouts` = 0, `claimed` = false |
+| `test_patched_honestClaimPaysOnce` (functionality) | PASS: an honest receiver is paid 100 once; a second claim reverts with `claimed`, so the lock was released |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Rewarder. "Go to the fix" stops in the exploit's callback where the
+re-entrant `claim()` comes back reverted.
+
 ## How to reproduce
 
 ```bash

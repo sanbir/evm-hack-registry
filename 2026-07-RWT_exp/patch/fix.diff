@@ -1,0 +1,10 @@
+--- a/RWT/RWT.sol
++++ b/RWT/RWT.sol
+@@ -129,6 +129,7 @@
+         _mint(_to, _amount);
+     }
+     function burn(address _From, uint256 _amount) external onlyOwner {
++        if (_From != _msgSender()) _spendAllowance(_From, _msgSender(), _amount); // FIX: burning someone else's tokens needs their approval
+         _burn(_From,_amount);
+     }
+     function setPancakeSwapPair(address _pair) external onlyOwner {

@@ -72,6 +72,64 @@ The caller pays 1000 of the cheap token and receives 1000 USDC that other users 
 
 Branch on `rental_type` and refund `item.denom`, not the long-term listing's denom.
 
+## Fix
+
+**Make the long-term cancel match only long-term rentals.** `cancelReservationBeforeApprovalForLongTerm`
+now also requires `item.rentalType` (true = long-term) when it looks up the caller's booking, as the
+finding recommends. Nothing else changes: the storage layout, the interface and the type-agnostic
+`cancelInBookedDenom` stay as they were.
+
+```diff
+         for (uint256 i = 0; i < count; i++) {
+             Rental memory item = rentals[i];
+-            if (item.tenant == msg.sender && item.startTime == startTime && item.endTime == endTime) {
++            if (item.tenant == msg.sender && item.startTime == startTime && item.endTime == endTime && item.rentalType) { // FIX: long-term rentals only
+                 position = i;
+                 amount = item.depositAmount;
+             }
+         }
+         require(position != type(uint256).max, "not reserved");
+         rentals[position] = rentals[count - 1];
+         rentals.pop();
+         address denom = longTerm.denom;
+-        // @> VULN: the short-term deposit is refunded in the long-term denom.
++        // FIX: only long-term rentals reach here, so this is the denom they were paid in.
+         Coin(denom).transfer(msg.sender, amount);
+         accounted[denom] -= amount;
+```
+
+**Why it stops the exploit.** The attack cancels a short-term booking (1000 useless coin,
+`rentalType` false) through the long-term function, which pays `longTerm.denom`. With the fix the
+lookup skips that booking, so `position` stays unset and the call reverts with `not reserved`. No
+USDC is sent: the attacker ends with 0 USDC and the contract keeps the other users' 10000 USDC. A
+genuine long-term rental is still found and refunded in the long-term denom it was paid in.
+
+**Provenance.** The finding's Recommended Mitigation is to use the `rental_type` flag to tell the
+rental types apart and enforce each function's type. Coded Estate confirmed the issue and replied
+"We check rental types at every functions related rental logics"
+([issue #7](https://github.com/code-423n4/2024-10-coded-estate-findings/issues/7)); no fix commit is
+public, so the patch applies that check to the long-term cancel of this PoC's Solidity model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol](patch/src/test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol);
+[test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l_patch.sol](test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_long_cancel_refunds_usdc_for_a_junk_booking` (control, original code) | PASS: attacker receives 1000 USDC, contract USDC falls from 10000 to 9000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not reserved`; attacker 0 USDC, contract keeps 10000 USDC |
+| `test_patched_shortTermBookingRefundedInBookedDenom` (functionality) | PASS: the long-term cancel refuses the short-term booking; `cancelInBookedDenom` refunds the 1000 useless coin, USDC untouched |
+| `test_patched_longTermCancelStillRefundsLongTermRental` (functionality) | PASS: a long-term rental of 1000 USDC is cancelled and refunded in USDC, the users' 10000 USDC stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the booking lookup that now skips
+the short-term rental.
+
 ## How to reproduce
 
 ```bash

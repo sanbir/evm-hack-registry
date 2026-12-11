@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the staking tax from the controller's DCT balance, not the caller's amount_",
+  "summary": "`dctStake` now takes the 1% tax from `dct.balanceOf(address(this))`, the same balance `_stake()` locks, instead of the caller-supplied `amount_`. DCT sent to the controller directly before the call is taxed like DCT pulled in by `transferFrom`, so `dctStake(0, ...)` on a pre-funded balance still burns 1%.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf",
+    "note": "Cantina's Goat Tech competition report, finding 3.1.2. The recommendation was to stake the amount_ passed to dctStake; Goat's response in the report instead says it fixed the tax line to `uint taxA = LPercentage.getPercentA(_thisDctBalance(), _dctTaxPercent);` so the tax basis matches the balance _stake() locks. The patch applies that shipped change to the PoC's reduced Controller (`_thisDctBalance()` is `dct.balanceOf(address(this))` here), on the same line; layout and interface are unchanged. No public fix commit was found; the report's response text is the source."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol",
+      "patched": "patch/src/test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol"
+    }
+  ],
+  "test": "test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: tax was burned",
+    "label": "Reverts with \"harm not demonstrated: tax was burned\": the pre-funded 100 DCT pays the 1 DCT tax, so no tax-free stake is made"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 86,
+    "title": "Fix: the tax is taken from the balance being staked",
+    "text": "taxA is now 1% of dct.balanceOf(address(this)), not of amount_. The attacker passed amount_ = 0, but the controller holds the 100 DCT it pre-funded, so taxA = 1 DCT. That is the same balance _stake() is about to lock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: pre-fund the controller directly",
+      "text": "run() starts as before: the attacker sends 100 DCT to the Controller with a plain ERC20 transfer. No tax logic runs on this transfer."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The attacker calls dctStake(0, ...)",
+      "text": "amount_ is 0, so transferFrom is skipped and no new DCT comes in. On the vulnerable code this zero was the tax basis."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 86,
+      "title": "Fix: tax 1% of the controller's balance",
+      "text": "taxA = _getPercentA(dct.balanceOf(address(this)), 100) = 1% of 100 DCT = 1 DCT. The pre-funded DCT is taxed like DCT pulled in by transferFrom."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 88,
+      "title": "1 DCT is burned",
+      "text": "taxA > 0, so 1 DCT goes to 0xdead. The controller is left with 99 DCT."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 100,
+      "title": "_stake() locks 99 DCT",
+      "text": "_stake() reads the controller's balance as before, now 99 DCT after the tax, and mints 99 dLocker: exactly what an honest dctStake(100 ether, ...) gives."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The tax-free stake never happens",
+      "text": "run() requires that nothing was burned. 1 DCT was, so it reverts with \"harm not demonstrated: tax was burned\" and the whole run is rolled back."
+    }
+  ]
+}

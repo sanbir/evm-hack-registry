@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute totalSupply from normalized shares, not raw principal",
+  "summary": "RToken now keeps `_scaledSupply`, the sum of each mint's principal divided by its entry index (`amount.rayDiv(index)`), and `totalSupply` rayMuls that sum by the current index. Bob's 100 entering at index 2 counts as 50 normalized shares, so at index 2 the supply is 300, equal to the fair claims, and the borrower finds no gap to take.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66358-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.md",
+    "note": "Pashov Audit Group's recommendation for H-17 is to normalize the shares so total supply can be calculated directly. The original report (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) is no longer in the pashov/audits repo and the Regnum Aurum contracts repository is private, so no fix commit could be checked. The patch keeps the model's per-lender principal and entry index (used by fairClaims) and adds a running normalized-share sum, appended after the last RToken state variable, plus a rayDiv helper in WadRayMath; totalSupply scales that sum by the current index. Interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66358-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol",
+      "patched": "patch/src/test/66358-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol"
+    }
+  ],
+  "test": "test/66358-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply",
+    "label": "Reverts with supply: totalSupply reports the 300 of fair claims, the gap is 0, and the pool keeps its 300 AST"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 87,
+    "title": "Fix: totalSupply scales the normalized shares",
+    "text": "The normalized supply is 100 (Alice, 100 at index 1) + 50 (Bob, 100 at index 2) = 150. rayMul by the current index 2 gives 300, the same as the fair claims, not the 400 the raw principal gave.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: Alice's 100 at index 1",
+      "text": "mintPrincipal records her principal and also adds 100.rayDiv(1) = 100 normalized shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 92,
+      "occurrence": 5,
+      "title": "Bob's 100 at index 2 is 50 normalized shares",
+      "text": "amount.rayDiv(index) = 100 / 2 = 50. The normalized sum is now 150, whatever index the pool reports later."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Normalized income moves to 2 ray",
+      "text": "getNormalizedIncome becomes 2e27, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 114,
+      "title": "The borrower reads totalSupply",
+      "text": "The pool still treats reported supply minus fair claims as spare assets."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "Fix: 150 normalized shares at index 2 = 300",
+      "text": "totalSupply returns 300, equal to fairClaims, so the gap is 0 and the pool transfers nothing.",
+      "occurrence": 5
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "The 400 supply never appears",
+      "text": "The run requires totalSupply to read the inflated 400. It reads 300, so require reverts with supply and the whole run is rolled back: the pool keeps its 300 AST."
+    }
+  ]
+}

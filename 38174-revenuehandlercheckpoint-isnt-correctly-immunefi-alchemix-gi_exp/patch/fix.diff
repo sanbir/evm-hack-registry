@@ -1,0 +1,30 @@
+--- a/test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol
++++ b/test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol
+@@ -45,7 +45,7 @@
+     bool private epochReady = true;
+ 
+     mapping(uint256 => mapping(address => uint256)) public epochRevenues;
+-
++    mapping(address => uint256) public lastCheckpointedBalance; // FIX: balance already recorded as revenue
+     constructor(address _token) {
+         token = _token;
+     }
+@@ -67,13 +67,13 @@
+             uint256 thisBalance = MockToken(token).balanceOf(address(this));
+ 
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
++            uint256 amountReceived = thisBalance - lastCheckpointedBalance[token]; // FIX: only what arrived since
+ 
+-            // @> VULN: thisBalance is the WHOLE current balance -- it still contains
+-            //          any revenue recorded (but unclaimed) in earlier epochs, so it
+-            //          gets recorded AGAIN as if it were freshly-arrived revenue.
++            // FIX: revenue recorded in an earlier epoch but not yet claimed is still in
++            //      thisBalance; it is already counted in lastCheckpointedBalance, so
++            //      only the newly-arrived difference is recorded for this epoch.
+             epochRevenues[currentEpoch][token] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance[token]; lastCheckpointedBalance[token] = thisBalance;
++            lastCheckpointedBalance[token] = thisBalance; // FIX: remember what has been recorded
+         }
+     }
+ 

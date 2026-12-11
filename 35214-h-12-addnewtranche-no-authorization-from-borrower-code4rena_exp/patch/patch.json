@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the borrower to be the caller of addNewTranche",
+  "summary": "`addNewTranche` now starts with `require(msg.sender == loan.borrower)`, the caller check Gondi shipped for H-12. The lender's signature still authorizes the lender side, but only the borrower can attach a new tranche to their loan, so a third party's call reverts before any WETH moves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/90",
+    "note": "Gondi mitigated H-12 in pixeldaogg/florida-contracts PR #379 (\"Added caller check\", listed in the 2024-05 Gondi mitigation review); the PR repo is private, and the warden's mitigation review (linked) quotes the shipped code: `if (msg.sender != _loan.borrower) revert InvalidCallerError();` as the first statement of addNewTranche. This matches the audit recommendation. The reduction uses require strings instead of custom errors, so the check reverts with \"caller\" (the same reason as the PoC's guarded control)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol",
+      "patched": "patch/src/test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol"
+    }
+  ],
+  "test": "test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller",
+    "label": "Reverts with caller: no tranche is added, the protocol receives 0 WETH and the debt on NFT 42 stays 1,000 WETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 232,
+    "title": "Fix: only the borrower may add a tranche",
+    "text": "addNewTranche now checks `msg.sender == loan.borrower` before anything else. The caller is the Exploit contract, not the borrower 0xB0Bb, so the call reverts with `caller` before the signature check, before the tranche is appended and before either `transferFrom`. The revert unwinds the whole run: no WETH is pulled from the lender and the loan is not changed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 324,
+      "title": "Same attack: the caller is not the borrower",
+      "text": "run is invoked by the caller EOA exactly as in the vulnerable run. The borrower is 0xB0Bb."
+    },
+    {
+      "contract": "exploit",
+      "line": 326,
+      "title": "NFT 42 is escrowed on a 1,000 WETH loan",
+      "text": "Loan id 1 is seeded for the borrower: one senior tranche, token id 42, principal 1,000 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 328,
+      "title": "The lender wallet holds 1,000 WETH",
+      "text": "The signing lender is funded with 1,000 WETH and approves the loan contract, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 331,
+      "title": "The caller submits the lender's signature",
+      "text": "Same offer as before: renegotiation id 12, principal 1,000 WETH, fee 1,000 WETH, APR 10,000 bps, with the lender's valid signature. The borrower did not sign it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 232,
+      "title": "Fix: the caller check reverts",
+      "text": "`msg.sender` is the Exploit contract, not `loan.borrower`, so addNewTranche reverts with `caller`. No tranche is appended, no WETH leaves the lender and the protocol fee recipient stays at 0. The whole run, including the seeding and the funding, is rolled back."
+    }
+  ]
+}

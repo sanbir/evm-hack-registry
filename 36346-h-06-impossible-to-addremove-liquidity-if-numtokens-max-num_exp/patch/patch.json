@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the amounts as a dynamic uint256[] so its length is the number of tokens passed",
+  "summary": "`removeLiquidity` takes `uint256[] calldata amounts` instead of `uint256[MAX_NUM_TOKENS]`, as Pashov recommended for Lucidly H-06. `amounts.length` is now the number of amounts the caller passes, so a 2-token pool accepts two amounts and pays the LP; only a wrong-length array is still rejected.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md",
+    "note": "Pashov's H-06 recommends a dynamic uint256[] for addLiquidity and the same change for removeLiquidity. The report lists a fixes-review commit (f36389e) of lucidlyfi/lucidly-core-v1 but no per-finding fix status, and that repository is not public (GitHub 404), so the shipped change could not be checked. The PoC models removeLiquidity only, so the patch changes that function's parameter type. The patched copy of the Exploit passes the same two 100-ether amounts in a uint256[] of length 2, because a uint256[32] no longer matches the patched function."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol",
+      "patched": "patch/src/test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol"
+    }
+  ],
+  "test": "test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the LP is paid its 200, so the run's check that nothing was paid fails and no LP is marked locked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 28,
+    "title": "Fix: removeLiquidity takes a dynamic uint256[]",
+    "text": "The parameter is `uint256[] calldata amounts` instead of `uint256[MAX_NUM_TOKENS]`. The LP passes its two amounts of 100, one per pool token, and `amounts.length` is 2, the number of amounts passed, not the fixed 32."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "title": "Fix: removeLiquidity takes a dynamic uint256[]",
+      "text": "The LP passes its two amounts of 100 in a `uint256[]`, one per pool token. The pool holds 200 of liquidity, all of it this LP's."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 30,
+      "title": "The length is 2",
+      "text": "`amounts.length` is the real array length, 2, and is recorded as `lastLen`. The vulnerable run recorded 32."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "The length matches numTokens",
+      "text": "2 equals `numTokens`, so the reject branch that stored a payout of 0 is skipped."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 40,
+      "title": "The LP is paid 200",
+      "text": "`out` is the LP's 200 and its LP balance is cleared."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 42,
+      "title": "The reserves are paid out",
+      "text": "`liquidity` drops from 200 to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The stuck-LP check fails",
+      "text": "The run asserts that nothing was paid. 200 was paid, so it reverts with `paid` and no LOCKED-LP is marked."
+    }
+  ]
+}

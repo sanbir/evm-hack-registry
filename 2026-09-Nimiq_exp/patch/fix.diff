@@ -1,0 +1,54 @@
+--- a//contracts/ERC20PermitHTLCHandler.sol
++++ b//contracts/ERC20PermitHTLCHandler.sol
+@@ -209,6 +209,7 @@
+         require(relayRequest.request.nonce == getNonce(relayRequest.request.from), "Meta: Invalid nonce");
+ 
+         (OpenRequestData memory openRequestData, CloseRequestData memory closeRequestData, FeeInformation memory feeInformation, PermitRequestData memory permitRequestData, bytes32 secret) = verifyCallPrivate(relayRequest.request, relayRequest.relayData, signature, approvalData);
++        verifiedRequestHash = keccak256(abi.encode(relayRequest.request));
+         (closeRequestData);
+         if (permitRequestData.value != 0) {
+             permitPrivate(relayRequest.request.from, openRequestData, feeInformation, permitRequestData);
+@@ -221,6 +222,8 @@
+ 
+     function execute(ForwardRequest calldata request, bytes32 domainSeparator, bytes32 requestTypeHash, bytes calldata suffixData, bytes calldata signature) public override payable onlyRelayHub returns (bool success, bytes memory ret) {
+         (request, domainSeparator, requestTypeHash, suffixData, signature);
++        require(verifiedRequestHash == keccak256(abi.encode(request)), "Meta: request not verified");
++        delete verifiedRequestHash;
+ 
+         bytes4 methodId = GsnUtils.getMethodSig(request.data);
+         // chainTokenFee is not needed here, so we just set it to 0
+@@ -288,4 +291,7 @@
+         registerRequestTypeInternal(GsnEip712Library.RELAY_REQUEST_NAME, GsnEip712Library.RELAY_REQUEST_SUFFIX);
+         registerDomainSeparatorInternal("GSN Relayed Transaction", "2");
+     }
++
++    // Hash of the relay request this contract's preRelayedCall() has verified; execute() consumes it.
++    bytes32 private verifiedRequestHash;
+ }
+--- a//contracts/ERC20MetaHTLCHandler.sol
++++ b//contracts/ERC20MetaHTLCHandler.sol
+@@ -208,6 +208,7 @@
+         require(relayRequest.request.nonce == getNonce(relayRequest.request.from), "Meta: Invalid nonce");
+ 
+         (OpenRequestData memory openRequestData, CloseRequestData memory closeRequestData, FeeInformation memory feeInformation, ApprovalRequestData memory approvalRequestData, bytes32 secret) = verifyCallPrivate(relayRequest.request, relayRequest.relayData, signature, approvalData);
++        verifiedRequestHash = keccak256(abi.encode(relayRequest.request));
+         (closeRequestData);
+         if (approvalRequestData.approval != 0) {
+             approvePrivate(relayRequest.request.from, openRequestData, feeInformation, approvalRequestData);
+@@ -220,6 +221,8 @@
+ 
+     function execute(ForwardRequest calldata request, bytes32 domainSeparator, bytes32 requestTypeHash, bytes calldata suffixData, bytes calldata signature) public override payable onlyRelayHub returns (bool success, bytes memory ret) {
+         (request, domainSeparator, requestTypeHash, suffixData, signature);
++        require(verifiedRequestHash == keccak256(abi.encode(request)), "Meta: request not verified");
++        delete verifiedRequestHash;
+ 
+         bytes4 methodId = GsnUtils.getMethodSig(request.data);
+         // chainTokenFee is not needed here, so we just set it to 0
+@@ -287,4 +290,7 @@
+         registerRequestTypeInternal(GsnEip712Library.RELAY_REQUEST_NAME, GsnEip712Library.RELAY_REQUEST_SUFFIX);
+         registerDomainSeparatorInternal("GSN Relayed Transaction", "2");
+     }
++
++    // Hash of the relay request this contract's preRelayedCall() has verified; execute() consumes it.
++    bytes32 private verifiedRequestHash;
+ }

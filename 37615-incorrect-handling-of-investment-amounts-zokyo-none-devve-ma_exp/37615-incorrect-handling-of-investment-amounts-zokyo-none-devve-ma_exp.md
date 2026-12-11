@@ -96,6 +96,69 @@ The investor paid **40 ETH** and is credited **10 ETH**. The owner is paid **10 
 
 Require `msg.value == users.amount` in `investInProjects`. In `settleProjectOwnerFunds`, transfer `investorInvestedAmountPerProjectInETH` for that investor, not `users.amount`.
 
+## Fix
+
+**Require the ETH sent to equal users.amount and settle the recorded investment.** Two lines of
+`Treasury` change, plus the comment on the transfer: `investInProjects` requires
+`msg.value == users.amount` before it records anything, and `settleProjectOwnerFunds` sets
+`_amountToWithdraw` to the recorded `investorInvestedAmountPerProjectInETH` instead of the calldata
+`users.amount`. The storage layout and the external interface are unchanged.
+
+```diff
+     function investInProjects(Whitelist memory users) external payable virtual {
+-        // @> VULN: msg.value is not required to equal users.amount
++        require(msg.value == users.amount, "amount"); // FIX: the ETH sent must equal the recorded amount
+         investorInvestedAmountPerProjectInETH[users.projectId][msg.sender] += msg.value;
+         creditedAmount[users.projectId][msg.sender] = users.amount;
+         projectTotalCollectedInETH[users.projectId] += msg.value;
+@@
+     function settleProjectOwnerFunds(Whitelist memory users) external virtual {
+         require(!settled, "settled");
+-        uint256 _amountToWithdraw = users.amount;
++        uint256 _amountToWithdraw = investorInvestedAmountPerProjectInETH[users.projectId][lastInvestor]; // FIX: pay the recorded ETH
+         fundsWithdrawn[users.projectId][users.inETH] += _amountToWithdraw;
+         uint256 collected = projectTotalCollectedInETH[users.projectId];
+         uint256 deducedAmount = collected - (collected * users.platformFee) / 100;
+         require(deducedAmount >= fundsWithdrawn[users.projectId][users.inETH], "check deducedAmount");
+-        // @> VULN: pays users.amount, not investorInvestedAmountPerProjectInETH
++        // FIX: pays investorInvestedAmountPerProjectInETH, not users.amount
+         payable(users.userAddress).transfer(_amountToWithdraw);
+```
+
+**Why it stops the exploit.** The attack needs `investInProjects` to accept 40 ETH against a
+`users.amount` of 10 ETH. With the fix that call reverts with `amount` before any deposit or credit
+is written; the revert unwinds `run()`, so settlement never runs, the owner is paid 0, the treasury
+holds 0 and the 40 ETH goes back to the caller. Independently, settlement now pays the recorded
+investment: a matched 40 ETH investment settled with a call that claims `users.amount` of 10 ETH
+still pays the owner the recorded 40 ETH.
+
+**Provenance.** Zokyo's recommendation for this finding: validate `msg.value == users.amount` in
+`investInProjects`, and base the settlement transfer on `investorInvestedAmountPerProjectInETH`.
+The report marks the finding Resolved but links no fix commit, and Devve's Treasury source is not
+public, so the patch implements the recommendation. The synthetic Treasury tracks one investor per
+project in `lastInvestor` (the PoC's `TreasuryFixed` control settles the same way), so settlement
+reads `investorInvestedAmountPerProjectInETH[users.projectId][lastInvestor]`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol](patch/src/test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol);
+[test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma_patch.sol](test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_owner_is_paid_the_credited_amount_not_the_eth_sent` (control, original code) | PASS: 40 ETH invested, 10 ETH credited, owner paid 10 ETH, 30 ETH stuck in the treasury |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `amount`; owner paid 0, treasury holds 0, no deposit or credit recorded, the caller keeps its 50 ETH |
+| `test_patched_matchedInvestmentIsSettledInFull` (functionality) | PASS: 40 ETH invested with `amount` 40 is credited 40 and settled 40; treasury ends at 0 |
+| `test_patched_settlementUsesRecordedAmount` (functionality) | PASS: under-paying (10 ETH for 40) reverts with `amount`; settlement claiming 10 ETH pays the recorded 40 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Treasury. "Go to the fix" stops on the new `require` in
+`investInProjects` that rejects 40 ETH against a 10 ETH claim.
+
 ## Sources
 
 - [AuditVault finding 37615](https://github.com/Auditware/AuditVault/blob/main/findings/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.md)

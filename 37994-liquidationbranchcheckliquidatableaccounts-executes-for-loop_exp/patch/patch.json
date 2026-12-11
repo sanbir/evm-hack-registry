@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write each liquidatable account at its offset within the segment",
+  "summary": "`checkLiquidatableAccounts` now stores a hit at `liquidatableAccountsIds[i - lowerBound]` instead of `liquidatableAccountsIds[i]`. The index always lies inside the segment-sized array, so a scan with a non-zero `lowerBound` returns its liquidatable accounts instead of reverting with `Panic(0x32)`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cyfrin/2025-01-zaros-part-2/blob/fc64c07f42ca7811aa4a8929b206e0c936a8b373/src/perpetuals/branches/LiquidationBranch.sol#L40-L93",
+    "note": "Zaros's later LiquidationBranch (the code submitted for the January 2025 Codehawks audit, Cyfrin/2025-01-zaros-part-2) loops over the segment-relative offset i from 0 and writes liquidatableAccountsIds[i], so the write index stays below the segment-sized length. That rewrite also redefines the bounds as inclusive account ids (account = lowerBound + i) and drops the accountsIdsWithActivePositions.at(i) lookup; the patch adopts only the part that removes this bug, the segment-relative write index, written as i - lowerBound so the loop and the bound semantics of the audited code are unchanged. Another auditor's report of the same bug against the same audited code (web3-master/audit-reports, codehawks/2024-09-zaros H-02) recommends exactly this one-line change. The reporter's recommendation (compact hits with a counter and copy them into a count-sized array) also removes the out-of-bounds write but changes the returned layout; Zaros's shipped code keeps one slot per account with zero for non-liquidatable ones, as here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol",
+      "patched": "patch/src/test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol"
+    }
+  ],
+  "test": "test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected checkLiquidatableAccounts(10,20) to revert (bug)",
+    "label": "Reverts with the PoC's own check: checkLiquidatableAccounts(10, 20) no longer panics, it returns the segment's 10 liquidatable accounts"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 75,
+    "occurrence": 11,
+    "title": "Fix: the hit is written at its offset in the segment",
+    "text": "At i = 10, the first account of the segment [10, 20) and a liquidatable one, the write goes to liquidatableAccountsIds[i - lowerBound] = liquidatableAccountsIds[0] of the 10-slot array instead of the out-of-range slot 10. The rest of the segment fills slots 1..9 the same way, so the scan returns account ids 110..119 instead of reverting with Panic(0x32)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same run: 30 active accounts, 10 of them liquidatable",
+      "text": "run() starts as before: accounts 100..129 are registered and the ones at indices 10..19 are marked liquidatable."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The lowerBound = 0 segment is unchanged",
+      "text": "checkLiquidatableAccounts(0, 10) returns a 10-element array. With lowerBound = 0 the offset i - lowerBound equals i, so the fix changes nothing here (and this segment holds no liquidatable account)."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The second segment is scanned with a raw call",
+      "text": "checkLiquidatableAccounts(10, 20) is called through staticcall, as before, so the run can inspect whether it reverted."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 75,
+      "occurrence": 11,
+      "title": "Fix: the write lands inside the array",
+      "text": "At i = 10 the account is liquidatable and is stored at liquidatableAccountsIds[10 - 10] = slot 0 of the 10-slot array. The original code wrote slot 10 and panicked here. Slots 1..9 follow for i = 11..19."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The scan succeeded, so the PoC's check fails",
+      "text": "The staticcall returns ok = true with account ids 110..119. The run requires the call to have reverted, so require(!ok) reverts with \"expected checkLiquidatableAccounts(10,20) to revert (bug)\" and the whole run is rolled back. Paginated liquidation scanning works for every segment."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow updateUserBoost only from the user whose boost it writes",
+  "summary": "`updateUserBoost(user, pool)` now starts with `require(msg.sender == user, \"auth\")`. A third party can no longer write Alice's `userBoost` and `delegatedPool`, so the attacker's call reverts and Alice keeps the right to choose her pool with `delegateBoost`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.md",
+    "note": "The finding recommends `require(msg.sender == user || hasRole(AUTHORIZED_ROLE, msg.sender))`, or restricting the call to pools Alice delegated to. The PoC's BoostController has no roles, so the patch adopts the `msg.sender == user` part, the same check as the PoC's own `BoostControllerFixed` control. No RAAC fix commit was found: the contest repo is private, and RAAC's later public codebase (the Guardian bounty snapshot) no longer contains BoostController, only docs for it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol",
+      "patched": "patch/src/test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol"
+    }
+  ],
+  "test": "test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "auth",
+    "label": "Reverts with auth: Alice's boost is not redirected and the attacker is paid 0 RAAC"
+  },
+  "fix": {
+    "contract": "0x964005e8dff05887b82971a24fab8a820192e9a9",
+    "line": 80,
+    "title": "Fix: only Alice may write her boost, so the call reverts",
+    "text": "msg.sender is the attacker's contract, not Alice, so require(msg.sender == user) fails with \"auth\" before userBoost, the pool total or delegatedPool is touched. The revert unwinds the whole run, including the 1,000 RAAC funding, so no reward is paid to the attacker pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same attack: 1,000 RAAC is funded for this epoch",
+      "text": "run() starts exactly as before. Alice holds 1,000 ve and has not delegated yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "The attacker calls updateUserBoost for Alice",
+      "text": "The target pool is the attacker's own address, as in the vulnerable run. Alice never signed anything."
+    },
+    {
+      "contract": "0x964005e8dff05887b82971a24fab8a820192e9a9",
+      "line": 80,
+      "title": "Fix: the caller is not Alice, the call reverts",
+      "text": "require(msg.sender == user) fails with \"auth\". Alice's userBoost and delegatedPool are never written, so her later delegateBoost to pool A would succeed and the attacker pool has no boost to collect rewards with."
+    }
+  ]
+}

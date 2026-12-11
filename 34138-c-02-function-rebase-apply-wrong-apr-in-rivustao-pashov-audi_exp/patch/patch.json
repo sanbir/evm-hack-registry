@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn apr / (100 + apr) of the shares in rebase",
+  "summary": "`rebase` now burns `totalShares * apr / (100 + apr)` instead of `totalShares * apr / 100`. A 20% APR on 120 shares burns 20, the price moves from 1.00 to exactly 1.20, and the first 60-share withdrawal pays 72 tokens, not 75.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Rivus-security-review.md",
+    "note": "Pashov Audit Group C-02 recommends totalSharesAmount * apr / (1 + apr), with apr as a fraction; with apr in percent, as in this PoC, that is totalShares * apr / (100 + apr). The report lists a fixes-review commit (49967a9) in Rivus's repository, but the repository is not public and the report gives no per-finding fix status, so the shipped code could not be checked. The patch changes the one formula in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol",
+      "patched": "patch/src/test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol"
+    }
+  ],
+  "test": "test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burn",
+    "label": "Reverts with burn: rebase burned 20 shares, not 24, so the early holder is paid the fair 72 and the run's check for the 24-share burn fails; nothing leaves the reserve"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 37,
+    "title": "Fix: rebase burns totalShares * apr / (100 + apr)",
+    "text": "120 * 20 / 120 = 20 shares are burned, not 24. totalShares becomes 100 and the price 120/100 = 1.20, exactly the 20% APR the admin asked for."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same run: the admin applies a 20% APR",
+      "text": "120 shares back 120 tokens and each holder has 60 shares, as before. run() calls rebase(20)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 37,
+      "title": "Fix: the burn is apr / (100 + apr) of the shares",
+      "text": "120 * 20 / (100 + 20) = 20 shares. The vulnerable formula burned 24."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "Total shares fall to 100",
+      "text": "The price is now 120/100 = 1.20, a 20% increase instead of 25%."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The early holder withdraws 60 shares",
+      "text": "Same withdrawal as in the vulnerable run, right after the rebase."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "The payout uses the correct price",
+      "text": "60 * 120 / 100 = 72 tokens. 48 stay in the reserve for the other holder, not 45."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The overpayment never happens",
+      "text": "The run requires the 24-share burn it relies on. lastBurn is 20, so require reverts with burn and the whole run is rolled back: no tokens leave the reserve and both holders keep their 60 shares."
+    }
+  ]
+}

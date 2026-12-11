@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the fee on the old balance before a deposit changes it",
+  "summary": "`create` now calls `_accrueFees()` before it pulls the deposit: the fee owed on the balance held since `lastFeeClaimTime` is paid to the beneficiary and the clock restarts. A deposit made at the end of the year is no longer charged for the time before it arrived.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-12-plaza-finance-judging/issues/842",
+    "note": "Sherlock issue 842 recommends invoking claimFees inside _create and _redeem; Sherlock records the fix in Convexity-Research/plaza-evm pull 164, which is private, so its diff could not be read. A literal internal call to claimFees would revert for every depositor (it is restricted to the fee beneficiary, reverts on a zero fee and holds nonReentrant), so the patch adds an internal _accrueFees() with the same accounting (fee on the current balance, lastFeeClaimTime reset, transfer to feeBeneficiary) without the caller gate or the zero revert, and calls it at the top of create. The model pool has no redeem; the same call belongs there."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49237-h-8-fee-is-charged-current-reservetoken-pool-balance-to-time.sol",
+      "patched": "patch/src/test/49237-h-8-fee-is-charged-current-reservetoken-pool-balance-to-time.sol"
+    }
+  ],
+  "test": "test/49237-h-8-fee-is-charged-current-reservetoken-pool-balance-to-time_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NoFeesToClaim",
+    "label": "Reverts with NoFeesToClaim: the deposit already settled the fair 0.10, so the claim after it has nothing to take and the LP keeps its 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 89,
+    "title": "Fix: the deposit settles the fee on the old balance first",
+    "text": "create now calls _accrueFees() before transferFrom, and _accrueFees reads the fee while the pool still holds only its 10 tokens: the year is charged at 0.10, paid to the beneficiary, and lastFeeClaimTime moves to this block. Only then does the 1000 token deposit arrive, with no elapsed time behind it."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "Same run: the fee clock is armed one year ago",
+      "text": "lastFeeClaimTime is set to this block minus 365 days. The pool holds 10 reserve tokens, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "Fix: the LP's deposit settles the fee first",
+      "text": "create now starts with _accrueFees(), before any token moves. It reads the fee on the balance as it is now."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The year is priced on the 10 tokens",
+      "text": "getFeeAmount still reads the current balance, but the deposit has not arrived: 10 tokens times 1 percent for a full year is 0.10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "0.10 goes to the beneficiary and the clock restarts",
+      "text": "lastFeeClaimTime is now this block. The fair fee is paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The 1000 token deposit is pulled",
+      "text": "The balance is 1009.90, but no time has passed since the last settlement."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The beneficiary claims",
+      "text": "claimFees reads the fee again: 1009.90 tokens times zero elapsed seconds is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "Nothing to claim: the run reverts",
+      "text": "claimFees reverts with NoFeesToClaim. The whole run is rolled back: the beneficiary holds 0, the LP keeps 1000 and the pool 10. Run step by step, the beneficiary gets 0.10 for the year, not 10.10."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price bonds only from pool reserves that were not changed in the current block",
+  "summary": "`_mu_bond_quote()` and `_get_mug_bond_quote()` now read the Trader Joe reserves through `_fresh_reserves()`, which reverts when the pair's `blockTimestampLast` equals the current block's timestamp. A swap made in the same transaction as the bond (the flash-swap dump) can then no longer set the price `mu_bond()` / `mu_gold_bond()` pay out at.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1601422462012469248",
+    "note": "The PoC cites Beosin's alert, which attributes the loss to flash-swap price manipulation of MuBank's bond pricing; the alert itself could not be fetched here and web search was unavailable. The deployer of MuBank (0xf243d799…5e14) only removed liquidity and swapped on the day of the attack and deployed nothing afterwards (Routescan txlist), so there is no protocol fix to adopt. The write-up's Remediation lists a TWAP (item 1) and a same-transaction reserve-change guard (item 5). A TWAP needs stored price observations, which an etched contract starts without, so this patch implements the guard: Uniswap-V2-style pairs set blockTimestampLast on every swap/mint/burn/sync, so requiring it to differ from block.timestamp means the bond is priced from reserves as they stood at the end of an earlier block, which no flash-swap or same-transaction trade can move. It does not stop an attacker who skews the pool with their own capital in one block and bonds in the next (holding the position across a block, exposed to arbitrage); a TWAP is the stronger long-term fix. Only the reserve reads and the Pair interface change: no storage, constructor, immutable or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4aa679402c6afce1e0f7eb99ca4f09a30ce228ab",
+      "chainId": 43114,
+      "contractName": "MuBank",
+      "files": [
+        "contracts/MuBank.sol"
+      ]
+    }
+  ],
+  "test": "test/MUMUG_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pool reserves changed in this block",
+    "label": "Reverts with \"Pool reserves changed in this block\": the flash-swap unwinds, MuBank keeps its 100,000 MU and 10,000 MUG, no USDC.e profit"
+  },
+  "fix": {
+    "contract": "0x4aa679402c6afce1e0f7eb99ca4f09a30ce228ab",
+    "file": "contracts/MuBank.sol",
+    "line": 284,
+    "title": "Fix: the bond price may not come from reserves moved in this block",
+    "text": "_fresh_reserves() reads the MU/USDC.e pair's reserves together with its blockTimestampLast. The attacker's dump a moment earlier, in the same transaction, wrote that timestamp, so the check fails and mu_bond() reverts before it quotes a price or moves any MU. The revert unwinds the whole flash-swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: flash-borrow ~all MU from the MU/MUG pair",
+      "text": "run() approves the router and MuBank and flash-borrows 578,988.94 MU from the MU/MUG Trader Joe pair, exactly as in the vulnerable run. The pair calls back joeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The dump still crashes the MU/USDC.e price",
+      "text": "The borrowed MU is sold through the MU/USDC.e pair. The pair updates its reserves and, with them, blockTimestampLast, which now equals this block's timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "mu_bond() is called on the skewed pool",
+      "text": "Bank.mu_bond(USDC.e, 3300e18), the call that drained 99,102 MU from the original MuBank."
+    },
+    {
+      "contract": "0x4aa679402c6afce1e0f7eb99ca4f09a30ce228ab",
+      "file": "contracts/MuBank.sol",
+      "line": 239,
+      "title": "The quote reads the reserves through _fresh_reserves()",
+      "text": "_mu_bond_quote() no longer calls getReserves() directly; it asks _fresh_reserves() for the MU/USDC.e reserves."
+    },
+    {
+      "contract": "0x4aa679402c6afce1e0f7eb99ca4f09a30ce228ab",
+      "file": "contracts/MuBank.sol",
+      "line": 284,
+      "title": "Fix: reserves changed in this block are refused",
+      "text": "blockTimestampLast equals block.timestamp because of the attacker's own swap, so the require fails with \"Pool reserves changed in this block\". No MU leaves MuBank, the flash-swap reverts with it, and the attacker ends with nothing."
+    }
+  ]
+}

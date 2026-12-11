@@ -1,0 +1,16 @@
+--- a/AurumNodePool.sol
++++ b/AurumNodePool.sol
+@@ -567,11 +567,11 @@
+         nodes = _nodesOfUser[account];
+     }
+ 
+-    function changeNodePrice(uint256 newNodePrice) external {
++    function changeNodePrice(uint256 newNodePrice) external onlyOwner {
+         nodePrice = newNodePrice;
+     }
+ 
+-    function changeRewardPerNode(uint256 _rewardPerDay) external {        
++    function changeRewardPerNode(uint256 _rewardPerDay) external onlyOwner {        
+         rewardPerDay = _rewardPerDay;
+     }
+ 

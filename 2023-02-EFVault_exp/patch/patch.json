@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Keep the v3 storage slots and stop reading assetDecimal from a reused slot",
+  "summary": "The v4 logic inserted `assetDecimal` in the slot where the v3 logic it replaced kept `maxDeposit` (5,000,000 USDC = `5e12`), so `assetsPerShare()` multiplied every share price by `5e12` instead of `1e6`. The patch puts `maxDeposit`, `maxWithdraw` and `paused` back in their v3 slots, appends `whiteList` after them, and prices shares with a fixed `1e24` precision, the only `assetDecimal` value for which `redeem()` agrees with `withdraw()`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main/past/2023#20230224---efvault---storage-collision",
+    "note": "DeFiHackLabs classifies the incident as a storage collision. Confirmed on-chain: the ENF proxy pointed to the v3 EFVault logic 0x582010c270ef877031e6b16554e51ca5bbda882e (verified, version \"3.0\") at block 16,695,296 and to the v4 logic 0x80cb73... at the attack block 16,696,239. v3 stores maxDeposit, maxWithdraw, paused at slots 204-206; v4 reads slot 204 as assetDecimal (5e12, the old deposit cap), slot 206 (v3's paused = false) as maxDeposit = 0, and moves paused to 207. No fixed implementation was deployed (Etherscan still shows 0x80cb73... behind the proxy), so the code fix is ours: restore the v3 slot order, append the v4 addition, and drop the stored multiplier, which an already-initialized proxy cannot set (initialize() cannot run again) and whose only correct value is 1e6 because redeem() divides by 1e24."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "chainId": 1,
+      "contractName": "EFVault",
+      "files": [
+        "contracts/core/Vault.sol"
+      ]
+    }
+  ],
+  "test": "test/EFVault_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "688090",
+    "label": "The 676,562 wei of ENF redeem for their honest value, 0.688090 USDC (0.687381 USDC after the 0.1% fee and slippage); the vault keeps its ~6.88M USDC instead of losing 3.44M"
+  },
+  "fix": {
+    "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+    "file": "contracts/core/Vault.sol",
+    "line": 180,
+    "title": "Fix: shares are priced at totalAssets / totalSupply",
+    "text": "assetsPerShare() returns totalAssets * 1e24 / totalSupply, which redeem() divides by 1e24 again: exactly the ratio withdraw() and convertToAssets() use. It no longer multiplies by a value read from slot 204, which held the v3 maxDeposit of 5e12 and made every share 5,000,000x too valuable."
+  },
+  "story": [
+    {
+      "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "file": "contracts/core/Vault.sol",
+      "line": 154,
+      "title": "Same attack: redeem 676,562 wei of ENF",
+      "text": "The attacker holds 1e18 wei of ENF (minted with deal(), as in the PoC) and calls redeem(676562, exploiter) through the ENF proxy. The balance check passes as before."
+    },
+    {
+      "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "file": "contracts/core/Vault.sol",
+      "line": 156,
+      "title": "redeem() prices the shares, same line as before",
+      "text": "assets = shares * assetsPerShare() / 1e24 is unchanged. With the fixed helper it comes to 676,562 * 1.017e24 / 1e24 = 688,090 raw USDC (0.688090 USDC), the honest value of the dust shares, instead of 3,440,452,523,738 (3.44M USDC)."
+    },
+    {
+      "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "file": "contracts/core/Vault.sol",
+      "line": 180,
+      "title": "Fix: no multiplier from a reused slot",
+      "text": "assetsPerShare() = 6,880,910,594,692 * 1e24 / 6,765,625,454,275 ≈ 1.017e24. The vulnerable code multiplied by assetDecimal, which read v3's maxDeposit (5e12) from slot 204, giving ≈ 5.085e30 per share."
+    },
+    {
+      "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "file": "contracts/core/Vault.sol",
+      "line": 170,
+      "title": "The controller pays out the honest amount",
+      "text": "controller.withdraw(688090, exploiter) pulls 0.688090 USDC from the yield positions; after the 0.1% fee and Curve slippage the exploiter receives 0.687381 USDC."
+    },
+    {
+      "contract": "0x80cb73074a6965f60df59bf8fa3ce398ffa2702c",
+      "file": "contracts/core/Vault.sol",
+      "line": 174,
+      "title": "Outcome: shares burned for what they are worth",
+      "text": "The 676,562 wei of ENF are burned for 0.69 USDC. The vault's reported assets go from 6,880,910.594692 to 6,880,909.906602 USDC; the 3,436,919 USDC drain does not happen."
+    }
+  ]
+}

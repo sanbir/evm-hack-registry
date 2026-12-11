@@ -66,6 +66,72 @@ sequenceDiagram
     Note over OL: honest escrow drained to 1 wei
 ```
 
+## Fix
+
+**Refuse to modify an order that is no longer pending.** `_modifyOrder()` now requires the order id
+to still be in `pendingOrderIds` before it pays anything out or stores the new order; a new internal
+helper `_isPending()` does the lookup with the same loop `_cancelOrder` already uses. Storage layout
+and the external interface (including `modifyOrder`'s signature) are unchanged.
+
+```diff
+         //fetch order
+         Order memory order = orders[orderId];
+-
++        require(_isPending(orderId), "order doesn't exist"); // FIX: a cancelled (or filled) order can no longer be modified
+         require(msg.sender == order.recipient, "only order owner");
+@@
++
++    ///@notice FIX: true only while @param orderId is still in pendingOrderIds
++    ///@notice cancelled and filled orders are removed from it but stay in `orders`
++    function _isPending(uint96 orderId) internal view returns (bool) {
++        for (uint96 i = 0; i < pendingOrderIds.length; i++) {
++            if (pendingOrderIds[i] == orderId) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack's second withdrawal is `modifyOrder` shrinking an order that
+`cancelOrder` has already refunded. `cancelOrder` removes the id from `pendingOrderIds`, so the new
+check fails with `order doesn't exist` before the refund line runs. The revert unwinds the whole
+`run()`, cancel included: the attacker keeps exactly the `1e18` ORD it started with and `OracleLess`
+still holds the honest depositor's `1e18` ORD (vulnerable run: attacker `2e18 - 1`, pool `1` wei).
+Live orders can still be increased, decreased and cancelled.
+
+**Provenance.** Oku fixed Sherlock issue #542 in
+[gfx-labs/oku-custom-order-types PR #1](https://github.com/gfx-labs/oku-custom-order-types/pull/1),
+commit [`99cc68e`](https://github.com/gfx-labs/oku-custom-order-types/commit/99cc68e2d2597e10df3ff249514e5c7baff4fcc6)
+("pending order idx check for order modification"): `modifyOrder` takes a new `pendingOrderIdx`
+argument and requires `order.orderId == pendingOrderIds[pendingOrderIdx]` with the same
+`order doesn't exist` message. The patch keeps that check and message but finds the id by scanning
+`pendingOrderIds` instead of trusting a caller-supplied index, so `modifyOrder`'s signature and the
+PoC's call stay unchanged. Oku applied the same check to `Bracket` and `StopLimit`, which are not part
+of this PoC. The patch is applied to the flattened copy of the contracts that the Playground runs.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol](patch/src/test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol);
+[test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same_patch.sol](test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+# from this folder
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_cancelled_order_modified_to_double_withdraw_drains_other_depositor` (control, original code) | PASS: attacker deposits `1e18`, withdraws `2e18 - 1`; pool drained to `1` wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `order doesn't exist`; attacker still `1e18`, pool keeps the honest `1e18` |
+| `test_patched_cancelThenModifyReverts` (attack step by step) | PASS: cancel refunds `1e18` once; the follow-up `modifyOrder` reverts, no second refund |
+| `test_patched_modifyPendingOrderStillWorks` (functionality) | PASS: a live order is decreased (`0.5e18` refunded), increased (`1e18` pulled), then cancelled for the remaining `2.5e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OracleLess`. "Go to the fix" stops on the `modifyOrder` call that now
+reverts inside `_modifyOrder`.
+
 ## Reproduce
 
 ```bash

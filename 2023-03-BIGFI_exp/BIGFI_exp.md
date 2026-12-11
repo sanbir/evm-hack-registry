@@ -430,6 +430,72 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn in reflection units and shrink `_rTotal` with `_tTotal`.** The public `burn()` now converts
+the amount to reflection units at the current rate (`rValue = _value * _getRate()`), requires the
+caller to hold that much `_rOwned`, and takes `rValue` off both `_rOwned[msg.sender]` and
+`_rTotal` while `_value` comes off `_tTotal`. This is remediation item 1 above, and nothing more:
+no storage layout change, no interface change, no constructor change. The private `_burn()` used
+by the transfer paths is left as it was.
+
+```diff
+     function burn(uint256 _value) public {
+-        _burn(msg.sender, _value);
++        uint256 rValue = _value.mul(_getRate());
++        require(rValue <= _rOwned[msg.sender], "Burn amount exceeds balance");
++        _rOwned[msg.sender] = _rOwned[msg.sender].sub(rValue);
++        _rTotal = _rTotal.sub(rValue);
++        _tTotal = _tTotal.sub(_value);
++        emit Transfer(msg.sender, dead, _value);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `burn()` to lower `_tTotal` while `_rTotal` stays
+put, so that `rate = _rTotal / _tTotal` jumps and the pair's `balanceOf` collapses to 1. With the
+fix both sides of the rate shrink in proportion, so a burn moves only the burner's own balance.
+The original `_burn()` also compared a token amount against a reflection balance
+(`require(_value <= _rOwned[_addr])`), which is why the attacker could "burn" almost the whole
+~21,000,000 BIGFI supply while holding ~5,869 BIGFI. The patched check is in reflection units, so
+that same `burn(20,999,908,387,034,241,742,894,360)` call reverts with
+`Burn amount exceeds balance`, the flash loan unwinds and the pair keeps its 107,480.66 USDT and
+9,310.99 BIGFI reserves. Even an affordable burn of the attacker's whole ~5,869.49 BIGFI leaves
+the pair's `balanceOf` at exactly 3,259.991321231734828254 BIGFI, so `sync()` has nothing to commit.
+
+**Provenance.** No BIGFI team or DxSale/DxMint post-mortem, fix commit or fixed redeploy was found:
+the DeFiHackLabs entry cites only the [Hypernative alert](https://twitter.com/HypernativeLabs/status/1638522680654675970)
+(not readable without an X login), which gives no code. The code change is ours, written the way the
+token's own `deliver()` and `_reflectFee()` already handle reflection amounts, and the same fix used
+for the sibling SHEEP incident. It goes into `burn()` rather than into `_burn()` as item 1 above
+suggests: the transfer paths also call `_burn(sender, tBurn)`, but there `_rOwned[sender]` has
+already been debited the full `rAmount` and `_reflectFee()` has already taken `rBurn` off
+`_rTotal`, so changing `_burn()` itself would charge every taxed transfer's burn twice. No account
+can ever be excluded from rewards in this contract (nothing writes `_isExcluded`), so no `_tOwned`
+debit is needed. Gating `burn()` (item 2) is not needed once a burn no longer moves other holders'
+balances.
+
+**Verified with Foundry.** The patched source ([patch/src/DxBurnToken.sol](patch/src/DxBurnToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live BIGFI
+token at the fork block ([patch/runtime/](patch/runtime/0xd3d4b46db01c006fb165879f343fc13174a1ceeb.hex)).
+[test/BIGFI_patch.sol](test/BIGFI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-03-BIGFI_exp --match-path test/BIGFI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnDrainsPair` (control, original code) | PASS: attacker keeps 30,306.0958 USDT; the pair's USDT reserve falls from 107,480.66 to 77,014.57 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Burn amount exceeds balance`; attacker 0 USDT, reserves 107,480.66 USDT / 9,310.99 BIGFI unchanged, flash pool and supply unchanged |
+| `test_patched_burnDoesNotMovePairBalance` (key step, affordable amount) | PASS: after the same 200,000 USDT buy, burning the whole 5,869.49 BIGFI empties the burner, supply drops by exactly that, the pair stays at 3,259.99 BIGFI and `sync()` keeps the reserve; burning more than held reverts |
+| `test_patched_buyBurnTransferSellStillWork` (functionality) | PASS: buy 83.05 BIGFI for 1,000 USDT, burn a quarter, transfer, sell the rest for 470.41 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burn()`. "Go to the fix" jumps to the reflection-unit balance check
+where the oversized burn reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully **offline** through the shared harness, which serves the fork from a local

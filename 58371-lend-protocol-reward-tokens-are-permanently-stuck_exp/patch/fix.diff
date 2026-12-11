@@ -1,0 +1,28 @@
+--- a/test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol
++++ b/test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol
+@@ -118,6 +118,7 @@
+     LendStorage public immutable lendStorage;
+     Lendtroller public immutable lendtroller;
+     IERC20 public immutable collateral;
++    address public immutable owner; // FIX: the protocol admin/treasury (CoreRouter is Ownable, owner = deployer)
+ 
+     event LiquidateBorrow(
+         address indexed liquidator, address indexed lToken, address indexed borrower, address lTokenCollateral
+@@ -127,6 +128,7 @@
+         lendStorage = lendStorage_;
+         lendtroller = lendtroller_;
+         collateral = collateral_;
++        owner = msg.sender; // FIX
+     }
+ 
+     /// @notice thin external entrypoint so `liquidateSeizeUpdate` stays internal & verbatim
+@@ -158,7 +160,8 @@
+         }
+ 
+         // Update protocol reward
+-        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // @> VULN: 2.8% seized share accrued to protocolReward, which has no withdrawal path -> permanently stuck
++        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // ledger of protocol revenue paid out below
++        collateral.transfer(owner, currentReward); // FIX: pay the 2.8% protocol share to the owner (treasury) instead of stranding it in the router
+ 
+         // Distribute rewards
+         lendStorage.distributeSupplierLend(lTokenCollateral, sender);

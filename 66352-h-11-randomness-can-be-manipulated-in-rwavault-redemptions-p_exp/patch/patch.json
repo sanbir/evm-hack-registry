@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Block re-deposit of a redeemed NFT until a cooldown has passed",
+  "summary": "`redeemNFT` now records `redepositAllowedAt[id] = block.timestamp + REDEPOSIT_COOLDOWN` (1 day) for the drawn id, and `depositAsset` requires `block.timestamp >= redepositAllowedAt[id]`. A redeemer can no longer put the unwanted draw straight back and roll the next VRF word, so the redeposit reverts with `cooldown`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group (Regnum Aurum, May 2025, H-11) recommends a cooldown on NFT re-deposits after redemption. No fix commit was found: the May 2025 report is no longer in pashov/audits (the link returns 404; the later Regnum Aurum reviews are there), and the protocol repository RegnumAurumAcquisitionCorp/contracts is private. The patch implements the recommendation in the PoC's vault: one appended mapping and one constant, the timestamp written in redeemNFT and checked first in depositAsset. Storage order of the existing variables and the external interface are unchanged. The 1-day length is our choice; the report gives none."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol",
+      "patched": "patch/src/test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol"
+    }
+  ],
+  "test": "test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cooldown",
+    "label": "Reverts with cooldown: Bob cannot put NFT 1 back, so no second draw happens and Alice's NFT 2 stays hers in the vault"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 65,
+    "occurrence": 3,
+    "title": "Fix: the redeposit of the redeemed NFT reverts",
+    "text": "depositAsset first checks redepositAllowedAt[id]. Bob's NFT 1 was redeemed in this same block, so it may only come back one day later. The check fails with cooldown before the transfer and the push, and the revert unwinds the whole run: there is no re-roll and Bob never reaches Alice's NFT 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: Bob deposits NFT 1",
+      "text": "run() starts as before. NFT 1 has never been redeemed, so the new cooldown check passes and the vault array is [1]."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 89,
+      "title": "Alice deposits NFT 2",
+      "text": "Her fresh id passes the check too. The array is [1, 2] and the pending VRF word 0 selects index 0, NFT 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Bob redeems the random draw",
+      "text": "redeemNFT() hands him NFT 1, his own. He wants Alice's NFT 2, so he tries to roll again."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 80,
+      "title": "The redemption is recorded",
+      "text": "Before transferring the NFT, redeemNFT stores redepositAllowedAt[1] = block.timestamp + 1 day."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Bob deposits NFT 1 again",
+      "text": "This is the re-roll: with NFT 1 back in the array, the next VRF word would select Alice's NFT 2."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 65,
+      "occurrence": 3,
+      "title": "Fix: the cooldown check reverts",
+      "text": "block.timestamp is below redepositAllowedAt[1], so depositAsset reverts with cooldown. The whole run is rolled back; Bob does not get NFT 2."
+    }
+  ]
+}

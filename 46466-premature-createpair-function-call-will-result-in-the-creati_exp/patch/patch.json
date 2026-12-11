@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to delegate a pair unless both tokens are already deployed",
+  "summary": "`createPair` now requires both tokens to have code before it marks a pair as delegated, the check Sweep n Flip's deployed factory carries. A precomputed wrapper address has no code until `createWrapper` runs, so the front-run `createPair` reverts and the future wrapper pair can never be flagged as delegated.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sweep-n-flip/snf-contracts-public/blob/main/contracts/core/UniswapV2Factory.sol#L55",
+    "note": "The finding says the issue was fixed in uniswap-v2-nft PR 5 and verified by Cantina; that repository is not public. Sweep n Flip's public mirror of the audited, deployed contracts shows the fix in createPair's delegation branch: require(tokenA.code.length != 0 && tokenB.code.length != 0, \"SweepnFlip: DELEGATION_RESTRICTED\"). The patch adds that same check to the PoC's reduced factory (with the PoC's short revert-string style) instead of Cantina's alternatives (bytecode verification, or merging createWrapper into createPair)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46466-premature-createpair-function-call-will-result-in-the-creati.sol",
+      "patched": "patch/src/test/46466-premature-createpair-function-call-will-result-in-the-creati.sol"
+    }
+  ],
+  "test": "test/46466-premature-createpair-function-call-will-result-in-the-creati_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DELEGATION_RESTRICTED",
+    "label": "Reverts with DELEGATION_RESTRICTED: no delegated flag is written, the collection's pair can still be created natively"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 81,
+    "title": "Fix: the precomputed wrapper has no code, so delegation is refused",
+    "text": "Neither token is a registered wrapper, so createPair enters the delegation branch as before. The new check requires both tokens to be deployed contracts. USDC is, but the precomputed WERC721 address is empty until createWrapper runs, so the call reverts with DELEGATION_RESTRICTED before `delegates` is written. The revert unwinds the attacker's run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: precompute the CREATE2 wrapper address",
+      "text": "run() starts exactly as before: it asks the factory for the WERC721 address of the Apes collection. Nothing is deployed there yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Front-run: createPair with the precomputed wrapper",
+      "text": "The attacker calls createPair(usdc, precomputedWrapper) before anyone has called createWrapper, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 80,
+      "title": "Neither side is a registered wrapper",
+      "text": "isWrapper is false for both tokens, so createPair still takes the delegation branch, which used to set the delegated flag straight away."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 81,
+      "title": "Fix: delegation needs two deployed tokens",
+      "text": "The precomputed wrapper address has no code, so the require fails with DELEGATION_RESTRICTED. No delegated flag is written and run() reverts. Later, createWrapper followed by createPair gives a native Sweep n Flip pair for the collection."
+    }
+  ]
+}

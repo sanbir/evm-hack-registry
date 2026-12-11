@@ -1,0 +1,14 @@
+--- a/test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol
++++ b/test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol
+@@ -70,8 +70,9 @@
+         (uint256 amount, uint256 penaltyAmount, uint256 burnAmount) = withdrawableBalance(onBehalfOf);
+         delete userEarnings[onBehalfOf];
+         Balances storage bal = balances[onBehalfOf];
+-        // @> VULN: total is reduced but unlocked and earned are left unchanged
+-        bal.total = bal.total - amount - penaltyAmount;
++        bal.total = bal.total - (bal.unlocked + bal.earned); // FIX: exit empties unlocked and earned
++        bal.unlocked = 0; // FIX: reset, as the fixed Radiant exit does
++        bal.earned = 0; // FIX: reset, so withdrawableBalance reads 0
+         _withdrawTokens(onBehalfOf, amount, penaltyAmount, burnAmount, claimRewards);
+     }
+ 

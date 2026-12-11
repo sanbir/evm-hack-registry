@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep isAcquired set until every share of the withdrawal is completed",
+  "summary": "`_updateUserWithdrawal` now stores `isAcquired = shares == 0 ? false : true` instead of `false`. A 400 partial completion of an acquired 1000 leaves the flag set, so `_canCompleteWithdraw` still passes and the remaining 600 is paid; the flag clears only when the position reaches zero shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/harmonixfi/core-smart-contract/blob/81e5710b0d0402e8e3f4c95de0626e162f3af34f/contracts/vaults/hyperliquid/fundContract.sol#L936",
+    "note": "Shieldify H-01 recommends clearing isAcquired only when the user's shares reach zero; the team marked it Fixed (fixes review commit 9fd411cb in the private core-contracts repo). The published fundContract.sol in harmonixfi/core-smart-contract ships exactly that: `userWithdraw.isAcquired = userWithdraw.shares == 0 ? false : true;` in _updateUserWithdrawal (the same release also rounds tiny share remainders to zero and handles a separate network-cost flag, which belong to other findings and are not adopted). The patch applies the line to the PoC's reduced FundContract, which writes the struct fields to the mapping one by one, so its stored isAcquired now takes the computed value. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol",
+      "patched": "patch/src/test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol"
+    }
+  ],
+  "test": "test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "isAcquired was not cleared",
+    "label": "Reverts with isAcquired was not cleared: the flag stays set after the 400 partial, the remaining 600 is paid, and the run's check for the stranded 600 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: the flag stays set while 600 shares remain",
+    "text": "_updateUserWithdrawal computes isAcquired = shares == 0 ? false : true and stores that value. After the 400 partial the position has 600 shares, so the stored flag stays true and _canCompleteWithdraw still allows the next completion."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same run: an acquired withdrawal of 1000",
+      "text": "run() starts as before. The fund holds 1000 of the asset and seed stores 1000 shares, 1000 assets and isAcquired true for the depositor."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Withdraw 400 of 1000",
+      "text": "The depositor completes a partial withdrawal. The gate passes and 400 is paid, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: the flag stays set while 600 shares remain",
+      "text": "The store writes the computed flag. Shares dropped to 600, not 0, so isAcquired stays true instead of being cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Ask for the remaining 600",
+      "text": "The stored position has 600 shares, 600 assets and isAcquired true. The depositor calls withdraw again for the rest."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "occurrence": 4,
+      "title": "The position closes: now the flag clears",
+      "text": "The second completion pays 600 and takes the shares to 0, so this time the computed flag is false. The depositor holds the full 1000 and the fund holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "No shortfall: the run's check fails",
+      "text": "secondPaid is 600, so shortfall = 600 - 600 = 0. The run then requires that the 400 partial had cleared isAcquired. It had not, so require reverts with isAcquired was not cleared and the run is rolled back. On the patched code no depositor is left short."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol
++++ b/test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol
+@@ -89,6 +89,11 @@
+     }
+ 
+     uint256 public lastRepaid;
++    address public cLst; // FIX: the market's cLst is registered on the vault next to cNuma
++
++    function setCLst(address _cLst) external {
++        cLst = _cLst;
++    }
+ }
+ 
+ contract CNuma {
+@@ -104,6 +109,12 @@
+     function leverageStrategy(uint256 _suppliedAmount, uint256 _borrowAmount, address _collateral, uint256 _strategyIndex)
+         external
+     {
++        // FIX: only the market's own cToken pair may be the collateral, so no caller-supplied callback can reenter
++        require(
++            ((address(this) == vault.cLst()) && (_collateral == vault.cNuma()))
++                || ((address(this) == vault.cNuma()) && (_collateral == vault.cLst())),
++            "invalid collateral"
++        );
+         _strategyIndex;
+         vault.borrowLeverage(_borrowAmount, false);
+         if (_suppliedAmount > 0) {

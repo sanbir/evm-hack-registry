@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the taker its own price and send the surplus to the fee module",
+  "summary": "The taker's notional is now `fillAmount * price / ONE` like every maker's (topped up only when rounding leaves the sum short of `fillAmount`), and anything collected above `fillAmount` goes to the fee module. With prices summing to 1.30 the taker pays 10 for its 100 YES instead of 0, and no collateral is left stuck on the exchange.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Polkamarkets/polkamarkets-js/commit/d4300b9a00105c8612e6011689a6e74db36cd33d",
+    "note": "Myriad fixed this in two commits that Cyfrin verified: d4300b9 (\"surplus fee handling\") makes every order pay fillAmount * price / ONE and sends totalNotional - fillAmount to the feeModule with the fees; c820bcf (https://github.com/Polkamarkets/polkamarkets-js/commit/c820bcfbd28347c161529e0d89fab11eff9ee87f, \"notional rounding fix\") tops the taker up to fillAmount when rounded-down notionals fall short. Both keep require(priceSum >= ONE). The synthetic exchange has no fee module or fees, so the surplus goes to a fixed fee-module sink address (0xFEE), the same way the PoC already models the adapter as 0xAdA9; storage layout, constructor and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65419-myriadctfexchangematchcrossmarketorders-allows-taker-to-rece.sol",
+      "patched": "patch/src/test/65419-myriadctfexchangematchcrossmarketorders-allows-taker-to-rece.sol"
+    }
+  ],
+  "test": "test/65419-myriadctfexchangematchcrossmarketorders-allows-taker-to-rece_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "taker should pay zero",
+    "label": "Reverts with taker should pay zero: Charlie pays 10 for his 100 YES and the 30 surplus goes to the fee module, so the run's free-YES check fails and everything is rolled back"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 113,
+    "title": "Fix: the taker pays its own price",
+    "text": "The taker's notional is fillAmount * price / ONE = 100 * 0.10 = 10, computed like the makers' instead of as max(0, fillAmount - 120). The next line would top it up only if rounding left the total below fillAmount; here 60 + 60 + 10 = 130 is already above 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same run: fund and approve the three buyers",
+      "text": "run() starts exactly as before: Alice, Bob and Charlie get 200 WCOL each and approve the exchange."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Same match: prices 0.60 + 0.60 + 0.10 = 1.30",
+      "text": "The three buy orders are matched for fillAmount 100, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "priceSum 1.30 still passes the guard",
+      "text": "The shipped fix keeps require(priceSum >= ONE). A sum above ONE is no longer harmful: each buyer pays its own price and the overage is collected."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 113,
+      "title": "Fix: the taker pays its own price",
+      "text": "Alice and Bob paid 60 each. Charlie's notional is now 100 * 0.10 = 10, not max(0, 100 - 120) = 0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 118,
+      "title": "Charlie pays 10 WCOL",
+      "text": "notional is 10, so the taker's transferFrom runs: the 100 YES are no longer free."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 132,
+      "title": "Fix: the 30 surplus goes to the fee module",
+      "text": "100 goes to the adapter sink as before; the remaining 130 - 100 = 30 is sent to the fee module, so nothing stays on the exchange."
+    },
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "The free-YES check fails",
+      "text": "charliePaid is 10, so require(charliePaid == 0) reverts with taker should pay zero and the whole run is rolled back."
+    }
+  ]
+}

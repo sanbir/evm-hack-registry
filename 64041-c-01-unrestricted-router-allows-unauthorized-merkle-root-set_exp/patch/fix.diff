@@ -1,0 +1,32 @@
+--- a/test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol
++++ b/test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol
+@@ -153,11 +153,11 @@
+     }
+ }
+ 
+-/// @notice AmpleEarnRouter — batchSetMerkleRootsStrict has NO authorization.
+-///         It blindly forwards to vault.setMerkleRoots().
++/// @notice AmpleEarnRouter — batchSetMerkleRootsStrict checks its own caller
++///         against the vault's roles before forwarding to vault.setMerkleRoots().
+ contract AmpleEarnRouter {
+     // ============================================================
+-    //  Vulnerable router — no auth check on batchSetMerkleRootsStrict
++    //  Patched router — caller must be a payout manager or the vault owner
+     // ============================================================
+     function batchSetMerkleRootsStrict(SetMerkleRootsParams[] calldata params)
+         external
+@@ -165,10 +165,10 @@
+     {
+         payoutIds = new uint256[](params.length);
+         for (uint256 i = 0; i < params.length; i++) {
+-            // No authorization — any caller can set roots for any vault the
+-            // router is a payout manager of. Fix: enforce msg.sender is an
+-            // authorized operator, or route through EVC so vault sees real owner.
+-            payoutIds[i] = AmpleEarn(params[i].vault).setMerkleRoots( // @> VULN: unrestricted router entry
++            // FIX: authorize the router's caller with the vault's own role check.
++            AmpleEarn vault = AmpleEarn(params[i].vault);
++            if (!vault.isPayoutManager(msg.sender) && msg.sender != vault.owner()) revert AmpleErrorsLib.NotPayoutManagerRole();
++            payoutIds[i] = AmpleEarn(params[i].vault).setMerkleRoots( // only reached for an authorized caller
+                 params[i].totalTickets,
+                 params[i].designatedRecipientsCount,
+                 params[i].designatedRecipientsRoot,

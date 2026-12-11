@@ -376,6 +376,59 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let update() burn only the caller's own Z123, never the pair's.** `update(pair, amount)` now
+requires `pair == _msgSender()`: a minter can still burn its own tokens, but it can no longer move
+Z123 out of the liquidity pair (or any other address). This is remediation item 1 above, applied in
+the verified token; nothing else changes (no storage layout change, no constructor change, same
+external interface).
+
+```diff
+     function update(address pair,uint256 amount) public onlyMinter {
++        require(pair == _msgSender(), "update: can only burn the caller's own tokens");
+         super._transfer(pair, 0x000000000000000000000000000000000000dEaD, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack profits because, after every sell, the project router calls
+`update(pair, 2850e18)` to send 2,850 Z123 from the pair to the dead address and then `sync()`s, so
+the pair's Z123 reserve shrinks while its USD reserve does not. With the fix, the first such call
+reverts: `pair` is the Z123/USD pair, not the caller (the router). No Z123 leaves the pair, `sync()`
+never runs, and the revert unwinds the sell, the 18,000,000 USD buy and the flash loan. The attacker
+ends with 0 USD instead of 135,289.72, and the pair keeps its 169,648.38 USD / 611,104.49 Z123
+reserves. A side effect: the project router's sell path, whose only extra step is this pool burn,
+now reverts; trading through the normal router is unaffected.
+
+**Provenance.** The only public reference is the PeckShield alert on X linked from the
+DeFiHackLabs entry; no post-mortem, fix commit or redeployed token was found, and the project router
+`0x6125…dC8` that calls `update()` is not verified, so it cannot be patched. The fix is ours
+(derived): it removes the one capability the exploit needs, a privileged burn from an address the
+caller does not own, in the verified `SesameCloudToken`.
+
+**Verified with Foundry.** The patched source
+([patch/src/SesameCloudToken.sol](patch/src/SesameCloudToken.sol)) is compiled with the on-chain
+contract's exact compiler settings (v0.5.16, 999,999 runs) and etched over the live token at the
+fork block ([patch/runtime/](patch/runtime/0xb000f121a173d7dd638bb080fee669a2f3af9760.hex)).
+[test/Z123_patch.sol](test/Z123_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-Z123_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker profit 135,289.72 USD; pair USD reserve 169,648.38 → 25,358.66 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `update: can only burn the caller's own tokens`; attacker 0 USD; pair reserves and balances unchanged, nothing burned |
+| `test_patched_minterBurnsOnlyOwnTokens` (functionality) | PASS: the minter (project router) cannot burn the pair's Z123, but burns 400 of its own Z123 to the dead address |
+| `test_patched_normalRouterTradingWorks` (functionality) | PASS: 1,000 USD buys 3,391.87 Z123 through the normal router; selling it back returns 944.62 USD (fees only) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the `require` in `update()` that
+reverts on the router's first pool burn.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile).

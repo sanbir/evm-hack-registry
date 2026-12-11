@@ -1,0 +1,11 @@
+--- a/MainPool.sol
++++ b/MainPool.sol
+@@ -852,7 +852,7 @@
+         
+     }
+     
+-    function calcStepIncome(uint256 pid_,uint256 value_,uint8 dividendAccount_) public{
++    function calcStepIncome(uint256 pid_,uint256 value_,uint8 dividendAccount_) internal{
+     
+         
+             uint256    spIncome = (value_*dividendAccount_)/100;

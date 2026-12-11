@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the fee from fill_amt before checking min_fill_amount",
+  "summary": "`sellAllAmount` now applies `calcAmountAfterFee` to `fill_amt` first and only then requires `fill_amt >= min_fill_amount`. The slippage floor is compared with what the user actually receives, so a sell that nets 99e18 against a 100e18 floor reverts instead of filling.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-04-rubicon",
+    "note": "Code4rena 2023-04 Rubicon H-11 (zhuXKET) recommends calculating the amount without fees first, then checking slippage. The sponsor confirmed and said they would instead drop the fee adjustment from sellAllAmount and charge fees only in buy and the *WithFee views (https://github.com/code-423n4/2023-04-rubicon-findings/issues/666), but no such commit is public: RubiconDeFi/rubi-protocol-v2 still has the contest code (single commit baf14b2). The patch applies the recommendation by swapping the two lines in place; in this PoC the fee skim after the check relies on fill_amt being post-fee, which the recommendation keeps. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48950-h-11-rubiconmarket-checks-slippage-incorrectly-code4rena-rub.sol",
+      "patched": "patch/src/test/48950-h-11-rubiconmarket-checks-slippage-incorrectly-code4rena-rub.sol"
+    }
+  ],
+  "test": "test/48950-h-11-rubiconmarket-checks-slippage-incorrectly-code4rena-rub_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "min_fill_amount isn't filled",
+    "label": "Reverts with min_fill_amount isn't filled: the post-fee 99e18 is below the 100e18 floor, the user keeps its 100 PAY and no fee is skimmed"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 129,
+    "title": "Fix: the floor is checked on the post-fee amount",
+    "text": "fill_amt has already been reduced by the 1% fee to 99e18 on the line above. require(fill_amt >= min_fill_amount) now compares 99e18 with the user's 100e18 floor and fails, so the sell reverts with min_fill_amount isn't filled and the fill is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "Same sell: min_fill_amount = 100e18",
+      "text": "run() starts exactly as before: the taker sells 100e18 PAY and asks for at least 100e18 BUY after fees."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 117,
+      "title": "The offer fills for 100e18 before fees",
+      "text": "The whole 100 BUY for 100 PAY offer is taken, so the pre-fee fill_amt is 100e18, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 128,
+      "title": "Fix: the fee comes off first",
+      "text": "calcAmountAfterFee runs before the slippage check now: 100e18 minus the 1% fee is 99e18, the amount the user would actually keep."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 129,
+      "title": "Fix: 99e18 < 100e18, the sell reverts",
+      "text": "The floor is compared with the post-fee 99e18 and fails with min_fill_amount isn't filled. The whole run is rolled back: the taker keeps its 100 PAY, the offer stays on the book and the fee sink gets nothing."
+    }
+  ]
+}

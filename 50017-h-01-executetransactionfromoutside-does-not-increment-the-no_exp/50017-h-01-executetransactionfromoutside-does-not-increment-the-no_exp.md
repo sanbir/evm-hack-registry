@@ -65,6 +65,57 @@ flowchart TD
 
 The payee receives 2000 from one authorization of 1000. The extra 1000 is the replay. The control pays its payee 1000 and refuses the second submission.
 
+## Fix
+
+**Increment the wallet nonce in executeTransactionFromOutside before executing.** After the
+signature check the function now does `nonce += 1`, before the transfer. Nothing else changes:
+no new state, same storage layout, same interface. This is the fix Clave shipped: the fixes review
+commit of the Pashov report adds `_incrementNonce(transaction.nonce);` right before
+`_executeTransaction(transaction);` in `ClaveImplementation.executeTransactionFromOutside`
+([bbc9b2e, ClaveImplementation.sol L199](https://github.com/Abstract-Foundation/clave-contracts/blob/bbc9b2e09c4dc213681c99534246b9d43545bd67/contracts/ClaveImplementation.sol#L199)).
+
+```diff
+     function executeTransactionFromOutside(address to, uint256 amount, bytes calldata signature) external {
+         bytes32 signedHash = keccak256(abi.encode(domain, nonce, to, amount));
+         require(_recover(signedHash, signature) == SIGNER, "sig");
+-        // @> VULN: nonce stays unchanged, so this signed transfer can run again
++        nonce += 1; // FIX: consume the nonce before executing, so the signed digest cannot match again
+         token.transfer(to, amount);
+     }
+```
+
+**Why it stops the exploit.** The signed digest includes `nonce`. The first submission still
+pays the 1000 the owner signed for, but it moves `nonce` from 0 to 1. The replay's digest is
+then built with nonce 1, the nonce-0 signature recovers a different address, and the `require`
+fails with `sig`. That revert unwinds `run()`, so the payee ends with 0 instead of 2000 and
+the wallet's nonce stays 0.
+
+**Provenance.** Pashov's recommendation was to increment the nonce inside
+`executeTransactionFromOutside`; Clave did that in the fixes review commit
+[bbc9b2e](https://github.com/Abstract-Foundation/clave-contracts/tree/bbc9b2e09c4dc213681c99534246b9d43545bd67)
+named in the report. This PoC's `Wallet` keeps the nonce as a plain counter, so
+`_incrementNonce(transaction.nonce)` becomes `nonce += 1`, placed in the same spot (after
+validation, before execution). It replaces the VULN comment line, so no line numbers move.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol](patch/src/test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol);
+[test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no_patch.sol](test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sameSignaturePaysTwice` (control, original code) | PASS: one signature pays 1000 twice, payee holds 2000, nonce stays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `sig`; payee 0; replaying the signature directly pays 1000 once, then reverts with `sig` and the wallet keeps the other 1000 |
+| `test_patched_signedTransferStillExecutes` (functionality) | PASS: owner-signed transfers on two patched wallets each pay 1000 and advance nonce to 1; a non-owner signature is rejected without changing nonce |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wallet. "Go to the fix" stops on the signature check that rejects
+the replayed signature.
+
 ## How to reproduce
 
 ```bash

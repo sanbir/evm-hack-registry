@@ -1,0 +1,23 @@
+--- a/test/33111-eth-withdrawal-within-allowed-limit-could-fail-openzeppelin.sol
++++ b/test/33111-eth-withdrawal-within-allowed-limit-could-fail-openzeppelin.sol
+@@ -15,7 +15,7 @@
+     uint256 public lastCap;
+     uint256 public lastUsed;
+     event CapChecked(uint256 cap, uint256 used);
+-
++    uint256 public snapshotBalance; // FIX: balance at the start of the current window (appended slot)
+     function seed() external payable {}
+ 
+     function withdraw(uint256 amount) external {
+@@ -23,9 +23,9 @@
+         if (window != lastWindow) {
+             lastWindow = window;
+             withdrawnAmountInWindow = 0;
++            snapshotBalance = address(this).balance; // FIX: snapshot when the window opens
+         }
+-        // Quoted Mailbox check: factor times address(this).balance, not the balance at window open.
+-        lastCap = (withdrawalFactor * address(this).balance) / 100; // @> VULN: cap uses the post-withdrawal balance
++        lastCap = (withdrawalFactor * snapshotBalance) / 100; // FIX: cap from the opening balance, not the live one
+         lastUsed = amount + withdrawnAmountInWindow;
+         emit CapChecked(lastCap, lastUsed);
+         require(lastUsed <= lastCap, "w4");

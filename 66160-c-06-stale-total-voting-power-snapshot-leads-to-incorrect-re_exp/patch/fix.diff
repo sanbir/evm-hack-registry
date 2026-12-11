@@ -1,0 +1,22 @@
+--- a/test/66160-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol
++++ b/test/66160-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol
+@@ -82,7 +82,7 @@
+     function rewardPerToken(address rewardToken) public view returns (uint256) {
+         RewardData memory rData = rewardData[rewardToken];
+ 
+-        uint256 totalVeSupply = rData.totalVotingPowerAtNotify;
++        uint256 totalVeSupply = totalVotingPower; // FIX: live voting power, not the notify-time snapshot
+         if (totalVeSupply == 0) {
+             return rData.rewardPerTokenStored;
+         }
+@@ -95,8 +95,8 @@
+         uint256 timeDelta = lastTimeRewardApplicable - rData.lastUpdateTime;
+         uint256 rewardDelta = (timeDelta * rData.rewardRate) / PRECISION;
+ 
+-        // Use total supply from notification time
+-        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply; // @> VULN: denominator is the notify-time snapshot, not the voting power that actually accrued
++        // Use the current total voting power, which includes locks made after notification
++        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply;
+         // FIX: divide by the current totalVotingPower so later lockers dilute the index
+         return rData.rewardPerTokenStored + rewardPerTokenDelta;
+     }

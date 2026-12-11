@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint the pool on every incentive upsert, not only when a schedule is active",
+  "summary": "`_upsertIncentive` now calls `_updatePool()` before it writes the new rate, also when the stored `rewardRate` is 0. `poolLast` moves to now while the rate is still 0, so the next update streams only time after the schedule started and the stale day is never paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/morphex-labs/deli-swap-contracts/pull/21",
+    "note": "BMX fixed Sherlock issue 240 (H-7) in PR #21 (commit 033dbc7, \"fix: always update pool when adding incentive\"): _updatePoolByPid(pid) moves out of the `if (info.rewardRate > 0)` branch to the top of _upsertIncentive. This is also the finding's recommended mitigation. The patch applies the same move to the PoC's single-pool _updatePool(); the leftover logic for active schedules is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol",
+      "patched": "patch/src/test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol"
+    }
+  ],
+  "test": "test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the same-block claim streams 0 RWD instead of 86,400, so the staker gets nothing and the gauge keeps its 604,800 RWD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 74,
+    "occurrence": 1,
+    "title": "Fix: the upsert moves poolLast to now before the new rate is stored",
+    "text": "_upsertIncentive now calls _updatePool() first (line 80), even though rewardRate is still 0. With a zero rate nothing streams, and this checkpoint writes poolLast = now, closing the stale day at a zero rate. The new 1 RWD per second rate is stored only after this, so it counts from this block."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "Same run: seed a checkpoint one day behind",
+      "text": "run() starts as before. The staker is this contract, poolLast is now minus 86,400 seconds, and rewardRate is 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "The week budget is minted to the gauge",
+      "text": "604,800 RWD is credited to the gauge, one week at 1 RWD per second, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "occurrence": 1,
+      "title": "The upsert now enters _updatePool first",
+      "text": "_upsertIncentive calls _updatePool() at its top (line 80), outside the rewardRate > 0 branch. The rate is still 0, so the stream branch is skipped and nothing is paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "occurrence": 1,
+      "title": "Fix: poolLast moves to now before the rate is stored",
+      "text": "The checkpoint writes poolLast = 1,700,000,000. Only then does _upsertIncentive store the 1 RWD per second rate, periodFinish and remaining, so the new schedule starts counting from this block."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The same-block claim has nothing to stream",
+      "text": "claim() calls _updatePool(). endTs is now and poolLast is now, so endTs > poolLast is false and activeSeconds is never computed. paid stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "The run expected 86,400 RWD and got 0",
+      "text": "require(paidAmount == 86,400 ether) fails with paid. The whole run is rolled back: the staker holds 0 RWD and nothing leaves the gauge's budget."
+    }
+  ]
+}

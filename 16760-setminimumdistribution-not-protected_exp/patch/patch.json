@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the minimum-distribution setter internal",
+  "summary": "`setMinimumDistribution` becomes the internal `setMinimumDistribution_`, as Basis did for TOB-Basis-020. Only the distributor's own trusted code can now append to `tokens`, so an outside caller's attempt hits no function and reverts before the list grows.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/basis.pdf",
+    "note": "Trail of Bits recommended making MultiDistributor ownable, controllable or whitelistable. Basis instead renamed the setter to setMinimumDistribution_ and made it internal; the report's Detailed Fix Log (Finding 20) records the change as Fixed and verified. The patch applies that fix. Because the patched contract no longer has the external function, the patched Exploit reaches the old selector through a one-function interface (IMultiDistributorV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/16760-setminimumdistribution-not-protected.sol",
+      "patched": "patch/src/test/16760-setminimumdistribution-not-protected.sol"
+    }
+  ],
+  "test": "test/16760-setminimumdistribution-not-protected_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first setter call: the token list stays at 1 entry and distribute() never runs"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 48,
+    "title": "Fix: the public setter no longer exists",
+    "text": "The exploit sends the same `setMinimumDistribution(token, 0)` call as before, but the patched MultiDistributor only has an internal `setMinimumDistribution_`. No function matches the selector and there is no fallback, so the call reverts with empty data on the first of the 32 attempts and `run()` reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Same attack: run() is called",
+      "text": "The untrusted caller starts the attack exactly as in the vulnerable run. The distributor holds its single registered token."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "The loop to add 32 tokens starts",
+      "text": "The exploit plans 32 setter calls with new token addresses and a zero minimum, to grow the list `distribute()` iterates."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "The first setter call goes out",
+      "text": "It calls `setMinimumDistribution(0x…01, 0)` on the distributor, the same selector and arguments as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "Fix: the call reverts",
+      "text": "The setter is now internal, so the distributor has no function for that selector and reverts. Nothing was appended: `tokens` still has 1 entry and `distribute()` is never reached."
+    }
+  ]
+}

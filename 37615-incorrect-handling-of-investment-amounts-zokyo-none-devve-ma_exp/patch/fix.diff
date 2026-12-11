@@ -1,0 +1,26 @@
+--- a/test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol
++++ b/test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol
+@@ -27,7 +27,7 @@
+     bool public settled;
+ 
+     function investInProjects(Whitelist memory users) external payable virtual {
+-        // @> VULN: msg.value is not required to equal users.amount
++        require(msg.value == users.amount, "amount"); // FIX: the ETH sent must equal the recorded amount
+         investorInvestedAmountPerProjectInETH[users.projectId][msg.sender] += msg.value;
+         creditedAmount[users.projectId][msg.sender] = users.amount;
+         projectTotalCollectedInETH[users.projectId] += msg.value;
+@@ -36,12 +36,12 @@
+ 
+     function settleProjectOwnerFunds(Whitelist memory users) external virtual {
+         require(!settled, "settled");
+-        uint256 _amountToWithdraw = users.amount;
++        uint256 _amountToWithdraw = investorInvestedAmountPerProjectInETH[users.projectId][lastInvestor]; // FIX: pay the recorded ETH
+         fundsWithdrawn[users.projectId][users.inETH] += _amountToWithdraw;
+         uint256 collected = projectTotalCollectedInETH[users.projectId];
+         uint256 deducedAmount = collected - (collected * users.platformFee) / 100;
+         require(deducedAmount >= fundsWithdrawn[users.projectId][users.inETH], "check deducedAmount");
+-        // @> VULN: pays users.amount, not investorInvestedAmountPerProjectInETH
++        // FIX: pays investorInvestedAmountPerProjectInETH, not users.amount
+         payable(users.userAddress).transfer(_amountToWithdraw);
+         projectTotalCollectedInETH[users.projectId] -= _amountToWithdraw;
+         settled = true;

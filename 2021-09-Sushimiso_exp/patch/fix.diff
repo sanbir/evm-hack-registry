@@ -1,0 +1,12 @@
+--- a/contracts/Auctions/DutchAuction.sol
++++ b/contracts/Auctions/DutchAuction.sol
+@@ -282,6 +282,9 @@
+         if (ethToRefund > 0) {
+             _beneficiary.transfer(ethToRefund);
+         }
++
++        /// @notice Revert if commitmentsTotal exceeds the balance
++        require(marketStatus.commitmentsTotal <= address(this).balance, "DutchAuction: The committed ETH exceeds the balance");
+     }
+ 
+     /**

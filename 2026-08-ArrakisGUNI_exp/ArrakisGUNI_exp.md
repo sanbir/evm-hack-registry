@@ -167,6 +167,97 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price a mint when spot has moved away from the block's start price.** Before
+`mint()` values the vault's holdings, it now runs the vault's own `_checkSlippage` guard (until
+now only used by Gelato `rebalance()`) on the live `slot0` price, in both directions, against a
+1-second TWAP: the price the pool had when the block started. `_checkSlippage` takes the TWAP
+window as a parameter; `rebalance()` still passes `gelatoSlippageInterval`. Storage layout and
+external interface are unchanged; `burn()` is untouched.
+
+```diff
+         (uint160 sqrtRatioX96, , , , , , ) = pool.slot0();
+ 
+         if (totalSupply > 0) {
++            // value holdings only near the price this block started at
++            _checkSlippage(sqrtRatioX96, true, 1);
++            _checkSlippage(sqrtRatioX96, false, 1);
+             (uint256 amount0Current, uint256 amount1Current) =
+                 getUnderlyingBalances();
+ 
+     ) external gelatofy(feeAmount, paymentToken) {
+         if (swapAmountBPS > 0) {
+-            _checkSlippage(swapThresholdPrice, zeroForOne);
++            _checkSlippage(swapThresholdPrice, zeroForOne, gelatoSlippageInterval);
+         }
+     }
+ 
+-    function _checkSlippage(uint160 swapThresholdPrice, bool zeroForOne)
+-        private
+-        view
+-    {
++    function _checkSlippage(
++        uint160 swapThresholdPrice,
++        bool zeroForOne,
++        uint32 interval
++    ) private view {
+         uint32[] memory secondsAgo = new uint32[](2);
+-        secondsAgo[0] = gelatoSlippageInterval;
++        secondsAgo[0] = interval;
+         secondsAgo[1] = 0;
+ 
+         (int56[] memory tickCumulatives, ) = pool.observe(secondsAgo);
+                     (tickCumulatives[1] - tickCumulatives[0]) /
+-                        int56(uint56(gelatoSlippageInterval))
++                        int56(uint56(interval))
+```
+
+**Why it stops the exploit.** The sandwich needs `mint()` to issue shares while spot sits outside
+the vault's 32000–60000 tick range, right after the attacker's 150 WETH dump in the same
+transaction. The pool's 1-second TWAP still reports the pre-dump tick (60,333), and spot is now
+far below the 5% sqrt-price band (`gelatoSlippageBPS` = 500) around it, so `mint()` reverts with
+`high slippage`. The revert unwinds the mint, the dump and the Morpho flash loan: no shares are
+minted, the attacker gains nothing, and the vault keeps its idle 6.234 WETH and 924.33 ENS (the
+original code leaves it 0.744 WETH and pays the attacker 2.9414 WETH). Honest mints at an
+unmanipulated price pass, and `burn()` still pays a pro-rata slice at any price, so holders can
+always exit.
+
+**Provenance.** No code fix exists for this vault: its manager and upgrade roles had been
+renounced, so it cannot be upgraded, and the SlowMist alert in the reference below describes the attack, not a patch. The
+fix is ours and implements remediation item 2 above (extend `_checkSlippage` to `mint`). It uses
+a 1-second window rather than the 5-minute `gelatoSlippageInterval`: that is enough to stop
+same-block (flash-loan) manipulation, and the fork state holds too few of the pool's oracle
+observations to replay a 5-minute `observe()`. A longer window would also cover multi-block
+manipulation. `burn()` is left open on purpose. The sibling write-up
+[`2026-08-ArrakisFinance_exp`](../2026-08-ArrakisFinance_exp/ArrakisFinance_exp.md) patches the
+same incident with remediation item 3 (no burn in the mint block) instead.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ArrakisVaultV1.sol](patch/src/contracts/ArrakisVaultV1.sol)) is compiled
+with the on-chain contract's exact compiler settings (Solidity 0.8.4, optimizer 1 run), immutables
+carried over, and etched over the `ArrakisVaultV1` implementation behind the G-UNI proxy at the
+fork block ([patch/runtime/](patch/runtime/0xd68b055fb444d136e3ac4df023f4c42334f06395.hex)).
+[test/ArrakisGUNI_patch.sol](test/ArrakisGUNI_patch.sol) runs the PoC's `ArrakisGUNIAttack`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-ArrakisGUNI_exp --match-path test/ArrakisGUNI_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintBurnSandwichProfits` (control, original code) | PASS: attacker nets 2.941350352900037140 WETH; vault idle WETH 6.234 → 0.744 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `high slippage`; attacker WETH, vault WETH (6.234) / ENS (924.33) and share supply unchanged |
+| `test_patched_honestMintAndBurnStillWork` (functionality) | PASS: an honest mint pulls 1 WETH + 1,508.26 ENS as quoted; burning returns 0.999999999999999999 WETH + 1,508.26 ENS |
+| `test_patched_burnStillWorksAfterPriceMove` (functionality) | PASS: after a same-block 150 WETH dump a new mint reverts, but the holder still burns and gets 13.97 WETH + 157.86 ENS |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the new `_checkSlippage` call in
+`mint()`, where the attacker's mint reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

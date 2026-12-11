@@ -80,6 +80,100 @@ Anyone who buys base LP from the pool pays the stale 3 PT price and redeems the 
 
 Scale LP into PT-units with the live virtual price, `amount * N_COINS * get_virtual_price / 1e18`, which is the current sum of the three PT balances per LP. The control charges 60 DAI for the same 10 LP. Redeeming them returns 60 DAI, profit is 0, and the pool's true value stays 120 DAI.
 
+## Fix
+
+**Scale base LP into PT by N_COINS times the live Curve virtual price.** `NapierPool` reads
+`tricrypto.get_virtual_price()` when it loads the pool state, scales the LP reserve by
+`N_COINS * virtualPrice / 1e18`, and passes the price to `PoolMath` in a new `PoolState.virtualPrice`
+field. `PoolMath` converts the bought LP with `mulWadUp(exactBaseLptOut, virtualPrice * N_COINS)`
+instead of `* N_COINS`. `N_COINS` stays 3, the pool's storage is unchanged, and
+`NapierPool.swapUnderlyingForExactBaseLpToken` keeps its signature. `PoolMath`'s quote takes the
+extended `PoolState`, and its helper `frozenScale` becomes `liveScale` with the price as an argument. This is the fix Napier shipped
+(napierfi/v1-pool PR #159, [Sherlock issue #90](https://github.com/sherlock-audit/2024-01-napier-judging/issues/90)).
+
+```diff
+ struct PoolState {
+     uint256 totalBaseLptTimesN;
+     uint256 totalUnderlying18;
++    uint256 virtualPrice; // FIX: Tricrypto LP token virtual price, read live on every load
+     uint256 scalarRoot;
+...
+-    // @> VULN: frozen at 3 PT. Curve virtual price has grown, so 1 LP is worth more than 3 PT.
++    // FIX: still 3 coins, but one LP is now N_COINS * virtualPrice / 1e18 PT, not a flat 3 PT.
+     int256 internal constant N_COINS = 3;
+ 
+-    /// Audited scale. `N_COINS` is an argument so viaIR cannot fold the multiply.
+-    function frozenScale(uint256 exactBaseLptOut, int256 N_COINS) public pure returns (int256 netBaseLptToAccount) {
++    /// Live scale. `N_COINS` is an argument so viaIR cannot fold the multiply.
++    function liveScale(uint256 exactBaseLptOut, int256 N_COINS, uint256 virtualPrice) public pure returns (int256 netBaseLptToAccount) {
+         // Note: sign is defined from the perspective of the swapper.
+         // positive because the swapper is buying pt
+-        // Note: Here we are multiplying by N_COINS because the swap formula is defined in terms of the amount of PT being swapped.
+-        // BaseLpt is equivalent to 3 times the amount of PT due to the initial deposit of 1:1:1:1=pt1:pt2:pt3:Lp share in Curve pool.
+-        // The constant above is the executed 3. This multiply is that scale: 10 LP becomes 30 PT-units.
+-        netBaseLptToAccount = exactBaseLptOut.toInt256() * N_COINS;
+-        // FIX: netBaseLptToAccount = exactBaseLptOut.toInt256() * N_COINS * virtualPrice / 1e18
++        // Note: Here we are multiplying by virtualPrice * N_COINS because the swap formula is defined in terms of the amount of PT being swapped.
++        // Basically BaseLpt is equivalent to more than 3 times the amount of PT due to the initial deposit of 1:1:1:1=pt1:pt2:pt3:Lp share in Curve pool.
++        // The LP token accrues trade fees on the Tricrypto pool and the virtual price's value would increase over time.
++        // FIX: mulWadUp(exactBaseLptOut, virtualPrice * N_COINS), rounded up so the buyer pays more underlying
++        netBaseLptToAccount = ((exactBaseLptOut * (virtualPrice * N_COINS.toUint256()) + 1e18 - 1) / 1e18).toInt256();
+     }
+...
+-        int256 netBaseLptToAccount = this.frozenScale(exactBaseLptOut, N_COINS);
++        int256 netBaseLptToAccount = this.liveScale(exactBaseLptOut, N_COINS, pool.virtualPrice);
+...
+-        // NapierPool._loadState: totalBaseLptTimesN: totalBaseLpt * N_COINS
+-        uint256 totalBaseLptTimesN = totalBaseLpt * N_COINS;
++        // NapierPool._loadState: totalBaseLptTimesN: totalBaseLpt * N_COINS * virtualPrice / WAD
++        uint256 virtualPrice = tricrypto.get_virtual_price(); // FIX: read the live LP price
++        uint256 totalBaseLptTimesN = totalBaseLpt * N_COINS * virtualPrice / 1e18;
+         PoolState memory state = PoolState({
+             totalBaseLptTimesN: totalBaseLptTimesN,
+             totalUnderlying18: totalUnderlying,
++            virtualPrice: virtualPrice,
+             scalarRoot: 0,
+```
+
+**Why it stops the exploit.** The attack buys 10 LP at the frozen 3 PT each and approves exactly
+the 30 DAI that price asks for. With the fix the pool reads the virtual price 2e18, so the 10 LP
+become 10 × 3 × 2 = 60 PT-units and the quote is 60 DAI, the same 60 DAI the LP redeem for on
+Curve. The pool's `transferFrom` asks for 60 DAI against a 30 DAI allowance and reverts with
+`allow`. The whole run is rolled back: the pool keeps its 20 LP (120 DAI of PT) and takes no DAI,
+and the attacker keeps its 30 DAI with no LP and no profit.
+
+**Provenance.** Sherlock's judging thread records that Napier fixed the issue in
+napierfi/v1-pool PR #159 and that the Lead Senior Watson signed off. That repository is private,
+but the fixed `v1-pool` is public in the follow-up contest repo
+[sherlock-audit/2024-05-napier-update](https://github.com/sherlock-audit/2024-05-napier-update/tree/main/metapool-router/lib/v1-pool):
+`PoolState` gains `virtualPrice`, `_loadState` sets `totalBaseLptTimesN` to
+`totalBaseLpt * N_COINS * virtualPrice / WAD`, and `swapUnderlyingForExactBaseLpToken` uses
+`FixedPointMathLib.mulWadUp(exactBaseLptOut, pool.virtualPrice * N_COINS)`. The patch applies the
+same three changes to this PoC's reduced `PoolMath` and `NapierPool`. `mulWadUp` is written out
+inline because the synthetic file has no `FixedPointMathLib`. The shipped fix also rounds the sell
+direction (`swapExactBaseLpTokenForUnderlying`) down with `mulWadDown`; this PoC does not model the
+sell path.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol](patch/src/test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol);
+[test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git_patch.sol](test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_frozen_three_extracts_thirty_dai` (control, original code) | PASS: virtual price 2e18, 10 LP quoted at 30 DAI, redeemed for 60 DAI, profit 30 DAI, pool true value 120 to 90 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `allow`; pool keeps 20 LP and 0 DAI, attacker keeps 30 DAI, true value stays 120 DAI |
+| `test_patched_buyAtLivePriceIsFair` (functionality) | PASS: an honest buyer pays 60 DAI for 10 LP, redeems 60 DAI, pool true value unchanged |
+| `test_patched_unchangedAtInitialVirtualPrice` (functionality) | PASS: at virtual price 1e18 the quote is still 30 DAI for 10 LP, the old 3 PT per LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the multiply that now turns 10 LP into
+60 PT-units.
+
 ## How to reproduce
 
 ```bash

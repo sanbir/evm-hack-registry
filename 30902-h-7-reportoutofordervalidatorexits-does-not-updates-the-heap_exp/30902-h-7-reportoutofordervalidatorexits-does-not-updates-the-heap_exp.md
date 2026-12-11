@@ -201,6 +201,75 @@ Per the report: update the operator's utilization in the heap (via
 the cap-setting functions already do whenever they change an operator's
 utilization.
 
+## Fix
+
+**Re-order and store the utilization heap when out-of-order exits are reported.**
+`reportOutOfOrderValidatorExits()` now loads the utilization heap, records the
+exits, moves the operator to its new place with `updateUtilizationByID()` and
+stores the heap, as `deallocateETHDeposits()` already does. Only this function
+(and its header comment) changes; the storage layout, the heap library and every other function are as
+before. This is the fix Rio Network shipped
+([rio-org/rio-sherlock-audit#10](https://github.com/rio-org/rio-sherlock-audit/pull/10)).
+
+```diff
+     function reportOutOfOrderValidatorExits(uint8 operatorId, uint256, /* fromIndex */ uint256 validatorCount) external {
+-        // @> VULN: increases `exited` (changing this operator's utilization),
+-        // but NEVER updates or re-stores activeOperatorsByETHDepositUtilization
+-        // — the heap keeps ordering operators by their STALE, pre-exit shape.
+-        // RioLRTOperatorRegistry.sol:L333 (no heap.updateUtilizationByID / store).
+-        validatorDetails[operatorId].exited += uint40(validatorCount);
++        OperatorUtilizationHeap.Data memory heap = getOperatorUtilizationHeapForETH();
++        OperatorValidatorDetails memory validators = validatorDetails[operatorId];
++        validators.exited = validatorDetails[operatorId].exited += uint40(validatorCount);
++        heap.updateUtilizationByID(operatorId, (uint256(validators.deposited - validators.exited) * 1e18) / uint256(validators.cap));
++        heap.store(activeOperatorsByETHDepositUtilization);
+     }
+```
+
+**Why it stops the exploit.** The heap is loaded before the exit count changes,
+so it still holds the order it was stored in (operator 1 at 5%, operator 2 at
+15%). `updateUtilizationByID(2, 0)` then drops operator 2 to 0% and swaps it
+below operator 1, and `heap.store()` persists that order. The next
+`getOperatorUtilizationHeapForETH()` returns operator 1 as max, so the
+Exploit's check that the fully-exited operator 2 is still max fails and `run()`
+reverts. Replaying the same report and a 3-deposit withdrawal on the patched
+registry deallocates all 3 deposits from operator 1, instead of 0.
+
+**Provenance.** Sherlock's judging thread for this finding (issue #131) records
+the fix in rio-org/rio-sherlock-audit PR #10 ("Heap is updated inside the
+reportOutOfOrderValidatorExits function", signed off by the lead Watson). That
+repository is private; the shipped code is public in
+[rio-org/rio-monorepo](https://github.com/rio-org/rio-monorepo/blob/main/packages/protocol/contracts/restaking/RioLRTOperatorRegistry.sol),
+whose `reportOutOfOrderValidatorExits()` calls `getOperatorUtilizationHeapForETH()`
+before updating `exited`, then `heap.updateUtilizationByID(operatorId, (deposited - exited).divWad(cap))`
+and `heap.store(...)`. The patch applies those lines to this reduction:
+`divWad` is written as `(x * 1e18) / cap`, the utilization formula the reduction
+uses everywhere else, and `store()` takes no max-count argument because the
+reduced heap library has none. The bounds checks, EigenPod exit verification
+and validator-key swap of the real function stay omitted, as in the PoC.
+
+**Verified with Foundry.** Patched source:
+[patch/src/test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol](patch/src/test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol);
+patch test:
+[test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap_patch.sol](test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap_patch.sol).
+
+```bash
+cd ~/RustroverProjects/audits/evm-hack-registry/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: heap still reports operator 2 (0%) as max; a 3-deposit withdrawal deallocates 0, operator 1's 5 deposits untouched |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `VULN: heap still reports the fully-exited operator 2 as max`; replayed, the heap max is operator 1 and the withdrawal deallocates 3 of 3 from operator 1 |
+| `test_patched_partialExitReordersHeapAndDeallocationWorks` (functionality) | PASS: reporting 12 of operator 2's 15 exits (15% → 3%) makes operator 1 (5%) the max; an 8-deposit withdrawal drains both operators fully |
+| `test_patched_normalDeallocationUnchanged` (functionality) | PASS: without out-of-order exits, a 3-deposit withdrawal is still taken from the most-utilized operator 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to
+**Patched** to replay the same attack against the fixed code. "Go to the fix"
+jumps to the `updateUtilizationByID()` call that moves operator 2 below
+operator 1 right after its exits are recorded.
+
 ## How to reproduce
 
 ```bash

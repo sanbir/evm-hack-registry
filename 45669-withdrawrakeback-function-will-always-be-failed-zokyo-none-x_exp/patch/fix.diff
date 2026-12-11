@@ -1,0 +1,22 @@
+--- a/test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol
++++ b/test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol
+@@ -19,7 +19,7 @@
+ }
+ 
+ interface IERC20Mint {
+-    function mint(address to, uint256 value) external returns (bool);
++    function mint(address to, uint256 value) external; // FIX: no bool, matching XyroToken.mint
+ }
+ 
+ contract Treasury {
+@@ -39,8 +39,8 @@
+     function withdrawRakeback(uint256 amount) public {
+         require(earnedRakeback[msg.sender] >= amount, "Amount is greated than earned rakeback");
+         earnedRakeback[msg.sender] -= amount;
+-        IERC20Mint(address(token)).mint(msg.sender, amount); // @> VULN: mint is declared to return bool, XyroToken.mint returns nothing
+-        // FIX: drop `returns (bool)` from IERC20Mint.mint so it matches XyroToken
++        IERC20Mint(address(token)).mint(msg.sender, amount); // FIX: the interface expects no return data, as XyroToken.mint returns none
++        // IERC20Mint.mint no longer declares `returns (bool)`, so no bool is decoded here
+     }
+ }
+ 

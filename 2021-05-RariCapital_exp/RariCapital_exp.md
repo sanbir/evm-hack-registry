@@ -390,6 +390,83 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make `totalETH()` revert while `work()` has control handed to the goblin.** `work()` sets a new
+`inWork` flag just before its goblin call and clears it right after, and `totalETH()` starts with
+`require(!inWork, "Bank: totalETH read during work")`. The flag is one `bool` appended after the
+Bank's last state variable (slot 14, zero on chain), so the storage layout, the constructor and the
+external interface are unchanged; `deposit`, `withdraw` and `work` keep their signatures.
+
+```diff
+     uint256 public reservePool;
++    bool private inWork; // true while work() has ETH out at the goblin; totalETH() is not final then
+ 
+     function totalETH() public view returns (uint256) {
++        require(!inWork, "Bank: totalETH read during work");
+         return address(this).balance.add(glbDebtVal).sub(reservePool);
+     }
+ 
+             uint256 beforeETH = address(this).balance.sub(sendETH);
++            inWork = true;
+             Goblin(goblin).work.value(sendETH)(id, msg.sender, debt, data);
+             back = address(this).balance.sub(beforeETH);
++            inWork = false;
+         }
+```
+
+**Why it stops the exploit.** While the goblin call runs, the Bank's balance is not final: ETH sent
+to the Bank's open fallback during the call counts as `back` and is refunded to the caller when
+`work()` ends (and a loan or a removed position debt also skews it). The attacker used exactly that:
+its contract, running inside the strategy's `approve()` call, deposited 58,903.48 flash-loaned ETH
+into Rari, sent 1,063.32 ETH into the Bank, withdrew from Rari while `totalETH()` counted that ETH,
+and got the 1,063.32 ETH back from `work()`. With the fix, Rari's first valuation read inside the
+call (`getFundBalance()` → `Bank.totalETH()` in `_depositTo`) reverts. The strategy's `safeApprove`
+re-raises the failure as `!safeApprove` and the whole `work()` transaction is undone: no REPT is
+minted or burned, Rari's fund balance stays at 7,097.44 ETH and its controller keeps its 4.19 ETH.
+On the original code the same two calls leave Rari at 7,093.25 ETH with 28.62 extra REPT in the
+attacker's contract, so each REPT drops from 1.01822 to 1.01346 ETH.
+
+**Provenance.** [Rari's post-mortem](https://medium.com/rari-capital/5-8-2021-rari-ethereum-pool-post-mortem-60aab6a6f8f9)
+names the cause: `ibETH.totalETH()` can be manipulated inside `ibETH.work()`, and `work()` lets the
+caller run any contract. The response was operational: the contracts were paused and the rebalancer
+pulled all of the pool's funds out of Alpha. Neither Rari nor Alpha shipped a code fix for the v1
+Bank. PeckShield's October 2020 review of Alpha Homora v1
+([PVE-003](https://github.com/AlphaFinanceLab/alphahomora/blob/master/audit_report/PeckShield-Security-Review-Alpha-Homora-v1.0.pdf))
+had already noted that the permission-less fallback lets stray ETH distort `totalETH()` and suggested
+permission checks on it; Alpha left it as is. The code fix here is ours: a read-only reentrancy guard
+on `totalETH()` for the length of the goblin call. It covers the ETH inflow the attacker used and the
+other in-flight distortions, which a fallback whitelist alone would not. Corrections to the sections
+above, from the trace: `0x2f755e…` is the attacker's own contract (it is the `fToken` passed to the
+strategy and receives the 1,031 ETH `donate()`), not the RariFundManager proxy (`0xD6e194…`);
+`0x81796c…` is Alpha's approved `StrategyAddTwoSidesOptimal`, not an attacker strategy; and the
+EOA's +32.32 ETH is ETH the attacker's contract already held, returned through `work()`'s refund.
+What Rari lost in this transaction is the 4.19 ETH of idle controller ETH plus the 28.62 unpaid REPT
+the attacker's contract keeps.
+
+**Verified with Foundry.** The patched source ([patch/src/Bank.sol](patch/src/Bank.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.5.16, 200 runs) and etched
+over the live Bank at the fork block
+([patch/runtime/](patch/runtime/0x67b66c99d3eb37fa76aa3ed1ff33e8e39f0b9c7a.hex)).
+[test/RariCapital_patch.sol](test/RariCapital_patch.sol) runs the same two calls against both
+versions:
+
+```bash
+_shared/run_poc.sh 2021-05-RariCapital_exp --match-path test/RariCapital_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_rariPoolDrained` (control, original code) | PASS: Rari fund balance 7,097.44 → 7,093.25 ETH; attacker contract keeps 28.62 REPT and Rari's 4.19 idle ETH; ETH per REPT 1.01822 → 1.01346; EOA +32.32 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `work()` reverts with `!safeApprove`; Rari fund balance, REPT supply, the attacker's REPT, Rari's controller ETH and the Bank balance all unchanged |
+| `test_patched_depositWithdrawAndWorkStillWork` (functionality) | PASS: a 10 ETH deposit is priced off `totalETH()` and withdraws back to 10 ETH; `work()` with an honest goblin opens a position and refunds the ETH; a `totalETH()` read inside it reverts, and after it the value is readable and unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Bank. "Go to the fix" jumps to the new `require` in `totalETH()`,
+where Rari's deposit-side valuation read inside `work()` reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

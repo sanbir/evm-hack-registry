@@ -382,6 +382,85 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Split the transfer fee by its own parts so the payer is never charged more than the amount.**
+`_transfer()` divides each fee share by the live sum of the three shares instead of the cached
+`sellFeeRate` / `buyFeeRate`. Six expressions change and nothing else: no storage layout change,
+no interface change, no line shift. The declared 10% sell / 8% buy rates stay as they are; the
+values set by `SetSellValues()` / `SetBuyValues()` become weights of that fee.
+
+```diff
+                 uint256 _fee = amount.mul(sellFeeRate).div(100);
+-                super._transfer(sender,mintContract, _fee.mul(LPSellFees).div(sellFeeRate));
+-                super._transfer(sender, addressForMarketing, _fee.mul(marketSellFees).div(sellFeeRate));
+-                super._transfer(sender, BurnAddr, _fee.mul(burnSellFees).div(sellFeeRate));
++                super._transfer(sender,mintContract, _fee.mul(LPSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
++                super._transfer(sender, addressForMarketing, _fee.mul(marketSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
++                super._transfer(sender, BurnAddr, _fee.mul(burnSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
+                 amount = amount.sub(_fee);
+ ...
+                 uint256 _fee = amount.mul(buyFeeRate).div(100);
+-                super._transfer(sender,mintContract, _fee.mul(LPBuyFees).div(buyFeeRate));
+-                super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(buyFeeRate));
+-                super._transfer(sender, BurnAddr, _fee.mul(burnBuyFees).div(buyFeeRate));
++                super._transfer(sender,mintContract, _fee.mul(LPBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
++                super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
++                super._transfer(sender, BurnAddr, _fee.mul(burnBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
+                 amount = amount.sub(_fee);
+```
+
+**Why it stops the exploit.** `sellFeeRate` and `buyFeeRate` are computed once, at deployment,
+from the 7/2/1 and 5/2/1 defaults. `SetSellValues()` and `SetBuyValues()` change the shares but
+never recompute the rates. At the fork block the shares are 0/100/0 on both sides while the cached
+rates are still 10 and 8 (read on the fork by the patch test), so the marketing share is
+`_fee * 100 / 10` = the whole amount, paid **on top of** the 90% (sell) or 92% (buy) that is
+delivered. A transfer out of the pair therefore costs the pair about 1.92x what it sends: every
+`skim()` payout of the excess takes almost as much again out of the reserve, and `sync()` records
+the loss. That is what grinds the Starlink reserve from 1.19e18 to 613 wei. With the fix the three
+shares always add up to `_fee`, so the pair pays exactly what it sends. In the seed swap the pair
+keeps 27.99e18 Starlink (not 1.19e18); the attacker holds 26.80e18 and the first transfer of the
+drain loop, which must send the pair's whole balance, reverts with
+`ERC20: transfer amount exceeds balance`. The flash loans unwind and the pair keeps its 38.36 WBNB.
+Even with enough Starlink in hand, a transfer / `skim` / `sync` round now leaves the reserve
+unchanged.
+
+**Provenance.** Derived. No post-mortem with a code-level cause, fix commit or patched redeploy
+was found: DeFiHackLabs lists the incident only as a business-logic flaw (~$12k) and links two X
+posts that cannot be read without login. The cause above was read from the verified source and the
+attack trace (each taxed transfer sends ~100% of the amount to the marketing wallet, e.g.
+1,188,112,172,079,822,970 of a 1,188,112,172,079,822,979 transfer, [output.txt](output.txt)). This
+corrects the sections above: the fee actually charged at the fork block is not a 7/2/1 split of a
+10% fee, and an ordinary fee-on-transfer token, whose fee comes out of the amount, cannot be drained
+by `skim()` / `sync()`, because each `skim()` then costs the pair exactly the excess it pays out.
+Recomputing the rates inside the two setters would also restore the invariant, but only for future
+calls; changing the divisor in `_transfer()` makes the token safe in the state it was actually in.
+If the owner set all three weights of one side to 0, taxed transfers on that side would revert
+(division by zero) instead of silently destroying the fee.
+
+**Verified with Foundry.** The patched source ([patch/src/StarlinkCoin.sol](patch/src/StarlinkCoin.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.2, optimizer off), immutables
+carried over, and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x518281f34dbf5b76e6cdd3908a6972e8ec49e345.hex)).
+[test/Starlink_patch.sol](test/Starlink_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-02-Starlink_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 38.359839689566733894 WBNB; pair WBNB 38.359839689566853695 → 0.000000000000119801; cached rates 10 / 8, share sums 100 / 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 WBNB; pair reserves unchanged (57,120,777,503,837,642,765 Starlink, 38.359839689566853695 WBNB) |
+| `test_patched_skimSyncCannotShrinkReserve` | PASS: three transfer / `skim` / `sync` rounds of 10% of the reserve leave the Starlink reserve at 57,120,777,503,837,642,765 |
+| `test_patched_routerSellAndBuyChargeDeclaredFee` (token still trades) | PASS: selling 1,000,000 Starlink debits the seller exactly 1,000,000 and sends the 10% fee to marketing (0.000602880534022765 WBNB out); buying back debits the pair exactly the swap output and the buyer receives 92% |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the marketing share of the seed
+swap's buy fee, which now takes 8% of the output instead of the whole output a second time.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a locally-served anvil fork (no public RPC needed). `setUp` pins `createSelectFork("http://127.0.0.1:8546", 25_729_304)` ([test/Starlink_exp.sol:27-29](test/Starlink_exp.sol#L27-L29)); the shared harness replays the pinned BSC state from `anvil_state.json`.

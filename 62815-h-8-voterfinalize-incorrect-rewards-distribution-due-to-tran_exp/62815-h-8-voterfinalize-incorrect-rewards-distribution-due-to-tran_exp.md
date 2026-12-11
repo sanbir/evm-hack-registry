@@ -98,6 +98,58 @@ The staker receives **604,800 WETH** in the finalize call, which is the entire w
 
 Call `setTokensPerInterval` before transferring the WETH. `distribute` then caps the payout at the empty balance, and the deposit remains on the distributor for the week.
 
+## Fix
+
+**Set the new reward rate before transferring the WETH to the distributor.** In `finalize` the
+`distributor.setTokensPerInterval` call and the WETH transfer swap places; nothing else changes
+(storage layout and interface are the same). This is the fix BMX shipped in
+[deli-swap-contracts PR #20](https://github.com/useboardwalk/deli-swap-contracts/pull/20)
+("transfer weth to distributor after updating reward interval").
+
+```diff
+     function finalize() external {
+         uint256 toRewards = WETH.balanceOf(address(this));
+-        // @> VULN: WETH is sent before setTokensPerInterval, so distribute spends it at the old rate
+-        WETH.transfer(address(distributor), toRewards);
++        // FIX: set the new rate first; distribute settles the old rate against the pre-deposit balance
+         distributor.setTokensPerInterval(toRewards / WEEK);
++        WETH.transfer(address(distributor), toRewards);
+     }
+```
+
+**Why it stops the exploit.** `setTokensPerInterval` still calls `updateRewards` → `distribute`,
+which still computes a week of the old rate (604,800 WETH pending). But it now runs while the
+new pot is still on the voter, so the payout is capped at the distributor's balance of 0. The
+staker is paid **0** at finalize, the **604,800 WETH** lands on the distributor afterwards and
+streams at the new rate of 1 WETH per second. The PoC's `run()` checks that the staker got the
+whole pot, so on the patched code it reverts with `staker was not paid the whole pot`.
+
+**Provenance.** The Sherlock finding's mitigation ("first call setTokensPerInterval(), then
+transfer the WETH") and the protocol's merged fix (PR #20, merge commit `0199def`; the repository
+has since moved from `morphex-labs` to `useboardwalk`) are the same reordering. The patch applies
+it to the PoC's simplified `Voter`. Old-rate rewards are still paid at finalize, but only from
+WETH that was already on the distributor before the new pot arrived.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol](patch/src/test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol);
+[test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran_patch.sol](test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_staker_is_paid_the_whole_pot` (control, original code) | PASS: staker paid 604,800 WETH at finalize, distributor left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `staker was not paid the whole pot`; replaying the same steps pays the staker 0 and leaves 604,800 WETH on the distributor, rate 1 WETH/s |
+| `test_patched_potStreamsOverTheWeek` (functionality) | PASS: 302,400 WETH after half a week, 604,800 after the full week, distributor drained exactly |
+| `test_patched_oldRateSettledFromPreviousBalance` (functionality) | PASS: 60 s at the old rate pays 60 WETH from the previous epoch's 100 WETH; 40 WETH + the new pot stay on the distributor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Voter`. "Go to the fix" stops on the `setTokensPerInterval` call
+that now runs before the WETH moves.
+
 ## Sources
 
 - [AuditVault finding 62815](https://github.com/Auditware/AuditVault/blob/main/findings/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.md)

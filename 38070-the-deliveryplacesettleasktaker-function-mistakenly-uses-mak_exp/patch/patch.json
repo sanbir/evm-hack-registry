@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the PointToken balance under the market's point token",
+  "summary": "`settleAskTaker` now passes `marketPlaceInfo_.tokenAddress` to `addTokenBalance`, the same token `tillIn` just pulled in, instead of `makerInfo.tokenAddress`. The 10 point tokens delivered are credited to the offer authority under the point token, and nothing is booked under the maker's unrelated collateral token.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.md",
+    "note": "The finding (Codehawks Tadle 2024-08, #38070) recommends replacing makerInfo.tokenAddress with marketPlaceInfo.tokenAddress in the addTokenBalance call. No Tadle fix commit was found: the contest repo (Cyfrin/2024-08-tadle) is the audited snapshot and Tadle's contract repository is not public. The patch is that one-argument change on the vulnerable line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol",
+      "patched": "patch/src/test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak.sol"
+    }
+  ],
+  "test": "test/38070-the-deliveryplacesettleasktaker-function-mistakenly-uses-mak_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: correct-token credit should be zero",
+    "label": "Reverts: the 10 point tokens are credited under the point token, so the run's check for a zero correct-token credit fails and nothing is booked under the maker token"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 115,
+    "title": "Fix: the credit uses the token that was pulled in",
+    "text": "addTokenBalance now gets marketPlaceInfo_.tokenAddress, the point token tillIn transferred one line earlier. The offer authority's PointToken balance under the point token grows by the 10 tokens delivered; the maker's collateral token is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Same run: settle 1000 points",
+      "text": "run() calls settleAskTaker exactly as before, for an offer whose market point token and maker collateral token are two different tokens."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 110,
+      "title": "The point token is pulled in (unchanged)",
+      "text": "tillIn transfers 1000 x 0.01 = 10 point tokens from the settler to the TokenManager, using marketPlaceInfo_.tokenAddress."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 115,
+      "title": "Fix: the credit names the same token",
+      "text": "addTokenBalance credits the offer authority's PointToken balance under marketPlaceInfo_.tokenAddress, the token just received, instead of makerInfo.tokenAddress."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The wrong-token credit never appears",
+      "text": "The run requires the credit under the point token to still be zero. It is 10e18, so the require reverts and the whole run is rolled back: nothing is booked under the maker token and the settler keeps its point tokens."
+    }
+  ]
+}

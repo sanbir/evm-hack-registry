@@ -1,0 +1,19 @@
+--- a/YEED.sol
++++ b/YEED.sol
+@@ -859,13 +859,13 @@
+         uint256 hoReward = rewardFee.div(2).div(2);
+         uint256 usdtReward = rewardFee.sub(zeedReward).sub(hoReward);
+ 
+-        _balances[swapPair] = _balances[swapPair].add(rewardFee);
++        _balances[swapPair] = _balances[swapPair].add(usdtReward);
+         emit Transfer(sender, swapPair, usdtReward);
+ 
+-        _balances[swapPairZeed] = _balances[swapPairZeed].add(rewardFee);
++        _balances[swapPairZeed] = _balances[swapPairZeed].add(zeedReward);
+         emit Transfer(sender, swapPairZeed, zeedReward);
+ 
+-        _balances[swapPairHo] = _balances[swapPairHo].add(rewardFee);
++        _balances[swapPairHo] = _balances[swapPairHo].add(hoReward);
+         emit Transfer(sender, swapPairHo, hoReward);
+     }
+ 

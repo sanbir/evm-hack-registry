@@ -88,6 +88,55 @@ The lender's 1,000 WETH is lent against NFT 999. The published terms only author
 
 Revert when `_collateralTokenId < min || _collateralTokenId > max`. Do not apply a range's principal factors to an id outside that range.
 
+## Fix
+
+**Revert when the collateral id is below the range minimum or above its maximum.** The range check
+in `validateOffer` joins its two comparisons with `||` instead of `&&`. That operator, and the
+comment above it, are the only change: the storage layout, the interface and the principal cap are
+as before.
+
+```diff
+     function validateOffer(uint256 _collateralTokenId, uint256 amount) external view returns (uint256, uint256) {
+         uint256 min = rangeMin;
+         uint256 max = rangeMax;
+-        // @> VULN: id < min AND id > max is impossible, so an id outside [min, max] does not revert.
+-        if (_collateralTokenId < min && _collateralTokenId > max) {
++        // FIX: an id below min OR above max is outside the range and reverts.
++        if (_collateralTokenId < min || _collateralTokenId > max) {
+             revert InvalidInputError();
+         }
+```
+
+**Why it stops the exploit.** The attack borrows against token 999 with the factors published for
+ids 1-10. With `||`, `999 > 10` alone fails the check, so `validateOffer` reverts with
+`InvalidInputError()` before the 1,000 WETH cap is computed. The revert unwinds `emitLoan` and
+`run()`: no loan records id 999, and with the lender funded outside the reverted run it still holds
+its 1,000 WETH. Ids 1 and 10 still borrow the full 1,000 WETH; ids 0 and 11 revert.
+
+**Provenance.** The Code4rena 2024-06 Gondi H-03 recommendation: change the condition to
+`_collateralTokenId < min || _collateralTokenId > max`. Gondi confirmed the finding. The findings
+issue is not publicly reachable and no public Gondi fix commit was found, so the patch applies the
+recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol](patch/src/test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol);
+[test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater_patch.sol](test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bad_id_pulls_lender_principal` (control, original code) | PASS: opened token id 999, 1,000 WETH pulled, lender at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidInputError()`; no loan, borrower has 0 WETH; the lender keeps 1,000 WETH when the id-999 loan is requested |
+| `test_patched_inRangeLoansStillOpen` (functionality) | PASS: ids 1 and 10 accepted with the 1,000 WETH cap, ids 0 and 11 revert, the cap still rejects 1,000 WETH + 1 wei, a loan on id 10 pulls 1,000 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the range check that now rejects
+token 999.
+
 ## How to reproduce
 
 ```bash

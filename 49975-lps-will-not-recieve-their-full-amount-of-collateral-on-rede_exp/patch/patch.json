@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the index supply to 18 decimals in the redeem quote",
+  "summary": "`getIndexTokenSwapRate` now divides by `totalSupply() * 10 ** decimalOffset` instead of `totalSupply() + 10 ** decimalOffset`. The 6-decimal supply is scaled to the 18-decimal shares it is compared with, so 20e18 shares quote 27.27e18 collateral, which the router can pay, instead of about 3.59e28.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede.md",
+    "note": "The report (CodeHawks Zaros Part 2, January 2025) recommends multiplying the index token's total supply by 10**decimalOffset in getIndexTokenSwapRate and getVaultAssetSwapRate. The finding links no fix commit and no public post-contest Zaros repository with this code was found (only the contest repo Cyfrin/2025-01-zaros-part-2, which still adds the offset). The PoC's router only models getIndexTokenSwapRate, so the patch changes that one denominator, the same change as the report's diff and the PoC's own VaultRouterBranchFixed control. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede.sol",
+      "patched": "patch/src/test/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede.sol"
+    }
+  ],
+  "test": "test/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quote exceeds the vault",
+    "label": "Reverts with quote exceeds the vault: the redeem quote is the fair 27.27 collateral, which the router can pay, so no collateral is frozen"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 56,
+    "title": "Fix: the supply is multiplied by 10**12, not added to it",
+    "text": "The denominator is now totalSupply() * 10**decimalOffset = 1320e6 * 1e12 = 1320e18, the supply in the same 18-decimal units as the shares. 20e18 * 1800e18 / 1320e18 quotes 27272727272727272727, 27.27 collateral, instead of about 3.59e28."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same run: 1800 collateral is placed in the router",
+      "text": "run() starts as before. Index supply is 1320e6 (6 decimals) and the LP asks to redeem 20e18 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The run asks for the redeem quote",
+      "text": "getIndexTokenSwapRate(20e18) is called exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "The router reads its 1800 collateral (unchanged)",
+      "text": "decimalOffset is 18 - 6 = 12 and the assets are the router's 1800e18 balance, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 56,
+      "title": "Fix: the supply is scaled to 18 decimals",
+      "text": "20e18 * 1800e18 / (1320e6 * 1e12) = 27272727272727272727. The quote is 27.27 collateral, well inside the 1800 the router holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The oversized quote never appears",
+      "text": "The run requires the quote to exceed the vault's 1800. It is 27.27, so require reverts with quote exceeds the vault and the whole run is rolled back. Nothing is frozen: on the same state a redeem of 20e18 shares pays the LP 27.27 and leaves 1772.73 for the other LPs."
+    }
+  ]
+}

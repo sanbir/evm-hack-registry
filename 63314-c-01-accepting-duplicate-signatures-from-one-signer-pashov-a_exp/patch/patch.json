@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Walk the sorted attestor list forward and consume each matched attestor",
+  "summary": "validateMessage no longer restarts its scan at attestor 0 for every signature, and after counting an attestor it moves `attestorIndex` past it, as in SXT's deployed SubstrateSignatureValidator. Each attestor can be counted at most once, so one attestor's signature submitted twice counts once and threshold 2 is not met.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xe9230d22ccff84362fa1a11e5989314a5df04a9f#code",
+    "note": "Pashov recommended a memory array of already-counted signers. The fix-review commit the report names (sxt-node-op-contracts 2a44833) is not publicly reachable (GitHub 404), but the SubstrateSignatureValidator that SXT's mainnet Staking contract (0x93d176dd54ff38b08f33b4fc62573ec80f1da185) points to is verified and adds `++attestorIndex;` after `++validSignaturesCount;`: signatures must be sorted by signer and each attestor is matched once. The PoC's reduction had also added a per-signature `attestorIndex = 0;` reset that the audited and deployed code do not have; the patch removes it, because with the reset the shipped fix would not stop duplicates."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63314-c-01-accepting-duplicate-signatures-from-one-signer-pashov-a.sol",
+      "patched": "patch/src/test/63314-c-01-accepting-duplicate-signatures-from-one-signer-pashov-a.sol"
+    }
+  ],
+  "test": "test/63314-c-01-accepting-duplicate-signatures-from-one-signer-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "duplicate sigs must pass threshold (bug)",
+    "label": "Reverts: validateMessage returns false for one attestor's signature sent twice, so the forged threshold-2 consensus is never accepted"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 62,
+    "title": "Fix: the counted attestor is consumed",
+    "text": "The first signature recovers to an attestor and is counted (1 of 2). `++attestorIndex` then moves the scan past that attestor, and the scan no longer resets, so the same signer cannot match again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: two identical signatures",
+      "text": "run() starts exactly as before: the only signing attestor's (r, s, v) is put in the arrays twice."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Call validateMessage",
+      "text": "Threshold is 2; only one attestor actually signed."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 61,
+      "title": "First signature counts once",
+      "text": "The first copy recovers to a listed attestor: validSignaturesCount becomes 1, below the threshold of 2."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 62,
+      "title": "Fix: the attestor is consumed",
+      "text": "attestorIndex moves past the attestor just counted. Because the scan no longer restarts at 0, the next signature can only match an attestor further along the sorted list."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 60,
+      "occurrence": 2,
+      "title": "The duplicate does not match",
+      "text": "The second copy recovers to the same address, but the attestor at attestorIndex is no longer that signer, so it is not counted. The count stays at 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Outcome: consensus not reached",
+      "text": "validateMessage returned false, so the run's own require(accepted) reverts. A single attestor cannot fake a threshold-2 approval."
+    }
+  ]
+}

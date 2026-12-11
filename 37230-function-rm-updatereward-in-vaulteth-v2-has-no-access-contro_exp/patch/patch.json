@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the risk manager in RM_UpdateReward",
+  "summary": "`RM_UpdateReward` now starts with `require(msg.sender == riskManager, \"risk\")`. Only the vault's risk manager can set the reward that `claim` pays, so an outside caller's attempt to set it to the vault's whole balance reverts before `reward` is written.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-12-TRZN%20Finance.md",
+    "note": "Zokyo reported the missing check twice for TRZN's VaultETH_V2: this finding recommends checks so unexpected addresses cannot call RM_UpdateReward, and the report's \"Missing access control check\" finding recommends `assert(hasRole(RISK_MANAGER, msg.sender));`. Both are marked Resolved, but the report links no fix commit and the TRZN source is not public. This PoC's vault models the risk manager as one stored address (0xbeef), so the patch applies the same check as `require(msg.sender == riskManager, \"risk\")`, matching the PoC's own VaultETH_V2Fixed control. The Exploit deploys the vault with riskManager = 0xbeef, not itself, so the check holds in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol",
+      "patched": "patch/src/test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol"
+    }
+  ],
+  "test": "test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "risk",
+    "label": "Reverts with \"risk\": reward is never set and the vault keeps its 1000 reward tokens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 39,
+    "title": "Fix: RM_UpdateReward rejects a caller that is not the risk manager",
+    "text": "The new first line compares `msg.sender` (the Exploit) with `riskManager` (0xbeef). They differ, so the call reverts with \"risk\" before `reward` is written. `run()` reverts with it, `claim` is never reached, and the vault keeps all 1000 reward tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: set the reward to 1000",
+      "text": "run() calls `RM_UpdateReward(1000 ether)` exactly as before. The caller is the Exploit, not the risk manager 0xbeef."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "Fix: the risk-manager check fails",
+      "text": "`msg.sender == riskManager` is false, so the call reverts with \"risk\". `reward` stays 0, `claim` never runs, and the vault's 1000 reward tokens stay put."
+    }
+  ]
+}

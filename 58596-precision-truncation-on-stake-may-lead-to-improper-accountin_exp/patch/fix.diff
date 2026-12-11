@@ -1,0 +1,51 @@
+--- a/test/58596-precision-truncation-on-stake-may-lead-to-improper-accountin.sol
++++ b/test/58596-precision-truncation-on-stake-may-lead-to-improper-accountin.sol
+@@ -64,10 +64,10 @@
+             (bool success,) = payable(l1).call{value: truncatedAmount}("");
+             require(success, "L1 send");
+         }
+-        // Dust left on this contract is NOT tracked as buffer in the vulnerable path.
++        hypeBuffer += amount - truncatedAmount; // FIX: keep the sub-1e10 remainder here as exit liquidity
+ 
+-        // FIX: _recordStake(truncatedAmount);
+-        _recordStake(msg.sender, amount); // @> VULN: records full amount / mints full kHYPE while only truncatedAmount reached L1 — over-mint creates latent insolvency
++        // kHYPE is still minted for the full amount: L1 backs truncatedAmount, hypeBuffer backs the rest.
++        _recordStake(msg.sender, amount);
+     }
+ 
+     function _recordStake(address user, uint256 amount) internal {
+@@ -82,8 +82,8 @@
+         shares[msg.sender] -= amount;
+         totalShares -= amount;
+         totalStaked -= amount;
+-        // Pull from L1 — fails when total recorded stake exceeded actual L1 credit.
+-        L1Hype(payable(l1)).pull(msg.sender, amount);
++        // Pay from hypeBuffer first, pull only the rest from L1.
++        _payOut(msg.sender, amount); // FIX: was L1Hype(payable(l1)).pull(msg.sender, amount)
+     }
+ 
+     /// @dev Attempt unstake; returns false on insolvency instead of reverting the outer call.
+@@ -107,9 +107,22 @@
+         shares[user] -= amount;
+         totalShares -= amount;
+         totalStaked -= amount;
+-        L1Hype(payable(l1)).pull(user, amount);
++        _payOut(user, amount); // FIX: was L1Hype(payable(l1)).pull(user, amount)
+     }
+ 
++    uint256 public hypeBuffer; // FIX: stake remainders L1 cannot book, held here as exit liquidity
++
++    /// @dev FIX: withdrawals draw on hypeBuffer first; only the rest is pulled from L1.
++    function _payOut(address to, uint256 amount) internal {
++        uint256 fromBuffer = amount < hypeBuffer ? amount : hypeBuffer;
++        hypeBuffer -= fromBuffer;
++        if (amount > fromBuffer) L1Hype(payable(l1)).pull(to, amount - fromBuffer);
++        if (fromBuffer > 0) {
++            (bool ok,) = to.call{value: fromBuffer}("");
++            require(ok, "buffer");
++        }
++    }
++
+     receive() external payable {}
+ }
+ 

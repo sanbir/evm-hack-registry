@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the cap that compares the MONT reward with the USDT total",
+  "summary": "`transferPlayerRewards` no longer replaces `reward` with `totalAmount` when it is larger. `reward` is an 18-decimal MONT amount and `totalAmount` a 6-decimal USDT amount, so the comparison was between different units; without it the player is credited the computed 5000 ether of MONT instead of 11800000 wei.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dumont-security-review.md",
+    "note": "Pashov's first recommendation for C-01: remove the cap. Dumont's own fix (commit c0b65f1, https://github.com/matinkaboli/dumont-contract-v1/commit/c0b65f115436bca5ab9435ec2b17fe51da85509e, present in the fixes-review commit 8bb7d87; the original dumontgg repo is no longer public) took the second recommendation instead: it keeps the cap but compares reward with totalAmount * 1e12, and reworks the price quote. That fixes the decimals but still compares a MONT amount with a USDT value; in this PoC's model (price 8) it would cap the 5000e18 reward at 11.8e18, so the player would still be underpaid. The patch therefore removes the comparison, the report's first recommendation. Layout and interface are unchanged; the totalAmount parameter is kept and now unused."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol",
+      "patched": "patch/src/test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol"
+    }
+  ],
+  "test": "test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "capped",
+    "label": "Reverts with capped: the player is credited the full 5000 ether of MONT, not 11800000 wei, so the run's check for the capped payment fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the full MONT reward is credited",
+    "text": "The comparison with the 6-decimal USDT total is gone. reward goes straight from the formula, 5000 ether of MONT, to the player's balance; it is no longer replaced by 11800000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same run: a winning reveal asks for player rewards",
+      "text": "The bet is 1000000, the USDT won amount is 11800000 and the house fee passed in is 50000, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "The MONT reward is 5000 ether (unchanged)",
+      "text": "houseFee 50000 times 1e18 times 8/10 divided by price 8 equals 5000 ether, the report's expected reward."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: the reward is credited in full",
+      "text": "There is no comparison with totalAmount any more, so balances[player] grows by 5000 ether, not 11800000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "5000 ether of MONT is minted to the player",
+      "text": "The player is paid what the formula computed, the same amount transferUncapped pays."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The capped payment never happens",
+      "text": "The run requires paid == 11800000. paid is 5000 ether, so require reverts with capped and the whole run is rolled back."
+    }
+  ]
+}

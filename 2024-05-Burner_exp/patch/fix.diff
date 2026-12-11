@@ -1,0 +1,11 @@
+--- a/Burner.sol
++++ b/Burner.sol
+@@ -1330,7 +1330,7 @@
+         emit Burn(toBurn, notBurned);
+     }
+ 
+-    function convertAndBurn(address [] calldata tokens) external {
++    function convertAndBurn(address [] calldata tokens) external onlyOwner {
+         for (uint i = 0; i < tokens.length; i++) {
+             _convert(tokens[i]);
+         }

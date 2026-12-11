@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Repay the borrow before refunding the overpayment, and cap the refund call at 5300 gas",
+  "summary": "`repayBorrowBehalf()` now runs `repayBorrowBehalfInternal()` first and refunds `received - borrows` only afterwards, through a call limited to 5300 gas. The refund can no longer reach the caller while sdrETH counts the repaid ETH both as cash and as an outstanding borrow, and the 5300-gas callback is too small to borrow or redeem anywhere.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x12330179cf1168ff6aac765a8beaaf7ed8c0459d#code",
+    "note": "Sumer's redeployed CEther implementation (the one sdrETH's proxy points to today, verified on Basescan) calls repayBorrowBehalfInternal(borrower, msg.value) first and then refunds msg.value - actualRepay with `call{gas: 5300, ...}`. Its newer CToken caps the repay at the debt and returns the actual amount; the vulnerable CToken does not, so the patch keeps the old `borrows` argument and adopts only the reorder and the 5300-gas stipend. No separate post-mortem text with code was found (web search was unavailable in this run)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x23811c17bac40500decd5fb92d4feb972ae1e607",
+      "chainId": 8453,
+      "contractName": "CEther",
+      "files": [
+        "contracts/CToken/CEther.sol"
+      ]
+    }
+  ],
+  "test": "test/SumerMoney_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not beneficiary",
+    "label": "Reverts with Not beneficiary: the refund comes after the repay with 5300 gas, attack() runs out of gas before borrowing, and no USDC or cbETH leaves Sumer"
+  },
+  "fix": {
+    "contract": "0x23811c17bac40500decd5fb92d4feb972ae1e607",
+    "file": "contracts/CToken/CEther.sol",
+    "line": 113,
+    "occurrence": 5,
+    "title": "Fix: the refund goes out after the repay, with 5300 gas",
+    "text": "By the time this call runs, repayBorrowBehalfInternal() has already cleared the Helper's ~150.36 ETH debt, so sdrETH's cash and totalBorrows agree again and the exchange rate is back at ~1.0. The call also forwards only 5300 gas: the Helper's receive() can still call attack(), but attack() runs out of gas at its first external call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: flash-loan 150 WETH + 645k USDC",
+      "text": "run() borrows the seed capital from Balancer exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Seed sdrETH at the honest rate",
+      "text": "The attacker deposits 150 ETH into sdrETH at an exchange rate of ~1.0. The patch does not touch minting."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Helper borrows all of sdrETH's ETH and repays 1 wei too much",
+      "text": "The Helper supplies the 645k USDC to sdrUSDC, borrows ~150.36 ETH from sdrETH and calls repayBorrowBehalf() with 1 wei more than it owes, as before."
+    },
+    {
+      "contract": "0x23811c17bac40500decd5fb92d4feb972ae1e607",
+      "file": "contracts/CToken/CToken.sol",
+      "line": 1061,
+      "occurrence": 2,
+      "title": "The repay is booked first",
+      "text": "repayBorrowFresh() has written the Helper's debt to 0 and reduced totalBorrows, and emits RepayBorrow. This now happens before any ETH goes back to the caller."
+    },
+    {
+      "contract": "0x23811c17bac40500decd5fb92d4feb972ae1e607",
+      "file": "contracts/CToken/CEther.sol",
+      "line": 113,
+      "occurrence": 5,
+      "title": "Fix: the 1-wei refund, with 5300 gas",
+      "text": "Only now is the overpayment refunded, through a call limited to 5300 gas. sdrETH's state is already consistent, so there is no 2x exchange rate to exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "attack() runs out of gas",
+      "text": "The Helper's receive() still calls attack(), but with a few thousand gas left it dies at the first external call (the cbETH balance read before sdrcbETH.borrow). No cbETH or USDC is borrowed and the 150 ETH is not redeemed; the Helper ignores the failed call."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "occurrence": 3,
+      "title": "Outcome: the whole flash loan reverts",
+      "text": "attack() never created agreements #309 and #310, so the Helper's own redeem gets the next id and its claim of the hard-coded #311 reverts with \"Not beneficiary\". The revert unwinds everything: Sumer's markets keep their USDC and cbETH."
+    }
+  ]
+}

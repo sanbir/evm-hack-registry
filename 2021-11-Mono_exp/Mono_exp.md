@@ -413,6 +413,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject swaps whose input and output token are the same.** `swapIn()` and `swapOut()`, the
+internal swap cores that every swap entry point (`swapExactTokenForToken`,
+`swapTokenForExactToken` and the ETH variants) goes through, now start with
+`require (tokenIn != tokenOut, "MonoX:SAME_SWAP_TOKEN")`. Nothing else changes: no storage layout
+change, no interface change. This is the check MonoX shipped in its relaunched `Monoswap`
+([verified on Polygon](https://polygonscan.com/address/0xaF536547C384B3562aAA89E066390072ED45EBE2#code)).
+
+```diff
+   // swap from tokenIn to tokenOut with fixed tokenIn amount.
+   function swapIn (address tokenIn, address tokenOut, address from, address to,
+       uint256 amountIn) internal lockToken(tokenIn) returns(uint256 amountOut)  {
++    require (tokenIn != tokenOut, "MonoX:SAME_SWAP_TOKEN");
+ 
+     address monoXPoolLocal = address(monoXPool);
+ 
+   // swap from tokenIn to tokenOut with fixed tokenOut amount.
+   function swapOut (address tokenIn, address tokenOut, address from, address to, 
+       uint256 amountOut) internal lockToken(tokenIn) returns(uint256 amountIn)  {
++    require (tokenIn != tokenOut, "MonoX:SAME_SWAP_TOKEN");
+     uint256 tokenInPrice;
+     uint256 tokenOutPrice;
+     uint256 tradeVcashValue;
+```
+
+**Why it stops the exploit.** The attack needs `swapExactTokenForToken(MONO, MONO, …)`: only then do
+the sell-leg and buy-leg `_updateTokenInfo` writes land on the same pool, and the buy-leg write
+(price up) overwrites the sell-leg write (price down). With the fix the first MONO→MONO swap
+reverts with `MonoX:SAME_SWAP_TOKEN` before any price is written, and the whole attack transaction
+reverts with it. MONO's pool price stays at 5,214,397,222,179,478,909 (≈5.21 vCASH) and
+`MonoXPool` keeps all 4,041,432.64 USDC; on the original code the same attack lifts the price to
+≈8.44e29 and pays the attacker 4,000,000 USDC.
+
+**Provenance.** The exploited Ethereum `Monoswap` implementation was never upgraded after the
+hack (the proxy's last `Upgraded` event points at `0x66e7…ee63`, set before the incident). MonoX's
+relaunched `Monoswap` adds exactly these two `require` lines at the top of `swapIn()` and
+`swapOut()`; they are applied verbatim to the verified source of the exploited implementation.
+The relaunch also reworked `removeLiquidity` (liquidity is burned from the caller via a router),
+which this patch leaves out: that gap only let the attacker unwind other LPs' positions (back to
+those LPs) to thin the MONO pool, while the self-swap is the cause the
+[MonoX post-mortem](https://medium.com/monoswap/exploit-post-mortem-33921a779b43) names. Two
+corrections to the sections above: the `Monoswap` implementation `0x66e7…ee63` *is*
+source-verified on Etherscan (the Playground shows it), and it was compiled with Solidity
+v0.7.6, not v0.8.2.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Monoswap.sol](patch/src/contracts/Monoswap.sol)) is compiled with the
+on-chain implementation's exact compiler settings and etched over `0x66e7…ee63`, behind the
+router proxy `0xC36a…88A1`, at the PoC's fork block
+([patch/runtime/](patch/runtime/0x66e7d7839333f502df355f5bd87aea24bac2ee63.hex)).
+[test/Mono_patch.sol](test/Mono_patch.sol) runs the PoC's attack against both versions. The
+offline fork state stores the code of `Monoswap`'s `feeTo` (the deployer EOA `0xab51…7355`) as
+`0x00` instead of empty, which makes the original `test/Mono_exp.sol` revert in an LP-fee mint;
+the patch test restores it to an empty-code EOA, as it is on mainnet, for both runs.
+
+```bash
+_shared/run_poc.sh 2021-11-Mono_exp --match-path test/Mono_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfSwapDrainsUsdc` (control, original code) | PASS: MONO price 5.214e18 → 8.437e29, attacker receives 4,000,000 USDC, `MonoXPool` loses 4,000,000 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MonoX:SAME_SWAP_TOKEN`; MONO price unchanged, `MonoXPool` keeps 4,041,432.64 USDC; an exact-output MONO→MONO swap reverts too |
+| `test_patched_normalSwapsStillWork` (functionality) | PASS: 1 WETH buys 794.12 MONO at the quoted amount; exactly 100 USDC costs 17.64 MONO |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new check in `swapIn()` at the
+first MONO→MONO swap, where the attack reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

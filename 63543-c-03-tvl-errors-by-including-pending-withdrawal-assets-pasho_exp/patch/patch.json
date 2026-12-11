@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Exclude pending-withdrawal backing from the pool's TVL",
+  "summary": "The unstaking vault now keeps a per-asset total of the assets reserved for pending withdrawal requests (`pendingAssets`), and `_getUnstakingVaultBalance` subtracts it from the vault balance. `getTotalAssetTVL` therefore counts only assets that back live elyHYPE, so burning shares in `requestWithdrawal` no longer raises the price.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group, Elytra review, C-03, Option A: track pending withdrawals explicitly and subtract their asset backing from getTotalAssetTVL(). The finding is marked Resolved, but the fixes-review commit (ElytraProtocol/contracts 0722d6f) is in a private repository and no public post-mortem or redeploy source was found, so the protocol's actual code is unknown. The patch implements Option A in the PoC's model: a pendingAssets counter in the vault double, raised in recordPending and lowered in completeWithdrawal, subtracted (floored at 0) where the pool reads the vault balance. Vault assets that back no request still count. Option B (burn at completion) was not used because it changes the withdrawal flow, not the TVL."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63543-c-03-tvl-errors-by-including-pending-withdrawal-assets-pasho.sol",
+      "patched": "patch/src/test/63543-c-03-tvl-errors-by-including-pending-withdrawal-assets-pasho.sol"
+    }
+  ],
+  "test": "test/63543-c-03-tvl-errors-by-including-pending-withdrawal-assets-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no price manipulation",
+    "label": "Reverts with no price manipulation: the price stays 1.5, the attacker redeems only the fair 6e18 and 0 STOLEN-HYPE is taken"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 192,
+    "occurrence": 17,
+    "title": "Fix: the reserved 9e18 is taken out of the vault balance",
+    "text": "This is the price read right after User A's request. The vault holds 9e18 HYPE and `pendingAssets` records the same 9e18 as reserved for A, so `_getUnstakingVaultBalance` returns 9e18 - 9e18 = 0. `getTotalAssetTVL` is 6e18 (the pool) instead of 15e18, and the price is 6e18 / 4e18 = 1.5, not 3.75."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 205,
+      "title": "Same attack: the starting price is 1.5",
+      "text": "run() deploys and seeds exactly as before: 15e18 HYPE in the pool, 10e18 elyHYPE. Nothing is pending yet, so the first price read gives 15e18 / 10e18 = 1.5."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 214,
+      "occurrence": 3,
+      "title": "User A's shares are burned",
+      "text": "requestWithdrawal prices A's 6e18 elyHYPE at 1.5 (9e18 HYPE) and burns the shares. Supply drops to 4e18, as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 216,
+      "occurrence": 8,
+      "title": "The backing is parked and reserved",
+      "text": "The 9e18 HYPE moves to the unstaking vault. recordPending now also adds the 9e18 to the vault's `pendingAssets` total."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 192,
+      "occurrence": 17,
+      "title": "Fix: reserved backing leaves the TVL",
+      "text": "The next price read subtracts the reserved 9e18 from the vault's 9e18 balance, so the vault adds 0. TVL 6e18 over 4e18 shares: the price stays 1.5."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 223,
+      "occurrence": 4,
+      "title": "The attacker redeems at the fair price",
+      "text": "withdraw(4e18) pays 4e18 x 1.5 = 6e18, which the pool holds itself; nothing is drawn from the vault reserve. A is then paid its full 9e18, and the run's own check require(buggyReceived > fairReceived) reverts with no price manipulation: no STOLEN-HYPE reaches the attacker."
+    }
+  ]
+}

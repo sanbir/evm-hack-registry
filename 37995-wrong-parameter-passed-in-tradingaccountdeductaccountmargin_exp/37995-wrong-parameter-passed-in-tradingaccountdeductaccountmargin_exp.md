@@ -179,6 +179,65 @@ Pass `accountTotalUnrealizedPnlUsdX18.abs().intoUD60x18()` (the account's
 real unrealized loss magnitude) as the `pnlUsdX18` argument, not
 `requiredMaintenanceMarginUsdX18`, exactly as shown in the diff above.
 
+## Fix
+
+**Deduct the account's real unrealized loss on liquidation, plus the maintenance margin.**
+`liquidateAccount` passes `accountTotalUnrealizedLossUsdX18 + requiredMaintenanceMarginUsdX18`
+as `pnlDeductionUsdX18` instead of the maintenance margin alone. That one argument (and the
+comment under the call) is the whole change: storage layout, the interface and
+`deductAccountMargin` are as before. This is the form Zaros shipped
+([LiquidationBranch.sol L234-L236 in the Zaros Part 2 contest code](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/fc64c07f42ca7811aa4a8929b206e0c936a8b373/src/perpetuals/branches/LiquidationBranch.sol#L234-L236)):
+`pnlUsdX18: accountTotalUnrealizedPnlUsdX18.abs().intoUD60x18().add(requiredMaintenanceMarginUsdX18)`.
+
+```diff
+         liquidatedCollateralUsdX18 = tradingAccount.deductAccountMargin({
+             accountId: accountId,
+-            pnlDeductionUsdX18: requiredMaintenanceMarginUsdX18, // @> VULN: should be accountTotalUnrealizedLossUsdX18
++            pnlDeductionUsdX18: accountTotalUnrealizedLossUsdX18 + requiredMaintenanceMarginUsdX18, // FIX: the real loss is deducted too
+             settlementFeeUsdX18: liquidationFeeUsdX18,
+             settlementFeeRecipient: liquidationFeeRecipient
+         });
+-        // FIX: pnlDeductionUsdX18: accountTotalUnrealizedLossUsdX18,
++        // FIX (as Zaros shipped): deduct |unrealized PnL| + required maintenance margin, not the margin alone
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the 60,000 loss never leaving the account:
+the vulnerable call deducts 30,000 + 1,000 fee and leaves 69,000 for the trader to withdraw.
+With the fix the deduction is 60,000 + 30,000 + 1,000 = 91,000, all of it sent to the fee
+recipient, and 9,000 is left in the account. The run's check that only the buggy 31,000 was
+liquidated (`require(liquidatedCollateral == 31_000e18, ...)`) reverts with
+`unexpected liquidated collateral (bug)` and the whole run is rolled back. Replaying the same
+deposit and liquidation on the patched contracts, the trader withdraws 9,000, not 69,000.
+
+**Provenance.** The audited code (Cyfrin/2024-07-zaros, `LiquidationBranch.sol` L158) passed
+`pnlUsdX18: requiredMaintenanceMarginUsdX18`. Zaros's later `LiquidationBranch`, published for
+the Codehawks Zaros Part 2 contest in January 2025, adds the absolute unrealized PnL to the
+maintenance margin. The finding's recommendation (and the Remediation section above) is the
+loss alone, which would leave the trader 39,000 in this model; Zaros kept seizing the
+maintenance margin on top of the loss, so the patch follows that and the trader keeps 9,000.
+No fix commit is public (the Zaros core repository is private), so the change is dated by the
+two contest snapshots.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol](patch/src/test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol);
+[test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin_patch.sol](test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_wrongParameterPassed_traderKeepsExcessMargin` (control, original code) | PASS: fee recipient gets 31,000, trader withdraws 69,000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `unexpected liquidated collateral (bug)`; replayed, 91,000 liquidated to the fee recipient and the trader withdraws 9,000 |
+| `test_patched_liquidationDeductsLossAndMarginAndKeepsRemainder` (functionality) | PASS: 20,000 loss leaves 49,000 withdrawable; a deduction above the balance is capped at 100,000; an account never liquidated withdraws its full 100,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `LiquidationBranch`. "Go to the fix" stops on the call that now
+passes the real loss plus the maintenance margin.
+
 ## How to reproduce
 
 ```bash

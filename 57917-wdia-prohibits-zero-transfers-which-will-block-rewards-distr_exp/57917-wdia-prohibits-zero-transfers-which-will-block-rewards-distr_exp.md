@@ -87,6 +87,66 @@ The staker cannot finish the unstake. **1,100 WDIA** is stuck: 1,000 of their pr
 
 Do not call `transfer` when `requestedUnstakeRewardAmount` or the principal amount is 0. The token may also accept a zero wad.
 
+## Fix
+
+**Skip zero-amount payouts in unstake and let WDIA accept a zero transfer.** `unstake` now
+transfers the principal amount and the beneficiary amount only when each is above 0, and WDIA's
+`transferFrom` no longer reverts with `ZeroTransferAmount` on a zero `wad`. Nothing else changes:
+the storage layout, the interfaces and the reward split are as before. This is the fix DIA
+shipped, in two commits: [67dfcff](https://github.com/diadata-org/lumina-staking/commit/67dfcff7826f20b8c3d660dc1e09c816b61443e5)
+(the `> 0` checks in `unstake`) and [08833b8](https://github.com/diadata-org/lumina-staking/commit/08833b8e1407ac984799284c2334a10617879714)
+(WDIA allows a zero amount).
+
+```diff
+     function transferFrom(address src, address dst, uint256 wad) public returns (bool) {
+-        // @> VULN: if (wad == 0) revert ZeroTransferAmount()
+-        if (wad == 0) revert ZeroTransferAmount();
++        // FIX: a zero wad is a no-op transfer, not an error (the ZeroTransferAmount check is removed)
++
+         if (src != msg.sender) {
+```
+
+```diff
+-        STAKING_TOKEN.transfer(currentStore.principalPayoutWallet, currentStore.requestedUnstakePrincipalAmount);
+-        STAKING_TOKEN.transfer(currentStore.beneficiary, currentStore.requestedUnstakeRewardAmount);
++        if (currentStore.requestedUnstakePrincipalAmount > 0) STAKING_TOKEN.transfer(currentStore.principalPayoutWallet, currentStore.requestedUnstakePrincipalAmount); // FIX: skip a zero amount
++        if (currentStore.requestedUnstakeRewardAmount > 0) STAKING_TOKEN.transfer(currentStore.beneficiary, currentStore.requestedUnstakeRewardAmount); // FIX: skip a zero amount
+     }
+```
+
+**Why it stops the exploit.** At a 100 percent principal share the beneficiary amount is still 0,
+but the beneficiary transfer is now skipped instead of calling WDIA with a zero `wad` (and WDIA
+would accept it anyway). `unstake` completes: the staker receives the 100 WDIA reward, then the
+1,000 of principal, and the pool holds 0. The PoC's `run()` requires the unstake to have reverted;
+it did not, so `run()` reverts with `zero transfer reverts` and the lock never happens. Replaying
+the same stake, reward and request directly pays out all 1,100 WDIA.
+
+**Provenance.** MixBytes recommended skipping the beneficiary and principal transfers when the
+amount is 0 and considering allowing zero transfers in WDIA. DIA's response in the report:
+it allowed zero transfers in WDIA and added a check that skips a transfer of 0. The patch applies
+both commits to this PoC's synthetic contracts. To keep the line numbers stable, the guards sit on
+the transfer lines (DIA wrapped each `safeTransfer` in an `if` block) and the removed WDIA check is
+replaced by a comment line; the now-unused `ZeroTransferAmount` error declaration is left in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol](patch/src/test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol);
+[test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr_patch.sol](test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_full_principal_share_cannot_unstake` (control, original code) | PASS: beneficiary amount 0, `unstake` reverts, 1,100 WDIA stays in the pool, staker holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `zero transfer reverts`; the same calls replayed pay out 1,100 WDIA and leave the pool at 0 |
+| `test_patched_splitShareAndZeroTransfer` (functionality) | PASS: at a 40 percent principal share the beneficiary gets 60 of the 100 reward and the pool empties; a zero WDIA transfer succeeds and moves nothing; an unfunded transfer still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the guarded beneficiary transfer, which
+is skipped because the amount is 0.
+
 ## Sources
 
 - [AuditVault finding 57917](https://github.com/Auditware/AuditVault/blob/main/findings/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.md)

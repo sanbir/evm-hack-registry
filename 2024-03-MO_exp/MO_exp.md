@@ -403,6 +403,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop borrow() from burning MO out of the oracle pair.** `borrow()` no longer calls
+`setRouter` / `claim` / `sync()` on the MO/USDT pair. The 10% MO cut that used to come out of the
+pair, and that funds the supplier MO rewards (`rewardPerTokenStored`) and the referral reward, is
+pulled from the borrower through the `ApproveProxy` instead. Nothing else changes: same storage
+layout, same external interface, `price()` and `redeem()` untouched.
+
+```diff
+         uint256 total = (amount * price() * (BASE - borrowOverCollateral)) / BASE / 1e4;
+         IERC20(supplyToken).safeTransfer(msg.sender, total);
+ 
+-        IUniswapV2Pair(pair).setRouter(address(this));
+-        IUniswapV2Pair(pair).claim(borrowToken, BURN, (amount * burnRate) / BASE);
+-        IUniswapV2Pair(pair).claim(borrowToken, address(this), (amount * (BASE - burnRate)) / BASE);
+-        IUniswapV2Pair(pair).sync();
+-        IUniswapV2Pair(pair).setRouter(router);
++        IApproveProxy(approveProxy).claim(borrowToken, msg.sender, address(this), (amount * (BASE - burnRate)) / BASE);
+ 
+         address referrer = IRelationship(relationship).referrers(msg.sender);
+```
+
+**Why it stops the exploit.** The attack depends on each `borrow()` shrinking the pair's MO
+reserve, so that `price()` climbs while the same collateral is recycled through `redeem()`. With the
+fix, borrowing never touches the pair: `price()` stays at 925,516 and the same collateral always gets
+the same loan (4,601.50 USDT for 62,147,724 raw MO units), while each borrow/redeem cycle now costs
+the borrower 10% of the collateral. In the replayed attack the seed is fully posted as collateral,
+so the fee transfer reverts on the first borrow, the loop stops after zero cycles, and the final
+`borrow(MO.balanceOf(pair) - 1)` needs the pair's untouched 4,476,763,630-unit reserve, which the
+attacker does not have. The whole call reverts: the attacker gets 0 USDT, `Loan` keeps its
+483,692.75 USDT and the pair's reserves do not move (vulnerable run: +572,316.44 USDT).
+
+**Provenance.** Verichains' post-mortem
+([MO - Dual weaknesses in a single function](https://blog.verichains.io/p/mo-dual-weaknesses-in-a-single-function))
+names the cause as the burning of tokens inside the pair combined with the market-price logic, and
+says transfers out of the pair should be restricted. No fix commit, patched redeploy or protocol
+statement was found, so the code change is ours. Removing the pair burn alone would leave the 9%
+supplier MO reward accrual and the 1% referral reward with no MO behind them (they would be paid
+out of other borrowers' collateral), so the 10% cut is charged to the borrower instead of the pair.
+`price()` still reads the pair's spot reserves; a protocol keeping this design should also move to
+a price source that swaps cannot move within a transaction (remediation item 1 above).
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Loan.sol](patch/src/contracts/Loan.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live `Loan` at
+the fork block ([patch/runtime/](patch/runtime/0xae7b6514af26bcb2332fea53b8dd57bc13a7838e.hex)).
+[test/MO_patch.sol](test/MO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-MO_exp --match-path test/MO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdt` (control, original code) | PASS: attacker 0 → 572,316.44 USDT; `Loan` loses 331,465.25 USDT; pair MO reserve ground to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; attacker 0 USDT; `Loan` keeps 483,692.75 USDT; pair reserves and `price()` unchanged |
+| `test_patched_recyclingDoesNotMovePrice` (root cause) | PASS: with enough MO for the fee, 5 borrow/redeem cycles all pay 4,601.50 USDT, `price()` stays 925,516, the borrower loses 10% of the collateral per cycle |
+| `test_patched_borrowAndRedeemStillWork` (functionality) | PASS: a 10,000 MO borrow pays 7,404.13 USDT (80% of collateral value), `redeem` returns the full collateral, the fee stays in `Loan` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `borrow()`. "Go to the fix" jumps to the fee transfer that replaces the
+pair burn, where the first borrow now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

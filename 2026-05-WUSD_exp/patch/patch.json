@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let the global vesting epoch advance at most once per block",
+  "summary": "`_snap()` now records the block of the last wrap (`_lastSnapBlock`, a new slot appended after the last state variable) and advances `_snapshot.epoch` only on the first wrap of a block. Volume wrapped and unwrapped inside one transaction can no longer fast-forward GLOVE vesting, so flash-loaned Sybil positions vest nothing and their free GLOVE is burned on unwrap instead of being sold.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/exvulsec/status/2058803971947385330",
+    "note": "WUSD.fi published no post-mortem, statement or fix commit (ExVul's alert names the Sybil-farmable WUSD._englove() reward; press coverage and an independent on-chain investigation only list generic recommendations such as identity checks and pausing mintCreditless). The code fix is ours. A per-address claim ledger in _englove() cannot stop Sybils (every new address is a new key), and the minted GLOVE is creditless until vested, so the exploitable step is vesting: the global epoch that measures it advances per 100,000 WUSD of cumulative wrapping, which a flash-loaned principal recycled through wrap/unwrap pays in a single transaction. Capping the clock at one advance per block makes 100 epochs of vesting take at least 100 blocks of real time with the principal locked, which a flash loan cannot finance."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x068e3563b1c19590f822c0e13445c4fa1b9eefa5",
+      "chainId": 1,
+      "contractName": "WUSD",
+      "files": [
+        "contracts/WUSD.sol"
+      ]
+    }
+  ],
+  "test": "test/WUSD_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes but gains nothing: the vesting epoch does not advance during the attack, all 160 farmed GLOVE are burned on unwrap, and the exploit receives 0 USDC (vulnerable run: 13,891.42 USDC)"
+  },
+  "fix": {
+    "contract": "0x068e3563b1c19590f822c0e13445c4fa1b9eefa5",
+    "file": "contracts/WUSD.sol",
+    "line": 294,
+    "occurrence": 4,
+    "title": "Fix: one epoch advance per block",
+    "text": "The second Sybil wrap reaches `_snap()` in the same block as the first. On the original code the 100,000 WUSD already wrapped (`cumulative - last >= _EPOCH`) would advance the global vesting epoch here. Now `block.number > _lastSnapBlock` is false, because the previous wrap recorded this block, so the epoch stays put. The same happens on every later wrap of the transaction: 80 farm wraps and 101 pump cycles add 18.1M WUSD of volume and move the clock by nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same flash loan as before",
+      "text": "The attack contract borrows 8,330,000 USDT from Morpho Blue to fund 80 Sybil positions (101,000 USDT each) plus a 250,000 USDT pump buffer, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "80 fresh helpers wrap 100,000 WUSD each",
+      "text": "Each freshly deployed helper wraps 100,000 USDT into WUSD. The patch does not touch wrapping or the reward, so this works as before."
+    },
+    {
+      "contract": "0x068e3563b1c19590f822c0e13445c4fa1b9eefa5",
+      "file": "contracts/WUSD.sol",
+      "line": 317,
+      "title": "The reward is still minted, but creditless",
+      "text": "`_englove()` still mints 2 creditless GLOVE to each new helper. Creditless GLOVE cannot be sold: it becomes transferable only through `_deglove()` on unwrap, in proportion to the global epochs elapsed since the wrap."
+    },
+    {
+      "contract": "0x068e3563b1c19590f822c0e13445c4fa1b9eefa5",
+      "file": "contracts/WUSD.sol",
+      "line": 294,
+      "occurrence": 4,
+      "title": "The clock does not move inside the block",
+      "text": "From the second wrap on, `_snap()` sees that a wrap already happened in this block and skips the epoch advance. The wrapped volume is counted in `cumulative`, but the epoch, which measures vesting, stays where it was."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Pumping no longer vests anything",
+      "text": "The pump helper still recycles 250,000 USDT through 101 wrap/unwrap cycles and pays the 1% fee each time, but none of the cycles advances the epoch. The farmed positions still have 0 elapsed epochs."
+    },
+    {
+      "contract": "0x068e3563b1c19590f822c0e13445c4fa1b9eefa5",
+      "file": "contracts/WUSD.sol",
+      "line": 419,
+      "occurrence": 405,
+      "title": "Unwrapping burns the free GLOVE",
+      "text": "When the first farmed helper unwraps in full (after the pump's 101 cycles), `_deglove()` computes `credits = 0` because no epoch elapsed since its wrap, and burns the whole creditless balance: `burn(helper, 2e18)`. The helper gets its 100,000 USDT principal back and keeps no GLOVE."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "Nothing to dump",
+      "text": "Each helper's `dumpGlove()` finds a GLOVE balance of 0 and skips the swap. Neither Uniswap V3 pool is touched: the exploit ends with 0 USDC instead of 13,891.42, after paying 181,000 USDT in wrap fees."
+    }
+  ]
+}

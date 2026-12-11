@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the reward index as a uint256 and drop the uint104 overflow require",
+  "summary": "`rewardConfigIndex` is widened from `uint104` to `uint256` and `updateIndex` no longer runs `require(newIndex <= type(uint104).max)`. A dust `totalBalance` now raises the index to 3e31 instead of reverting, so `claim` reaches its transfer and pays the holder.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/dc023345c8",
+    "note": "Spearbit recommended a larger index or skipping accrual below a supply threshold. Cod3x (now Astera) first added a per-decimals supply threshold and a uint128 index (commits 44d6340, 807ff4e), then in commit dc023345c8 widened RewardData.index to uint256 and removed the 'Index overflow' require, and in c6b7382 removed the thresholds again. The shipped RewardsDistributor keeps only the uint256 index with no cap. The patch applies that final form to this PoC's distributor: one state variable retyped in its own slot (layout unchanged), the require removed, the cast dropped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49176-index-can-reach-typeuint104max-when-asset-totalsupply-is-dus.sol",
+      "patched": "patch/src/test/49176-index-can-reach-typeuint104max-when-asset-totalsupply-is-dus.sol"
+    }
+  ],
+  "test": "test/49176-index-can-reach-typeuint104max-when-asset-totalsupply-is-dus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dust claim paid",
+    "label": "Reverts with dust claim paid: the supply-1 claim now succeeds and pays 3e13, so nothing is locked behind a reverting claim"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 57,
+    "title": "Fix: the 3e31 index is stored, no uint104 cap",
+    "text": "updateIndex no longer checks newIndex against type(uint104).max. The index for supply 1 is 3e31, above uint104 max (about 2.028e31), and it is stored as a uint256 instead of reverting the claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same run: preview the dust index",
+      "text": "totalBalance is 1. One second of emission at 3e13 with 18 decimals gives an index of 3e31, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Fund 1000 DAI into the dust distributor",
+      "text": "The run sends 1000 DAI to the supply-1 distributor, the rewards a claim should be able to pay."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Claim on the dust supply",
+      "text": "claim() updates the index before it transfers. On the original code this update reverted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "Fix: the index is stored as a uint256",
+      "text": "There is no uint104 require any more. rewardConfigIndex and currentIndex become 3e31 and the claim continues."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "The dust claim pays 3e13",
+      "text": "owed = 1 * 3e31 / 1e18 = 3e13. The holder of the whole supply of 1 gets the same 3e13 a holder of a 1e18 supply gets."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The claim did not revert",
+      "text": "The run needs the dust claim to revert. It paid, so the run reverts with dust claim paid and is rolled back: the distributor never holds a stuck 1000 DAI."
+    }
+  ]
+}

@@ -93,6 +93,70 @@ A correct seizure does not make the 1800 debt fully solvent — the collateral i
 
 In `liquidate`, after the accepted-token sweep, transfer every hypervisor balance the vault holds to the protocol, the same way `liquidateERC20` transfers free token balances. The Standard's follow-up does this by iterating `hypervisors`.
 
+## Fix
+
+**Seize the vault's Gamma hypervisor shares in liquidate.** After the accepted-token sweep,
+`liquidate` loops over the vault's `hypervisors` array and transfers every non-zero share
+balance to the protocol, the same destination `liquidateERC20` uses. Nothing else changes: the
+storage layout, the external interface and the health check are as before. This is the loop
+The Standard shipped in commit
+[c6af5d2](https://github.com/the-standard/smart-vault/commit/c6af5d21fc20244531c0202b70eb9392a6ea9b6a).
+
+```diff
+         ITokenManager.Token[] memory tokens =
+             ITokenManager(ISmartVaultManagerV3(manager).tokenManager()).getAcceptedTokens();
+-        // @> VULN: accepted-token loop never seizes Gamma hypervisor shares held by this vault.
++        // remove all erc20 collateral
+         for (uint256 i = 0; i < tokens.length; i++) {
+             if (tokens[i].symbol != NATIVE) liquidateERC20(IERC20(tokens[i].addr));
+         }
++        // FIX: remove all hypervisor tokens too, so Gamma collateral is seized with the rest.
++        for (uint256 i = 0; i < hypervisors.length; i++) {
++            IERC20 _hypervisor = IERC20(hypervisors[i]);
++            if (_hypervisor.balanceOf(address(this)) != 0) _hypervisor.safeTransfer(ISmartVaultManagerV3(manager).protocol(), _hypervisor.balanceOf(address(this)));
++        }
+     }
+```
+
+**Why it stops the exploit.** The harm is a liquidation that zeroes `minted` but leaves the
+1000e18 Gamma shares on the vault for the borrower to withdraw. With the fix, the accepted-token
+sweep still finds 0 free WETH, and the new loop then moves all 1000e18 shares to the protocol
+treasury. The run's check that nothing was seized (`require(seizedShares == 0)`) reverts with
+`seized the gamma shares` and the whole run is rolled back. Replaying the same position step by
+step on the patched vault: the treasury holds 1000e18 shares, the vault 0, `withdrawYield`
+returns 0 WETH and `removeCollateral` of the 1000 WETH reverts, so the borrower ends with 0 WETH.
+
+**Provenance.** Cyfrin recommended that collateral held in yield positions also be subject to
+liquidation. The Standard fixed it in
+[c6af5d2](https://github.com/the-standard/smart-vault/commit/c6af5d21fc20244531c0202b70eb9392a6ea9b6a),
+which adds this loop over `hypervisors` to `SmartVaultV4.liquidate`; Cyfrin verified it. The
+same commit also changed `liquidate` to pay a `_liquidator` argument instead of `protocol()`. That
+is a separate refactor, so the patch keeps this vault's `protocol()` recipient for the shares. The
+follow-up commit
+[23c573c](https://github.com/the-standard/smart-vault/commit/23c573cba241b0dc6af276f56ee8772efc8b4a5c)
+moves the native transfer last and revokes the vault's USDs roles before liquidating, in answer
+to a reentrancy remark in Cyfrin's retest; it is not needed for this finding and is not applied.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol](patch/src/test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol);
+[test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to_patch.sol](test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_liquidation_leaves_gamma_collateral` (control, original code) | PASS: shares seized 0, shares left on vault 1000e18, borrower keeps 1000e18 WETH and 1800e18 USDs |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `seized the gamma shares`; step-by-step replay: treasury 1000e18 shares, vault 0, borrower 0 WETH |
+| `test_patched_liquidationSeizesFreeAndGammaCollateral` (functionality) | PASS: a vault with 500 free WETH and 1000e18 Gamma shares loses both to the treasury on liquidation |
+| `test_patched_healthyVaultStillWorks` (functionality) | PASS: a healthy Gamma-backed vault reverts `NotUndercollateralised` on liquidation, keeps its shares, and the owner can leave the yield position and remove 400 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new loop's transfer of the
+1000e18 hypervisor shares to the treasury.
+
 ## How to reproduce
 
 ```bash

@@ -82,6 +82,78 @@ The caller extracts the victim's **1 WETH** on top of their own **1 WETH**.
 
 Write the share balance before the transfer, and mark `SellETH` `nonReentrant`, as the report recommends.
 
+## Fix
+
+**Make SellETH nonReentrant and clear shares before paying the risk manager.** `SellETH` gets a
+`nonReentrant` modifier, and the share and `sold` writes move above the WETH transfer, which is
+now the last statement. The lock is a new private variable appended after `sold`; the order of
+the existing state variables and the external interface are unchanged.
+
+```diff
+     uint256 public sold;
++    uint256 private locked; // FIX: reentrancy lock, appended after the last state variable
+ 
++    modifier nonReentrant() {
++        if (locked == 1) revert("ReentrancyGuard: reentrant call");
++        locked = 1;
++        _;
++        locked = 0;
++    }
++
+     constructor(WETH weth_, address riskManager_) {
+         weth = weth_;
+         riskManager = riskManager_;
+     }
+ 
+     function credit(address user, uint256 amount) external {
+         shares[user] += amount;
+     }
+ 
+-    function SellETH(uint256 amount) external {
++    function SellETH(uint256 amount) external nonReentrant {
+         require(shares[msg.sender] >= amount, "shares");
+-        // @> VULN: Ether is sent to the risk manager before shares are cleared, and SellETH is not nonReentrant
+-        weth.transfer(riskManager, amount);
++        // FIX: SellETH is nonReentrant, and shares are cleared before WETH is sent to the risk manager
+         shares[msg.sender] = 0;
+         sold += amount;
++        weth.transfer(riskManager, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack needs a second `SellETH` call from the risk manager's
+`onETH` hook while the caller's share is still **1**. With the fix the outer call holds the lock,
+so the reentered call reverts with `ReentrancyGuard: reentrant call`. The revert unwinds the WETH
+transfer and the outer sale: the risk manager ends with **0 WETH**, the vault keeps **2 WETH**,
+and both shares are still **1**. Without the lock, the reordering alone also stops it: the
+reentered call would see **0** shares and fail the `shares` check.
+
+**Provenance.** Zokyo's recommendation: mark `SellETH` with OpenZeppelin's `nonReentrant` and
+move the Ether transfer to the end of the function. The report marks the issue Resolved but links
+no fix commit, and no public TRZN source was found, so the patch implements the recommendation.
+The real `VaultETH_V2` inherits OpenZeppelin `ReentrancyGuard`; this PoC's `VaultETH` does not,
+so the patch adds an equivalent modifier with the same revert string as OpenZeppelin 4.x.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol](patch/src/test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol);
+[test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none_patch.sol](test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reenters_sell_and_takes_victim_weth` (control, original code) | PASS: the risk manager receives 2 WETH for 1 share, the vault is empty, the victim's share is still 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ReentrancyGuard: reentrant call`; the vault keeps 2 WETH, the risk manager has 0, `sold` is 0 |
+| `test_patched_honestSellsPayRiskManager` (functionality) | PASS: two sellers in turn each pay the risk manager 1 WETH; `sold` is 2 WETH, the lock is released between calls |
+| `test_patched_caughtReentryPaysOnlyOnce` (functionality) | PASS: a hook that catches the reentry revert gets only 1 WETH; the victim's 1 WETH and share stay |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the lock check in the reentered
+`SellETH`, the call that now reverts.
+
 ## How to reproduce
 
 ```bash

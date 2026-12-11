@@ -1,0 +1,11 @@
+--- a/test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol
++++ b/test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol
+@@ -65,7 +65,7 @@
+         sonic.transferFrom(msg.sender, address(this), amount);
+         uint256 borrowed = loans[msg.sender].borrowed;
+         uint256 newBorrow = borrowed - amount;
+-        discarded = loans[msg.sender].borrowed - newBorrow; // @> VULN: not assigned back to loans[msg.sender].borrowed
++        loans[msg.sender].borrowed = borrowed - amount; // FIX: the reduced debt (newBorrow) is written back to the loan
+     }
+ }
+ 

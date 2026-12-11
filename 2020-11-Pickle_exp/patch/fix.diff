@@ -1,0 +1,19 @@
+--- a/src/proxy-logic/curve.sol
++++ b/src/proxy-logic/curve.sol
+@@ -31,6 +31,16 @@
+         uint256 curveUnderlyingIndex,
+         address underlying
+     ) public {
++        // FIX: curveFunctionSig must be Curve's add_liquidity(uint256[N_COINS],uint256)
++        // for this pool size. Run via the Controller's delegatecall, any other selector
++        // would let the caller make the Controller call any function on any contract.
++        require(
++            (curvePoolSize == 2 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[2],uint256)"))) ||
++                (curvePoolSize == 3 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[3],uint256)"))) ||
++                (curvePoolSize == 4 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[4],uint256)"))),
++            "!curveFunctionSig"
++        );
++
+         uint256 underlyingAmount = IERC20(underlying).balanceOf(address(this));
+ 
+         // curveFunctionSig should be the abi.encodedFormat of

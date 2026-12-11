@@ -414,6 +414,68 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn only the amount that leaves the pair, without the `decimalsValue` multiplier.** In
+`OLPCToken._update`, the `from == swapPair` branch now burns exactly `value` (the declared 100%
+buy tax, `BUY_TAX_PERCENT = 10000`) instead of `value * decimalsValue`. That is the whole change:
+`decimalsValue` and `setDecimalsValue` stay, so the storage layout and the interface are
+unchanged; the stored value is simply no longer used as a multiplier.
+
+```diff
+             to != swapPair &&
+             !isTaxExempt[to]
+         ) {
+-            super._update(from, BURN_ADDRESS, value * decimalsValue);
++            super._update(from, BURN_ADDRESS, value);
+             value = 0;
+         } else if (
+```
+
+**Why it stops the exploit.** The attack shrinks the pair's OLPC reserve by making `skim()` send
+the pair's excess out: every such outflow burned `excess × 7,326,680,472,586,200,649` OLPC from
+the pair (46,735,466 OLPC on the first pass alone). With the fix, `skim()` burns only the excess
+it exports, so the pair's balance falls back to its reserve and the reserve never decays. Running
+the PoC's attack unchanged against the patched token, the OLPC reserve ends at 51,928,303 OLPC
+(51,928,294 before) instead of 8.475 OLPC, and the `amountIn = 0` swap prices the 8.1 OLPC excess
+against the intact reserve: the pair pays out 0.112 LABUBU instead of 688,380.9 LABUBU, and the
+attacker ends with 0.37 USDT (its own ~10 OLPC sold at the market price) instead of
+1,115,903.66 USDT.
+
+**Provenance.** No fix was shipped: the public analyses ([exvulsec](https://x.com/exvulsec/status/2068308334512365924);
+the researcher Cosine, quoted by [AMBCrypto](https://ambcrypto.com/bnblabubu-exploit-drains-1-1mln-after-olpc-reserve-mismatch-details/))
+name the `value * decimalsValue` burn in `_update` and the owner's change of `decimalsValue` from
+1 to 7,326,680,472,586,200,649 about 46 days before the attack, and the owner renounced ownership
+a few days after that change. No official post-mortem, fix commit or redeploy was found. The code
+fix is ours: it removes the multiplier the analyses name as the cause, which is the behaviour the
+default `decimalsValue = 1` already gave. Bounding `setDecimalsValue` (Remediation item 1) would
+not by itself protect this deployed token, whose storage already held the huge value when the
+attack ran; the fix has to be in the burn.
+
+**Verified with Foundry.** The patched source ([patch/src/OLPCToken.sol](patch/src/OLPCToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live OLPC
+token at the fork block ([patch/runtime/](patch/runtime/0x58815cdf9955121a6274680ab396a36fc9e00000.hex)).
+[test/OLPC_patch.sol](test/OLPC_patch.sol) runs the PoC's attack (same helper contracts, same
+calls; deployed with CREATE2 because the fork state already has code at the test contract's
+first CREATE address) against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-OLPC_exp --match-path test/OLPC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker +1,115,903.66 USDT; pair OLPC reserve 51,928,294 → 8.475; pair loses 688,380.90 LABUBU |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker +0.37 USDT; pair OLPC reserve 51,928,294 → 51,928,303; pair loses 0.112 LABUBU |
+| `test_patched_skimBurnsOnlyExcess` (buy-side tax still applies) | PASS: `skim()` burns exactly the 0.9 OLPC excess, the receiver gets nothing, the pair keeps exactly its reserve |
+| `test_patched_sellThroughRouterStillWorks` (honest sell) | PASS: a plain transfer delivers in full; selling 5 OLPC through the router returns 0.0623 LABUBU at the pool price |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the burn in `_update` during the
+first `skim()`, where only the excess is burned.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness; the BSC fork at block 105,326,392 is served from the

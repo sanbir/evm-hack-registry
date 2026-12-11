@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse sell() when the pool's reserves moved in the same block",
+  "summary": "`sell()` now reads `blockTimestampLast` from the pair together with the STM reserve and reverts if the pool was updated in the current block. The LP it redeems is then always sized from reserves that were set before this block, so a flash-loan swap that crashes `r1` cannot be followed by a `sell()` in the same transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240606-minestm---business-logic-flaw",
+    "note": "No post-mortem, protocol statement or fixed redeploy was found: the DeFiHackLabs entry lists the incident as a business-logic flaw with the analysis link 'Pending', and the web search budget ran out before other sources could be checked. The fix is ours. It targets the root cause the write-up names (sell() prices the redemption of MineSTM's own LP off the pair's live, same-transaction-manipulable STM reserve) with the smallest change that makes that reserve unmanipulable within a transaction: a same-block staleness check on the pair's own blockTimestampLast. A TWAP or a per-user share ledger would also remove it but needs new storage and a redesign of sell(). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
+      "chainId": 56,
+      "contractName": "MineSTM",
+      "files": ["MineSTM.sol"]
+    }
+  ],
+  "test": "test/MineSTM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MineSTM: pool moved this block",
+    "label": "Reverts with 'MineSTM: pool moved this block': the flash loan unwinds and MineSTM keeps its LP"
+  },
+  "fix": {
+    "contract": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
+    "file": "MineSTM.sol",
+    "line": 636,
+    "title": "Fix: sell() refuses reserves that moved in this block",
+    "text": "sell() now also reads blockTimestampLast from getReserves(). The attacker's sync() and 50,000 BUSDT swap set it to the current block's timestamp a moment earlier, so the check fails and sell(81) reverts before any LP is sized or burned. The revert unwinds the swap and the flash loan: MineSTM keeps all of its LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: flash-loan 50,000 BUSDT",
+      "text": "run() borrows 50,000 BUSDT from the BUSDT/USDC PancakeSwap-V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Crash the STM reserve",
+      "text": "The 50,000 BUSDT is swapped into the BUSDT/STM pool, taking its STM reserve from 193 wei to 44. The swap also stamps the pair's blockTimestampLast with this block's timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Arm MineSTM's LP allowance",
+      "text": "updateAllowance() is still public and still approves the router for MineSTM's LP. The fix does not touch it: the allowance is only dangerous if sell() burns LP at a manipulated price."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "sell(81) at the crashed reserve",
+      "text": "In the vulnerable run this call burned about 7.07e11 of MineSTM's LP and paid 59,343.77 BUSDT to the attacker for 81 wei of STM."
+    },
+    {
+      "contract": "0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6",
+      "file": "MineSTM.sol",
+      "line": 636,
+      "title": "Fix: the reserves moved this block, sell() reverts",
+      "text": "getReserves() returns blockTimestampLast equal to block.timestamp, so the new require fails with 'MineSTM: pool moved this block'. Nothing is burned; the revert unwinds the swap and the flash loan, and the attacker ends with no BUSDT."
+    }
+  ]
+}

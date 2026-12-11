@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject closures from before the position started in adjustTicketInfo",
+  "summary": "`adjustTicketInfo` now requires the closure's epoch to be at or after the trader's `startEpoch`. A closure that happened before the purchase was already settled when the position was bought, so it can no longer be counted in place of a later, loss-making closure the trader owes.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48701.md",
+    "note": "OtterSec's report (Robert Chen) found that Abacus Vault.adjustTicketInfo increments adjustmentsMade and returns early, without internalAdjustment, for a closure whose epoch is before the trader's startEpoch, although closures before the purchase are already covered when the position is bought (adjustmentsMade = adjustmentsRequired). Past closures can therefore stand in for loss-making closures the trader owes. The report recommends, and its Patch note says Abacus shipped (commit e25baa9, no public repository linked, so not inspected), removing the `trader.startEpoch > epochOfClosure` condition so past closures fall through into internalAdjustment. The effect of that diff depends on internalAdjustment, whose code the report does not publish, so it cannot be reproduced faithfully in a reduced model (applying a past closure's own PnL would not stop the swap). This patch implements the fix's intent directly: adjustTicketInfo rejects a closure from before startEpoch with require(epoch >= startEpoch, \"past closure\"); closures after unlockEpoch still count with no loss, as in the shipped code. The original reduced model had no epochs, positions or losses (adjustTicketInfo only incremented a counter), so the patched copy restores the minimal Vault bookkeeping: numbered closures with epoch and loss, the trader's startEpoch..unlockEpoch position, adjustments owed since purchase and sell. Its constructor replays the report's PoC history (one closure in epoch 3; the deployer buys epochs 6..10 in epoch 6; now epoch 7). In this model Exploit.close(1) creates closure #2 and adjustTicketInfo(1) names closure #1, the past one. The Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48701-abacus-past-closure-adjustment.sol",
+      "patched": "patch/src/test/48701-abacus-past-closure-adjustment.sol"
+    }
+  ],
+  "test": "test/48701-abacus-past-closure-adjustment_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "past closure",
+    "label": "Reverts with \"past closure\": closure #1 (epoch 3) cannot settle the epoch-7 closure, nothing is counted and the position keeps its 10 loss owed"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 35,
+    "occurrence": 5,
+    "title": "Fix: a past closure no longer counts as an adjustment",
+    "text": "`bug.adjustTicketInfo(1)` comes back with the revert \"past closure\": closure #1 happened in epoch 3, before the position's `startEpoch` 6, and was settled at purchase, so the patched `adjustTicketInfo` refuses to count it. The revert rolls back the whole `attack()`: `adjustment` stays 0 and closure #2's loss of 10 is still owed. On the original code the call counted the past closure and `adjustment` became 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 35,
+      "occurrence": 1,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same calls as in the vulnerable run. The exploit holds a position for epochs 6..10 worth 100, bought in epoch 6; closure #1 (epoch 3) happened before the purchase and is already settled."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "occurrence": 3,
+      "title": "A loss-making closure is now owed",
+      "text": "`bug.close(1)` closed NFT 1 in epoch 7 at a loss of 10. That is closure #2, inside the position's range, so the trader owes one adjustment before it can sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "occurrence": 4,
+      "title": "Settle it with the past closure",
+      "text": "The exploit calls `bug.adjustTicketInfo(1)`, naming closure #1 from epoch 3 instead of closure #2. On the original code this counted as the owed adjustment and skipped the loss."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "occurrence": 5,
+      "title": "Fix: the adjustment reverts",
+      "text": "The patched `adjustTicketInfo` requires the closure's epoch to be at least `startEpoch`; epoch 3 is not, so it reverts with \"past closure\" and the whole attack reverts. Nothing is counted, `success` stays false and the position keeps its value of 100 with closure #2's loss still to apply."
+    }
+  ]
+}

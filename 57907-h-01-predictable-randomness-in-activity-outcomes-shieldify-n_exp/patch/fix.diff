@@ -1,0 +1,41 @@
+--- a/test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol
++++ b/test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol
+@@ -59,15 +59,32 @@
+         validSignature(signature)
+         returns (uint256 paid)
+     {
+-        // @> VULN: roll is keccak(penguinId, block.timestamp, salt), and the caller chooses salt
+-        lastRoll = uint256(keccak256(abi.encodePacked(penguinId, block.timestamp, salt))) % PERCENT;
+-        // FIX: use a committed seed the caller cannot set
++        // FIX: no roll from caller-known inputs. doActivity only requests a VRF word.
++        uint256 requestId = ++lastRequestId; // stands for VRF_COORDINATOR.requestRandomWords(...)
++        requestPlayer[requestId] = msg.sender;
++        requestPenguin[requestId] = penguinId;
++        salt; // salt and block.timestamp no longer decide the outcome
++        paid = 0; // the reward is paid in rawFulfillRandomWords, after the request is mined
++    }
++
++    // FIX: VRF callback. Only the coordinator delivers the word, in a later transaction.
++    function rawFulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) external {
++        require(msg.sender == VRF_COORDINATOR, "only coordinator");
++        address player = requestPlayer[requestId];
++        require(player != address(0), "unknown request");
++        delete requestPlayer[requestId];
++        lastRoll = uint256(keccak256(abi.encodePacked(requestPenguin[requestId], randomWords[0]))) % PERCENT;
+         if (lastRoll < SUCCESS) {
+-            paid = 1000 ether;
+-            paidOut = paid;
+-            token.transfer(msg.sender, paid);
++            paidOut = 1000 ether;
++            token.transfer(player, 1000 ether);
+         }
+     }
++
++    // FIX: Chainlink VRF v2 coordinator (Ethereum) and the pending requests, appended after the old layout.
++    address public constant VRF_COORDINATOR = 0x271682DEB8C4E0901D1a1550aD2e64D568E69909;
++    uint256 public lastRequestId;
++    mapping(uint256 => address) public requestPlayer;
++    mapping(uint256 => uint256) public requestPenguin;
+ }
+ 
+ contract GameFixed {

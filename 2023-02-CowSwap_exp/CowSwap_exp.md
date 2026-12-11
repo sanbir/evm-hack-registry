@@ -428,6 +428,139 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Remove the arbitrary-call envelope() and keep only the balance-loss check.** The guard no longer
+executes caller-supplied `{target, value, callData}` interactions. `envelope()` and its raw
+`interaction.target.call(...)` loop are replaced by the `makeCheckpoint()` / `ensureCheckpoint()`
+pair of the solver's own replacement contract: the first records the vault's token balances, the
+second applies the same loss arithmetic as before. Neither calls out with caller-chosen calldata.
+This changes the external interface (the `envelope` selector is gone) and adds one storage
+variable, the `checkpoint` mapping (the original contract had no storage). This is the fix the
+Barter solver shipped as `SwapGuardV2`
+([0xCce534eE…FFf4](https://etherscan.io/address/0xCce534eE5eba0bC94ddBB2B831D264AD86a5FFf4#code)),
+applied to this contract.
+
+```diff
+         bytes callData;
+     }
+ 
+-    /// @notice Performs a series of interactions and checks that vault received at least the expected amount of tokens
+-    /// @param interactions Array of interactions to perform
++    mapping(address => uint256) private checkpoint;
++
++    /// @notice creates a checkpoint of the balances of tokens
++    function makeCheckpoint(address vault, IERC20[] calldata tokens) external {
++        unchecked {
++            for (uint256 i = 0; i < tokens.length; i++) {
++                checkpoint[address(tokens[i])] = tokens[i].balanceOf(vault);
++            }
++        }
++    }
++
++    /// @notice ensures that the balances of tokens didn't change more than allowed
+     /// @param vault Address of the vault
+     /// @param tokens Array of tokens to check
+     /// @param tokenPrices Array of prices of tokens
+     /// @param balanceChanges Array of expected balance changes
+     /// @param allowedLoss Maximum amount of tokens that can be lost
+-    function envelope(
+-        Data[] calldata interactions,
++    function ensureCheckpoint(
+         address vault,
+         IERC20[] calldata tokens,
+         uint256[] calldata tokenPrices,
+         int256[] calldata balanceChanges,
+         uint256 allowedLoss
+-    ) public payable {
++    ) external {
+         unchecked {
+-            // save all current balances of tokens
+-            uint256[] memory balancesBeforeInteractions = new uint256[](tokens.length);
+-            for (uint256 i = 0; i < tokens.length; i++) {
+-                balancesBeforeInteractions[i] = tokens[i].balanceOf(vault);
+-            }
+-
+-            for (uint256 i = 0; i < interactions.length; i++) {
+-                Data memory interaction = interactions[i];
+-                // solhint-disable-next-line avoid-low-level-calls
+-                (bool success, bytes memory returnData) = interaction.target.call{value: interaction.value}(interaction.callData);
+-                if (!success) {
+-                    revert BadInteractionResponse(returnData);
+-                }
+-            }
+-
+             uint256 totalLoss = 0;
+             // check that we didn't loose more than allowedLoss
+             // it is okay if we got more than expected
+             for (uint256 i = 0; i < tokens.length; i++) {
++                IERC20 token = tokens[i];
++                uint256 balancesBeforeInteraction = checkpoint[address(token)];
+                 uint256 balanceAfterInteraction = tokens[i].balanceOf(vault);
+                 int256 expectedBalanceChange = balanceChanges[i];
+-                int256 actualBalanceChange = balanceAfterInteraction.toInt256() - balancesBeforeInteractions[i].toInt256();
++                int256 actualBalanceChange = balanceAfterInteraction.toInt256() - balancesBeforeInteraction.toInt256();
+                 if (actualBalanceChange < expectedBalanceChange) {
+                     totalLoss += (expectedBalanceChange - actualBalanceChange).toUint256() * tokenPrices[i];
+                 }
+                 if (totalLoss > allowedLoss) {
+                     revert LostMoreThanAllowed(totalLoss, allowedLoss);
+                 }
++                checkpoint[address(token)] = 0; // gas refund
+             }
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs `SwapGuard` to send
+`DAI.transferFrom(GPv2Settlement, attacker, amount)` in its own name, because `SwapGuard` is the
+address holding GPv2Settlement's unlimited DAI allowance. The patched guard has no code path that
+makes a call with caller-chosen target or calldata, so that allowance cannot be spent through it.
+The exploit's `envelope()` call matches no function and reverts with empty data, which rolls back
+the whole transaction: GPv2Settlement keeps all 114,824.890807160711319588 DAI, the attacker gets
+nothing and the allowance is left as it was (and now unusable). The caller-controlled loss
+parameters (`vault`, `tokenPrices`, `balanceChanges`, `allowedLoss`) are still accepted by
+`ensureCheckpoint()`, but they can now only make that caller's own check pass or fail; they no
+longer gate a transfer of someone else's funds.
+
+**Provenance.** CoW DAO's slashing proposal
+[CIP-22](https://forum.cow.fi/t/cip-22-slashing-of-the-barter-solver-responsible-for-a-hack-causing-cow-dao-a-loss-of-1-week-fee-accrual/1440)
+gives the sequence: the Barter solver (a third-party solver in CoW's bonding pool, not CoW Protocol
+itself) had the settlement contract approve this `SwapGuard`, then noticed the problem and deployed
+a new contract "which has no arbitrary execution code functionality built in", but did not revoke
+the approvals to the old one. After the drain the team operating the settlement contract revoked
+those approvals and denylisted the solver, and Barter repaid 166,300 USDC. The patch takes the code
+change from the verified `SwapGuardV2` source: `envelope()` and its interaction loop removed, the
+balance check split into `makeCheckpoint()` / `ensureCheckpoint()` around a `checkpoint` mapping.
+The contract and file keep their names. Two parts of `SwapGuardV2` are not about this bug and are
+left out: its `ContractOnlyEthRecipient` base (a `receive()` that rejects ETH sent by EOAs) and an
+unused `BadVault` error. The shipped fix does not add caller authorization or a target allowlist
+(items 1 and 2 of the Remediation above); removing arbitrary execution makes both unnecessary for
+this contract. Revoking the stale allowance (item 5) was the operational fix that ended the
+exposure on-chain.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SwapGuard.sol](patch/src/contracts/SwapGuard.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.15, optimizer 1,000,000
+runs; the original source reproduces the on-chain bytecode) and etched over the live `SwapGuard`
+at the fork block ([patch/runtime/](patch/runtime/0xcd07a7695e3372acd2b2077557de93e667b92bd8.hex)).
+[test/CowSwap_patch.sol](test/CowSwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-02-CowSwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSettlementDai` (control, original code) | PASS: attacker receives 114,824.890807160711319588 DAI, GPv2Settlement is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `envelope()` reverts with empty data; GPv2Settlement keeps 114,824.890807160711319588 DAI, attacker 0, allowance unchanged |
+| `test_patched_checkpointGuardStillWorks` (guard still works) | PASS: a checkpoint around a +100 DAI fill passes; a −50 DAI fill against +100 expected reverts with `LostMoreThanAllowed(150e18, 10e18)` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed guard. "Go to the fix" opens the patched `SwapGuard` where the call
+reverts; "View the fix" shows the diff above.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness, which serves the fork from the bundled `anvil_state.json`

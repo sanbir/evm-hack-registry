@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the referral fee only to an admin-set referral address",
+  "summary": "buyPasses no longer pays the `referral` the buyer passes in. The referral cut of the protocol fee goes to `referralAddress`, which only the owner can set with `setReferralAddress`; with none set, the treasury keeps the full 0.05 ETH and the buyer's own referral gets nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Berally-Pass-Security-Review.md",
+    "note": "Shieldify H-01 recommends an admin-controlled function that specifies the referral address. Berally marked the finding Fixed, but the fix-review repository (berally/berally-passes-smartcontract, commit 54f1f20) and the reviewed repository are not public, so the shipped code could not be checked. The patch implements the recommendation: a stored referralAddress set by the owner, read by buyPasses instead of its referral argument (kept, unnamed, so the ABI does not change). The PoC has no sellPasses, so only buyPasses is patched."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals.sol",
+      "patched": "patch/src/test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals.sol"
+    }
+  ],
+  "test": "test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stole 0.01 ETH of protocol fee",
+    "label": "Reverts with \"stole 0.01 ETH of protocol fee\": the buyer's referral gets nothing, the treasury would receive the full 0.05 ETH"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 32,
+    "title": "Fix: the referral payout follows the admin-set referralAddress",
+    "text": "buyPasses checks referralAddress, which only the owner can set, instead of the referral the buyer passed in. No referral is set, so referralFee stays 0 and nothing is subtracted from the 0.05 ETH protocol fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: the buyer names their own referral",
+      "text": "run() calls buyPasses with 1 ETH, amount 1, factor 100 and its own Receiver as referral, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 29,
+      "title": "The protocol fee is still 5 percent",
+      "text": "protocolFeePercentage is 5e16, so the fee on the 1 ETH pass is 0.05 ETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 32,
+      "title": "Fix: the buyer's referral argument is ignored",
+      "text": "The branch tests the admin-set referralAddress. It is address zero, so no referral fee is carved out of the protocol fee."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 38,
+      "title": "The treasury is sent the full 0.05 ETH",
+      "text": "protocolFee is still 0.05 ETH. The zero-value referral call before it went to referralAddress, not to the buyer's contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "The exploit's own check fails",
+      "text": "The buyer's referral balance is 0, not 0.01 ETH, so the require reverts with \"stole 0.01 ETH of protocol fee\" and the whole purchase is rolled back."
+    }
+  ]
+}

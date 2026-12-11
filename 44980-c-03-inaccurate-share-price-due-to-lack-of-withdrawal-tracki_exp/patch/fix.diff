@@ -1,0 +1,21 @@
+--- a/test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol
++++ b/test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol
+@@ -80,7 +80,7 @@
+         if (nETHMinted == 0) {
+             sharePrice = BASE;
+         } else {
+-            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // @> VULN: ethWithdrawn stays 0 and nETHMinted still counts exited shares
++            sharePrice = (nETHMinted) * BASE / (ethDeposited - ethWithdrawn + rewardsClaimed); // withdraw now keeps ethWithdrawn and nETHMinted current
+         }
+     }
+ 
+@@ -88,7 +88,8 @@
+         require(sharesOf[msg.sender] >= shares, "shares");
+         amount = shares * BASE / sharePrice;
+         sharesOf[msg.sender] -= shares;
+-        // FIX: ethWithdrawn += amount; nETHMinted -= shares;
++        ethWithdrawn += amount; // FIX: the paid-out assets leave the price denominator
++        nETHMinted -= shares; // FIX: the exited shares are burned
+         token.transfer(msg.sender, amount);
+     }
+ }

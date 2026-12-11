@@ -1,0 +1,47 @@
+--- a/test/63172-h-6-user-can-lose-all-funds-when-creating-or-increasing-comp.sol
++++ b/test/63172-h-6-user-can-lose-all-funds-when-creating-or-increasing-comp.sol
+@@ -50,6 +50,9 @@
+     uint256 public totalShares;
+     mapping(address => uint256) public sharesOf;
+     uint256 public constant MIN_LIQ = 1e6; // min target liquidity (NOT min shares)
++    // FIX: virtual share accounting against inflation attacks (Ammplify LiqWalker)
++    uint256 public constant VIRTUAL_LIQ = 1;
++    uint256 public constant VIRTUAL_SHARES = type(uint32).max;
+ 
+     constructor(MockToken a) {
+         asset = a;
+@@ -61,13 +64,9 @@
+         // Pull tokens representing liquidity
+         require(asset.transferFrom(msg.sender, address(this), liq), "pull");
+ 
+-        if (totalShares == 0) {
+-            shares = liq; // 1:1 first deposit
+-        } else {
+-            // Source: Ammplify src/walkers/Liq.sol share mint (compound path)
+-            // FIX: enforce min shares / virtual offsets (ERC4626-style)
+-            shares = (liq * totalShares) / totalLiq; // @> VULN: rounds down — after donation share price inflates so victim mints 0 shares
+-        }
++        // Source: Ammplify src/walkers/Liq.sol share mint (compound path)
++        // FIX: every deposit, the first included, mints against virtual shares/liq
++        shares = (liq * (totalShares + VIRTUAL_SHARES)) / (totalLiq + VIRTUAL_LIQ); // FIX: rounding a deposit to 0 shares now needs a donation over 2^32x its size
+         totalLiq += liq;
+         totalShares += shares;
+         sharesOf[to] += shares;
+@@ -86,7 +85,7 @@
+         require(have >= keepShares, "shares");
+         uint256 burn = have - keepShares;
+         if (burn > 0) {
+-            uint256 liqOut = (burn * totalLiq) / totalShares;
++            uint256 liqOut = (burn * (totalLiq + VIRTUAL_LIQ)) / (totalShares + VIRTUAL_SHARES); // FIX: same virtual offsets on the way out
+             sharesOf[who] = keepShares;
+             totalShares -= burn;
+             totalLiq -= liqOut;
+@@ -97,7 +96,7 @@
+     function redeemAll(address who) external returns (uint256 liqOut) {
+         uint256 s = sharesOf[who];
+         if (s == 0) return 0;
+-        liqOut = (s * totalLiq) / totalShares;
++        liqOut = (s * (totalLiq + VIRTUAL_LIQ)) / (totalShares + VIRTUAL_SHARES); // FIX: same virtual offsets on the way out
+         sharesOf[who] = 0;
+         totalShares -= s;
+         totalLiq -= liqOut;

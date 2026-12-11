@@ -1,0 +1,19 @@
+--- a/contracts/staking/StakingPool.sol
++++ b/contracts/staking/StakingPool.sol
+@@ -106,6 +106,8 @@
+         } else if (end_date == 24) {
+             end_staking[msg.sender] = block.timestamp + 730 days;
+             duration[msg.sender] = 24;
++        } else {
++            revert("invalid duration");
+         }
+         //calculate reward tokens  for further use
+         uint256 check_reward = _Check_reward(duration[msg.sender], qty_ort) /
+@@ -227,6 +229,7 @@
+         internal
+         returns (uint256)
+     {
++        total_percent = 0;
+         total_percent2 = balance / 1 ether;
+         //if user stakes token for 3 months
+         if (durations == 3) {

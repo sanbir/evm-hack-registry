@@ -349,6 +349,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse presale buys priced below the AXT/WBNB market.** `buyToken()` still prices the payout
+from `rate`, but before paying out it reads the AXT/WBNB PancakeSwap reserves and reverts with
+`PRICE_BELOW_MARKET` if the presale would hand out more AXT per BNB than the pool quotes. The pair
+address is a file-level constant and its two-function interface is declared after the contract.
+Nothing else changes: no storage layout change, no constructor change, no external interface change.
+
+```diff
+         uint256 tokenAmount = bnbAmountToBuy.mul(rate).div(10**9);
++        // FIX: never sell AXT cheaper than the AXT/WBNB pool price (tokens per BNB <= pool AXT reserve / WBNB reserve)
++        (uint112 reserve0, uint112 reserve1,) = IPancakePairReserves(AXT_WBNB_PAIR).getReserves();
++        (uint256 tokenReserve, uint256 bnbReserve) = IPancakePairReserves(AXT_WBNB_PAIR).token0() == address(token) ? (uint256(reserve0), uint256(reserve1)) : (uint256(reserve1), uint256(reserve0));
++        require(tokenAmount.mul(bnbReserve) <= bnbAmountToBuy.mul(tokenReserve), "PRICE_BELOW_MARKET");
+ 
+         require(token.balanceOf(address(this)) >= tokenAmount, "INSUFFICIENT_BALANCE_IN_CONTRACT");
+```
+
+```diff
++// FIX: the live AXT/WBNB PancakeSwap pair, used as the market price reference in buyToken()
++address constant AXT_WBNB_PAIR = 0x6a3Fa7D2C71fd7D44BF3a2890aA257F34083c90f;
++
++interface IPancakePairReserves {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++}
+```
+
+**Why it stops the exploit.** The attack depends on the presale selling AXT at 300 per BNB while the
+pool, at 14,157.67 AXT / 135.48 WBNB, sells about 104.5 AXT per BNB. With the fix, the attacker's
+`buyToken{value: 32.5 BNB}()` computes the same 9,750 AXT, the check finds
+`9,750 × 135.48 > 32.5 × 14,157.67`, and the call reverts with `PRICE_BELOW_MARKET`. The revert
+unwinds the DODO flash loan and the whole transaction: the presale keeps its 9,999,996.16 AXT, the
+pool keeps its 135.48 WBNB and the attacker gains nothing. The sale itself still works once the
+owner sets `rate` (with the existing `updateRate()`) at or above the market price.
+
+**Provenance.** No Axioma post-mortem, fix commit or patched redeploy was found; the public analysis
+([Hypernative disclosure](https://twitter.com/HypernativeLabs/status/1650382589847302145)) only
+names the cause, a fixed-price presale selling far below the PancakeSwap price. The patch is
+derived from remediation item 2 above (bound the presale to the market). It uses the pool's spot
+reserves, which is the smallest change that ties the sale to the market. Its limit: a holder of
+enough AXT could push the pool price down for the length of one transaction to get past the check,
+paying the 5.5% AXT sell tax and the pool fees on the way. A production version would compare
+against a time-weighted price (remediation item 1).
+
+**Verified with Foundry.** The patched source ([patch/src/AxiomaPresale.sol](patch/src/AxiomaPresale.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.17, optimizer 200 runs;
+the unpatched source reproduces the on-chain bytecode) and etched over the live `AxiomaPresale` at
+the fork block ([patch/runtime/](patch/runtime/0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3.hex)).
+[test/Axioma_patch.sol](test/Axioma_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-04-Axioma_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker keeps 20.83 WBNB, the AXT/WBNB pair loses 53.33 WBNB, the presale sells 9,750 AXT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `PRICE_BELOW_MARKET`; the presale keeps 9,999,996.16 AXT, the pair keeps 135.48 WBNB, the DODO pool is unchanged, attacker gains 0 |
+| `test_patched_buyAtMarketRateStillWorks` (sale still works) | PASS: a 1 BNB buy at the stale 300 AXT/BNB reverts; after the owner sets `rate` to 100 AXT/BNB the same buy pays out 100 AXT and forwards 1 BNB to `PresaleOwner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyToken()`. "Go to the fix" stops on the new `require`, where the
+buy reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

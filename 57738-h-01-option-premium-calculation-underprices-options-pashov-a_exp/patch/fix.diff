@@ -1,0 +1,13 @@
+--- a/test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol
++++ b/test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol
+@@ -84,8 +84,8 @@
+     }
+ 
+     function _calculatePremium(uint256 notional, uint256 period) public view returns (uint256 premium) {
+-        // @> VULN: optionPrices is fed the input period, not maturity - block.timestamp.
+-        premium = bs.optionPrices(period, notional);
++        // FIX: price the time the option actually lives: the rounded-up maturity minus now.
++        premium = bs.optionPrices(_computeMaturityDate(period) - block.timestamp, notional);
+     }
+ 
+     function buy(uint256 notional, uint256 period) external returns (uint256 premium) {

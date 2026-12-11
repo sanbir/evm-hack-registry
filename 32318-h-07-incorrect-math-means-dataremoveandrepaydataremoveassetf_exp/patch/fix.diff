@@ -1,0 +1,46 @@
+--- a/test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol
++++ b/test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol
+@@ -125,18 +125,33 @@
+         address removeAssetTo,
+         uint256 removeAmount
+     ) external returns (uint256 share) {
+-        // @> VULN (MagnetarOptionModule.sol L153): computes the (incorrectly
+-        // rounded down) amount of YieldBox shares corresponding to the
+-        // withdrawal AMOUNT the user asked for.
+-        share = yieldBox_.toShare(assetId_, removeAmount, false);
++        // FIX (tapioca-periph a22fdf0): convert the withdrawal AMOUNT into a
++        // totalAsset.base-denominated fraction, using the same pool value
++        // (idle + lent out) that Singularity prices its fractions with.
++        uint256 fraction = _getFractionForAmount(singularity_, removeAmount);
+ 
+-        // @> VULN (MagnetarOptionModule.sol L158-159): passes those raw
+-        // YieldBox shares straight into `removeAsset`'s `fraction` parameter
+-        // -- Singularity interprets this as a fraction of totalAsset.base,
+-        // NOT as YieldBox shares. The two only agree while
+-        // totalAsset.elastic == totalAsset.base (no interest accrued yet).
+-        share = singularity_.removeAsset(user, removeAssetTo, share);
++        // FIX (tapioca-periph a22fdf0): pass that fraction -- the unit
++        // `removeAsset` expects -- instead of raw YieldBox shares.
++        // Singularity scales it back by allShare / totalAsset.base, so the
++        // user gets the shares of the amount they asked for, whether or not
++        // interest has accrued.
++        share = singularity_.removeAsset(user, removeAssetTo, fraction);
+     }
++
++    /// @dev same method from MagnetarHelper (getFractionForAmount),
++    ///      copied here as in tapioca-periph commit a22fdf0.
++    function _getFractionForAmount(Singularity singularity, uint256 amount) private view returns (uint256 fraction) {
++        (uint256 totalAssetShare, uint256 totalAssetBase) = singularity.totalAsset();
++        (uint256 totalBorrowElastic, ) = singularity.totalBorrow();
++        uint256 assetId = singularity.assetId();
++
++        MockYieldBox yieldBox = singularity.yieldBox();
++
++        uint256 share = yieldBox.toShare(assetId, amount, false);
++        uint256 allShare = totalAssetShare + yieldBox.toShare(assetId, totalBorrowElastic, true);
++
++        fraction = allShare == 0 ? share : (share * totalAssetBase) / allShare;
++    }
+ }
+ 
+ contract Exploit {

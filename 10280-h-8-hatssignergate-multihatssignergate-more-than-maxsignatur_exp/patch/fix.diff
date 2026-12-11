@@ -1,0 +1,14 @@
+--- a/test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol
++++ b/test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol
+@@ -163,9 +163,9 @@
+ 
+     function claimSigner() public virtual {
+         uint256 maxSigs = maxSigners; // save SLOADs
+-        uint256 currentSignerCount = signerCount;
++        uint256 currentSignerCount = _countValidSigners(safe.getOwners()); // FIX: count live valid signers
+ 
+-        // @> VULN: cached signerCount is not the live valid-signer count, so this does not stop the swap
++        // FIX: the max is checked against the live valid-signer count, not the cached signerCount
+         if (currentSignerCount >= maxSigs) {
+             revert MaxSignersReached();
+         }

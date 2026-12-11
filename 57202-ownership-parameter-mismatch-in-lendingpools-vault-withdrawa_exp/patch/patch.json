@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw the vault shares with the pool as owner",
+  "summary": "`_withdrawFromVault` now passes `address(this)` as the vault `owner`, the same account `_depositIntoVault` minted the shares to. The pool is both caller and owner, so the vault skips the allowance check, burns the pool's shares and the lender's 100 crvUSD is paid out instead of staying locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.md",
+    "note": "The CodeHawks RAAC (Cyfrin, February 2025) finding recommends replacing msg.sender with address(this) as the owner argument of curveVault.withdraw. No RAAC fix commit or fix log for this finding was found (the contest repo Cyfrin/2025-02-raac is a frozen snapshot). The patch is that one-argument change in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol",
+      "patched": "patch/src/test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol"
+    }
+  ],
+  "test": "test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the lender's withdraw succeeds and returns the 100 crvUSD, so the run's check that it reverted fails and nothing stays locked in the vault"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 89,
+    "title": "Fix: the pool withdraws its own shares",
+    "text": "curveVault.withdraw(amount, address(this), address(this), ...) names the pool as owner. The pool is also the vault's msg.sender, so no allowance from the lender is needed and the 100 shares minted to the pool are burned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same run: 100 crvUSD is supplied to the lending pool",
+      "text": "run() starts as before. The pool pulls the 100 crvUSD and forwards it into the Curve vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "The vault deposit names the pool as share owner (unchanged)",
+      "text": "curveVault.deposit(amount, address(this)) credits sharesOf[pool] with 100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 89,
+      "title": "Fix: the owner argument is the pool",
+      "text": "The lender calls withdraw(100). The pool now calls withdraw(100, address(this), address(this)): the owner is the account that holds the shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "The vault burns the pool's 100 shares",
+      "text": "msg.sender equals owner, so the allowance branch is skipped. sharesOf[pool] goes from 100 to 0 and the vault sends 100 crvUSD to the pool."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "The pool pays the lender 100 crvUSD",
+      "text": "supplied[lender] is cleared and the 100 crvUSD goes to the lender. The vault is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The withdraw no longer reverts",
+      "text": "The low-level withdraw call returned success, so withdrawReverted is false. The run then requires it to be true: require(withdrawReverted, \"paid\") reverts and the whole run is rolled back, so no crvUSD is left locked in the vault."
+    }
+  ]
+}

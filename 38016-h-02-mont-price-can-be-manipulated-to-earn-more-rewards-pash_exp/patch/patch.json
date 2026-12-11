@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price MONT rewards with the pool's TWAP, not the spot quote",
+  "summary": "The pool keeps a Uniswap-style TWAP oracle (each trade first records the price that held before it) and `transferPlayerRewards` reads `pool.consult(1 ether)` instead of the spot `quoteExactInputSingle`. A dump in the same block moves the spot quote but carries zero weight in the average, so the 10 USDT house fee pays the fair 8 MONT.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Dumont-security-review.md",
+    "note": "Pashov H-02 recommends using an oracle or TWAP to get the price of MONT. The report lists a fixes review commit (dumontgg/dumont-contract-v1 8bb7d87), but the repository is not public (404), so the shipped change could not be inspected. The PoC's SpotPool has no price history, so the patch adds a minimal Uniswap V2-style accumulator to it (appended state, a modifier on the two swap functions, a 30-minute fixed-window consult; the oracle starts at the pool's initial reserves) and switches the manager's price read to consult. quoteExactInputSingle stays a spot quote, as the real Uniswap Quoter is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38016-h-02-mont-price-can-be-manipulated-to-earn-more-rewards-pash.sol",
+      "patched": "patch/src/test/38016-h-02-mont-price-can-be-manipulated-to-earn-more-rewards-pash.sol"
+    }
+  ],
+  "test": "test/38016-h-02-mont-price-can-be-manipulated-to-earn-more-rewards-pash_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated reward",
+    "label": "Reverts with inflated reward: the TWAP is still 1e6, the house fee pays 8 MONT, and the rolled-back run leaves the manager's 800 MONT in place"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 116,
+    "title": "Fix: the reward price is the TWAP, still 1e6",
+    "text": "consult(1 ether) returns the time-weighted average, not usdtReserve / montReserve. The 9000 MONT sale happened in this block, so it has been in effect for zero seconds and adds nothing to the average: the TWAP is still 1e6 while the spot quote is 1e4."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same attack: sandwich the reward around a spot dump",
+      "text": "run() calls player.attack exactly as before: sell 9000 MONT, take the reward, claim, buy the MONT back."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "The sale first records the price that held before it",
+      "text": "The observed modifier adds the pre-trade quote, 1e6, times the seconds since the last observation to priceCumulative. The price this sale creates will only count for time that passes after it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "The spot quote still falls to 1e4",
+      "text": "9000 MONT in and 900 USDT out leave 10000 MONT and 100 USDT. quoteExactInputSingle would now return 1e4, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 133,
+      "title": "transferPlayerRewards asks for the TWAP",
+      "text": "The manager calls pool.consult(1 ether) instead of the spot quoteExactInputSingle. houseFee is 10 USDT, 10e6."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 116,
+      "title": "Fix: the average is still 1e6",
+      "text": "The window started at the pool's creation at 1e6, and the dump has zero weight in it, so consult returns 1e6."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 135,
+      "title": "The player is credited the fair 8 MONT",
+      "text": "((10e6 * 1e18 * 8) / 10) / 1e6 = 8 MONT, not the 800 MONT the spot quote paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The 800 MONT reward never appears",
+      "text": "The run requires lastReward == 800 MONT. It is 8 MONT, so the require reverts with inflated reward and the whole run is rolled back: the manager keeps its 800 MONT and the player its 9000."
+    }
+  ]
+}

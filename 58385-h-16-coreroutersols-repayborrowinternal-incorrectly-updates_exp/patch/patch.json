@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the same-chain borrow record only on a same-chain repay",
+  "summary": "`repayBorrowInternal` now runs the same-chain update (the `delete sameChainDebt` branch and the partial-repay branch) only when `_isSameChain` is true. A cross-chain repayment reduces `crossChainDebt` and nothing else, so the separate 1,000 same-chain loan stays on the books.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/782",
+    "note": "Sherlock issue 782 (Sponsor Confirmed, Will Fix) recommends wrapping the whole 'Update same-chain borrow balances' block in if (_isSameChain). Sherlock's bot links a protocol fix commit (tenfinance/Lend-V2@8df0853), but that repository is not public (404), so the shipped code could not be checked. The patch applies the recommendation to both branches of the block, written as `_isSameChain && ...` / `else if (_isSameChain)` so line numbers stay put. The PoC's own FIX comment guarded only the delete branch; that would leave the else branch overwriting sameChainDebt on a partial cross-chain repay, so it is not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol",
+      "patched": "patch/src/test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol"
+    }
+  ],
+  "test": "test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same-chain debt was kept",
+    "label": "Reverts with same-chain debt was kept: the 100 cross-chain repay leaves the 1,000 same-chain debt in place, so the run is rolled back and the borrower keeps nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "title": "Fix: the same-chain update is skipped on a cross-chain repay",
+    "text": "The branch now needs _isSameChain as well as repayAmountFinal == borrowedAmount, and the else branch is else if (_isSameChain). This repay has _isSameChain false, so neither branch runs: sameChainDebt stays 1,000 and borrowedAsset stays true."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same run: a same-chain loan of 1,000 is opened",
+      "text": "run() starts as before. The borrower receives 1,000 tokens and sameChainDebt is 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "A separate cross-chain loan of 100 is opened",
+      "text": "Those 100 tokens are recorded in crossChainDebt, a different storage slot."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The 100 cross-chain loan is repaid with _isSameChain false",
+      "text": "repayAmountFinal (100) equals the cross-chain borrowed amount, the same trigger as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "The cross-chain record drops to 0 (unchanged)",
+      "text": "crossChainDebt becomes 100 - 100 = 0. This is the only debt the repayment was for."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "Fix: the same-chain update is skipped",
+      "text": "_isSameChain is false, so the delete branch and the else-if branch both stay closed. sameChainDebt is still 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The erased debt never appears",
+      "text": "The run requires sameChainDebt to be 0. It reads 1,000, so require reverts with same-chain debt was kept and everything is rolled back: the borrower keeps no tokens."
+    }
+  ]
+}

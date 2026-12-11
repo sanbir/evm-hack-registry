@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accumulate each older queue's share into _pendingWithdrawal",
+  "summary": "`_updatePendingWithdrawalWithQueue` now adds `pendingForQueue` to `_pendingWithdrawal[secondIdx]` instead of overwriting it. When two older queues both distribute into queue 2, its pending withdrawal keeps both 50e18 shares (100e18), so nothing is erased after `getTotalReceived` is zeroed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/49",
+    "note": "Gondi fixed H-09 in pixeldaogg/florida-contracts PR #374 (\"Missing `+`\"): `_pendingWithdrawal[secondIdx] += pendingForQueue;`. The C4 mitigation review (oakcobalt #49, minhquanym #58, bin2chen #10) quotes that line and confirms it. The patch makes the same one-character change at the same line of this PoC's reduced Pool; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol",
+      "patched": "patch/src/test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol"
+    }
+  ],
+  "test": "test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "only last write kept",
+    "label": "Reverts with only last write kept: queue 2's pending withdrawal is the full 100e18, nothing is lost"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 82,
+    "occurrence": 3,
+    "title": "Fix: queue 1's share is added, not written over",
+    "text": "Processing queue 1, the loop reaches queue 2 again with pendingForQueue = 50e18. _pendingWithdrawal[2] already holds queue 0's 50e18; += makes it 100e18 instead of replacing it with 50e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same run: queue 2 is the claimant with a 50% fraction",
+      "text": "run() starts as before. Queue 2 will receive half of each older queue's received funds."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Two older queues each receive 100e18",
+      "text": "getTotalReceived[0] and getTotalReceived[1] are set to 100e18. Both should feed queue 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "queueClaimAll distributes all received funds",
+      "text": "The pool processes queue 0, then queue 1, then queue 2 (nothing received)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 82,
+      "occurrence": 1,
+      "title": "Queue 0's share is credited",
+      "text": "pendingForQueue = 100e18 * 50% = 50e18 is added to _pendingWithdrawal[2], which goes from 0 to 50e18. getTotalReceived[0] is already 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 82,
+      "occurrence": 3,
+      "title": "Fix: queue 1's share is added on top",
+      "text": "Queue 1's 50e18 is added to the same index: _pendingWithdrawal[2] = 100e18. The vulnerable code wrote 50e18 here and erased queue 0's share."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The erased half never appears",
+      "text": "pendingAt(2) is 100e18, the expected amount. The run's check that only the last write survived (require(actualQ2 == 50e18)) reverts with only last write kept, so the whole run is rolled back and no loss is recorded."
+    }
+  ]
+}

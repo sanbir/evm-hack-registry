@@ -1,0 +1,37 @@
+--- a/test/66356-h-15-malicious-users-can-distribute-more-rewards-to-the-same.sol
++++ b/test/66356-h-15-malicious-users-can-distribute-more-rewards-to-the-same.sol
+@@ -36,6 +36,7 @@
+     mapping(address => address[]) public activeCycleGauges;
+     address[] public registered;
+     mapping(address => bool) public isGauge;
++    mapping(address => mapping(address => uint256)) public paidCycleEnd; // FIX: token => gauge => end of the cycle in which the gauge was last paid
+ 
+     constructor(RewardToken _reward) {
+         reward = _reward;
+@@ -96,15 +97,23 @@
+         uint256 count = activeCycleGaugeCount[token];
+         if (count == 0) return;
+         uint256 balance = RewardToken(token).balanceOf(address(this));
+-        uint256 share = balance / count;
++        uint256 unpaid = 0;
+         for (uint256 i = 0; i < count; i++) {
+-            pendingAllocations[token][activeCycleGauges[token][i]] = share;
++            if (paidCycleEnd[token][activeCycleGauges[token][i]] != currentCycleEnd[token]) unpaid++; // FIX: count only gauges not yet paid this cycle
+         }
++        if (unpaid == 0) return;
++        uint256 share = balance / unpaid; // FIX: what is left is split among the unpaid gauges only
++        for (uint256 i = 0; i < count; i++) {
++            address g = activeCycleGauges[token][i];
++            if (paidCycleEnd[token][g] == currentCycleEnd[token]) continue; // FIX: a gauge paid this cycle is never allocated again
++            pendingAllocations[token][g] = share;
++        }
+     }
+ 
+     function _distributeRewardToGauge(address gauge, address token, uint256 gaugeShare) internal {
+         if (gaugeShare > 0) {
+-            pendingAllocations[token][gauge] = 0; // @> VULN: zeroing the claim is what makes the next call take the branch above.
++            pendingAllocations[token][gauge] = 0;
++            paidCycleEnd[token][gauge] = currentCycleEnd[token]; // FIX: record that the gauge was paid in this cycle
+             RewardToken(token).transfer(gauge, gaugeShare);
+             BaseGauge(gauge).notifyRewardAmount(token, gaugeShare);
+         }

@@ -1,0 +1,98 @@
+--- a/test/63170-h-4-uncollected-fees-from-users-nft-position-are-stuck-in-nf.sol
++++ b/test/63170-h-4-uncollected-fees-from-users-nft-position-are-stuck-in-nf.sol
+@@ -161,7 +161,7 @@
+         // After primary transfer, sweep any dust the contract may still hold for this token
+         uint256 residual = IERC20(token).balanceOf(address(this));
+         if (residual > 0) {
+-            TransferHelper.safeTransfer(token, caller, residual); // sends fees to caller == NFTManager
++            RFTLib.settle(caller, token, residual); // FIX: pays caller == NFTManager, then reports it via tokenRequestCB
+         }
+     }
+ }
+@@ -195,13 +195,13 @@
+         uint160 maxSqrtPriceX96,
+         bytes calldata rftData
+     ) external returns (uint256 assetId, uint256 tokenId) {
+-        _currentTokenRequester = msg.sender;
++        _currentTokenRequester = msg.sender; // also who tokenRequestCB sends the decompose residuals to
+ 
+         // Decompose the Uniswap V3 position
+         assetId = DECOMPOSER.decompose(positionId, isCompounding, minSqrtPriceX96, maxSqrtPriceX96, rftData);
+ 
+         // Clear the token requester context
+-        _currentTokenRequester = address(0); // @> swept uncollected fees now sit in NFTManager; decomposeAndMint never forwards them to msg.sender (no residual transfer, RFTPayer unused)
++        _currentTokenRequester = address(0); // FIX: the swept fees were already forwarded to msg.sender in tokenRequestCB
+ 
+         // Mint NFT for the decomposed asset
+         tokenId = _nextTokenId++;
+@@ -212,6 +212,25 @@
+         _safeMint(msg.sender, tokenId);
+ 
+         emit PositionDecomposedAndMinted(positionId, assetId, tokenId, msg.sender);
++    }
++
++    // FIX: NFTManager is an RFTPayer (ERC165), so the decomposer settles residuals through this callback.
++    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
++        return interfaceId == type(IRFTPayer).interfaceId || interfaceId == type(IERC165).interfaceId;
++    }
++
++    // FIX: residuals the decomposer settles with us are forwarded to the user who called decomposeAndMint.
++    function tokenRequestCB(address[] calldata tokens, int256[] calldata requests, bytes calldata)
++        external
++        returns (bytes memory)
++    {
++        require(msg.sender == address(DECOMPOSER), "OnlyDecomposer");
++        for (uint256 i = 0; i < tokens.length; ++i) {
++            if (requests[i] < 0) {
++                TransferHelper.safeTransfer(tokens[i], _currentTokenRequester, uint256(-requests[i]));
++            }
++        }
++        return "";
+     }
+ }
+ 
+@@ -339,5 +358,44 @@
+         strandedFees = stuckFee0 + stuckFee1;
+         marker.mint(SINK, strandedFees);
+         sinkMarkerBalance = marker.balanceOf(SINK);
++    }
++}
++
++// ─────────────────────────────────────────────────────────────────────────────
++// FIX (Ammplify PR #38): the decomposer settles its residual with `caller`
++// through Itos Commons' RFTLib.settle instead of a bare transfer. Minimal
++// faithful double of RFTLib.settle for one negative (paid-out) balance change:
++// send the tokens, then, if the payer is a contract that advertises IRFTPayer
++// via ERC165, call its tokenRequestCB with the (negative) amount it was paid.
++// ─────────────────────────────────────────────────────────────────────────────
++interface IERC165 {
++    function supportsInterface(bytes4 interfaceId) external view returns (bool);
++}
++
++interface IRFTPayer {
++    function tokenRequestCB(address[] calldata tokens, int256[] calldata requests, bytes calldata data)
++        external
++        returns (bytes memory cbData);
++}
++
++library RFTLib {
++    function settle(address payer, address token, uint256 amount) internal {
++        TransferHelper.safeTransfer(token, payer, amount);
++        if (isSupported(payer)) {
++            address[] memory tokens = new address[](1);
++            tokens[0] = token;
++            int256[] memory requests = new int256[](1);
++            requests[0] = -int256(amount);
++            IRFTPayer(payer).tokenRequestCB(tokens, requests, "");
++        }
+     }
++
++    function isSupported(address payer) internal view returns (bool) {
++        if (payer.code.length == 0) return false;
++        try IERC165(payer).supportsInterface(type(IRFTPayer).interfaceId) returns (bool ok) {
++            return ok;
++        } catch {
++            return false;
++        }
++    }
+ }

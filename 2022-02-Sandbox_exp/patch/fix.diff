@@ -1,0 +1,11 @@
+--- a/src/Land/erc721/ERC721BaseToken.sol
++++ b/src/Land/erc721/ERC721BaseToken.sol
+@@ -352,7 +352,7 @@
+         return _operatorsForAll[owner][operator] || _superOperators[operator];
+     }
+ 
+-    function _burn(address from, address owner, uint256 id) public {
++    function _burn(address from, address owner, uint256 id) internal {
+         require(from == owner, "not owner");
+         _owners[id] = 2**160; // cannot mint it again
+         _numNFTPerAddress[from]--;

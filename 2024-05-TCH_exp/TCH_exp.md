@@ -351,6 +351,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Accept only canonical signatures in `burnToken()`.** `splitSignature()` no longer turns `v = 0/1`
+into `27/28`: it requires `v` to be exactly 27 or 28 and `s` to be in the lower half of the curve
+order (the checks OpenZeppelin's `ECDSA` makes). Each authorized burn message then has exactly one
+accepted encoding, so the existing `usedSignatures[keccak256(signature)]` guard becomes a sound replay
+key. Nothing else changes: same storage layout, same interface, no new immutable.
+
+```diff
+             s := mload(add(sig, 64))
+             v := byte(0, mload(add(sig, 96)))
+         }
+-        if (v < 27) v += 27;
++        require(v == 27 || v == 28, "Invalid signature 'v' value");
++        require(uint256(s) <= 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0, "Invalid signature 's' value");
+         return (r, s, v);
+     }
+```
+
+**Why it stops the exploit.** The attack replays 34 already-used signatures whose last byte was
+flipped from `0x1c`/`0x1b` to `0x01`/`0x00`. Those bytes hash differently, so the raw-bytes guard
+still lets the first one through, but `splitSignature()` now rejects `v = 1` instead of recovering
+the authorized signer from it. The other re-encoding, `(r, n - s, flipped v)`, also recovers the
+same signer and is rejected by the `s` check. The first replayed burn reverts with
+`Invalid signature 'v' value` and the whole flash-loan transaction unwinds: no pool TCH is burned,
+the pair keeps its 171,868.33 BUSDT / 834,465.51 TCH, and the attacker ends with 0 BUSDT instead of
++18,589.29.
+
+**Provenance.** Derived. Decurity's alert (https://x.com/DecurityHQ/status/1791180322882629713)
+attributes the loss to replayed, v-tampered `burnToken()` signatures; no fix commit or patched
+redeploy of `TCHtoken` was found. Of the remediations above, this is item 2. Item 1 (keying the
+guard on the nonce) would need a new mapping that starts empty, so every past signature would become
+replayable once more; the canonical-signature check keeps the recorded hashes valid. The pool-relative
+burn (item 4) is the token's intended deflation feature and is left as is: with one accepted
+encoding per signed message, nobody can trigger it more often than the signer authorized.
+
+**Verified with Foundry.** The patched source ([patch/src/tch.sol](patch/src/tch.sol)) is compiled
+with the on-chain contract's exact compiler settings, the `decimal` immutable carried over, and etched
+over the live `TCHtoken` at the fork block
+([patch/runtime/](patch/runtime/0x5d78cfc8732fd328015c9b73699de9556ef06e8e.hex)).
+[test/TCH_patch.sol](test/TCH_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-TCH_exp --match-path test/TCH_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_replayedBurnsDrainPool` (control, original code) | PASS: attacker nets 18,589.29 BUSDT; the pair loses 19,839.29 BUSDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Invalid signature 'v' value`; attacker 0 BUSDT; pair balances and reserves unchanged (834,465.51 TCH) |
+| `test_patched_usedSignatureCannotBeReencoded` | PASS: the real nonce-150 signature burns once; the same bytes, the `v`-flipped and the `s`-flipped encodings all revert |
+| `test_patched_signedBurnStillWorks` (functionality) | PASS: a fresh canonical signature from the authorized signer burns 0.4% of pool TCH (3,337.86 TCH) and syncs the pair, once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the `v` check in `splitSignature()`
+where the first tampered signature is rejected.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

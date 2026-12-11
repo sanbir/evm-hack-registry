@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the bot's operator call the arbitrary-call forwarder",
+  "summary": "`execute()` now starts with `require(msg.sender == OPERATOR, \"not operator\")`, the same kind of caller check `privilegedSweep()` already has. A stranger can no longer make the bot spend the WETH allowance its owner granted it, so the attack reverts and the owner keeps its 16.623 WETH.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1198",
+    "note": "The victim bot (0xa31722ca2a32695280d0e7e325b3dd6d699fc170 on Base) is unverified, and no post-mortem, fix commit or redeployed bot was found; the DeFiHackLabs PR that added the incident (#1198, tx 0xe831f399…27ad7) names the cause: selector 0x42be3129 runs a caller-supplied call and pays the result to msg.sender with no access control. The fix is ours: put a caller check on the forwarder. The obvious form, `require(msg.sender == owner)` as in privilegedSweep(), does not hold in this reduction because the attacker's Exploit deploys ArbBot and so is its `owner`; the patch therefore pins the operator as a constant (OPERATOR, a placeholder standing for the account that runs the bot). A constant takes no storage slot; the constructor, storage layout and external interface are unchanged, and the file keeps its 119 lines."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-07-UnprotectedArbBot.sol",
+      "patched": "patch/src/test/2026-07-UnprotectedArbBot.sol"
+    }
+  ],
+  "test": "test/2026-07-UnprotectedArbBot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not operator",
+    "label": "Reverts with \"not operator\": the owner keeps its 16.623 WETH, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 74,
+    "title": "Fix: execute() refuses a caller that is not the operator",
+    "text": "The first thing execute() now does is check msg.sender against the bot's operator. The caller here is the attacker's Exploit contract, so the call reverts with \"not operator\" before the forwarded WETH.transferFrom(owner, bot, 16.623 WETH) can run. The revert unwinds run() as well: the allowance is never spent and no WETH moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: build the transferFrom payload",
+      "text": "run() encodes WETH.transferFrom(owner, bot, 16.623 WETH) exactly as before, meant to spend the allowance the owner pre-granted the bot."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Hand it to the bot's execute()",
+      "text": "The Exploit calls bot.execute(WETH, payload, WETH), asking the bot to run the call and sweep the WETH to its caller."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "execute() is entered",
+      "text": "The forwarder is still public, but it no longer trusts every caller."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Fix: the caller is not the operator",
+      "text": "msg.sender is the Exploit, not OPERATOR, so the require reverts with \"not operator\". The forwarded transferFrom and the sweep never run; the owner keeps all 16.623 WETH and the attacker ends with 0."
+    }
+  ]
+}

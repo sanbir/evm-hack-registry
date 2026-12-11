@@ -1,0 +1,41 @@
+--- a/test/58388-lend-cross-chain-liquidation-reduces-debt-by-collateral-seized.sol
++++ b/test/58388-lend-cross-chain-liquidation-reduces-debt-by-collateral-seized.sol
+@@ -324,9 +324,9 @@
+         // Send message to Chain A to execute the seize
+         _send(
+             params.srcEid,
+-            seizeTokens, // @> VULN: seizeTokens (collateral units) is put in Payload.amount and later reused as the debt REPAY amount, so debt is cleared by the seize amount, not params.repayAmount
++            seizeTokens, // amount = collateral to seize on Chain A (seize hop only)
+             params.storedBorrowIndex,
+-            0,
++            params.repayAmount, // FIX: carry the liquidator's repay amount in the otherwise-unused collateral field
+             params.borrower,
+             lendStorage.crossChainLTokenMap(params.lTokenToSeize, params.srcEid), // Convert to Chain A version before sending
+             msg.sender,
+@@ -372,7 +372,7 @@
+ 
+         _send(
+             srcEid,
+-            payload.amount, // @> reuses seizeTokens as the "repay" amount sent back to Chain B (should be params.repayAmount)
++            payload.collateral, // FIX: send back the repay amount (params.repayAmount), not seizeTokens
+             0,
+             0,
+             payload.sender,
+@@ -408,7 +408,7 @@
+         repayCrossChainBorrowInternal(
+             payload.sender, // The borrower
+             payload.liquidator, // The liquidator (repayer)
+-            payload.amount, // @> Amount to repay — but payload.amount is seizeTokens, not repayFinalAmount
++            payload.amount, // Amount to repay — now params.repayAmount, carried through the seize hop
+             payload.destlToken, // lToken representing the borrowed asset on this chain
+             srcEid // The chain where the collateral (and borrow reference) is tracked
+         );
+@@ -496,7 +496,7 @@
+                 lendStorage.removeUserBorrowedAsset(borrower, _lToken);
+             }
+         } else {
+-            userCrossChainCollaterals[index].principle = borrowedAmount - repayAmountFinal; // @> debt reduced by repayAmountFinal (= seizeTokens), not by params.repayAmount
++            userCrossChainCollaterals[index].principle = borrowedAmount - repayAmountFinal; // debt reduced by repayAmountFinal (= params.repayAmount)
+             userCrossChainCollaterals[index].borrowIndex = currentBorrowIndex;
+             lendStorage.updateCrossChainCollateral(borrower, _token, index, userCrossChainCollaterals[index]);
+         }

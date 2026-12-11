@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop minting IT into the pair when the pair sends IT",
+  "summary": "`_transfer` no longer calls `mintToPoolIfNeeded(amount)` on the buy path (`sender == exchange`). The pair sends IT out of `swap()` before it checks `K`, so any IT minted to it at that moment counted as swap input that the caller could take out as USDT; with no mint, a `swap()` that asks for more than it paid in fails the `K` check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/it-token-hack-analysis-4823ae64c1eb/",
+    "note": "No statement, fix or redeploy from the IT team was found. SolidityScan's analysis names the mint to the pair in transfer() as the cause and recommends blocking the mint when the sender is the pair address; the code change (removing the mintToPoolIfNeeded call from the buy path, line kept as a comment) is ours. The rest of the buy branch (rate tracking, referral unlocks, the 5% owner mint) and the storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1ac5fac863c0a026e029b173f2ae4d33938ab473",
+      "chainId": 56,
+      "contractName": "IntrospectionToken",
+      "files": ["/contracts/bsc/BEP20.sol"]
+    }
+  ],
+  "test": "test/IT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the rigged swap fails Pancake's K check, so the exploit cannot even repay the flash-loan fee; the pair keeps its 15,363 USDT"
+  },
+  "fix": {
+    "contract": "0x7265553986a81c838867aa6b3625aba97b961f00",
+    "line": 475,
+    "title": "Fix: with no IT printed into the pair, the K check fails",
+    "text": "The swap sends out all but 1 wei of the IT reserve and about 3,594 USDT against a 2,000 USDT deposit. On the vulnerable token, the IT minted into the pair during that transfer counted as 152,279 IT of swap input and paid for the extra USDT. The patched token mints nothing into the pair, so the pair's IT balance after the transfer is 1 wei and `balance0Adjusted * balance1Adjusted` is far below `reserve0 * reserve1`: the swap reverts with `Pancake: K`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-loan 2,000 USDT",
+      "text": "run() borrows 2,000 USDT from the PancakeV3 pool exactly as in the vulnerable run, and the callback seeds the CREATE2 `Money` helper that runs the loop."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Deposit 2,000 USDT into the pair",
+      "text": "The first iteration transfers the 2,000 USDT straight into the IT/USDT pair, raising its USDT balance above `reserve1`."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "The rigged swap: all the IT plus ~3,594 USDT",
+      "text": "The exploit still computes its USDT output as if the token will mint the IT top-up into the pair, and calls `swap(reserve0 - 1, amountout - 1, ...)` directly on the pair."
+    },
+    {
+      "contract": "0x1ac5fac863c0a026e029b173f2ae4d33938ab473",
+      "file": "/contracts/bsc/BEP20.sol",
+      "line": 606,
+      "title": "The buy branch runs, but mints nothing into the pair",
+      "text": "The pair's IT transfer still enters the `sender == exchange` branch: the rate is tracked and the owner's 5% is minted, but `mintToPoolIfNeeded` is no longer called, so the pair's IT balance is just what is left after the transfer."
+    },
+    {
+      "contract": "0x7265553986a81c838867aa6b3625aba97b961f00",
+      "line": 475,
+      "title": "Fix: the K check fails",
+      "text": "With 1 wei of IT left and only 2,000 USDT paid in, the pair's constant-product check fails and the swap reverts with `Pancake: K`. `Money` makes this call with a low-level `call`, so the failure is swallowed and the 2,000 USDT stays in `Money`."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The flash loan cannot be repaid",
+      "text": "The callback pulls the 2,000 USDT back from `Money` but owes 2,000 USDT plus the 0.2 USDT fee. The transfer reverts with `BEP20: transfer amount exceeds balance`, the whole transaction rolls back and the pair keeps its 15,363 USDT."
+    }
+  ]
+}

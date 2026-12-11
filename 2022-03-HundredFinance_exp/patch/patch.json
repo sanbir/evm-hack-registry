@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Record the new debt before the borrowed tokens leave the market",
+  "summary": "`borrowFresh()` now writes `accountBorrows[borrower]` and `totalBorrows` before `doTransferOut()`, and `redeemFresh()` writes `totalSupply` and `accountTokens` before its transfer (Checks-Effects-Interactions, as upstream Compound later shipped). When the ERC-677 `onTokenTransfer` hook re-enters another market, the Comptroller already sees the hUSDC debt and rejects the second borrow.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/another-day-another-reentrancy-attack-5cde10bbb2b4",
+    "note": "SlowMist's analysis names the cause: borrowFresh() records the debt only after the borrowed tokens are transferred, and Gnosis bridged tokens call onTokenTransfer on the receiver. No code fix from Hundred Finance itself was found (its GitHub organisation has no protocol repository updated after the incident). The code change is upstream Compound's own CEI reorder of borrowFresh()/redeemFresh() (compound-finance/compound-protocol PR #152, https://github.com/compound-finance/compound-protocol/pull/152, comment: 'Avoid token reentrancy attacks by writing increased borrow before external transfer'), ported to this Solidity 0.5 CErc20Delegate without the rest of that refactor."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfcd8570ad81e6c77b8d252bebeba62ed980bd64d",
+      "chainId": 100,
+      "contractName": "CErc20Delegate",
+      "files": [
+        "CErc20Delegate.sol"
+      ]
+    }
+  ],
+  "test": "test/HundredFinance_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "42994684031588",
+    "label": "hXDAI refuses the re-entrant borrow: 0 XDAI lent (was 1,270,671) and no bad debt. The 42,994,684 USDC still shown is the same in both runs: it is Curve's whole USDC side, bought with the PoC's 79-billion-XDAI test seed, not loot"
+  },
+  "fix": {
+    "contract": "0xfcd8570ad81e6c77b8d252bebeba62ed980bd64d",
+    "file": "CErc20Delegate.sol",
+    "line": 2022,
+    "title": "Fix: the hUSDC debt is recorded before any USDC leaves",
+    "text": "borrowFresh() writes the borrower's new principal and totalBorrows first and only then calls doTransferOut(). The USDC transfer still fires the ERC-677 onTokenTransfer hook on the attacker, but by then the 90% USDC debt is already on the books, so any market the hook re-enters sees it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same attack: post the flash-borrowed USDC as collateral",
+      "text": "Inside the Sushi flash-swap callback the attacker mints hUSDC with all the borrowed USDC, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Borrow 90% of the USDC back",
+      "text": "hUSDC.borrow(90%) passes the Comptroller check, as before: this first borrow is within the collateral's limit."
+    },
+    {
+      "contract": "0xfcd8570ad81e6c77b8d252bebeba62ed980bd64d",
+      "file": "CErc20Delegate.sol",
+      "line": 2022,
+      "title": "Fix: the debt is written first",
+      "text": "accountBorrows and totalBorrows are updated before doTransferOut(). From here on the attacker's hUSDC debt is visible to the Comptroller."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The hook still re-enters hXDAI.borrow()",
+      "text": "The USDC transfer still fires onTokenTransfer, and the hook still calls hXDAI.borrow() for 60% of the flash amount in XDAI (1,270,671 XDAI), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x090a00a2de0ea83def700b5e216f87a5d4f394fe",
+      "line": 1982,
+      "title": "The Comptroller rejects the over-borrow",
+      "text": "borrowAllowed() now counts the hUSDC debt against the same collateral and reports insufficient liquidity. hXDAI returns an error code and sends no XDAI; the exploit does not check the return value and carries on."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Only the PoC's own seed is swapped",
+      "text": "swapXdai() wraps the contract's XDAI balance and sells it on Curve. That balance is now only the PoC's test seed: no borrowed XDAI is added to it."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The flash swap is repaid; hXDAI keeps its XDAI",
+      "text": "The attacker repays Sushi. Its only debt is the normal 90% hUSDC borrow (1,906,006 USDC, no shortfall), and the hXDAI market still holds all its 1,714,513 XDAI."
+    }
+  ]
+}

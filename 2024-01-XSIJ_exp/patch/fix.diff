@@ -1,0 +1,10 @@
+--- a/GGGTOKEN.sol
++++ b/GGGTOKEN.sol
+@@ -720,6 +720,7 @@
+     function autoBurnLiquidityPairTokens() internal returns (bool) {
+         if (removePoolAmount > 0) {
+             _basicTransfer(_uniswapV2Pair, address(0xdead), removePoolAmount);
++            removePoolAmount = 0;
+         }
+         //sync price since this is not in a swap transaction!
+         IUniswapV2Pair pair = IUniswapV2Pair(_uniswapV2Pair);

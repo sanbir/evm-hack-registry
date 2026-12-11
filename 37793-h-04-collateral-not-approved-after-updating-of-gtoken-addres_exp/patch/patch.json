@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revoke the old gToken and approve the new one in updateGToken",
+  "summary": "`updateGToken` now sets the collateral allowance of the old gToken to 0 and approves the new gToken for `type(uint256).max` before storing it, as Gains Network's deployed `TradingStorageUtils.updateGToken` does. The new gToken can pull the 1,000 USDC from the diamond, so the collateral is no longer stuck after a rotation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xe1C452430B52d6B57B2D9BcCEB4B50d8794cdD18#code",
+    "note": "Pashov recommended adding an approve call in TradingStorageUtils.updateGToken; the report lists fixes-review commit 7de3969 of the private GainsNetwork-org/gTrade-contracts repo. The verified GNSTradingStorage facet added to the Arbitrum GNSMultiCollatDiamond (0xFF162c694eAA571f685030649814282eA457f169) on 2024-05-16 shows the shipped fix: updateGToken calls collateral.approve(s.gTokens[index], 0) and collateral.approve(_gToken, type(uint256).max) before s.gTokens[index] = _gToken. The patch applies both calls verbatim (the revoke goes beyond the audit's recommendation). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37793-h-04-collateral-not-approved-after-updating-of-gtoken-addres.sol",
+      "patched": "patch/src/test/37793-h-04-collateral-not-approved-after-updating-of-gtoken-addres.sol"
+    }
+  ],
+  "test": "test/37793-h-04-collateral-not-approved-after-updating-of-gtoken-addres_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "new gToken pulled",
+    "label": "Reverts with new gToken pulled: the new gToken is approved and pulls the 1,000 USDC, so the collateral is no longer stuck"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 73,
+    "title": "Fix: updateGToken approves the new gToken",
+    "text": "Before storing the new address, updateGToken revokes the old gToken's allowance (line 72) and approves the new gToken for type(uint256).max. This is the allowance addCollateral grants and the vulnerable updateGToken never moved."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same run: governance points the collateral at a new gToken",
+      "text": "run() starts as before. The diamond holds 1,000 USDC and the old gToken was approved when the collateral was added."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 72,
+      "title": "The old gToken's allowance is revoked",
+      "text": "The index and zero-address checks pass as before. The diamond now sets the old gToken's allowance to 0, so the retired vault can no longer pull collateral."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 73,
+      "title": "Fix: the new gToken is approved",
+      "text": "collateral.approve(_gToken, type(uint256).max) runs before gTokens[index] is overwritten. The new gToken gets the same allowance addCollateral gave the old one."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The new gToken is asked to pull 1,000 USDC",
+      "text": "pull is the transfer the updated gToken must make, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 40,
+      "title": "pull calls transferFrom on the diamond",
+      "text": "The new gToken asks the collateral token to move 1,000 USDC from the diamond, the same call that reverted on the vulnerable code."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 24,
+      "title": "transferFrom passes the allowance check",
+      "text": "The diamond's allowance for the new gToken is type(uint256).max, so the require succeeds and the 1,000 USDC moves to the new gToken."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The diamond is empty, so the run reverts",
+      "text": "stuck reads the diamond's balance: 0, the 1,000 USDC is now in the new gToken. The run requires the pull to have reverted; it did not, so require(pullReverted) fails with new gToken pulled and the whole run is rolled back."
+    }
+  ]
+}

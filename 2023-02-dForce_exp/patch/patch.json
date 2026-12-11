@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price Curve LP collateral while the Curve pool's reentrancy lock is held",
+  "summary": "Before reading `get_virtual_price()`, dForce's Curve LP aggregator probes the pool's `@nonreentrant('lock')` with a gas-capped STATICCALL to `remove_liquidity(0, [0, 0])` and reverts if the lock is held. A price read from inside Curve's `remove_liquidity` ETH callback, where the virtual price is about 5x too low, now reverts, so the liquidations cannot run.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/dforce-network-rekt",
+    "note": "Post-mortems (rekt.news, BlockSec, SlowMist, PeckShield) name the cause: dForce's oracle read Curve's get_virtual_price() from inside a remove_liquidity callback. dForce's response was operational (it paused the vaults and the attacker returned the funds); no code fix was published, and PriceOracleV2 still points this asset at the same aggregator. The code fix is ours: it applies Curve's published workaround (call a method that takes the pool's nonreentrant lock, e.g. remove_liquidity of 0; https://twitter.com/CurveFinance/status/1614939752507244544, ChainSecurity: https://chainsecurity.com/curve-lp-oracle-manipulation-post-mortem/). dForce's controller reads prices through STATICCALL, where any lock-taking call fails, so the probe tells the two cases apart by gas the way Balancer's VaultReentrancyLib does: with the lock free the static call reaches the lock write and burns all 10,000 gas; with the lock held it reverts at the lock check."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9a0b57024ff206a658e46ffe9f60c7c14cf30b80",
+      "chainId": 42161,
+      "contractName": "LPCurveGaugeAggregatorModel",
+      "files": ["contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol"]
+    }
+  ],
+  "test": "test/dForce_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LPCurve: pool is locked",
+    "label": "Reverts with \"LPCurve: pool is locked\": nothing is liquidated, the victim keeps its collateral, 0 WETH profit"
+  },
+  "fix": {
+    "contract": "0x9a0b57024ff206a658e46ffe9f60c7c14cf30b80",
+    "file": "contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol",
+    "line": 91,
+    "occurrence": 2,
+    "title": "Fix: the LP price read reverts while Curve's remove_liquidity is running",
+    "text": "The aggregator probes the Curve pool's reentrancy lock before it reads get_virtual_price(). remove_liquidity holds that lock while it sends ETH to the attacker, so the price request made from the attacker's fallback() finds the lock taken and reverts with \"LPCurve: pool is locked\" instead of returning the deflated ~314.87 price. The revert unwinds the liquidation, remove_liquidity and the whole flash-loan stack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same attack: stack the flash loans",
+      "text": "run() starts the same 9-deep flash-loan chain (Balancer, Aave V3, Radiant, Uniswap V3, three SushiSwap pairs, Zyberswap, Saddle) as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 330,
+      "title": "Build the Curve LP position",
+      "text": "All borrowed WETH is unwrapped and added to the Curve wstETH/ETH pool, minting a large wstETHCRV balance. The patch does not touch Curve."
+    },
+    {
+      "contract": "0x9a0b57024ff206a658e46ffe9f60c7c14cf30b80",
+      "file": "contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol",
+      "line": 91,
+      "occurrence": 1,
+      "title": "Outside a Curve call the check passes",
+      "text": "The helper Borrower supplies gauge collateral and borrows 2,080,000 USX. dForce prices the collateral, the lock probe finds the pool idle, and the aggregator returns the normal price. Honest borrowing is unaffected."
+    },
+    {
+      "contract": "exploit",
+      "line": 344,
+      "title": "remove_liquidity() sends ETH mid-update",
+      "text": "remove_liquidity() still pays ETH to the attacker before Curve finishes its accounting, firing fallback(). Curve holds its reentrancy lock for this whole window."
+    },
+    {
+      "contract": "exploit",
+      "line": 364,
+      "title": "The callback asks dForce to size the liquidation",
+      "text": "fallback() calls liquidateCalculateSeizeTokens(), which needs the collateral price and reaches the Curve LP aggregator, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x9a0b57024ff206a658e46ffe9f60c7c14cf30b80",
+      "file": "contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol",
+      "line": 91,
+      "occurrence": 2,
+      "title": "Fix: the deflated price is never read",
+      "text": "This time the probe sees the lock held and the aggregator reverts with \"LPCurve: pool is locked\". The revert unwinds every frame: no collateral is seized from the attacker's borrower or the real victim, and the attacker ends with 0 WETH."
+    }
+  ]
+}

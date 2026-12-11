@@ -1,0 +1,26 @@
+--- a/test/33298-tokenbridgebridgetoken-allows-1-way-erc721-bridging-causing.sol
++++ b/test/33298-tokenbridgebridgetoken-allows-1-way-erc721-bridging-causing.sol
+@@ -20,9 +20,23 @@
+     // shaped transferFrom satisfies it, so tokenId is treated as an ERC20 amount.
+     function bridgeToken(address token, uint256 amount, address recipient) external {
+         IERC721Like(token).transferFrom(msg.sender, address(this), amount); // @> VULN: an ERC721 is accepted as an ERC20 bridge asset and becomes one-way.
++        _safeDecimals(token); // FIX: the bridged token's metadata needs decimals(); an ERC721 has none, so the whole call reverts
+         l2Balance[token][recipient] += 1;
+     }
+     function bridgeBack(address, uint256, address) external pure { revert("SafeERC20: low-level call failed"); }
++
++    error DecimalsAreUnknown(address token);
++
++    // FIX (Linea 35c7807): no fallback to 18 decimals; a token without decimals() is rejected.
++    function _safeDecimals(address _token) internal view returns (uint8) {
++        (bool success, bytes memory data) = _token.staticcall(abi.encodeWithSignature("decimals()"));
++
++        if (success && data.length == 32) {
++            return abi.decode(data, (uint8));
++        }
++
++        revert DecimalsAreUnknown(_token);
++    }
+ }
+ 
+ contract Exploit {

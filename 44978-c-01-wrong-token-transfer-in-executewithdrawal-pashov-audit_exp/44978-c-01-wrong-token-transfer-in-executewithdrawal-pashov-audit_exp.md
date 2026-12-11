@@ -76,6 +76,63 @@ The depositor's 1000 DAI is locked. The intended receiver receives neither the s
 
 Transfer `usd` for `withdrawals[receiver][hash].amount`. Do not use the token amount as `call{value}`.
 
+## Fix
+
+**Pay the withdrawal in the deposited USD token, not ETH.** `executeWithdrawal` sends the queued
+amount with `usd.transfer(_receiver, amount)` instead of a `call{value: amount}`, and reverts with
+`CallFailed` if the transfer returns false. The executor check, the execution timestamp, the event,
+the storage layout and the interface are unchanged.
+
+```diff
+     function executeWithdrawal(address _receiver, bytes32 _hash) external {
+         if (msg.sender != strategyExecutor) revert IncorrectStrategyExecutor(msg.sender); // @beat:guard
+-        (bool success, bytes memory returndata) = _receiver.call{value: withdrawals[_receiver][_hash].amount, gas: 10000}(""); // @> VULN: sends ETH instead of the deposited USD token
+-        // FIX: usd.transfer(_receiver, withdrawals[_receiver][_hash].amount);
+-        if (!success) {
+-            if (returndata.length == 0) revert CallFailed(); // @beat:revert
+-            assembly {
+-                revert(add(32, returndata), mload(returndata))
+-            }
+-        }
++        bool success = usd.transfer(_receiver, withdrawals[_receiver][_hash].amount); // FIX: pay out the deposited USD token, not ETH
++        if (!success) revert CallFailed();
+         withdrawals[_receiver][_hash].withdrawalExecutionTime = block.timestamp;
+         emit WithdrawalCompleted(_receiver, _hash);
+     }
+```
+
+**Why it stops the exploit.** The harm is the failed ETH call: the vault holds 1000 DAI and no ETH,
+so `call{value: 1000e18}` fails and `CallFailed` reverts every payout. With the fix the payout is a
+transfer of the DAI the vault holds. The executor's call succeeds, the receiver gets 1000 DAI and the
+vault is left with 0. The run's own check that the withdrawal reverted then fails with
+`withdrawal should revert`, and the run is rolled back. Replaying the same queue and execute calls
+step by step, the receiver ends with 1000 DAI and DepositUSD with none.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: reimplement `executeWithdrawal` to send
+the correct token. The report cites a fixes-review commit (`df7a1d6`) in `Nexus-2023/NativeYield`,
+but that repository is not public, so the code Nexus shipped could not be checked; the patch follows
+the recommendation. It is the same transfer the PoC's `executeWithdrawalFixed` makes, applied to
+`executeWithdrawal` itself, without clearing the stored amount (the original function does not
+clear it either).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol](patch/src/test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol);
+[test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit_patch.sol](test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_executeWithdrawal_locks_dai` (control, original code) | PASS: withdrawal reverts, 1000 DAI locked in DepositUSD, receiver 0 DAI, vault 0 ETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdrawal should revert`; replaying queue + execute pays the receiver 1000 DAI, vault 0 DAI, no ETH moved, execution time recorded |
+| `test_patched_executorPaysQueuedWithdrawalsInUsd` (functionality) | PASS: a non-executor caller reverts with `IncorrectStrategyExecutor`; two queued withdrawals pay 600 and 400 DAI to their receivers, record the execution time and emit `WithdrawalCompleted` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the `usd.transfer` that now pays the receiver.
+
 ## How to reproduce
 
 ```bash

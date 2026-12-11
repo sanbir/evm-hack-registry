@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the protocol's seize share to its reserve during the liquidation",
+  "summary": "`CoreRouter` stores a `protocolReserve` (its deployer, i.e. governance) and `liquidateSeizeUpdate` now transfers the 2.8% `currentReward` there right after booking it in `protocolReward`. The share no longer sits in the router with no account that can redeem it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/184",
+    "note": "The issue recommends adding the accrued share to a reserve mechanism or making it usable by governance. LEND confirmed it (Will Fix) and Sherlock lists fix commit tenfinance/Lend-V2@3b9fd73, but that repository is private (GitHub returns 404), so the shipped code could not be checked. The patch implements the reserve option: the share is paid to the reserve as it is seized, as Aave V3 pays its liquidation protocol fee to the treasury inside the liquidation. The model has no admin role, so the reserve is the router's deployer; in this PoC the Exploit contract deploys the whole protocol, so in the replay the Exploit contract is that reserve. protocolReward is kept as the running total of the share paid out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58371-h-2-protocol-rewards-tokens-permanently-stuck-sherlock-lend.sol",
+      "patched": "patch/src/test/58371-h-2-protocol-rewards-tokens-permanently-stuck-sherlock-lend.sol"
+    }
+  ],
+  "test": "test/58371-h-2-protocol-rewards-tokens-permanently-stuck-sherlock-lend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck",
+    "label": "Reverts with stuck: the 28 COL share was paid to the protocol reserve, so the run's check that 28 COL is still stranded in the router fails"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 101,
+    "title": "Fix: the 2.8% share is paid to the protocol reserve",
+    "text": "Right after adding the 28 COL to protocolReward, liquidateSeizeUpdate transfers those 28 COL from the router to protocolReserve, the router's deployer. In the vulnerable code this line did not exist and the 28 COL stayed in the router with no account that redeem could pay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same run: the router holds the borrower's 1000 COL",
+      "text": "run() starts exactly as before: 1000 COL is minted to CoreRouter and the borrower is credited 1000 of totalInvestment."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The liquidator seizes the whole position",
+      "text": "liquidate forwards into liquidateSeizeUpdate. The lendtroller returns 1000 seize tokens, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 100,
+      "title": "28 COL is booked as the protocol's share (unchanged)",
+      "text": "2.8e16 times 1000e18 is 28e18. It is added to protocolReward and kept out of the liquidator's credit, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 101,
+      "title": "Fix: the 28 COL leaves the router for the reserve",
+      "text": "The new transfer sends the 28 COL to protocolReserve. Here that is the Exploit contract, because it deployed the router. The router now holds 972 COL, all owed to the liquidator."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The liquidator redeems its 972 COL",
+      "text": "redeem pays the 972 COL of totalInvestment. The router's balance drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Nothing is stranded, so the run reverts",
+      "text": "The run checks that 28 COL is still stuck in the router. The router holds 0, so require(..., \"stuck\") fails and the whole run reverts."
+    }
+  ]
+}

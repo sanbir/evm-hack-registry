@@ -1,0 +1,13 @@
+--- a/test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol
++++ b/test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol
+@@ -67,8 +67,8 @@
+         // InvariantLib: the over-close revert applies only when invalidation != 0.
+         if (invalidation[user] != 0 && amount > 0) revert("MarketOverCloseError");
+         int256 collateral = collateralOf[user];
+-        // @> VULN: pendingFee is not subtracted from collateral, so a guaranteed intent can withdraw the entire deposit
+-        require(collateral >= int256(amount), "MarketInsufficientMarginError");
++        // FIX: check against effective collateral, i.e. collateral minus the pending intent fee
++        require(collateral - int256(pendingFee[user]) >= int256(amount), "MarketInsufficientMarginError");
+         collateralOf[user] = collateral - int256(amount);
+         require(token.transfer(user, amount), "pay");
+     }

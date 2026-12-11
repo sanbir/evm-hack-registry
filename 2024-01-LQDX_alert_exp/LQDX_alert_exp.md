@@ -353,6 +353,63 @@ extract the value via sandwich/MEV.
 
 ---
 
+## Fix
+
+**Let only the account itself or an operator call `deposit()` and `withdraw()`.** Both functions
+now start with `require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: FORBIDDEN")`,
+so a caller can no longer name someone else as the `account` whose approval is spent. Nothing else
+changes: no storage layout change, no interface change. This is the fix LiquidX shipped in its
+redeployed Zap ([0xdc7667…26e1](https://etherscan.io/address/0xdc7667072c70c2ba4c5e806a2af26002ac6426e1#code)).
+
+```diff
+   function deposit(address account, address token, address tokenM, swapPath calldata path, address token0, address token1, uint256[3] calldata amount, uint256 basketId) public payable returns(uint256) {
++    require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: FORBIDDEN");
+     address pair = ILiquidXv2Factory(factory).getPair(token0, token1);
+     require(pair != address(0), "LiquidXv2Zap: no pair");
+ 
+   function withdraw(address account, address token0, address token1, uint256 amount, address tokenOut, uint256 basketId, address tokenM, swapPath calldata wpath, uint256[3] memory amountMin) public returns(uint256) {
++    require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: FORBIDDEN");
+     address pair = ILiquidXv2Factory(factory).getPair(token0, token1);
+     require(pair != address(0), "LiquidXv2Zap: no pair");
+```
+
+**Why it stops the exploit.** The attack is one call, `deposit(victim, WETH, …, [10 WETH, 0, 0], 0)`
+sent by `0x…0bad`. In the patched Zap its first statement compares `account` (the victim) with
+`msg.sender` (the attacker), finds no operator flag for the attacker and reverts with
+`LiquidXv2Zap: FORBIDDEN`. `safeTransferFrom(account, …)` never runs: the victim keeps its 10 WETH
+and its full 10 WETH allowance, and the WETH/LQDX pool stays at 4.874210 WETH. The `withdraw()` line
+closes the same hole on the LP side, where the `basketId == 0` branch pulled LP tokens from an
+arbitrary `account`.
+
+**Provenance.** LiquidX redeployed `LiquidXv2Zap` on 10 Jan 2024 (block 18,975,752), from the same
+deployer as the vulnerable Zap. Its verified source differs from the vulnerable one by exactly these
+two `require` lines plus one comment line, which is left out here. Compiled with the vulnerable
+contract's settings (0.8.19, optimizer 200 runs), the patched runtime matches the redeployed Zap's
+on-chain runtime byte for byte apart from the metadata hash. Remediation item 1 above proposed the same
+check for `deposit()` only (with the existing `"no access"` message); the shipped fix uses a new message
+and also guards `withdraw()`.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/LiquidXv2Zap.sol](patch/src/contracts/LiquidXv2Zap.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live Zap at the
+fork block ([patch/runtime/](patch/runtime/0x364f17a23ae4350319b7491224d10df5796190bc.hex)).
+[test/LQDX_alert_patch.sol](test/LQDX_alert_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-LQDX_alert_exp --match-path test/LQDX_alert_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_approvalSpentWithoutConsent` (control, original code) | PASS: victim WETH 10 → 0, allowance 10 → 0, pool WETH 4.874210 → 14.874210 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LiquidXv2Zap: FORBIDDEN`; victim keeps 10 WETH and the 10 WETH allowance, pool reserves unchanged, no LP forced on the victim |
+| `test_patched_selfDepositAndWithdrawStillWork` (functionality) | PASS: the victim zaps its own 10 WETH into 319.599 LP (plus 21,390.96 LQDX refund); the attacker's `withdraw(victim, …)` of that LP reverts; the victim's own `withdraw` redeems it for 8.302844 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" jumps to the new `require` on line 398,
+where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

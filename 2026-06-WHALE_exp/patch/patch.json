@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never stage the pair itself as the LP source",
+  "summary": "`_stagePending()` now returns before writing the stage when the WHALE transfer comes from the pair (`pair.skim(pair)`), as WHALE's bootstrap path already does. The pair can no longer be credited hashrate for someone else's LP mint, so its never-synced reward index cannot pay out the whole mining accumulator.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem with a fix and no patched WHALE redeploy was found (the only analysis is the audit_911 X post, which is not readable without login; web searches found nothing else). In the vulnerable run, pair.skim(pair) moves WHALE from the pair to the pair, which stages `lastTransfer = pair`; the next settle credits the pair 10,434,499 hWHALE. WHALE's Layer 8 never harvests for the pair (\"pair holds no hashrate by construction\"), so the pair's hashrate userIndex was never synced and its first harvest pays hashrate x the whole static accumulator: 293,639 WHALE minted into the pair. The fix applies the `from != pair` rule that WHALE's bootstrap staging (Layer 3) already enforces to the Layer 8c stage. The documented spot-reserve valuation in notifyCredit() is left as is: on its own it gives no same-block payout."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xabc79b7c5a0f1fe0ac55fcb7e659d5817e530123",
+      "chainId": 56,
+      "contractName": "WHALE",
+      "files": ["src/WHALE.sol"]
+    }
+  ],
+  "test": "test/WHALE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with transferFrom reverted: the pair is never credited hashrate, no WHALE is minted, and the attacker is 7,867 USDT short of repaying Moolah. The pair keeps its 3,496 USDT"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 207,
+    "title": "Fix: the pair's skim to itself no longer stages the pair",
+    "text": "`pair.skim(pair)` sends the pair's excess WHALE from the pair to the pair. On the original WHALE this ran `_stagePending()` with `from == pair` and set `lastTransfer = pair`, so the next settle credited the pair with the hashrate of the attacker's LP mint. The patched `_stagePending()` returns before writing anything when `from == pair` (the new guard is marked in the WHALE source; \"View the fix\" shows it). `lastTransfer` stays the attacker's contract from the WHALE transfer on line 202."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same attack: flash-loan 7,772,960 USDT from Moolah",
+      "text": "The exploit borrows the same 7,772,960 USDT from Moolah and takes the Infinity Vault's 34,075,340 USDT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "The 15,000,000 USDT buy still inflates the reserve",
+      "text": "The big buy pushes the pair's USDT reserve to about 15,005,778 USDT. The patch does not touch swaps."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Fix: skimming to the pair no longer stages the pair",
+      "text": "`pair.skim(pair)` moves WHALE from the pair to the pair. The patched `_stagePending()` returns early for `from == pair`, so the pair is not recorded as the LP source. The stage still names the attacker's contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Settle credits the attacker's contract, not the pair",
+      "text": "The zero-value WHALE transfer settles the LP mint. `notifyCredit()` now credits the attacker's contract with the 10,434,499 hWHALE. That contract's reward index is up to date, so this hashrate earns nothing in the same block."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Harvesting the pair mints nothing",
+      "text": "The pair holds no hashrate, so the forced harvest mints no WHALE into it. In the vulnerable run this call minted 293,639 WHALE into the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "The final swap only returns the attacker's own USDT",
+      "text": "With only about 890 WHALE to sell, the swap pays out 20,621,583 USDT, 11,328 USDT less than in the vulnerable run. The Infinity Vault is repaid next; Moolah's pull of 7,772,960 USDT then fails 7,867 USDT short and the whole transaction reverts."
+    }
+  ]
+}

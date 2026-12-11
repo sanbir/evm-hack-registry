@@ -82,6 +82,64 @@ The depositor is paid 1000 of the 2000 the index says they are owed. 1000 crvUSD
 
 Pass `amountScaled` to the underlying transfer, and burn the scaled RToken amount the interest model expects. Drop the unused `amountScaled` local only if the transfer uses it. `RTokenFixed` pays `amountScaled`.
 
+## Fix
+
+**Pay the index-scaled amount when RToken is burned.** `burn` already computes
+`amountScaled = rayMul(amount, index)`; the patch sends that value to the receiver and returns
+it as the underlying paid, instead of the unscaled `amount`. The RToken burned is still `amount`
+(the balance is in deposit units). Storage layout and the external interface are unchanged.
+
+```diff
+         userIndex[from] = index;
+         _burn(from, amount);
+         if (receiverOfUnderlying != address(this)) {
+-            // @> VULN: the underlying paid is `amount`, not `amountScaled`, so accrued interest is not transferred
+-            asset.transfer(receiverOfUnderlying, amount);
++            // FIX: pay the index-scaled amount, so the depositor receives principal plus accrued interest
++            asset.transfer(receiverOfUnderlying, amountScaled);
+         }
+-        return (amount, totalSupply, amount);
++        return (amount, totalSupply, amountScaled);
+     }
+```
+
+**Why it stops the exploit.** The bug is the payout: at index `2e27` the burn of 1000 RToken
+owes 2000 crvUSD but sent 1000. With the fix the same burn sends 2000, the depositor holds
+2000 crvUSD and RToken's balance is 0. The PoC's `run()` requires 1000 to stay stuck in RToken,
+so `require(stuck == DEPOSIT)` now reverts with `interest stuck` and the run is rolled back.
+Repeating the same burn call afterwards pays the depositor the full 2000.
+
+**Provenance.** The finding recommends using the computed `amountScaled` instead of discarding
+it, and literally says to pass it to `_burn`. In this model the RToken balance holds deposit
+units and the index is the growth factor, so burning `amountScaled` (2000) from a 1000 balance
+would underflow; the scaled value belongs in the payout. The patch burns `amount` and pays
+`amountScaled`, the same behaviour as the PoC's own `RTokenFixed`. The finding links no fix
+commit. RAAC's later code
+([GuardianOrg/RAAC-Core-Contracts-Bounty-Contest](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/main/contracts/core/tokens/RToken.sol),
+a snapshot of `gundam-foundation/contracts`) redesigned `RToken` instead: it mints each user's
+accrued interest as RToken (`_mintUserInterest`) before burning an amount denominated in the
+underlying. That redesign changes the mint and index bookkeeping and does not map onto this
+PoC's two-argument `mint`, so the patch follows the recommendation's intent.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol](patch/src/test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol);
+[test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index_patch.sol](test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_burn_pays_principal_and_strands_interest` (control, original code) | PASS: scaled 2000, paid 1000, 1000 crvUSD left in RToken |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `interest stuck`; the same burn then pays 2000 crvUSD and leaves RToken with 0 |
+| `test_patched_partialBurnsPayPrincipalPlusInterest` (functionality) | PASS: 400 RToken at index 1.5e27 pays 600, the capped remaining 600 pays 900, index 1e27 pays 1:1, a zero burn is a no-op |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed RToken. "Go to the fix" stops on the transfer that now pays
+`amountScaled`.
+
 ## How to reproduce
 
 ```bash

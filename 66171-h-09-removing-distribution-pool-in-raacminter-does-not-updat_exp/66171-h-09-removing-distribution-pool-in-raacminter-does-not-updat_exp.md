@@ -79,6 +79,56 @@ flowchart TD
 
 Depositors of the surviving pool receive half of a mint that should have been entirely theirs. The other half is not distributed to any pool. Repeating the removal against a larger set leaves a matching fraction of every later mint undistributed.
 
+## Fix
+
+**Subtract the pool's weight from totalWeight before deleting poolInfo.** In
+`removeDistributionPool` the `totalWeight` update now runs first and `delete poolInfo[pool]` runs
+after it. That is the only change: the storage layout, the interface and the `fixedMode` control
+branch are as before.
+
+```diff
+         } else {
+-            delete poolInfo[pool]; // @> VULN: weight is cleared before it is subtracted from totalWeight
+-            totalWeight = totalWeight - poolInfo[pool].weight;
++            totalWeight = totalWeight - poolInfo[pool].weight; // FIX: subtract the live weight before the delete
++            delete poolInfo[pool];
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm is the stale denominator: after B is removed, `totalWeight`
+stays 100 and a 100 RAAC mint pays A only 50. With the fix the subtraction reads B's weight of 50
+while it is still stored, so `totalWeight` drops to 50. The run's check that the total stayed 100
+(`require(minter.totalWeight() == 100, "weight stayed 100")`) reverts and the whole run is rolled
+back. Replaying the same removal and the same 100 RAAC mint on the patched code pays pool A all
+100 RAAC, pool B nothing, and leaves 0 in the minter (`paid` is 100).
+
+**Provenance.** Pashov Audit Group's recommendation for H-09: move `delete poolInfo[pool]` below
+the `totalWeight` update. We found no public fix commit for this finding: the later public RAAC
+repository (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) carries the minter's tests and docs but
+not its source, and the report linked under Sources is no longer on the master branch of
+pashov/audits. The review also notes that the removed pool stays in `distributionPools`; that
+only costs a skipped loop iteration and is not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol](patch/src/test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol);
+[test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat_patch.sol](test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_removed_weight_stays_in_total` (control, original code) | PASS: `totalWeight` stays 100, A is paid 50 RAAC, 50 RAAC stays in the minter |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `weight stayed 100`; replayed removal brings `totalWeight` to 50 and the 100 RAAC mint pays A 100, minter keeps 0 |
+| `test_patched_removeKeepsWeightsConsistent` (functionality) | PASS: pools 50/30/20, removing the 30 leaves 70; a 70 RAAC mint pays 50 and 20 with nothing left; removing the rest gives 0; the `updater` and `PoolDoesNotExist` checks still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed minter. "Go to the fix" stops on the subtraction that now runs before
+the delete.
+
 ## How to reproduce
 
 ```bash

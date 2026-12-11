@@ -1,0 +1,78 @@
+--- a/ExchangeIssuance.sol
++++ b/ExchangeIssuance.sol
+@@ -1904,12 +1904,12 @@
+         ) = _getSetIssueAmountForETH(_setToken, components, _totalEthAmount);
+         
+         require(setIssueAmount > _minSetReceive, "ExchangeIssuance: INSUFFICIENT_OUTPUT_AMOUNT");
+-        
++        uint256[] memory quotedAmounts = _getQuotedComponentAmounts(_setToken, components, setIssueAmount); // FIX: freeze the quote
+         for (uint256 i = 0; i < components.length; i++) {
+             _swapExactTokensForTokens(exchanges[i], WETH, components[i], amountEthIn[i]);
+         }
+         
+-        basicIssuanceModule.issue(_setToken, setIssueAmount, msg.sender);
++        _issueWithQuotedAmounts(_setToken, components, setIssueAmount, quotedAmounts); // FIX: pull no more than quoted
+         return setIssueAmount;
+     }
+     
+@@ -1941,7 +1941,7 @@
+             uint256 amountEth = _swapTokensForExactTokens(exchanges[i], WETH, components[i], amountComponents[i]);
+             totalEth = totalEth.add(amountEth);
+         }
+-        basicIssuanceModule.issue(_setToken, _amountSetToken, msg.sender);
++        _issueWithQuotedAmounts(_setToken, components, _amountSetToken, amountComponents); // FIX: pull no more than quoted
+         return totalEth;
+     }
+     
+@@ -2274,5 +2274,51 @@
+      function _getRouter(Exchange _exchange) internal view returns(IUniswapV2Router02) {
+          return (_exchange == Exchange.Uniswap) ? uniRouter : sushiRouter;
+      }
++
++    /**
++     * FIX: Returns the component amounts BasicIssuanceModule pulls to issue _quantity at the SetToken's current units.
++     * Called before any swap, so it records the units the quote was based on.
++     */
++    function _getQuotedComponentAmounts(ISetToken _setToken, address[] memory _components, uint256 _quantity)
++        internal
++        view
++        returns (uint256[] memory amounts)
++    {
++        amounts = new uint256[](_components.length);
++        for (uint256 i = 0; i < _components.length; i++) {
++            amounts[i] = uint256(_setToken.getDefaultPositionRealUnit(_components[i])).preciseMulCeil(_quantity);
++        }
++    }
++
++    /**
++     * FIX: Issues through BasicIssuanceModule, then reverts if the SetToken changed after the quote (e.g. in a
++     * manager pre-issue hook): the issue may pull only the quoted components and at most the quoted amounts,
++     * never this contract's other balances.
++     */
++    function _issueWithQuotedAmounts(
++        ISetToken _setToken,
++        address[] memory _components,
++        uint256 _quantity,
++        uint256[] memory _quotedAmounts
++    )
++        internal
++    {
++        uint256[] memory balancesBefore = new uint256[](_components.length);
++        for (uint256 i = 0; i < _components.length; i++) {
++            balancesBefore[i] = IERC20(_components[i]).balanceOf(address(this));
++        }
++
++        basicIssuanceModule.issue(_setToken, _quantity, msg.sender);
++
++        address[] memory componentsAfter = _setToken.getComponents();
++        require(componentsAfter.length == _components.length, "ExchangeIssuance: SET_CHANGED_DURING_ISSUE");
++        for (uint256 i = 0; i < _components.length; i++) {
++            require(componentsAfter[i] == _components[i], "ExchangeIssuance: SET_CHANGED_DURING_ISSUE");
++            require(
++                IERC20(_components[i]).balanceOf(address(this)).add(_quotedAmounts[i]) >= balancesBefore[i],
++                "ExchangeIssuance: SET_CHANGED_DURING_ISSUE"
++            );
++        }
++    }
+     
+ }

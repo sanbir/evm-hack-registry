@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the gauge's votingReward when it is initialized",
+  "summary": "The `Gauge` constructor now assigns `votingReward`, so `forwardFees` no longer calls the zero address: the voting reward pulls the 1000 of pair fees and pays them to the depositor, and the gauge clears `held` instead of also booking the fees as claimable from its own balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group H-01 recommends setting votingReward on Gauge initialization. The report lists a fixes-review commit (Kittenswap/contracts 83798b6) but that repository is private and the report has no per-finding fix log, so the shipped change could not be checked. In KittenSwap the Voter/factory hands the gauge its VotingReward at initialization; in this reduction the Exploit deploys the gauge with only the token and is also the depositor, so the patched constructor creates the gauge's Reward (paying its deployer) itself. That keeps the Exploit, the gauge's address and the storage layout unchanged. The second change (held = 0 instead of notified = claimed0) keeps the model consistent once the notification succeeds: the Reward has already moved the fees out, as in the PoC's own GaugeFixed, so the gauge must not try to pay them a second time from its empty balance."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58068-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol",
+      "patched": "patch/src/test/58068-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol"
+    }
+  ],
+  "test": "test/58068-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward was set",
+    "label": "Reverts with reward was set: the notification succeeded and paid the 1000 to the depositor, so run()'s check that votingReward is unset fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: the fee notification reaches a real voting reward",
+    "text": "votingReward was assigned in the constructor, so notifyRewardAmount calls the gauge's Reward instead of the zero address. The Reward pulls the 1000 the gauge just approved and transfers it to the depositor. The call no longer reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: pull 1000 of pair fees into the gauge",
+      "text": "run() starts as before. pullFees mints 1000 into the gauge and stores it in held."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Forward the fees to the voting reward",
+      "text": "forwardFees approves votingReward for 1000 and notifies it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: notifyRewardAmount reaches the Reward",
+      "text": "votingReward was set at construction. The Reward pulls the 1000 from the gauge and pays it to the depositor, so the call succeeds. The gauge then clears held instead of booking the fees as claimable from itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Depositor claim: already paid",
+      "text": "claim returns 0 because the fees were not booked in the gauge a second time. The depositor received the 1000 from the voting reward one step earlier."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Nothing is left in the gauge",
+      "text": "The gauge's fee balance is 0. In the vulnerable run it was still 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "votingReward is set, so the run reverts",
+      "text": "run() requires votingReward to be the zero address. It is not, so the require fails with reward was set and the run is rolled back. The depositor had been paid the 1000."
+    }
+  ]
+}

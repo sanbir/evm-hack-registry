@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rebuild a reused same-block checkpoint from a snapshot of the old list",
+  "summary": "`_moveAllDelegates` now copies the old tokenId list into memory and clears the checkpoint it writes before rebuilding it, and sets `numCheckpoints` to the written index + 1. A second move in the same block reuses the checkpoint without copying the list onto itself, so it no longer grows without bound and runs out of gas.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov H-04 recommends adjusting _moveAllDelegates/_moveTokenDelegates to account for the operation being performed in the same block, without sample code. The report lists a fixes commit (Kittenswap/contracts bb528db) but that repository is not public, so the shipped code could not be checked. Velodrome v1, the fork parent, has the same code, and Velodrome v2 replaced token-list delegation, so there is no public upstream fix to adopt. The patch implements the recommendation: the old list is read from a memory snapshot, the written checkpoint is cleared before it is rebuilt (so a reused same-block checkpoint ends up as old-minus-owner's ids on the source and old-plus-owner's ids on the destination, each id once), and numCheckpoints counts written checkpoints instead of being incremented on every move. This covers all three effects the finding lists (growing checkpoint count, id not removed from the source, duplicates on the destination). Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58155-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol",
+      "patched": "patch/src/test/58155-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol"
+    }
+  ],
+  "test": "test/58155-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second same-block delegation did NOT revert (no DoS)",
+    "label": "Reverts with second same-block delegation did NOT revert (no DoS): both delegations apply (2 votes, one checkpoint), so the run is rolled back and nothing is recorded at the harm probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 133,
+    "occurrence": 4,
+    "title": "Fix: the reused checkpoint is cleared before it is rebuilt",
+    "text": "The second delegation still lands in the checkpoint the first one wrote this block. The old list [1] is now a memory snapshot, and this line empties the stored list before the copy loop below writes 1 once, then token 2. The list becomes [1, 2] instead of growing until gas runs out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Same attack: run() starts",
+      "text": "run() is unchanged: delegate token 1 (DELEGATOR_A) to the delegatee, then token 2 (DELEGATOR_B) to the same delegatee in the same block, with a 12M gas cap on the second call."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "First delegation (unchanged)",
+      "text": "The first move opens a checkpoint stamped with this block and stores token 1. Votes: 1."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 133,
+      "occurrence": 4,
+      "title": "Fix: the reused checkpoint is cleared",
+      "text": "The second move still resolves to the checkpoint written this block. dstRepOld is a memory copy of its list ([1]), and the stored list is emptied here."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 140,
+      "occurrence": 3,
+      "title": "The loop bound no longer grows",
+      "text": "The copy loop is bounded by the snapshot's length, 1, not by the storage array it is pushing to."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 142,
+      "occurrence": 2,
+      "title": "Token 1 is copied once",
+      "text": "The old id goes back into the cleared list exactly once."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 147,
+      "occurrence": 2,
+      "title": "Token 2 is added; the call returns",
+      "text": "DELEGATOR_B's token 2 is appended: the list is [1, 2], 2 votes, still one checkpoint. The call succeeds, so run()'s own require(secondMoveReverted) then reverts and everything is rolled back."
+    }
+  ]
+}

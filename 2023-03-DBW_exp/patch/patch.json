@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle pending static income before pledge_lp() raises the pledged LP",
+  "summary": "`pledge_lp()` now calls `_staticIncome_(msg.sender)` before it adds the new LP, as `transfer()` already does for a recipient. That pays out what the old balance earned and restarts the caller's clock (`_staticsTime`), so newly pledged LP earns only from the moment it is pledged instead of for all the time since the caller's last checkpoint.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BeosinAlert/status/1639655134232969216",
+    "note": "Beosin's analysis (quoted in the DeFiHackLabs PoC) names the cause: dividends are paid on the LP the user holds now, ignoring what was already paid out before the LP changed hands. No fix commit or verified fixed source exists: the DBW proxy was later upgraded to implementation 0x68e58d3b610a511afb7795a5f9114a13a1e6bf53, but it is unverified on BscScan (checked with the Etherscan V2 API). The code fix is ours: a settle-before-balance-change checkpoint, the same pattern DBW's own transfer()/transferFrom() use. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629",
+      "chainId": 56,
+      "contractName": "DBW",
+      "files": ["DBW.sol"]
+    }
+  ],
+  "test": "test/DBW_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_LIQUIDITY_MINTED",
+    "label": "Reverts with Pancake: INSUFFICIENT_LIQUIDITY_MINTED: the first clone is paid 0 DBW, so the attack has nothing to donate and the whole flash-loan transaction unwinds; the dividend reserve keeps its DBW"
+  },
+  "fix": {
+    "contract": "0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629",
+    "file": "DBW.sol",
+    "line": 321,
+    "title": "Fix: settle and restart the clock before the LP is added",
+    "text": "pledge_lp() first runs _staticIncome_(msg.sender). The clone holds no pledged LP yet, so it is paid nothing, and _staticsTime[clone] is set to the current time. The 2 days that had passed since the clone's old checkpoint are settled at the old (zero) balance and can no longer be paid at the huge balance about to be pledged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same attack: nested flash loans",
+      "text": "run() borrows all of DODO pool #1's USDT and nests pools #2-#4 and a PancakeSwap flash swap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Buy DBW and add DBW/USDT liquidity",
+      "text": "hook() swaps 800,000 USDT into DBW and adds the rest as liquidity, giving the attacker a large LP position. The patched DBW does not change any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "occurrence": 1,
+      "title": "Hand all LP to the first clone",
+      "text": "The whole LP balance goes to CREATE2 clone #0, whose checkpoint _staticsTime is 2 days old. Its constructor runs claimRewardImpl.exploit(): pledge_lp(all LP), getStaticIncome(), redemption_lp(all LP)."
+    },
+    {
+      "contract": "0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629",
+      "file": "DBW.sol",
+      "line": 321,
+      "occurrence": 1,
+      "title": "Fix: pledge_lp() settles first",
+      "text": "Before any LP is added, _staticIncome_(clone) pays what the clone's current balance earned over the last 2 days: nothing, because it had no pledged LP. Its clock restarts now."
+    },
+    {
+      "contract": "0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629",
+      "file": "DBW.sol",
+      "line": 269,
+      "occurrence": 1,
+      "title": "The claim finds 0 seconds of pledging",
+      "text": "getStaticIncome() now sees elapsed = 0 for the freshly pledged LP, so staticIncome() returns 0 and no DBW leaves the dividend reserve."
+    },
+    {
+      "contract": "0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629",
+      "file": "DBW.sol",
+      "line": 383,
+      "occurrence": 1,
+      "title": "The clone redeems its LP with no reward",
+      "text": "redemption_lp() returns the LP to the clone, which hands it back to the attacker. It has 0 DBW to donate to the pair."
+    },
+    {
+      "contract": "0x69d415fbdcd962d96257056f7fe382e432a3b540",
+      "file": "PancakePair.sol",
+      "line": 418,
+      "occurrence": 2,
+      "title": "The loop's first mint reverts",
+      "text": "With no reward DBW donated, the computed USDT top-up is 0 and Pair.mint() mints 0 liquidity: Pancake: INSUFFICIENT_LIQUIDITY_MINTED. The whole transaction unwinds, the attacker keeps nothing and the reserve keeps its DBW."
+    }
+  ]
+}

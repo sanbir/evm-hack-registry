@@ -358,6 +358,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let only the token owner call `swapAndLiquifyStepv1()`.** The function now starts with
+`require(_tokenOwner == msg.sender)`, the same check the contracts already use in `rescueToken()`.
+The change is made in both MBC and ZZSH and is the only change: no storage layout change, no
+interface change, and transfers, fees and the automatic `swapAndLiquify()` path are untouched.
+
+```diff
+     function swapAndLiquifyStepv1() public {
++        require(_tokenOwner == msg.sender); // FIX: only the token owner may add the fee balances as liquidity
+         uint256 ethBalance = ETH.balanceOf(address(this));
+         uint256 tokenBalance = balanceOf(address(this));
+         addLiquidityUsdt(tokenBalance, ethBalance);
+```
+
+(ZZSH gets the same line; its variable is named `USDT` instead of `ETH`.)
+
+**Why it stops the exploit.** The attack only pays because the attacker chooses *when* the token
+adds its own 8,910.12 USDT to the pair: right after its own 150,000 USDT buy has pushed the price
+up, so the token's USDT goes in at the manipulated price and the attacker sells into the deeper
+reserve. With the fix the exploit contract is not `_tokenOwner`, so its `swapAndLiquifyStepv1()`
+call reverts. The revert propagates through the DODO flash-loan callback and unwinds the whole
+transaction: the attacker gains 0 USDT, the MBC contract keeps its 8,910.12 USDT and the MBC/USDT
+pair keeps its 10,976.75 USDT. The ZZSH leg is closed the same way.
+
+**Provenance.** The incident analyses ([Ancilia](https://twitter.com/AnciliaInc/status/1597742575623888896),
+[CertiK Alert](https://twitter.com/CertiKAlert/status/1597639717096460288),
+[DeFiHackAnalysis 221129_MBC](https://autosaida.github.io/DeFiHackAnalysis/2022/221129_MBC)) name the
+cause: `swapAndLiquifyStepv1()` is public with no access control. No fix commit or fixed redeploy of
+MBC or ZZSH was found, so the code fix is ours. The Remediation above suggests `onlyOwner`, but at
+the exploit block the `Ownable` owner of both tokens was already `0x…dEaD` (read from a BSC archive
+node), so `onlyOwner` would disable the function for everyone. The patch uses the contracts' other
+privileged account, `_tokenOwner`, which receives the LP from this very function and is checked the
+same way in `rescueToken()`. `swapAndLiquify()` and `swapTokensForOther()` are also public in both
+tokens; the exploit does not use them and they are left unchanged.
+
+**Verified with Foundry.** The patched sources ([patch/src/MBC.sol](patch/src/MBC.sol),
+[patch/src/ZZSH.sol](patch/src/ZZSH.sol)) are compiled with the on-chain contracts' exact compiler
+settings and etched over the live tokens at the fork block ([patch/runtime/](patch/runtime/)).
+[test/MBC_ZZSH_patch.sol](test/MBC_ZZSH_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-MBC_ZZSH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackProfits` (control, original code) | PASS: attacker ends with 5,930.68 USDT, flash loan repaid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the token-owner check; attacker 0 USDT, DODO, both pairs and both tokens' USDT balances unchanged |
+| `test_patched_zzshOutsiderCallReverts` (ZZSH fix) | PASS: an outsider's call to ZZSH's `swapAndLiquifyStepv1()` reverts |
+| `test_patched_tokenOwnerCanStillAddFeeLiquidity` (function still works) | PASS: called by `_tokenOwner` it still adds the fee balances at the fair price (2.16 USDT into the MBC pair, 13.21 USDT into the ZZSH pair) and mints the LP to `_tokenOwner` |
+| `test_patched_buyStillWorks` (trading still works) | PASS: a user buys 956.09 MBC for 1,000 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed tokens. "Go to the fix" stops on the new `require` in MBC's
+`swapAndLiquifyStepv1()`, where the attack now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

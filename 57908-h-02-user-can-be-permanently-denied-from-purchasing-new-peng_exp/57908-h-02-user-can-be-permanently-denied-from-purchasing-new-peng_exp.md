@@ -87,6 +87,57 @@ The player holds 100 PENG that the purchase would have spent. They have one livi
 
 Compare the alive-penguin count with `maxAlivePenguins`, not the length of the historical owned array.
 
+## Fix
+
+**Compare the purchase cap with the alive count, not the owned array.** `checkCanGetExtraPenguin`
+reads `aliveCount[owner]`, this model's count of living penguins, instead of `owned[owner].length`.
+That is the only change: the storage layout, the interface and the owned array itself are as before.
+
+```diff
+     modifier checkCanGetExtraPenguin(address owner) {
+-        uint256[] memory penguinIds = owned[owner];
+-        uint256 penguinCount = penguinIds.length;
+-        // @> VULN: playerOwnedPenguins keeps dead penguins, so the alive cap counts them too
++        // FIX: the cap counts living penguins (alivePenguins[owner].length() in the real code).
++        uint256 penguinCount = aliveCount[owner];
++        // owned[owner] keeps dead penguins, so its length is no longer used for the cap
+         if (penguinCount >= settings.limits.maxAlivePenguins) {
+             revert("MaximumPenguinsAcquired");
+         }
+```
+
+**Why it stops the exploit.** The harm is the refused third buy: after two buys and one death the
+owned array still has length 2, so `2 >= 2` reverts and the player's last 100 PENG cannot be spent.
+With the fix the check reads an alive count of 1, the replacement buy goes through and spends the
+100, and the player has two living penguins again. The run's own check that the buy was refused
+(`require(bought == false)`) then reverts with `third buy reverted`, rolling the whole run back.
+The cap still holds: with two penguins alive a buy reverts with `MaximumPenguinsAcquired`.
+
+**Provenance.** Shieldify's recommendation for H-02 ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/PenguinGotchi-Security-Review.md)):
+replace `playerOwnedPenguins[owner].length` with `alivePenguins[owner].length()`. The team marked it
+Fixed in fixes-review commit `dc13e67`, but the `WebitLabs/pengu-sc` repository is not public, so the
+shipped diff could not be checked. This PoC tracks living penguins in `aliveCount[owner]`, the
+counterpart of the `alivePenguins` set, so the patch reads that.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng.sol](patch/src/test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng.sol);
+[test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng_patch.sol](test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cannot_spend_100` (control, original code) | PASS: one penguin alive, two ever owned, 100 PENG left unspent |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `third buy reverted`; the same sequence by hand buys the replacement, the player ends with 2 alive and 0 PENG, the manager holds 300 |
+| `test_patched_aliveCapStillEnforced` (functionality) | PASS: a third buy with 2 alive reverts with `MaximumPenguinsAcquired`; after both die the player buys 2 more and is capped again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the third purchase's cap check, which
+now reads an alive count of 1.
+
 ## How to reproduce
 
 ```bash

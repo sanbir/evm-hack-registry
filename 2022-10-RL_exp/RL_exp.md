@@ -345,6 +345,102 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Pay LP rewards only on LP escrowed in the incentive contract.** `RLLpIncentive` gets
+`stake()` / `withdraw()`: rewards are sized from `userStaked[user]` instead of the live
+`lpToken.balanceOf(user)`, and the daily emission is shared over `totalStaked` instead of the LP
+token's `totalSupply()`. This is remediation item 1 above. The two new state variables are
+appended after the existing ones, so the deployed storage layout is unchanged;
+`distributeAirdrop()` keeps its signature, so `RLToken`'s transfer hooks still call it.
+
+```diff
+         if (userIndex >= newIndex || userIndex == 0) {
+             return userUnclaimedRewards[user];
+         } else {
+-            return userUnclaimedRewards[user] + (newIndex - userIndex) * lpToken.balanceOf(user) / PRECISION;
++            return userUnclaimedRewards[user] + (newIndex - userIndex) * userStaked[user] / PRECISION; // FIX: escrowed LP, not a live wallet balance
+         }
+     }
+ 
+     function getNewIndex() public view returns (uint256, uint256) {
+-        uint totalSupply = lpToken.totalSupply();
++        uint totalSupply = totalStaked; // FIX: emissions are shared among escrowed LP only
+         if (globalAirdropInfo.lastUpdateTimestamp >= block.timestamp ||
+         hasDistributed >= LP_MINT_TOTAL || totalSupply == 0 || globalAirdropInfo.lastUpdateTimestamp == 0) {
+             if (globalAirdropInfo.index == 0) {
+                 return (PRECISION, 0);
+             } else {
+                 return (globalAirdropInfo.index, 0);
+             }
+         }
+         uint256 emissions = initEmissionsPerSecond * uint256(block.timestamp - globalAirdropInfo.lastUpdateTimestamp);
+         return (globalAirdropInfo.index + emissions * PRECISION / totalSupply, emissions);
+     }
++
++    // FIX: escrow the LP. Rewards accrue only on LP held by this contract, so one LP
++    // position earns for one address at a time. New state is appended after the
++    // existing variables, so the storage layout of the deployed contract is kept.
++    mapping(address => uint256) public userStaked;
++    uint256 public totalStaked;
++
++    function stake(uint256 amount) external {
++        distributeAirdrop(msg.sender); // settle rewards on the old stake first
++        lpToken.transferFrom(msg.sender, address(this), amount);
++        userStaked[msg.sender] += amount;
++        totalStaked += amount;
++    }
++
++    function withdraw(uint256 amount) external {
++        distributeAirdrop(msg.sender); // settle rewards on the old stake first
++        userStaked[msg.sender] -= amount;
++        totalStaked -= amount;
++        lpToken.transfer(msg.sender, amount);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack pays each of 100 helpers for the same LP because the
+reward reads whatever LP sits in the helper's wallet at claim time. With the fix, wallet LP earns
+nothing: only LP deposited with `stake()` counts, and a staked LP unit is held by the contract for
+exactly one owner until `withdraw()`. In the attack nothing is staked, so every helper's claim is
+0 RL, the attacker has no harvested RL to sell, and the round trip (swap fees, RL's 1% transfer
+burn, price impact) leaves it short of the 450,000 USDT it must repay: the transaction reverts with
+`BEP20: transfer amount exceeds balance` and `RLLpIncentive` keeps all 7,860,007.77 RL.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `RLLpIncentive` was found; CertiK's
+alert and the DeFiHackLabs entry only name the cause (incorrect reward calculation). The fix is
+derived from that cause. Checkpointing the wallet balance at each `distributeAirdrop()` would not
+be enough: LP transfers never call the incentive contract, so the same LP could still be
+registered by many addresses over time and claimed by each of them later. Remediation item 3 above
+(`require(msg.sender == user)`) would not stop this PoC either: each helper calls
+`distributeAirdrop(address(this))` for itself. The PoC drains 913,593.12 RL (100 claims of
+9,135.93 RL), slightly more than the ~905,000 RL quoted above. Existing LP holders must stake their
+LP to keep earning after the upgrade.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/demo/RLLpIncentive.sol](patch/src/contracts/demo/RLLpIncentive.sol))
+is compiled with the on-chain contract's exact compiler settings (the original source reproduces
+the deployed bytecode) and etched over the live `RLLpIncentive` at the fork block
+([patch/runtime/](patch/runtime/0x335ddce3f07b0bdafc03f56c1b30d3b269366666.hex)).
+[test/RL_patch.sol](test/RL_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-RL_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_lpReusedToDrainRewards` (control, original code) | PASS: 913,593.12 RL leave `RLLpIncentive`; attacker keeps 9,078.61 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; `RLLpIncentive` keeps 7,860,007.77 RL, attacker has 0 USDT |
+| `test_patched_walletLpEarnsNothing` (wallet LP, one day later) | PASS: 1,000 unstaked LP earn 0 RL |
+| `test_patched_stakersEarnProRataAndWithdraw` (liquidity mining still works) | PASS: stakes of 300 and 100 LP earn 3,750 and 1,250 RL for one day (5,000 RL/day pro rata); `withdraw()` returns the LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `RLLpIncentive`. "Go to the fix" stops in the first helper's claim,
+where the index no longer grows because no LP is staked.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

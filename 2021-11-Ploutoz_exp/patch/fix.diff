@@ -1,0 +1,10 @@
+--- a/PancakeOracle.sol
++++ b/PancakeOracle.sol
+@@ -413,6 +413,7 @@
+             uint112 _reserve1,
+             uint32 _blockTimestampLast
+         ) = IPancakePair(pairRef).getReserves();
++        require(_blockTimestampLast != uint32(block.timestamp % 2**32), "PancakeOracle: reserves changed in this block");
+ 
+         _price;
+         if (baseTokenIndex == 1) {

@@ -1,0 +1,11 @@
+--- a/test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol
++++ b/test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol
+@@ -74,7 +74,7 @@
+     function processWithdrawals(bytes memory path0, bytes memory path1) external {
+         uint256 baseBalance = isAssetToken0 ? token1.balanceOf(address(this)) : token0.balanceOf(address(this)); // S2
+         if (baseBalance > 0) {
+-            router.swapExactTokensForTokens(baseBalance, 0, path1, address(this), type(uint256).max); // @> VULN: S5 path1 even when asset is token1
++            router.swapExactTokensForTokens(baseBalance, 0, isAssetToken0 ? path1 : path0, address(this), type(uint256).max); // FIX: sell the base token along its own path (path0 when the asset is token1)
+             uint256 assetBalance = assetToken.balanceOf(address(this));
+             assetToken.transfer(withdrawVault, assetBalance);
+         }

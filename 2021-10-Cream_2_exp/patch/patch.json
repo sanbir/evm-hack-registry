@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop pricing Yearn vault tokens from pricePerShare (freeze yvToken prices)",
+  "summary": "`getYvTokenPrice()` in Cream's `PriceOracleProxy` now reverts with `yvToken freeze` instead of returning `underlyingPrice × pricePerShare()`. The donation-manipulable yUSD share ratio is no longer read as a collateral price, so the first borrow that needs the crYUSD price reverts and the over-borrow never happens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/CreamFi/compound-protocol/commit/679352c4356c100d552ed4a29f5aa7fc5f6d8162",
+    "note": "Cream's own commit 'contracts/PriceOracle/PriceOracleProxy.sol: freeze yvToken', authored on the day of the exploit (27 Oct 2021) on branch freeze_yv_token: one line, revert(\"yvToken freeze\") after the isYvToken check in getYvTokenPrice(). Applied verbatim to the verified PriceOracleProxy at 0x338eee…1f1d (one line lower than in the repo). The companion commit fd33eeb (hardcoded redeem pause for crYUSD in Comptroller) is not part of this fix: it does not touch the price. We found no on-chain record that the freeze was deployed — the Comptroller kept oracle 0x338eee…1f1d (no NewPriceOracle event after the hack); Cream's operational response was pausing its Ethereum v1 markets."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x338eee1f7b89ce6272f302bdc4b952c13b221f1d",
+      "chainId": 1,
+      "contractName": "PriceOracleProxy",
+      "files": [
+        "contracts/PriceOracle/PriceOracleProxy.sol"
+      ]
+    }
+  ],
+  "test": "test/Cream_2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Slippage screwed you",
+    "label": "Reverts: the oracle refuses to price crYUSD (\"yvToken freeze\"), so the DAI flash loan cannot be repaid (\"Slippage screwed you\"); every Cream market keeps its cash"
+  },
+  "fix": {
+    "contract": "0x338eee1f7b89ce6272f302bdc4b952c13b221f1d",
+    "file": "contracts/PriceOracle/PriceOracleProxy.sol",
+    "line": 227,
+    "title": "Fix: the oracle no longer prices yvTokens from pricePerShare",
+    "text": "getYvTokenPrice() now reverts with \"yvToken freeze\" right after confirming the asset is a registered Yearn vault token. The first borrow of yUSD makes the Comptroller ask for crYUSD's price, and instead of underlyingPrice × pricePerShare() it gets a revert. No yvToken price means no yvToken borrow and no yvToken-backed collateral value, so the withdraw-and-donate trick that doubles pricePerShare has nothing left to inflate."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same attack: flash-loan 500M DAI from MakerDAO",
+      "text": "run() takes the same 500,000,000 DAI ERC-3156 flash loan as in the vulnerable run. The onFlashLoan callback starts building crYUSD collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "crYUSD collateral is minted as before",
+      "text": "DAI → Curve LP → yUSD → crYUSD.mint(). Minting needs no price, so the patched oracle is not consulted yet and the attacker holds the same crYUSD position."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Hand off to the second contract",
+      "text": "The second contract takes the 524,102 WETH Aave flash loan, mints crETH collateral and tries its first borrow of yUSD from crYUSD — the recursive loop that piles up crYUSD on the first contract."
+    },
+    {
+      "contract": "0x338eee1f7b89ce6272f302bdc4b952c13b221f1d",
+      "file": "contracts/PriceOracle/PriceOracleProxy.sol",
+      "line": 150,
+      "title": "The Comptroller asks for crYUSD's price",
+      "text": "borrowAllowed() calls getUnderlyingPrice(crYUSD). Its underlying, the yUSD vault, is registered as a yvToken, so the oracle goes to getYvTokenPrice() — the function that used to return underlyingPrice × pricePerShare()."
+    },
+    {
+      "contract": "0x338eee1f7b89ce6272f302bdc4b952c13b221f1d",
+      "file": "contracts/PriceOracle/PriceOracleProxy.sol",
+      "line": 227,
+      "title": "Fix: revert(\"yvToken freeze\")",
+      "text": "The price read reverts. The revert unwinds the yUSD borrow, the crETH mint and the whole Aave flash loan; the exploit's low-level call to the second contract just returns false."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "The DAI loan cannot be repaid: everything reverts",
+      "text": "onFlashLoan carries on to repay MakerDAO, but its DAI sits in crYUSD, not Curve LP, so remove_liquidity_imbalance fails with \"Slippage screwed you\" and the transaction reverts. pricePerShare is never pumped and no market is borrowed from: crETH keeps 5,105.85 ETH, crDAI 1,325,841.97 DAI."
+    }
+  ]
+}

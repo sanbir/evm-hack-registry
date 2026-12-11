@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull only the house price, straight to a receiver",
+  "summary": "`mint` now calls `safeTransferFrom(msg.sender, RAAC_RECEIVER, price)` instead of pulling the whole `_amount` to `address(this)` and refunding the excess. The price lands where the protocol can use it, the NFT contract never holds crvUSD, and the refund branch is no longer needed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has.md",
+    "note": "The report's first recommendation: transfer the price from the buyer straight to a receiver and drop the pull-to-self plus refund. No RAAC fix commit is public (the only public RAACNFT copies are contest mirrors). Deviations: the recommendation's diff declares `address public raacReceiver` but never sets it, and also removes the `_amount` parameter. Here the receiver is a constant (the PoC's NFT is deployed by the run with a two-argument constructor, and a constant keeps the storage layout), and `mint(uint256,uint256)` keeps `_amount` as the buyer's maximum price so the interface and the existing checks are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has.sol",
+      "patched": "patch/src/test/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has.sol"
+    }
+  ],
+  "test": "test/57155-raacnft-mint-function-receives-funds-to-addressthis-but-has_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "locked",
+    "label": "Reverts with locked: the 5 crvUSD price goes to the receiver, the NFT holds 0, so the run's check for 5 locked fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 80,
+    "title": "Fix: only the price is pulled, straight to the receiver",
+    "text": "safeTransferFrom(msg.sender, RAAC_RECEIVER, price) moves 5 crvUSD from the buyer to the receiver. The other 2 of the buyer's 7 are never taken, so there is nothing to refund and nothing left on the NFT contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same run: house 2 is priced at 5 crvUSD",
+      "text": "run() starts as before. tokenToHousePrice(2) becomes 5 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The buyer mints token 2 with up to 7 crvUSD",
+      "text": "The buyer has approved 7 and calls mint(2, 7 ether), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "The house price is read as 5 crvUSD (unchanged)",
+      "text": "The zero-price and price > _amount checks pass as before. _amount is now only the most the buyer agrees to pay."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "Fix: 5 crvUSD go straight to the receiver",
+      "text": "safeTransferFrom(msg.sender, RAAC_RECEIVER, price). The NFT contract is not a recipient, and the buyer keeps the 2 it did not need to pay."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The NFT holds 0 crvUSD",
+      "text": "locked = token.balanceOf(address(nft)) is 0, not the 5 the vulnerable run left behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Nothing is locked, so the run's check fails",
+      "text": "require(locked == 5 ether, \"locked\") reverts. The run was written to prove the price gets stuck; with the fix it cannot."
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vault's source is verified on ftmscan (Fantom, chain 250), but the Playground bundle has no contractSources entry for it (Etherscan V2 no longer serves chain 250), so build-poc-patch.mjs cannot compile a patched source or build an overlay. The verified source (patch/verified/, taken from the smart-contract-sanctuary-fantom mirror of ftmscan's verified sources) is proven to be the deployed code by patch/build-runtime.py, which recompiles it to the on-chain runtime (solc 0.8.11, optimizer 200) and builds the patched runtime the forge test etches.",
+  "title": "Spend the caller's share allowance in withdraw() and redeem() when the caller is not the owner",
+  "summary": "withdraw() and redeem() now run `if (msg.sender != owner) _spendAllowance(owner, msg.sender, shares);` before `_withdraw()` burns `owner`'s shares, as ERC-4626 requires. A caller without an allowance over the victim's rfUSDC can no longer name the victim as `owner`: the redeem reverts with \"ERC20: insufficient allowance\" and nothing is burned or paid out.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://docs.google.com/document/d/1aCEbz40BBC3y1RqDksnD9d-5IOXXgbeKAvJWMH2GoI4/edit",
+    "note": "Reaper's 'Multi-Strategy Vault Post-Mortem' names the cause (a mis-implementation of the ERC-4626 interface whose missing validation let anyone withdraw anyone else's funds); the incident response was operational (white-hatting the remaining vaults), and no fixed ReaperVaultV2 redeploy was found (the eight other verified ReaperVaultV2 deployments in the smart-contract-sanctuary mirrors for Fantom, Optimism and Polygon all have the same unchecked redeem()). The code fix is ours; it is the exact line Reaper's later vault wrapper uses in withdraw() and redeem() (ReaperVaultERC4626, https://github.com/code-423n4/2023-02-ethos/blob/main/Ethos-Vault/contracts/ReaperVaultERC4626.sol) and the ERC-4626 reference behaviour, with the vault's own OpenZeppelin 4.6 ERC20._spendAllowance."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcda5dea176f2df95082f4dadb96255bdb2bc7c7d",
+      "chainId": 250,
+      "contractName": "ReaperVaultV2",
+      "files": [
+        "ReaperVaultV2.sol"
+      ],
+      "verifiedSource": "patch/verified/",
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/ReaperFarm_patch.sol"
+}

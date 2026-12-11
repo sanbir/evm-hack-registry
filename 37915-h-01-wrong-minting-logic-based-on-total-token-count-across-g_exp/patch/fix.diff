@@ -1,0 +1,57 @@
+--- a/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol
++++ b/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol
+@@ -6,10 +6,10 @@
+ import '@openzeppelin/contracts/access/Ownable.sol';
+ import '@openzeppelin/contracts/security/Pausable.sol';
+ import '@openzeppelin/contracts/utils/cryptography/MerkleProof.sol';
+-import './ITraitForgeNft.sol';
+-import '../EntityForging/IEntityForging.sol';
+-import '../EntropyGenerator/IEntropyGenerator.sol';
+-import '../Airdrop/IAirdrop.sol';
++import 'src/traitforge/contracts/TraitForgeNft/ITraitForgeNft.sol';
++import 'src/traitforge/contracts/EntityForging/IEntityForging.sol';
++import 'src/traitforge/contracts/EntropyGenerator/IEntropyGenerator.sol';
++import 'src/traitforge/contracts/Airdrop/IAirdrop.sol';
+ 
+ contract TraitForgeNft is
+   ITraitForgeNft,
+@@ -208,11 +208,18 @@
+     nonReentrant
+     onlyWhitelisted(proof, keccak256(abi.encodePacked(msg.sender)))
+   {
+-    uint256 mintPrice = calculateMintPrice();
+     uint256 amountMinted = 0;
+     uint256 budgetLeft = msg.value;
+ 
+-    while (budgetLeft >= mintPrice && _tokenIds < maxTokensPerGen) {
++    if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
++      _incrementGeneration();
++    }
++    uint256 mintPrice = calculateMintPrice();
++    while (budgetLeft >= mintPrice) {
++      if (generationMintCounts[currentGeneration] >= maxTokensPerGen) {
++        _incrementGeneration();
++        mintPrice = calculateMintPrice();
++      }
+       _mintInternal(msg.sender, mintPrice);
+       amountMinted++;
+       budgetLeft -= mintPrice;
+--- a/test/37915-h-01-wrong-minting-logic-based-on-total-token-count-across-g.sol
++++ b/test/37915-h-01-wrong-minting-logic-based-on-total-token-count-across-g.sol
+@@ -4,11 +4,11 @@
+ // Real, audited TraitForge sources (byte-identical to the registry `src/` vendor,
+ // from https://github.com/code-423n4/2024-07-traitforge @ 72077d0). The Playground
+ // runs the REAL vulnerable mintWithBudget loop, not a hand-written model.
+-import {TraitForgeNft} from "../src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol";
+-import {EntropyGenerator} from "../src/traitforge/contracts/EntropyGenerator/EntropyGenerator.sol";
+-import {EntityForging} from "../src/traitforge/contracts/EntityForging/EntityForging.sol";
+-import {Airdrop} from "../src/traitforge/contracts/Airdrop/Airdrop.sol";
+-import {NukeFund} from "../src/traitforge/contracts/NukeFund/NukeFund.sol";
++import {TraitForgeNft} from "../src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol"; // the PATCHED NFT (patch/src/src/...)
++import {EntropyGenerator} from "src/traitforge/contracts/EntropyGenerator/EntropyGenerator.sol";
++import {EntityForging} from "src/traitforge/contracts/EntityForging/EntityForging.sol";
++import {Airdrop} from "src/traitforge/contracts/Airdrop/Airdrop.sol";
++import {NukeFund} from "src/traitforge/contracts/NukeFund/NukeFund.sol";
+ 
+ /// @dev The ONLY change vs. the audited contract: `maxTokensPerGen` is shrunk from
+ /// 10,000 to 3 so a second generation is reachable without minting 10,000 tokens in

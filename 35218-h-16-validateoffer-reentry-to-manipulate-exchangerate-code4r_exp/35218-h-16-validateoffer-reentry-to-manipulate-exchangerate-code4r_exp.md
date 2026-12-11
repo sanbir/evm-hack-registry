@@ -80,6 +80,58 @@ The validator receives 500 WETH for shares whose spot value is 400 WETH. The ext
 
 Do not update outstanding value until the principal has left the pool, and do not run offer validators while the pool's accounting and cash disagree. Gondi's mitigation makes `validateOffer` a view so the callback cannot change pool state. A lock that is released when `validateOffer` returns is not enough. The control holds the lock until the transfer.
 
+## Fix
+
+**Call offer validators read-only, so they cannot redeem mid-loan.** The offer-validator
+interface declares `validateOffer` as `view`, so `MultiSourceLoan` calls the validator with
+STATICCALL. This is the fix Gondi shipped for H-16 (florida-contracts PR #381, quoted and
+confirmed in the [mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/94)).
+Only the interface line changes. `Pool`, `MultiSourceLoan`, the storage layout and the
+attacker's `OfferValidator` are unchanged.
+
+```diff
+ interface IOfferValidator {
+-    function validateOffer(uint256 principalAmount) external;
++    function validateOffer(uint256 principalAmount) external view; // FIX: validators run as STATICCALL and cannot change state
+ }
+```
+
+**Why it stops the exploit.** The pool still books the 500 WETH loan before the principal
+leaves, so for a moment the rate is 1.25. The attack needs a state change in that moment: the
+validator redeeming its 400 shares. Inside a STATICCALL every state write fails. The attacker's
+validator reads the pool's 1,000 WETH, then fails on its first storage write, before it reaches
+`redeem` (whose share burn would fail the same way). `emitLoan` and `run()` revert with empty
+data. The validator receives 0 WETH instead of 500, its 400 shares stay unredeemed, and the other
+LPs' 1,600 shares still claim 1,600 WETH.
+
+**Provenance.** bin2chen recommended rejecting pool offers that carry validators. Gondi instead
+made the validator interface `view`, and the mitigation review (oakcobalt, minhquanym and
+bin2chen) confirmed it. The patch follows Gondi's fix. The Remediation section above says
+"`validateOffer` a view"; the function that became `view` is the external
+`IOfferValidator.validateOffer`, not `Pool.validateOffer`, which still books the loan before the
+pull. A read-only validator can still observe the transient 1.25 rate, as bin2chen noted in the
+mitigation review, but cannot act on it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol](patch/src/test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol);
+[test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r_patch.sol](test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_redeems_above_spot` (control, original code) | PASS: rate 1.00 → 1.25 during the callback, 500 WETH received for 400 WETH of shares, other LPs short 100 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; validator holds 0 WETH, no principal pulled |
+| `test_patched_callbackRedeemBlocked_lpClaimsIntact` (same steps on a seeded pool) | PASS: `emitLoan` reverts; pool keeps 1,000 WETH cash, rate 1.00, attacker keeps 400 shares, other LPs claim 1,600 WETH |
+| `test_patched_loanWithViewValidatorStillWorks` (functionality) | PASS: a read-only validator rejects a 600 WETH offer and approves 500 WETH; the borrower gets 500 WETH, the rate is 1.00 after the loan, an LP redeems 400 shares for 400 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the validator call in `emitLoan`,
+which now runs read-only.
+
 ## How to reproduce
 
 ```bash

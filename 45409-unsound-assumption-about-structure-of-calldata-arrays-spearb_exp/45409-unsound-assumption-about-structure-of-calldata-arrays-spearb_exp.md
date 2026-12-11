@@ -96,6 +96,64 @@ The caller receives **1000** from the vault. The same calldata on the fixed path
 
 Write `data.length` into memory and copy from `data.offset`. Do not read the word before the offset unless the pointer is known to be a top-level ABI bytes value. Reject pointers whose preceding word is not the length.
 
+## Fix
+
+**Write the slice's own length instead of copying the word before it.** `_release` now stores
+`data.length` in memory itself and copies only the bytes that start at `data.offset`. This is the
+fix Solady shipped for Lifebuoy and ERC1155 ([Solady PR 1237](https://github.com/Vectorized/solady/pull/1237),
+merge commit `c312283`). Nothing else changes: same contracts, same storage, same functions.
+
+```diff
+     function _release(bytes calldata data) internal returns (uint256 paid) {
+         address dest;
+         uint256 word;
+-        // @> VULN: calldatacopy reads the word before the slice and that word is later spent
++        // FIX (Solady PR 1237): write data.length itself, then copy only the bytes from data.offset
+         assembly {
+             let m := mload(0x40)
+-            calldatacopy(m, sub(data.offset, 0x20), add(0x20, data.length))
++            mstore(m, data.length)
++            calldatacopy(add(m, 0x20), data.offset, data.length)
+             word := mload(m)
+             dest := mload(add(m, 0x20))
+         }
+```
+
+**Why it stops the exploit.** The attack relies on the copy starting 32 bytes before the slice,
+where `claim(1000 ether, caller)` put the `amount` argument. With the fix that word is never
+read: the first memory word is the slice's real length, 32, and the recipient is still the
+address in the slice. `claim` therefore returns 32, not 1000 ether, and `run()`'s
+`require(taken == AMOUNT)` reverts with `taken`. The revert also undoes the 32 wei transfer, so
+the vault keeps all 1000 PAY and the caller gets nothing.
+
+**Provenance.** Spearbit recommended writing `pointer.length` to memory instead of copying it
+together with the data. Solady did exactly that in PR 1237, replacing
+`calldatacopy(add(m, 0xc0), sub(data.offset, 0x20), add(0x20, data.length))` with
+`mstore(add(m, 0xc0), data.length)` and `calldatacopy(add(m, 0xe0), data.offset, data.length)`;
+the patch applies the same two lines to this PoC's `_release`. The write-up's Remediation also
+mentions rejecting pointers whose preceding word is not the length (the PoC's `claimFixed`
+control); the shipped fix does not read that word at all.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol](patch/src/test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol);
+[test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb_patch.sol](test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_crafted_pointer_moves_1000` (control, original code) | PASS: `claim` pays 1000 PAY to the caller, the vault is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `taken`; the vault keeps 1000 PAY, the caller holds 0 |
+| `test_patched_amountArgumentIsIgnored` (functionality) | PASS: the same crafted claim pays the slice length, 32 wei, to the address in the slice |
+| `test_patched_recipientDecodedForAnyAmount` (functionality) | PASS: amounts 0, 32 and `type(uint256).max` each encode length 32 and pay the decoded recipient |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the assembly block that now writes
+`data.length` instead of copying the amount word.
+
 ## Sources
 
 - [AuditVault finding 45409](https://github.com/Auditware/AuditVault/blob/main/findings/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.md)

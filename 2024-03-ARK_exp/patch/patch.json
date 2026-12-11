@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the LP burn internal so only the hourly sell path can run it",
+  "summary": "`autoBurnLiquidityPairTokens()` becomes `internal`. It still runs from `_transfer()` on a sell, at most once per `lpBurnFrequency` (1 hour), but no outside caller can trigger it, so nobody can loop the 0.3% burn of the pair's ARK and `sync()` thousands of times in one transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/Phalcon_xyz/status/1771728823534375249",
+    "note": "No post-mortem from the ARK team, fix commit or patched redeploy was found. Phalcon's alert (linked from the DeFiHackLabs entry, which classifies the bug as a business logic flaw) is the only public analysis; its text could not be retrieved (x.com returns 402). The cause shown by the verified source and the PoC is that the LP burn, which _transfer() runs at most once per lpBurnFrequency, is also a public function with no access control and no rate limit. The fix restores the visibility that the common auto-nuke-LP token template gives this function (internal; e.g. the Etherscan-verified tokens at 0x50d1c8e131dca8b9226c0a0f78947557497374b3 and 0x343cf59a43bd7ddd38b7236a478139a86a26222b on Ethereum declare `function autoBurnLiquidityPairTokens() internal returns (bool)`), the write-up's remediation item 2. One word changes: no storage, constructor or other function changes; the hourly 0.3% burn on sells, a design choice of the token, is kept."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xde698b5bbb4a12ddf2261bbdf8e034af34399999",
+      "chainId": 56,
+      "contractName": "AbsToken",
+      "files": ["AbsToken.sol"]
+    }
+  ],
+  "test": "test/ARK_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first burn call (the function is no longer public): the pair keeps its 1,136.43 ARK and 377.20 WBNB, the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 60,
+    "title": "Fix: the burn is no longer callable from outside",
+    "text": "The exploit sends the same `autoBurnLiquidityPairTokens()` call as before, but in the patched ARK that function is `internal`. No public function matches the selector and the token has only a `receive()`, so the call reverts with empty data and `run()` reverts with it. The pair's ARK reserve is never touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: start the burn loop",
+      "text": "run() starts exactly as in the vulnerable run, holding the 100 wei WBNB and 4 ARK seed. The pair holds 1,136.43 ARK against 377.20 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Fix: the first burn call reverts",
+      "text": "autoBurnLiquidityPairTokens() is now internal: ARK burns 0.3% of the pair only from a sell in _transfer(), at most once an hour and only while the owner has lpBurnEnabled on (it was off at this block). The external call has no function to land on and reverts, so not a single burn or sync() happens and the 377.20 WBNB stays with the pair's LPs."
+    }
+  ]
+}

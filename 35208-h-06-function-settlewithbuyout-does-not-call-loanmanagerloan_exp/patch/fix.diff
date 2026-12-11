@@ -1,0 +1,31 @@
+--- a/test/35208-h-06-function-settlewithbuyout-does-not-call-loanmanagerloan.sol
++++ b/test/35208-h-06-function-settlewithbuyout-does-not-call-loanmanagerloan.sol
+@@ -173,7 +173,7 @@
+     }
+ 
+     /// @notice Main lender buys out: repays other lenders, liquidates loan record.
+-    ///         BUG: never calls LoanManager.loanLiquidation on pool lenders.
++    ///         FIX: calls LoanManager.loanLiquidation on every lender that is a LoanManager.
+     function settleWithBuyout(uint256 auctionId) external {
+         Auction storage _auction = auctions[auctionId];
+         require(!_auction.settled, "settled");
+@@ -194,14 +194,14 @@
+         require(msg.sender == _loan.tranche[largestTrancheIdx].lender, "not main");
+ 
+         MockERC20 asset = MockERC20(_auction.asset);
+-        // @audit Repay lender but not call LoanManager.loanLiquidation()
++        // FIX: repay each lender, then call loanLiquidation() if it is a LoanManager (Gondi's fix)
+         for (uint256 i; i < _loan.tranche.length;) {
+             if (i != largestTrancheIdx) {
+-                // Verbatim repay path: transfer owed to other lenders only.
++                // No LoanManagerRegistry in this reduction: a lender with code is the Pool.
+                 uint256 owed = _loan.tranche[i].principalAmount;
+-                // FIX: if lender is LoanManager, also call loanLiquidation(...)
+-                // @> VULN: pays the pool without LoanManager.loanLiquidation()
+-                asset.safeTransferFrom(msg.sender, _loan.tranche[i].lender, owed);
++                address lender = _loan.tranche[i].lender;
++                asset.safeTransferFrom(msg.sender, lender, owed);
++                if (lender.code.length != 0) Pool(lender).loanLiquidation(_auction.loanId, owed, 0, 0, 0, owed, 0);
+             }
+             unchecked {
+                 ++i;

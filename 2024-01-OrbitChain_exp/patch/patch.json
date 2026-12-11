@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap what withdraw() can release per token to 10% of the vault's balance per day",
+  "summary": "`EthVaultImpl.withdraw()` now calls `_checkWithdrawLimit(token, amount)` before paying out: per token, at most 10% of the vault's balance (taken when a 24-hour window opens) can leave through `withdraw()` in that window, however many validators signed. The stolen validator quorum still verifies, but the 230.879 WBTC payout is 80% of the vault's 287.6 WBTC and reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/orbit-chain/official-statement-regarding-orbit-bridge-exploit-551928f3dc52",
+    "note": "Orbit's official statement (Ozys, Jan 2024; summarized by The Block, theblock.co/post/274411; the Medium post returned HTTP 403 here) blames an 'unidentified access' made possible after a former CISO changed the firewall policies on Nov 22, 2023. The on-chain trace shows what that access yielded: 7 genuine validator signatures, a full 7-of-10 quorum. Orbit's response was operational (freeze requests, law enforcement, an $8M bounty); no code fix was shipped: the vault proxy 0x1Bf68A9d... still delegates to the same EthVaultImpl 0xc3430bc8... (implementation() via Etherscan eth_call, Dec 2026). This patch is ours: it removes the on-chain amplifier that let a signature quorum empty the vault in one transaction, the per-asset withdrawal ceiling of the write-up's remediation item 2. The 10%-per-24h figure is our choice, a constant so it needs no setter. New state is three mappings declared after all existing variables (append-only layout); no constructor, immutable or interface change. It does not make key theft harmless: a quorum can still release 10% of each asset per day, and the same quorum can replace the implementation through the proxy's multisig (_setImplementation is onlyWallet), which takes several visible multisig transactions instead of one withdraw call."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454",
+      "chainId": 1,
+      "contractName": "EthVaultImpl",
+      "files": [
+        "EthVaultImpl.sol"
+      ]
+    }
+  ],
+  "test": "test/OrbitChain_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw limit exceeded",
+    "label": "Reverts with withdraw limit exceeded: 230.879 WBTC is over the 28.76 WBTC daily cap, the vault keeps its 287.603 WBTC and the beneficiary gets 0"
+  },
+  "fix": {
+    "contract": "0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454",
+    "file": "EthVaultImpl.sol",
+    "line": 645,
+    "title": "Fix: the payout is over the daily cap",
+    "text": "The window opens with the vault's WBTC balance, 28,760,310,355 (287.603 WBTC), so the cap for the next 24 hours is 10% of it: 2,876,031,035 (28.760 WBTC). The forged withdrawal asks for 23,087,900,000 (230.879 WBTC). The require fails with `withdraw limit exceeded`, the whole call reverts and no WBTC moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "Same attack: rebuild the govId hash",
+      "text": "The exploit recomputes bytes32s[0] = sha256(hubContract, chain(), vault), exactly as in the vulnerable run, so the vault's opening require() passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "The forged amount: 230.879 WBTC",
+      "text": "uints[0] = 23,087,900,000 (230.879 WBTC, 8 decimals), the amount the stolen validator keys signed for the beneficiary."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "The 7 stolen-key signatures are submitted",
+      "text": "run() calls withdraw() on the vault proxy with the same 7 (v, r, s) triples. The proxy delegatecalls the patched EthVaultImpl."
+    },
+    {
+      "contract": "0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454",
+      "file": "EthVaultImpl.sol",
+      "line": 502,
+      "title": "The quorum still passes",
+      "text": "_validate() recovers 7 genuine validator addresses and 7 >= required (7). The patch does not touch signature checking: stolen keys sign just as well as before."
+    },
+    {
+      "contract": "0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454",
+      "file": "EthVaultImpl.sol",
+      "line": 514,
+      "title": "New step: the withdrawal limit",
+      "text": "Before any token moves, withdraw() calls _checkWithdrawLimit(WBTC, 23,087,900,000). No WBTC window is open, so it opens one with the vault's current balance of 287.603 WBTC."
+    },
+    {
+      "contract": "0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454",
+      "file": "EthVaultImpl.sol",
+      "line": 645,
+      "title": "Fix: 230.879 WBTC is over the 28.760 WBTC cap",
+      "text": "10% of 287.603 WBTC is 28.760 WBTC; the payout is 80% of the vault. require() reverts with `withdraw limit exceeded`, undoing the whole call: isUsedWithdrawal stays unset, the vault keeps 287.603 WBTC and the beneficiary's balance stays 0."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow.sol
++++ b/test/58396-h-27-incorrect-collateral-check-logic-in-coreroutersolborrow.sol
+@@ -131,7 +131,7 @@
+         lastBorrowed = borrowed;
+         lastCollateral = collateral;
+ 
+-        require(collateral >= borrowAmount, "Insufficient collateral"); // @> VULN: first borrow sets borrowAmount to 0, so collateral >= 0 always passes
++        require(collateral >= borrowed, "Insufficient collateral"); // FIX: compare collateral with the hypothetical debt itself, not an index-rescaled copy that is 0 on a first borrow
+ 
+         enterMarkets(_lToken);
+ 

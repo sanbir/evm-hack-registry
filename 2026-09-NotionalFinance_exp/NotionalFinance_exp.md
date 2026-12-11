@@ -148,6 +148,77 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Check the uint128 cast of a balance's absolute value in the ETH conversion.** In
+`ExchangeRate._convertToETH` and `_convertETHTo` (a library inlined into the Escrow
+implementation `0x8a134e65…0633`), the raw `uint128(balance.abs())` becomes
+`SafeCast.toUint128(uint256(balance.abs()))`, the checked cast the same function already uses for
+its result. Nothing else changes: no storage, no interface, no change to the pair-mint logic.
+
+```diff
+     ) internal view returns (int256) {
+         // Fetches the latest answer from the chainlink oracle and buffer it by the apporpriate amount.
+         uint256 rate = _fetchExchangeRate(er, false);
+-        uint128 absBalance = uint128(balance.abs());
++        uint128 absBalance = SafeCast.toUint128(uint256(balance.abs()));
+```
+
+```diff
+         int256 balance
+     ) internal view returns (int256) {
+         uint256 rate = _fetchExchangeRate(er, true);
+-        uint128 absBalance = uint128(balance.abs());
++        uint128 absBalance = SafeCast.toUint128(uint256(balance.abs()));
+```
+
+**Why it stops the exploit.** Every pair mint checks only the payer's free collateral, and that
+check prices each currency balance in ETH through `_convertToETH`. The exploit contract is payer
+twice on the DAI cash group: 1 unit, then `2^128 - 1`, so its net DAI balance is exactly `-2^128`.
+The raw cast kept only the low 128 bits of `abs(-2^128) = 2^128`, which are all zero, so the debt
+was valued at 0 ETH, free collateral read 0 and the mint passed. That unbacked `2^128 - 1` claim on
+B_HUB is what backed the escrow-sized legs that C_DAI and D_USDC later settled and withdrew. With
+the checked cast the second seed reverts with `SafeCast: value doesn't fit in 128 bits`, unwinding
+all of TX1; TX2 finds no helpers and reverts too. The escrow keeps its 69,257.372677950923155658
+DAI and 1,658,524.864122 USDC. The 1-unit seed still rounds to 0 ETH, but a 1-wei debt cannot back
+anything on its own.
+
+**Provenance.** QuillAudits' analysis
+([link](https://www.quillaudits.com/blog/hack-analysis/notional-finance-integer-overflow-exploit))
+names this raw cast as the root cause and recommends `SafeCast.toUint128()` or an explicit bounds
+check. Notional did not ship a code fix: the V1 Escrow proxy now points to a wind-down
+implementation, `EscrowTrade`
+([`0xbd0cecf8…efd3`](https://etherscan.io/address/0xbd0cecf8a7b08987dfb14f70894c796b6a60efd3#code)),
+that only swaps the remaining WETH, WBTC and DAI to USDC. The code fix here is ours. It applies the
+recommendation to both raw casts in `ExchangeRate.sol`, since `_convertETHTo` has the same
+truncation; only the `_convertToETH` one runs in this attack. Remediation items 1 and 4 above
+(refusing pair mints from accounts that do not hold the id, capping a single mint) would change
+how Notional V1 is meant to work and are not needed to remove the truncation.
+
+**Verified with Foundry.** The patched source
+([patch/src/cache/solpp-generated-contracts/utils/ExchangeRate.sol](patch/src/cache/solpp-generated-contracts/utils/ExchangeRate.sol))
+is compiled with the on-chain Escrow implementation's exact compiler settings (solc 0.6.4) and
+etched over `0x8a134e651432a902041643668940c9a9cd270633` at the fork block
+([patch/runtime/](patch/runtime/0x8a134e651432a902041643668940c9a9cd270633.hex)).
+[test/NotionalFinance_patch.sol](test/NotionalFinance_patch.sol) runs the PoC's own
+`NotionalExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-NotionalFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_escrowDrained` (control, original code) | PASS: attacker gains 69,257.372677950923155658 DAI and 1,658,524.864122 USDC; the escrow loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `setup()` reverts with `SafeCast: value doesn't fit in 128 bits`, `drain()` reverts, the escrow still holds 69,257.37 DAI and 1,658,524.86 USDC, the attacker gains nothing |
+| `test_patched_collateralisedTransferSettlesAndWithdraws` (functionality) | PASS: a payer with 10,000 DAI deposited mints a 1,000 DAI fCash pair (free collateral 3.5985 ETH, receiver 0.3798 ETH); an uncollateralised payer is refused with `5`; after maturity the receiver withdraws 1,000 DAI and the payer 9,000 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Escrow. "Go to the fix" jumps to the cast in `_convertToETH` that
+now reverts on the exploit's `-2^128` DAI balance.
+
+---
+
 ## How to reproduce
 
 ```bash

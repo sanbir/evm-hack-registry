@@ -332,6 +332,63 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to unstake a stake that is already unstaked.** `unstake()` now requires
+`!currentStake.unstaked`, the per-stake flag it already sets on every withdrawal but never read.
+The check takes the place of a blank line, so no other line moves. Storage layout, interface and
+constructor are unchanged.
+
+```diff
+     function unstake(uint256 stakeIndex) external {
+         require(stakeIndex < stakes[msg.sender].length, "Invalid stake index!");
+         Stake memory currentStake = stakes[msg.sender][stakeIndex];
+-
++        require(!currentStake.unstaked, "Already unstaked!");
+         uint256 currentDay = getCurrentDay();
+ 
+         require(currentDay > currentStake.stakedDay + currentStake.lockPeriod, "Lock period has not finalized!");
+```
+
+**Why it stops the exploit.** The attack calls `unstake(0)` on the same stake until a call
+reverts. The first call still passes: the stake has never been withdrawn, so the attacker gets its
+own 366,060,210 JOK back and the stake is marked `unstaked`. The second call now fails with
+`Already unstaked!` before any JOK moves, so the loop ends after 1 payout instead of 295. Sold back
+into the pool, that one payout returns 0.1755 WETH, less than the 0.2 ETH the attack has to
+repay, so the repayment fails WETH9's balance check and the whole attack reverts. The staking
+contract keeps its ~108.1B JOK and the pool keeps its WETH.
+
+**Provenance.** Derived. No post-mortem or fixed redeploy was found: the DeFiHackLabs entry's
+reference is still "Pending", and the staking contract's deployer has deployed no verified
+contract since the attack. The patch is Remediation item 1 above, with the error string it
+suggests. Item 2 (zeroing `amountStaked`, storage-pointer access) would also close the bug but
+changes more code; the flag check alone is enough because the flag is already written on every
+withdrawal.
+
+**Verified with Foundry.** The patched source
+(`JokInTheBoxStaking (1).sol` in [patch/src/](patch/src/)) is compiled with the
+on-chain contract's exact compiler settings and etched over the live `JokInTheBoxStaking` at the
+fork block ([patch/runtime/](patch/runtime/0xa6447f6156effd23ec3b57d5edd978349e4e192d.hex)).
+[test/JokInTheBox_patch.sol](test/JokInTheBox_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-06-JokInTheBox_exp --match-path test/JokInTheBox_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_replayUnstakeDrainsStaking` (control, original code) | PASS: 295 successful `unstake(0)` calls, attacker profit 9.281108132962982031 WETH, pool loses 9.7429 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts (empty data, failed 0.2 WETH repayment); staking JOK balance, `totalStaked` and pool WETH unchanged; attacker holds 0 WETH |
+| `test_patched_replayPaysOutOnce` (the loop alone) | PASS: 1 successful `unstake(0)`, the attacker gets back exactly its 366,060,210 JOK, a further call reverts with `Already unstaked!`; selling it returns 0.1755 WETH |
+| `test_patched_honestStakeAndUnstake` (staking still works) | PASS: lock still enforced; each of two stakes returns its principal once, `totalStaked` drops by both |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `unstake()`. "Go to the fix" stops on the second `unstake(0)`, where
+the new check reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

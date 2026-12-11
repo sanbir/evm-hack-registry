@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit every bottom-up message's value from the subnet's circulating supply",
+  "summary": "`execBottomUpMsgs` drops the `kind != IpcMsgKind.Call` filter and adds `msgs[i].value` to `totalValue` for every message. A Call that carries 5000 now lowers the source subnet's `circSupply` by 5000, so the supplies keep matching the locked tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/commit/a90d5f7e33c0900a06c6b89dce75798928bbde5b",
+    "note": "The IPC gateway that Recall builds on shipped this exact change in consensus-shipyard/ipc#1353 (\"fix: prevent xnet call messages with non-zero value from inflating child subnet circulating supply\"), which is also the Code4rena report's recommended mitigation. The patch applies it verbatim to the PoC's quoted facet: the 3-line if becomes the single addition, so the lines below it move up by 2. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol",
+      "patched": "patch/src/test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol"
+    }
+  ],
+  "test": "test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "circA",
+    "label": "Reverts with circA: the 5000 Call value is debited from subnet A, so no UNBACKED is marked and the books stay balanced"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 69,
+    "title": "Fix: the Call's value is counted in the debit",
+    "text": "totalValue += msgs[i].value now runs for every message. The Call envelope's 5000 is added, so totalValue is 5000 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 142,
+      "title": "Same run: one Call envelope carrying 5000",
+      "text": "run() submits the same bottom-up batch as before: a single IpcMsgKind.Call with value 5000. Subnet A's circSupply is 1,000,000 and the gateway holds 1,000,000 IPC."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "The message is still a Call",
+      "text": "seenKind is IpcMsgKind.Call, as in the vulnerable run. The kind no longer decides whether the value is counted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: the Call's value is counted",
+      "text": "totalValue += msgs[i].value runs for the Call. totalValue is 5000, not 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Source circSupply falls to 995,000",
+      "text": "The supply check passes (1,000,000 is at least 5000) and circSupplyA -= totalAmount leaves 995,000. Subnet A is charged for the value that leaves it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "5000 IPC is paid, destination supply is 5000",
+      "text": "The apply loop is unchanged: circSupplyB grows by 5000 and the recipient gets 5000 IPC. Supplies sum to 1,000,000, the same as the tokens."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 146,
+      "title": "The unbacked supply never appears",
+      "text": "The run requires circSupplyA to still be 1,000,000. It is 995,000, so require(..., \"circA\") reverts and the whole run is rolled back: the probe holds 0 UNBACKED."
+    }
+  ]
+}

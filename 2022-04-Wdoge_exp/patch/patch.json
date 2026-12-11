@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the 4% burn out of the transferred amount, not on top of it",
+  "summary": "WDOGE's taxed `_transfer` debited the sender the full `amount` and then `_burn` took another 4% from the sender, so every sender, including the Pancake pair paying out a `skim`, lost 104%. The patch debits `amount - tokensToBurn` and lets `_burn` take the rest, so a sender loses exactly `amount`; `skim` + `sync` can no longer shrink the pair's WDOGE reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/wiener-doge-exploit",
+    "note": "CertiK's analysis names the cause: on top of the fees, 4% of a transfer is burnt from the sender, so when the LP sends 100 WDOGE its balance falls by 104; the attacker used skim() to make the pair pay that extra burn and empty its WDOGE side, then sync() to lock it in. CertiK recommends excluding the LP from fees and burns. No code fix or redeploy by the WDOGE team was found (the token is not upgradeable). The code fix is ours: it removes the named cause in _transfer itself (the burn now comes out of the debited amount, one changed line), which needs no hardcoded pair address and no new state, and leaves the fee split unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x46ba8a59f4863bd20a066fd985b163235425b5f9",
+      "chainId": 56,
+      "contractName": "WDOGE",
+      "files": ["WDOGE.sol"]
+    }
+  ],
+  "test": "test/Wdoge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the second swap is short ~303 WBNB, the WDOGE/WBNB pair keeps its 78.66 WBNB"
+  },
+  "fix": {
+    "contract": "0x46ba8a59f4863bd20a066fd985b163235425b5f9",
+    "file": "WDOGE.sol",
+    "line": 222,
+    "occurrence": 7,
+    "title": "Fix: skim() costs the pair exactly the surplus",
+    "text": "This is skim() paying the attacker the pair's 4.98T WDOGE surplus. The sender is now debited `amount - tokensToBurn` here and `_burn` takes the remaining 4%, so the pair's balance falls by exactly the surplus and ends at its 464.7B WDOGE reserve. On the original code the pair paid another 4% on top and was left with 1 wei of WDOGE."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Same attack: flash-borrow 2,900 WBNB",
+      "text": "run() flash-swaps 2,900 WBNB from the WBNB/BUSDT pair exactly as in the vulnerable run. The callback has to repay 2,908 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Donate WBNB and pull 5.97T WDOGE",
+      "text": "The 2,900 WBNB go into the WDOGE/WBNB pair and are swapped for 6.64T WDOGE (5.97T arrive after fees). The pair now holds 464.7B WDOGE against 2,978.66 WBNB. On the original code it held only 199.2B: paying out the swap already cost it an extra 4% burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Push WDOGE back and skim",
+      "text": "The attacker sends 5.53T WDOGE back, putting 4.98T above the pair's reserve, and calls skim() to have the pair send that surplus back out."
+    },
+    {
+      "contract": "0x46ba8a59f4863bd20a066fd985b163235425b5f9",
+      "file": "WDOGE.sol",
+      "line": 222,
+      "occurrence": 7,
+      "title": "Fix: the pair pays exactly the surplus",
+      "text": "The pair is the sender of the skim transfer. It is debited `amount - tokensToBurn` and `_burn` takes the 4% rest, so its balance drops by exactly the surplus and lands on the 464.7B reserve. The original debited the full amount and then burnt 4% more from the pair, leaving it 1 wei of WDOGE."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "occurrence": 2,
+      "title": "sync() has nothing to lock in",
+      "text": "Balance and reserve already match, so sync() keeps the reserves at 464.7B WDOGE / 2,978.66 WBNB. On the original code this is where the WDOGE reserve collapsed to 1 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "The second swap asks for too much",
+      "text": "The attacker pushes 4.47T WDOGE (4.11T arrive) and asks for all 2,978.66 WBNB. Against a 464.7B WDOGE reserve that input is worth about 2,675.36 WBNB, roughly 303 WBNB short."
+    },
+    {
+      "contract": "0xb3e708a6d1221ed7c58b88622fdbee2c03e4db4d",
+      "file": "PancakePair.sol",
+      "line": 475,
+      "occurrence": 5,
+      "title": "The pair's K check rejects the swap",
+      "text": "The constant-product check fails with `Pancake: K`. The revert unwinds the swaps, skim, sync and the flash loan: the WDOGE/WBNB pair keeps its 78.66 WBNB and the attacker gets nothing."
+    }
+  ]
+}

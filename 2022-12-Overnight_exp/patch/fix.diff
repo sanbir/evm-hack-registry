@@ -1,0 +1,11 @@
+--- a/contracts/StrategySynapseUsdce.sol
++++ b/contracts/StrategySynapseUsdce.sol
+@@ -125,7 +125,7 @@
+         amounts[1] = 0;
+         amounts[2] = usdceBalance.subBasisPoints(4);
+         amounts[3] = 0;
+-        uint256 minToMint = swap.calculateTokenAmount(amounts, true);
++        uint256 minToMint = amounts[2] * 1e30 / swap.getVirtualPrice(); // fair LP at virtual price, not the pool's spot quote
+         amounts[2] = usdceBalance;
+         usdceToken.approve(address(swap), usdceBalance);
+         uint256 nUsdLPTokenAmount = swap.addLiquidity(amounts, minToMint, block.timestamp);

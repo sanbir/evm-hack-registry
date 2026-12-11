@@ -1,0 +1,48 @@
+--- a/test/64325-totalbalanceenforcer-validation-bypass-when-mixed-with-state.sol
++++ b/test/64325-totalbalanceenforcer-validation-bypass-when-mixed-with-state.sol
+@@ -21,6 +21,7 @@
+     uint256 balanceBefore;
+     uint256 expectedIncrease;
+     uint256 expectedDecrease;
++    uint256 validationRemaining; // FIX: TotalBalance enforcers still to run afterAllHook on this key
+ }
+ 
+ /// @notice Reduced NativeTokenTotalBalanceChangeEnforcer.
+@@ -33,20 +34,21 @@
+             t.balanceBefore = recipient.balance;
+         }
+         t.expectedDecrease += maxDecrease;
++        t.validationRemaining++; // FIX: one more enforcer must reach afterAllHook
+     }
+ 
+     // ============================================================
+-    //  Vulnerable afterAllHook — early return after shared cleanup
++    //  Patched afterAllHook — validate once, on the last enforcer
+     // ============================================================
+     function afterAllHook(bytes32 hashKey, address recipient) public {
++        balanceTracker[hashKey].validationRemaining--;
++
++        // FIX: only the LAST TotalBalanceEnforcer sharing this key validates,
++        // so the check sees every balance change made before it, including
++        // transfers by state-modifying enforcers that ran mid-chain.
++        if (balanceTracker[hashKey].validationRemaining > 0) return;
+         BalanceTracker memory balanceTracker_ = balanceTracker[hashKey];
+ 
+-        // Early return when tracker already cleaned by a prior
+-        // TotalBalanceEnforcer in the same chain. Subsequent enforcers skip
+-        // validation even after a state-modifying enforcer changed balances.
+-        // FIX: track validationsRemaining; only delete when count hits 0.
+-        if (balanceTracker_.expectedIncrease == 0 && balanceTracker_.expectedDecrease == 0) return; // @> VULN: early return bypass
+-
+         uint256 balanceAfter = recipient.balance;
+         uint256 balanceBefore = balanceTracker_.balanceBefore;
+ 
+@@ -54,7 +56,7 @@
+             uint256 decrease = balanceBefore - balanceAfter;
+             require(decrease <= balanceTracker_.expectedDecrease, "TotalBalance: decrease exceeded");
+         }
+-        // Cleanup after first validation — leaves later enforcers blind.
++        // Cleanup after the last validation.
+         delete balanceTracker[hashKey];
+     }
+ }

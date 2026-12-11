@@ -73,6 +73,85 @@ flowchart TD
 
 Of the 0.05 ETH protocol fee on this pass, 0.01 ETH is paid to the buyer. The treasury balance is 0.04 ETH. Every buy or sell with a self-referral repeats the split. A zero referral pays the treasury the full 0.05 ETH.
 
+## Fix
+
+**Pay the referral fee only to an admin-set referral address.** `buyPasses` keeps its
+signature, but its `referral` argument no longer decides who is paid: the referral cut goes to
+`referralAddress`, a new state variable that only the owner can set with `setReferralAddress`.
+The two new variables are appended after the existing ones, so the storage layout and the ABI
+of `buyPasses` are unchanged.
+
+```diff
+-    function buyPasses(address _manager, uint256 amount, uint256 factor, address referral) public payable {
++    function buyPasses(address _manager, uint256 amount, uint256 factor, address /* referral: no longer decides the payout */) public payable {
+         require(amount == 1 && factor == 100, "quote");
+         uint256 price = 1 ether;
+         require(msg.value == price, "value");
+         uint256 protocolFee = price * protocolFeePercentage / 1 ether; // [S2]
+         uint256 managerFee = price * managerFeePercentage / 1 ether;
+         uint256 referralFee = 0;
+-        if (referral != address(0)) {
+-            referralFee = price * referralFeePercent / 1 ether; // @> VULN: [S3] the buyer chooses referral and takes this cut of the protocol fee.
++        if (referralAddress != address(0)) { // FIX: the admin-set referralAddress, not a buyer argument, decides the referral payout.
++            referralFee = price * referralFeePercent / 1 ether; // [S3] paid only to the admin-set referralAddress.
+             // FIX: only an admin-set referral receives referralFee.
+             protocolFee -= referralFee; // [S4]
+         }
+-        (bool success3,) = referral.call{value: referralFee}(""); // [S5]
++        (bool success3,) = referralAddress.call{value: referralFee}(""); // [S5]
+         (bool success1,) = treasury.call{value: protocolFee}("");
+         (bool success2,) = _manager.call{value: managerFee}("");
+         require(success1 && success2 && success3, "Unable to send funds");
+     }
++
++    // FIX: the referral paid out of the protocol fee is set by the admin (appended state, layout unchanged).
++    address public owner = msg.sender;
++    address public referralAddress;
++
++    function setReferralAddress(address _referralAddress) external {
++        require(msg.sender == owner, "not owner");
++        referralAddress = _referralAddress;
++    }
+```
+
+**Why it stops the exploit.** The attack only works because the buyer names their own
+contract as `referral`. With the fix that argument is ignored: no referral address has been
+set, so `referralFee` stays 0, nothing is subtracted from the 0.05 ETH protocol fee and the
+buyer's referral contract receives nothing. The exploit's own check
+`require(address(referral).balance == 0.01 ether, ...)` then reverts with
+`stole 0.01 ETH of protocol fee` and the purchase is rolled back. The same buy made outside the
+exploit sends the treasury the full 0.05 ETH.
+
+**Provenance.** Shieldify's recommendation for H-01: an admin-controlled function that sets the
+referral address
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Berally-Pass-Security-Review.md)).
+Berally marked the finding Fixed and the report names a fix-review commit (`54f1f20` in
+`berally/berally-passes-smartcontract`), but that repository and the reviewed one are not
+public, so the shipped code could not be checked; the patch is our implementation of the
+recommendation. In this PoC the `Exploit` contract deploys `Passes` and so becomes its owner;
+the attack does not call `setReferralAddress`, so the fix does not rely on the owner check to
+block it. The PoC models only `buyPasses`; the real `sellPasses` takes a `referral` argument too
+and needs the same change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals.sol](patch/src/test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals.sol);
+[test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals_patch.sol](test/45971-h-01-users-can-steal-part-of-protocol-fees-through-referrals_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_self_referral_takes_protocol_cut` (control, original code) | PASS: buyer's referral 0.01 ETH, treasury 0.04 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stole 0.01 ETH of protocol fee`; the same buy outside the exploit pays the referral 0 and the treasury 0.05 ETH |
+| `test_patched_adminSetReferralIsPaid` (functionality) | PASS: a non-owner cannot set the referral; with the owner's partner set, the partner gets 0.01 ETH, the buyer's pick 0, the treasury 0.04 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the referral check, which now
+reads the admin-set `referralAddress`.
+
 ## How to reproduce
 
 ```bash

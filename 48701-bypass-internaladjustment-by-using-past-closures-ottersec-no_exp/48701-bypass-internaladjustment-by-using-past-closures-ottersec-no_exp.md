@@ -79,6 +79,63 @@ The seller receives 30 ether more than the position is worth after D, E, and F. 
 
 Do not increment `adjustmentsMade` for a closure whose epoch is before `startEpoch`. The OtterSec patch removed the early return; this reduction refuses to count the past id at all, which is what stops the quota from being filled without the losses.
 
+## Fix
+
+**Stop past closures from counting toward adjustmentsMade.** In `adjustTicketInfo`, a closure
+whose epoch is before the trader's `startEpoch` now returns `false` before `adjustmentsMade` is
+incremented. Closures after `unlockEpoch` still count as no-ops, and in-range closures are
+unchanged. Storage layout, interface and line numbers stay the same.
+
+```diff
+         bool outOfRange = trader.unlockEpoch < epoch || trader.startEpoch > epoch;
+         if (outOfRange) {
+             if (!enforceRange) {
+-                adjustmentsMade[user][nonce]++; // @> VULN: a past closure counts and skips internalAdjustment
+-                // FIX: do not increment adjustmentsMade when epoch < startEpoch
++                if (trader.startEpoch > epoch) return false; // FIX: a past closure was counted at purchase
++                adjustmentsMade[user][nonce]++; // closures after unlockEpoch still count as no-ops
+                 return true;
+             }
+             return false;
+```
+
+**Why it stops the exploit.** The attack fills three of the five open slots in the quota with
+past closures A, B and C. With the fix each of them returns `false` and the counter stays at 3.
+After the profitable closures G and H it is 5, not 8, so `sell()` reverts with `open` and the
+whole run is rolled back: nothing is paid and the vault keeps its 120 ether. The only way to
+reach 8 is to adjust all five in-range closures, losses included, which pays the fair 90 ether.
+
+**Provenance.** OtterSec recommended removing the `trader.startEpoch > _epochOfClosure`
+condition from the early return, and Abacus did that in commit `e25baa9` (the diff is in the
+OtterSec report, reproduced in the
+[AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.md)).
+In the real contract a past closure then falls through to `internalAdjustment`, which this
+reduction does not model: here the fall-through path increments the counter and applies a pnl
+of 0, so the shipped change copied verbatim would still let past ids fill the quota. The patch
+keeps the intent of the shipped fix (a past closure no longer stands in for an adjustment) and
+implements it by not counting the past id, which is what the control vault does. The shipped fix did not remove the early return as a
+whole, as the Remediation section above puts it: closures after `unlockEpoch` still return early.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol](patch/src/test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol);
+[test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no_patch.sol](test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraws_120_instead_of_90` (control, original code) | PASS: quota reaches 8, seller withdraws 120 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `open`; vault keeps 120 ether, seller gets 0 |
+| `test_patched_pastClosuresDoNotCount` (past ids ignored) | PASS: ids 1 to 3 return `false`, counter stays 3, G and H bring it to 5 and `sell()` reverts |
+| `test_patched_honestSellerGetsFairValue` (functionality) | PASS: all five in-range closures adjusted, quota 8, seller paid 90 ether, 30 ether stays in the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the past closure that now returns
+without counting.
+
 ## How to reproduce
 
 ```bash

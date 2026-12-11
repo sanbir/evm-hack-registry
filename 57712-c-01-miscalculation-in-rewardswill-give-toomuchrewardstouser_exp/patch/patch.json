@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Measure each cycle's rewards against the cumulative total already booked",
+  "summary": "`syncRewards` now computes `nextRewards = yieldEth - accountedRewards`, the running total of everything already booked, instead of subtracting `lastRewardAmount`, which only holds the previous cycle's delta. Each cycle books exactly the new yield, so three 10 YLD cycles book 30 YLD and two equal stakers get 15 each.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/plumenetwork/mystic-liquid-staking-contracts/blob/b5b4fa5b63d4c0bae9031eaac5b3fcc88292191c/src/stPlumeRewardsLegacy.sol#L162-L181",
+    "note": "Kann's report gives no recommendation; the team response is \"Fixed.\" The repository's README still quotes the audited syncRewards (nextRewards = yieldEth - lastRewardAmount; lastRewardAmount = nextRewards). The shipped stPlumeRewardsLegacy.syncRewards subtracts a separate cumulative counter instead (nextRewards = yieldEth - rewardsEth; rewardsEth += nextRewards) and keeps lastRewardAmount = nextRewards as the last cycle's reward. In this PoC accountedRewards is that cumulative counter, so the patch changes only the subtrahend on one line. The repository has a single squashed commit, so there is no separate fix commit to link."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57712-c-01-miscalculation-in-rewardswill-give-toomuchrewardstouser.sol",
+      "patched": "patch/src/test/57712-c-01-miscalculation-in-rewardswill-give-toomuchrewardstouser.sol"
+    }
+  ],
+  "test": "test/57712-c-01-miscalculation-in-rewardswill-give-toomuchrewardstouser_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "c3 inflated",
+    "label": "Reverts with c3 inflated: cycle 3 books 10 YLD, not 20, both stakers are paid 15 and nothing reaches the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "occurrence": 9,
+    "title": "Fix: cycle 3 books only the new 10 YLD",
+    "text": "nextRewards is now yieldEth minus accountedRewards, the cumulative total already booked. In cycle 3 that is 30 - 20 = 10 YLD, the yield that actually arrived, not the 30 - 10 = 20 the vulnerable code booked from the stale lastRewardAmount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Same run: approve the vault to pull yield",
+      "text": "run() starts as before. Both stakers have joined with one share each, and three 10 YLD deposits will be synced in this transaction."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Cycle 1 books 10 YLD",
+      "text": "yieldEth is 10 and nothing is booked yet, so nextRewards is 10. Same result as the vulnerable code: the first cycle never showed the bug."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Sync cycle 2",
+      "text": "yieldEth is 20 and accountedRewards is 10, so the cycle books 10. accountedRewards becomes 20, the full yield so far."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "occurrence": 9,
+      "title": "Fix: cycle 3 books 10, not 20",
+      "text": "yieldEth is 30 and accountedRewards is 20, so nextRewards is 10. The vulnerable code subtracted the stale lastRewardAmount of 10 here and booked 20."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "First staker withdraws its fair 15 YLD",
+      "text": "The books say 30 YLD for 30 YLD deposited, so the first withdrawer is paid 15, not 20."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Second staker also gets 15 YLD",
+      "text": "The vault still holds the other staker's full share, so it is paid 15 and the vault ends empty with no shortfall."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "The inflated cycle never happens",
+      "text": "The run requires cycle 3 to have booked the inflated 20 YLD. It booked 10, so require(lastAfterCycle3 == 20 ether) reverts with c3 inflated, the run is rolled back and the sink receives 0 YLD."
+    }
+  ]
+}

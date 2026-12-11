@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let BuilderWallet.init() run only once and gate admin changes on the current admin",
+  "summary": "`init()` now reverts with `AlreadyInitialized()` once `builderAdmin` is set (and rejects `address(0)`), and a new `setBuilderAdmin()` lets only the current admin hand the wallet over. The attacker's re-init reverts, so it never becomes `builderAdmin` and cannot pass `sweep()`'s check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/panoptic-labs/panoptic-v2-core/commit/249fb9051db9beba531866d932c05e12527b258a",
+    "note": "Panoptic's mitigation for S-16 (\"Protect builderWallet.init\", listed in the code-423n4/2026-02-panoptic-next-core-mitigation scope; mitigation confirmed by the review). The patch applies the BuilderWallet part of commit 249fb90 verbatim: the two guards in init(), the new setBuilderAdmin(), and the AlreadyInitialized/ZeroAddress errors added to the PoC's minimal Errors library. The commit's unrelated changes in other contracts are not part of this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol",
+      "patched": "patch/src/test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol"
+    }
+  ],
+  "test": "test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AlreadyInitialized()",
+    "label": "Reverts with AlreadyInitialized(): builderAdmin stays the honest builder and the wallet keeps its 500 pFEE"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol",
+    "line": 61,
+    "occurrence": 1,
+    "title": "Fix: the second init() reverts",
+    "text": "`builderAdmin` is already the honest builder (set by the deploy-time `init`), so the guard reverts with `AlreadyInitialized()` instead of overwriting it with the attacker's address. The revert unwinds `run()`: the attacker never becomes admin and `sweep()` is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same attack: the wallet belongs to the honest builder",
+      "text": "run() starts exactly as before: `builderAdmin` is `0xBEEF`, set by the deploy-time `init()`."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The wallet holds 500 pFEE of builder fees",
+      "text": "The second precondition passes: the wallet's balance is the 500e18 fees the attacker wants."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The attacker calls init(attacker) again",
+      "text": "Same call as in the vulnerable run: re-initialise the wallet with the exploit contract as `builderAdmin`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol",
+      "line": 61,
+      "occurrence": 1,
+      "title": "Fix: init() runs only once",
+      "text": "`builderAdmin` is non-zero, so `init()` reverts with `AlreadyInitialized()`. The admin stays `0xBEEF`, `sweep()` is never reached and the 500 pFEE stay in the wallet."
+    }
+  ]
+}

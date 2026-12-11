@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Generate the winning-ball subsets once per tier, outside the bonusball loop",
+  "summary": "_countSubsetMatches now builds `subsetsArr` (one `generateSubsets` call per tier) before the bonusball loop and reuses it for every bonusball, as the finding recommends. Subset generation no longer scales with `bonusballMax`, so settlement at bonusballMax=129 fits in one Base transaction and the PoC's gas-DoS check fails.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-11-megapot",
+    "note": "Recommended mitigation 1 of Code4rena 2025-11-megapot H-02 (cache the subsets), applied as the finding's diff gives it. The report shows no sponsor response, fix PR or mitigation review for H-02, so no shipped Megapot fix was found to adopt. The alternative recommendation (a hard cap on bonusballMax) was not used: it limits the pool size instead of removing the redundant work."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64141-h-02-unoptimized-subset-matches-counting-implementation-will.sol",
+      "patched": "patch/src/test/64141-h-02-unoptimized-subset-matches-counting-implementation-will.sol"
+    }
+  ],
+  "test": "test/64141-h-02-unoptimized-subset-matches-counting-implementation-will_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DoS not demonstrated: under Base gas limit",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"DoS not demonstrated\": the extrapolated settlement gas at bonusballMax=129 is under Base's 25M limit (21.6M in the Foundry run)"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 83,
+    "title": "Fix: subsets are generated once per tier, before the bonusball loop",
+    "text": "The subsets of the winning normal balls depend only on the bitvector and the tier, not on the bonusball. The patched code builds them here, five calls in total, and stores them in subsetsArr. The bonusball loop that follows only reads that cache, so the expensive generateSubsets work no longer repeats bonusballMax times."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same run: configure the 8-bonusball sample",
+      "text": "run() starts as before: it sets bonusballMax=8 and normalTiers=5 and settles a drawing to measure the gas."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 127,
+      "title": "settleDrawing runs the match count",
+      "text": "The entropy-callback path calls countTierMatchesWithBonusball, the same as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 83,
+      "title": "Fix: subsets built once per tier",
+      "text": "generateSubsets runs five times here, once per tier, instead of 5 x bonusballMax times inside the loop."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 87,
+      "title": "Every bonusball reuses the cache",
+      "text": "Each (bonusball, tier) pair now reads subsetsArr[k - 1]. The only per-bonusball work left is the comboCounts lookups."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "The gas-DoS check fails",
+      "text": "With the cache the sample is much cheaper (1,339,862 gas instead of 2,265,411 in the Foundry run), so the extrapolation to bonusballMax=129 lands at about 21.6M: under Base's 25M limit. The PoC's own harm check reverts with \"DoS not demonstrated: under Base gas limit\"."
+    }
+  ]
+}

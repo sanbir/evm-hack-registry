@@ -69,6 +69,83 @@ Any leverage call that finishes in the ETH tOFT reverts. The 1 ETH that was wrap
 
 Add `receive() external payable {}` to `BaseLeverageExecutor`. Child executors that already declare it can drop the duplicate.
 
+## Fix
+
+**Give BaseLeverageExecutor a receive() so weth.withdraw can pay it.** The executor gains one
+function, `receive() external payable {}`, right after its constructor. Its storage, its external
+functions and `_handleToftWrapToSender` are unchanged. This is the fix Tapioca shipped: the
+[Tapioca-bar `BaseLeverageExecutor`](https://github.com/sherlock-audit/2024-02-tapioca/blob/main/Tapioca-bar/contracts/markets/leverage/BaseLeverageExecutor.sol#L65)
+frozen for the Sherlock 2024-02 contest declares the same `receive()` at the same place.
+
+```diff
+         weth = _weth;
+     }
+ 
++    receive() external payable {}
++
+     /// Swap output left N WETH on this contract. Deposit is the stand-in for that swap.
+     function fund() external payable {
+         weth.deposit{value: msg.value}();
+@@
+         if (toftErc20 == address(0)) {
+             // If the tOFT is for ETH, withdraw from WETH and wrap it.
+-            // @> VULN: weth.withdraw sends ETH here, and this contract has no receive()
++            // FIX: weth.withdraw sends ETH here, and receive() above now accepts it
+             weth.withdraw(amountOut);
+             ITOFT(tokenOut).wrap{value: amountOut}(address(this), wrapsTo, amountOut);
+@@
+ contract BaseLeverageExecutorFixed is BaseLeverageExecutor {
+     constructor(WETH9 _weth) BaseLeverageExecutor(_weth) {}
+ 
+-    receive() external payable {}
++    // receive() is now inherited from BaseLeverageExecutor (a second one would not compile)
+ }
+@@
+         require(userReceived == 0, "user was paid");
+     }
++
++    /// The leverage user must accept the ETH the tOFT forwards once the unwrap succeeds.
++    receive() external payable {}
+ }
+```
+
+**Why it stops the exploit.** The harm comes from `weth.withdraw(1 ether)`. WETH sends the 1 ETH
+back to the executor, the executor rejects it, and the whole unwrap reverts with the 1 ETH still in
+WETH. With `receive()` the transfer is accepted, `withdraw` completes, `wrap{value: 1 ether}` runs,
+and the ETH tOFT forwards 1 ETH to the user. WETH ends at 0 and the executor at 0 WETH. The PoC's
+`run()` requires the unwrap to revert, so on the patched code it reverts with `unwrap must revert`
+and is rolled back. Running the same `fund` and `getAsset` on the same patched executor pays the
+caller exactly 1 ETH.
+
+**Provenance.** Pashov H-02 recommends adding `receive()` to `BaseLeverageExecutor` and removing it
+from `SimpleLeverageExecutor`. In Tapioca's code for the Sherlock 2024-02 contest,
+`BaseLeverageExecutor` has the `receive()` and `SimpleLeverageExecutor` no longer declares one, so
+the recommendation was shipped as written. Two follow-on edits keep this PoC compiling and runnable.
+The child `BaseLeverageExecutorFixed` drops its own `receive()`: it now inherits one, and a second
+non-override `receive()` does not compile. This mirrors the `SimpleLeverageExecutor` cleanup. The
+leverage user (`Exploit`) gets a `receive()` so it can accept the payout. Without it the tOFT's
+forward to the user would revert, and the patched run would still leave 1 ETH in WETH. Its `run()`
+is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol](patch/src/test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol);
+[test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re_patch.sol](test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_eth_stuck_in_weth` (control, original code) | PASS: the unwrap reverts, 1 ETH stays in WETH, the executor keeps 1 WETH, the user receives 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `unwrap must revert`; WETH holds 0 ETH, the executor holds 0 WETH; the same `fund` + `getAsset` on the patched executor pays the caller 1 ETH |
+| `test_patched_partialUnwrapAndChildExecutorWork` (functionality) | PASS: from 2 WETH, `getAsset` for 0.5 pays 0.5 ETH and leaves 1.5 WETH; over-asking still reverts with `WETH: burn`; the child executor inherits `receive()` and pays 1 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed executor. "Go to the fix" stops where WETH's 1 ETH transfer enters the
+executor and is accepted by the new `receive()`.
+
 ## How to reproduce
 
 ```bash

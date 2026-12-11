@@ -1,0 +1,19 @@
+--- a/test/48954-h-15-the-last-borrowed-asset-will-not-be-collateralized-and.sol
++++ b/test/48954-h-15-the-last-borrowed-asset-will-not-be-collateralized-and.sol
+@@ -144,11 +144,11 @@
+         // one loop at 100% of max borrow (toBorrow = WAD)
+         uint256 got = _borrowLoop(initMargin, WAD);
+ 
+-        // @> VULN: loop ends without supplying the swapped asset as collateral
+-        freeAsset = asset.balanceOf(address(this)); // @> VULN: last borrowed/swapped asset left free
+-        // FIX: supplied += _supply(asset, balanceOf(this));
+-        require(freeAsset == got, "free should equal last swap");
+-        // Intentionally NOT calling bath.supplyAsset(freeAsset).
++        // FIX: after the loop, supply the asset left on Position as collateral
++        uint256 rest = asset.balanceOf(address(this)); // the last swapped asset (== got)
++        asset.approve(address(bath), rest);
++        bath.supplyAsset(rest); // FIX: the last swapped asset becomes collateral too
++        supplied += rest; // freeAsset stays 0: nothing is left uncollateralized
+     }
+ }
+ 

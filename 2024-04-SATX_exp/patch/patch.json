@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop after redirecting a 'bot' pair outflow to the token owner",
+  "summary": "In `_transfer`, the `bot` branch (SATX leaving the pair while no WBNB moved, e.g. `skim()`) sent `amount` to `_tokenOwner` and then fell through to the normal path, which debited the pair a second time for the same `amount`. A `return;` after the redirect, as the neighbouring `ldxDel` branch already has, makes the pair pay once, so `skim()` can no longer empty its SATX reserve.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/bbbb/status/1780341239801393479",
+    "note": "The only public reference (the DeFiHackLabs entry, which links this post) classes the incident as a logic flaw; no post-mortem text, fixed redeploy or fix commit was reachable. The trace shows the drain itself: during pair.skim(attacker) SATX._transfer takes the bot branch, sends the whole surplus from the pair to _tokenOwner and then also pays the 2.99% fee and the rest of the surplus to the attacker from the pair, so the pair loses twice the surplus and its SATX reserve falls about 99% (343,018e18 to 3,465e18 raw units). The fix is ours: the missing early return in that branch, the same pattern as the ldxDel branch below it. destroyPoolToken() (2% pool burn every 4 hours) is the token's designed deflation and is left unchanged; it removes only 2% and is not what empties the reserve. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xfd80a436da2f4f4c42a5dbfa397064cfeb7d9508",
+      "chainId": 56,
+      "contractName": "SATX",
+      "files": [
+        "SATX.sol"
+      ]
+    }
+  ],
+  "test": "test/SATX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_OUTPUT_AMOUNT",
+    "label": "Reverts with Pancake: INSUFFICIENT_OUTPUT_AMOUNT: skim() pays the attacker nothing, its 1,639-unit SATX dust buys 0 WBNB, and the pair keeps its 50.56 WBNB"
+  },
+  "fix": {
+    "contract": "0xfd80a436da2f4f4c42a5dbfa397064cfeb7d9508",
+    "file": "SATX.sol",
+    "line": 985,
+    "title": "Fix: the pair is debited once, not twice",
+    "text": "skim() asks SATX to move the pair's SATX surplus (exactly what the attacker just sent in) to the attacker. No WBNB moved, so `_isDelLiquidityV2()` flags the outflow as a bot and this line sends the surplus to `_tokenOwner`; the `return;` added right below it ends `_transfer` there. Before the fix execution fell through and the pair also paid the 2.99% fee and the remaining 97% of the surplus to the attacker, so it lost twice the surplus and its SATX reserve dropped about 99%."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same attack: flash-swap 60 WBNB",
+      "text": "run() seeds a small SATX and LP position and flash-swaps 60 WBNB from the WBNB/CAKE pair, exactly as in the vulnerable run. Everything below happens inside pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Lopsided swap: half the SATX out, 52 WBNB in",
+      "text": "The attacker takes half of the pair's SATX out and pays 52 WBNB in the callback. The patch does not touch this step: the swap is valid and the pair now holds 102.56 WBNB."
+    },
+    {
+      "contract": "0xfd80a436da2f4f4c42a5dbfa397064cfeb7d9508",
+      "file": "SATX.sol",
+      "line": 954,
+      "title": "destroyPoolToken() still burns 2% of the pair",
+      "text": "Sending the SATX back to the pair still triggers the 4-hourly burn of 2% of the pair's SATX and a sync(), as designed. After the sell-back the pair's SATX balance sits above its reserve by what the attacker sent in."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "skim() the surplus",
+      "text": "The attacker calls skim() to take that surplus back. No WBNB moves, so SATX treats the outflow as a bot."
+    },
+    {
+      "contract": "0xfd80a436da2f4f4c42a5dbfa397064cfeb7d9508",
+      "file": "SATX.sol",
+      "line": 985,
+      "title": "Fix: redirect once and stop",
+      "text": "This line sends the surplus to `_tokenOwner`, and the added `return;` below it ends `_transfer`. The pair pays out exactly the surplus, its SATX reserve stays where the sync left it instead of falling about 99%, and the attacker receives no SATX."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Nothing to sell: the attack reverts",
+      "text": "All the attacker has left is 1,639 raw units of SATX rounding dust. Selling it buys 0 WBNB, so the pair's swap reverts with Pancake: INSUFFICIENT_OUTPUT_AMOUNT. The whole flash-swap unwinds and the pair keeps its 50.56 WBNB."
+    }
+  ]
+}

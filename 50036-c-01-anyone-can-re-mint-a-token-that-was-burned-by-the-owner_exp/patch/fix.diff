@@ -1,0 +1,11 @@
+--- a/test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol
++++ b/test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol
+@@ -71,7 +71,7 @@
+             require(msg.sender == ownerOf[tokenId], "not owner");
+             // @> VULN: burn leaves the token unlocked — anyone can mint(tokenId) again
+             _burn(msg.sender, tokenId);
+-            // FIX: _setExtraData(tokenId, LOCKED);
++            _setExtraData(tokenId, LOCKED); // FIX: re-lock the burned id so only the beacon can mint it again
+         }
+     }
+ 

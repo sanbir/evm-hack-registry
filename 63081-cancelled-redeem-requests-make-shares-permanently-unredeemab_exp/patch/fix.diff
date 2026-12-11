@@ -1,0 +1,13 @@
+--- a/test/63081-cancelled-redeem-requests-make-shares-permanently-unredeemab.sol
++++ b/test/63081-cancelled-redeem-requests-make-shares-permanently-unredeemab.sol
+@@ -138,7 +138,9 @@
+         SuperVaultState storage state = superVaultState[controller];
+         uint256 pendingShares = state.pendingRedeemRequest;
+         if (pendingShares == 0) revert REQUEST_NOT_FOUND();
+-        delete superVaultState[controller]; // @> BUG: wipes accumulatorShares/accumulatorCostBasis, not just the pending request
++        // Only clear pending request metadata
++        state.pendingRedeemRequest = 0;
++        state.averageRequestPPS = 0;
+         emit RedeemRequestCanceled(controller, pendingShares);
+     }
+ 

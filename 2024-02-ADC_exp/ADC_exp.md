@@ -327,6 +327,68 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make calcStepIncome() internal.** The verified `MainPool` source declares
+`calcStepIncome()` `public`; the patch changes that one word to `internal`. Its only caller in
+the contract is the internal referral payout `calcStepByList()`, which keeps working. No storage
+variable, no other function and no line number changes; the only interface change is that the
+`calcStepIncome` selector disappears.
+
+```diff
+-    function calcStepIncome(uint256 pid_,uint256 value_,uint8 dividendAccount_) public{
++    function calcStepIncome(uint256 pid_,uint256 value_,uint8 dividendAccount_) internal{
+     
+         
+             uint256    spIncome = (value_*dividendAccount_)/100;
+```
+
+**Why it stops the exploit.** The attack needs one outside call:
+`calcStepIncome(529, 36_099_999_999_999_999_900, 100)`, which credits player 529 with
+`spIncome = value_ * 100 / 100` of step income and `totalSettled` (capped only by the player's
+`playBiggertReward`, 37.5 ETH for a 15 ETH deposit). `withdraw()` then pays out `totalSettled`.
+In the patched `MainPool` no function matches that selector and there is no fallback, so the call
+reverts with empty data. `Help`'s constructor reverts with it, which also unwinds the ticket
+purchase and the 15 ETH `joinGame()` deposit: no income is fabricated, `withdraw()` never runs,
+and `MainPool` keeps its 30.5512015 ETH.
+
+**Provenance.** EXVULSEC's alert (<https://x.com/EXVULSEC/status/1753294675971313790>, the
+reference of the DeFiHackLabs entry, tagged incorrect-access-control) names the unprotected
+`calcStepIncome()` as the cause. No fix commit, patched redeploy or protocol post-mortem was
+found for ADC, so the code change is ours: the minimal form of Remediation item 1 above. Two
+corrections to the sections above, from the verified source
+([sources/MainPool_dE46fc/MainPool.sol](sources/MainPool_dE46fc/MainPool.sol), a multi-file
+Etherscan JSON): `calcStepIncome()` is `public`, not `external`, and it is called internally by
+`calcStepByList()` (not by `joinGame`/`withdraw` directly); it adds
+`value_ * dividendAccount_ / 100`, capped at the player's maximum reward, to `stepIncome` and
+`totalSettled`, rather than storing `value_` verbatim.
+
+**Verified with Foundry.** The patched source ([patch/src/MainPool.sol](patch/src/MainPool.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.7, optimizer off; the
+original source reproduces the deployed bytecode) and etched over the live `MainPool` at the fork
+block ([patch/runtime/](patch/runtime/0xde46fcf6ab7559e4355b8ee3d7fba0f2730cddd8.hex)).
+[test/ADC_patch.sol](test/ADC_patch.sol) runs the PoC's `Help` contract against both versions
+(deployed with CREATE2, because the fork state already has code at the test contract's first
+CREATE address, which is also why the original `test/ADC_exp.sol` now fails with
+`CreateCollision`):
+
+```bash
+_shared/run_poc.sh 2024-02-ADC_exp --match-path test/ADC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fabricatedIncomeDrainsPool` (control, original code) | PASS: `Help` deposits 15 ETH (plus 3 ETH for the ticket) and withdraws 36.0999999999999999 ETH; `MainPool` loses 21.0999999999999999 ETH net |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: deploying `Help` reverts with empty data; `MainPool` stays at 30.5512015 ETH, no player registered, player 529's `stepIncome` stays 0; a direct outside call reverts too |
+| `test_patched_honestPlayerJoinsSettlesAndWithdraws` (game still works) | PASS: an honest player buys ADC, joins with 15 ETH, settles 0.15 ETH of static income after two days and withdraws exactly 0.15 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MainPool`. "Go to the fix" jumps to the `new Help_` line in the
+exploit, where the deployment fails once `calcStepIncome()` reverts; "View the fix" shows the
+one-word diff.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

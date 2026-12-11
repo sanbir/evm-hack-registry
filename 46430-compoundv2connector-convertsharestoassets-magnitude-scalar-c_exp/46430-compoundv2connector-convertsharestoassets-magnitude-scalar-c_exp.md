@@ -77,6 +77,62 @@ The liquidator spends 1 DAI and receives 200000000000000000000000000 wei. The ne
 
 Divide by `10**18`. The review's note is that cTokens have 8 decimals, so the extra `10 + decimals` term is the wrong scale. The same fix has to be applied anywhere `exchangeRateStored` is turned into an underlying amount.
 
+## Fix
+
+**Divide the cToken value by 1e18 instead of 10^(10 + decimals).** `_convertSharesToAssets` now
+returns `shares * exchangeRate / 1e18`. The two lines that built the magnitude are gone (a comment
+takes their place, so line numbers stay put). Nothing else changes: `liquidate`, the storage
+layout, the constructor and the interface are as before; `_max` and `assetDecimals` stay, unused.
+This is the divisor Balmy shipped in
+[earn-periphery PR 101](https://github.com/Balmy-protocol/earn-periphery/pull/101).
+
+```diff
+     function _convertSharesToAssets(uint256 shares) public view returns (uint256) {
+-        uint256 underlyingTokenDecimals = _max(assetDecimals, 8);
+-        uint256 magnitude = (10 + underlyingTokenDecimals);
+-        // @> VULN: magnitude is 10 + decimals (28 for DAI) instead of 18, so the cToken is worth 1e10 too little
+-        return shares * exchangeRate / (10 ** magnitude);
++        // FIX: exchangeRate is the underlying per cToken scaled by 1e18, whatever the underlying's decimals
++        // (here 2e28: 2e10 DAI-wei per cToken-wei, times 1e18). Divide by 1e18, as Balmy's fix does,
++        // not by 10 ** (10 + decimals), which priced an 18-decimal underlying 1e10 too low.
++        return shares * exchangeRate / 1e18;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the position to look underwater: 1 DAI of debt above
+a quoted collateral of 2e16. With the fix, 1e16 cTokens at 2e28 are quoted at
+`1e16 * 2e28 / 1e18 = 2e26`, the DAI they really redeem for. `require(debt > priced)` fails and
+`run()` reverts with `solvent`. The attacker keeps its 1 DAI, the connector keeps the 2e26 DAI of
+collateral, and the position (1e16 cTokens, 1 DAI of debt) is untouched. For underlyings with 8 or
+fewer decimals the old magnitude was already 18, so their prices do not change.
+
+**Provenance.** Cantina's recommendation is to use `10 ** 18` as the magnitude. Balmy answered that
+its fix for pending cToken interest also resolves this, and Cantina marked it Fixed. That fix,
+[PR 101](https://github.com/Balmy-protocol/earn-periphery/pull/101) (merged 2024-11-21), replaces
+the body with `shares.mulDiv(cToken().viewExchangeRate(), 1e18, rounding)` and does the same in
+`_convertAssetsToShares`; `viewExchangeRate` (LibCompound) adds the interest accrued since the last
+update. The patch adopts the part that addresses this finding, the 1e18 divisor. The PoC's model has
+a fixed exchange rate and no interest accrual, and no `_convertAssetsToShares`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol](patch/src/test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol);
+[test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c_patch.sol](test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_undervalued_ctoken_is_liquidated_for_1_dai` (control, original code) | PASS: priced 2e16, seized 2e26, gain 2e26 - 1 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `solvent`; price 2e26; attacker keeps 1 DAI, connector keeps 2e26, debt and cBalance unchanged |
+| `test_patched_pricingAndRealLiquidationWork` (functionality) | PASS: 2e26 for 18 decimals, 22000 for a 6-decimal underlying (same as before); a position with 3e26 debt is liquidated for its 2e26 collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed connector. "Go to the fix" stops on the conversion that now divides by
+1e18 and returns 2e26.
+
 ## How to reproduce
 
 ```bash

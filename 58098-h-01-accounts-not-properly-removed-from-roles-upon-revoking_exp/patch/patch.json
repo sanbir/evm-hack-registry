@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the removed member's index in AsSequentialSet.remove",
+  "summary": "`remove()` now sets `index[o] = 0` before removing the element, the line Astrolab added after the audit, so `has()` (and with it `hasRole`) is false for a revoked account. `removeAt()` also writes the new index of the member it swaps into the freed slot, so the remaining members keep their role.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/libs/AsSequentialSet.sol#L141-L146",
+    "note": "Pashov's recommendation is to add `q.index[o] = 0;` to remove(); Astrolab shipped exactly that line in the fixes-review commit f34c311 (diff against the audited afe24b3 is that one line). Taken alone it leaves removeAt() unchanged, so the last member that swap-and-pop moves into the freed slot keeps its old index, which is now past data.length: in this PoC the new admin would lose DEFAULT_ADMIN and the vault would have no admin. The patch therefore also sets the moved member's index in removeAt() (one added line, as the PoC's own FixedSet control does). Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking.sol",
+      "patched": "patch/src/test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking.sol"
+    }
+  ],
+  "test": "test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "role should still stick (bug)",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"role should still stick (bug)\": the revoked admin fails hasRole, nothing is drained"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 63,
+    "title": "Fix: the revoked member's index is cleared",
+    "text": "remove() reads OldAdmin's index (1) and then sets index[OldAdmin] = 0 before swap-and-pop. has() requires index > 0, so from here on hasRole(DEFAULT_ADMIN, OldAdmin) is false, although data.length is still 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Same attack: grant a second admin",
+      "text": "run() starts as before: the vault gets 1000 AST and OldAdmin grants NEW_ADMIN, so the admin set holds OldAdmin (index 1) and NEW_ADMIN (index 2)."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Revoke the old admin (handoff)",
+      "text": "OldAdmin calls revokeSelf, which removes it from the DEFAULT_ADMIN set."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "Fix: index[OldAdmin] is cleared",
+      "text": "remove() now zeroes the removed member's index, the line Astrolab shipped. On the original code this index stayed 1, which is still within data.length after the pop."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "NEW_ADMIN moves to slot 1 with index 1",
+      "text": "Swap-and-pop moves NEW_ADMIN into the freed slot and removeAt() now records its new index (1). Without this line NEW_ADMIN would keep index 2 > length 1 and lose the role."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "hasRole is false: the run reverts",
+      "text": "stillHasRole is false, so require(stillHasRole) reverts with \"role should still stick (bug)\". adminWithdraw is never reached: OldAdmin gets 0 AST and the whole run is rolled back."
+    }
+  ]
+}

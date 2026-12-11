@@ -1,0 +1,13 @@
+--- a/test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver.sol
++++ b/test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver.sol
+@@ -45,8 +45,8 @@
+         int256 base = (MathHelper.sqrt(k) * 1e9) / MathHelper.sqrt(priceX18);
+         // TODO: this can cause a divide by zero
+         int256 quote = k / base;
+-        // @> VULN: quote.toInt divides by 1e18; the quote should be quote.fromInt
+-        return (base.fromInt(), quote.toInt());
++        // FIX: both legs are scaled back up to X18 with fromInt
++        return (base.fromInt(), quote.fromInt());
+         // FIX: return (base.fromInt(), quote.fromInt());
+     }
+ 

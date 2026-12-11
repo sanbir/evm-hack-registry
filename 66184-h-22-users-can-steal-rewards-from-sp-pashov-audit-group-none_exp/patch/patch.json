@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay RAAC from a reward-per-deToken index and record each user's claim",
+  "summary": "`_update()` folds newly arrived RAAC into a reward-per-deToken index, and `withdraw` stores the index each user was paid at. `calculateRaacRewards` pays only `deposit * (index - paidIndex) / 1e18`, so a second partial withdraw of the same deposit gets nothing that was already paid instead of a fresh `balance * deposit / supply` share.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66184-h-22-users-can-steal-rewards-from-sp-pashov-audit-group-none.md",
+    "note": "Pashov Audit Group H-22 (Regnum Aurum review, 2025-05-06) recommends calculating the reward per deToken and recording the claimed reward. The linked report (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) is no longer in the repository and RegnumAurumAcquisitionCorp/contracts is private, so no fix commit or response could be checked. A later public RAAC codebase (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest, StabilityPool.sol) no longer pays RAAC from the stability pool at all; that is a redesign, not a patch of this function. The patch implements the recommendation: the pool's existing empty `_update()` hook now accrues RAAC that arrived since the last update into an index (rewards keep arriving as plain transfers, so the RAAC already folded in is tracked in `accountedRaac`), and `seed` (the model's deposit) checkpoints before the deposit changes. New state is appended after `locked`; the interface only gains the public getters of the new variables."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66184-h-22-users-can-steal-rewards-from-sp-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/66184-h-22-users-can-steal-rewards-from-sp-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/66184-h-22-users-can-steal-rewards-from-sp-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second withdraw steals another 50",
+    "label": "Reverts with second withdraw steals another 50: the second half withdraw pays 0 RAAC, so the attacker has only its fair 150 and the run is rolled back; the pool keeps all 300 RAAC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 134,
+    "occurrence": 11,
+    "title": "Fix: the second withdraw is paid only the index growth since the first",
+    "text": "The first withdraw recorded the attacker's paid index at 1e18. No RAAC has arrived since, so the index is still 1e18 and the payout is 75e18 * (1e18 - 1e18) / 1e18 = 0. The vulnerable formula paid 150 * 75 / 225 = 50 RAAC here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same attack: withdraw half of a 150 deToken deposit",
+      "text": "The pool holds 300 RAAC against 300 deToken. The attacker and the other LP each have 150."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 134,
+      "occurrence": 2,
+      "title": "The first withdraw pays the fair 150",
+      "text": "_update() folded the 300 RAAC into the index: 300e18 * 1e18 / 300e18 = 1e18 per deToken. The attacker's 150 deposit has a paid index of 0, so it receives 150 RAAC, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 113,
+      "occurrence": 1,
+      "title": "Fix: the claim is recorded",
+      "text": "rewardPerTokenPaid for the attacker is set to the current index, 1e18. The 150 RAAC paid is also taken out of accountedRaac, so it is not mistaken for new rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "The second half withdraw",
+      "text": "The attacker still has 75 deToken and tries to be priced again against the 150 RAAC left in the pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 134,
+      "occurrence": 11,
+      "title": "Fix: nothing new has accrued, so it pays 0",
+      "text": "The index is still 1e18 and the attacker was paid at 1e18: 75e18 * 0 / 1e18 = 0 RAAC. The other LP's 150 RAAC stays in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The attacker has 150 RAAC, not 200",
+      "text": "require(raacTaken == 200 ether) fails with second withdraw steals another 50, and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind each executor to the NFT owner at install time and bump state on install and execute",
+  "summary": "`installModule` and `executeFromExecutor` now increment `state`, `installModule` records the NFT owner in `ownerAtInstall[module]`, and `executeFromExecutor` reverts with `ExecutorOwnerMismatch` once the current owner differs. The seller's pre-listing executor dies when the NFT moves to the buyer, and the install itself is visible in the buyer's `state` snapshot.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/moleculeprotocol/onchainlabs/commit/ee4592b20dde2042d700d8bc45d7a93d2be2a6a0",
+    "note": "Molecule's fix commit ee4592b2 (Cyfrin: Verified) adds state++ at the top of installModule, uninstallModule, executeFromExecutor and invalidateNonce, stores ownerAtInstall = signer() in ExecutorConfig at install and reverts ExecutorOwnerMismatch in executeFromExecutor when signer() != ownerAtInstall. The patch applies the two parts that this model has code for: the state bumps on install and execute (the model has no uninstallModule or invalidateNonce) and the owner binding, kept as a separate mapping appended after executorInstalled so the existing layout is unchanged. The commit's third part (moving the trusted-attester set to the beacon) has no counterpart in this model, which has no registry."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol",
+      "patched": "patch/src/test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol"
+    }
+  ],
+  "test": "test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExecutorOwnerMismatch",
+    "label": "Reverts with ExecutorOwnerMismatch: the seller's executor is refused after the sale, the lab keeps its 5 ETH"
+  },
+  "fix": {
+    "contract": "0xef98268b2a401b104d0da450c35bb7b0cf1d63cd",
+    "file": "test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol",
+    "line": 60,
+    "title": "Fix: the executor is refused once the NFT owner has changed",
+    "text": "executeFromExecutor compares the current nftOwner (the buyer, 0xB00) with ownerAtInstall[executor] (the seller, recorded by installModule). They differ, so the call reverts with ExecutorOwnerMismatch before asset.transfer runs. The revert unwinds the whole run: the lab keeps its 5 ETH and the seller gets nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: the listing snapshot of state is 5",
+      "text": "run() starts as before. A marketplace would record state = 5 at listing."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The lab is funded with the 5 ETH a buyer expects",
+      "text": "Those tokens are the account contents that should move with the Lab NFT."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The seller installs the drain executor",
+      "text": "The seller still owns the NFT, so the install is allowed, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xef98268b2a401b104d0da450c35bb7b0cf1d63cd",
+      "file": "test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol",
+      "line": 47,
+      "title": "Fix: the install moves state from 5 to 6",
+      "text": "installModule now increments state, and the next line binds the executor to the seller in ownerAtInstall. A buyer comparing against the listing snapshot of 5 would see the change."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The Lab NFT is transferred to the buyer",
+      "text": "nftOwner becomes 0xB00. The executor is still installed, but it is bound to the seller."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The seller pokes the pre-listing executor",
+      "text": "The executor calls executeFromExecutor to send the lab's 5 ETH to the seller, as in the vulnerable run."
+    },
+    {
+      "contract": "0xef98268b2a401b104d0da450c35bb7b0cf1d63cd",
+      "file": "test/65951-onchainlabexecutefromexecutor-pre-listing-module-backdoor-by.sol",
+      "line": 60,
+      "title": "Fix: ExecutorOwnerMismatch, nothing is drained",
+      "text": "The current owner (the buyer) is not the owner at install (the seller), so the call reverts. The whole run rolls back: the lab keeps its 5 ETH and the seller ends with 0."
+    }
+  ]
+}

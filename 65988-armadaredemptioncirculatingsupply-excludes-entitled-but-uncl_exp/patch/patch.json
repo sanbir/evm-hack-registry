@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract only RevenueLock's locked ARM from the redemption denominator",
+  "summary": "`circulatingSupply` now subtracts `lockedAtWindDown()`, the lock's unvested ARM, instead of `arm.balanceOf(revenueLock)`. Carol's 1.8M ARM is already entitled to her, so it stays in the denominator (3M, not 1.2M) and early redeemers are paid their pro-rata share only.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ship-armada/armada-poc/commit/d188e7b64dd965e5b984632fe55802656161b7f5",
+    "note": "Armada's fix (commit d188e7b, follow-up f130397) makes circulatingSupply subtract RevenueLock.lockedAtWindDown(), the unvested part of the lock frozen at wind-down, and the crowdfund's unsold residue (balance - armStillOwed()) instead of both contracts' full balances. This PoC models the RevenueLock variant, so the patch applies the RevenueLock half: the model's lock (Holder) gets a lockedAtWindDown() view, set by its deployer as a stand-in for Armada's milestone math (0 here: Carol's milestone was met, so nothing is locked). The model's crowdfund is a plain address whose 1.2M ARM is unsold, so subtracting its balance is correct here and the armStillOwed() half is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol",
+      "patched": "patch/src/test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl.sol"
+    }
+  ],
+  "test": "test/65988-armadaredemptioncirculatingsupply-excludes-entitled-but-uncl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "denom",
+    "label": "Reverts with denom: the denominator is 3M, Alice and Bob would get 100,000 USDC each and Carol 300,000, so the early redeemers keep nothing"
+  },
+  "fix": {
+    "contract": "0x02fe95a81b3a61db2790825fa2625cd042f3764a",
+    "line": 66,
+    "title": "Fix: only the locked ARM leaves the denominator",
+    "text": "circulatingSupply subtracts IRevenueLockRedemption(revenueLock).lockedAtWindDown() instead of the lock's whole balance. Nothing in the lock is unvested, so Carol's 1.8M entitled ARM counts as circulating: 12M - 7.8M treasury - 0 locked - 1.2M crowdfund = 3M, not 1.2M."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same run: redemption opens with Carol's ARM still in the lock",
+      "text": "run() starts exactly as before. The treasury, the lock and the crowdfund hold their allocations, Carol has not released, and the early holders hold 1.2M ARM."
+    },
+    {
+      "contract": "0x02fe95a81b3a61db2790825fa2625cd042f3764a",
+      "line": 66,
+      "title": "Fix: the denominator keeps Carol's entitled ARM",
+      "text": "circulatingSupply subtracts only the lock's locked portion, which is 0. The denominator is 3M instead of 1.2M."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Alice redeems 600,000 ARM and gets 100,000 USDC",
+      "text": "Her payout is 600,000 / 3,000,000 of 500,000 USDC, the fair 100,000 instead of 250,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Bob redeems 600,000 ARM and gets 100,000 USDC",
+      "text": "The denominator is now 2.4M (Alice's ARM sits in the redemption contract) against 400,000 USDC, so Bob also gets 100,000. 300,000 USDC is left."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "RevenueLock releases Carol's 1.8M ARM",
+      "text": "The release moves ARM that was already counted, so the denominator stays the same: 1.8M against the remaining 300,000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Carol's late redeem pays her 300,000 USDC",
+      "text": "On the vulnerable code this call reverted with no assets left. Now Carol gets her full pro-rata share."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "The run's check for the shrunken denominator reverts",
+      "text": "require(supplyBefore == 1_200_000 ether) fails because the denominator was 3M, so run() reverts with denom and is rolled back: the early holders keep no USDC and the treasury keeps all 500,000."
+    }
+  ]
+}

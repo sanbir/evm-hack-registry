@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make delegateCallSwap internal",
+  "summary": "`delegateCallSwap` in the proxy's logic contract `leveragedPool` changes from `public` to `internal`. The pool's own swap helpers (`_swap`, `_sellSwap2`, `swapRebalance`) still delegatecall `phxSwapLib` with calldata they build themselves, but no outside caller can make the proxy run attacker-chosen swap calldata with its own tokens.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/HypernativeLabs/status/1633090456157401088",
+    "note": "No Phoenix post-mortem or fix was found: Hypernative's alert and SolidityScan's analysis of the January 2023 BSC phxProxy incident (https://blog.solidityscan.com/?p=72) name the cause (delegateCallSwap callable by anyone with any calldata) but describe no shipped fix, and the Polygon proxy was never upgraded: its implementation() still returns 0x6d68…9821 (eth_call at the latest block). The fix is ours: every legitimate caller of delegateCallSwap is internal to leveragedPool, so the function only needs internal visibility. An onlyOwner/OwnerOrOrigin guard, as the write-up's Remediation suggests, would also stop the attack but would break buyLeverage/sellLeverage, which reach delegateCallSwap with the user as msg.sender. One-word change; no storage layout or other interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821",
+      "chainId": 137,
+      "contractName": "leveragedPool",
+      "files": ["leveragedPool.sol"]
+    }
+  ],
+  "test": "test/Phoenix_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts at the flash-loan repayment: the proxy keeps its 11.42 WETH, the cash-out yields only 11.28 USDC, so the 8,000 USDC loan cannot be repaid and the money pool keeps its USDC"
+  },
+  "fix": {
+    "contract": "0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821",
+    "file": "leveragedPool.sol",
+    "line": 1046,
+    "occurrence": 11,
+    "title": "Fix: no public function answers delegateCallSwap any more",
+    "text": "The proxy forwards the attacker's `delegateCallSwap(bytes)` call to `leveragedPool` as before, but the patched pool has no external function with selector `0xa9678a18`: `delegateCallSwap` is now `internal`. The dispatcher falls through to the pool's empty payable fallback (line 1051), which returns without running any calldata. The proxy's 11.42 WETH stays where `buyLeverage` put it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: seed a pool the attacker controls",
+      "text": "The attacker mints SHITCOIN and pairs 0.007 WETH against 0.007 SHIT on the real router, exactly as in the vulnerable run. The patch does not touch this step."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Flash-loan 8,000 USDC from DODO",
+      "text": "The attacker flash-borrows 8,000 USDC. It must hand 8,000 USDC back before the transaction ends."
+    },
+    {
+      "contract": "0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821",
+      "file": "leveragedPool.sol",
+      "line": 1216,
+      "title": "buyLeverage still swaps through delegateCallSwap",
+      "text": "`buyLeverage` borrows ~10,236 USDC from the money pool and its `_swap` helper calls the now-internal `delegateCallSwap` with calldata the pool builds itself. The ~18,228 USDC become ~11.42 WETH held by the proxy, as before: honest buys keep working."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The attacker sends the same delegateCallSwap call",
+      "text": "With the proxy holding ~11.42 WETH, the attacker calls `phxProxy.delegateCallSwap(swapData)`, asking the proxy to swap all of it into SHIT through the rigged pool."
+    },
+    {
+      "contract": "0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821",
+      "file": "leveragedPool.sol",
+      "line": 1046,
+      "occurrence": 11,
+      "title": "Fix: the call finds no function",
+      "text": "The patched `leveragedPool` has no external `delegateCallSwap`. The call lands in the empty fallback and does nothing: no WETH leaves the proxy."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The cash-out finds only the attacker's own seed",
+      "text": "Dumping 1,000,000 SHIT into the rigged pool now pulls out only the attacker's own ~0.007 WETH seed, worth about 11.28 USDC, instead of the proxy's 11.42 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The flash loan cannot be repaid",
+      "text": "The attacker holds ~11.28 USDC and owes DODO 8,000. `USDC.transfer` reverts with \"ERC20: transfer amount exceeds balance\" and the whole attack, including the money-pool borrow, is rolled back."
+    }
+  ]
+}

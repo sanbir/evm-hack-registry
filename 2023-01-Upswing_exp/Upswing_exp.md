@@ -466,6 +466,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn redeemed sell pressure from the redeemer, not from the Uniswap pair.** `releasePressure()`
+now burns the redeemed amount out of the redeemer's own UPS balance, and takes the burn branch only
+when the redeemer holds more UPS than it redeems (otherwise the existing "halve the pressure"
+branch runs, as it did when the pair was too small). Two lines change; the storage layout, the
+external interface, the `sellPressure` accounting and the STEAM mint are untouched.
+
+```diff
+     function releasePressure(address _address) internal {
+         uint256 amount = myPressure(_address);
+         
+-        if(amount < balanceOf(UNIv2)) {
++        if(amount < balanceOf(_address)) { // FIX: the redeemer must hold the UPS it burns
+             require(_totalSupply.sub(amount) >= _initialSupply.div(1000), "There is less than 0.1% of the Maximum Supply remaining, unfortunately, kabooming is over");
+             
+             sellPressure[_address] = 0;
+             addToSteam(_address, amount);
+             
+-            ERC20._burn(UNIv2, amount);
++            ERC20._burn(_address, amount); // FIX: burn from the redeemer, never from the live pair
+```
+
+**Why it stops the exploit.** The attack profits because the redemption deletes 66,864 UPS from
+the pair's balance and `sync()` makes that the new reserve, with no WETH leaving: the pool drops
+from 74,191 to 7,327 UPS against 1.371 WETH, and the attacker's 199,389 UPS then buys almost all of
+the WETH. With the fix the same farmed pressure (still 66,864 UPS: transfer + `skim` farming is not
+changed) is burned from the attacker's own balance. The pair's reserves do not move, `sync()`
+re-prices nothing, and the attacker sells its remaining 132,524 UPS into an intact pool for
+0.878 WETH: a 0.122 WETH loss on the 1 WETH seed instead of a 0.322 WETH profit. The pair's WETH
+reserve ends at 0.493 instead of 0.049.
+
+**Provenance.** UpSwing published no fix or patched redeploy that we could find, and the
+QuillAudits analysis thread linked from the PoC could not be read (X refuses unauthenticated
+fetches). The patch is our code fix of the cause named in that analysis and in Remediation item 1
+above: the STEAM redemption must not be paid for by burning the AMM pair's tokens. Burning the
+redeemer's own UPS keeps the token's deflationary STEAM-for-UPS mechanic but makes the redeemer,
+not the liquidity providers, pay for it. Farmed pressure (Remediation item 3) can still be
+redeemed, but now only by burning the attacker's own tokens 1:1, so it extracts nothing from the
+pool.
+
+**Verified with Foundry.** The patched source ([patch/src/UpSwing.sol](patch/src/UpSwing.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.6.0, optimizer off; the original
+recompiles to the deployed bytecode) and etched over the live `UpSwing` at the fork block
+([patch/runtime/](patch/runtime/0x35a254223960c18b69c0526c46b013d022e93902.hex)).
+[test/Upswing_patch.sol](test/Upswing_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-Upswing_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker 1 → 1.322 WETH; pair WETH reserve 0.371 → 0.049 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 66,864 UPS of pressure farmed and burned from the attacker; attacker 1 → 0.878 WETH; pair WETH reserve 0.371 → 0.493 |
+| `test_patched_releasePressureBurnsFromHolder` (STEAM mechanic still works) | PASS: a real sell accrues pressure; `transfer(self, 0)` burns the 4,419.8 UPS of pressure from the seller and resets it; pair reserves unchanged |
+| `testExploit` (the original PoC, unpatched) | PASS: profit 0.322 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `releasePressure()`. "Go to the fix" stops on the burn that now
+comes out of the attacker's balance.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** via the shared harness, which serves the fork from a local `anvil_state.json`

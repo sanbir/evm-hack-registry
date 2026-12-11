@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass tokenAssets and baseAssets to cdo.withdraw in the order the CDO expects",
+  "summary": "`Tranche._withdraw` now calls `cdo.withdraw(address(this), token, tokenAssets, baseAssets, receiver)`, matching the `(tokenAmount, baseAssets)` signature of `StrataCDO.withdraw` and `Strategy.withdraw`. The Strategy sizes the sUSDe payout from the USDe value of the request, so a 100 sUSDe withdrawal pays 100 sUSDe for the 150 JRT it burns.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Strata-Money/contracts-tranches/commit/31d9b7248073652ce28d579d4511d5b93414c6be",
+    "note": "Cyfrin (Strata Tranches v2.0, 2025-10-08) recommended swapping the two arguments in Tranche::_withdraw; Strata fixed it that way in commit 31d9b72 (\"use correct tokens/assets amounts to withdraw from CDO\") and Cyfrin verified it. The patch applies the same swap to the PoC's Tranche. The same commit also changed redeem() to call super.redeem; that is a separate bug and the PoC's Tranche has no redeem, so it is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63222-withdrawers-of-susde-always-incur-a-loss-because-parameters.sol",
+      "patched": "patch/src/test/63222-withdrawers-of-susde-always-incur-a-loss-because-parameters.sol"
+    }
+  ],
+  "test": "test/63222-withdrawers-of-susde-always-incur-a-loss-because-parameters_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should receive less sUSDe",
+    "label": "Reverts with should receive less sUSDe: the 100 sUSDe withdrawal pays the full 100 sUSDe (150 USDe of value) for the 150 JRT burned, so there is no loss to assert"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 209,
+    "title": "Fix: tokenAssets and baseAssets go to the CDO in the right order",
+    "text": "cdo.withdraw now receives tokenAssets (100 sUSDe) as tokenAmount and baseAssets (150 USDe) as baseAssets. The Strategy calls sUSDe.previewWithdraw(150 USDe), which is 100 sUSDe at the 1.5 rate, and sends all 100 sUSDe to the receiver instead of ~66.67."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Same run: deposit 100 sUSDe for 150 JRT",
+      "text": "run() starts as before. sUSDe trades at 1.5 USDe, so the 100 sUSDe deposit mints 150 junior tranche shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "Withdraw the 100 sUSDe",
+      "text": "The user asks for the full 100 sUSDe back. Tranche values it at 150 USDe and burns 150 JRT, as before."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 209,
+      "title": "Fix: arguments in the CDO's order",
+      "text": "cdo.withdraw gets (tokenAssets, baseAssets) = (100 sUSDe, 150 USDe). The Strategy previews the withdrawal of 150 USDe, which is 100 sUSDe, and transfers it to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 268,
+      "title": "100 sUSDe received",
+      "text": "actualSUSDe is the full 100 sUSDe (150 USDe of value) for the 150 JRT burned, not the ~66.67 sUSDe of the vulnerable run.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 274,
+      "title": "No loss: the run's harm check reverts",
+      "text": "The run requires the user to receive less than the 100 sUSDe requested. It received exactly 100, so require reverts with should receive less sUSDe and the whole run is rolled back."
+    }
+  ]
+}

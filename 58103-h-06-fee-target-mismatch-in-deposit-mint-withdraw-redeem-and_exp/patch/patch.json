@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the entry fee off the receiver, the account the fee ledger uses",
+  "summary": "`previewDeposit` takes the receiver and checks `exemptionList[_receiver]`, the same account `_deposit` books `claimableAssetFees` for, and `deposit` previews for its `_receiver`. The receiver-less ERC4626 `previewDeposit(uint256)` passes `address(0)`, so a caller's own exemption no longer prices anyone's deposit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/commit/30fe4db25416db63d87962460fd48c7942a3a02f",
+    "note": "Pashov recommended keying the fee off msg.sender in _deposit/_withdraw. Astrolab instead keyed the previews off the receiver (deposit/mint) and owner (withdraw/redeem), which _deposit/_withdraw already used: commit 30fe4db adds previewDeposit(_amount, _receiver) and makes deposit() call it; commit 04dca56 (https://github.com/AstrolabDAO/strats/commit/04dca56e0e14a7832f4ae0d621cdd99eaa5f937c) keeps the ERC4626 one-argument previews as wrappers that pass address(0). The PoC's vault only has deposit, so the patch applies the deposit half of that fix; _deposit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and.sol",
+      "patched": "patch/src/test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and.sol"
+    }
+  ],
+  "test": "test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "exempt preview",
+    "label": "Reverts with exempt preview: the caller's exemption no longer prices the quote, nothing is deposited and no shares are minted"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 97,
+    "title": "Fix: the receiver-less preview assumes no exemption",
+    "text": "The one-argument ERC4626 previewDeposit now forwards to previewDeposit(_amount, address(0)). The exempt account calling it no longer gets its own exemption applied: the quote is the non-exempt 9000 shares. Exemption is decided only by the receiver argument, which deposit() passes and _deposit books the fee for."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "Same run: the exempt account asks for a quote",
+      "text": "run() starts as before. The exempt receiver previews a 10000 asset deposit, expecting its exemption to give 10000 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 185,
+      "title": "quote calls the ERC4626 preview",
+      "text": "quote calls previewDeposit(10000) with no receiver. msg.sender is the exempt account, but the patched vault no longer looks at it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "Fix: no receiver, no exemption",
+      "text": "The one-argument preview forwards to previewDeposit(10000, address(0)). Only the receiver argument can exempt a deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "The exemption check reads the receiver argument",
+      "text": "exemptionList[_receiver] is checked for address(0), which is not exempt. The caller's own exemption plays no part."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The quote carries the 10 percent fee",
+      "text": "subBp turns the 10000 conversion into 9000 shares, the conservative quote for a deposit with no exempt receiver."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The run's check fails",
+      "text": "run() requires the exempt quote of 10000. It got 9000, so require reverts with exempt preview: nothing is deposited, no shares are minted and the fee ledger is untouched. Made directly, the same deposit to the exempt receiver mints 10000 shares, exactly previewDeposit(10000, receiver), worth the 10000 paid."
+    }
+  ]
+}

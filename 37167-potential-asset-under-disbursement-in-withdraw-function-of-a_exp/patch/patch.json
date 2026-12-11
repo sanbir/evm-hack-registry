@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the withdraw when the vault cannot pay the full entitlement",
+  "summary": "`withdraw` now `require`s the vault's oToken balance to cover `redFromContract` and always transfers that full amount; the else branch that paid out whatever balance was left is gone. A vault holding 400 against a 1000 entitlement reverts, so the user keeps all 1000 shares instead of losing them for 400.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-aarna.md",
+    "note": "Zokyo's report (4 January 2024) marks the finding Resolved: 'If the available funds are insufficient, the transaction reverts.' No fix commit or fixed source is linked from the report, so the require is our implementation of that described fix (the revert reason is ours). Zokyo's alternative, recording the owed remainder, was not what Aarna shipped. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol",
+      "patched": "patch/src/test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol"
+    }
+  ],
+  "test": "test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient oToken",
+    "label": "Reverts with insufficient oToken: nothing is paid short, the user keeps all 1000 shares and the vault keeps its 400 oToken"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 49,
+    "title": "Fix: a short balance reverts instead of paying 400",
+    "text": "The vault holds 400 oToken and the entitlement is 1000. The require fails with insufficient oToken, so withdraw reverts before any transfer or share burn. The user keeps 1000 shares and can withdraw the full 1000 once the vault is funded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same run: withdraw the full share balance",
+      "text": "The user owns 1000 shares against 1000 of accounted assets. The vault's token balance is 400, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "The entitlement is 1000 (unchanged)",
+      "text": "redFromContract is accounted assets times shares divided by total shares: 1000 * 1000 / 1000 = 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "The fair amount is recorded",
+      "text": "lastFair is 1000. The balance check comes next."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Fix: 400 cannot cover 1000, so it reverts",
+      "text": "require(balance >= redFromContract) fails with insufficient oToken. There is no partial-payment branch any more: no 400 transfer, no share burn. The whole run is rolled back; the user keeps 1000 shares and holds 0 oToken instead of 400 for the burned shares."
+    }
+  ]
+}

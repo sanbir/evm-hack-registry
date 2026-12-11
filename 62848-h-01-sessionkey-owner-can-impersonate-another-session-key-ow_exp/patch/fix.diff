@@ -1,0 +1,28 @@
+--- a/test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol
++++ b/test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol
+@@ -76,19 +76,21 @@
+         return (_selector == this.claim.selector || _selector == IERC20.approve.selector) ? _selector : bytes4(0); // @beat:selector
+     }
+ 
+-    function _validateSingleCall(bytes calldata _callData) internal view returns (bool) {
++    function _validateSingleCall(address _sessionKey, bytes calldata _callData) internal view returns (bool) {
+         (address target,, bytes calldata execData) = ExecutionLib.decodeSingle(_callData[EXEC_OFFSET:]);
+         bytes4 selector = _validateSelector(bytes4(execData[0:4]));
+         if (selector == bytes4(0)) return false;
+         if (selector == IERC20.approve.selector) return true;
+         if (target != address(this)) return false; // If not approve call must call this contract
+-        return true; // @> VULN: claim() is accepted without sessionKey == sessionKeySigner
+-        // FIX: decode the sessionKey argument and require it equals the signer.
++        if (selector == this.claim.selector) {
++            if (_sessionKey != address(bytes20(execData[16:36]))) return false; // FIX: claim() may only spend the signer's own session
++        }
++        return true;
+     }
+ 
+     function validateUserOp(address signer, bytes calldata callData) external view returns (bool) {
+         if (sessionWallet[signer] != wallet) return false; // @beat:owns
+-        return _validateSingleCall(callData);
++        return _validateSingleCall(signer, callData);
+     }
+ 
+     function buildClaim(address sessionKey, address recipient) external view returns (bytes memory) {

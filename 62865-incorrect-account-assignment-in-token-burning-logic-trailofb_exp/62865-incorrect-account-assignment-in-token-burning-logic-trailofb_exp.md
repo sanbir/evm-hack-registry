@@ -89,6 +89,60 @@ The holder keeps **100 AUTH** after a burn that was supposed to revoke them. The
 
 Set the burn account to `from`, the holder whose tokens are being destroyed, and keep the balance check on that account.
 
+## Fix
+
+**Debit the holder in from, not the zero address, on a burn.** The burn arm of `update` sets
+`debitAccount = from` instead of `to`, so `_burnGroupBalances` and `_pruneGroups` act on the holder
+whose tokens are being destroyed. That is the only code change: the storage layout (including
+`debitAccount`), the interface and the mint and transfer arms are as before. This is the change
+EVMAuth shipped after the review: the burn branch of the rewritten
+[`TokenEphemeral._updateBalanceRecords`](https://github.com/evmauth/evmauth-core/blob/54a99e37f154844c6c4140f3ad1ed4ad14d7b474/src/base/TokenEphemeral.sol)
+deducts from and prunes `from`.
+
+```diff
+         } else if (to == address(0)) {
+             // Burning
+-            // @> VULN: the burn account is `to` (address(0)), not the holder in `from`
+-            debitAccount = to;
++            // FIX: the burn account is the holder in `from`, not `to` (address(0))
++            debitAccount = from;
+             _burnGroupBalances(debitAccount, amount);
+             _pruneGroups(debitAccount);
+         } else {
+```
+
+**Why it stops the exploit.** The harm is a burn that cannot revoke: `update(holder, address(0), 100 AUTH)`
+debited the zero address, reverted with `short`, and the holder kept **100 AUTH**. With the fix the
+same call debits the holder, the balance check passes, the holder drops to **0** and `burned` becomes
+**100 AUTH**. The run's check that the burn failed (`require(burnSucceeded == false, "burn reverted")`)
+then reverts with `burn reverted`, and the bug's outcome (holder still at 100 AUTH, 0 burned) never appears.
+
+**Provenance.** Trail of Bits' short-term recommendation is to correct the account assignment in
+the burn branch of `_update`. The report's fix-review target, evmauth-core commit
+[54a99e3](https://github.com/evmauth/evmauth-core/tree/54a99e37f154844c6c4140f3ad1ed4ad14d7b474),
+restructured the contracts; its burn branch calls `_deductFromBalanceRecords(from, …)` and
+`pruneBalanceRecords(from, …)`. The patch applies that substitution, `from` for `to`, to this
+PoC's one-line account assignment.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol](patch/src/test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol);
+[test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb_patch.sol](test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_burn_does_not_reduce_the_holder` (control, original code) | PASS: burn reverts, holder keeps 100 AUTH, `burned` is 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `burn reverted`; the same mint and burn then leave the holder at 0 with 100 AUTH burned |
+| `test_patched_mintTransferBurnStillWork` (functionality) | PASS: mint 100, transfer 30, burn 20 leaves 50/30 and 20 burned; a 31 AUTH burn of a 30 AUTH holder still reverts with `short` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed token. "Go to the fix" stops on the burn's account assignment, which now
+takes `from`.
+
 ## Sources
 
 - [AuditVault finding 62865](https://github.com/Auditware/AuditVault/blob/main/findings/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.md)

@@ -416,6 +416,57 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Close the fixed-price sale once claims are enabled.** `buy()` gets one new first check,
+`require(!claimEnabled, "sale closed")`, so the presale stops selling at its fixed price as soon as
+buyers can claim (and trade) AIS. Nothing else changes: no storage layout change, no interface
+change, `claim()`, `claimMigrated()` and `sell()` are untouched.
+
+```diff
+     function buy(uint256 amount) external whenNotPaused {
++        require(!claimEnabled, "sale closed"); // FIX: no fixed-price sales once claimed AIS can trade
+         require(startTime == 0 || block.timestamp >= startTime, "not started");
+         require(endTime == 0 || block.timestamp <= endTime, "ended");
+         require(amount >= minBuy, "too small");
+```
+
+**Why it stops the exploit.** The attack needs to buy AIS at the fixed `$0.035` while the claimed
+AIS already trades at about `$0.58` on the AIS/USDT pair. Claims were enabled before the attack, so
+with the fix the attacker's `buy(5,746.57 USDT)` reverts with `sale closed`. The revert unwinds the
+flash swap and the whole transaction: the Presale keeps its 164,187.76 AIS, the AIS/USDT pool keeps
+its 59,531.01 USDT and the attacker gains nothing. This also closes the slower variant of the
+attack (buy with own capital, claim and sell a block later), which a same-block buy/claim lock
+(remediation item 1) would leave open.
+
+**Provenance.** No public post-mortem, fix commit or patched redeploy of the Presale was found; the
+only public analysis is the [audit_911 post](https://x.com/audit_911/status/2063565495073415618).
+The patch is derived from remediation items 1, 2 and 5 above: a presale is a fixed-price sale that
+has to end before its tokens can be claimed and traded, and this one did not. The owner's existing
+`enableClaim()` already marks that moment, so it is reused as the end of the sale.
+
+**Verified with Foundry.** The patched source ([patch/src/Presale.sol](patch/src/Presale.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.20, optimizer 200 runs,
+the unpatched source reproduces the on-chain bytecode) and etched over the live `Presale` at the
+fork block ([patch/runtime/](patch/runtime/0x796c5e8ca10010654dafaef096bd1f4a7ad87672.hex)).
+[test/AISOTHPresale_patch.sol](test/AISOTHPresale_patch.sol) runs the PoC's own
+`AISOTHPresaleExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-AISOTHPresale_exp --match-path test/AISOTHPresale_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 30,314.76 USDT, AIS/USDT pair loses 36,075.73 USDT, Presale left with 8 wei of AIS |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `sale closed`; Presale keeps 164,187.76 AIS, the pair keeps 59,531.01 USDT, attacker gains 0 |
+| `test_patched_buyThenClaimAfterSaleCloses` (sale still works) | PASS: during the sale a 1,000 USDT buy credits 28,571.43 AIS; after `enableClaim()` the buyer claims exactly that, and a new buy reverts with `sale closed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buy()`. "Go to the fix" stops on the new check, where the buy reverts.
+
+---
+
 ## How to reproduce
 
 This PoC runs **offline** against a local anvil fork served from the bundled `anvil_state.json`

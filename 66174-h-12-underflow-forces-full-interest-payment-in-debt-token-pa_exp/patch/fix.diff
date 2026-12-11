@@ -1,0 +1,15 @@
+--- a/test/66174-h-12-underflow-forces-full-interest-payment-in-debt-token-pa.sol
++++ b/test/66174-h-12-underflow-forces-full-interest-payment-in-debt-token-pa.sol
+@@ -55,9 +55,9 @@
+ 
+     function burn(uint256 amount) external {
+         require(asset.transferFrom(msg.sender, address(this), amount), "pay");
+-        // @> VULN: amount - accrued interest underflows when the payment is partial
+-        uint256 amountAfterPaidInterest = amount - scaledBalanceIncrease;
+-        if (amountAfterPaidInterest > 0) {
++        // FIX: compare with the accrued interest first; subtract only when the payment exceeds it
++        if (amount > scaledBalanceIncrease) {
++            uint256 amountAfterPaidInterest = amount - scaledBalanceIncrease;
+             scaledBalanceIncrease = 0;
+             scaledBalance -= amountAfterPaidInterest;
+             burnedPrincipal += amountAfterPaidInterest;

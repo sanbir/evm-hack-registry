@@ -85,6 +85,65 @@ The LP is owed `2999999999999999999` of token0 for this position and receives no
 
 Subtract the growth values in `unchecked` and skip the accrual only when the two snapshots are equal, which is what Uniswap's `Position.update` does.
 
+## Fix
+
+**Subtract fee growth in unchecked math and skip only when nothing accrued.** `getOwedFee`
+wraps its body in `unchecked` and compares the growth values with `!=` instead of `>`, for both
+tokens. That is the only change: the storage layout, the interface and `close` are as before.
+
+```diff
+     ) public pure returns (uint128 token0Owed, uint128 token1Owed) {
+-        // @> VULN: wrapped growth is not greater than last, so the owed fee stays 0.
+-        if (_feeGrowthInside0X128 > _feeGrowthInside0LastX128) {
++        unchecked { // FIX: fee growth wraps like Uniswap's; subtract unchecked, skip only when equal.
++        if (_feeGrowthInside0X128 != _feeGrowthInside0LastX128) {
+             token0Owed = uint128(
+                 FullMath.mulDiv(_feeGrowthInside0X128 - _feeGrowthInside0LastX128, _liquidity, FixedPoint128.Q128)
+             );
+         }
+-        if (_feeGrowthInside1X128 > _feeGrowthInside1LastX128) {
++        if (_feeGrowthInside1X128 != _feeGrowthInside1LastX128) {
+             token1Owed = uint128(
+                 FullMath.mulDiv(_feeGrowthInside1X128 - _feeGrowthInside1LastX128, _liquidity, FixedPoint128.Q128)
+             );
+         }
++        }
+     }
+```
+
+**Why it stops the exploit.** The harm is the skipped accrual: current growth `2e18` is not
+greater than the snapshot `type(uint256).max - 1e18 + 1`, so the LP was paid 0. With the fix the
+two values differ, the unchecked subtraction wraps to `3e18`, and `close` pays the LP
+`2999999999999999999` while the vault keeps 0. The run's check that the LP was paid 0
+(`require(vault.paid() == 0)`) reverts with `paid` and the whole run is rolled back. Driving the
+same close on the patched vault afterwards pays the LP `2999999999999999999`.
+
+**Provenance.** Cantina's recommendation for this finding, applied verbatim: an `unchecked` block
+and `!=` comparisons for both tokens. Particle answered "Fixed. The `< 0.8.0` underflow is now
+using unchecked", which is the same change, but no public fix commit was found (the audited code
+is [code-423n4/2023-12-particle](https://github.com/code-423n4/2023-12-particle/blob/main/contracts/libraries/Base.sol);
+Particle's own repository is not public). The finding notes the same problem in
+`ParticleInfoReader.getInterestInfo`; this PoC does not model that reader.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol](patch/src/test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol);
+[test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth_patch.sol](test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_zero_instead_of_3e18` (control, original code) | PASS: paid 0, fair fee 2999999999999999999, LP holds 0, vault keeps 2999999999999999999 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; the same close then pays the LP 2999999999999999999 and leaves the vault at 0 |
+| `test_patched_owedFeeStillCorrect` (functionality) | PASS: ordinary growth still pays 2e18 / 1e18, equal growth pays 0, wrapped growth pays 2999999999999999999 on both tokens and matches the unchecked reference |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the `!=` comparison that now lets the
+wrapped growth accrue.
+
 ## How to reproduce
 
 ```bash

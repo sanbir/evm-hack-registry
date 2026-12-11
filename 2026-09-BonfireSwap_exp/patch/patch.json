@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let a holder push their own BONFIRE through transfer() and loggedTransfer()",
+  "summary": "`transfer()` and `loggedTransfer()` now `require(msg.sender == to)` before pulling `to`'s tokens with the router's allowance, so a holder's standing approval to the router can only be spent by that holder. `simpleTransfer()` and `simpleLoggedTransfer()` call these internally and get the same check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.panews.io/articles/01a0a931-ae81-7226-b65f-179fd3b16281",
+    "note": "SlowMist's analysis (reported by PANews) names the cause: transfer() never checks that the caller is the address whose tokens it pulls. No fix commit, patched redeploy or project statement was found, so the code fix is ours: it adds exactly that missing caller check to both pulling entry points (option 1 of the write-up's Remediation). Storage layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x17e801e17cefc6334059189c178d4783830e03d3",
+      "chainId": 56,
+      "contractName": "BonfireSwap",
+      "files": ["contracts/BonfireSwap.sol"]
+    }
+  ],
+  "test": "test/BonfireSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BonfireSwap: FORBIDDEN",
+    "label": "Reverts with BonfireSwap: FORBIDDEN: no victim BONFIRE moves, no BNB gained"
+  },
+  "fix": {
+    "contract": "0x17e801e17cefc6334059189c178d4783830e03d3",
+    "file": "contracts/BonfireSwap.sol",
+    "line": 97,
+    "title": "Fix: the caller must be the holder whose tokens are pulled",
+    "text": "transfer() now requires msg.sender == to before it calls _safeTransferFrom(tokenAddress, to, pancakePair, amountAIn). The attack contract passes the largest victim as `to`, so the check fails and the call reverts with BonfireSwap: FORBIDDEN before the router touches the victim's allowance. The revert unwinds the whole drain() call: no BONFIRE leaves any victim and nothing is sold."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: pick the largest victim",
+      "text": "drain() starts exactly as in the vulnerable run: it checks that the first victim (0xefF2…4096) really holds the 2,644.18 BONFIRE it is about to pull. The victim still has its max-uint allowance to the router."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same call: transfer(victim, amount, attacker, now)",
+      "text": "The attack contract calls ROUTER.transfer with the victim as `to` and itself as beneficiary, the call that drained the holder on the original router."
+    },
+    {
+      "contract": "0x17e801e17cefc6334059189c178d4783830e03d3",
+      "file": "contracts/BonfireSwap.sol",
+      "line": 97,
+      "title": "Fix: msg.sender is not `to`, so the call reverts",
+      "text": "The patched router compares the caller with `to` first. The caller is the attack contract, not the victim, so require(msg.sender == to) fails with BonfireSwap: FORBIDDEN. The victim's allowance is never used and the whole attack transaction reverts."
+    }
+  ]
+}

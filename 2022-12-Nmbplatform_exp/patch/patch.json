@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accrue the reward on the staked GNIMB instead of re-pricing it through the AMM at claim time",
+  "summary": "`earnedByNonce()` now computes the reward from `stakingTokenAmount` and converts `stakingToken -> rewardsPaymentToken`, instead of converting a NIMB-denominated amount `rewardsToken -> rewardsPaymentToken` at the claim-time spot price. Both tokens are GNIMB in these three contracts, so the conversion is the identity and no price quote is read: pumping NIMB no longer changes what `getReward()` pays.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1602877048124735489",
+    "note": "No Nimbus post-mortem, fix commit or patched redeploy was found: the protocol's public repo nimbusplatformorg/nim-smartcontract was last pushed in April 2022 (before the incident) and still has the vulnerable earnedByNonce(); the later nimbusplatformorg/nimbusplatform repo holds no staking fix. The web search budget ran out during this session, so the search was limited to those repos and the BlockSec analysis linked here. The fix is our code change for the cause BlockSec names (reward priced off a manipulable spot quote at claim time), and it is remediation item 2 of the write-up (accrue in payment-token units). The same two-line change is applied to StakingRewardFixedAPY and to both LockStakingRewardFixedAPY deployments. No storage, immutable, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3aa2b9de4ce397d93e11699c3f07b769b210bbd5",
+      "chainId": 56,
+      "contractName": "StakingRewardFixedAPY",
+      "files": [
+        "contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x706065716569f20971f9cf8c66d092824c284584",
+      "chainId": 56,
+      "contractName": "LockStakingRewardFixedAPY",
+      "files": [
+        "contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xdef57a7722d4411726ff40700eb7b6876bee7ecb",
+      "chainId": 56,
+      "contractName": "LockStakingRewardFixedAPY",
+      "files": [
+        "contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol"
+      ]
+    }
+  ],
+  "test": "test/Nmbplatform_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NimbusLibrary: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts with NimbusLibrary: INSUFFICIENT_INPUT_AMOUNT: getReward() pays no inflated GNIMB, so there is nothing to sell and the flash loans cannot be repaid; the staking contracts keep their GNIMB"
+  },
+  "fix": {
+    "contract": "0x3aa2b9de4ce397d93e11699c3f07b769b210bbd5",
+    "file": "contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol",
+    "line": 115,
+    "occurrence": 1,
+    "title": "Fix: the reward is converted from the staked GNIMB, with no price read",
+    "text": "earnedByNonce() now accrues on stakingTokenAmount and converts stakingToken -> rewardsPaymentToken. Both are GNIMB, so getTokenAmountForToken() returns the amount unchanged and never calls PriceFeed.queryRate or the router. The NIMB pump a few steps earlier has no effect on the payout. In this replay the attacker's seeded stake records carry no staked amount (the Playground writes only the fields the original formula reads), so earned() is 0; in the Foundry test with real stakes it is the honest 221 GNIMB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same attack: open the DODO flash loan",
+      "text": "run() borrows all of the DODO DPP's WBNB (~2,140 WBNB), and the callback chains the WBNB-pair flash swap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "NIMB is still pumped",
+      "text": "The exploit dumps ~59,000 NBU_WBNB into the thin NIMB pool. The AMM is unchanged, so NIMB's spot price still jumps ~50,000x."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Claim the reward",
+      "text": "getReward() on StakingRewardFixedAPY, as before. The two LockStakingRewardFixedAPY contracts follow with the same patched code."
+    },
+    {
+      "contract": "0x3aa2b9de4ce397d93e11699c3f07b769b210bbd5",
+      "file": "contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol",
+      "line": 112,
+      "title": "The reward accrues on the staked GNIMB",
+      "text": "earnedByNonce() multiplies stakingTokenAmount (GNIMB) by the elapsed time and the APY, instead of the NIMB-denominated rewardsTokenAmount. Nothing NIMB-priced enters the formula."
+    },
+    {
+      "contract": "0x3aa2b9de4ce397d93e11699c3f07b769b210bbd5",
+      "file": "contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol",
+      "line": 115,
+      "title": "Fix: no price is read",
+      "text": "The amount is converted GNIMB -> GNIMB, which getTokenAmountForToken() returns as is. The pumped NIMB price is never consulted, so the payout is the honest APY (0 in this replay, whose seeded stakes hold no staked amount)."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Unwind: sell the NIMB back",
+      "text": "The exploit sells its NIMB back for NBU_WBNB, losing the swap fees on the round trip, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Nothing to dump: the attack reverts",
+      "text": "There is no windfall GNIMB to sell. The router rejects the zero-amount swap with NimbusLibrary: INSUFFICIENT_INPUT_AMOUNT and the whole transaction unwinds; the flash loans could not have been repaid anyway, and the staking contracts keep their GNIMB."
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+--- a/test/63508-requestredemption-reverts-because-l1btcredeemerwormholes-ban.sol
++++ b/test/63508-requestredemption-reverts-because-l1btcredeemerwormholes-ban.sol
+@@ -378,15 +378,12 @@
+         bytes memory redemptionOutputScript = wormholeTokenBridge
+             .parseTransferWithPayload(encoded)
+             .payload;
+-
+-        // Convert the received ERC20 amount (1e18) to satoshi equivalent (1e8) for Bridge operations.
+-        uint64 amountInSatoshis = uint64(amount / SATOSHI_MULTIPLIER);
+ 
+         (uint256 redemptionKey, ) = _requestRedemption(
+             walletPubKeyHash,
+             mainUtxo,
+             redemptionOutputScript,
+-            amountInSatoshis
++            amount
+         );
+ 
+         redemptionKey; // silence unused warning (event elided)
+@@ -396,18 +393,32 @@
+         bytes20 walletPubKeyHash,
+         BitcoinTx.UTXO memory mainUtxo,
+         bytes memory redemptionOutputScript,
+-        uint64 amount
++        uint256 amount
+     ) internal returns (uint256 redemptionKey, uint256 tbtcAmount) {
++        // Approve the TBTC vault to pull tBTC tokens from this contract to proceed
++        // with unminting.
++        tbtcToken.approve(address(tbtcVault), amount);
++        // Unmint tBTC tokens. This burns the ERC-20 tokens and credits this
++        // contract's balance in the Bank with the corresponding value in satoshis.
++        tbtcVault.unmint(amount); // FIX: the Bank balance is credited before the Bridge pulls it
++
++        // Convert the tBTC token amount (1e18 precision) to satoshis
++        // (1e8 precision) for Bridge operations.
++        uint64 amountInSatoshis = uint64(amount / SATOSHI_MULTIPLIER);
++
+         // This contract (as balanceOwner) approves the Bridge to spend its Bank balance.
+         // The amount for Bank allowance is in satoshi units (which is what `amount` already is).
+-        bank.increaseBalanceAllowance(address(thresholdBridge), amount); // @> grants the Bridge an allowance but NEVER credits this contract's Bank balance (the `tbtcVault.unmint` credit is missing) — Bridge.transferBalanceFrom later reverts
++        bank.increaseBalanceAllowance(
++            address(thresholdBridge),
++            amountInSatoshis
++        );
+ 
+         // This contract calls the Bridge. The Bridge will see `msg.sender` (this contract) as the `balanceOwner`.
+         thresholdBridge.requestRedemption(
+             walletPubKeyHash,
+             mainUtxo,
+             redemptionOutputScript,
+-            amount
++            amountInSatoshis
+         );
+ 
+         redemptionKey = _getRedemptionKey(

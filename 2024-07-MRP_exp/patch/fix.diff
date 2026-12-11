@@ -1,0 +1,13 @@
+--- a/contracts/WMRP.sol
++++ b/contracts/WMRP.sol
+@@ -212,9 +212,9 @@
+         uint256 amountMRP = liquidity * tokenAmount / LPTotalSupply;
+         if (amountETH == 0 || amountMRP == 0) revert InsufficientLiquidityBurned();
+         _burnLP(account);
+-        _safeEthTransfer(account, amountETH);
+         _transfer(address(this), account, amountMRP);
+         _withdraw(account, amountMRP);
++        _safeEthTransfer(account, amountETH);
+         if (LPTotalSupply == 0) {
+             ETHLPReward = 0;
+             uint256 eth = address(this).balance;

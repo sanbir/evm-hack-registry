@@ -1,0 +1,11 @@
+--- a/test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol
++++ b/test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol
+@@ -80,7 +80,7 @@
+         if (rd.distributor != address(0) && rd.distributor != controller) {
+             try IGaugeRewardsDistributor(rd.distributor).getRewardRate(token) returns (uint256 rate) {
+                 if (rate > 0) {
+-                    currentRate = rate; // @> VULN: distributor-wide rate replaces this gauge's notified rate
++                    currentRate = notifiedRate; // FIX: the distributor-wide rate no longer replaces this gauge's notified rate
+                     // FIX: keep the rate stored when this gauge was notified
+                 }
+             } catch {}

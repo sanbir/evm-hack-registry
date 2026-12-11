@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require signatures from at least 8 of the 9 validators before a withdrawal is honoured",
+  "summary": "`MainchainValidator.checkThreshold()` keeps its stored `num`/`denom` check and adds a floor in code: the signer count must also reach 8/9 of `validatorCount`. The 5 compromised keys behind the forged withdrawals (5 of 9) no longer make a quorum, so `withdrawERC20For` rejects both requests.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://roninchain.com/blog/posts/community-alert-ronin-validators-6513cc78a5edc1001b03c366",
+    "note": "Ronin's community alert says the attacker held 5 of the 9 validator keys (4 Sky Mavis nodes plus the Axie DAO node), that 5-of-9 had been chosen because some nodes were stuck syncing, and that 'to prevent further short-term damage, we increased the validator threshold from 5 to 8' with 'eight out of nine' as the threshold going forward. That response was a parameter change (updateQuorum) plus replacing the compromised validators; the bridge contracts got no code fix until the V2 gateway (daily withdrawal limits, locked large withdrawals) was deployed months later. This patch is the code form of the threshold response: a constant 8-of-9 floor inside checkThreshold, so the quorum can no longer sit at a bare majority. It does not make key theft harmless: an attacker holding 8 keys would still pass, which only key custody, more independent validators or the V2 withdrawal limits address. No storage, constructor or interface change (the constants are internal)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x42b19dca30fd612b1757682c074497847f2b57e0",
+      "chainId": 1,
+      "contractName": "MainchainValidator",
+      "files": [
+        "MainchainValidator.sol"
+      ]
+    }
+  ],
+  "test": "test/Ronin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Both forged withdrawals revert (empty data): 5 validator signatures are below the 8-of-9 floor, so 0 ETH and 0 USDC leave the bridge"
+  },
+  "fix": {
+    "contract": "0x42b19dca30fd612b1757682c074497847f2b57e0",
+    "file": "MainchainValidator.sol",
+    "line": 163,
+    "title": "Fix: 5 signatures no longer reach the 8-of-9 floor",
+    "text": "The stored quorum (5 of 9) still passes, but the new floor needs `_voteCount * 9 >= 8 * validatorCount`, i.e. 8 of the 9 validators. The attacker has 5 valid signatures: 5 * 9 = 45 < 72, so checkThreshold returns false and withdrawERC20For reverts on require(verifySignatures(...)). The 173,600 WETH never leaves the bridge."
+  },
+  "story": [
+    {
+      "contract": "0x8407dc57739bcda7aa53ca6f12f82f9d51c2f21e",
+      "file": "MainchainGatewayManager.sol",
+      "line": 1035,
+      "title": "Same attack: the forged WETH withdrawal",
+      "text": "The attacker calls withdrawERC20For(2_000_000, attacker, WETH, 173_600 ether, sigs) on the bridge proxy, exactly as in the vulnerable run. The gateway is not patched; it hashes the request as before."
+    },
+    {
+      "contract": "0x8407dc57739bcda7aa53ca6f12f82f9d51c2f21e",
+      "file": "MainchainGatewayManager.sol",
+      "line": 1139,
+      "title": "5 validator signatures are recovered",
+      "text": "verifySignatures recovers the 5 signers. All 5 are still registered validators: the compromised keys sign just as well as before."
+    },
+    {
+      "contract": "0x42b19dca30fd612b1757682c074497847f2b57e0",
+      "file": "MainchainValidator.sol",
+      "line": 162,
+      "title": "The stored 5-of-9 quorum still passes",
+      "text": "checkThreshold(5) first applies the stored ratio: 5 * 9 >= 5 * 9. On the original code this was the whole check, and it returned true."
+    },
+    {
+      "contract": "0x42b19dca30fd612b1757682c074497847f2b57e0",
+      "file": "MainchainValidator.sol",
+      "line": 163,
+      "title": "Fix: the 8-of-9 floor fails",
+      "text": "The patched checkThreshold also requires 8 of every 9 validators: 5 * 9 = 45 is below 8 * 9 = 72, so it returns false. Stealing a bare majority of keys is no longer enough."
+    },
+    {
+      "contract": "0x8407dc57739bcda7aa53ca6f12f82f9d51c2f21e",
+      "file": "MainchainGatewayManager.sol",
+      "line": 1045,
+      "title": "withdrawERC20For reverts",
+      "text": "require(verifySignatures(_hash, _signatures)) fails with empty revert data. No WETH is unwrapped, no ETH is sent and withdrawal ID 2,000,000 is not recorded: the bridge keeps its 173,600 WETH.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0x8407dc57739bcda7aa53ca6f12f82f9d51c2f21e",
+      "file": "MainchainGatewayManager.sol",
+      "line": 1045,
+      "occurrence": 6,
+      "title": "The forged USDC withdrawal fails the same way",
+      "text": "The attacker's second call, withdrawERC20For(2_000_001, attacker, USDC, 25.5M, sigs), carries the same 5 validator signatures. checkThreshold returns false again and the require reverts: the 25.5M USDC stays in the bridge and the attacker's ETH balance is unchanged (profit 0)."
+    }
+  ]
+}

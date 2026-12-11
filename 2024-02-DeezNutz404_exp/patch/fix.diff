@@ -1,0 +1,22 @@
+--- a/contracts/DN404Reflect.sol
++++ b/contracts/DN404Reflect.sol
+@@ -582,7 +582,7 @@
+             // Transfer between non-excluded addresses
+             else if (!fromAddressData.isExcluded && !toAddressData.isExcluded) {
+                 t.rOwnedFrom = t.rOwnedFrom - rAmount;
+-                t.rOwnedTo = t.rOwnedTo + rTransferAmount;
++                t.rOwnedTo = (from == to ? t.rOwnedFrom : t.rOwnedTo) + rTransferAmount;
+                 // Update temporary from and to balance
+                 t.fromBalance = tokenFromReflection(t.rOwnedFrom);
+                 t.toBalance = tokenFromReflection(t.rOwnedTo);
+@@ -591,8 +591,8 @@
+             else if (fromAddressData.isExcluded && toAddressData.isExcluded) {
+                 t.tOwnedFrom = fromAddressData.tOwned - amount;
+                 t.rOwnedFrom = t.rOwnedFrom - rAmount;
+-                t.rOwnedTo = t.rOwnedTo + rTransferAmount;
+-                t.tOwnedTo = toAddressData.tOwned + tTransferAmount;
++                t.rOwnedTo = (from == to ? t.rOwnedFrom : t.rOwnedTo) + rTransferAmount;
++                t.tOwnedTo = (from == to ? t.tOwnedFrom : toAddressData.tOwned) + tTransferAmount;
+                 // Update temporary from and to balance
+                 t.fromBalance = t.tOwnedFrom;
+                 t.toBalance = t.tOwnedTo;

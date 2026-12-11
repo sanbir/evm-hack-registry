@@ -328,6 +328,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse transferFrom calls in the generic OPERATION_CALL path.** `_call()` keeps its deny-list
+check and also rejects any call whose `callData` starts with the
+`transferFrom(address,address,uint256)` selector (`0x23b872dd`), whatever the `callee`. The
+Chamber can then no longer be told to spend the allowances users granted it. It is a one-line
+change: no storage layout change, no interface change, and `OPERATION_CALL` still works for
+helper contracts.
+
+```diff
+             callData = abi.encodePacked(callData, value1, value2);
+         }
+ 
+-        require(!blacklisted[callee], "Chamber: can't call");
++        require(!blacklisted[callee] && bytes4(callData) != IERC20.transferFrom.selector, "Chamber: can't call");
+ 
+         (bool success, bytes memory returnData) = callee.call{value: value}(callData);
+         require(success, "Chamber: call failed");
+```
+
+**Why it stops the exploit.** The whole attack is one `OPERATION_CALL` whose payload is
+`PendlePrincipalToken.transferFrom(victim, attacker, 1,385.24 PT)`, executed with the Chamber as
+`msg.sender` so the victim's standing allowance pays for it. PT is not on the deny-list, so on
+the original code the call goes through. On the patched code the selector check fails, `_call()`
+reverts with `Chamber: can't call` before `callee.call()` runs, and the whole
+`performOperations()` transaction reverts. The victim keeps all 1,385.238431763437306795 PT,
+the attacker gets 0 and the allowance is untouched. Because the check is on the selector, not on
+the token, it covers every `(user, token)` pair the real attacker looped over.
+
+**Provenance.** Seneca's
+[post-mortem](https://paragraph.com/@seneca-protocol/seneca-exploit-post-mortem) names the cause:
+`performOperations()` → `_call()` let anyone trigger `transferFrom` on collateral tokens that
+users had approved to the Chamber with `max_uint` allowances. The response was operational: the
+collateral tokens were added to each Chamber's `blacklisted` set (the post-mortem says this
+blocks the `_transferFrom` functions of deposit assets, while "the lack of input validation on
+the contract is still present"). No fixed Chamber source was published. The code fix here is
+ours: it enforces that response inside `_call()` for every token instead of relying on the owner
+listing each collateral per market (it is the selector part of remediation item 3 above). A
+selector check is still a deny-list: it does not cover non-standard allowance spenders (e.g.
+DAI-style `move`/`pull`) or NFT approvals. Removing the generic call, or an allow-list of
+vetted helpers (item 1), is the structural alternative but changes the feature set.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Chamber2.sol](patch/src/contracts/Chamber2.sol)) is compiled with the
+on-chain contract's exact compiler settings, immutables carried over, and etched over the Chamber
+implementation `0x45e15d1e…` at the fork block
+([patch/runtime/](patch/runtime/0x45e15d1e4f92f28a916f4f2971ad9adc278e148b.hex)). The address the
+PoC calls, `0x65c210c5…`, is an EIP-1167 minimal-proxy clone that delegatecalls into that
+implementation (the sections above call them the other way round).
+[test/Seneca_patch.sol](test/Seneca_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-Seneca_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVictim` (control, original code) | PASS: attacker 0 → 1,385.238431763437306795 PT, victim left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Chamber: can't call`; victim keeps 1,385.238431763437306795 PT, attacker 0, allowance unchanged |
+| `test_patched_operationCallStillWorksForHelpers` (functionality) | PASS: an `OPERATION_CALL` to a helper returns 42 as `value1`; a `balanceOf` call on PT through the Chamber still works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Chamber. "Go to the fix" jumps to the `require` in `_call()` where
+the transferFrom payload is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

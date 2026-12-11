@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit deposits with the amount the pool actually received",
+  "summary": "`deposit()` now measures the pool's `lpToken` balance before and after `safeTransferFrom` and credits `user.amount` with the difference. PLX keeps 0.1% of every transfer, so a deposit of `X` now records `0.999·X`; a deposit→withdraw round trip can no longer take more PLX out of the pool than it put in, and the pool balance (the reward divisor) cannot be ground down.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://safedollar.medium.com/safedollar-post-mortem-analysis-cb2769fe059",
+    "note": "SafeDollar's post-mortem and the incident analyses (rekt.news, Mudit Gupta) name the cause: PLX charges a fee on every transfer and the reward pool did not account for it, so each deposit/withdraw cycle cost the pool's own PLX balance. No fixed redeploy or fix commit was published; the code fix (balance-delta accounting in deposit) is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
+      "chainId": 137,
+      "contractName": "SdoRewardPool",
+      "files": ["SdoRewardPool.sol"]
+    }
+  ],
+  "test": "test/SafeDollar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw: not good",
+    "label": "Reverts with withdraw: not good: the first grind round trip tries to withdraw more PLX than the deposit was credited"
+  },
+  "fix": {
+    "contract": "0x17684f4d5385fac79e75ceafc93f22d90066ed5c",
+    "file": "SdoRewardPool.sol",
+    "line": 768,
+    "title": "Fix: credit only the PLX that arrived",
+    "text": "`_amount` is replaced by the pool's balance increase across `safeTransferFrom`. PLX keeps 0.1% of the transfer, so `user.amount` grows by 0.999 of the requested amount and the pool always holds at least what it owes its stakers."
+  },
+  "story": []
+}

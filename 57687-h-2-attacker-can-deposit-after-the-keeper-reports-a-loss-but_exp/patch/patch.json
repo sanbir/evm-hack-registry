@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count collateral awaiting auction in the strategy's reported assets",
+  "summary": "`harvestAndReport()` now returns free BOLD plus `unrealizedCollateralValue`, the BOLD value of Stability Pool collateral not yet auctioned. A liquidation that swaps BOLD for collateral is no longer reported as a loss, so the share price never dips and a late depositor mints shares at the fair price.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2025-05-yearn-ybold-judging/issues/155",
+    "note": "Sherlock issue #155 is labelled Sponsor Confirmed / Won't Fix and has no mitigation (the AuditVault finding says 'No response'); the audited Strategy.sol documents that estimatedTotalAssets() 'Does not account for pending collateral reward value'. The fix is ours: mark pending collateral to market in the harvest/report valuation, the first option named in the PoC's own FIX comment. In the real strategy this would value SP.getDepositorCollGain() plus the COLL balance (in the strategy and the auction) with the COLL_PRICE_ORACLE it already uses in _tend(); here the synthetic contract already tracks that value as unrealizedCollateralValue. One returned expression changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol",
+      "patched": "patch/src/test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol"
+    }
+  ],
+  "test": "test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "loss booked",
+    "label": "Reverts with loss booked: report() sees 50 BOLD + 50 coll = 100, books no loss, so there is no cheap price to deposit at"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 115,
+    "title": "Fix: the report counts the collateral awaiting auction",
+    "text": "harvestAndReport() returns asset.balanceOf(this) + unrealizedCollateralValue: 50e18 of free BOLD plus the 50e18 of collateral the liquidation handed the strategy. report() therefore sees 100e18, the same as before the liquidation, and books neither a loss nor a profit. The share price stays at 1.0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Same attack: victim deposits 100 BOLD",
+      "text": "run() starts as before. The honest depositor puts 100e18 BOLD in at a share price of 1.0."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "SP liquidation: BOLD down, coll pending (unchanged)",
+      "text": "The liquidation burns 50e18 BOLD and leaves 50e18 of collateral to auction, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Keeper calls report()",
+      "text": "The keeper reports while the collateral is still unsold. This is the moment that used to halve the share price."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 115,
+      "title": "Fix: collateral is counted",
+      "text": "harvestAndReport() returns 50e18 BOLD + 50e18 pending collateral = 100e18. report() compares it with the old 100e18 and books loss = 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "No loss to exploit: run() reverts",
+      "text": "The exploit checks for its 50e18 loss and finds 0, so it reverts with \"loss booked\". With the price unchanged, depositing now would mint 100e18 shares for 100e18 BOLD and redeem for exactly 100e18: nothing to steal."
+    }
+  ]
+}

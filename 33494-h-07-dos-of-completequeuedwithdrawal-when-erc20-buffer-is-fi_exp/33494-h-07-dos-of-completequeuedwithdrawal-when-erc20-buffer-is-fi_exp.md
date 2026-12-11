@@ -89,6 +89,56 @@ Users waiting on the ERC20 buffer cannot be paid from this withdrawal. 100 ezETH
 
 Remove `onlyRestakeManager` from `fillERC20withdrawBuffer`, or allow the OperatorDelegator. Filling the buffer only transfers the caller's ERC20 into the withdraw queue.
 
+## Fix
+
+**Let anyone fill the ERC20 withdraw buffer.** `fillERC20withdrawBuffer` loses its
+`onlyRestakeManager` modifier. That is the only change: the modifier definition, the asset check,
+the storage layout and the interface stay as they were. This is the fix Renzo shipped for H-07
+([PR 87, commit 647bc4c](https://github.com/Renzo-Protocol/Contracts/pull/87/commits/647bc4ca9fa181bf87f1b885e09a887bd0eb6c7c)).
+
+```diff
+-    function fillERC20withdrawBuffer(address _asset, uint256 _amount) external virtual onlyRestakeManager {
++    function fillERC20withdrawBuffer(address _asset, uint256 _amount) external virtual { // FIX: no onlyRestakeManager
+         require(_asset == address(token), "asset");
+         token.transferFrom(msg.sender, address(withdrawQueue), _amount);
+         withdrawQueue.creditBuffer(_amount);
+```
+
+**Why it stops the exploit.** The DoS needs the fill call from OperatorDelegator to revert. With
+the fix the call is accepted: the deposit queue pulls the 100 ezETH the delegator just approved
+and sends them to the withdraw queue, and `bufferFilled` goes from 0 to 100. The completion returns
+normally, so EigenLayer holds 0 and the withdraw queue holds 100 ezETH. The PoC's `run()` requires
+the completion to have reverted, so on the patched code it reverts with `completion did not revert`
+and is rolled back. Sending the same completion again as the same admin pays the queue 100 ezETH.
+Opening the function to everyone is safe because it only moves the caller's own approved ezETH
+into the withdraw queue: a caller cannot pull tokens it was not approved for.
+
+**Provenance.** Renzo's mitigation repository lists commit 647bc4c of PR 87 as the H-07 fix, and
+the mitigation review confirmed it; [0xCiphky's review](https://github.com/code-423n4/2024-06-renzo-mitigation-findings/issues/11)
+quotes the fixed `fillERC20withdrawBuffer` without the modifier. The PR's repository is not
+public, so the patch follows that quote. It matches the warden's recommended mitigation. The real
+function also keeps its `nonReentrant` guard; the PoC's simplified deposit queue never had one.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol](patch/src/test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol);
+[test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi_patch.sol](test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_buffer_fill_reverts_and_sticks_N` (control, original code) | PASS: completion reverts, 100 ezETH stuck in EigenLayer, queue paid 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `completion did not revert`; the same completion pays the queue 100 ezETH, 0 left in EigenLayer |
+| `test_patched_completionFillsDeficitAndRedepositsRest` (functionality) | PASS: a 100 ezETH withdrawal with a 30 deficit fills 30 and re-deposits 70; with a full buffer everything is re-deposited |
+| `test_patched_openFillOnlyMovesCallersTokens` (functionality) | PASS: a donor's 10 ezETH fill reaches the queue; filling beyond its allowance reverts; a wrong asset reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed deposit queue. "Go to the fix" stops on the transfer that now moves the
+100 ezETH into the withdraw queue.
+
 ## How to reproduce
 
 ```bash

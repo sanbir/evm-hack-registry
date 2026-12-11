@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let players who joined the game claim a cancelled-game refund",
+  "summary": "refundCancelledGame now requires `contestants[_gameId][msg.sender]` before calling `_refundEntryFee`, the one-line fix Majority Games shipped. An address that never paid an entry fee gets `NotJoined` instead of `ticketPrice`, so the pool stays with the players who funded it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Engage-Protocol/engage-protocol/commit/7692203e579204d829bbb558716a5c8637ac2ef5",
+    "note": "Cyfrin recommended allowing only users who joined a game to claim refunds; Majority Games fixed it in commit 7692203 by adding require(contestants[_gameId][msg.sender], NotJoined(msg.sender, _gameId)) at the top of refundCancelledGame. The patch applies that line verbatim to the PoC's reduced SessionManager (replacing the commented-out FIX line, so line numbers are unchanged)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65373-attacker-can-drain-all-tokens-from-cancelled-game-since-sess.sol",
+      "patched": "patch/src/test/65373-attacker-can-drain-all-tokens-from-cancelled-game-since-sess.sol"
+    }
+  ],
+  "test": "test/65373-attacker-can-drain-all-tokens-from-cancelled-game-since-sess_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotJoined(0xbd4Fd5A3ceb32dA8dB79559A1C535578c0F8E57D, 1)",
+    "label": "Reverts with NotJoined: the attacker never joined, so it gets no refund and the pool keeps the victim's 10 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 124,
+    "title": "Fix: the refund requires the caller to have joined",
+    "text": "refundCancelledGame now checks contestants[_gameId][msg.sender] before paying anything. The Attacker contract never called joinGame, so the check fails with NotJoined(attacker, 1). The revert unwinds the whole run: no ticketPrice leaves the pool and the victim's 10 USDC stays refundable."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Victim joins and pays the 10 USDC entry fee",
+      "text": "The setup runs as before: the game is created with a 10 USDC ticket price and the Victim contract joins, so SessionManager holds 10 USDC and contestants[1][victim] is true."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "The creator cancels the game",
+      "text": "cancelGame moves game 1 to Cancelled, which opens refunds."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Same attack: the attacker asks for a refund",
+      "text": "The Attacker contract, which never joined, calls refundCancelledGame(1) through drain(), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "title": "The state check still passes",
+      "text": "Game 1 is Cancelled, so the existing state check lets the call through. In the vulnerable code this was the only check before the payout."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 124,
+      "title": "Fix: NotJoined, nothing is paid",
+      "text": "contestants[1][attacker] is false, so the new require reverts with NotJoined before _refundEntryFee runs. The revert unwinds the whole run: the attacker ends with 0 USDC instead of 10."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract instant withdrawals from currentWithheldETH and pay amount minus the fee",
+  "summary": "The instant branch of `withdraw()` now runs `currentWithheldETH -= amount`, so the later `+= withdrawn` / `-= amount` pair no longer leaves the pool unchanged, and the transfer pays `amount - fee` instead of `withdrawn`. A 1,000 instant withdrawal takes the withheld balance from 1,000 to 0, pays 900 and keeps the 100 fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mystic-finance/Liquid-Staking/commit/bde77bc4e41e8e8084579f098dbecda38b36d87e",
+    "note": "Kann's report (H-01, status Fixed) gives no code recommendation beyond 'only subtract'. Mystic Finance's remediation commit bde77bc (2025-06-08, after the 8 June 2025 report on audited commit a7a86bd) adds `currentWithheldETH -= amount;` to the instant branch of stPlumeMinter.withdraw(); the patch adopts that line and leaves out the commit's unrelated deficit changes. The real contract already paid `amount - fee` (amountToWithdraw); the PoC's reduction pays `withdrawn`, so the patch also restores `amount - fee` as the payout, the fair amount the PoC itself computes. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57713-h-01-incorrect-accounting-of-currentwithheldethininstantwith.sol",
+      "patched": "patch/src/test/57713-h-01-incorrect-accounting-of-currentwithheldethininstantwith.sol"
+    }
+  ],
+  "test": "test/57713-h-01-incorrect-accounting-of-currentwithheldethininstantwith_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withheld unchanged",
+    "label": "Reverts with withheld unchanged: the withheld balance falls to 0 and the payout is 900, so Alice is not overpaid and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 55,
+    "title": "Fix: the instant branch subtracts the amount from the withheld ETH",
+    "text": "currentWithheldETH -= amount runs before the add/subtract pair. That pair still cancels out, so the net change is now -1,000: the withheld balance goes from 1,000 to 0 instead of staying at 1,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same run: 1,000 ETH is withheld",
+      "text": "run() starts as before. currentWithheldETH is set to 1,000 and the minter holds 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Alice instant-withdraws 1,000",
+      "text": "The amount is less than or equal to currentWithheldETH, so the instant branch runs with a 10% fee of 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "Fix: the withdrawal comes out of the withheld ETH",
+      "text": "currentWithheldETH -= amount takes the pool from 1,000 to 0 before the add/subtract pair runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 3,
+      "title": "The add/subtract pair nets to zero",
+      "text": "+1,000 then -1,000 leaves the pool at 0. The books now show the ETH as paid out."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Fix: the payout is amount minus the fee",
+      "text": "Alice is sent 900, not 1,000. The 100 fee stays in the minter and is recorded in withHoldEth."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The unchanged withheld balance never appears",
+      "text": "The run requires currentWithheldETH to still be 1,000. It is 0, so require reverts with withheld unchanged and the whole run is rolled back: Alice is not overpaid."
+    }
+  ]
+}

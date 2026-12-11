@@ -77,6 +77,59 @@ An expired locker drains 1000 ether that should have stayed in the pool for lock
 
 Use the current balance, which is 0 after `unlockTime`, instead of `balanceOfAt` at `lastUserBlock`.
 
+## Fix
+
+**Pay rewards on the lock's live power, not on the stale checkpoint.** `getNewUserRewards` now
+takes `userPower` from `balanceOf(user)`, which is 0 once `unlockTime` has passed, instead of
+`balanceOfAt(user, uData.lastUserBlock)`. Nothing else changes: storage layout and the external
+interface are the same; the comment on the return line no longer marks it as vulnerable.
+
+```diff
+     function getNewUserRewards(address user, address token) public view returns (uint256) {
+         UserRewardData memory uData = userRewardData[user][token];
+-        uint256 userPower = balanceOfAt(user, uData.lastUserBlock);
+-        // FIX: userPower = balanceOf(user);
++        uint256 userPower = balanceOf(user); // FIX: live power, 0 once the lock has expired
++        // (was balanceOfAt(user, uData.lastUserBlock), the stale checkpoint power)
+         uint256 stored = rewardPerToken(token);
+-        return userPower * (stored - uData.userRewardPerTokenPaid) / PRECISION; // @> VULN: checkpoint power is paid after expiry
++        return userPower * (stored - uData.userRewardPerTokenPaid) / PRECISION; // expired locks now earn 0
+     }
+```
+
+**Why it stops the exploit.** The attack needs `claim` to price the expired lock at its
+checkpoint power, 1000 ether. With the fix the power is the live `balanceOf`, which is 0 because
+`unlockTime` (0) is behind the block timestamp, so the reward is 0 x 1e18 = 0 and `claim`
+transfers 0 RWD. The exploit's own check `require(paid == 1000 ether, "stale rewards")` then
+reverts and the run is rolled back: the pool keeps all 1000 RWD. A lock that has not expired
+still earns its power times the reward index.
+
+**Provenance.** Pashov's C-07 recommends an epoch-based reward calculation: start a new epoch on
+each `notifyRewardAmount()` and compute each user's rewards against that epoch's
+`lastDistributionBlock`. The original report is no longer in the `pashov/audits` repository and
+no Regnum Aurum fix commit is public, so the fix the protocol shipped could not be checked. The
+PoC models no epochs, so the patch keeps the recommendation's intent (pay only on power the lock
+still has) with the one-line change this write-up's Remediation names: read the live balance.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol](patch/src/test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol);
+[test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s_patch.sol](test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_expired_lock_still_paid` (control, original code) | PASS: live power 0, 1000 ether paid, pool empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale rewards`; pool keeps 1000 RWD, attacker gets 0; on the same state `claim` pays 0 while the checkpoint still reads 1000 ether |
+| `test_patched_activeLockStillEarns` (rewards still work) | PASS: a lock with a week left earns 100 RWD on 100 ether of power at index 1e18; after `unlockTime` it earns 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the line that now reads the live
+power, 0.
+
 ## How to reproduce
 
 ```bash

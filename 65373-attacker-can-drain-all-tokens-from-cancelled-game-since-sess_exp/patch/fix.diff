@@ -1,0 +1,17 @@
+--- a/test/65373-attacker-can-drain-all-tokens-from-cancelled-game-since-sess.sol
++++ b/test/65373-attacker-can-drain-all-tokens-from-cancelled-game-since-sess.sol
+@@ -118,11 +118,11 @@
+     }
+ 
+     /// @notice Refunds the entry fee to a participant for a cancelled session.
+-    /// @dev VULN: does not require contestants[_gameId][msg.sender].
++    /// @dev FIX: requires contestants[_gameId][msg.sender] (the caller must have joined).
+     function refundCancelledGame(uint256 _gameId) external {
+         require(games[_gameId].state == SessionState.Cancelled, "not cancelled");
+-        // FIX: require(contestants[_gameId][msg.sender], NotJoined(msg.sender, _gameId));
+-        _refundEntryFee(_gameId, msg.sender); // @> VULN: no join check — any address drains ticketPrice
++        require(contestants[_gameId][msg.sender], NotJoined(msg.sender, _gameId)); // FIX: only contestants get a refund
++        _refundEntryFee(_gameId, msg.sender);
+         emit RefundRequested(_gameId, msg.sender);
+     }
+ 

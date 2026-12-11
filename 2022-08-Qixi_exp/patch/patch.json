@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Use SafeMath in _basicTransfer so the fee scatter cannot underflow the sender",
+  "summary": "`_basicTransfer` now debits the sender with `balanceOf[sender].sub(value)` and credits the recipient with `.add(value)`, like the rest of the token. A sender with no QIXI can no longer underflow its balance to ~2^256 during the 0.01% fee scatter, so the flash-swap repayment reverts and the pair keeps its WBNB.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2022/README.md#20220803-qixi---underflow",
+    "note": "QIXI was a throwaway BSC tax token: no post-mortem, fix commit or patched redeploy exists. The only public analysis (the 8olidity alert, filed by DeFiHackLabs as 'Qixi - Underflow') names the cause as an underflow. The patch removes exactly that cause: the two raw `-=` / `+=` in `_basicTransfer` use the contract's own SafeMath `sub` / `add`, as every other balance update in the file already does. No storage, constructor or interface change; line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x65f11b2de17c4af7a8f70858d6ccb63aac215697",
+      "chainId": 56,
+      "contractName": "Token",
+      "files": ["Token.sol"]
+    }
+  ],
+  "test": "test/Qixi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (SafeMath, empty reason) on the first fee scatter: the zero-balance attacker cannot pay, the swap unwinds and the pair keeps its 6.895 WBNB"
+  },
+  "fix": {
+    "contract": "0x65f11b2de17c4af7a8f70858d6ccb63aac215697",
+    "file": "Token.sol",
+    "line": 146,
+    "title": "Fix: the fee scatter debits the sender with SafeMath",
+    "text": "_basicTransfer now runs balanceOf[sender].sub(value). The exploit contract holds 0 QIXI, so the very first scatter (9.99e27 wei, about 1e10 QIXI) fails SafeMath's require(b <= a) instead of wrapping the balance to ~2^256. The QIXI transfer reverts, pancakeCall reverts with it, and so does the whole flash-swap: the 6.895 WBNB that left the pair a moment earlier goes back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-swap out the pair's WBNB",
+      "text": "run() calls Pair.swap(0, WBNB.balanceOf(pair) - 1e7, this, '0x123') exactly as in the vulnerable run. PancakePair is not patched."
+    },
+    {
+      "contract": "0x88ff4f62a75733c0f5afe58672121568a680de84",
+      "line": 464,
+      "title": "WBNB still leaves the pair first",
+      "text": "The pair optimistically sends 6,895,371,397,404,556,949 wei of WBNB to the exploit contract and then calls pancakeCall for repayment. This only sticks if the repayment succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The attacker tries to repay with QIXI it does not have",
+      "text": "pancakeCall calls QIXI.transfer(pair, 999,999,999,999,999e18). The exploit contract's QIXI balance is 0; in the vulnerable run the fee scatter underflowed it to ~2^256 first."
+    },
+    {
+      "contract": "0x65f11b2de17c4af7a8f70858d6ccb63aac215697",
+      "file": "Token.sol",
+      "line": 112,
+      "title": "The 0.01% fee scatter starts",
+      "text": "_transfer sends freeToken/10 = 9,999,999,999,999,990,000,000,000,000 wei of QIXI from the sender to the first of ten pseudo-random addresses through _basicTransfer, before the main debit."
+    },
+    {
+      "contract": "0x65f11b2de17c4af7a8f70858d6ccb63aac215697",
+      "file": "Token.sol",
+      "line": 146,
+      "title": "Fix: SafeMath refuses to debit an empty balance",
+      "text": "balanceOf[sender].sub(value) with a 0 balance fails require(b <= a). The transfer reverts, pancakeCall and swap() revert with it, the WBNB transfer is undone and the exploit ends with 0 WBNB."
+    }
+  ]
+}

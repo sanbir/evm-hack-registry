@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict registerTokenOnL2 to the token owner",
+  "summary": "`registerTokenOnL2` gets an Ownable-style `onlyOwner` modifier that checks the token's existing `owner`. Only the owner can make the one-time L1→L2 registration in the Arbitrum gateway, so an outside caller can no longer front-run it with a dead L2 address.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Subsquid-security-review.md",
+    "note": "Pashov Audit Group recommended using Ownable in tSQD and restricting registerTokenOnL2 to the owner/admin. No protocol fix was found: tSQD.sol at the report's fixes-review commit 4bcd8ee is unchanged, and the renamed SQD.sol on the repo's main branch still declares registerTokenOnL2 public payable with no caller check. The PoC's tSQD already stores an owner (0xBEEF, passed to its constructor, distinct from the attacker), so the patch adds an onlyOwner modifier on that field instead of importing OpenZeppelin's Ownable; the revert string matches OpenZeppelin 4.x Ownable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58248-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol",
+      "patched": "patch/src/test/58248-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol"
+    }
+  ],
+  "test": "test/58248-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": nothing is registered in the gateway and no tSQD reaches the dead address"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 186,
+    "title": "Fix: only the owner may register the L2 token",
+    "text": "The onlyOwner modifier runs before the function body and compares msg.sender with the token's owner (0xBEEF). The caller is the attacker's Exploit contract, so the require fails with \"Ownable: caller is not the owner\". The gateway never sees the dead 0xD00d address, its L1→L2 mapping stays empty, and the owner can still register the correct L2 token."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Same attack: register a dead L2 address",
+      "text": "run() starts exactly as before: the attacker's contract, not the owner, calls registerTokenOnL2 with l2CustomTokenAddress = 0xD00d to front-run the owner's registration."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 159,
+      "title": "The registerTokenOnL2 call begins",
+      "text": "The registration function is entered with the attacker's arguments. Its body is unchanged: the one-shot shouldRegisterGateway flag and the gateway and router calls are the same as in the vulnerable token."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 169,
+      "title": "onlyOwner now guards the function",
+      "text": "The only changed line of the function: it now carries the onlyOwner modifier, so the caller check runs before shouldRegisterGateway or the gateway is touched."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 186,
+      "title": "Fix: the caller is not the owner",
+      "text": "require(msg.sender == owner) fails for the Exploit contract and the call reverts with \"Ownable: caller is not the owner\". The whole run() reverts: no dead address is locked in, the owner's later registration is not blocked, and the 1000 tSQD deposit is never sent to 0xD00d."
+    }
+  ]
+}

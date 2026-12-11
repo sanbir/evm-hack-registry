@@ -86,6 +86,57 @@ The base-rate quote the pool needs to lend goes from 1000 bps to a revert. No ne
 
 Call `_updateLidoValues` only when `block.timestamp - lastTs > getLidoUpdateTolerance`, including from `updateLidoValues`. Do not replace a non-zero APR with a sample taken between rebases.
 
+## Fix
+
+**Give updateLidoValues the same tolerance check as getBaseAprWithUpdate.** `updateLidoValues()`
+now calls `_updateLidoValues` only when `block.timestamp - lastTs > getLidoUpdateTolerance`, the
+same strict check `getBaseAprWithUpdate()` already makes. That one line is the code change; the
+other changed lines are comments. The APR formula, the storage layout and the interface are as
+before.
+
+```diff
+-    /// @notice Triggger update. Permissionless. The tolerance check is not here.
++    /// @notice Triggger update. Permissionless. Samples only after getLidoUpdateTolerance, as getBaseAprWithUpdate does.
+     function updateLidoValues() external {
+-        _updateLidoValues(getLidoData);
++        if (block.timestamp - getLidoData.lastTs > getLidoUpdateTolerance) _updateLidoValues(getLidoData);
+     }
+```
+
+**Why it stops the exploit.** The attack calls `updateLidoValues` 12 seconds (in the forge test, 1
+second) after a 1000 bps sample, before stETH has rebased. With the check, that elapsed time is not
+more than the 1 day tolerance, so `_updateLidoValues` does not run: no flat window is annualized,
+and `aprBps`, `shareRate` and `lastTs` keep their values. The run's check that the stored APR is now
+0 (`require(aprAfter == Terms.APR_AFTER)`) reverts with `apr` and the whole run is rolled back.
+Replaying the same steps against the patched contracts, the stored APR stays 1000 bps and
+`Pool.validateOffer` quotes 1000 instead of reverting `InvalidAprError`. A permissionless refresh
+still works once the tolerance has passed, so keepers can update the rate after each rebase.
+
+**Provenance.** The finding's recommended mitigation (Code4rena 2024-06 Gondi H-01): in
+`updateLidoValues()`, run `_updateLidoValues()` only when
+`block.timestamp - lidoData.lastTs > getLidoUpdateTolerance`. Gondi confirmed the finding. No fix
+commit was found: the findings issue and the 2024-06 audit repo are not publicly reachable, and the
+finding records no mitigation PR. The patch applies the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol](patch/src/test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to.sol);
+[test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to_patch.sol](test/35262-h-01-lidos-apr-can-be-maliciously-updated-to-0-value-due-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sets_apr_to_zero_and_pool_reverts` (control, original code) | PASS: quote 1000 bps, stored APR 0 after `updateLidoValues`, pool call reverted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `apr`; replayed step by step, the stored APR stays 1000, `lastTs` and share rate unchanged, pool quotes 1000 |
+| `test_patched_updateAfterToleranceRecordsRebaseApr` (functionality) | PASS: after 1 day + 1 s and a +0.01% rebase, `updateLidoValues` stores 364 bps and the pool quotes it; a call 12 s later leaves it at 364 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed allocator. "Go to the fix" stops on the check in `updateLidoValues`
+that now skips the sample inside the tolerance.
+
 ## How to reproduce
 
 ```bash

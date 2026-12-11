@@ -1,0 +1,33 @@
+--- a/test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol
++++ b/test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol
+@@ -103,21 +103,21 @@
+         _updateFor(_gauge);
+     }
+ 
+-    /// @notice src/Voter.sol::_distribute (verbatim, from the finding)
++    /// @notice src/Voter.sol::_distribute (patched: _updateFor runs before the read)
+     function _distribute(address _gauge) internal {
++        // FIX: run _updateFor FIRST, so the share it accrues up to the
++        //      current global index (a new gauge's first share included)
++        //      is already in claimable[_gauge] when it is read below.
++        _updateFor(_gauge);
++
+         uint256 _claimable = claimable[_gauge];
+ 
+         // Reset claimable amount
+         claimable[_gauge] = 0;
+ 
+-        _updateFor(_gauge);
+-
+-        // @> VULN: `_claimable` was read from storage BEFORE _updateFor()
+-        //          just wrote this epoch's newly-computed amount into
+-        //          claimable[_gauge]. For a gauge whose FIRST-EVER sync
+-        //          happens inside this very _updateFor() call, `_claimable`
+-        //          is still 0 here even though claimable[_gauge] is now
+-        //          nonzero -- the gauge receives NOTHING this round.
++        // `_claimable` is now up to date: a gauge whose first-ever sync
++        // happened in the _updateFor() call above is paid its share on
++        // this call, not one distribute() later.
+         if (_claimable > 0) {
+             Gauge(_gauge).notifyRewardAmount(_claimable);
+         }

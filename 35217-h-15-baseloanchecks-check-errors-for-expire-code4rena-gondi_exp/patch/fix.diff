@@ -1,0 +1,13 @@
+--- a/test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol
++++ b/test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol
+@@ -116,8 +116,8 @@
+ 
+     function _baseLoanChecks(uint256 loanId, Loan memory loan) private view {
+         require(loanHash[loanId] == hashLoan(loan), "loan");
+-        // @> VULN: strict < treats the exact expiry second as still live. Liquidation uses >.
+-        if (loan.startTime + loan.duration < block.timestamp) {
++        // FIX: <= makes the exact expiry second expired here too, the complement of liquidation's >.
++        if (loan.startTime + loan.duration <= block.timestamp) {
+             revert("expired");
+         }
+     }

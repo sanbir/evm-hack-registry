@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit only the LP's amountLp/supply share of the AMM in settlement PnL",
+  "summary": "`settle` now multiplies `ammBaseX18` and `ammQuoteX18` by `amountLp / supply` before adding them to the position PnL, as Vertex's `calculatePositionPnl` does. A 10-of-100 LP is credited 10 base and 10 quote, so settlement pays 20 quote instead of the whole pool's 200.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/vertex-protocol/vertex-contracts/blob/f910dc6c9c37487cf4d7c0dbb7cd09823a2fd51c/core/contracts/PerpEngine.sol#L155-L180",
+    "note": "OtterSec recommends using the amountLp/supply ratio of the pool liquidity; the finding records the fix as Vertex patch #130 (not public). Vertex's published PerpEngine.calculatePositionPnl adds ammBase.mul(lpBalance.amount).div(lpState.supply) and ammQuote.mul(lpBalance.amount).div(lpState.supply). The patch applies the same scaling to the PoC's one-line formula with plain integer `* amountLp / supply` (the PoC's MathHelper has no div; the result is the same for these X18 values). Vertex's separate amountLp == 0 branch is not needed here: a zero LP balance already scales the AMM terms to 0."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48378-improper-settlement-calculation-ottersec-none-vertex-protoco.sol",
+      "patched": "patch/src/test/48378-improper-settlement-calculation-ottersec-none-vertex-protoco.sol"
+    }
+  ],
+  "test": "test/48378-improper-settlement-calculation-ottersec-none-vertex-protoco_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: settle pays the 20 quote LP share, not 200, so the run's check for the whole-pool payout fails and the engine keeps its 200 quote"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: the AMM terms are scaled by amountLp / supply",
+    "text": "The PnL adds ammBaseX18 * amountLp / supply and ammQuoteX18 * amountLp / supply instead of the full pool. With 10 of 100 LP, 100 base and 100 quote at price 1: 1 * (0 + 10) + 0 + 10 = 20."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same run: the trader deposits 10 of 100 LP",
+      "text": "run() starts as before. No directional base and no vQuote. The AMM inventory is 100 base and 100 quote."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Settle at price 1",
+      "text": "settle() asks the engine for the trader's position PnL and pays that many quote tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: only the LP share of the AMM is credited",
+      "text": "ammBaseX18 and ammQuoteX18 are multiplied by amountLp / supply = 10 / 100. PnL is 1 * (0 + 10) + 0 + 10 = 20, not 200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The engine pays 20 quote",
+      "text": "The transfer sends the trader's 20 quote share. The other 180 stays in the engine for the other LPs."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The whole-pool payout never happens",
+      "text": "The run requires a 200 quote payout. It got 20, so require(paid == 200e18) reverts with paid and the whole run is rolled back: the engine keeps its 200 quote."
+    }
+  ]
+}

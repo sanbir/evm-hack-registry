@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow vote() only through a delegatecall from an escrow clone",
+  "summary": "The implementation records its own address in an immutable at construction, and `vote()` gains an `onlyDelegateCall` modifier that reverts when `address(this)` is that address. A clone's delegatecall still passes, but a direct call to the shared implementation with a forged calldata tail reverts before Bomb's code is ever delegatecalled, so the implementation cannot be made to selfdestruct.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rio-org/rio-vesting-escrow/pull/6",
+    "note": "Rio's merged fix for this finding (PR #6): a new OnlyDelegateCall mixin (src/utils/OnlyDelegateCall.sol, an immutable _ORIGINAL = address(this) and an onlyDelegateCall modifier) inherited by VestingEscrow and added to vote(), voteWithReason() and _delegate(), the functions that delegatecall the factory-supplied voting adaptor. The mixin is copied verbatim into the PoC file (without its own pragma). The PoC's VestingEscrowVuln only has vote(), so that is the one function that gets the modifier, in the same position as in the real fix (after onlyRecipient). Sherlock's recommendation was to use a state/contract variable for the delegatecall target; the reporter reviewed PR #6 and confirmed it mitigates the issue."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol",
+      "patched": "patch/src/test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol"
+    }
+  ],
+  "test": "test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attack call should succeed (selfdestruct does not revert)",
+    "label": "Reverts: the forged direct vote() call fails in onlyDelegateCall, so the implementation is never self-destructed and keeps its 1 ETH and its code"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 56,
+    "title": "Fix: a direct call to the implementation reverts",
+    "text": "onlyDelegateCall compares address(this) with _ORIGINAL, the implementation's own address stored at construction. Bomb called the implementation directly, so the two are equal and vote() reverts with CALL_NOT_DELEGATE_CALL() before _votingAdaptor() is read and before any delegatecall. The forged recipient() still passed onlyRecipient, but that no longer matters. Through a clone, address(this) is the clone and the check passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Same attack: the shared implementation is deployed",
+      "text": "run() deploys VestingEscrowVuln and Bomb exactly as before. The patched implementation's constructor stores its own address in the immutable _ORIGINAL."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "The implementation is funded with 1 ETH",
+      "text": "The Funder helper force-sends 1 ETH to the implementation, so a selfdestruct would be visible as that balance going to zero."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 96,
+      "title": "Bomb calls vote() directly; the forged recipient passes",
+      "text": "Bomb.attack() calls the implementation itself with a forged tail: factory() = Bomb, recipient() = Bomb. onlyRecipient reads recipient() from that tail and Bomb is msg.sender, so this check passes exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 56,
+      "title": "Fix: onlyDelegateCall rejects the direct call",
+      "text": "address(this) is the implementation, equal to _ORIGINAL, so vote() reverts with CALL_NOT_DELEGATE_CALL(). Bomb's vote() is never delegatecalled and no selfdestruct runs; the implementation keeps its code and its 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Bomb.attack() returns false",
+      "text": "The direct call reverted inside the implementation, so Bomb's low-level call reports failure and attackCallSucceeded is stored as false."
+    },
+    {
+      "contract": "exploit",
+      "line": 251,
+      "occurrence": 6,
+      "title": "The run reverts and nothing is destroyed",
+      "text": "run() requires the attack to have succeeded, so it reverts with \"attack call should succeed (selfdestruct does not revert)\" and every step is rolled back. No selfdestruct ran at any point."
+    }
+  ]
+}

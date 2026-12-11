@@ -404,6 +404,77 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refresh the oracle rate before every solvency check.** The `solvent` modifier (used by
+`borrow()` and `removeCollateral()`) and the solvency check at the end of `cook()` now call
+`updateExchangeRate()` and test the position against the fresh oracle rate, not the cached
+`exchangeRate` slot. Nothing else changes: same storage layout, same external interface, and
+`liquidate()` is untouched.
+
+```diff
+     /// @dev Checks if the user is solvent in the closed liquidation case at the end of the function body.
+     modifier solvent() {
+         _;
+-        require(_isSolvent(msg.sender, exchangeRate), "Cauldron: user insolvent");
++        (, uint256 _exchangeRate) = updateExchangeRate();
++        require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");
+     }
+```
+
+The same change at the end of `cook()`:
+
+```diff
+         if (status.needsSolvencyCheck) {
+-            require(_isSolvent(msg.sender, exchangeRate), "Cauldron: user insolvent");
++            (, uint256 _exchangeRate) = updateExchangeRate();
++            require(_isSolvent(msg.sender, _exchangeRate), "Cauldron: user insolvent");
+         }
+```
+
+**Why it stops the exploit.** The attack depends on `borrow()` and `liquidate()` reading two
+different rates in the same transaction. With the fix, the 800,000 MIM borrow is checked against
+the rate `liquidate()` would use. `updateExchangeRate()` moves `exchangeRate` from the stale
+0.387970 to the oracle's 0.533538. At that rate the 800,400 MIM of new debt (800,000 plus the
+0.05% opening fee) needs about 427,044 of collateral budget. The 420,000 xSUSHI posted gives only
+about 315,000 (75%). `borrow()` reverts with `Cauldron: user insolvent` and unwinds the whole
+flash-loaned transaction before any self-liquidation can happen. The attacker gets 0 MIM, and the
+Cauldron's BentoBox balance of 808,233.63 MIM shares and its `totalBorrow` stay the same.
+
+**Provenance.** EigenPhi's post-mortem
+([Casting a Magic Spell on Abracadabra](https://eigenphi.substack.com/p/casting-a-magic-spell-on-abracadabra),
+written with SlowMist) names the cause: the Cauldron did not refresh its cached collateral price.
+Abracadabra responded operationally, with a bot that updates the exchange rate regularly, and did
+not change this contract. The code fix is ours. It follows the post-mortem's recommendation to
+refresh the price on every borrow and liquidation, and it uses the exact lines Abracadabra later
+put in its own Cauldrons: `CauldronV4`'s `solvent` modifier and the end of its `cook()` call
+`updateExchangeRate()` before `_isSolvent`
+([CauldronV4.sol](https://github.com/Abracadabra-money/abracadabra-money-contracts/blob/main/src/cauldrons/CauldronV4.sol)).
+This patch covers point 1 of the Remediation list above. The other hardening ideas there (blocking
+self-liquidation, a post-liquidation health check) are not needed to stop this exploit and are
+left out.
+
+**Verified with Foundry.** Patched source:
+[patch/src/CauldronMediumRiskV1.sol](patch/src/CauldronMediumRiskV1.sol). Test:
+[test/Kashi_patch.sol](test/Kashi_patch.sol). The xSUSHI Cauldron is an EIP-1167 clone of the
+master `0x4a9Cb5D0…`, so the test etches the patched master runtime and replays the same attack.
+
+```bash
+_shared/run_poc.sh 2022-11-Kashi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfLiquidationProfit` (control, original code) | PASS: attacker nets 99,017.79 MIM; the Cauldron's BentoBox balance drops by 105,231.91 MIM shares; 103,386.58 debt-part is left unpaid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Cauldron: user insolvent`; attacker MIM 0; Cauldron's BentoBox balance 808,233.63 MIM shares before and after; `totalBorrow` unchanged |
+| `test_patched_borrowUsesFreshRate` (functionality) | PASS: an honest user borrows 500,000 MIM against 420,000 xSUSHI, and the borrow refreshes `exchangeRate` to 0.533538. She can still remove spare collateral, and borrowing another 300,000 MIM (800,000 total) reverts as insolvent |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. **Go to the fix** jumps to the `require` in the `solvent`
+modifier, which now runs on the refreshed rate and reverts the 800,000 MIM borrow.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

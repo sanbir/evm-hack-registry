@@ -380,6 +380,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Store the Chainlink-reported price without the Uniswap anchor check.** `validate()` stores the
+price the UNI reporter (Chainlink) posts as is, instead of dropping it when it is more than 15% away
+from the 30-minute Uniswap V3 TWAP; the TWAP is read only when the owner has activated failover.
+Storage layout and the external interface are unchanged. This is the change Compound shipped: Proposal 327
+("Upgrade Compound v2 Oracle To Disable UAV", executed Sep 17, 2024) replaced this contract with a
+`PriceOracle` that returns the Chainlink feed's answer with no anchor
+([forum post](https://www.comp.xyz/t/cip-4-upgrade-compound-v2-oracle-to-disable-uav/4728)).
+
+```diff
+         TokenConfig memory config = getTokenConfigByReporter(msg.sender);
+         uint256 reportedPrice = convertReportedPrice(config, currentAnswer);
+-        uint256 anchorPrice = calculateAnchorPriceFromEthPrice(config);
+ 
+         PriceData memory priceData = prices[config.symbolHash];
+         if (priceData.failoverActive) {
++            uint256 anchorPrice = calculateAnchorPriceFromEthPrice(config);
+             require(anchorPrice < 2**248, "Anchor too big");
+             prices[config.symbolHash].price = uint248(anchorPrice);
+             emit PriceUpdated(config.symbolHash, anchorPrice);
+-        } else if (isWithinAnchor(reportedPrice, anchorPrice)) {
++        } else {
++            // No Uniswap anchor check: store the price Chainlink reported, so a
++            // fast move cannot leave the old price in place (Compound Proposal 327)
+             require(reportedPrice < 2**248, "Reported too big");
+             prices[config.symbolHash].price = uint248(reportedPrice);
+             emit PriceUpdated(config.symbolHash, reportedPrice);
+             valid = true;
+-        } else {
+-            emit PriceGuarded(config.symbolHash, reportedPrice, anchorPrice);
+         }
+     }
+```
+
+**Why it stops the exploit.** The UNI reporter did not stop posting. On Feb 23, 2024 UNI rose from
+about $7.2 to above $10 in half an hour, and the oracle's own events show every Chainlink post from block
+19,290,889 to 19,290,919 ($8.62 to $9.71) emitted `PriceGuarded`: the 30-minute TWAP anchor still
+read about $7.3 to $7.7, so each post was more than 15% above it and the oracle kept the $8.34 it had stored at
+block 19,290,886. With the fix those posts are stored, so at the fork block UNI is priced at
+Chainlink's last answer, $9.713. The same attack then borrows 16,990 UNI instead of 19,788, sells
+them for 56.5747 WETH and 166,919.861440 USDC, and cannot repay the 193,020.254960 USDC flash loan:
+the repayment reverts with `ERC20: transfer amount exceeds balance`, no UNI leaves the cUNI market
+and the attacker keeps nothing.
+
+**Provenance.** Compound's fix replaced the anchored view with a new Chainlink-reading contract;
+our patch makes the same change inside the verified `UniswapAnchoredView` the PoC attacks (no new
+contract, no new storage). The fix acts on the price posts before the attack, which the fork state
+already contains, so the patch test replays the last Chainlink post before the fork block (round
+9227, answer 971300000, block 19,290,919) through the UNI reporter on the patched code, then runs the
+unchanged attack. Two corrections to the sections above: the attack block is on Feb 23, 2024, not
+Feb 29, and the stored price was not frozen by an inactive reporter but by the anchor check
+rejecting the reporter's posts during the price jump. A staleness timeout on `prices[]` would not have stopped this attack:
+the stored price was about seven minutes old.
+
+**Verified with Foundry.** Patched source:
+[patch/src/contracts/Uniswap/UniswapAnchoredView.sol](patch/src/contracts/Uniswap/UniswapAnchoredView.sol);
+test: [test/CompoundUni_patch.sol](test/CompoundUni_patch.sol). The test etches
+`patch/runtime/0x50ce56a3239671ab62f185704caedf626352741e.hex`, compiled from the verified source
+with the exact on-chain compiler settings (the unmodified source reproduces the deployed bytecode)
+and the on-chain immutables copied in.
+
+```bash
+_shared/run_poc.sh 2024-02-CompoundUni_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_stalePriceAttackProfits` (control, original code) | PASS: price $8.34, 19,788 UNI borrowed, attacker keeps 1,273.306899 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the $9.713 post is stored; the attack reverts with `ERC20: transfer amount exceeds balance`; cUNI cash and borrows, the attacker's USDC and Balancer's USDC unchanged |
+| `test_patched_priceFollowsChainlinkAndBorrowsWork` (functionality) | PASS: the $9.713 post and the next post ($10.158692, also outside the anchor band on-chain) are both stored; an honest user with 10,000 USDC is refused the limit the $8.34 price would allow and borrows 833.227348 UNI within the limit at the current price |
+
+The EVM Playground above has no Patched mode for this page: the fix changes how the price posts
+before the attack were handled, and the Playground replays only the attack against the fork state,
+which already holds the stale $8.34.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project. The fork requires an **Ethereum mainnet

@@ -1,0 +1,15 @@
+--- a/test/2026-08-FoxMarket.sol
++++ b/test/2026-08-FoxMarket.sol
+@@ -351,9 +351,9 @@
+             require((swapPrice - _swapPrice) * BASE_100 / _swapPrice <= 100, "swapPrice invalid");
+         }
+ 
+-        uint256 stakeAmount = _usdtAmount * 1e18 / swapPrice; // @> VULN: mint sized from the PRE-trade spot quote — the swap below empties the FOX side, but stakeAmount (and the 3% liquid inviter FOX) is already frozen at the old price
+-
+-        PancakeRouter(swapRouter).swapExactTokensForTokens(_usdtAmount / 2, 0, usdtToFoxPath, address(this), block.timestamp);
++        uint256 stakeAmount = _usdtAmount * 1e18 / swapPrice; // pre-trade spot quote: only an upper bound now, capped below by what the swap actually buys
++        uint256[] memory bought = PancakeRouter(swapRouter).swapExactTokensForTokens(_usdtAmount / 2, 0, usdtToFoxPath, address(this), block.timestamp);
++        if (bought[1] * 2 < stakeAmount) stakeAmount = bought[1] * 2; // FIX: value the deposit at the swap's execution price (half the USDT bought bought[1] FOX), never at the pre-trade quote
+ 
+         uint256 usdtBalance = IERC20(usdtToken).balanceOf(address(this));
+         uint256 foxBalance = IERC20(foxToken).balanceOf(address(this));

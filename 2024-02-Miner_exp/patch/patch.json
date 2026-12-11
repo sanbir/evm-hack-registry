@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the receiver's balance after the sender has been debited",
+  "summary": "`_update()` now re-reads `_balances[to]` after writing `_balances[from]` instead of crediting the snapshot taken before the debit. For a self-transfer the credit then starts from the debited balance, so `transfer(self, x)` leaves the balance unchanged instead of adding `x` MINER.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/miner-project-attacked-by-vulnerabilities",
+    "note": "Verichains' post-mortem names the cause: in `_update()` the recipient balance is written from the stale `toBalance` snapshot, so a transfer to oneself adds `value` to the balance. We found no published fixed ERC_X source or fix commit (the post-mortem names no fix), so the code change is ours: the receiver balance is read after the debit, the same pattern bZx shipped for the identical iToken bug and the one OpenZeppelin's ERC20 `_update` uses (`_balances[to] += value`). Re-reading `toBalance` also keeps the NFT mint count equal to the burn count on a self-transfer."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
+      "chainId": 1,
+      "contractName": "ERC_X",
+      "files": [
+        "ERC_X.sol"
+      ]
+    }
+  ],
+  "test": "test/Miner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InsufficientBalance",
+    "maxProfitWei": "0",
+    "label": "Reverts with ERC20InsufficientBalance on the 8th 0.5 MINER deposit: the self-transfers add nothing, the 3.57 MINER seed runs out, the swap unwinds and the pool keeps its 27.08 WETH"
+  },
+  "fix": {
+    "contract": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
+    "file": "ERC_X.sol",
+    "line": 1950,
+    "occurrence": 4,
+    "title": "Fix: the credit starts from the debited balance",
+    "text": "On the first self-transfer `_update()` writes `_balances[from] = fromBalance - value` and now re-reads `toBalance = _balances[to]` before crediting. With `from == to` that is the already-debited balance, so the credit only restores it: `transfer(self, 0.5e18)` leaves the attacker's balance where it was instead of adding 0.5 MINER. The burn and mint counts now match too, so the NFT count stays tied to the balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "occurrence": 1,
+      "title": "Same attack: sell ~1000 MINER into the pool",
+      "text": "attack() calls pool.swap(zeroForOne=false, +999.999999999999998 MINER) exactly as in the vulnerable run. The exploit holds only the attacker's real 3.572592720467130237 MINER seed."
+    },
+    {
+      "contract": "0x732276168b421d4792e743711e1a48172ea574a2",
+      "file": "contracts/UniswapV3Pool.sol",
+      "line": 779,
+      "occurrence": 1,
+      "title": "The pool still pays 27.08 WETH out first",
+      "text": "Uniswap V3 sends 27.077994095269408515 WETH to the exploit before the callback; it only checks the MINER repayment afterwards. Nothing about the pool changed."
+    },
+    {
+      "contract": "0x732276168b421d4792e743711e1a48172ea574a2",
+      "file": "contracts/UniswapV3Pool.sol",
+      "line": 782,
+      "occurrence": 1,
+      "title": "Callback: the exploit must now pay ~1000 MINER",
+      "text": "The pool calls uniswapV3SwapCallback. To pass the IIA check the exploit has to move 999.999999999999998 MINER into the pool, 0.5 MINER at a time."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "occurrence": 1,
+      "title": "First 0.5 MINER deposit into the pool",
+      "text": "transfer(pool, 0.499999999999999999) moves real MINER out of the seed, as before. The exploit counts on the next self-transfer to refill it."
+    },
+    {
+      "contract": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
+      "file": "ERC_X.sol",
+      "line": 1950,
+      "occurrence": 4,
+      "title": "Fix: the self-transfer no longer mints MINER",
+      "text": "transfer(self, 0.5e18) debits the balance, re-reads it, and credits the same 0.5e18 back. Net change: zero. In the vulnerable token this step credited the stale pre-debit snapshot and added 0.5 MINER every time."
+    },
+    {
+      "contract": "0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd",
+      "file": "ERC_X.sol",
+      "line": 1944,
+      "occurrence": 14,
+      "title": "The 8th deposit runs out of MINER",
+      "text": "After 7 deposits (3.499999999999999993 MINER) the exploit holds 0.072592720467130244 MINER, less than the 0.499999999999999999 it tries to send. _update() reverts with ERC20InsufficientBalance, the whole swap unwinds, and the pool keeps its WETH."
+    }
+  ]
+}

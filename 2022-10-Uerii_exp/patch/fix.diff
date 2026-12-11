@@ -1,0 +1,14 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -486,11 +486,6 @@
+         _mint(msg.sender, 100000000000000000);
+     }
+     
+-    function mint() public returns (bool) {
+-        _mint( msg.sender, 100000000000000000 );
+-        return true;
+-    }
+-    
+     function decimals() public view virtual override returns (uint8) {
+         return 6;
+     }

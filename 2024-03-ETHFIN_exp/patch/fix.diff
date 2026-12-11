@@ -1,0 +1,11 @@
+--- a/EthernalFinanceII.sol
++++ b/EthernalFinanceII.sol
+@@ -1937,7 +1937,7 @@
+ //The bought tokens are burned until 50% of the inital supply is left
+ //tokens are first sent to the main wallet, as the pancake pair swap function
+ //throws an exception when the receiving address is the contract of the native token.
+-function doBuyback() public returns (bool) //set to private
++function doBuyback() private returns (bool) //set to private
+ {
+    if((_isLaunched == true)&&(N_holders >= NextBuybackMemberCount)) 
+    {

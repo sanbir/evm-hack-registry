@@ -174,6 +174,63 @@ fees are deducted, requiring the remaining margin to cover at least the
 order fee plus the fixed liquidation fee — as shown in the finding's diff
 above (`tradingAccount.validateMarginRequirement(...)`).
 
+## Fix
+
+**Require the margin to cover the liquidation fee as well as the opening fees.** `fillOrder`'s
+existing margin check now asks for `totalFee + LIQUIDATION_FEE_USD` instead of `totalFee`, so a
+position can only open if the margin left after the opening fees still pays the fixed
+liquidation fee. The deduction itself, the storage layout and the interface are unchanged. This
+is the fix Zaros shipped: in its next codebase
+([SettlementBranch._fillOrder](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/main/src/perpetuals/branches/SettlementBranch.sol#L443-L450))
+the fee term of `validateMarginRequirement` is `orderFee + settlementFee + liquidationFee`.
+
+```diff
+     function fillOrder(uint256 accountId, uint256 settlementFeeUsd, uint256 orderFeeUsd) external {
+         uint256 totalFee = settlementFeeUsd + orderFeeUsd;
+         uint256 balance = marginBalance[accountId];
+-        require(balance >= totalFee, "insufficient margin for opening fees");
+-        marginBalance[accountId] = balance - totalFee; // @> VULN: no check that this remainder covers LIQUIDATION_FEE_USD
+-        // FIX: require(marginBalance[accountId] >= LIQUIDATION_FEE_USD, "insufficient margin to cover future liquidation fee");
++        require(balance >= totalFee + LIQUIDATION_FEE_USD, "insufficient margin for opening and liquidation fees");
++        marginBalance[accountId] = balance - totalFee; // remainder now always covers LIQUIDATION_FEE_USD
++        // FIX: as in Zaros's fixed _fillOrder, the margin check above also reserves the fixed liquidation fee.
+     }
+```
+
+**Why it stops the exploit.** The attack needs a position that opens with 1 unit of margin
+against a fixed 5-unit liquidation fee. With the fix, `fillOrder` compares the 4 deposited with
+2 + 1 + 5 = 8 and reverts with `insufficient margin for opening and liquidation fees`. The whole
+run rolls back, so there is no under-collateralised position to liquidate: the fee recipient
+cannot be paid 1 instead of 5, and the market-making engine cannot be paid 0 instead of 3.
+
+**Provenance.** The finding recommends a second `validateMarginRequirement` call after
+`deductAccountMargin`, with `orderFee + liquidationFee` as the fee term. Zaros widened the
+existing pre-fill check instead: the audited 2024-07 code passed `orderFee + settlementFee`, the
+2025-01 code (Cyfrin's Zaros part 2 contest snapshot) passes
+`orderFee + settlementFee + liquidationFee`. The Zaros core repository is private, so there is
+no linkable fix commit. The PoC's reduced `fillOrder` has no initial-margin term, so the patch
+adds `LIQUIDATION_FEE_USD` to its one existing `require`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol](patch/src/test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol);
+[test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral_patch.sol](test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_insufficientMargin_shortsFeeRecipientAndMarketMaking` (control, original code) | PASS: position opens with 1 left; fee recipient paid 1 of 5, market-making engine 0 of 3 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `insufficient margin for opening and liquidation fees`; the same trade alone is refused and the trader keeps the 4 deposited |
+| `test_patched_fillOrderAtLiquidationFeeBoundary` (functionality) | PASS: 8 deposited opens with exactly 5 left and liquidation pays the full 5; 8 minus 1 wei is refused |
+| `test_patched_sufficientMarginLiquidatesCleanly` (functionality) | PASS: 12 deposited, 9 left after fees; liquidation pays the full fee 5 and the full pnl 3 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `fillOrder`. "Go to the fix" stops on the margin check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

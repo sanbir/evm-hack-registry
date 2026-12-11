@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the public mint() from the UERII token",
+  "summary": "The patched `Token` no longer has a `mint()` function, so after the constructor has minted the 100B UERII supply nobody can create more. The attacker's `mint()` call matches no function and reverts, so there is no counterfeit UERII to sell into the pools.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xc1abb8c93be6811affc70675b0432926c4bfbb5d#code",
+    "note": "No UERII post-mortem was found; PeckShield's alert (https://twitter.com/peckshield/status/1581988895142526976) names the public mint(). Five days after the attack (block 15,801,193, 22 Oct 2022) a new verified UERII token was deployed at 0xc1abb8c9… (the address CoinGecko lists for UERII). Its mint(address,uint256) is onlyOwner and only mints while totalSupply stays within totalAmountMintable = 100B UERII. The vulnerable Token has no owner and its constructor already minted the full 100B, so under the redeploy's rules its mint() could never mint anything; with no owner storage to gate on (an etch patch cannot add constructor-set state), the equivalent minimal change is to delete mint(). Nothing else changes: same storage layout, same compiler settings, rest of the interface untouched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x418c24191ae947a78c99fdc0e45a1f96afb254be",
+      "chainId": 1,
+      "contractName": "Token",
+      "files": [
+        "Token.sol"
+      ]
+    }
+  ],
+  "test": "test/Uerii_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on mint(): no UERII is created, nothing is swapped, the attacker gets 0 WETH instead of 1.8552"
+  },
+  "fix": {
+    "contract": "0x418c24191ae947a78c99fdc0e45a1f96afb254be",
+    "file": "Token.sol",
+    "line": 482,
+    "title": "Fix: the token has no mint() to call",
+    "text": "The exploit sends the same `mint()` call (selector `0x1249c58b`) to UERII. The patched token's function dispatcher (attributed to the `contract Token` line) finds no function for that selector and there is no fallback, so it reverts with empty data. Total supply stays at the 100B UERII the constructor minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: call the free mint()",
+      "text": "run() starts exactly as in the vulnerable run: it calls `UERII.mint()`, which used to create 100B UERII (1e17 raw units) out of nothing."
+    },
+    {
+      "contract": "0x418c24191ae947a78c99fdc0e45a1f96afb254be",
+      "file": "Token.sol",
+      "line": 482,
+      "title": "Fix: no function matches the selector",
+      "text": "The patched token no longer has `mint()`. Its dispatcher finds nothing for selector `0x1249c58b`, has no fallback, and reverts with empty data. `totalSupply` stays at 1e17 raw (100B UERII)."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "occurrence": 2,
+      "title": "The revert ends the attack",
+      "text": "The failed call bubbles up and `run()` reverts before any swap. No UERII is dumped into the UERII/USDC pool, the pool keeps its USDC, and the attacker ends with 0 WETH instead of 1.8552."
+    }
+  ]
+}

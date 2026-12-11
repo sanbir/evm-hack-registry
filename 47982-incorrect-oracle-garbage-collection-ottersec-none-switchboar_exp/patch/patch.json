@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear the expired oracle's numRows during garbage collection, not the live caller's",
+  "summary": "`oracleHeartbeat` now calls `OracleLib.setNumRows(gcOracleId, 0)` on the expired oracle it removes from the queue instead of `setNumRows(oracleId, 0)` on the live caller. The live oracle keeps `numRows == 1`, so the price read still finds it and settlement pays the fair 2000e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.md",
+    "note": "OtterSec's Switchboard EVM review (OS-SWB-ADV-02) recommends changing setNumRows(oracleId, 0) to setNumRows(gcOracleId, 0); its Patch line says Switchboard fixed it in commit e833e48. That commit is in Switchboard's non-public EVM repository and could not be inspected, so the patch applies the report's one-argument change. Layout and interface are unchanged; two adjacent comments are reworded to describe the fixed call."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol",
+      "patched": "patch/src/test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol"
+    }
+  ],
+  "test": "test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "live dropped",
+    "label": "Reverts with live dropped: the live oracle keeps numRows 1, so nothing is settled short and the trader is not cheated of 2000e18"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 40,
+    "title": "Fix: garbage collection clears the expired oracle",
+    "text": "oracleHeartbeat now passes gcOracleId, the expired oracle in queue slot 0, to setNumRows. The inlined store writes numRows = 0 on that dead oracle, which swapRemove then takes out of the queue. The live caller's numRows stays 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 265,
+      "title": "Same attack: seat the expired oracle at the garbage-collection index",
+      "text": "run() starts as before. The dead oracle posts a stale 500e18 price with lastHeartbeat 0 and sits in queue slot 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Seat the live oracle at the fair price",
+      "text": "The live oracle's price is 2000e18 and its heartbeat is this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 269,
+      "title": "Fund the book with the fair 2000e18 payout",
+      "text": "2000e18 settlement tokens are minted onto the book, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "The live oracle heartbeats",
+      "text": "The heartbeat refreshes the live oracle and finds the oracle in slot 0 expired, so it garbage-collects it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 40,
+      "title": "Fix: numRows is cleared on the expired oracle",
+      "text": "setNumRows(gcOracleId, 0) zeroes the dead oracle that swapRemove takes out of the queue. The live oracle keeps numRows == 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "The live oracle was not dropped",
+      "text": "The run requires numRows(LIVE) == 0. It is 1, so require reverts with live dropped and the whole run is rolled back: no settlement at a 0 price, and the trader is never paid 0 for a 2000e18 position."
+    }
+  ]
+}

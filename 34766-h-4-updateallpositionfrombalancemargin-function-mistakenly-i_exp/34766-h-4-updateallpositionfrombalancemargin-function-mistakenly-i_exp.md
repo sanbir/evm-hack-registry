@@ -78,6 +78,60 @@ SOL's balance-backed margin is 1000 instead of 500. The account withdraws 1500 U
 
 Pass `reduceAmount` into `updatePositionFromBalanceMargin`, and write the position's from-balance from that remaining budget. Do not increment it by a change computed from the original settlement.
 
+## Fix
+
+**Pass the remaining reduceAmount, not the original amount, to each position.** The call to
+`updatePositionFromBalanceMargin` inside `updateAllPositionFromBalanceMargin` gets one changed
+argument: `reduceAmount` instead of `amount`. The `+=` in `updatePositionFromBalanceMargin` stays;
+only two comments next to it are reworded. Storage layout and interface are unchanged.
+
+```diff
+                     updatePositionFromBalanceMargin(
+                         keys[i],
+                         originPositionKey.length > 0 && originPositionKey == position.key,
+-                        amount
++                        reduceAmount // FIX: credit only what is left of the settlement, not the original amount
+                     )
+                 );
+                 reduceAmount = amount > 0 ? reduceAmount - changeAmount : reduceAmount + changeAmount;
+```
+
+**Why it stops the exploit.** The over-credit comes from SOL being offered the original 1000 after
+ETH had already taken 500 of it. With the fix ETH is offered 1000 and takes its 500 borrow, then
+SOL is offered the remaining 500 and takes `min(500, 1000) = 500`. SOL's from-balance is 500, not
+1000, so the run's `require(solSize == SOL_MARGIN, "SOL was not doubled")` reverts and the whole
+run rolls back: nothing is pulled and the book keeps its 1500 USDC. Applying the same 1000
+settlement to the patched book directly sets ETH and SOL to 500 each and `pullCreditedMargin` pays
+exactly 1000, leaving the other 500 in the contract.
+
+**Provenance.** This is the Sherlock H-4 recommendation
+([judging issue #35](https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/35)),
+applied verbatim. The ELFI team marked the issue fixed in `0xCedar/elfi-perp-contracts` PR #13 and
+the Lead Senior Watson signed off, but that repository is not public, so the shipped diff could not
+be compared. The Remediation section above (and the PoC's control test) also turns the `+=` into a
+plain set; the recommendation does not, and the patch keeps `+=`: once the input is capped by the
+remaining budget, adding is correct, and a set would erase a position's existing from-balance on a
+later settlement.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol](patch/src/test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol);
+[test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i_patch.sol](test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sol_from_balance_is_double_and_extra_margin_is_pulled` (control, original code) | PASS: SOL from-balance 1000 (fair 500), extra margin 500, 1500 withdrawn |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `SOL was not doubled`; book keeps 1500 USDC; the same settlement sets ETH 500 and SOL 500 and pays 1000 |
+| `test_patched_settlementsCreditRemainingBorrow` (functionality) | PASS: settlements of 300 and 900 credit ETH 300 + 200 and SOL 700; the origin position is skipped; a final 1000 tops SOL up by only its 300 borrow; 1500 paid in total |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the call for SOL, which now passes the
+remaining 500.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict updateDownsideProtected to the borrowing contract",
+  "summary": "`updateDownsideProtected` gets the `onlyBorrowingContract` check, so only the borrowing contract the admin wired with `setBorrowingContract` can add to `downsideProtected`. An outside caller reverts before the value changes, so it can no longer be pushed above `totalCdsDepositedAmount` to make deposit and withdraw underflow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/624",
+    "note": "The issue's mitigation is 'Implement access control to updateDownsideProtected()'. Autonomint confirmed it and fixed it in Autonomint/Blockchain PR 15, which is not public, so the exact shipped code could not be checked. In the audited code the only legitimate caller is the borrowing contract (borrowing.sol line 737, which calls it only when getTotalCdsDepositedAmount() covers the amount), and CDS already has an onlyBorrowingContract modifier and an admin-only setBorrowingContract; the patch applies that existing pattern. An admin check alone would not block this PoC's model, because the Exploit deploys CDS and passes itself as admin."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol",
+      "patched": "patch/src/test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol"
+    }
+  ],
+  "test": "test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CDS: only borrowing",
+    "label": "Reverts with CDS: only borrowing: downsideProtected stays 0 and the depositor's 100 tokens can still be withdrawn"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 84,
+    "title": "Fix: only the borrowing contract may add to downsideProtected",
+    "text": "The attacker calls `updateDownsideProtected(101 ether)` as before, but the new `onlyBorrowingContract` check compares the caller with the wired borrowing contract. The exploit is not that contract, so the call reverts with `CDS: only borrowing` before `downsideProtected` changes. The revert unwinds `run()`, including the deposit, so the depositor keeps its 100 tokens and no later subtraction can underflow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: the depositor supplies 100 tokens",
+      "text": "run() starts exactly as before. downsideProtected is 0, so the deposit goes through."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "The depositor calls CDS.deposit",
+      "text": "The tokens are approved. This is the user's own deposit, unchanged by the fix."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "100 tokens arrive in CDS",
+      "text": "totalCdsDepositedAmount becomes 100, the total the attacker wants to underflow."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The attacker calls updateDownsideProtected(101 ether)",
+      "text": "Same call and same amount as in the vulnerable run, from a contract that is not the borrowing contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "Fix: the caller check reverts",
+      "text": "msg.sender is not the borrowing contract, so the call reverts with `CDS: only borrowing`. downsideProtected never reaches 101; run() reverts and the deposit is rolled back with it, leaving the depositor's 100 tokens in its own balance."
+    }
+  ]
+}

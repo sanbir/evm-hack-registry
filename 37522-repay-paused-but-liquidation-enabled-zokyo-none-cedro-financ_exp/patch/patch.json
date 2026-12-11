@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make liquidate revert while repay is paused for the position",
+  "summary": "`liquidate` now starts with `require(!protocolPause && !repayPause[id], \"repay paused\")`, the same two flags that block `repayRequest`. A borrower who cannot repay can no longer be liquidated, so the 99 collateral stays on the position.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md",
+    "note": "Zokyo recommends that liquidation be paused whenever repayment is paused. Cedro acknowledged the finding (\"We consider this scenario\") and the report records no fix commit for it. The patch applies the recommendation in liquidate: it checks both conditions under which repayRequest reverts (protocolPause and repayPause[id]). The check replaces the VULN comment line, so no line moves; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol",
+      "patched": "patch/src/test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol"
+    }
+  ],
+  "test": "test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "repay paused",
+    "label": "Reverts with repay paused: nothing is liquidated, the position keeps its 100 collateral"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 106,
+    "title": "Fix: liquidate checks the repay pause",
+    "text": "repayRequest reverted DepositPaused for this id a moment ago. liquidate now checks the same flags first: repayPause[id] is true, so it reverts with repay paused before the LTV check. The revert unwinds the whole run, so no collateral is seized."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Same run: open a 100 collateral, 90 debt position",
+      "text": "90 of 100 is above the 80% LTV, so the position is underwater, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Pause repay for this id only",
+      "text": "protocolPause stays false. Only repayPause is set."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "The borrower tries to repay 20",
+      "text": "Paying 20 would leave 70 debt, under the 80% line."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "repayRequest reverts DepositPaused (unchanged)",
+      "text": "repayPause[id] is true. The borrower keeps the 20 debt tokens and cannot cure the loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The liquidator calls liquidate",
+      "text": "The position is still 90 debt against 100 collateral."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "Fix: liquidation is paused with repay",
+      "text": "require(!protocolPause && !repayPause[id]) fails with repay paused. The revert unwinds run(): no collateral is seized and the liquidator ends with 0 COL."
+    }
+  ]
+}

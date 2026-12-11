@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only a 20-byte recipient at the source",
+  "summary": "`transfer()` now requires `to.length == 20`, the only length the destination's `onRecv()` can decode, instead of any non-empty payload up to 1024 bytes. A malformed recipient is rejected before the user's balance is debited, so no packet can reach the unrecoverable branch.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Toki-Bridge-Security-Review.md",
+    "note": "Shieldify (H-01) recommends enforcing to.length == 20 (or decoding to an address at the source) on every entrypoint whose destination expects an EVM address. The team marked it Fixed at fixes-review commit 6095a7d of datachainlab/toki-bridge-evm-contracts-poc, but that repository is not public (404) and the commit is not in the public, archived datachainlab/toki-bridge-evm-contracts, so the shipped code could not be checked. The patch applies the recommendation's first option to this PoC's transfer() in place (same line, same revert string); onRecv(), storage and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64067-h-01-recipient-bytes-silent-burn-non-20-byte.sol",
+      "patched": "patch/src/test/64067-h-01-recipient-bytes-silent-burn-non-20-byte.sol"
+    }
+  ],
+  "test": "test/64067-h-01-recipient-bytes-silent-burn-non-20-byte_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "recipient length",
+    "label": "Reverts with recipient length: the four-byte recipient is refused before the 100 units are debited, so nothing is burned"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 45,
+    "title": "Fix: the source refuses the four-byte recipient",
+    "text": "transfer() now requires to.length == 20, the only length onRecv() can decode. The payload 0xdeadbeef is 4 bytes, so the call reverts with recipient length before sourceBalance is touched. No packet with an undecodable recipient is ever sent, and the run is rolled back with the user's 100 units intact."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Same run: the user holds 100 units",
+      "text": "run() starts as before: seed() credits the user with 100 source units on the patched bridge."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "A four-byte recipient",
+      "text": "The recipient is hex\"deadbeef\", 4 bytes instead of a 20-byte EVM address, the same mistyped payload as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Fix: transfer() reverts before debiting",
+      "text": "The old check accepted any 1 to 1024 bytes and burned the 100 units. The patched check requires exactly 20 bytes, so transfer() reverts with recipient length. onRecv() is never reached and both balances roll back: nothing is lost."
+    }
+  ]
+}

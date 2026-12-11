@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the premarket_user phantom mint and the flag that unlocks it",
+  "summary": "`_transfer` no longer adds `amount` to the token contract's own balance when a `premarket_user` buys from the pair, and no longer promotes a recipient to `premarket_user` when it receives exactly the team wallet's balance (`_get_premarket_user` is deleted). Buys only move tokens, so the attacker's skim() loop mints nothing, `swapAndLiquify` never fires, and the flash loan cannot be repaid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x47b464eDB8Dc9BC67b5CD4C9310BB87b773845bD#code",
+    "note": "After the exploit NORMIE migrated to a new token contract (0x47b464eD…845bD on Base; CoinGecko lists it as the current NORMIE contract and the 0x7F12…F200 token as the old one). The new contract is a plain OpenZeppelin ERC20 with a trading pause: it has no premarket_user mapping, no balance credit to the contract and no auto-swap. We adopt only the part of that rewrite that addresses this bug: delete the phantom-mint branch, the call that sets the flag and the helper. The premarket_user mapping stays (unused) so the storage layout is unchanged; the fee/auto-liquify engine is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7f12d13b34f5f4f0a9449c16bcd42f0da47af200",
+      "chainId": 8453,
+      "contractName": "NORMIE",
+      "files": ["NORMIE.sol"]
+    }
+  ],
+  "test": "test/NORMIE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient Balance",
+    "label": "Reverts with Insufficient Balance: the attacker holds 2.70M NORMIE but owes the V3 pool 11.45M, so the whole attack unwinds and the pool keeps its 173.04 WETH"
+  },
+  "fix": {
+    "contract": "0x7f12d13b34f5f4f0a9449c16bcd42f0da47af200",
+    "file": "NORMIE.sol",
+    "line": 901,
+    "occurrence": 7,
+    "title": "Fix: a buy goes straight to the swap check, nothing is minted",
+    "text": "This is the first skim() of the loop: the pair sends 2.27M NORMIE back to the attacker. In the original code the branch that stood just above this line added the same 2.27M to the token contract's own balance, because the attacker had made itself a premarket_user. That branch is gone, and so is the flag: the token contract's balance stays below the 4.5M-5M swap threshold, so overMinimumTokenBalance is false and swapAndLiquify never sells into the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: buy #1 with 2 ETH",
+      "text": "run() buys 171,955 NORMIE for 2 ETH from the SushiV2 pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Flash-borrow exactly the team wallet's balance",
+      "text": "swap(0, 5_000_000_000_000_000, ...) still borrows 5,000,000 NORMIE, the team wallet's balance. In the original code this amount made the transfer flip premarket_user[attacker] to true."
+    },
+    {
+      "contract": "0x7f12d13b34f5f4f0a9449c16bcd42f0da47af200",
+      "file": "NORMIE.sol",
+      "line": 921,
+      "occurrence": 5,
+      "title": "The 5M transfer is now an ordinary transfer",
+      "text": "_transfer credits the attacker and returns. The _get_premarket_user call that followed this line is removed, so matching the team wallet's balance gives the attacker nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "The cash-out sell still runs",
+      "text": "With 11.33M NORMIE flash-borrowed from the Uniswap V3 pool, the attacker sells 9.07M into the pair for 65.56 WETH, as before. This only pays off if the attacker can later rebuy the NORMIE it owes cheaply."
+    },
+    {
+      "contract": "0x7f12d13b34f5f4f0a9449c16bcd42f0da47af200",
+      "file": "NORMIE.sol",
+      "line": 901,
+      "occurrence": 7,
+      "title": "Fix: skim() buys mint nothing",
+      "text": "Each skim() is a buy from the pair. Without the phantom-mint branch the token contract's balance does not grow, swapAndLiquify never fires, and the 50 loop iterations only move the same 2.27M NORMIE back and forth. The pool keeps 109.48 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Buy #2 gets 0.43M NORMIE, not 12.13M",
+      "text": "The pool was never drained, so the final 2-ETH buy returns 432,191 NORMIE instead of the 12.13M it got from the emptied pool. The attacker now holds 2.70M NORMIE."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The V3 flash loan cannot be repaid",
+      "text": "transfer(UNISWAP_V3_POOL, 11_446_472_916_296_430) needs 11.45M NORMIE and the attacker has 2.70M, so NORMIE reverts with Insufficient Balance. The whole transaction unwinds, the 65.56 WETH sale included: the attacker keeps its 4 ETH and gains nothing, and the pool still holds 173.04 WETH."
+    }
+  ]
+}

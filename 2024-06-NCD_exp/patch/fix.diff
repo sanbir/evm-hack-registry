@@ -1,0 +1,34 @@
+--- a/NCD.sol
++++ b/NCD.sol
+@@ -368,6 +368,7 @@
+     mapping (address => uint256) public mineStartTime;
+     uint256 public rewardPeriod = 86400;
+     uint256 public burnPeriod = 3600;
++    mapping (address => uint256) private mineBalance; // FIX: balance held since mineStartTime
+ 
+     //test
+     //0xD99D1c33F9fC3444f8101754aBC46c52416550D1
+@@ -480,7 +481,9 @@
+     }
+     function doTransfer(address sender, address recipient, uint256 amount) internal {
+         _balances[sender] = _balances[sender].sub(amount, "BEP20: transfer amount exceeds balance");
++        if(mineBalance[sender] > _balances[sender]) mineBalance[sender] = _balances[sender]; // FIX: outflows lower the held balance
+         _balances[recipient] = _balances[recipient].add(amount);
++        if(mineStartTime[recipient] == block.timestamp) mineBalance[recipient] = _balances[recipient]; // FIX: only tokens received when the period starts count
+         emit Transfer(sender, recipient, amount);
+     }
+ 
+@@ -536,11 +539,12 @@
+         }
+         uint256 dayss = (block.timestamp.sub(mineStartTime[_sender])).div(rewardPeriod);
+         if(dayss>0){
+-            uint256 reward = _balances[_sender].mul(15).div(1000).mul(dayss);
++            uint256 reward = mineBalance[_sender].mul(15).div(1000).mul(dayss); // FIX: reward the balance held for the whole period
+             _balances[_sender] += reward;
+             emit Transfer(address(0), _sender, reward);
+             _totalSupply += reward;
+             mineStartTime[_sender] = block.timestamp;
++            mineBalance[_sender] = _balances[_sender]; // FIX: the next period starts from the current balance
+         }
+         
+     }

@@ -355,6 +355,79 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning SATURN out of the liquidity pair on sells.** `Saturn._transfer()` no longer runs
+the "AutoNukeLP" sell branch, so a transfer into the pair never calls `autoLiquidityPairTokens()`
+(`recordBurn(uniswapV2Pair, …)` + `pair.sync()`). The block-overflow bookkeeping that only
+throttled that burn goes with it; the now-unused private helpers stay in the file. Taxes, limits,
+storage layout, constructor and external interface are unchanged.
+
+```diff
+                     super._transfer(from, tokenReciever, _txFee);
+                 }
+             }
+-
+-            if (to == uniswapV2Pair) {
+-                // record disabled block overflow number
+-                _processBlockOverflow();
+ 
+-                uint256 lpb = balanceOf(uniswapV2Pair);
+-                if (lpb >= _overFlowBurnAmount()) {
+-                    uint256 amountToBurn = amount.mul(burnRate).div(commonDiv);
+-                    uint256 _burnAmount = lpb > amountToBurn ? amountToBurn : 0;// times burn
+-                    uint256 _blockAmount = _blockRemaindBurnAmount(_burnAmount);
+-                    if (_blockAmount > 0 && !swapIng && automatedMarketMakerPairs[to]) {
+-                        autoLiquidityPairTokens(_blockAmount);
+-                        blockBurnSwitch[block.number] += _blockAmount;
+-                    }
+-                }
+-            }
++            // FIX: removed the "AutoNukeLP" sell burn. A transfer into the pair no longer calls
++            // autoLiquidityPairTokens(), which burned SATURN out of the pair's own balance and
++            // sync()ed it: the pair's reserves now change only through its own swap/mint/burn.
+         }
+         super._transfer(from, to, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the 228,832.95-SATURN transfer into the pair to
+delete the pair's SATURN reserve while its WBNB stays. With the fix that transfer only pays the
+5% sell tax (11,441.65 SATURN) and credits the other 217,391.30 SATURN to the pair; the recorded
+reserve stays at 500,000 SATURN / 3,220.32 WBNB after the corner buy. Selling the deposit then
+returns 974.15 WBNB instead of 3,220.32, so the attacker holds 1,069.65 WBNB against the
+3,301.65 WBNB it owes the flash loan. The repayment reverts, the whole transaction unwinds, and
+the pair keeps its 15.82 WBNB.
+
+**Provenance.** No SATURN post-mortem, fix commit or patched redeploy was found. The DeFiHackLabs
+entry links only the [ChainAegis alert](https://twitter.com/ChainAegis/status/1787667253435195841),
+which could not be retrieved for this patch. The cause is read from the verified source: on every
+transfer into the pair `_transfer()` burns up to twice the sold amount from the pair and
+`sync()`s it. The patch is ours and is remediation item 1 above: remove the burn from the pool.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Saturn.sol](patch/src/contracts/Saturn.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode) and etched over the live `Saturn` at the fork block
+([patch/runtime/](patch/runtime/0x9bdf251435cbc6774c7796632e9c80b233055b93.hex)).
+[test/SATURN_patch.sol](test/SATURN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-SATURN_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker +14.169 WBNB; pair WBNB 15.82 → 0.000000000000000325 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; attacker 0 WBNB; pair keeps 15.82 WBNB, its SATURN and its reserves; total supply unchanged |
+| `test_patched_sellStillWorksWithoutPoolBurn` (trading still works) | PASS: a 10,000-SATURN router sell pays the 5% tax, returns 0.00148 WBNB, the pair gains 9,500 SATURN, nothing is burned |
+| `test_vulnerable_sellBurnsFromPair` (control for the sell) | PASS: the same sell on the original code burns 21,850 SATURN out of the pair |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" stops on the transfer into the pair,
+which now credits the SATURN without burning anything.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

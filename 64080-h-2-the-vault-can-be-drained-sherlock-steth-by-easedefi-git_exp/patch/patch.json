@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the vault to own the staking NFT it stakes into",
+  "summary": "_stakeNxm() now checks `stakingNFT.ownerOf(tokenId) == address(this)` right after `pool.depositTo(...)`, the fix EaseDeFi shipped in commit beea701. A stake credited to a staking NFT the owner keeps reverts, so the vault's NXM can no longer be parked in a position someone else withdraws.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/beea701e46d16e9b68bbe61bf75efba406191895",
+    "note": "Sherlock's issue (#127) recommended checking `stakingNFT.ownerOf(_requestTokenId) == address(this)` before depositTo. EaseDeFi instead added the same check on the returned tokenId right after depositTo (commit beea701, which also adds the `stakingNFT` constant the synthetic already has as a member). The patch takes only that line of the commit; its other changes (removeTokenIdAtIndex stake check, oracle and DEX TODOs) address other findings. The require replaces the blank line after depositTo, as in the commit, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64080-h-2-the-vault-can-be-drained-sherlock-steth-by-easedefi-git.sol",
+      "patched": "patch/src/test/64080-h-2-the-vault-can-be-drained-sherlock-steth-by-easedefi-git.sol"
+    }
+  ],
+  "test": "test/64080-h-2-the-vault-can-be-drained-sherlock-steth-by-easedefi-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Token is not owned by stNXM vault.",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"Token is not owned by stNXM vault.\": nothing is staked into the attacker's NFT, the attacker gets 0 NXM"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 323,
+    "title": "Fix: the vault must own the staking NFT, so the stake reverts",
+    "text": "depositTo() credited the 1000 NXM to token 105, which the attacker EOA owns and only approved the vault for. The new check reads `stakingNFT.ownerOf(105)`, gets the attacker's address instead of the vault's, and reverts. The revert undoes the deposit and the unwrap, and the whole run is rolled back, so there is no stake on token 105 for the attacker to withdraw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 446,
+      "title": "Same attack: the owner keeps a staking NFT",
+      "text": "run() starts exactly as before. Staking NFT 105 is minted to the attacker EOA, which then approves the vault for it."
+    },
+    {
+      "contract": "exploit",
+      "line": 450,
+      "title": "The vault holds 1000 wNXM",
+      "text": "The vault is funded with 1000 wNXM, backed 1:1 by NXM. This is the depositors' money the owner wants."
+    },
+    {
+      "contract": "exploit",
+      "line": 456,
+      "title": "The owner calls stakeNxm with the attacker's token",
+      "text": "The Exploit is the vault's owner and calls `stakeNxm(1000e18, 8, 105)`, the same call that drained the original vault."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 322,
+      "title": "depositTo still credits token 105",
+      "text": "The vault unwraps its wNXM and the pool pulls the 1000 NXM. depositTo() only checks that the vault is approved for token 105, so the stake is credited to the attacker-owned token, as before."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 323,
+      "title": "Fix: ownerOf(105) is not the vault, revert",
+      "text": "The new require reads the NFT's owner: the attacker EOA, not the vault. It reverts with \"Token is not owned by stNXM vault.\", the deposit is undone and the vault keeps its 1000 wNXM. The attacker's later withdraw never happens."
+    }
+  ]
+}

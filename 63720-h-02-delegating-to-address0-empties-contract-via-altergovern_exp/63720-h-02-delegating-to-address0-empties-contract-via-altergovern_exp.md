@@ -95,6 +95,63 @@ flowchart TD
 
 Any staker can siphon reward inventory (and eventually other users' undelegated stake) by cycling `D → 0 → D`. Full vault empty is possible with enough cycles.
 
+## Fix
+
+**Reject address(0) as a governance delegatee.** `alterGovernanceDelegatee` reverts with
+`ZeroDelegatee` when `newDelegatee` is `address(0)`. Nothing else changes: no new state, the same
+external interface, and the first-delegation and surrogate-to-surrogate branches are untouched
+(only their comments are corrected).
+
+```diff
+         if (staker.governanceDelegatee == newDelegatee) revert("DelegateeUnchanged");
+         if (staker.amountStaked == 0) revert("ZeroTokenStake");
+ 
+-        // FIX: revert if newDelegatee == address(0); do not treat 0 as undelegated for transfers
++        if (newDelegatee == address(0)) revert("ZeroDelegatee"); // FIX: address(0) stays the "never delegated" sentinel
+         DelegationSurrogate newSurrogate = _fetchOrDeploySurrogate(newDelegatee);
+ 
+-        if (staker.governanceDelegatee == address(0)) { // @> VULN: after address(0) delegate, re-pulls amountStaked from contract (rewards)
+-            // First time delegation (or after delegating to 0): pull from THIS contract
++        if (staker.governanceDelegatee == address(0)) {
++            // First time delegation: the staker's tokens are still in THIS contract
+             stakingToken.transfer(address(newSurrogate), staker.amountStaked);
+         } else {
+```
+
+**Why it stops the exploit.** The drain needs `governanceDelegatee` to go back to `address(0)`
+after a real delegation, so that the next delegation takes the "first time" branch and pays
+`amountStaked` out of the contract's own balance a second time. With the guard, `address(0)` only
+ever means "never delegated": the attack's first delegation still moves the 1e18 stake to the
+`0xD1` surrogate, but the delegate-to-`address(0)` step reverts with `ZeroDelegatee`. The
+`Exploit`'s `run()` reverts as a whole, and in a step-by-step replay the staking contract keeps all
+1000e18 reward tokens while the `0xD1` surrogate holds only the attacker's own 1e18.
+
+**Provenance.** Pashov's recommendation for H-02 is to disable delegating to `address(0)`. The
+report marks the finding Resolved and names fixes commit `44842c6` of `bob-collective/bob-staking`,
+but that repository is not public, so the code BOB shipped could not be checked; the patch
+implements the recommendation as a guard at the top of the function, in the PoC file's
+string-revert style.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol](patch/src/test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol);
+[test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern_patch.sol](test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_delegate_zero_drains_rewards` (control, original code) | PASS: 2e18 leaves the contract, rewards fall from 1000e18 to 999e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ZeroDelegatee`; nothing drained |
+| `test_patched_rewardsStayAfterCycleAttempt` (same cycle, step by step) | PASS: zero step reverts, re-delegate reverts `DelegateeUnchanged`; contract keeps 1000e18, surrogate holds only the 1e18 stake |
+| `test_patched_delegationSwitchesStillWork` (functionality) | PASS: first delegation, D1 → D2 → D1 switches move the 5e18 stake between surrogates; rewards untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the new guard, where the
+delegate-to-`address(0)` call reverts.
+
 ## Sources
 
 - [AuditVault finding #63720](https://github.com/Auditware/AuditVault/blob/main/findings/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.md)

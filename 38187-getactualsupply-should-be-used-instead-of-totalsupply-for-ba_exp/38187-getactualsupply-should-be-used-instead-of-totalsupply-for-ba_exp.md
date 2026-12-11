@@ -172,6 +172,68 @@ slippage floor:
  );
 ```
 
+## Fix
+
+**Compute the deposit's slippage floor from getActualSupply() instead of totalSupply().**
+`depositIntoBalancerPool` now passes `balancerPool.getActualSupply()` (minted BPT plus protocol
+fees accrued but not yet minted) to the minimum-BPT calculation. That one argument and the two
+comments around it are the whole change: no storage, interface or line-number changes.
+
+```diff
+-        // @> VULN: uses totalSupply() instead of the Balancer-recommended
+-        // getActualSupply() -- totalSupply() excludes accrued-but-unminted
+-        // protocol fees, understating the pool's true supply.
++        // FIX: use the Balancer-recommended getActualSupply() -- unlike
++        // totalSupply() it includes accrued-but-unminted protocol fees, so the
++        // slippage floor is computed from the pool's true supply.
+         uint256 bptAmountOut = _calcBptOutGivenExactTokensIn(
+             reserve0,
+             reserve1,
+             _wethAmount,
+             _alcxAmount,
+-            balancerPool.totalSupply()
++            balancerPool.getActualSupply()
+         );
+-        // FIX: balancerPool.getActualSupply()
++        // (was: balancerPool.totalSupply(), which understated the floor)
+ 
+         return balancerVault.joinPool(_wethAmount, _alcxAmount, bptAmountOut);
+```
+
+**Why it stops the exploit.** The sandwich only works because the floor is computed from
+`totalSupply()` = 2000 and comes out at 200 BPT, below the 204 BPT the degraded join still pays.
+With `getActualSupply()` = 2100 the floor is the fair 210 BPT, so the vault rejects the
+sandwiched join with `BAL#208: bptAmountOut below minimum` and the deposit reverts: no BPT is
+minted at the degraded price and the pool keeps its 1000 WETH / 1000 ALCX. An unsandwiched
+deposit still receives the full 210 BPT.
+
+**Provenance.** This is the reporter's recommendation in the Immunefi finding (use
+`getActualSupply` instead of `totalSupply`, as Balancer's docs advise). We found no fix shipped
+by Alchemix: `RewardsDistributor.sol` on `alchemix-v2-dao` `main` (last changed in `9e14da88`,
+2024-04-19) and on its other public branches still passes `IERC20(address(balancerPool)).totalSupply()`.
+In the real contract the change is the same single argument of
+`WeightedMath._calcBptOutGivenExactTokensIn`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol](patch/src/test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba.sol);
+[test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba_patch.sol](test/38187-getactualsupply-should-be-used-instead-of-totalsupply-for-ba_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_weakFloorLetsSandwichedJoinThrough` (control, original code) | PASS: the sandwiched join clears the 200 BPT floor; the depositor gets 204 BPT instead of 210 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BAL#208: bptAmountOut below minimum`; 0 BPT minted, reserves stay 1000 / 1000 |
+| `test_patched_honestDepositGetsFairBpt` (functionality) | PASS: an unsandwiched deposit of 100 WETH + 100 ALCX receives the fair 210 BPT |
+| `test_patched_noPendingFeesSameAsBefore` (functionality) | PASS: with no pending fees both supplies are 2000 and the deposit receives 200 BPT, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same sandwich against the fixed distributor. "Go to the fix" stops on the `getActualSupply()`
+argument that raises the floor to 210 BPT.
+
 ## How to reproduce
 
 ```bash

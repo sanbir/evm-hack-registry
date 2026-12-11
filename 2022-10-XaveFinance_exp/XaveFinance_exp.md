@@ -412,6 +412,79 @@ their minimum is equivalent to "anyone may execute arbitrary transactions throug
 
 ---
 
+## Fix
+
+**Refuse to execute on an unbonded answer or without a real veto window.**
+`executeProposalWithIndex()` drops the `minBond == 0 ||` shortcut, so an answer only counts if the
+module has a non-zero `minimumBond` and the answer's bond meets it, and it refuses to run while
+`questionCooldown` is below one day (a private constant), the window in which the Safe, which is
+both the executor and the Reality arbitrator, can still call `markProposalAsInvalid`. Nothing else
+changes: no storage, constructor, immutable or interface change, and the setters are untouched, so
+the Safe brings the module into service with `setMinimumBond` and `setQuestionCooldown`.
+
+```diff
+     bytes32 public constant INVALIDATED = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
++    // Minimum time between a finalized answer and execution, so the executor can still invalidate a bad proposal
++    uint32 private constant MIN_QUESTION_COOLDOWN = 1 days;
+ 
+     function executeProposalWithIndex(...) public {
+         ...
+         require(oracle.resultFor(questionId) == bytes32(uint256(1)), "Transaction was not approved");
+         uint256 minBond = minimumBond;
+-        require(minBond == 0 || minBond <= oracle.getBond(questionId), "Bond on question not high enough");
++        require(minBond > 0 && minBond <= oracle.getBond(questionId), "Bond on question not high enough");
+         uint32 finalizeTs = oracle.getFinalizeTS(questionId);
+         // The answer is valid in the time after the cooldown and before the expiration time (if set).
++        require(questionCooldown >= MIN_QUESTION_COOLDOWN, "Cooldown too short");
+         require(finalizeTs + uint256(questionCooldown) < block.timestamp, "Wait for additional cooldown");
+```
+
+**Why it stops the exploit.** The attack needs the module to accept the attacker's own `TRUE`
+answer, bonded with 1 wei and finalized one second after it was given. On this deployment
+`minimumBond` is 0, which the original check treated as "any bond is fine". The patched check
+treats it as "no bond configured, execute nothing": the first `executeProposalWithIndex` (the mint
+of 1e32 RNBW) reverts with `Bond on question not high enough` before the module calls the Safe, and
+so do the three `transferOwnership` calls. The attacker ends with 0 RNBW, `totalSupply` is
+unchanged, and the Safe still owns RNBW, LPOP and the PrimaryBridge. Once the Safe configures a
+bond, the cooldown floor still guarantees it a day to veto any proposal whose answer is wrong.
+
+**Provenance.** Andrei Simion's [analysis](https://gist.github.com/andreiashu/da5909a7230ff67a8c3b4018a9717276)
+of the incident attributes it to the module running with default values, `questionCooldown = 0` and
+`minimumBond = 0`, which let the attacker execute before the multisig could react. Xave's
+[post-mortem](https://medium.com/xave-finance/post-mortem-safenap-dao-module-bug-505958e9c716)
+describes an operational response (the SafeSnap module was removed from the Safe and ownership of
+the affected contracts moved away from it); no fixed module was deployed. This patch is our code form of that cause, enforced at execution time because the
+deployed storage already holds the zero values. The one-day floor is our choice; the 1-second
+`questionTimeout` is left alone because the cooldown, not the timeout, is the window in which the
+Safe can invalidate a finalized answer.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/DaoModule.sol](patch/src/contracts/DaoModule.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.0, optimizer off),
+`executor` and `oracle` immutables carried over, and etched over the live `DaoModule` at the fork
+block ([patch/runtime/](patch/runtime/0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f.hex)).
+[test/XaveFinance_patch.sol](test/XaveFinance_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-XaveFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfAnsweredProposalTakesOverSafe` (control, original code) | PASS: attacker 0 → 100,000,000,000,000 RNBW; owner of RNBW, LPOP and PrimaryBridge → attacker |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all four calls revert with `Bond on question not high enough`; attacker 0 RNBW, supply unchanged, Safe still owns all three contracts |
+| `test_patched_zeroCooldownRefused` (bond set, cooldown still 0) | PASS: a 1 ETH-bonded proposal reverts with `Cooldown too short` |
+| `test_patched_bondedProposalExecutesAfterCooldown` (functionality) | PASS: after `setMinimumBond(1 ether)` + `setQuestionCooldown(1 days)`, a 1 ETH-bonded proposal is refused inside the cooldown, then mints 1,000 RNBW to the treasury; a 1-wei answer is refused |
+| `test_patched_safeCanVetoDuringCooldown` (functionality) | PASS: the Safe calls `markProposalAsInvalid` during the cooldown and execution reverts with `Proposal has been invalidated` |
+
+The original `testAttack()` in [test/XaveFinance_exp.sol](test/XaveFinance_exp.sol) still passes
+against the unpatched code.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" jumps to the bond check, where the mint call
+now stops before the Safe is ever called.
+
+---
+
 ## How to reproduce
 
 The PoC runs in a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated PoCs that

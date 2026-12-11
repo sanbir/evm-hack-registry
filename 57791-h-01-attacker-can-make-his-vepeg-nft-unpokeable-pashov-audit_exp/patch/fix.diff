@@ -1,0 +1,13 @@
+--- a/test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol
++++ b/test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol
+@@ -98,8 +98,8 @@
+             if (isGauge[_gauge]) {
+                 uint256 _poolWeight = weights[i] * _weight / _totalVoteWeight;
+                 require(votes[tokenId][_pool] == 0);
+-                // @> VULN: a 1-wei dust weight rounds to 0 after decay, so poke reverts and the stale power stays
+-                require(_poolWeight != 0, "zero weight");
++                // FIX: a weight that rounds to 0 after decay is skipped, so poke still updates the power
++                if (_poolWeight == 0) continue;
+                 votes[tokenId][_pool] = _poolWeight;
+             }
+         }

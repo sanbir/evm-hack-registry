@@ -1,0 +1,14 @@
+--- a/test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol
++++ b/test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol
+@@ -85,9 +85,9 @@
+         for (uint256 i; i < amounts.length; i++) sum += amounts[i];
+         token.transferFrom(user, address(this), sum);
+         if (replyNeeded) {
+-            // @> VULN: batch reply uses the single-deposit selector
++            // FIX: the batch reply uses the batch selector (Boba commit 535c64c9)
+             bytes memory message =
+-                abi.encodeWithSelector(IL2ERC1155Bridge.finalizeDeposit.selector, user, ids, amounts);
++                abi.encodeWithSelector(IL2ERC1155Bridge.finalizeDepositBatch.selector, user, ids, amounts);
+             (bool ok,) = l2.call(message);
+             ok;
+         }

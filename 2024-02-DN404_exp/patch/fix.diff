@@ -1,0 +1,10 @@
+--- a/contracts/LinearVesting.sol
++++ b/contracts/LinearVesting.sol
+@@ -57,6 +57,7 @@
+         uint256 initPeriods,
+         uint256 initInterval
+     ) public {
++        require(owner == address(0), "already initialized");
+         token = initToken;
+         periods = initPeriods;
+         interval = initInterval;

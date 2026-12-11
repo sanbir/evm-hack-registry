@@ -401,6 +401,43 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Always flip a tick's fee odometer when the price crosses it.** `LevelBook.crossLevel()` skipped the odometer flip whenever `feeGlobal == feeOdometer_`; the patch drops that guard so every crossing stores `feeGlobal - feeOdometer_`. Nothing else changes: same storage layout, same interface. This is the change CrocSwap committed to its own repository as [`1d4c2ef`](https://github.com/CrocSwap/CrocSwap-protocol/commit/1d4c2efc59ddc59613a481c1c728c013c0c674b0) ("Correct gas optimization corner case that causes LP positions to get stuck"). The HotProxy swap sidecar `0xa9dd…85cb` still ran the pre-fix code at the exploit block.
+
+```diff
+         liqDelta = isBuy ? crossDelta : -crossDelta;
+ 
+-        if (feeGlobal != lvl.feeOdometer_) {
+-            lvl.feeOdometer_ = feeGlobal - lvl.feeOdometer_;
+-        }                
++        lvl.feeOdometer_ = feeGlobal - lvl.feeOdometer_;
+ 
+         knockoutFlag = isBuy ?
+```
+
+**Why it stops the exploit.** Ambient stores, per tick, the fees that accrued on the far side of it; a tick above the price is initialised with `feeOdometer_ = feeGlobal`, and each crossing flips it to `feeGlobal - feeOdometer_`. A range's fee mileage is the difference of its two ticks' values (`clockFeeOdometer`, computed with unchecked `uint64` arithmetic). The attacker mints a thin range just above the walked-up price, and the +19 tick nudge swap crosses its lower tick before any fee has accrued, so `feeOdometer_ == feeGlobal`. The vulnerable code skipped the flip, leaving `feeGlobal` in place of 0; the range's mileage went "negative", wrapped around, and the harvest paid 57.55 ETH (into the attacker's surplus) plus 33,016.99 USDC on liquidity that had earned almost nothing. With the patch the crossing stores 0, the harvest pays 861,272,209 wei of ETH and 0 USDC, the swap back costs the attacker 41,336.39 USDC, and disbursing the surplus returns 49.51 ETH, less than the 50 ETH deposited. Repaying the 50 WETH flash loan then fails and the whole transaction reverts; Ambient keeps its 106.90 ETH and 95,829.38 USDC.
+
+**Provenance.** The fix is CrocSwap's own commit [`1d4c2ef`](https://github.com/CrocSwap/CrocSwap-protocol/commit/1d4c2efc59ddc59613a481c1c728c013c0c674b0), adopted verbatim for `LevelBook.sol`. That commit also adds bounds on the reward payout in `LiquidityCurve.sol` and changes a knockout boundary comparison in `KnockoutLiq.sol`; those are defence in depth and a separate corner case, and are left out. No official post-mortem for this incident was found. The root cause is therefore not the native-ETH surplus settlement described in the sections above: surplus collateral and `reserveFlags` only provide cheap working capital, and the extra value comes from the harvest of a fee accumulator that wrapped around. The patch leaves `SettleLayer` unchanged and the attack still fails. `crossLevel` is also compiled into Ambient's other swap-capable code (the `CrocSwapDex` main contract and other sidecars); the patch replaces only the HotProxy sidecar, the one this attack's swaps run through. A full redeploy would ship the same one-line change in each of them.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/mixins/LevelBook.sol](patch/src/contracts/mixins/LevelBook.sol) (compiled into the HotProxy runtime with the on-chain compiler settings; the rebuilt bytecode matches the deployed one before patching). Test: [test/AmbientCrocSwapDex_patch.sol](test/AmbientCrocSwapDex_patch.sol).
+
+```bash
+_shared/run_poc.sh 2026-06-AmbientCrocSwapDex_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: receiver gets 33.721988711712491517 WETH + 55,913.808223 USDC; CrocSwapDex loses the same ETH and USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts on the Balancer repayment; CrocSwapDex ETH 106.903799520015218134 and USDC 95,829.376488 unchanged; receiver gets 0 WETH, 0 USDC |
+| `test_patched_swapAndLpFeesStillWork` (functionality) | PASS: an LP mints a range above the price (66.002119 USDC), a trader buys through it with 0.336368 ETH for 544.385618 USDC, the LP harvests 0.088973 USDC + 54,935,484,164,743 wei of fees, then burns the range for 0.040667 ETH |
+
+The PoC's original `testExploit` fails with `CreateCollision` on this fork state (the anvil state already has code at the test's first CREATE address) with or without the patch; the patch test deploys the attacker with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. **Go to the fix** jumps to the `crossLevel` line inside the nudge swap, where the range's lower tick gets odometer 0 instead of `feeGlobal`.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline**: `createSelectFork("http://127.0.0.1:8545", 25_266_404)` points at a local anvil instance whose state is served from the bundled `anvil_state.json`. No public archive RPC is required.

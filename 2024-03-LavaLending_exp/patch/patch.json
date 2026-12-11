@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the LP wrapper's unclaimed fees per token and sweep same-block fees to the protocol",
+  "summary": "`_limitFees()` now caps token0 and token1 fees each against their own APR limit, instead of only when both overflow, so a fee paid into the pool in USDC alone no longer inflates `getAssetsBasedOnPrice()` and the LP price `WrapperOracle` reports. A second `_compound()` in the same block now collects the pending fees as protocol fees instead of leaving them for the next withdrawer.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://hackmd.io/@LavaSecurity/03282024",
+    "note": "Lava's post-mortem lists two changes: update `_limitFees` to limit fees even when they are generated in only one token, and claim pending fees as protocol fees when `compound` runs a second time in one block (quoted in the Quadriga case study, https://quadrigainitiative.com/casestudy/lavalendingflashloanattack.php; the HackMD page itself returns 403 to scripts). No fix commit or patched redeploy is public (the USDC_USDC_LP proxy still points at the same implementation), so the code is ours: each token is capped independently, and the second same-block compound collects to the wrapper without crediting balance0/balance1, the same place the existing cap already leaves excess fees for `skim()` to send to the owner. Storage layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf6b3c18023c1e387a673b3101c73fc985290fbd9",
+      "chainId": 42161,
+      "contractName": "UniV3Wrapper",
+      "files": ["src/UniV3/LiquidityProviderBase.sol"]
+    }
+  ],
+  "test": "test/LavaLending_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "11",
+    "label": "Reverts with 11 (collateral cannot cover the WETH borrow): the LP stays at its normal price, the whole transaction unwinds and the lending pool keeps all its reserves"
+  },
+  "fix": {
+    "contract": "0xf6b3c18023c1e387a673b3101c73fc985290fbd9",
+    "file": "src/UniV3/LiquidityProviderBase.sol",
+    "line": 262,
+    "occurrence": 6,
+    "title": "Fix: USDC fees are capped on their own",
+    "text": "When the lending pool prices the LP collateral for the first drain borrow, `WrapperOracle` asks the wrapper for its assets, which include unclaimed fees. The 26,001 USDC fee the attack paid into the pool landed entirely in USDC, so the old `_limitFees()` (cap only if both tokens overflow) passed it through and the wrapper reported 192.72 USDC. Now `amount0` is capped at its own limit, which one second after the block's compound is essentially zero: the wrapper reports 110.79 USDC and the LP price stays at 1.0099e26 instead of 1.7568e26."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "Same attack: move the pool into the wrapper's range",
+      "text": "`USDCeToUSDC()` swaps 5.49M USDCe into the USDC/USDCe pool, exactly as in the vulnerable run. The price moves from tick -1 to tick 1, inside the wrapper's [0, 2] range, so fees paid to the pool now accrue to the wrapper's position."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "LP shares posted as collateral at the normal price",
+      "text": "The LP shares go into the lending pool as collateral, as before; the attacker then borrows the LP back against its WETH and withdraws it from the wrapper. At this point `WrapperOracle` prices the LP at 1.0099e26 in both runs."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Pay 26,001 USDC into the pool as a flash fee",
+      "text": "A 1 USDC flash on the USDC/USDCe pool is repaid with 26,001 USDC. The excess is paid to the in-range LPs as fees, in USDC only. The wrapper's share is about 82 USDC, but the attacker has just withdrawn its own LP, so the wrapper now holds only about 111 USDC of liquidity: on the vulnerable code these fees lifted the LP price by 74%."
+    },
+    {
+      "contract": "exploit",
+      "line": 234,
+      "title": "Borrow everything against the LP collateral",
+      "text": "`borrower.borrow()` tries to borrow every reserve against the aLP collateral it holds, as before. Each borrow makes the lending pool price that collateral through `WrapperOracle.latestAnswer()`."
+    },
+    {
+      "contract": "0xf6b3c18023c1e387a673b3101c73fc985290fbd9",
+      "file": "src/UniV3/LiquidityProviderBase.sol",
+      "line": 262,
+      "occurrence": 6,
+      "title": "Fix: the one-token fee is capped",
+      "text": "`_limitFees()` caps the USDC fees against their own APR limit even though no USDCe fees were paid. The wrapper reports 110.79 USDC instead of 192.72 USDC, so the LP price stays at 1.0099e26."
+    },
+    {
+      "contract": "0xf6b3c18023c1e387a673b3101c73fc985290fbd9",
+      "file": "src/UniV3/LiquidityProviderBase.sol",
+      "line": 262,
+      "occurrence": 9,
+      "title": "The WETH borrow is not covered",
+      "text": "The USDCe, USDC and USDT borrows still fit, but at the honest LP price the collateral cannot also cover the 2,353 WETH borrow. The lending pool reverts with `11` (collateral cannot cover the new borrow), the whole flash-loan transaction unwinds, and no reserve leaves the pool."
+    }
+  ]
+}

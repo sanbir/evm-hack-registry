@@ -375,6 +375,68 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Guard `depositAsset()` with the exchange's existing reentrancy mutex.** The verified Orion
+Exchange implementation (`ExchangeWithAtomic`, `0x98a877bb…`) already inherits a
+`ReentrancyGuard`, and `swapThroughOrionPool()` and `withdraw()` already carry its
+`nonReentrant` modifier; `depositAsset()` did not. The patch adds that modifier to
+`depositAsset()` and changes nothing else: no storage layout change (the mutex lives in a fixed
+slot), no interface change.
+
+```diff
+-    function depositAsset(address assetAddress, uint112 amount) external {
++    function depositAsset(address assetAddress, uint112 amount) external nonReentrant {
+         uint256 actualAmount = IERC20(assetAddress).balanceOf(address(this));
+         IERC20(assetAddress).safeTransferFrom(
+             msg.sender,
+```
+
+**Why it stops the exploit.** `swapThroughOrionPool()` credits the trader with the exchange's
+own balance change in the output token: `PoolFunctionality._doSwapTokens()` reads
+`balanceOf(exchange)` for USDT before and after the pool swaps. The attack deposits
+2,844,766.926325 USDT from inside the swap (through ATKToken's `transfer()` hook), so that deposit
+is booked once by `depositAsset()` and a second time as "swap output". With the patch the swap holds
+the mutex, so the nested `depositAsset()` reverts with `REENTRANCY_REENTRANT_CALL` before any USDT
+moves. ATKToken swallows the failed call, the swap completes and credits only its tiny real
+output, and the attacker's `withdraw()` of Orion's whole USDT balance (about 2.84M) fails the ledger check with `E1w1`.
+The whole transaction reverts; Orion keeps its 2,844,766.426325 USDT.
+
+**Provenance.** Post-incident analyses name the cause: the deposit path is not protected against
+reentrancy, so a malicious token's `transfer()` hook re-enters `depositAsset()` during
+`swapThroughOrionPool()` (SlowMist as quoted by [rekt.news](https://rekt.news/orion-protocol-rekt);
+[Numen Cyber](https://www.numencyber.com/analysis-of-orionprotocol-reentrancy-attack-with-poc/)).
+Orion published no fix commit (its public `orion-exchange` repository predates the hack) and the
+implementation its proxy points to today is not verified, so the code change is ours: it applies
+the contract's own guard to the one ledger entry point that lacked it. Note that the verified
+`ExchangeWithAtomic` source is in the Playground bundle: `swapThroughOrionPool()` and `withdraw()`
+were already `nonReentrant` (Remediation item 1 above lists them as unguarded), and the actual
+`depositAsset()` matches the reconstruction above in crediting the `balanceOf` delta.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Exchange.sol](patch/src/contracts/Exchange.sol)) is compiled with the
+on-chain implementation's exact compiler settings (solc 0.7.4) and etched over the Exchange
+implementation the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x98a877bb507f19eb43130b688f522a13885cf604.hex)).
+[test/Orion_patch.sol](test/Orion_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-02-Orion_exp --match-path test/Orion_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUSDT` (control, original code) | PASS: Orion's USDT 2,844,766.426325 → 0.000001; attacker ends with 1,651.247682 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `E1w1`; Orion's USDT stays 2,844,766.426325; attacker gets no WETH and no ledger credit |
+| `test_patched_depositDuringSwapReverts` (the guard) | PASS: `depositAsset()` while the mutex is held reverts with `REENTRANCY_REENTRANT_CALL` |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: 1,000 USDC deposit credited, 400 USDC withdrawn, a second deposit works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed exchange. "Go to the fix" jumps to the re-entrant `depositAsset()`
+call that the guard now rejects.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline against the bundled Anvil snapshot — no public RPC is used. `foundry.toml` pins `evm_version = 'cancun'`; `setUp` does `createSelectFork("http://127.0.0.1:8545", 16_542_147)` ([test/Orion_exp.sol:51](test/Orion_exp.sol#L51)), which is served by the shared harness's local `anvil_state.json`.

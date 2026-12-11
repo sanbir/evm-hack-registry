@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the accrued launchpad fees out of the balances before inferring amountIn and checking K",
+  "summary": "`swap()` now measures `balance0`/`balance1` net of `accruedLaunchpadFee0`/`accruedLaunchpadFee1`, the same basis as the reserves, and stores those balances as the new reserves. The fee inventory no longer counts as tokens the caller sent in, so a swap that sends nothing gets `amount0In == 0` and reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena H-04 recommends subtracting the accrued launchpad fees when inferring amountIn and before the K check. The sponsor's fix commit is not public (the C4 findings repo returns 404, the report shows no linked fix), so the patch implements the recommendation. Because the measured balances now exclude the fees, the reserve update stores them directly instead of subtracting the fees a second time."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64852-h-04-attacker-can-drain-funds-from-gtelaunchpadv2pair-using.sol",
+      "patched": "patch/src/test/64852-h-04-attacker-can-drain-funds-from-gtelaunchpadv2pair-using.sol"
+    }
+  ],
+  "test": "test/64852-h-04-attacker-can-drain-funds-from-gtelaunchpadv2pair-using_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_INPUT_AMOUNT",
+    "maxProfitWei": "0",
+    "label": "Reverts with INSUFFICIENT_INPUT_AMOUNT: no token0 leaves the pair, the 50,000 BASE of accrued fees stay owed to the distributor"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 105,
+    "title": "Fix: the measured balance leaves out the accrued fees",
+    "text": "After paying out 49,850 BASE the pair holds 1,000,150 BASE, of which 50,000 are accrued launchpad fees. swap() now subtracts accruedLaunchpadFee0 here, so balance0 is 950,150 BASE: exactly reserve0 (1,000,000) minus amount0Out. The fees are no longer mistaken for tokens the caller sent in."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same attack: seed the pair with reserves plus fee0",
+      "text": "run() starts as before: the pair gets 1,050,000 BASE and 1,000,000 QUOTE, with 50,000 BASE booked as accrued launchpad fees, so reserve0 is 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "swap 49,850 BASE out with nothing sent in",
+      "text": "The exploit asks for amount0Out = 49,850 BASE (the fee minus the 0.3% haircut) and transfers no tokens into the pair."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 105,
+      "title": "Fix: balance0 is measured without the fees",
+      "text": "The 49,850 BASE are sent optimistically, then balance0 is read as 1,000,150 - 50,000 = 950,150 BASE, the same fee-exclusive basis as reserve0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 109,
+      "title": "No phantom amount0In",
+      "text": "balance0 (950,150) is not above reserve0 - amount0Out (950,150), so amount0In is 0. On the vulnerable code it was 50,000: the fee inventory."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "Reverts: nothing was paid in",
+      "text": "Both amount0In and amount1In are 0, so swap() reverts with INSUFFICIENT_INPUT_AMOUNT. The payout is undone; the exploit keeps no BASE and the fees stay in the pair."
+    }
+  ]
+}

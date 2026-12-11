@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only Kitten in RebaseReward.incentivize",
+  "summary": "`incentivize` now requires `token == address(kitten)`, the same restriction `notifyRewardAmount` already has. Every reward entry in `RebaseReward` is then Kitten, so paying each one out through `veKitten.deposit_for` locks the right token and amount, and no non-Kitten share can be paid out of other voters' Kitten.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://hyperevmscan.io/address/0xDd002E8DF80ccB7A8964BFef6e15ee36D414fC36",
+    "note": "Pashov (C-01) recommends overriding incentivize() in RebaseReward to allow only Kitten, or paying non-Kitten rewards out in their own token. The report lists a fixes review commit (Kittenswap/contracts 83798b6), but that repository is not public and the deployed implementation (0xdcb9efb0339e13c8febe85b13d6270175f770214 on HyperEVM, behind the RebaseReward proxy returned by Voter.rebaseReward()) is not verified. Calling incentivize on the live proxy shows the shipped behaviour: a non-Kitten token (WHYPE) reverts with NotKitten() before any transfer, while Kitten passes the check and reaches transferFrom. The patch applies that same Kitten-only check, with the PoC's own require(..., \"only kitten\") style from notifyRewardAmount. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol",
+      "patched": "patch/src/test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol"
+    }
+  ],
+  "test": "test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "only kitten",
+    "label": "Reverts with only kitten: the OTHER incentive is refused, nothing is locked in VotingEscrow and no Kitten is taken from user2"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 120,
+    "title": "Fix: incentivize refuses the non-Kitten token",
+    "text": "incentivize now requires token == address(kitten), like notifyRewardAmount. The 1e18 OTHER incentive fails this check, so no OTHER reward entry is created that getRewardForTokenId would later pay out as Kitten. The revert unwinds the whole run: no Kitten is locked for either veNFT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same attack: two equal voters",
+      "text": "run() starts as before: token IDs 1 and 2 each get 1e18 of voting weight in RebaseReward, 50% each."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "1e18 OTHER is minted and approved",
+      "text": "The exploit prepares the non-Kitten incentive exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "incentivize with OTHER",
+      "text": "The exploit calls rebase.incentivize(OTHER, 1e18). On the original code this created an OTHER reward entry that was later paid out as Kitten."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 120,
+      "title": "Fix: only Kitten may be incentivized",
+      "text": "require(token == address(kitten)) fails for OTHER and reverts with only kitten. Nothing is transferred, the Kitten reward is never split into a double payout, and tokenId 1 ends with 0 locked instead of all 1e18 Kitten."
+    }
+  ]
+}

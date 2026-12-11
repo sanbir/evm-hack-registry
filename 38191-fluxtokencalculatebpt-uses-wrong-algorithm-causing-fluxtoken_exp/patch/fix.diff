@@ -1,0 +1,16 @@
+--- a/test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol
++++ b/test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol
+@@ -73,10 +73,10 @@
+         patronNFT = _patronNFT;
+     }
+ 
+-    // @> VULN: missing `/ BPS` — bptMultiplier represents 0.4% (40 out of
+-    // 10_000 bps) but is never divided by BPS, so bptOut is 10_000x too large.
++    // FIX: bptMultiplier represents 0.4% (40 out of 10_000 bps), so the
++    // product is divided by BPS, like every other bps ratio in the contract.
+     function calculateBPT(uint256 _amount) public view returns (uint256 bptOut) {
+-        bptOut = _amount * bptMultiplier;
++        bptOut = (_amount * bptMultiplier) / BPS;
+     }
+     // FIX: bptOut = (_amount * bptMultiplier) / BPS;
+ 

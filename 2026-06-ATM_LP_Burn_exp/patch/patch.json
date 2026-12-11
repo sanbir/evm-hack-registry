@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let burn() redeem only the LP the caller itself sent to the pair",
+  "summary": "Every LP transfer into the pair is credited to the account that moved it (`liquidityCredit[msg.sender]`: the holder for `transfer`, the spender such as the router for `transferFrom`), and `burn()` redeems that caller's credit instead of the pair's whole `balanceOf[address(this)]`. LP left resting in the pair can then only be redeemed by whoever sent it, so a third party's `burn(attacker)` gets nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/2068993748936151209",
+    "note": "No post-mortem with a fix, no patched redeploy and no code change exist: the ATM/WBNB pair is an immutable, stock PancakeSwap V2 pair, and Uniswap/PancakeSwap V2 treat LP sent to the pair outside a router call as user error. The TenArmor alert (the PoC's analysis link) names the cause: burn() redeems the LP balance the pair holds for any caller. The fix is ours: it ties pair-held LP to the account that sent it. The router flow (transferFrom user to pair, then burn in the same call) and contracts that transfer LP to the pair and burn it themselves keep working; a user who mis-sends LP can recover it with burn(self). Storage: one mapping appended after the last state variable of PancakePair; no constructor or immutable change; one public view added (liquidityCredit)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9753a64fb7c233fdc43f04dab9cca88e1e229eba",
+      "chainId": 56,
+      "contractName": "PancakePair",
+      "files": ["PancakePair.sol"]
+    }
+  ],
+  "test": "test/ATM_LP_Burn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: INSUFFICIENT_LIQUIDITY_BURNED",
+    "label": "Reverts with Pancake: INSUFFICIENT_LIQUIDITY_BURNED: the attacker has no LP credit, nothing is redeemed, and the pair keeps its 1,603.99 WBNB and 100M ATM"
+  },
+  "fix": {
+    "contract": "0x9753a64fb7c233fdc43f04dab9cca88e1e229eba",
+    "file": "PancakePair.sol",
+    "line": 436,
+    "title": "Fix: burn() redeems only the caller's own LP credit",
+    "text": "The vulnerable line was `uint liquidity = balanceOf[address(this)]`: everything the pair held, for whoever called. Now burn() reads `liquidityCredit[msg.sender]`, the LP this caller itself transferred into the pair. The 400,498 LP the victim parked here were never sent by the attacker's contract, so its credit is 0 and liquidity is 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: burn the LP resting in the pair",
+      "text": "The victim's 400,498.34 LP still sit in the pair. The attack contract calls pair.burn(address(this)) exactly as in the vulnerable run, hoping to receive the ~1,603.99 WBNB + 100M ATM they back."
+    },
+    {
+      "contract": "0x9753a64fb7c233fdc43f04dab9cca88e1e229eba",
+      "file": "PancakePair.sol",
+      "line": 436,
+      "title": "Fix: only the caller's own credit is redeemed",
+      "text": "burn() looks up liquidityCredit[msg.sender]. The attack contract never sent LP to the pair, so liquidity = 0, no matter how much LP the pair holds."
+    },
+    {
+      "contract": "0x9753a64fb7c233fdc43f04dab9cca88e1e229eba",
+      "file": "PancakePair.sol",
+      "line": 443,
+      "title": "Zero liquidity, zero payout: burn() reverts",
+      "text": "With liquidity = 0 both amounts are 0, so the stock check `amount0 > 0 && amount1 > 0` reverts with Pancake: INSUFFICIENT_LIQUIDITY_BURNED. The whole attack transaction unwinds: no WBNB is redeemed, nothing is paid to the builder, and the pair keeps its 1,603.99 WBNB and 100M ATM."
+    }
+  ]
+}

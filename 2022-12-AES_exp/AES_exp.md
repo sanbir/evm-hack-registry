@@ -364,6 +364,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make `distributeFee()` callable only by the owner.** `distributeFee()` gets the `onlyOwner`
+modifier that `AEST` already inherits from `Ownable` and uses on `addInitLiquidity()` and
+`setAutomatedMarketMakerPair()`. That one modifier is the whole patch: no storage layout change,
+no constructor change, no interface change, and the line numbers stay the same.
+
+```diff
+-    function distributeFee() public {
++    function distributeFee() public onlyOwner {
+         uint256 mokeyFeeTotal = swapFeeTotal.mul(2);
+         super._transfer(uniswapV2Pair, monkeyWallet, mokeyFeeTotal);
+         super._transfer(uniswapV2Pair, birdWallet, swapFeeTotal);
+```
+
+**Why it stops the exploit.** The attack only pays if the same transaction that inflates
+`swapFeeTotal` can also trigger the payout, pulling 6 × `swapFeeTotal` out of the pair and then
+`sync()`ing the gutted reserve. With the fix the buy, the donation and the 37 skims still run, but
+the attacker's `distributeFee()` call reverts with `Ownable: caller is not the owner`. The revert
+unwinds the whole DODO flash loan. The attacker ends with 0 USDT, and the pair keeps its
+64,026.93 USDT and 3,976,072.42 AES, with reserves unchanged. On the original code the same
+attack takes 61,608.04 USDT and leaves the pair with 2,418.89 USDT.
+
+**Provenance.** Derived; no protocol fix was found. The incident analyses this write-up cites
+(BlockSec and PeckShield on X) could not be retrieved, and no fixed redeploy or code fix of
+`AEST` was found. The patch is remediation item 2 above, using the contract's own `Ownable`
+modifier. It does not change the token's fee model, so a payout still comes out of the pair's
+AES balance, but only when the owner sends it. Outsiders can no longer trigger it, and the
+payout can no longer be combined with a flash loan, an inflated accumulator and `sync()` in one
+transaction. Removing the pair as the source of the payout (remediation item 1) would mean
+collecting the fees into the contract when trades happen, which is a redesign of the token
+rather than a minimal patch.
+
+**Verified with Foundry.** The patched source ([patch/src/AEST.sol](patch/src/AEST.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.8.4, optimizer off)
+and etched over the live `AEST` token at the fork block
+([patch/runtime/](patch/runtime/0xddc0cff76bcc0ee14c3e73af630c029fe020f907.hex)).
+[test/AES_patch.sol](test/AES_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-AES_exp --match-path test/AES_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets 61,608.04 USDT; pair USDT 64,026.93 → 2,418.89 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Ownable: caller is not the owner`; attacker holds 0 USDT; pair keeps 64,026.93 USDT and 3,976,072.42 AES, reserves unchanged |
+| `test_patched_ownerDistributesFeeAndTradingWorks` (functionality) | PASS: a 1,000 USDT buy delivers 54,895.04 AES and accrues `swapFeeTotal`; an outsider's `distributeFee()` reverts; the owner's call pays 2× / 1× to the wallets (6× in total from the pair) and resets `swapFeeTotal` to 0 |
+
+The offline fork snapshot only holds the storage slots the original PoC touched, and the
+`Ownable` owner slot is not one of them, so the functionality test sets a stand-in owner with
+`vm.store`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the `onlyOwner` check that the
+attacker's `distributeFee()` call fails.
+
+---
+
 ## How to reproduce
 
 The PoC runs as a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

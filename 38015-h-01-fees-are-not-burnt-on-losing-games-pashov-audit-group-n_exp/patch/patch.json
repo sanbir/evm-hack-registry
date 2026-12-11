@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the burn fee to the burner before the winner check",
+  "summary": "`transferPlayerRewards` now transfers `pendingBurn` (80 USDT) to the burner before `if (_isPlayerWinner)`, and the branch only pays the player, as Dumont did in its fixes commit. A losing settlement funds the burner exactly like a winning one, so the MONT minted on a loss is matched by the fee meant to buy and burn MONT.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/matinkaboli/dumont-contract-v1/blob/8bb7d876d36267ab05604c0e3df71826573e83b9/src/Vault.sol#L165-L173",
+    "note": "Pashov's report names 8bb7d876 as the fixes review commit. The dumontgg/dumont-contract-v1 link in the report is 404, but the same commit is public in the matinkaboli/dumont-contract-v1 mirror: Vault.transferPlayerRewards there calls usdt.safeTransfer(address(burner), burnAmount) before if (_isPlayerWinner), and the branch only pays the player, exactly the H-01 recommendation. The patch applies that change to the PoC's model of the vault: the burner transfer moves out of the branch (not duplicated) and the rest of the function keeps its line numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burner received nothing",
+    "label": "Reverts with burner received nothing: the losing bet now sends the 80 USDT burn fee to the burner"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 43,
+    "title": "Fix: the burner is paid before the winner check",
+    "text": "The transfer of pendingBurn to the burner now runs on every settlement, ahead of if (_isPlayerWinner). On this losing bet it moves 80 USDT from the vault to the burner, which the vulnerable code skipped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same run: a losing bet is settled",
+      "text": "run() starts as before. The vault holds the 1000 USDT stake and _isPlayerWinner is false."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 41,
+      "title": "The burn fee is 80 USDT (unchanged)",
+      "text": "pendingBurn is 80 percent of the 100 USDT fee on a 1000 USDT bet: 80 USDT."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 43,
+      "title": "Fix: the burner gets its 80 USDT",
+      "text": "The burner transfer no longer sits inside the winner branch. It runs first, so the losing bet moves 80 USDT from the vault to the burner."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 44,
+      "title": "The winner branch only pays the player",
+      "text": "The loss skips the branch as before. Only the player payout is inside it now, so a losing player still receives no USDT."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 49,
+      "title": "100 MONT is minted, now with the burn funded",
+      "text": "The MONT reward is still paid on a loss, but the fee that buys and burns MONT has reached the burner."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "The burner balance is read",
+      "text": "It is now 80 USDT, not 0. The vault is down to 920 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The run's checks fail",
+      "text": "pendingBurn is still 80 USDT, but the burner is no longer empty, so require(burnerBal == 0) fails with burner received nothing and the whole run is rolled back."
+    }
+  ]
+}

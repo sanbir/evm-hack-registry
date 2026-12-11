@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract fee growth in unchecked math and skip only when nothing accrued",
+  "summary": "`getOwedFee` now wraps its body in `unchecked` and accrues whenever the current inside growth differs from the stored snapshot (`!=` instead of `>`), the way Uniswap V3's `Position.update` does. A snapshot taken just under 2^256 followed by growth of 2e18 now yields the wrapped delta of 3e18, so close pays the LP 2999999999999999999 instead of 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_particle_feb2024.pdf",
+    "note": "Cantina's recommendation for this finding: rewrite getOwedFee with an unchecked block and != comparisons for both tokens. Particle answered 'Fixed. The < 0.8.0 underflow is now using unchecked', which is the same change, but no public fix commit was found (the audited code is in code-423n4/2023-12-particle; Particle's own repository is not public). The patch applies the recommendation verbatim to the PoC's getOwedFee; the extra unchecked block adds one line, everything else is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol",
+      "patched": "patch/src/test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol"
+    }
+  ],
+  "test": "test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: close pays the LP 2999999999999999999 and the vault keeps nothing, so the run's check that the LP got 0 fails"
+  },
+  "fix": {
+    "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+    "line": 72,
+    "title": "Fix: any change in growth accrues, subtracted unchecked",
+    "text": "The comparison is now 2e18 != (2^256 - 1e18), which is true. Inside the unchecked block 2e18 - (2^256 - 1e18) wraps to 3e18, and mulDiv(3e18, type(uint128).max, 2^128) gives token0Owed = 2999999999999999999."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Same run: close the position after fees accrue",
+      "text": "run() starts as before. Last inside growth is type(uint256).max - 1e18 + 1 and current growth is 2e18."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 127,
+      "title": "Credit the accrued fee to the vault (unchanged)",
+      "text": "2999999999999999999 of token0 is minted to the vault, waiting for close to forward what getOwedFee reports."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 128,
+      "title": "Close calls getOwedFee",
+      "text": "close reads the stored growth values and asks for token0 owed at full uint128 liquidity."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "line": 72,
+      "title": "Fix: the wrapped growth counts as accrued",
+      "text": "2e18 != (2^256 - 1e18) is true. The unchecked subtraction wraps to 3e18, and at uint128 max liquidity token0Owed is 2999999999999999999."
+    },
+    {
+      "contract": "0x5c7e4deaa3668511b562af77bf5be1b7f8b48f90",
+      "line": 108,
+      "title": "The LP is paid",
+      "text": "token0Owed is 2999999999999999999, so close transfers it to the LP. The vault keeps nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The underpayment never happens",
+      "text": "The run requires paid to be 0. It is 2999999999999999999, so require(vault.paid() == 0) reverts with paid and the whole run is rolled back."
+    }
+  ]
+}

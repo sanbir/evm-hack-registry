@@ -1,0 +1,27 @@
+--- a/test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol
++++ b/test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol
+@@ -128,20 +128,20 @@
+ 
+     function _processConfirmation(address user, uint256 withdrawalId) internal returns (uint256 amount) {
+         WithdrawalRequest memory request = _withdrawalRequests[user][withdrawalId];
+-        amount = request.hypeAmount;
++        amount = kHYPEToHYPE(request.kHYPEAmount); // FIX: quote at the live rate, not the hypeAmount stored at queue time
+         require(amount > 0, "No valid withdrawal request");
+         kHYPE.burn(request.kHYPEAmount);
+         totalKHYPE -= request.kHYPEAmount;
+         delete _withdrawalRequests[user][withdrawalId];
+     }
+ 
+-    // Quoted confirmWithdrawal: pays the stored hypeAmount, not a fresh quote.
++    // confirmWithdrawal pays the amount _processConfirmation quotes at confirm time.
+     function confirmWithdrawal(uint256 withdrawalId) external {
+         uint256 amount = _processConfirmation(msg.sender, withdrawalId);
+         require(amount > 0, "No valid withdrawal request");
+         require(hype.balanceOf(address(this)) >= amount, "Insufficient contract balance");
+-        totalHYPE -= amount; // @> VULN: subtracts the pre-slash hypeAmount stored at queue time
+-        // amount is the hypeAmount stored at queue time, before the slash.
++        totalHYPE -= amount; // the request's share of the reserve as it is now, after any slash
++        // amount is kHYPEToHYPE(request.kHYPEAmount) at confirm time.
+         hype.transfer(msg.sender, amount);
+     }
+ }

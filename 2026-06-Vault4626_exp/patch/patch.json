@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable implementation 0xd08579102fc28355c5839019b730ce58f84e6a4d is verified on Basescan, but the Playground bundle has no contractSources entry for it (the bundle builder could not reproduce its bytecode, so the page anchors everything on the exploit contract), so there is no source view to overlay. patch/build-runtime.py recompiles the verified implementation (it reproduces the deployed 24,213-byte runtime byte for byte once VaultMathLib is linked and the UUPS __self immutable is filled), then compiles patch/src/src/Vault4626.sol the same way and writes the 24,505-byte runtime (under the EIP-170 limit) that test/Vault4626_patch.sol etches over the implementation.",
+  "title": "Cap redeem's WETH payout so USDC paid plus WETH value never exceeds the fair share",
+  "summary": "`redeem()` now snapshots the redeemer's fair pro-rata share value (`shares * totalAssets() / totalSupply`) on entry and caps the non-asset (WETH) payout so that the USDC paid plus the WETH paid, valued at the vault's pricing tick, cannot exceed it. The idle fallback used to pay all available USDC, sized from a `totalAssets()` that already quotes the donated WETH, and then the LP WETH plus a share of the donated WETH on top; with the cap a donate-then-redeem round trip returns less than it put in.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x4c5f165ed769c67809831178bbc00b6580139ea9#code",
+    "note": "The protocol upgraded the vault proxy to implementation 0x4c5f165ed769c67809831178bbc00b6580139ea9 at Base block 47,969,333 (Upgraded event in tx 0x1004761e3041117956db4df818557fc6eb0112abe50bef37206cff3181fe829d, 10,759 blocks after the attack block 47,958,574). Its verified src/Vault4626.sol carries the \"[FLM fix 2026-06-29]\" changes: layer A, a same-block deposit->redeem guard (new mapping _lastDepositBlock), and layer B, the no-overpayment cap (a fair-share snapshot in redeem() plus VaultMathLib.capNonAssetPayout in a newly deployed library). The patch adopts layer B, which the fix's own comment calls the structural fix (layer A alone does not stop a cross-block variant). The snapshot line, the _twapTick() helper and the totalAssets() switch to _twapTick() are verbatim from the fix; capNonAssetPayout is an internal function with the same arithmetic because the old linked VaultMathLib (0x36734b8e...) has no such function, and it prices with the existing VaultMathLib.getQuoteAtTick (same code as the new library's _quoteAtTick). Left out: layer A and the fix's unrelated hunks (implementation-initializer lock, minimum TWAP window). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd08579102fc28355c5839019b730ce58f84e6a4d",
+      "chainId": 8453,
+      "contractName": "Vault4626",
+      "files": [
+        "src/Vault4626.sol"
+      ],
+      "buildScript": "patch/build-runtime.py",
+      "runtime": "patch/runtime/0xd08579102fc28355c5839019b730ce58f84e6a4d.hex"
+    }
+  ],
+  "test": "test/Vault4626_patch.sol"
+}

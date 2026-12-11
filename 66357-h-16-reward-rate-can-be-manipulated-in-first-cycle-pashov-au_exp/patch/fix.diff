@@ -1,0 +1,20 @@
+--- a/test/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol
++++ b/test/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol
+@@ -56,7 +56,7 @@
+     }
+ 
+     function quoteRate(uint256 amount, uint256 duration) public pure returns (uint256) {
+-        return amount / duration; // @> VULN: S3 replaces the rate; prior rewards in this cycle are not accrued
++        return amount / duration; // S3 rate for this notify alone; the caller adds it to the stored rate
+     }
+ 
+     function notifyRewardAmount(uint256 amount) external {
+@@ -70,7 +70,7 @@
+         if (timestamp < firstCycleStart) {
+             uint256 firstCycleDuration = getFirstCycleDuration();
+             if (firstCycleDuration > 0) {
+-                rd.rate = this.quoteRate(amount, firstCycleDuration);
++                rd.rate += this.quoteRate(amount, firstCycleDuration); // FIX: accrue, do not replace, the first-cycle rate
+                 rd.lastUpdateTime = timestamp;
+                 rd.periodFinish = firstCycleStart;
+                 return;

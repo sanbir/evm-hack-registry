@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove private mode so DToken can never be transferred",
+  "summary": "`DToken.transfer` now always reverts with `non-transferable`, Goat's fix of removing private mode completely. A balance that was already counted as voting power can no longer move to a second address and be counted again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf",
+    "note": "Cantina finding 3.1.1 (status fixed): Goat answered 'Fixed by removing the _privateMode completely'. No public fix commit was found (the contest fork at ab6e963 still has the switch), so the patch applies the response as stated: with the switch gone, DToken transfers are disabled outright, the only reading that closes the path. The finding's alternative (move voting power in the transfer hook) was not adopted. In this model the privateMode slot and setPrivateMode are kept for the storage layout and because the PoC's deploy code calls the setter; nothing reads the flag any more."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a.sol",
+      "patched": "patch/src/test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a.sol"
+    }
+  ],
+  "test": "test/40664-anyone-can-vote-multiple-times-by-using-multiple-addresses-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "non-transferable",
+    "label": "Reverts with non-transferable: the DToken never leaves Voter A, so it is counted at most once (0 votes recorded after the rollback)"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 61,
+    "title": "Fix: DToken cannot be transferred",
+    "text": "With private mode removed there is no switch that turns transfers on. `transfer` reverts with `non-transferable`, so the token Voter A already counted cannot reach Voter B. The revert unwinds run() including A's first snapshot: attackerPower ends at 0 and the counted-vote balance on Voting stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same attack: Voter A snapshots 1 DToken",
+      "text": "run() starts as before. updatePower reads A's DToken balance, which is 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "The balance is added as 1 vote (unchanged)",
+      "text": "Voting is not changed by the fix: it adds A's balance to attackerPower and records powerOf[A] = 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The vote total is 1",
+      "text": "powerAfterFirst is 1. One token, one vote, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "A tries to transfer the counted token to B",
+      "text": "The exploit sends the same transfer(B, 1) as in the vulnerable run. Private mode is still off, but the flag no longer gates anything."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 61,
+      "title": "Fix: the transfer reverts",
+      "text": "DToken is non-transferable, so transfer reverts before any balance moves. B never holds the token and cannot snapshot it. run() reverts and the vote total is rolled back to 0."
+    }
+  ]
+}

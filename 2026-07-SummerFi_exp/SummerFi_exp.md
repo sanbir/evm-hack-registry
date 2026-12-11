@@ -86,6 +86,107 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Count only the vault shares the ark deposited itself.** `SiloManagedVaultArk` keeps its own
+`boardedShares` count, raised by the shares `_board()` receives from `vault.deposit()` and
+lowered by the shares `_disembark()` burns, and values only those in `totalAssets()` and
+`_withdrawableTotalAssets()` instead of `vault.balanceOf(address(this))`. Nothing else changes:
+one `uint256` is appended after the inherited `ArkConfig` struct (slot 10, zero at the fork block
+because the ark was empty), with no new immutable, constructor change or interface change.
+
+```diff
+     ISiloVault public immutable vault;
++    /// @notice Vault shares this Ark obtained by depositing (`_board`). Shares transferred
++    ///         in from outside are not counted, so a donation cannot move totalAssets().
++    uint256 private boardedShares;
+@@
+     function totalAssets() public view override returns (uint256 assets) {
+-        uint256 shares = vault.balanceOf(address(this));
++        uint256 shares = boardedShares;
+         if (shares > 0) {
+             assets = vault.convertToAssets(shares);
+         }
+@@
+-        uint256 shares = vault.balanceOf(address(this));
++        uint256 shares = boardedShares;
+         if (shares > 0) {
+             withdrawableAssets = vault.maxWithdraw(address(this));
++            uint256 boardedAssets = vault.convertToAssets(shares);
++            if (withdrawableAssets > boardedAssets) {
++                withdrawableAssets = boardedAssets;
++            }
+         }
+@@
+     function _board(uint256 amount, bytes calldata) internal override {
+         config.asset.forceApprove(address(vault), amount);
+-        vault.deposit(amount, address(this));
++        boardedShares += vault.deposit(amount, address(this));
+     }
+@@
+     function _disembark(uint256 amount, bytes calldata) internal override {
+         if (amount == totalAssets()) {
+             vault.redeem(
+-                vault.balanceOf(address(this)),
++                boardedShares,
+                 address(this),
+                 address(this)
+             );
++            boardedShares = 0;
+         } else {
+-            vault.withdraw(amount, address(this), address(this));
++            boardedShares -= vault.withdraw(amount, address(this), address(this));
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs the ark to value vgUSDC that was simply
+transferred into it: in the vulnerable run the empty ark jumps to 7,121,248.91 USDC after the
+donation, and redeeming the attacker's 60,787,157.49 FleetA shares (bought for 64,828,534.99 USDC)
+pays out 70,959,584.38 USDC. With the fix the ark never deposited anything, so `boardedShares` is
+0 and its `totalAssets()` stays 0 after the donation. The share price does not move, the same
+redeem pays 64,828,534.99 USDC (the deposit minus 1 wei), and the attacker cannot repay the
+65,419,171.88 USDC Morpho flash loan: the transaction reverts with `transferFrom reverted`.
+FleetA keeps its 9,680,827.97 USDC of assets and the attacker gets no DAI.
+
+**Provenance.** Derived. No public post-mortem with a code fix was found. Summer.fi's own
+repository shows an operational response instead: Safe batches that sweep and remove arks and
+fleet wind-down proposals ([fleet cleanup commit](https://github.com/OasisDEX/summer-earn-protocol/commit/76d94514c6)),
+plus a tracker for the stolen funds; `SiloManagedVaultArk.sol` was not changed after the exploit.
+The patch removes the cause named above for the in-scope contract (the ark pricing the fleet's
+position from its raw vgUSDC balance). It goes further than "ignore empty arks" (Recommendation 1):
+a donation into an ark that does hold a position is ignored too. The second cause, Silo vgUSDC
+valuing depegged xUSD near par, lives in a third-party vault and is not patched here.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/contracts/arks/SiloManagedVaultArk.sol](patch/src/src/contracts/arks/SiloManagedVaultArk.sol))
+is compiled with the on-chain ark's exact compiler settings (0.8.28, via-IR, 50 runs), immutables
+carried over, and etched over the ark at the fork block
+([patch/runtime/](patch/runtime/0x61d7063041d83c8ca3e42c39181dfd14b3bc76c2.hex)).
+[test/SummerFi_patch.sol](test/SummerFi_patch.sol) runs the PoC's `Exploiter` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-SummerFi_exp --match-path test/SummerFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsFleet` (control, original code) | PASS: attacker gains 5,597,682.11 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; attacker gains 0 DAI, FleetA `totalAssets()` and share supply unchanged (9,680,827.97 USDC) |
+| `test_patched_donationDoesNotMoveNav` | PASS: vgUSDC sent to the ark stays there, but the ark reports 0 and FleetA's NAV and share price do not change |
+| `test_patched_boardedPositionStillCounted` | PASS: shares the ark holds through `boardedShares` are still valued (3,473,889.39 USDC for half the attacker's vgUSDC); a further donation is ignored |
+| `test_patched_honestDepositAndRedeem` | PASS: a 100,000 USDC FleetA deposit redeems back 99,999.999999 USDC |
+
+The offline fork state does not hold the Silo vault's supply-cap config, so `vgUSDC.deposit()`
+reverts (`AllCapsReached`) and a real `board()` cannot run here; the boarded-position test puts
+the position in place directly (vgUSDC moved into the ark plus the matching `boardedShares`).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed ark. "Go to the fix" opens `totalAssets()` at the moment
+`maxRedeem()` prices FleetA's shares after the donation, where the ark now reports 0.
+
+---
+
 ## References
 
 - Attack tx: https://etherscan.io/tx/0x0db528c44f23fc7fa4544684a2fab81096450a14aae8bc89f42cd0592d43da12

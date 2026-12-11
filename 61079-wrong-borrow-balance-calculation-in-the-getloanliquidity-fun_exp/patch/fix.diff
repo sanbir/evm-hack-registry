@@ -1,0 +1,13 @@
+--- a/test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol
++++ b/test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol
+@@ -100,8 +100,8 @@
+         if (correctOrder) {
+             return balance.calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex);
+         }
+-        // @> VULN: loanInterestIndex is the old index, so calcBorrowBalance divides the debt by the updated index
+-        return balance.calcBorrowBalance(loanInterestIndex, stableBorrowInterestIndex);
++        // FIX: updated index first, stored index second, as in updateLoanBorrowInterests
++        return balance.calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex);
+     }
+ 
+     function debtOf(address user) public view returns (uint256) {

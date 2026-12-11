@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only add interest when debtAmtCurrent exceeds lastDebtAmt",
+  "summary": "`updatePosDebtShares` now adds `debtAmtCurrent - lastDebtAmt` to `totalInterest` only when the debt actually grew, instead of assuming it always did. After a 1-share front-run the remaining shares are worth 1 wei less than the snapshot; that no longer underflows, so the honest liquidation goes through.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-01-init-capital-invitational/blob/7b48cc7bea85ec963d60491969e917e8bfb58e8c/contracts/core/PosManager.sol#L185-L192",
+    "note": "The judge's suggested mitigation in the C4 issue (only update totalInterest when debtAmtCurrent > lastDebtAmt) is what INIT shipped: the PosManager in INIT's next Code4rena audit (2024-01 invitational) wraps the addition in `if (debtAmtCurrent > extraInfo.lastDebtAmt)` with an unchecked subtraction. The warden's own recommendation (update the snapshot in _repay) was not adopted. The patch applies the shipped code verbatim except `.toUint128()` → `uint128(...)`, matching the PoC's inlined casts, and drops the false NOTE comment as INIT did."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol",
+      "patched": "patch/src/test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol"
+    }
+  ],
+  "test": "test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: liquidation was NOT blocked",
+    "label": "Reverts with the PoC's own harm check: the honest liquidation of the remaining 999,999 shares succeeded, so the front-run blocked nothing"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 109,
+    "occurrence": 4,
+    "title": "Fix: no interest is added when the debt value dropped",
+    "text": "On the honest liquidation the remaining 999,999 shares are worth 1,099,998 against a lastDebtAmt snapshot of 1,099,999. The new check `debtAmtCurrent > extraInfo.lastDebtAmt` is false, so the subtraction that used to underflow is skipped and totalInterest stays at 100,000. The call carries on and closes the position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: borrower opens a 1,000,000-share position",
+      "text": "run() starts as before: the position borrows 1,000,000 (first borrower: shares == amount) and lastDebtAmt is snapshotted at 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "100,000 of interest accrues",
+      "text": "The pool's totalDebt rises to 1,100,000 while totalDebtShares stays at 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Front-run: 1-share self-liquidation",
+      "text": "As before, the borrower repays 1 share first. The debt grew (1,100,000 > 1,000,000), so 100,000 of interest is booked and lastDebtAmt is re-snapshotted at 1,099,999. The pool's round-up repay then leaves 1,099,998 of debt on 999,999 shares."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 109,
+      "occurrence": 4,
+      "title": "Fix: the 1 wei drop is skipped, not subtracted",
+      "text": "The honest liquidation values the remaining 999,999 shares at 1,099,998, 1 wei below the snapshot. The guard is false, so nothing is added to totalInterest and nothing underflows."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 120,
+      "occurrence": 3,
+      "title": "The position's debt shares go to 0",
+      "text": "The liquidation's update completes: the position's 999,999 debt shares are written down to 0 and the snapshot is reset."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The liquidation was not blocked",
+      "text": "honestLiquidationReverted is false, so the PoC's own check require(honestLiquidationReverted) reverts with \"harm not demonstrated: liquidation was NOT blocked\". The front-run gained the borrower nothing."
+    }
+  ]
+}

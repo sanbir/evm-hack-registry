@@ -429,6 +429,98 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only call routers on an admin-managed allowlist.** `SwapHandler.fill()` now requires each
+route's `router` to be on an `approvedRouters` allowlist before it approves or calls anything.
+The allowlist is a mapping appended at the end of the `DexibleData` storage struct, managed by
+the admin multisig through `addRouters()` / `removeRouter()` (same pattern as the existing
+`addRelays()` / `removeRelay()`). This is Remediation item 1 above: no existing storage field
+moves, and no existing function changes signature.
+
+```diff
+         for(uint i=0;i<request.routes.length;++i) {
+             SwapTypes.RouterRequest calldata rr = request.routes[i];
++            require(DexibleStorage.load().approvedRouters[rr.router], "Router not approved"); //FIX
+             IERC20(rr.routeAmount.token).safeApprove(rr.spender, rr.routeAmount.amount);
+             (bool s, ) = rr.router.call(rr.routerData);
+```
+
+```diff
+         //whitelisted relay wallets
+         mapping(address => bool) relays;
++
++        //FIX: allowlisted router contracts that fill() may call
++        mapping(address => bool) approvedRouters;
+     }
+```
+
+```diff
++    //FIX: only allowlisted routers can be called by fill()
++    event RouterAdded(address router);
++    event RouterRemoved(address router);
++
++    function addRouters(address[] calldata routers) external onlyAdmin {
++        DexibleStorage.DexibleData storage ds = DexibleStorage.load();
++        for(uint i=0;i<routers.length;++i) {
++            ds.approvedRouters[routers[i]] = true;
++            emit RouterAdded(routers[i]);
++        }
++    }
++
++    function removeRouter(address router) external onlyAdmin {
++        DexibleStorage.DexibleData storage ds = DexibleStorage.load();
++        delete ds.approvedRouters[router];
++        emit RouterRemoved(router);
++    }
+```
+
+**Why it stops the exploit.** The attack only works because Dexible makes the low-level call
+`rr.router.call(rr.routerData)` to whatever address the caller names, so `router = TRU` turns
+the route into `TRU.transferFrom(victim, attacker, amount)` sent by Dexible. With the fix,
+`fill()` checks `approvedRouters[TRU]` first. TRU is not a router, so the check reverts with
+`Router not approved` and the call is never made. The revert unwinds the whole `selfSwap()`: the
+attacker gets 0 TRU and the victim keeps its 40,616,937.77 TRU and the full
+1,796,093,750,000,000-unit allowance to Dexible (17,960,937.5 TRU at 8 decimals). The
+check does not depend on who calls `selfSwap()`, so it also covers the relayer path `swap()`.
+
+**Provenance.** Dexible's post-mortem, as quoted by
+[rekt.news](https://rekt.news/dexible-rekt/), says the router address "was not verified on-chain
+in any way". The response was operational: the contracts were paused. No fixed implementation
+was deployed (Etherscan still lists `0x33e690…` as the proxy's implementation), and the public
+Dexible contract repositories have no commit after the incident. The code fix is ours: it
+enforces the allowlist that the `RouterRequest` NatSpec already promised ("Only approved router
+addresses will execute successfully"). The other Remediation items (selector checks, gating
+`selfSwap`, typed adapters) are not needed to remove this cause and are left out.
+
+**Verified with Foundry.** The patched sources
+([SwapHandler.sol](patch/src/contracts/dexible/baseContracts/SwapHandler.sol),
+[ConfigBase.sol](patch/src/contracts/dexible/baseContracts/ConfigBase.sol),
+[DexibleStorage.sol](patch/src/contracts/dexible/DexibleStorage.sol)) are compiled with the
+on-chain implementation's exact compiler settings and etched over the `Dexible` implementation
+behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x33e690aea97e4ef25f0d140f1bf044d663091daf.hex)).
+[test/Dexible_patch.sol](test/Dexible_patch.sol) runs the same attack against both versions.
+The offline fork state does not contain the admin multisig slot or any DEX liquidity, so the
+tests install a stand-in multisig and use a small mock router for the honest swap.
+
+```bash
+_shared/run_poc.sh 2023-02-Dexible_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimAllowance` (control, original code) | PASS: attacker receives 17,960,937.5 TRU, victim's allowance goes to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code, a real router allowlisted) | PASS: reverts with `Router not approved`; attacker 0 TRU, victim balance and 17,960,937.5 TRU allowance unchanged |
+| `test_patched_selfSwapThroughApprovedRouter` (swaps still work) | PASS: 1,000 USDC → 10,000 TRU through an approved router; 990 USDC routed + 0.8 USDC fees |
+| `test_patched_onlyAdminManagesRouters` (allowlist is admin-only) | PASS: non-admin `addRouters`/`removeRouter` revert `Unauthorized`; a removed router is rejected again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `fill()`. "Go to the fix" stops on the allowlist check that
+reverts before Dexible calls TRU.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness. The fork is served from the local

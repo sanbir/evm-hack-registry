@@ -1,0 +1,47 @@
+--- a/Pool.sol
++++ b/Pool.sol
+@@ -2516,7 +2516,7 @@
+     }
+ 
+     // Subtract X and Y for that amount, calculate current price and withdraw the token to the user according to the price
+-    function withdraw(uint256 amountLp) external {
++    function withdraw(uint256 amountLp) external validateBalanceRatio {
+         uint256 totalLpAmount_ = totalLpAmount; // Gas optimization
+ 
+         _withdrawLp(msg.sender, amountLp);
+@@ -2564,7 +2564,7 @@
+     }
+ 
+     // Transfer amount from the user to the bridge, calculate new Y according to new X, and return the difference between old and new value
+-    function swapToVUsd(address user, uint256 amount) external onlyRouter returns (uint256) {
++    function swapToVUsd(address user, uint256 amount) external onlyRouter validateBalanceRatio returns (uint256) {
+         uint256 result; // 0 by default
+         uint256 fee;
+         if (amount > 0) {
+@@ -2588,7 +2588,7 @@
+     }
+ 
+     // Calculate new X according to new Y, Transfer calculated amount from the bridge to the user, and return the amount
+-    function swapFromVUsd(address user, uint256 amount) external onlyRouter returns (uint256) {
++    function swapFromVUsd(address user, uint256 amount) external onlyRouter validateBalanceRatio returns (uint256) {
+         uint256 result; // 0 by default
+         uint256 fee;
+         if (amount > 0) {
+@@ -2709,4 +2709,17 @@
+     function setRouter(address _router) external onlyOwner {
+         router = _router;
+     }
++
++    // Balance-ratio guard from the relaunched Allbridge Core Pool: no withdraw or swap may
++    // leave the real and the virtual balance further apart than BALANCE_RATIO_MIN_BP (5%).
++    uint256 private constant BALANCE_RATIO_MIN_BP = 500;
++
++    modifier validateBalanceRatio() {
++        _;
++        if (tokenBalance > vUsdBalance) {
++            require(vUsdBalance * BP / tokenBalance >= BALANCE_RATIO_MIN_BP, "Pool: low vUSD balance");
++        } else if (tokenBalance < vUsdBalance) {
++            require(tokenBalance * BP / vUsdBalance >= BALANCE_RATIO_MIN_BP, "Pool: low token balance");
++        }
++    }
+ }

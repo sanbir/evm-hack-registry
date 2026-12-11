@@ -375,6 +375,64 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make `convertAndBurn()` callable only by the owner.** `convertAndBurn()` gets the `onlyOwner`
+modifier that the Burner already uses for `withdraw()` and its setters. That one modifier is the
+whole patch: no storage layout change, no constructor change, no interface change, and `burn()`
+stays public.
+
+```diff
+-    function convertAndBurn(address [] calldata tokens) external {
++    function convertAndBurn(address [] calldata tokens) external onlyOwner {
+         for (uint i = 0; i < tokens.length; i++) {
+             _convert(tokens[i]);
+         }
+```
+
+**Why it stops the exploit.** The sandwich only works because the attacker decides when the
+Burner makes its price-insensitive (`minConversionRate = 1`) Kyber buy of PNT, and can place that
+buy between its own front-run and back-run in one flash-loanable transaction. With the fix the
+attacker can still skew the PNT/WETH pool, but its `convertAndBurn()` call reverts with
+`Ownable: caller is not the owner` before `_convert()` runs, and the revert unwinds the front-run
+too. The attacker ends with 0 WETH instead of +1.726 WETH, and the Burner keeps its
+1.553202 ETH, 0.007168 WBTC and 331.717060 USDT of fees. When the owner runs the same conversion on
+the untouched pool, the fees buy 413,671.69 PNT (206,835.85 burned, 206,835.85 sent to
+`unburnedDestination`); inside the attacker's sandwich they bought about 4,254 PNT.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs
+entry for this incident lists its reference as pending, pNetwork's GitHub organisation has no
+Burner repository, and the other verified Burner deployments found have the same public
+`convertAndBurn()` with `minConversionRate = 1`. The patch is ours and implements item 2 of the
+Remediation above with the contract's existing `onlyOwner`. Item 1 (a minimum rate) needs a
+price from outside the pool: a rate read from Kyber or the pool inside the same transaction
+reflects the attacker's skew, and a caller-supplied minimum only helps when the caller is
+trusted, which again means restricting the caller. The owner should still submit conversions
+privately or with a minimum it computes off-chain, since an owner transaction left in the public
+mempool can be sandwiched across a block.
+
+**Verified with Foundry.** The patched source ([patch/src/Burner.sol](patch/src/Burner.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.5.17, optimizer 200
+runs) and etched over the live `Burner` at the fork block
+([patch/runtime/](patch/runtime/0x4d4d05e1205e3a412ae1469c99e0d954113aa76f.hex)).
+[test/Burner_patch.sol](test/Burner_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-Burner_exp --match-path test/Burner_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichProfits` (control, original code) | PASS: attacker nets 1.726288535749184549 WETH; the Burner's ETH, WBTC and USDT fees all go into the manipulated buy |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Ownable: caller is not the owner`; attacker holds 0 WETH, the 70 ETH capital comes back, the Burner's fees and the PNT supply are unchanged |
+| `test_patched_ownerConvertAndBurnStillWorks` (functionality) | PASS: an outsider's call reverts; the owner's call converts all three fee balances into 413,671.69 PNT, burns 50% and sends the rest to `unburnedDestination` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Burner`. "Go to the fix" jumps to `convertAndBurn()`, where the
+`onlyOwner` check rejects the attacker's call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

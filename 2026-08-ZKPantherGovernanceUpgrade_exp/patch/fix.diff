@@ -1,0 +1,28 @@
+--- a/test/2026-08-ZKPantherGovernanceUpgrade.sol
++++ b/test/2026-08-ZKPantherGovernanceUpgrade.sol
+@@ -128,14 +128,14 @@
+ 
+     mapping(bytes32 => bytes32) public questionIds; // questionHash → questionId
+     mapping(bytes32 => bool) public executedProposalTransactions;
+-
++    bool public enabled; // FIX: off unless governance (the Safe) switches it on for an active proposal
+     constructor(address _avatar, IOracle _oracle, uint256 _minBond, uint32 _cooldown) {
+         avatar = _avatar;
+         oracle = _oracle;
+         minimumBond = _minBond;
+         questionCooldown = _cooldown;
+     }
+-
++    function setEnabled(bool on) external { require(msg.sender == avatar, "only avatar"); enabled = on; } // FIX
+     function buildQuestion(string memory proposalId, bytes32[] memory /*txHashes*/ )
+         public
+         pure
+@@ -174,7 +174,7 @@
+ 
+         bytes32 txHash = getTransactionHash(to, value, data, operation, txIndex);
+         require(txHashes[txIndex] == txHash, "Unexpected transaction hash");
+-
++        require(enabled, "module disabled"); // FIX: no execution while governance has no active proposal
+         // @> ROOT CAUSE: the ONLY approval gate is an unchallenged Reality "yes".
+         // @> There is no allowlist on (to, data) — any proposal that reaches YES
+         // @> can be executed AS THE SAFE.

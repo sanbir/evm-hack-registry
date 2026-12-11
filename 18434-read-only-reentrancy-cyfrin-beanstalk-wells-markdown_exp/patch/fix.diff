@@ -1,0 +1,19 @@
+--- a/test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol
++++ b/test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol
+@@ -173,14 +173,14 @@
+ 
+     // --- reserves views ---
+     function getReserves() external view returns (uint256[] memory reserves) {
+-        // NOTE: plain view, NO reentrancy guard -> reachable during a transfer
+-        // callback while removeLiquidity is mid-flight (reserves not yet committed).
++        require(!_entered, "REENTRANCY"); // FIX: no reserve reads while the Well is mid-call
+         reserves = _reserves;
+     }
+ 
+     /// @dev Price a Well LP unit the way a naive integrating oracle would:
+     ///      total reserve value (1:1 tokens) per outstanding LP token.
+     function virtualPrice() external view returns (uint256) {
++        require(!_entered, "REENTRANCY"); // FIX: same guard on the other reserve-based view
+         if (totalSupply == 0) return 0;
+         return (_reserves[0] + _reserves[1]) * 1e18 / totalSupply;
+     }

@@ -62,3 +62,73 @@ hype.transfer(msg.sender, amount);
 ## Impact
 
 The early withdrawer takes the entire post-slash reserve, 75 HYPE. The 20 kHYPE queued afterward cannot be paid. Under the recomputed rate that 20 kHYPE is worth 21428571428571428571 wei, and it receives none of it.
+
+## Fix
+
+**Quote the HYPE payout at confirm time instead of paying the amount stored at queue time.**
+`_processConfirmation` now returns `kHYPEToHYPE(request.kHYPEAmount)`, the request's kHYPE
+priced at the live `totalHYPE / totalKHYPE`, instead of the `hypeAmount` that `queueWithdrawal`
+stored. The quote is taken before the request's kHYPE is burned. The other changed lines are
+comments. Storage layout and interface are unchanged, and `queueWithdrawal` still stores
+`hypeAmount`, but the payout no longer uses it.
+
+```diff
+     function _processConfirmation(address user, uint256 withdrawalId) internal returns (uint256 amount) {
+         WithdrawalRequest memory request = _withdrawalRequests[user][withdrawalId];
+-        amount = request.hypeAmount;
++        amount = kHYPEToHYPE(request.kHYPEAmount); // FIX: quote at the live rate, not the hypeAmount stored at queue time
+         require(amount > 0, "No valid withdrawal request");
+         kHYPE.burn(request.kHYPEAmount);
+         totalKHYPE -= request.kHYPEAmount;
+         delete _withdrawalRequests[user][withdrawalId];
+     }
+ 
+-    // Quoted confirmWithdrawal: pays the stored hypeAmount, not a fresh quote.
++    // confirmWithdrawal pays the amount _processConfirmation quotes at confirm time.
+     function confirmWithdrawal(uint256 withdrawalId) external {
+         uint256 amount = _processConfirmation(msg.sender, withdrawalId);
+         require(amount > 0, "No valid withdrawal request");
+         require(hype.balanceOf(address(this)) >= amount, "Insufficient contract balance");
+-        totalHYPE -= amount; // @> VULN: subtracts the pre-slash hypeAmount stored at queue time
+-        // amount is the hypeAmount stored at queue time, before the slash.
++        totalHYPE -= amount; // the request's share of the reserve as it is now, after any slash
++        // amount is kHYPEToHYPE(request.kHYPEAmount) at confirm time.
+         hype.transfer(msg.sender, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the early confirm paying the 75 HYPE quoted
+before the slash, which is the whole 75 HYPE reserve left after it. With the fix that confirm
+quotes 50 kHYPE at 75 HYPE per 70 kHYPE and pays 53571428571428571428 wei. 21428571428571428572
+wei stays in the contract. The later 20 kHYPE confirm then succeeds and is paid exactly that. The
+two payouts add up to the 75 HYPE reserve. `Exploit.run()` requires the early confirm to have
+taken 75 HYPE, so it reverts with `early took 75` and the run is rolled back. Without a slash
+the patched confirm still pays the queued rate (75 HYPE for 50 kHYPE at 1.5).
+
+**Provenance.** The Code4rena report's
+[recommended mitigation](https://code4rena.com/reports/2025-04-kinetiq) for H-02 is to stop
+using the stored `hypeAmount` when confirming and to recalculate with the current ratio.
+Kinetiq disputed the finding. Its argument is that queued assets leave the validator, so the
+rate stays fixed until confirmation. The report lists no fix commit or mitigation review for
+this finding. The patch applies the recommendation in place, inside `_processConfirmation`,
+which the quoted `confirmWithdrawal` already calls for the amount. It is the same rule as the
+PoC's own `StakingManagerFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol](patch/src/test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol);
+[test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa_patch.sol](test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa_patch.sol)
+runs the same `Exploit` against it, then replays its steps one by one.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_preslash_queue_takes_the_whole_reserve` (control, original code) | PASS: early confirm paid 75 HYPE, later 20 kHYPE quoted at 21428571428571428571 wei and its confirm reverts, reserve 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `early took 75`; replayed steps pay 53571428571428571428 and 21428571428571428572 wei, which sum to 75 HYPE |
+| `test_patched_withdrawalWithoutSlashPaysQueuedRate` (functionality) | PASS: no slash, 50 kHYPE pays 75 HYPE and 20 kHYPE pays 30 HYPE; a second confirm of the same id reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `StakingManager`. "Go to the fix" stops on the line in
+`_processConfirmation` where the early confirm is quoted at the post-slash rate.

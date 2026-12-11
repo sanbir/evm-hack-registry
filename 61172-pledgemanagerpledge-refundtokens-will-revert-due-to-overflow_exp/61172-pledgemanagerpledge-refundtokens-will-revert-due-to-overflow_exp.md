@@ -70,6 +70,66 @@ flowchart TD
 
 Any pledge whose 6-decimal notional exceeds about $4,294 reverts, and so does the refund of that size. Ordinary users cannot pledge 5,000 tokens at $1. Because the contract is not upgradeable, the cap is permanent.
 
+## Fix
+
+**Widen one operand to uint256 before multiplying in pledge and refundTokens.** Both
+multiplications cast one `uint32` operand to `uint256`, so the product is evaluated in `uint256`.
+Those two lines are the only change: the `uint32` parameters, the interface and the storage layout
+are as before.
+
+```diff
+     function pledge(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 stablecoinAmount = pricePerToken * numTokens; // @> VULN: S3 uint32 product reverts above 4294967295
++        uint256 stablecoinAmount = uint256(pricePerToken) * numTokens; // FIX: widen before multiplying, no uint32 cap
+         stablecoin.transferFrom(pledger, address(this), stablecoinAmount);
+         pledgedOf[pledger] += stablecoinAmount;
+         return stablecoinAmount;
+     }
+ 
+     function refundTokens(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 refundAmount = numTokens * pricePerToken; // @> VULN: S5 TODO overflow check, same uint32 product
++        uint256 refundAmount = uint256(numTokens) * pricePerToken; // FIX: same widening in the refund
+         pledgedOf[pledger] -= refundAmount;
+         stablecoin.transfer(pledger, refundAmount);
+         return refundAmount;
+```
+
+**Why it stops the exploit.** The harm is the denial: `pledge(1e6, 5000)` panics because
+`1000000 * 5000 = 5e9` does not fit in `uint32`, and the matching refund panics the same way. With
+the fix both compute `5000000000` in `uint256`; the pledge moves the 5,000 USDC into the manager
+and the refund pays it back. The run's own check that the large pledge reverted
+(`require(largeReverted)`) then fails with `large pledge must revert` and the run is rolled back.
+On the same patched manager a fresh user pledges 5,000 tokens at $1 (5e9 units custodied) and
+refunds them in full. Small pledges compute the same amount as before (4 tokens at $1 = 4e6).
+
+**Provenance.** Cyfrin's recommendation (Remora Pledge v2.0, July 2025): cast one operand to
+`uint256` instead of multiplying two `uint32` values. Its sample diff covers `pledge`; the finding
+names `refundTokens` too, so the patch applies the same cast there. Remora reports the issue fixed
+in commits a0b277f and ced21ba and Cyfrin marked it verified, but the
+`remora-projects/remora-smart-contracts` repository is not public and Cyfrin's published PDF is an
+abbreviated summary without finding text, so the shipped diff could not be checked. Cyfrin's other
+suggestion, widening the parameters to `uint128`, would change the interface and is not needed to
+remove the `uint32` product.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol](patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol);
+[test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow_patch.sol](test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_large_pledge_and_refund_revert` (control, original code) | PASS: the 5,000-token pledge and its refund both revert; the user still holds 5e9 units |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `large pledge must revert`; on the same manager a 5,000-token pledge custodies 5e9 (above `type(uint32).max`) and the refund returns all 5e9 |
+| `test_patched_pledgeAndRefundAmountsExact` (functionality) | PASS: 4 tokens at $1 = 4e6 as before, 5e9 for 5,000 tokens, `type(uint32).max` squared fits, a 2,500-token partial refund returns 2.5e9, a refund with nothing pledged still underflows |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the `pledge` multiply for the
+5,000-token pledge, which now completes in `uint256`.
+
 ## How to reproduce
 
 ```bash

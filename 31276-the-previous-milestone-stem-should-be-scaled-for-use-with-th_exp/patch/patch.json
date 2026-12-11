@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the legacy milestone stem by 1e6 during the upgrade",
+  "summary": "The upgrade step `seedLegacy` now multiplies the stored legacy milestone stem by `1e6`, as Beanstalk's BIP-39 init script does, so it is in the same untruncated precision as `stalkEarnedPerSeason`. `stemTipForToken` is unchanged and returns 101,000,000 instead of the short 1,000,100.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Beanstalk/commit/f7d9fc96338e54ca0ed4f3acb69fa86b60b3c728",
+    "note": "Cyfrin (BIP-39 review) recommended scaling every existing milestone stem by 1e6 in the upgrade loop. Beanstalk shipped exactly that in InitBipSeedGauge.init (commit f7d9fc9, 'update milestone stem in init script'): s.ss[token].milestoneStem = int96(s.ss[token].milestoneStem.mul(1e6)) for every whitelisted silo token. In this model seedLegacy() is the upgrade, so the scaling is appended there. The model's reference correctTip() multiplied the stored stem by 1e6 because it assumed the stem was still truncated; once the upgrade stores it untruncated, correctTip adds it unscaled (otherwise it would scale twice). stemTipForToken, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol",
+      "patched": "patch/src/test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol"
+    }
+  ],
+  "test": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "decimal mismatch absent",
+    "label": "Reverts with decimal mismatch absent: the stem tip is 101,000,000, the correct value, so there is no 99,999,900-unit grown-stalk deficit"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "file": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol",
+    "line": 4,
+    "title": "Fix: the upgrade scales the legacy milestone stem by 1e6",
+    "text": "seedLegacy stores the legacy 4-decimal milestone stem (100) and then multiplies it by 1e6, as Beanstalk's BIP-39 init script does for every silo token. The stem is now 100,000,000, in the same untruncated precision as the 1,000,000 stalk earned per season."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "Same run: the exploit seeds the silo",
+      "text": "run() calls seedLegacy() as before: a legacy milestone stem of 100 and one season of 1,000,000 untruncated stalk per BDV."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol",
+      "line": 4,
+      "title": "Fix: the legacy stem is scaled at the upgrade",
+      "text": "milestoneStem = milestoneStem * 1e6: the stored stem goes from 100 to 100,000,000."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol",
+      "line": 5,
+      "title": "Same stem-tip formula, matching units",
+      "text": "stemTipForToken is unchanged: 100,000,000 + 1,000,000 * (2 - 1) = 101,000,000. Both terms are untruncated now."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "file": "test/31276-the-previous-milestone-stem-should-be-scaled-for-use-with-th.sol",
+      "line": 6,
+      "title": "Reference tip is also 101,000,000",
+      "text": "correctTip adds the already-scaled stem to the season growth: 101,000,000, the same value."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "No deficit: the run reverts",
+      "text": "The run requires the two values to differ. They are equal, so require(broken != correct) reverts with decimal mismatch absent: no grown stalk is lost.",
+      "occurrence": 7
+    }
+  ]
+}

@@ -64,6 +64,72 @@ flowchart TD
 
 A user who leaves in two halves pays 150 of fees on a position whose fee was 100. The extra 50 is taken by the fee receiver. Each further partial, while any shares remain, prices the fee off the original amount rather than the amount still owed.
 
+## Fix
+
+**Subtract the charged fee from the stored managementFee on each partial redeem.** `_updateUserWithdrawal`
+gains one line: before it cuts `shares`, it takes the redeemed shares' part of `managementFee` out of the
+stored fee, using the same product `redeem` charges. The stale `@> VULN` comment and the "managementFee is
+not reduced" note are reworded or dropped. The storage layout, the interface and the fee formula in
+`redeem` are unchanged.
+
+```diff
+     function redeem(uint256 sharesOut) external returns (uint256 fee) {
+         WithdrawData memory userWithdraw = withdrawals[msg.sender];
+         uint256 gross = (userWithdraw.withdrawAmount * sharesOut) / userWithdraw.shares;
+-        // @> VULN: managementFee is still the original full fee, so the next partial charges it again
++        // managementFee is the fee still owed by the remaining shares (FIX: reduced in _updateUserWithdrawal)
+         lastFee = (sharesOut * userWithdraw.managementFee) / userWithdraw.shares;
+
+-    // Quoted _updateUserWithdrawal. managementFee is not reduced.
+     function _updateUserWithdrawal(
+         address user,
+         WithdrawData memory userWithdraw,
+         uint256 _shares,
+         uint256 withdrawAmount
+     ) internal {
+         userWithdraw.withdrawAmount -= withdrawAmount;
++        userWithdraw.managementFee -= (_shares * userWithdraw.managementFee) / userWithdraw.shares; // FIX: drop the fee just charged
+         userWithdraw.shares -= _shares;
+         withdrawals[user].withdrawAmount = userWithdraw.withdrawAmount;
+         withdrawals[user].shares = userWithdraw.shares;
+```
+
+**Why it stops the exploit.** The double charge needs the stored fee to still be 100 when only 500
+shares remain. With the fix the first `redeem(500)` charges 50 and the update stores `managementFee`
+50 for the remaining 500 shares, so the second `redeem(500)` charges `500 * 50 / 500 = 50`. The run's
+check that the stored fee was left at 100 (`require(feeLeftInStorage == FULL_FEE)`) reverts with
+`stored fee was reduced`, and the whole run is rolled back: the fee receiver holds 0, not 150.
+Replaying the same two halves by hand charges 50 + 50 = 100 and pays the user 900. Because the
+subtraction uses the exact fee just charged, the last partial always takes whatever fee is left, so
+rounding cannot charge more or less than the stored fee in total.
+
+**Provenance.** Shieldify's recommendation for H-03 ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md)):
+`_updateUserWithdrawal()` should adjust shares, withdrawal amount and fees in proportion to the
+shares redeemed. The team answered "Fixed", but the fix-review commit (`9fd411c` in
+`harmonixfi/core-contracts`) is in a repository that is no longer public. The later public release
+([harmonixfi/core-smart-contract](https://github.com/harmonixfi/core-smart-contract/blob/main/contracts/vaults/hyperliquid/fundContract.sol))
+no longer stores a fee on the withdrawal at all: management fees are taken over time by minting shares
+in `harvestManagementFee`. That is a redesign, so the patch applies the recommendation as one line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol](patch/src/test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol);
+[test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s_patch.sol](test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_secondPartialChargesTheFullFeeAgain` (control, original code) | PASS: fees 50 then 100, stored fee still 100, receiver holds 150 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `stored fee was reduced`, receiver holds 0; replayed by hand the halves cost 50 + 50, stored fee 50 in between, user gets 900 |
+| `test_patched_partialRedeemsChargeTheFeeOnce` (functionality) | PASS: a full redeem still charges 100; 300 + 300 + 400 shares pay 30 + 30 + 40; a 3-share, 100 wei fee position pays exactly 100 wei over three redeems |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed fund. "Go to the fix" stops on the line in `_updateUserWithdrawal` that
+subtracts the 50 just charged from the stored fee.
+
 ## How to reproduce
 
 ```bash

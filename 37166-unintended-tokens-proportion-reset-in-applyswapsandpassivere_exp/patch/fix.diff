@@ -1,0 +1,14 @@
+--- a/test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol
++++ b/test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol
+@@ -92,9 +92,9 @@
+     function applySwapsAndPassiveRebal() external virtual returns (uint256) {
+         if (
+             typeOfProduct == 2 && isPassiveRebalEnabled && (block.timestamp - lastRebalTime >= rebalPeriod)
+-                && strategy >= 1
++                && strategy == 1
+         ) {
+-            // @> VULN: strategy other than 1 returns a zero array and replaces the stored proportions
++            // FIX: only strategy 1 fills the array, so only strategy 1 may replace the stored proportions
+             uTokenProportions = rebalContract.applyRebalForProportions(strategy);
+         }
+         return uTokenProportions[0];

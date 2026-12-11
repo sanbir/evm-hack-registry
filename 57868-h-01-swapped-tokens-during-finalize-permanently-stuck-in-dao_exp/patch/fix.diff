@@ -1,0 +1,13 @@
+--- a/test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol
++++ b/test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol
+@@ -67,8 +67,8 @@
+     }
+ 
+     function finalize() external returns (uint256 amountOut) {
+-        address recipient = toTreasury ? address(treasury) : address(this);
+-        // @> VULN: recipient is address(this). Nothing in this contract can withdraw the tokens.
++        address recipient = address(treasury);
++        // FIX: the swapped tokens always go to the DAO treasury, never to this contract.
+         amountOut = router.exactInputSingle(
+             ExactInputSingleParams({
+                 tokenIn: address(0),

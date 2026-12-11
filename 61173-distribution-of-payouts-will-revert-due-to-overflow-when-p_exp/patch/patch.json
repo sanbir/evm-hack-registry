@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Widen calculatedPayout to uint128 and cast payouts with SafeCast.toUint128",
+  "summary": "`HolderStatus.calculatedPayout` becomes a `uint128` and `payoutBalance()` adds to it with `SafeCast.toUint128`. A $20 payout in an 18-decimal stablecoin (20e18) fits, so the claim no longer reverts and the holder is credited instead of locked out.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.md",
+    "note": "Cyfrin (Remora Pledge v2.0, Dacian) recommends changing calculatedPayout to at least uint128, and further normalizing internal accounting to a fixed number of decimals with PaymentSettler converting at the boundary. Remora answered 'Fixed in commits a0b277f, ced21ba' and Cyfrin verified, but remora-projects/remora-smart-contracts is not public (GitHub returns 404 for the repo and both commits) and only the summary PDF of the report is published, so the shipped code could not be read. The patch applies the recommendation's direct part (uint128 field + toUint128 cast); the decimal normalization concerns PaymentSettler, which this PoC does not model. Layout: the struct still fits one slot; the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol",
+      "patched": "patch/src/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p.sol"
+    }
+  ],
+  "test": "test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-p_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The claim succeeds: the holder is credited 20e18 and the DoS probe records 0 BLOCKED-PAYOUT"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 28,
+    "title": "Fix: the payout is cast to uint128, and 20e18 fits",
+    "text": "payoutBalance (line 73) now adds the payout with SafeCast.toUint128 into a uint128 calculatedPayout. Its bound check here compares 20e18 with type(uint128).max (~3.4e38) and passes, so the holder is credited the full $20. The vulnerable code ran toUint64's check instead, which failed because 20e18 > type(uint64).max (~1.84e19)."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 64,
+      "title": "Same run: a distribution is recorded",
+      "text": "PayoutInfo(amount, totalSupply) stores a $20 payout funded in an 18-decimal stablecoin: amount = 20e18, totalSupply = 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The holder claims",
+      "text": "run() calls payoutBalance for the holder, who owns all 100 receipt tokens, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 69,
+      "title": "payoutBalance computes 20e18",
+      "text": "The pro-rata payout is 100 * 20e18 / 100 = 20e18 (line 70), larger than type(uint64).max. This is the value that overflowed the old uint64 field."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "title": "Fix: the uint128 cast passes",
+      "text": "Line 73 now calls SafeCast.toUint128. 20e18 <= type(uint128).max, so the check passes and calculatedPayout becomes 20e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "occurrence": 4,
+      "title": "No DoS: the claim returns normally",
+      "text": "payoutBalance returns 20e18 to run(). The try succeeds, so the catch branch that recorded the blocked payout never runs: dosOccurred stays false and the DoS probe holds 0 BLOCKED-PAYOUT."
+    }
+  ]
+}

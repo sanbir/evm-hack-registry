@@ -413,6 +413,105 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept a Balancer flash-loan callback only when the vault requested the loan.** The vault
+sets a private `is_loan` flag only while its own Balancer `flashLoan` call is running, and
+`receiveFlashLoan` now requires it. The five existing `flashLoan(address(this), …)` call sites
+(`deposit`, `withdraw`, `pause`, `restart`, `reduceActualLTV`) go through a new internal
+`_flashLoan` helper that raises and clears the flag. The new `bool` is declared after
+`is_paused`, the last state variable, so it lands in unused bytes of that slot. No existing
+storage moves and the external interface is unchanged. This is the guard Earning.Farm put
+into the Balancer receiver of its rebuilt ETH leverage strategy
+([`BalancerReceiver`](https://etherscan.io/address/0x86c4cccfedebb6ca8412f3d2167eff89c3bad232#code):
+`require(isLoan, "NOT_LOAN_REQUESTED")`).
+
+```diff
+     ) public payable {
+         require(msg.sender == balancer, "only flashloan vault");
++        require(is_loan, "NOT_LOAN_REQUESTED");
+ 
+         uint256 loan_amount = amounts[0];
+         uint256 fee_amount = feeAmounts[0];
+```
+
+In `withdraw()` (`deposit()`, `pause()`, `restart()` and `reduceActualLTV()` get the same
+one-line change):
+
+```diff
+     tokens[0] = weth;
+     amounts[0] = loan_amount;
+     //uint256 user_eth_before = msg.sender.balance;
+-    IBalancer(balancer).flashLoan(address(this), tokens, amounts, userData);
++    _flashLoan(tokens, amounts, userData);
+ 
+     uint256 to_send = address(this).balance;
+```
+
+At the end of the contract:
+
+```diff
++  // Set only while the vault itself is waiting for its own Balancer flash loan.
++  bool private is_loan;
++
++  function _flashLoan(address[] memory tokens, uint256[] memory amounts, bytes memory userData) internal{
++    is_loan = true;
++    IBalancer(balancer).flashLoan(address(this), tokens, amounts, userData);
++    is_loan = false;
++  }
++
+   function() external payable{}
+```
+
+**Why it stops the exploit.** The drain needs one step the vault never meant to allow: a
+flash loan opened by someone else, with `recipient = vault` and `userData = "0x2"`, that makes
+the vault run `_withdraw`. In the run, that `_withdraw` repaid 1,000 WETH of Aave debt, sold
+~1,488 stETH of depositor collateral and left 480.07 ETH in the vault for `withdraw()` to pay
+out. After the fix, the vault's own loans still pass, because `_flashLoan` raises the flag
+around the Balancer call. A loan the vault did not start finds `is_loan == false`, and
+`receiveFlashLoan` reverts with `NOT_LOAN_REQUESTED` before `_withdraw` runs. Balancer passes
+the revert up, so the whole attack transaction rolls back, including the 0.1 ETH deposit. The
+vault's Aave position (2,308.91 ETH of collateral, 1,559.92 ETH of debt at the fork block)
+does not change. The flag covers only the Balancer call, not the whole function. If it were
+held through `withdraw()`'s ETH payout, the payout callback could open the forced loan itself.
+
+**Provenance.** Earning.Farm did not patch `EFLeverVault` in place. It retired the vault, and
+its rebuilt ETH leverage strategy takes flash loans through a separate `BalancerReceiver`. That
+receiver sets `isLoan` only around its own `flashLoan` call and checks it in
+`receiveFlashLoan` next to `msg.sender == balancer`, which is the missing check that analysts
+(e.g. Daniel Von Fange, linked in the PoC header) named as the cause. The patch applies that
+pattern inside `EFLeverVault`, a variant of Remediation item 1 that uses a flag instead of a
+nonce. The `to_send = address(this).balance` payout (item 2) is left as it was. Once no one
+else can trigger `_withdraw`, that balance holds only what the caller's own pro-rata
+`_withdraw` just released. One correction to the sections above: the vault's Aave debt at the
+fork block was ~1,560 ETH, not ~2,421 WETH. `getDebt()` returns 1,559.92 ETH, and
+`1000 × 2,321.875 / 1,560 ≈ 1,488` matches the stETH that `_withdraw` withdrew.
+
+**Verified with Foundry.** The patched source ([patch/src/EFLeverVault.sol](patch/src/EFLeverVault.sol))
+compiles with the on-chain contract's exact settings (solc 0.5.10, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the live vault at the
+fork block ([patch/runtime/](patch/runtime/0xe39fd820b58f83205db1d9225f28105971c3d309.hex)).
+[test/EFLeverVault_patch.sol](test/EFLeverVault_patch.sol) runs the PoC's attack, moved into
+its own contract, against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-EFLeverVault_exp --match-path test/EFLeverVault_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: 0.1 ETH in, 480.106 WETH out; vault equity 748.99 → 268.91 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NOT_LOAN_REQUESTED`; collateral, debt and ef supply unchanged, vault holds 0 ETH, attacker 0 WETH |
+| `test_patched_directFlashLoanRefused` | PASS: a bare `Balancer.flashLoan(vault, 1000 WETH, "0x2")` reverts with `NOT_LOAN_REQUESTED` |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: a 10 ETH deposit mints 9.498 ef; withdrawing all of it returns 9.9997 ETH and leaves 0 ETH in the vault |
+| `test_patched_ownerPauseStillWorks` (functionality) | PASS: the owner's `pause()` repays all Aave debt via its own flash loan; the vault holds 748.81 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new `require(is_loan, …)` in
+`receiveFlashLoan` during the attacker's loan, where it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has hundreds

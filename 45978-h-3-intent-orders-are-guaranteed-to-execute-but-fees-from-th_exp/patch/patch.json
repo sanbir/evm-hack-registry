@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the pending intent fee from collateral in the withdraw margin check",
+  "summary": "`withdraw` now compares the requested amount with `collateral - pendingFee[user]`, the collateral left after the guaranteed intent's fee. The fee can no longer be withdrawn before commit, so the account cannot be left in bad debt for the referral to be paid from LP collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/566",
+    "note": "Perennial fixed Sherlock issue 31 in PR 566 (merge commit 08a72b9): InvariantLib gained _effectiveCollateral(), which subtracts the pending taker fees (an upper bound on the intent fees) from collateral in the margin, maintenance and collateral-below-zero checks. This matches panprog's recommended mitigation. In this model withdraw is the only margin check, so the patch applies the same subtraction to its require. The PoC's own MarketFixed control is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol",
+      "patched": "patch/src/test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol"
+    }
+  ],
+  "test": "test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MarketInsufficientMarginError",
+    "label": "Reverts with MarketInsufficientMarginError: no margin withdrawn, no referral paid, the market keeps the LP's 1000 DSU"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: the margin check subtracts the pending fee",
+    "text": "withdraw now requires collateral - pendingFee >= amount. The taker has 100 of collateral and a 500 fee pending, so the effective collateral is -400 and the 100 withdrawal reverts with MarketInsufficientMarginError. The revert unwinds the whole run: no commit, no referral claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: the taker deposits 100",
+      "text": "run() starts as before. An LP already has 1000 in the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "An intent opens and closes a 5000 notional",
+      "text": "The taker is their own referrer. The pending fee is 10% of notional, 500."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The 500 fee is recorded as pending (unchanged)",
+      "text": "invalidation stays 0, so the open-and-close is still guaranteed and the fee is still applied only at commit. What changes is that withdraw now sees it."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The taker asks for the full 100 margin",
+      "text": "withdraw(100) is called before the fee is committed, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: 100 - 500 < 100, the withdrawal reverts",
+      "text": "The effective collateral is 100 - 500 = -400, below the 100 requested. withdraw reverts with MarketInsufficientMarginError, the run is rolled back, no referral is claimable and the market keeps all 1000 of LP collateral."
+    }
+  ]
+}

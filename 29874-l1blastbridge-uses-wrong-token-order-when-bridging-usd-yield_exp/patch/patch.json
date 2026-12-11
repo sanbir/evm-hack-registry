@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Encode USDB as the local token and DAI as the remote token",
+  "summary": "`initiateBridgeERC20` now passes `address(usdb)` then `address(dai)` to `finalizeBridgeERC20`, the order Blast shipped. L2 transfers `_localToken`, so it pays USDB and never DAI; layout and interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/blast-io/blast/blob/d0a4eda94a57622cee35e4afb15379d8025ead00/blast-optimism/packages/contracts-bedrock/src/mainnet-bridge/L1BlastBridge.sol#L248-L260",
+    "note": "Spearbit (Milo Truck) recommended swapping the local and remote tokens in L1BlastBridge._initiateBridgeERC20. Blast's first public source release (blast-io/blast commit d0a4eda, 2024-01-30) encodes finalizeBridgeERC20(Predeploys.USDB, usdYieldManager.TOKEN(), ...), i.e. USDB local and the L1 USD token (DAI) remote. The audited commit is not public, so the separate fix commit is not available; the patch applies the shipped order to the PoC's encoder by swapping the two lines in place."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29874-l1blastbridge-uses-wrong-token-order-when-bridging-usd-yield.sol",
+      "patched": "patch/src/test/29874-l1blastbridge-uses-wrong-token-order-when-bridging-usd-yield.sol"
+    }
+  ],
+  "test": "test/29874-l1blastbridge-uses-wrong-token-order-when-bridging-usd-yield_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "L2 local token was not DAI",
+    "label": "Reverts with L2 local token was not DAI: L2 paid the user USDB, so the run's DAI check fails and the user ends with 0 DAI"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 103,
+    "title": "Fix: USDB is encoded as the local token",
+    "text": "address(usdb) now fills the _localToken slot and address(dai) the _remoteToken slot. On L2 the local token is USDB, so finalizeBridgeERC20 transfers USDB to the user."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Same run: bridge 1000 of the USD yield token",
+      "text": "run() calls initiateBridgeERC20 for 1000 ether exactly as before. The user should receive USDB on L2."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 103,
+      "title": "Fix: USDB goes in the local slot",
+      "text": "The first token argument is now address(usdb). L2 will treat USDB as the token to transfer."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 104,
+      "title": "DAI is the remote token",
+      "text": "address(dai) is the second token argument. L2 records it as _remoteToken and does not transfer it."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 72,
+      "title": "L2 transfers USDB",
+      "text": "MockToken(_localToken).transfer pays 1000 USDB to the user. The bridge's 1000 DAI is not touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The DAI payout never happens",
+      "text": "The run requires L2 to have paid DAI. paidLocal is USDB, so the require reverts with L2 local token was not DAI and the run is rolled back: the user holds 0 DAI and the L2 bridge keeps its 1000 DAI."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol
++++ b/test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol
+@@ -117,11 +117,11 @@
+     {
+         liquidatedCollateralUsdX18 = tradingAccount.deductAccountMargin({
+             accountId: accountId,
+-            pnlDeductionUsdX18: requiredMaintenanceMarginUsdX18, // @> VULN: should be accountTotalUnrealizedLossUsdX18
++            pnlDeductionUsdX18: accountTotalUnrealizedLossUsdX18 + requiredMaintenanceMarginUsdX18, // FIX: the real loss is deducted too
+             settlementFeeUsdX18: liquidationFeeUsdX18,
+             settlementFeeRecipient: liquidationFeeRecipient
+         });
+-        // FIX: pnlDeductionUsdX18: accountTotalUnrealizedLossUsdX18,
++        // FIX (as Zaros shipped): deduct |unrealized PnL| + required maintenance margin, not the margin alone
+     }
+ }
+ 

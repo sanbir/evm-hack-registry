@@ -69,6 +69,58 @@ The project owner receives 0.001 USDT instead of 1000 USDT. 999.999 USDT remains
 
 Set `_amountToWithdraw = users.amount * 10 ** usdt.decimals()` before the transfer. For this USDT that is a multiplication by `10**6`.
 
+## Fix
+
+**Scale the settled amount by the token's decimals.** `settleProjectOwnerFunds` multiplies
+`users.amount` by `10 ** usdt.decimals()` on the audited line, so the amount it posts to
+`fundsWithdrawn`, deducts from `projectTotalCollectedInUSDT` and transfers is in raw USDT units.
+That is the only code change: the storage layout, the interface and the owner and collected
+checks are as before.
+
+```diff
+     function settleProjectOwnerFunds(Whitelist memory users) external virtual {
+         require(msg.sender == owner, "!Owner");
+         require(!users.inETH, "USDT");
+-        uint _amountToWithdraw = users.amount ;
+-        // @> VULN: this posts the unscaled users.amount, not amount times 10**decimals
++        uint _amountToWithdraw = users.amount * 10 ** uint256(usdt.decimals()); // FIX: whole tokens to raw USDT units
++        // the posted and transferred amount is now users.amount times 10**decimals
+         fundsWithdrawn[users.projectId][users.inETH] += _amountToWithdraw;
+         require(projectTotalCollectedInUSDT[users.projectId] >= _amountToWithdraw, "collected");
+         projectTotalCollectedInUSDT[users.projectId] -= _amountToWithdraw;
+```
+
+**Why it stops the exploit.** The harm is the unscaled transfer: 1000 raw units paid for 1000
+whole USDT, with 999999000 raw units left in the treasury. With the fix `_amountToWithdraw` is
+`1000 * 10**6 = 1000000000`, the owner receives all of it and the treasury ends at 0. The run's
+check that the owner was paid only 1000 (`require(paid == PAID)`) reverts with `paid` and the
+whole run is rolled back. Settling the same state again on the patched treasury pays the owner
+1000000000 raw units.
+
+**Provenance.** Zokyo's recommendation: convert `users.amount` to the token's decimals, for USDT
+by multiplying by `10**6`. The report marks the finding Resolved but links no fix commit, and
+Devve's treasury source is not public. The patch reads `usdt.decimals()` (6 here) rather than
+hardcoding `10**6`, the same scale the PoC's control contract uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol](patch/src/test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol);
+[test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo_patch.sol](test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_owner_paid_unscaled_amount` (control, original code) | PASS: owner paid 1000 raw units, fair 1000000000, 999999000 left in the treasury |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; settling the same state pays the owner 1000000000 and empties the treasury |
+| `test_patched_settlementScalesAndKeepsChecks` (functionality) | PASS: 400 and 600 USDT settle as 400000000 and 600000000 raw units; 601 more than collected reverts with `collected`; a non-owner reverts with `!Owner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed treasury. "Go to the fix" stops on the line that scales the amount to
+raw USDT units.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap creditedNodeETH at the node balance after the slash transfer",
+  "summary": "`transferToSlashStore` now lowers `creditedNodeETH` to the node's remaining balance whenever the slash leaves less ETH on the node than is credited. Credit can no longer exceed the balance, so `balance - creditedNodeETH` in the snapshot cannot underflow and the remaining ETH can be withdrawn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol#L441-L445",
+    "note": "Pashov (H-02) recommends updating creditedNodeETH in _transferToSlashStore. Karak's post-review NativeVault (the code audited by Code4rena in July 2024, which lists the June Pashov review as a previous audit) does it by capping the credited ETH at the node balance after the sweep: if (node.nodeAddress.balance < node.withdrawableCreditedNodeETH) node.withdrawableCreditedNodeETH = node.nodeAddress.balance. The patch applies that check to this PoC's NativeVault.transferToSlashStore, keeping the variable name creditedNodeETH. The PoC's own NativeVaultFixed control subtracts the slash amount instead; the shipped cap gives credit 7 (snapshot 0) rather than 5 (snapshot 2), and never underflows when a slash is larger than the credit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol",
+      "patched": "patch/src/test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a.sol"
+    }
+  ],
+  "test": "test/38490-h-02-broken-balance-update-if-a-slash-event-happens-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited stuck",
+    "label": "Reverts with credited stuck: the slash capped credit at the 7 ETH left on the node, so nothing is frozen behind an underflowing snapshot"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 88,
+    "title": "Fix: credit drops to the 7 ETH left on the node",
+    "text": "After the node pays 3 ETH to the slash store it holds 7 ETH, less than the 8 ETH credited. transferToSlashStore now sets creditedNodeETH to 7, so credit never exceeds the balance and the snapshot's balance - creditedNodeETH cannot underflow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same run: 8 ETH is credited on a 10 ETH node",
+      "text": "run() starts as before: 10 ETH is minted to the node and creditedNodeETH is set to 8."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "3 ETH is slashed",
+      "text": "transferToSlashStore(3 ether) is called exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "The slash store receives 3 ETH (unchanged)",
+      "text": "The node pays the slash store. The node now holds 7 ETH against 8 ETH of credit."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 88,
+      "title": "Fix: credit is capped at the node balance",
+      "text": "7 ETH is less than the 8 ETH credited, so creditedNodeETH becomes 7. The books are no longer short."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Credit is not stuck at 8",
+      "text": "The run requires creditedNodeETH to still be 8. It is 7, so require reverts with credited stuck and the whole run is rolled back. With credit at 7 the snapshot returns 0 instead of underflowing, and withdrawRemaining can move the 7 ETH."
+    }
+  ]
+}

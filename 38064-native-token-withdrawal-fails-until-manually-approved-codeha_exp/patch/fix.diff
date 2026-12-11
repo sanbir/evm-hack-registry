@@ -1,0 +1,13 @@
+--- a/test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol
++++ b/test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol
+@@ -76,8 +76,8 @@
+         uint256 fromBalanceBef = Token(_token).balanceOf(_from);
+         uint256 toBalanceBef = Token(_token).balanceOf(_to);
+         if (_from == _capitalPoolAddr && Token(_token).allowance(_from, address(this)) == 0) {
+-            // @> VULN: CapitalPool.approve is given the token manager, not the token, so the inner approve reverts
+-            CapitalPool(_capitalPoolAddr).approve(address(this));
++            // FIX: CapitalPool.approve is given the token, so the pool approves the manager on that token
++            CapitalPool(_capitalPoolAddr).approve(_token);
+         }
+         require(fromBalanceBef >= _amount && toBalanceBef == toBalanceBef, "snap");
+         require(Token(_token).transferFrom(_from, _to, _amount), "move");

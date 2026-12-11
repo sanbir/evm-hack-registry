@@ -75,6 +75,75 @@ The vault holds 1000e18 assets against a share balance of 1e9. Any 18-decimal in
 
 Return `_convertToShares` and `_convertToAssets` in share-token decimals, and name the decimal factors after the unit they scale. Overriding `decimals()` down to 6 avoids the mismatch but, as the report notes, loses precision elsewhere.
 
+## Fix
+
+**Scale share conversions by the NAV rate's decimals, not the share token's.** `_convertToShares`
+divides `rate * (totalAssets() + _assets)` by the rate's own factor, 1e6 (the 6-decimal
+liquidation token), instead of `10 ** decimals()`. `_convertToAssets` multiplies by the same
+factor on the way back. `decimals()` stays 18; the storage layout and the interface are unchanged.
+
+```diff
+     function _convertToShares(uint256 _assets) internal view returns (uint256) {
+         uint256 rate = nav.rate(); // D{liquidationToken}
+-        uint256 decimalsFactor = 10 ** decimals(); // STORY3
+-        uint256 totalSharesAfterDeposit = rate * (totalAssets() + _assets) / decimalsFactor; // STORY4
++        uint256 liquidationDecimalsFactor = 1e6; // FIX: the rate's scale (6-decimal liquidation token), not 10**decimals()
++        uint256 totalSharesAfterDeposit = rate * (totalAssets() + _assets) / liquidationDecimalsFactor; // D{share}
+         if (totalSharesAfterDeposit >= totalSupply) {
+-            return totalSharesAfterDeposit - totalSupply; // @> VULN: result is liquidation decimals, not share decimals
++            return totalSharesAfterDeposit - totalSupply; // in share decimals (18)
+         }
+         return 0;
+     }
+ 
+     function _convertToAssets(uint256 _shares) public view returns (uint256) {
+         if (totalSupply == 0) return 0;
+         uint256 rate = nav.rate();
+-        uint256 decimalsFactor = 10 ** decimals();
+-        uint256 byRate = _shares * decimalsFactor / rate;
++        uint256 liquidationDecimalsFactor = 1e6; // FIX: same scale on the way back
++        uint256 byRate = _shares * liquidationDecimalsFactor / rate; // D{asset}
+         uint256 bySupply = _shares * totalAssets() / totalSupply;
+         return byRate < bySupply ? byRate : bySupply;
+     }
+```
+
+**Why it stops the exploit.** The harm is the share amount: `1e6 * 1000e18 / 1e18` mints
+1,000,000,000 shares on a token that reports 18 decimals, so an integrator prices 1000 assets at
+1e9 wei. With the fix the same deposit computes `1e6 * 1000e18 / 1e6` and mints 1000e18 shares,
+which an 18-decimal integrator reads as 1000. The run's check that it got the dust amount
+(`require(shares == 1_000_000_000)`) reverts with `shares`, the whole run is rolled back, no shares
+are minted and the depositor keeps its 1000 assets. Depositing directly after the revert mints
+1000e18 shares.
+
+**Provenance.** This is Cyfrin's recommendation 2: return `_convertToShares` and `_convertToAssets`
+in the share token's decimals and name the factors after the unit they scale. Securitize reports
+the issue fixed in commit 9788dec, but that Bitbucket repository is private and Cyfrin's public
+report for this engagement is a summary without finding detail, so the shipped code could not be
+compared. In the general form the share amount is `rate * assets * 10**shareDecimals /
+(10**assetDecimals * 10**liquidationDecimals)`; the share token keeps the asset's 18 decimals
+(the ERC-4626 default), so that reduces to `rate * assets / 1e6`. The PoC's vault holds no
+liquidation-token reference, so the patch uses the literal 1e6 the model already uses in
+`convertToSharesFixed`; the real contract would read `10 ** liquidationToken.decimals()`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non.sol](patch/src/test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non.sol);
+[test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non_patch.sol](test/64245-securitizevaults-share-token-is-in-wrong-decimals-cyfrin-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_1000_assets_mint_1e9_shares_priced_as_dust` (control, original code) | PASS: `decimals()` 18, 1000e18 assets mint 1,000,000,000 shares, priced at 1e9 wei |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `shares`; 0 shares minted, the depositor keeps 1000 assets; a direct 1000e18 deposit then mints 1000e18 shares |
+| `test_patched_depositsMintShareDecimalsAndConvertBack` (functionality) | PASS: 1000 and 500 asset deposits at rate 1.0 mint 1000e18 and 500e18 shares and convert back 1:1; 100 assets at rate 1.05 mint 105e18 shares and convert back to 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the share formula that now divides by 1e6.
+
 ## How to reproduce
 
 ```bash

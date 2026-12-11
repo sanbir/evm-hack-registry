@@ -1,0 +1,22 @@
+--- a/test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol
++++ b/test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol
+@@ -67,14 +67,15 @@
+             tokenAt[dst][0] = tokenId;
+             listLength[dst] = 1;
+         } else {
+-            // @> VULN: the same-block checkpoint appends an existing tokenId again
+-            this.appendDuplicate(dst, bound);
++            // FIX: this block's checkpoint already holds its ids; do not copy them again, add only tokenId
++            this.appendToken(dst, bound, tokenId);
+         }
+     }
+ 
+-    function appendDuplicate(address dst, uint256 bound) external {
++    function appendToken(address dst, uint256 bound, uint256 tokenId) external {
+         require(msg.sender == address(this), "self");
+-        tokenAt[dst][bound] = tokenAt[dst][0];
++        for (uint256 i = 0; i < bound; i++) if (tokenAt[dst][i] == tokenId) return; // FIX: an id is stored once
++        tokenAt[dst][bound] = tokenId;
+         listLength[dst] = bound + 1;
+     }
+ 

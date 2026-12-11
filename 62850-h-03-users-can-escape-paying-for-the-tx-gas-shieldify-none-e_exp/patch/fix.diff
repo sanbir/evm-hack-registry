@@ -1,0 +1,15 @@
+--- a/test/62850-h-03-users-can-escape-paying-for-the-tx-gas-shieldify-none-e.sol
++++ b/test/62850-h-03-users-can-escape-paying-for-the-tx-gas-shieldify-none-e.sol
+@@ -74,8 +74,10 @@
+ 
+     function gasTankWithdraw(uint256 amount) external {
+         uint256 currentBalance = balances[msg.sender];
+-        if (currentBalance < amount) revert("GasTankPaymaster_InsufficientBalance");
+-        token.transfer(msg.sender, amount); // @> VULN: withdraw does not check the unpaid sponsored gas
++        uint256 reserved = sponsored[msg.sender]; // FIX: unpaid sponsored gas is reserved for repayment
++        uint256 availableBalance = currentBalance > reserved ? currentBalance - reserved : 0;
++        if (availableBalance < amount) revert("GasTankPaymaster_InsufficientBalance"); // FIX: only the unreserved part
++        token.transfer(msg.sender, amount);
+         balances[msg.sender] = currentBalance - amount;
+     }
+ 

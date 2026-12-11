@@ -1,0 +1,21 @@
+--- a/test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol
++++ b/test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol
+@@ -75,14 +75,14 @@
+         uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
+         daysElapsedStored = daysElapsed;
+         rewardAccumulator += RATE * daysElapsed;
+-        // @> VULN: the clock jumps to now even when the division dropped a partial day
+-        this.commitClock(block.timestamp);
+-        // FIX: rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed
++        // FIX: advance the clock only by the whole days just paid; the partial day stays in the gap
++        this.commitClock(rewardLastUpdateTime + SECONDS_IN_A_DAY * daysElapsed);
++        // DIA's shipped fix: rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed
+     }
+ 
+     function commitClock(uint256 nextClock) external {
+         require(msg.sender == address(this), "self");
+-        // @> VULN: the clock jumps to now even when the division dropped a partial day
++        // stores the clock computed by _updateRewardAccumulator (last update + whole days paid)
+         rewardLastUpdateTime = nextClock;
+     }
+ 

@@ -82,6 +82,63 @@ sequenceDiagram
 
 Honest voters lose their Kitten rebase; non-Kitten incentives are permanently stuck; ve balances are unfairly inflated for early claimers.
 
+## Fix
+
+**Accept only Kitten in RebaseReward.incentivize.** `incentivize` gets the same check
+`notifyRewardAmount` already has, `require(token == address(kitten), "only kitten")`. That is the
+only code change (plus its doc comment): the storage layout, the interface and the payout loop in
+`getRewardForTokenId` are as before. This is the behaviour KittenSwap's deployed `RebaseReward`
+has: a non-Kitten `incentivize` reverts with `NotKitten()`.
+
+```diff
+-    /// @dev Anyone can incentivize with ANY token — not overridden in RebaseReward.
+-    ///      Real code also checks a whitelist; for the bug any non-Kitten token suffices.
++    /// @dev Anyone can incentivize, but only with Kitten — overridden like notifyRewardAmount,
++    ///      because _getReward pays every reward out as Kitten through deposit_for.
+     function incentivize(address token, uint256 amount) external {
++        require(token == address(kitten), "only kitten");
+         require(amount > 0, "zero");
+         _addReward(token);
+         MockERC20(token).transferFrom(msg.sender, address(this), amount);
+```
+
+**Why it stops the exploit.** The double payout needs a non-Kitten reward entry: user1's 0.5e18
+share of the 1e18 OTHER incentive was paid out through `deposit_for` as Kitten, on top of their
+0.5e18 Kitten share. With the fix, `incentivize(OTHER, 1e18)` reverts with `only kitten`, so no OTHER
+entry exists and every reward that `deposit_for` pays out really is Kitten. The run reverts and
+nothing is locked. Building the same state step by step on the patched code (the OTHER incentive
+refused, 1e18 Kitten notified), each equal voter gets 0.5e18 Kitten locked and `RebaseReward` is
+left with 0 Kitten and 0 OTHER.
+
+**Provenance.** Pashov's first recommendation: override `incentivize()` in `RebaseReward` to allow
+only Kitten (the alternative was to pay each token out in its own token). The report names a fixes
+review commit (`Kittenswap/contracts` `83798b6`), but that repository is not public, and the
+deployed implementation (`0xdcb9…0214` on HyperEVM, behind the
+[RebaseReward proxy](https://hyperevmscan.io/address/0xDd002E8DF80ccB7A8964BFef6e15ee36D414fC36)
+that `Voter.rebaseReward()` returns) is not verified. Calling `incentivize` on the live proxy
+shows what shipped: WHYPE reverts with `NotKitten()` before any transfer, Kitten passes the check
+and reaches `transferFrom`. The patch writes that check in the PoC's own
+`require(..., "only kitten")` style.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol](patch/src/test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol);
+[test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling_patch.sol](test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_rebaseRewardBrokenRewards` (control, original code) | PASS: tokenId 1 locks all 1e18 Kitten, tokenId 2 gets 0, 1e18 OTHER stuck in `RebaseReward` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `only kitten`; nothing locked, no OTHER in `RebaseReward`; the same state built step by step pays 0.5e18 Kitten to each voter |
+| `test_patched_kittenIncentivesStillPaidProRata` (functionality) | PASS: a 2e18 Kitten incentive plus 2e18 notified Kitten are paid 1e18 / 3e18 to 1:3 voters, nothing left behind |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new check in `incentivize`, where
+the OTHER incentive reverts.
+
 ## Sources
 
 - [AuditVault #58065](https://github.com/Auditware/AuditVault/blob/main/findings/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.md)

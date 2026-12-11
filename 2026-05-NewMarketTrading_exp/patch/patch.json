@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the payload's delegate to be the caller",
+  "summary": "`_processPayload()` now requires `_getDelegate() == delegate`, the same caller-to-delegate binding the same-chain path uses. A caller can no longer name someone else's delegate in a forged payload, so the express call reverts before any action runs on the Safe.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/newmarkettrading-rekt",
+    "note": "No fix commit, patched redeploy or official post-mortem from New Market Trading was found (rekt.news, QuillAudits and Halborn analyses; NMT's response was a bounty offer). rekt.news and QuillAudits name the missing check as require(msg.sender == delegate). The code fix is ours: it adds that check in _processPayload(), written as _getDelegate() == delegate so a delegate acting through the module's own DelegateBundler (signature-verified currentDelegate) still passes, exactly as on the same-chain path. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "chainId": 1,
+      "contractName": "SquidRouterModule",
+      "files": [
+        "contracts/modules/SquidRouterModule.sol"
+      ]
+    }
+  ],
+  "test": "test/NewMarketTrading_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller is not the delegate",
+    "label": "Reverts with \"caller is not the delegate\": no approval or swap runs, the Safe keeps its 5,805.95 USDC"
+  },
+  "fix": {
+    "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+    "file": "contracts/modules/SquidRouterModule.sol",
+    "line": 171,
+    "title": "Fix: the caller must be the delegate it names",
+    "text": "After decoding the payload, `_processPayload()` now checks `_getDelegate() == delegate`. The caller is the attacker EOA, not the real NMT delegate `0x0f7aAa84…` named in the payload, so the call reverts with \"caller is not the delegate\" before the approve and swap actions run. The Safe keeps its 5,805.95 USDC."
+  },
+  "story": [
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "@axelar-network/axelar-gmp-sdk-solidity/contracts/express/AxelarExpressExecutableWithToken.sol",
+      "line": 111,
+      "title": "Same attack: the permissionless express call",
+      "text": "The attacker calls `expressExecuteWithToken()` exactly as before: amount 0, symbol \"WETH\", a fresh commandId. The express path itself is unchanged and still validates nothing with the gateway."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 152,
+      "title": "The source string still passes",
+      "text": "`require(srcAddress == squidRouter)` passes as before: the attacker passes the public Squid router address as a string. This check was never authentication, and the fix does not rely on it."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 164,
+      "title": "The payload still names the victim Safe and a real delegate",
+      "text": "`_processPayload()` decodes the victim Safe and the real NMT delegate `0x0f7aAa84…` (APPROVE + SWAP permission) from the attacker's payload, as in the vulnerable run."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 171,
+      "title": "Fix: the caller is not that delegate",
+      "text": "`_getDelegate()` returns the caller, the attacker EOA `0x9BDC…5b91`, which is not the delegate named in the payload. The require reverts with \"caller is not the delegate\": no USDC approval, no Permit2 approval, no swap. The Safe keeps its 5,805.95 USDC."
+    }
+  ]
+}

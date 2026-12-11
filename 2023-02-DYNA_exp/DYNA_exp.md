@@ -420,6 +420,71 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Settle accrued interest and restart the clock on every top-up deposit.** When an existing
+staker deposits again, `StakingDYNA.deposit()` now first books the interest earned so far into
+`pendingReward` (using the contract's own `getInterest()`) and sets `lastProcessAt` to now, and
+only then adds the top-up to `principal`. This is remediation item 1 above and nothing more: no
+storage layout change, no interface change, no new state; first deposits and `redeem()` are
+unchanged.
+
+```diff
+         } else {
++            stakeDetail.pendingReward = getInterest(msg.sender);
++            stakeDetail.lastProcessAt = block.timestamp;
+             stakeDetail.principal = stakeDetail.principal.add(_stakeAmount);
+         }
+```
+
+**Why it stops the exploit.** The attack deposits the ~62.6M flash-loaned DYNA into 200 positions
+that were opened a week earlier and redeems it in the same block, collecting a week of 32% APR
+on money it held for one transaction. With the fix, each top-up restarts its position's clock, so
+the same-block `redeem()` pays back the principal plus only the interest the 5 DYNA seed really
+earned (about 0.03 DYNA per position). The loop produces no surplus, so the helper cannot pay the
+pair back the borrowed amount plus the PoC's ~11% margin: the repayment transfer reverts with
+`BEP20: transfer amount exceeds balance`, the flash swap unwinds, `StakingDYNA` keeps all of its
+225,353,968 DYNA and the attacker gets no WBNB. The day-reset sell cap (item 4) is left as it is:
+without fabricated DYNA there is nothing to dump.
+
+**Provenance.** The PoC's cited analyses
+([BlockSec](https://twitter.com/BlockSecTeam/status/1628319536117153794),
+[Beosin](https://twitter.com/BeosinAlert/status/1628301635834486784)) name `StakingDYNA`'s
+interest accounting as the cause; their threads could not be read from this environment, and no
+fix commit or patched redeploy of `StakingDYNA` was found (the DeFiHackLabs entry only links the
+two threads). The patch is ours: the standard settle-then-update pattern, built from the
+contract's own `getInterest()` and `pendingReward`. Note that the Playground's vulnerability
+marker points at the DYNA token's sell-cap reset (`contracts/Dynamic.sol`); that reset only lets
+the proceeds be sold, the DYNA itself is fabricated by `StakingDYNA`, which is what this patch
+fixes.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/staking/StakingDYNA.sol](patch/src/contracts/staking/StakingDYNA.sol)) is
+compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces the
+deployed bytecode) and etched over the live `StakingDYNA` at the fork block
+([patch/runtime/](patch/runtime/0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9.hex)).
+[test/DYNA_patch.sol](test/DYNA_patch.sol) runs the attack from `test/DYNA_exp.sol` against both
+versions (its 200 staking proxies are deployed with CREATE2, because `anvil_state.json` already
+holds code at their plain CREATE addresses):
+
+```bash
+_shared/run_poc.sh 2023-02-DYNA_exp --match-path test/DYNA_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_stakingPoolDrained` (control, original code) | PASS: `StakingDYNA` loses 150,298,222.24 DYNA; attacker ends with 65.440735110133004365 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the flash swap reverts with `BEP20: transfer amount exceeds balance`; `StakingDYNA` (225,353,968.13 DYNA) and the pair's DYNA/WBNB unchanged; attacker 0 WBNB |
+| `test_patched_topUpEarnsOnlyFromDepositTime` (functionality) | PASS: a 1,000,000 DYNA top-up redeemed in the same block pays only the 5 DYNA seed's 7-day interest, 0.030684931506849315 DYNA |
+| `test_patched_stakingStillPaysInterest` (functionality) | PASS: 1,000 DYNA for 40 days plus a 2,000 DYNA top-up for the last 10 days pays exactly 52.602739726027397260 DYNA (each tranche times its own time) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `StakingDYNA`. "Go to the fix" jumps to the first flash-loaned
+top-up, where `deposit()` settles the interest and restarts the clock; the walkthrough follows the
+attack to the reverted repayment.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness (the fork is served from the bundled

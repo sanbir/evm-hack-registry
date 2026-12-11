@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check maxSigners against the live valid-signer count in claimSigner",
+  "summary": "claimSigner() now counts the safe owners that wear the signer hat instead of reading the cached `signerCount`, as Hats shipped in hats-zodiac. With two valid signers already on the safe, the extra claim reverts `MaxSignersReached`, so a third valid signer is never swapped in and the guard's reconcile keeps working.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Hats-Protocol/hats-zodiac/commit/a29582c",
+    "note": "The auditors recommended calling reconcileSignerCount() at the start of claimSigner(). Hats instead stopped trusting the cached count (PR #5, commit a29582c 'replace static signerCount with validSignerCount()'): claimSigner() reads `_countValidSigners(safe.getOwners())`. The patch applies only that claimSigner change; the PR's wider refactor (dropping the signerCount variable, blocking owner changes from signer txs) is left out to keep the storage layout and the rest of the reduction unchanged. The owners array is not hoisted as in the commit, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol",
+      "patched": "patch/src/test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur.sol"
+    }
+  ],
+  "test": "test/10280-h-8-hatssignergate-multihatssignergate-more-than-maxsignatur_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MaxSignersReached",
+    "maxProfitWei": "0",
+    "label": "Reverts with MaxSignersReached: no third signer is added, so nothing is left stuck in the safe"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 170,
+    "title": "Fix: the claim is checked against the live count and reverts",
+    "text": "claimSigner() counted the owners that wear the signer hat: A and B, so 2. That equals maxSigners, so it reverts MaxSignersReached before swapping anyone in. The stale cached signerCount of 1 no longer matters. The revert unwinds the whole run, so the safe never ends up with more valid signers than the guard allows."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 385,
+      "title": "Same attack: the safe is funded with 1,000 tokens",
+      "text": "run() starts exactly as before. The safe receives the 1,000 that the original run left stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 369,
+      "title": "The signers add an owner who wears no hat",
+      "text": "A and B sign addOwnerWithThreshold(C). Valid signers stay at 2, the max, so the guard's reconcile lets it through, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 374,
+      "title": "A drops the hat and reconcile caches 1",
+      "text": "reconcileSignerCount stores signerCount = 1. A then wears the hat again, so the live count is back to 2 while the cache still says 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 390,
+      "title": "A new wearer calls claimSigner",
+      "text": "On the original gate this claim read the cached 1 and swapped the wearer in for C."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 166,
+      "occurrence": 4,
+      "title": "claimSigner counts the live valid signers",
+      "text": "The patched line walks the safe's owners C, A, B and counts the hat wearers: 2. The cached signerCount (1) is no longer read."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 170,
+      "title": "Fix: 2 >= maxSigners 2, the claim reverts",
+      "text": "MaxSignersReached. No third valid signer is swapped in and the whole run is rolled back. The safe never holds more valid signers than maxSigners, so the guard's reconcile, and every later payout, keeps working."
+    }
+  ]
+}

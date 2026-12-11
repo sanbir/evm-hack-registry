@@ -1,0 +1,15 @@
+--- a/test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol
++++ b/test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol
+@@ -50,9 +50,9 @@
+     }
+ 
+     function withdraw(uint256 shortfall) external returns (uint256 withdrawn) {
+-        (StrategyKind kind,) = registry.strategies(priority);
+-        // @> VULN: active is ignored; deleted PairAsset entries can also
+-        // become SingleAsset and still reach the external withdrawal call.
++        (StrategyKind kind, bool active) = registry.strategies(priority);
++        // FIX: a removed (inactive) strategy is skipped: withdraw 0 and let the queue move on.
++        if (!active) return 0;
+         if (kind == StrategyKind.SingleAsset) {
+             withdrawn = SingleAssetStrategy(priority).withdraw(shortfall);
+         }

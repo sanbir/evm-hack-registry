@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Put a reentrancy guard on stake()",
+  "summary": "`stake()` now carries an OpenZeppelin-style `nonReentrant` guard, the fix Zero shipped. The receipt mint still calls `onERC721Received`, but a `stake()` re-entered from that callback reverts with `ReentrancyGuardReentrantCall()`, so the stale reward window can no longer be credited more than once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/zer0-os/zModules/commit/0a9a94bb49ec54fce5e6bd8859be3f981fbbac4a",
+    "note": "Quantstamp recommended either a reentrancy guard on stake()/unstake() or writing lastUpdatedTimestamp before any external call. Zero's fix (zModules 0a9a94b, 'ZS-1 remove reentrancy for stake() and unstake()') made StakingBase inherit OpenZeppelin 5.0.2 ReentrancyGuard and added nonReentrant to stake() and unstake() of StakingERC20 and StakingERC721. The PoC's StakingERC721 has no unstake() and no OpenZeppelin dependency, so the patch inlines the same guard (same error, same 1/2 status values) and applies it to stake() only; the guard's status slot is appended after the existing state."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol",
+      "patched": "patch/src/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol"
+    }
+  ],
+  "test": "test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuardReentrantCall()",
+    "label": "Reverts with ReentrancyGuardReentrantCall() at the first re-entered stake(0): no RWD is claimed, the reward pool keeps all 1,000,000 RWD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 122,
+    "occurrence": 8,
+    "title": "Fix: the re-entered stake() reverts",
+    "text": "The receiver's onERC721Received calls stake(0) again while the outer stake(0) is still inside _safeMint. The guard's status is ENTERED, so the call reverts with ReentrancyGuardReentrantCall() before _checkRewards can credit the stale 1000-second window a second time. The revert unwinds the callback, the mint and the outer stake, and run() reverts as a whole."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "Same attack: re-stake 0 with reentry armed",
+      "text": "run() starts exactly as before: the reward pool holds 1,000,000 RWD, the attacker's receiver has staked 1 token and 1000 seconds have passed. exploitStake() arms the reentry and calls stake(0)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 122,
+      "occurrence": 5,
+      "title": "The outer stake(0) takes the guard",
+      "text": "nonReentrant finds the status free, sets it to ENTERED and runs stake(). The status stays ENTERED until stake() returns."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "occurrence": 6,
+      "title": "The 1000-second window is credited once",
+      "text": "_checkRewards credits the honest 1000 RWD for the elapsed window. lastUpdatedTimestamp is still written only at the end of stake(); the fix does not change that order."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 132,
+      "occurrence": 13,
+      "title": "The receipt mint calls the attacker's receiver",
+      "text": "_safeMint calls onERC721Received on the attacker's contract, which calls stake(0) again to have the same stale window credited a second time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 122,
+      "occurrence": 8,
+      "title": "Fix: the re-entered stake() reverts",
+      "text": "The status is still ENTERED, so the re-entered stake(0) reverts with ReentrancyGuardReentrantCall() before reaching _checkRewards. The revert unwinds the callback, the mint and the outer stake: no RWD is claimed and the pool keeps all 1,000,000 RWD."
+    }
+  ]
+}

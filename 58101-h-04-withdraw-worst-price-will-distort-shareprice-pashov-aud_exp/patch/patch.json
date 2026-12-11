@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-price last.sharePrice from assets and supply after every withdraw",
+  "summary": "After the payout, `withdraw` now sets `last.sharePrice` to `totalAssets / totalSupply`. The value a worst-price withdraw leaves in the vault is then reflected in the price used for the open claims, so `sharePrice()` reads the fair 135 instead of 140 and the next 378,000-unit deposit mints 2,800 shares, not 2,700.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Astrolab-security-review.md",
+    "note": "Pashov H-04 recommends updating last.sharePrice after deposit()/withdraw(). Astrolab shipped commit ff0cb21 (https://github.com/AstrolabDAO/strats/commit/ff0cb218869dfbcc44572a1d01217e68ae5342ba), which sets last.sharePrice = (last.sharePrice * (newSupply + _shares) - _shares * price) / newSupply with newSupply = totalAccountedSupply(). That divides a value that still includes the open claims by a supply that excludes them; on this PoC's numbers it sets last.sharePrice to 140 and sharePrice() to 133 (840,000 - 2,000*140 = 800,000 over 6,000 shares), so the next deposit would be over-minted 2,842 shares instead of the fair 2,800 (hand computation, not run). The patch keeps the shipped fix's intent and placement (recompute last.sharePrice after the transfer, guarded against an empty vault) and uses assets/supply, the PoC's own fair-price formula, which is the fixed point of sharePrice() whatever the open claims are. The unused fairUpdate flag stays in storage so the layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol",
+      "patched": "patch/src/test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol"
+    }
+  ],
+  "test": "test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "distorted price",
+    "label": "Reverts with distorted price: the patched vault reads the fair 135, mints the next depositor 2,800 shares, and the run's check for the distorted 140 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 174,
+    "title": "Fix: last.sharePrice is re-priced after the payout",
+    "text": "After Alice is paid 120,000 units at her request price 60, withdraw sets last.sharePrice to totalAssets / totalSupply = 1,080,000 / 8,000 = 135. Bob's open claim is now valued at 135, not at the stale 120."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "Same run: yield doubles the vault assets",
+      "text": "Assets go from 600,000 to 1,200,000 units. syncPrice then stores last.sharePrice = 120, the report's price of 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 159,
+      "title": "The payout still uses the worst request price (unchanged)",
+      "text": "min(120, 60) is 60. The fix leaves the worst-price rule alone: Alice still receives 2,000 * 60 = 120,000 units."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 170,
+      "title": "120,000 units leave the vault",
+      "text": "Assets fall to 1,080,000 and supply to 8,000. Bob's 2,000 shares are still claimable."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 174,
+      "title": "Fix: last.sharePrice becomes 135",
+      "text": "last.sharePrice = 1,080,000 / 8,000 = 135. In the vulnerable run it stayed at the pre-payout 120."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "The next share price reads 135, not 140",
+      "text": "totalAccountedAssets subtracts Bob's 2,000 shares at 135: (1,080,000 - 270,000) / 6,000 = 135, the fair price."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 178,
+      "title": "The next depositor is minted 2,800 shares",
+      "text": "convertToShares(378,000) at price 135 returns 2,800, the fair mint. The vulnerable vault minted 2,700."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The distorted price never appears",
+      "text": "run() requires the vault to have read the distorted 140. It read 135, so require(distortedPrice == 140) reverts with distorted price and the whole run is rolled back."
+    }
+  ]
+}

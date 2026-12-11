@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move the LP position's fee record to the new owner unchanged on transfer",
+  "summary": "`afterUpdate` no longer rewrites `lpTokenDepositValue`, `blockTimestampDeposit` and `upliftFeeBps` when the LP NFT changes hands; the recipient inherits the original deposit record. The uplift from the 100 deposit to the 1000 pool is still charged on removal, so Alice is paid 820, not 999.5.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.md",
+    "note": "The finding's Recommended Mitigation: drop the lpTokenDepositValueNow computation and the three assignments in afterUpdate, keeping the original deposit data after the NFT transfer. QuantAMM's post-audit branch (QuantAMM-V1 uplift-only-corrections, commits 9d62582 'M-13 retain original fee level on transfer' and b698ec0 'M-04 restrict transfer to sell') stopped resetting upliftFeeBps and blocked self-transfers, but still resets lpTokenDepositValue on transfer, so it does not stop a transfer to a second address as in this PoC. The patch therefore follows the recommendation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol",
+      "patched": "patch/src/test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol"
+    }
+  ],
+  "test": "test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee evaded",
+    "label": "Reverts with \"fee evaded\": Alice's removal pays the fair 820, not 999.5, and the whole run rolls back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 80,
+    "title": "Fix: the deposit record moves to Alice unchanged",
+    "text": "afterUpdate reads Bob's row here and hands it to Alice as it is (feeOf[_to] = row, two lines down). lpTokenDepositValue stays at the original 100, not the pool's current 1000, and the deposit block and fee bps are kept too. The 900 uplift since the deposit is still in the fee base."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same attack: the fair withdrawal is 820",
+      "text": "Deposit value 100 against a pool value of 1000. The uplift is 900 and 20% of it is 180, so the LP should receive 820."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Bob transfers the LP NFT to Alice",
+      "text": "As before, the transfer runs the hook's afterUpdate."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "title": "The NFT tells the hook about the new owner",
+      "text": "ownerOf is already Alice. afterUpdate receives the old owner, the new owner, and token id 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "Fix: the deposit record moves unchanged",
+      "text": "Bob's row is read and copied to Alice unchanged: lpTokenDepositValue stays 100. Nothing re-samples the pool at the transfer."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "The quote still charges the uplift fee",
+      "text": "quote(100) charges 20% of the 900 uplift: 180. Alice is paid 820, not 999.5."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The exploit's check reverts: no fee was evaded",
+      "text": "require(paid == 999.5 ether, \"fee evaded\") fails because paid is 820. The run rolls back and the hook keeps its 1000."
+    }
+  ]
+}

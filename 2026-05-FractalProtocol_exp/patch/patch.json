@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to mint USDF until the token price is caught up to today",
+  "summary": "`deposit()` now requires `currentPeriod` to equal today's day after its `_compute()`. Because `_compute()` advances at most 30 days per call, a vault that is further behind can no longer mint USDF at a price that a later `compute()` in the same transaction raises again.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2058619391776878967",
+    "note": "No Fractal post-mortem, fix commit or patched redeploy was found (searched for a post-mortem, the DeFiHackLabs entry and Zellic's Fractal reports; Zellic's related Vault.sol finding 'An attacker may claim risk-free rewards without risking their staked capital' is listed as acknowledged, not fixed). The fix removes the root cause named in the write-up: minting at a price that is not caught up. It keeps the 30-day gas bound of _compute(), the storage layout and the interface; a deposit on a vault that is more than 30 days behind needs a prior compute() call."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x038c8535269e4adc083ba90388f15788174d7da7",
+      "chainId": 42161,
+      "contractName": "Vault",
+      "files": ["Vault.sol"]
+    }
+  ],
+  "test": "test/FractalProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Token price not up to date",
+    "label": "Reverts with \"Token price not up to date\": no USDF is minted at the stale price and the vault keeps its 14,778.31 USDC.e"
+  },
+  "fix": {
+    "contract": "0x038c8535269e4adc083ba90388f15788174d7da7",
+    "file": "Vault.sol",
+    "line": 1000,
+    "title": "Fix: no minting at a price that is not caught up",
+    "text": "The deposit's own _compute() moved the vault from day 1159 to day 1189 only (30-day cap), while today is day 1237. The new check compares currentPeriod with today's day and reverts, so USDF is never minted at the stale 1.256957 price. The revert unwinds the deposit and every flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same attack: stack the flash loans",
+      "text": "The exploit borrows from Aave, then Balancer, then six Uniswap-V3/Algebra pools, exactly as in the vulnerable run, to hold about 1,403,259.56 USDC.e."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Deposit at the stale price",
+      "text": "_drainFractalVault() deposits 1,403,259.56 USDC.e. The vault's stored day is 1159; today is day 1237, a 78-day backlog of price growth."
+    },
+    {
+      "contract": "0x038c8535269e4adc083ba90388f15788174d7da7",
+      "file": "Vault.sol",
+      "line": 997,
+      "title": "deposit() catches up only 30 days (unchanged)",
+      "text": "_compute() still stops after 30 days, so currentPeriod moves from 1159 to 1189 and the stored price is still below today's."
+    },
+    {
+      "contract": "0x038c8535269e4adc083ba90388f15788174d7da7",
+      "file": "Vault.sol",
+      "line": 1000,
+      "title": "Fix: the deposit reverts",
+      "text": "currentPeriod (1189) is not today's day (1237), so deposit() reverts with \"Token price not up to date\" before any USDF is minted. The attacker never gets to compute() the price up and redeem; the whole transaction, flash loans included, is rolled back."
+    }
+  ]
+}

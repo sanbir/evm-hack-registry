@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check solvency after the collateral leaves MasterPlatypus, not before",
+  "summary": "`emergencyWithdraw()` now runs the `PlatypusTreasure.isSolvent` check after it has transferred the LP out and zeroed `user.amount`, instead of before. The check then sees the position without its collateral, so a borrower with open USP debt can no longer pull the LP that backs it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://snowtrace.io/address/0x6f6fcbcc00f9afbd2c266631087798740c685c3b#code",
+    "note": "Platypus redeployed MasterPlatypusV4 after the incident; the verified new implementation 0x6f6fcbcc… (now behind the MasterPlatypus proxy 0xfF6934…) moves the isSolvent block from the top of emergencyWithdraw() to after the LP transfer and the user.amount reset. That move is applied verbatim to the verified vulnerable implementation 0xc007f27b…. Omniscia's post-mortem (https://medium.com/@omniscia.io/platypus-finance-incident-post-mortem-7b71a0a47a5e) names the same ordering bug. The redeploy (created at block 26,506,300, after the attack) also added `whenNotPaused` to emergencyWithdraw() and dropped the non-zero check in setPlatypusTreasure(); neither is part of this bug and both are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc007f27b757a782c833c568f5851ae1dfe0e6ec7",
+      "chainId": 43114,
+      "contractName": "MasterPlatypusV4",
+      "files": [
+        "contracts/MasterPlatypusV4.sol"
+      ]
+    }
+  ],
+  "test": "test/Platypus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "remaining amount exceeds collateral factor",
+    "label": "Reverts with 'remaining amount exceeds collateral factor': the 41.79M USP borrow is rolled back, no stablecoins leave the Pool"
+  },
+  "fix": {
+    "contract": "0xc007f27b757a782c833c568f5851ae1dfe0e6ec7",
+    "file": "contracts/MasterPlatypusV4.sol",
+    "line": 600,
+    "title": "Fix: the solvency check sees the position without its collateral",
+    "text": "emergencyWithdraw() now asks PlatypusTreasure.isSolvent only after it has sent the LP out and set user.amount to 0. Treasure reads the collateral live from MasterPlatypus, so it now values the position at 0 LP against 41,794,533 USP of debt, isSolvent returns false and the require reverts. The revert unwinds the withdrawal, the borrow and the whole flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: flash-loan 44,000,000 USDC",
+      "text": "run() opens the same Aave v3 flashLoanSimple for 44M USDC. Everything below happens inside the callback, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Stake the LP as Treasure collateral",
+      "text": "The 44M USDC is deposited into the Pool for 44,000,100 LP-USDC, which is staked in MasterPlatypus pool 4. Treasure reads this stake as the attacker's collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Borrow 41,794,533 USP, as before",
+      "text": "borrow() is unchanged by the fix: with the LP staked the position is solvent, so Treasure mints the full 41,794,533 USP borrow limit."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Try to pull the collateral with emergencyWithdraw",
+      "text": "The attacker calls emergencyWithdraw(4). In the vulnerable implementation the solvency check ran first, while the LP was still staked, so it passed."
+    },
+    {
+      "contract": "0xc007f27b757a782c833c568f5851ae1dfe0e6ec7",
+      "file": "contracts/MasterPlatypusV4.sol",
+      "line": 589,
+      "title": "The LP is sent back before any check",
+      "text": "The patched function first transfers the 44,000,100 LP-USDC back to the attacker and then sets user.amount, user.factor and user.rewardDebt to 0. Only then does it ask Treasure, so MasterPlatypus now reports no collateral for the attacker."
+    },
+    {
+      "contract": "0xbcd6796177ab8071f6a9ba2c3e2e0301ee91bef5",
+      "file": "contracts/lending/PlatypusTreasure.sol",
+      "line": 1085,
+      "title": "Treasure compares the debt with the borrow limit of an empty position",
+      "text": "_isSolvent() reads the collateral live from MasterPlatypus (0 LP), so the borrow limit is 0 against 41,794,533 USP of debt: solvent = false."
+    },
+    {
+      "contract": "0xc007f27b757a782c833c568f5851ae1dfe0e6ec7",
+      "file": "contracts/MasterPlatypusV4.sol",
+      "line": 600,
+      "title": "Fix: the require reverts",
+      "text": "require(isSolvent, ...) fails with 'remaining amount exceeds collateral factor'. The revert rolls back the LP transfer, the borrow and the flash loan: no USP is minted and no stablecoins leave the Pool."
+    }
+  ]
+}

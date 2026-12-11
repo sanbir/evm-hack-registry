@@ -1,0 +1,20 @@
+--- a/test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol
++++ b/test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol
+@@ -126,13 +126,13 @@
+         liquidatable[id] = v;
+     }
+ 
+-    // @> VULN: liquidate() moves the FULL collateral balance to `to` via
+-    // `vault.move()` but never touches `idToBlockOfLastDeposit[to]` --
+-    // the receiving note's flash-loan guard marker is left exactly as it
+-    // was before this block, even though it just received fresh collateral.
++    // FIX (DYAD commit 39c8994): liquidate() credits `to` with collateral via
++    // `vault.move()`, so it now marks `to` like a deposit -- the receiving
++    // note cannot be withdrawn from in the same block either.
+     function liquidate(uint256 id, uint256 to) external {
+         require(liquidatable[id], "not liquidatable");
+         uint256 collateral = vault.balanceOf(id);
++        idToBlockOfLastDeposit[to] = block.number; // FIX: `move` acts like a deposit
+         vault.move(id, to, collateral);
+         liquidatable[id] = false;
+     }

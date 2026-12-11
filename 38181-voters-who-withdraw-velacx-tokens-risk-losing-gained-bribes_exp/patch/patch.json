@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep a burned token's bribes claimable by its last owner",
+  "summary": "`withdraw()` now records the token's owner in `formerOwner[tokenId]` before setting it to `address(0)`, and the bribe claim gate accepts that account for a burned token (never `address(0)`). Bribes earned before the `reset` -> `startCooldown` -> `withdraw` exit sequence are no longer frozen: the voter can still claim them.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/31293-sc-high-voters-who-withdraw-velacx-tokens-risk-losing-g...",
+    "note": "The finding (Immunefi Alchemix Boost #31293, xBentley) has no Recommended Mitigation and the published report records no protocol response. Alchemix shipped no fix: alchemix-v2-dao main ends at the audited commit f1007439 (2024-04-29), whose VotingEscrow.withdraw() still claims only ALCX and FLUX before _burn. The companion report with the same root cause (#31258) lists three options: block withdraw while bribes are unclaimed, force-claim bribes in withdraw, or change the claimBribes ownership check. The first two need withdraw() to know which Bribe contracts the token earned from; after reset() (which deletes poolVote[tokenId] in Alchemix, and clears the vote in this model) nothing records that, and the reduced VotingEscrow has no link to the Bribe. The patch takes the third option, the same fix applied to the companion finding 38175: the ownership check is kept for live tokens and only the burned-token case is added, for the recorded last owner. It records idToOwner[tokenId] rather than msg.sender because in Alchemix withdraw() may be called by an approved operator and pays the owner. The gate also rejects caller == address(0): in the reduced model the caller is a parameter and a burned token's idToOwner is address(0)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38181-voters-who-withdraw-velacx-tokens-risk-losing-gained-bribes.sol",
+      "patched": "patch/src/test/38181-voters-who-withdraw-velacx-tokens-risk-losing-gained-bribes.sol"
+    }
+  ],
+  "test": "test/38181-voters-who-withdraw-velacx-tokens-risk-losing-gained-bribes_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: bribe claim should revert after the withdraw sequence burns the token",
+    "label": "Reverts with the PoC's own check: the bribe claim after the exit sequence succeeds, the voter receives the 100,000 BAL and nothing is frozen"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 105,
+    "title": "Fix: the claim gate accepts the token's last owner",
+    "text": "The token is burned, so isApprovedOrOwner(voter, 1) is false, as before. The gate now also accepts formerOwner(1), which withdraw() set to the voter just before the burn. The check passes, earned[1] is zeroed and the 100,000 BAL is transferred to the voter instead of staying frozen in the Bribe."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: the voter owns the token and has an earned bribe",
+      "text": "run() starts as before. The voter's veALCX position (tokenId 1) has earned 100,000 BAL in the Bribe contract and the voter still owns the token."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The voter runs the documented exit sequence",
+      "text": "reset(1), startCooldown(1), then withdraw(1), without claiming the bribe first, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 75,
+      "title": "withdraw() records the token's last owner",
+      "text": "New: formerOwner[1] = the voter. This is the only extra state; it is written once, at the burn."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 76,
+      "title": "The token is burned (unchanged)",
+      "text": "idToOwner[1] = address(0) as before. The voter is no longer the owner, and isApprovedOrOwner(voter, 1) is false."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The voter claims the bribe after the burn",
+      "text": "The run calls Bribe.getRewardForOwner(1, voter), the call that reverted forever on the vulnerable code."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 105,
+      "title": "Fix: the gate accepts the last owner",
+      "text": "isApprovedOrOwner(voter, 1) is false, but formerOwner(1) is the voter, so the check passes. earned[1] goes to 0 and the 100,000 BAL is transferred to the voter."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The freeze never happens",
+      "text": "The run requires the claim to fail. It succeeded, so require(!ok) reverts with \"harm not demonstrated\" and the whole run is rolled back. No BAL is stuck in the Bribe."
+    }
+  ]
+}

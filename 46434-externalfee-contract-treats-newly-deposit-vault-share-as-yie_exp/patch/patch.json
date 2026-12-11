@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the deposited shares only after the fee snapshot",
+  "summary": "`depositShares()` no longer receives the shares before the fee logic runs. `_fees_deposited()` reads the strategy's balance first and only then pulls the user's shares (`_connector_deposit`), so the snapshot holds no deposit and the fee is charged on real yield only.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Balmy-protocol/earn-periphery/pull/133",
+    "note": "Cantina recommended not counting newly deposited vault shares as yield. Balmy changed the deposit flow so the strategy receives the tokens itself instead of being told about a transfer that already happened: earn-core PR 77 (https://github.com/Balmy-protocol/earn-core/pull/77) stops sending the user's tokens to the strategy, and earn-periphery PR 133 moves safeTransferFrom into ERC4626Connector._connector_deposit, which runs after ExternalFees has read the balance. The patch applies that order to the PoC's strategy: the pull moves out of depositShares() into a _connector_deposit() helper called after the snapshot (also on the zero-fee path). Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol",
+      "patched": "patch/src/test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie.sol"
+    }
+  ],
+  "test": "test/46434-externalfee-contract-treats-newly-deposit-vault-share-as-yie_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited",
+    "label": "Reverts with credited: the deposit is credited in full (100,000), no fee is taken, and the fee recipient gets 0 shares"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 88,
+    "title": "Fix: the shares are pulled after the fee snapshot",
+    "text": "_fees_deposited has already read the strategy's balance (0) and computed the fee (0) when it calls _connector_deposit, which pulls the 100,000 shares. The deposit never appears in the snapshot, so it is not priced as yield, and lastBalance becomes 0 + 100,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same run: the user deposits 100,000 vault shares",
+      "text": "run() approves the strategy and calls depositShares(100,000) as before. depositShares no longer transfers anything first; it goes straight to _fees_deposited."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "The snapshot is taken before the deposit arrives",
+      "text": "currentBalance = balanceOf(this) is 0: the user's shares are still in the user's wallet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 86,
+      "title": "No yield, no fee",
+      "text": "_calculateFees compares 0 with a zero baseline. There is no growth, so the performance fee is 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Fix: the shares are pulled now",
+      "text": "_connector_deposit transfers the 100,000 shares from the user to the strategy, after the fee was computed. Nothing is skimmed to the fee recipient."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "The user is credited 100,000",
+      "text": "credited = 100,000 - 0. The whole deposit is the user's position."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The 5% skim never happens",
+      "text": "The PoC requires a 95,000 credit. It got 100,000, so require(credited == 95_000 ether) reverts with credited and the run is rolled back: the fee recipient holds 0 shares."
+    }
+  ]
+}

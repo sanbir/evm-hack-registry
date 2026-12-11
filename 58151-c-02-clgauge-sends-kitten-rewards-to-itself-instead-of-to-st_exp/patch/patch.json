@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the claim to the recorded staker, not to the NFP's current owner",
+  "summary": "`_getReward` now sends the KITTEN to `staker[nfpTokenId]`, the address recorded when the NFP was staked, instead of `nfp.ownerOf(nfpTokenId)`, which after staking is the gauge itself. The claim is no longer a gauge-to-gauge self-transfer: the staker receives the full 1000 KITTEN and nothing is stranded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group (C-02) recommends paying the actual staker instead of deriving the recipient from NFP ownership, by passing the staker's address into _getReward. The report names a fixes-review commit (Kittenswap/contracts bb528db), but that repository is not public (GitHub 404), so the shipped code could not be checked. This PoC's gauge already records the depositor in staker[nfpTokenId] on stake, so the patch reads it at the line that resolved the recipient: one line changed, the same intent as the recommendation, line numbers, layout and interface unchanged. The recommendation's switch from approve-to-self + transferFrom to a plain _safeTransfer is not needed for this bug and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol",
+      "patched": "patch/src/test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol"
+    }
+  ],
+  "test": "test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "staker unexpectedly received reward",
+    "label": "Reverts with staker unexpectedly received reward: the claim paid the staker 1000 KITTEN, nothing is stranded and no loss is marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 174,
+    "title": "Fix: the recipient is the recorded staker",
+    "text": "_getReward reads the recipient from staker[nfpTokenId], set when the NFP was staked, instead of nfp.ownerOf(nfpTokenId), which is now the gauge. owner is the staker, so the 1000 KITTEN leave the gauge for the staker instead of going gauge to gauge."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 135,
+      "title": "Same run: the staker is recorded on deposit",
+      "text": "run() starts as before. stake() moves the NFP to the gauge and records the depositor in staker[nfpTokenId]; the fix relies on this record."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "title": "The claim updates accounting (unchanged)",
+      "text": "getReward() reaches _getReward, which reads the position's ticks and updates its reward bookkeeping before resolving the recipient, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 174,
+      "title": "Fix: the recipient is the recorded staker",
+      "text": "owner = staker[nfpTokenId]: the staker, not nfp.ownerOf(nfpTokenId), which after staking is the gauge itself."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 179,
+      "title": "The reward goes to the staker, so the run reverts",
+      "text": "The same approve + transferFrom now moves 1000 KITTEN from the gauge to the staker; nothing stays in the gauge. Back in run(), the check that the staker received nothing fails with staker unexpectedly received reward, the run is rolled back and no loss is marked to the sink."
+    }
+  ]
+}

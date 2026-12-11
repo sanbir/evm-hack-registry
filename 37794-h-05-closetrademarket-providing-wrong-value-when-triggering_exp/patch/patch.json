@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the close's notional to getLinkFee in collateral precision",
+  "summary": "`closeTradeMarket` now quotes the oracle fee on `(collateralAmount * leverage) / 1e3` and no longer divides by `PRECISION_DELTA` and `PRECISION` again. The 1000 USDC 10x close pays the node its 1e11 wei of LINK, so `settle` accepts the request and returns the margin.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review-February.md",
+    "note": "Pashov H-05 recommends passing (_trade.collateralAmount * _trade.leverage) / 1e3 to keep collateral precision. The report lists a fixes-review commit (7de3969) in GainsNetwork-org/gTrade-contracts, but that repository is not public, so the shipped diff could not be checked; the patch applies the recommendation to this PoC's model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol",
+      "patched": "patch/src/test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol"
+    }
+  ],
+  "test": "test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with \"paid\": the fee is 1e11 wei of LINK, settlement succeeds and no USDC stays in gTrade"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 91,
+    "title": "Fix: the position size keeps collateral precision",
+    "text": "positionSize is (collateralAmount * leverage) / 1e3 = 1e10, the 10000 USDC notional in 6-decimal units. getLinkFee of that size is 1e11 wei of LINK, the same as fairFee, and the LINK is sent to the oracle."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same attack: the fair fee is 1e11 wei of LINK",
+      "text": "run() starts as before. fairFee uses (collateral * leverage) / 1e3, the value the fee is supposed to be quoted on."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "1000 USDC of margin opens the trade",
+      "text": "openTrade pulls the 1000 USDC into the trading contract. Leverage is 10x, stored as 10000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 91,
+      "title": "Fix: the position size is 1e10, not 0",
+      "text": "closeTradeMarket stops after dividing by 1e3. The 10000 USDC notional stays in collateral precision instead of being divided by 1e12 and 1e10 down to 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "The oracle is paid 1e11 wei of LINK",
+      "text": "linkPaid is 1e11, so the LINK transfer to the oracle runs and the close is pending with a paid request."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Settlement returns the 1000 USDC",
+      "text": "settle sees linkPaid > 0, closes the position and transfers the full margin back to the trader."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The PoC's zero-fee checks revert",
+      "text": "run() ends with requires that assert the bug: fair == 1e11 passes, then paid == 0 fails because paid is 1e11, so the call reverts with \"paid\". The compiler maps that block of checks to this line. No USDC is left locked in gTrade."
+    }
+  ]
+}

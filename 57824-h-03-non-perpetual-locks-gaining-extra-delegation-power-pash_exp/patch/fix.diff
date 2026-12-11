@@ -1,0 +1,105 @@
+--- a/test/57824-h-03-non-perpetual-locks-gaining-extra-delegation-power-pash.sol
++++ b/test/57824-h-03-non-perpetual-locks-gaining-extra-delegation-power-pash.sol
+@@ -116,81 +116,8 @@
+         return _delegates[account];
+     }
+ 
+-    /// @notice Public entrypoint used by the exploit. Auth (owner/approval of
+-    ///         `_from`) is not the vulnerable concern and is omitted.
+-    function delegate(uint256 _from, uint256 _to) external {
+-        _delegate(_from, _to);
+-    }
+-
+-    // ── VERBATIM audited source (embedded finding snippet) ──
+-    function _delegate(uint256 _from, uint256 _to) internal {
+-        LockedBalance memory currentLock = locked[_from];
+-        require(currentLock.perpetuallyLocked == true, "Lock is not perpetual");
+-        // --- SNIPPED (faithfully reconstructed): resolve delegator / delegatee
+-        //     at the ADDRESS level and record the new address-level delegate ---
+-        address delegator = idToOwner[_from];
+-        address currentDelegate = delegates(delegator);
+-        address delegatee = idToOwner[_to];
+-        _delegates[delegator] = delegatee;
+-        emit DelegateChanged(delegator, currentDelegate, delegatee);
+-
+-        _moveAllDelegates(delegator, currentDelegate, delegatee);
+-    }
+-
+-    function _findWhatCheckpointToWrite(address account) internal view returns (uint32) {
+-        uint256 _timestamp = block.timestamp;
+-        uint32 _nCheckPoints = numCheckpoints[account];
+-        if (_nCheckPoints > 0 && checkpoints[account][_nCheckPoints - 1].timestamp == _timestamp) {
+-            return _nCheckPoints - 1;
+-        } else {
+-            return _nCheckPoints;
+-        }
+-    }
+-
+-    // ── VERBATIM audited source (embedded finding snippet) ──
+-    function _moveAllDelegates(address owner, address srcRep, address dstRep) internal {
+-        // You can only redelegate what you own
+-        if (srcRep != dstRep) {
+-            if (srcRep != address(0)) {
+-                uint32 srcRepNum = numCheckpoints[srcRep];
+-                uint256[] storage srcRepOld =
+-                    srcRepNum > 0 ? checkpoints[srcRep][srcRepNum - 1].tokenIds : checkpoints[srcRep][0].tokenIds;
+-                uint32 nextSrcRepNum = _findWhatCheckpointToWrite(srcRep);
+-                uint256[] storage srcRepNew = checkpoints[srcRep][nextSrcRepNum].tokenIds;
+-                // All the same except what owner owns
+-                for (uint256 i = 0; i < srcRepOld.length; i++) {
+-                    uint256 tId = srcRepOld[i];
+-                    if (idToOwner[tId] != owner) {
+-                        srcRepNew.push(tId);
+-                    }
+-                }
+-
+-                numCheckpoints[srcRep] = srcRepNum + 1;
+-            }
+-
+-            if (dstRep != address(0)) {
+-                uint32 dstRepNum = numCheckpoints[dstRep];
+-                uint256[] storage dstRepOld =
+-                    dstRepNum > 0 ? checkpoints[dstRep][dstRepNum - 1].tokenIds : checkpoints[dstRep][0].tokenIds;
+-                uint32 nextDstRepNum = _findWhatCheckpointToWrite(dstRep);
+-                uint256[] storage dstRepNew = checkpoints[dstRep][nextDstRepNum].tokenIds;
+-                uint256 ownerTokenCount = ownerToNFTokenCount[owner];
+-                require(dstRepOld.length + ownerTokenCount <= MAX_DELEGATES, "dstRep would have too many tokenIds");
+-                // All the same
+-                for (uint256 i = 0; i < dstRepOld.length; i++) {
+-                    uint256 tId = dstRepOld[i];
+-                    dstRepNew.push(tId);
+-                }
+-                // Plus all that's owned
+-                for (uint256 i = 0; i < ownerTokenCount; i++) {
+-                    uint256 tId = ownerToNFTokenIdList[owner][i]; // @> VULN: copies ALL owned locks (perpetual AND non-perpetual) into the delegatee, despite _delegate only gating the single `_from` lock on perpetuallyLocked
+-                    dstRepNew.push(tId);
+-                }
+-
+-                numCheckpoints[dstRep] = dstRepNum + 1;
+-            }
+-        }
+-    }
++    // FIX: delegation is removed: no `delegate()` entry point, no `_delegate` and no
++    // `_moveAllDelegates`, so no lock (perpetual or not) can move its power to another account.
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -234,7 +161,7 @@
+         require(vuln.getVotes(DELEGATEE) == 0, "delegatee not clean");
+ 
+         // delegate through the perpetual `_from` gate (perpId is perpetual -> passes)
+-        vuln.delegate(perpId, toId);
++        IvePegDelegation(address(vuln)).delegate(perpId, toId);
+ 
+         delegatedPower = vuln.getVotes(DELEGATEE);
+         perpetualPower = uint256(uint128(PERP_AMT));           // intended: perpetual lock only
+@@ -250,3 +177,9 @@
+         require(marker.balanceOf(SINK) == 100e18, "harm marker not recorded");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched vePeg no longer has it.
++interface IvePegDelegation {
++    function delegate(uint256 _from, uint256 _to) external;
++}

@@ -83,6 +83,64 @@ flowchart LR
 
 Complete drainage of any accumulated ZRC20 the attacker can name as `targetZRC20`, sized by how much input they swap (output amount drives the withdraw size). Sherlock PoC showed ~99% drainage of 1000 ETH with a tiny BTC input under realistic pricing.
 
+## Fix
+
+**Require the swap output token to be the withdrawal token.** `onCall` checks
+`toToken == targetZRC20` before it swaps and reverts with `INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH`
+otherwise. The check goes on the blank line before the swap, and the leftover `// FIX:` hint
+comment before the withdrawal is reworded. Nothing else changes: no new state and no
+interface change. This is the check DODO shipped
+([omni-chain-contracts PR 33, commit 727f3c0](https://github.com/Skyewwww/omni-chain-contracts/pull/33/commits/727f3c0811b357e8691872ffd6ad091055f45a43)).
+
+```diff
+         require(MockERC20(fromZRC20).transferFrom(msg.sender, address(this), amount), "in");
+-
++        require(toToken == targetZRC20, "INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH"); // FIX: swap output must be the withdrawal token
+         // Swap occurs with params.toToken as output
+         uint256 outputAmount = _doMixSwap(fromZRC20, toToken, amount);
+ 
+-        // FIX: require(toToken == targetZRC20, "swap/target mismatch");
++        // targetZRC20 == toToken (checked above), so the withdrawal pays out the swap output
+         // _handleBitcoinWithdraw / _handleEvmOrSolanaWithdraw:
+         _withdraw(targetZRC20, receiver, outputAmount - GAS_FEE); // @> VULN: withdraws targetZRC20 using swap outputAmount with no check that targetZRC20 == toToken — drains accumulated high-value balances
+```
+
+**Why it stops the exploit.** The attack pairs a swap to USDC.Z with a withdrawal of ETH.Z, so
+the gateway pays out ETH.Z it already held, sized by the swap output. With the fix,
+the withdrawal token must be the swap's output token, and the mismatched message is rejected
+before any swap. `run()` reverts with `INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH`, which also rolls
+back the BTC.Z pull. The attacker receiver gets 0 ETH.Z, the gateway keeps all 1000 ETH.Z, the
+attacker keeps its 1 BTC.Z, and no USDC.Z is swapped in. Calls whose swap output is the
+withdrawal token work as before.
+
+**Provenance.** The Sherlock issue's mitigation is to validate in `onCall` that the swap output
+token matches the withdrawal token. DODO's fix (PR 33, on the repository's `master` branch) adds
+a `require` before the swap. It checks that the source ZRC20 is the swap's `fromToken`, that
+`targetZRC20` is the swap's `toToken`, and that the amount is the swap's `fromTokenAmount`. It
+also requires `zrc20 == targetZRC20` when there is no swap. In this reduction the swap's input
+token and amount are the same `onCall` arguments as the deposit, so only the
+`toToken == targetZRC20` part can fail. The patch adds that part, with the protocol's revert
+string.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol](patch/src/test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol);
+[test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t_patch.sol](test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_drainsAccumulatedEth` (control, original code) | PASS: 1 ETH.Z stolen, gateway 1000 → 999 ETH.Z, 1 USDC.Z left on the gateway |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH`; receiver 0 ETH.Z, gateway keeps 1000 ETH.Z, attacker keeps 1 BTC.Z |
+| `test_patched_matchingSwapAndWithdrawStillWorks` (functionality) | PASS: BTC.Z → ETH.Z pays the receiver 2 ETH.Z, BTC.Z → USDC.Z pays 3 USDC.Z; the accumulated 1000 ETH.Z is untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gateway. "Go to the fix" stops on the new check in `onCall` that
+rejects the swap to USDC.Z with an ETH.Z withdrawal.
+
 ## Sources
 
 - [AuditVault finding #58578](https://github.com/Auditware/AuditVault/blob/main/findings/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.md)

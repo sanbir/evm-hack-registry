@@ -153,6 +153,97 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Value the ETH class's Lido leg by the stETH shares it staked, not the vault's raw stETH balance.**
+The vault's `LidoProvider` (delegatecalled by the diamond to price the rsvETH class) gets an
+`investedShares` ledger, appended to the end of its diamond storage struct. `invest()` adds the
+shares `submit()` returns, `prepareWithdrawal()` subtracts the shares it hands to the withdrawal
+queue, and `getAssetBalance()` returns `getPooledEthByShares(investedShares)` plus pending
+withdrawals instead of `stETH.balanceOf(vault)`. Existing storage fields, the provider's interface
+and every other facet are unchanged.
+
+```diff
+   struct LidoProviderStorage {
+     address lidoLocatorAddress;
+     bool isLidoProviderInitialized;
++    uint256 investedShares; // stETH shares this provider staked, net of withdrawal requests
+   }
+@@
+     uint256 totalInWithdrawals = withdrawalData.preparingAmount +
+       withdrawalData.preparedAmount;
+ 
+-    return lido.balanceOf(address(this)) + totalInWithdrawals;
++    return
++      lido.getPooledEthByShares(_lidoProviderStorage().investedShares) +
++      totalInWithdrawals;
+   }
+@@
+     require(lido.getCurrentStakeLimit() > amount, "Amount exceeds stake limit");
+-    lido.submit{value: amount}(address(0));
++    _lidoProviderStorage().investedShares += lido.submit{value: amount}(
++      address(0)
++    );
+     emit Invested(address(this), asset, amount);
+@@
+-    uint256 balance = lido.balanceOf(address(this));
++    LidoProviderStorage storage ds = _lidoProviderStorage();
++    uint256 balance = lido.getPooledEthByShares(ds.investedShares);
+     require(balance >= amount, "Insufficient balance");
++    uint256 sharesOut = lido.getSharesByPooledEth(amount);
++    ds.investedShares = sharesOut > ds.investedShares
++      ? 0
++      : ds.investedShares - sharesOut;
+```
+
+**Why it stops the exploit.** The attack depends on one step: `depositErc20(stETH, 9.34)` puts
+stETH into the vault under the new rsvstETH class, and the ETH class then counts that same stETH
+when `manualWithdraw(rsvETH)` prices the redemption. With the ledger, stETH that did not come from
+the provider's own `invest()` (a second share class's deposit, or a plain transfer) is not part of
+the ETH-class total. In the patched run the attacker still registers stETH and still buys
+~1,118.0 rsvETH for 1,130.26 ETH, but redeeming them returns 1,130.259297504314263298 ETH (the
+deposit minus 1 wei) instead of ~1,139.51 ETH. After unwinding rsvstETH and swapping the stETH on
+Curve (9.3545 ETH), the contract holds ~1,139.614 ETH against a 1,139.616 WETH flash loan, so
+`WETH.deposit` runs out of funds and the whole transaction reverts. The vault keeps its 9.25 ETH.
+
+**Provenance.** ExVulSec's analysis ([x.com/exvulsec](https://x.com/exvulsec/status/2096277307757572517))
+and the coverage citing it name the cause: permissionless `registerErc20` lets a second share class
+sit on the stETH balance the ETH class already counts. No Reddio fix commit or patched redeploy
+was found, so the code change is ours. `registerErc20` lives in the unverified facet
+`0x92ecC5DE…`, which cannot be patched here (Remediation item 1, gating it with `onlyOwner`, is
+still advisable); this patch is Remediation item 2, per-class accounting, applied to the verified
+`LidoProvider` that prices rsvETH off the raw stETH balance. Two limits: the stETH class still
+prices off `stETH.balanceOf(vault)` in `InvestmentManagerFacet.getRemainingBalance`, so it would
+also see stETH the ETH class staked (the vault held only dust stETH at the fork block, so this
+run cannot show it); and a real upgrade would seed `investedShares` with the provider's existing
+stETH shares (the etch starts it at 0, which here drops a few dozen wei of stETH from the ETH-class
+total).
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/liquidityProviders/LidoProvider.sol](patch/src/contracts/liquidityProviders/LidoProvider.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LidoProvider` at the fork block
+([patch/runtime/](patch/runtime/0x23310b0523843c290bbadaf0b8bbd321c3e39c62.hex)).
+[test/Reddio_patch.sol](test/Reddio_patch.sol) runs the same attack contract against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-Reddio_exp --match-path test/Reddio_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsEthClass` (control, original code) | PASS: attacker gains 9.253090281137114614 ETH, the vault loses 9.254631141072739226 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts (out of funds repaying Balancer); attacker, vault ETH (9.2546 ETH), vault stETH and the ETH-class total (10.0176 ETH) unchanged |
+| `test_patched_foreignStEthNotCountedForEthClass` (root cause) | PASS: sending 10 stETH to the vault adds 9.999999999999999998 ETH to the ETH-class total on the original code and 0 on the patched code |
+| `test_patched_investIsCountedForEthClass` (functionality) | PASS: the provider's `invest(5 ETH)` grows the Lido leg from 0.7629 to 5.7629 ETH; the ETH-class total stays 10.0176 ETH (1 wei rounding) |
+| `test_patched_honestDepositAndWithdraw` (functionality) | PASS: an honest 10 ETH `depositEth` mints 9.8916 rsvETH and redeems for 9.999999999999999999 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LidoProvider`. "Go to the fix" jumps to `getAssetBalance()` pricing
+the rsvETH redemption from the share ledger, right after the attacker's stETH deposit.
+
+---
+
 ## How to reproduce
 
 ```bash

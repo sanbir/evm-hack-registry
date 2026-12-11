@@ -1,0 +1,27 @@
+--- a/test/58068-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol
++++ b/test/58068-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol
+@@ -55,6 +55,7 @@
+ 
+     constructor(address token_) {
+         token = MockToken(token_);
++        votingReward = IVotingReward(address(new Reward(msg.sender))); // FIX: set on initialization
+     }
+ 
+     function pullFees(uint256 amount) external {
+@@ -62,14 +63,13 @@
+         held = amount;
+     }
+ 
+-    // Quoted Gauge.notifyRewardAmount. votingReward was never assigned.
+     function forwardFees() external {
+         uint256 claimed0 = held;
+         if (claimed0 > 0) {
+             token.approve(address(votingReward), claimed0);
+-            // @> VULN: votingReward is unset, so the fee notification reverts and nothing is paid
++            // FIX: votingReward was set in the constructor, so the fee notification reaches it
+             votingReward.notifyRewardAmount(address(token), claimed0);
+-            notified = claimed0;
++            held = 0; // the voting reward pulled the fees and paid them out
+         }
+     }
+ 

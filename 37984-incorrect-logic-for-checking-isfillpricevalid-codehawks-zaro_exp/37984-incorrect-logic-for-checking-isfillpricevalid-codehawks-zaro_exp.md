@@ -171,6 +171,66 @@ Swap the two comparison operators back to their intended direction:
 `target >= fill` for buy orders, `target <= fill` for sell orders — exactly
 as shown in the diff above.
 
+## Fix
+
+**Fill buy orders at or below the target and sell orders at or above it.** Both comparisons in
+`isFillPriceValid` are turned around: a buy order is valid when `targetPrice >= fillPriceX18`,
+a sell order when `targetPrice <= fillPriceX18`. Nothing else changes: the `continue` on an
+invalid price, the storage layout and the interface are as before. This is the condition Zaros
+shipped in its later `SettlementBranch.fillOffchainOrders`
+([Cyfrin/2025-01-zaros-part-2, lines 299-300](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/35deb3e92b2a32cd304bf61d27e6071ef36e446d/src/perpetuals/branches/SettlementBranch.sol#L299-L300)).
+
+```diff
+             bool isBuyOrder = offchainOrder.sizeDelta > 0;
+ 
+-            // @> VULN: comparison operators are swapped for both branches
+-            bool isFillPriceValid = (isBuyOrder && offchainOrder.targetPrice <= fillPriceX18)
+-                || (!isBuyOrder && offchainOrder.targetPrice >= fillPriceX18);
+-            // FIX: (isBuyOrder && offchainOrder.targetPrice >= fillPriceX18)
+-            //      || (!isBuyOrder && offchainOrder.targetPrice <= fillPriceX18);
++            // FIX: a buy fills at or below its target, a sell at or above it
++            bool isFillPriceValid = (isBuyOrder && offchainOrder.targetPrice >= fillPriceX18)
++                || (!isBuyOrder && offchainOrder.targetPrice <= fillPriceX18);
++            // was: (isBuyOrder && offchainOrder.targetPrice <= fillPriceX18)
++            //      || (!isBuyOrder && offchainOrder.targetPrice >= fillPriceX18);
+ 
+             // we don't revert here because we want to continue filling other orders.
+             if (!isFillPriceValid) {
+```
+
+**Why it stops the exploit.** The harm needs the take-profit sell at 130 to be skipped when the
+market reports 140. With the fix the sell check is `130 <= 140`, which is true, so the order is
+filled at 140, where the 1000-unit long shows +40,000 of profit. The run's check that the order
+was skipped (`require(!filledAtPeak, ...)`) then reverts with
+`expected take-profit to be wrongly skipped (bug)` and the whole run is rolled back. Replaying
+the same trade on the patched branch, the take-profit is filled.
+
+**Provenance.** The finding recommends swapping both comparison operators. Zaros's later
+codebase, audited in the Codehawks 2025-01 Zaros part 2 contest, has exactly that condition in
+`fillOffchainOrders`; the 2024-07 contest repo has the backwards one. The Zaros source repository
+is private, so no fix commit is linked. The patch applies the shipped condition to the PoC's
+reduced `fillOffchainOrders`; the comment lines keep the old condition for reference, so no line
+numbers move.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol](patch/src/test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol);
+[test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro_patch.sol](test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_takeProfitOrder_neverFills_traderLosesLockedInProfit` (control, original code) | PASS: take-profit at 130 skipped at 140; PnL goes from +40,000 to -10,000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected take-profit to be wrongly skipped (bug)`; the same take-profit fills at 140 with +40,000 of profit |
+| `test_patched_ordersFillOnlyAtOrBetterThanTarget` (functionality) | PASS: buy at 100 and sell at 130 both skipped at 110 without reverting; buy fills at 100, sell at 130; buy at 95 fills at 90, sell at 150 fills at 160 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed branch. "Go to the fix" stops on the corrected `isFillPriceValid`
+check that now accepts the 140 fill.
+
 ## How to reproduce
 
 ```bash

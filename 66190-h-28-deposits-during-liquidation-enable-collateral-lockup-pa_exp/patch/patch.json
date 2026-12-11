@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject deposits while the position is under liquidation",
+  "summary": "`LendingPool.depositAsset` now reverts with `DepositsDisabledDuringLiquidation` when `underLiquidation[msg.sender]` is set, as Pashov's H-28 recommends. Once liquidation has started the adapter balance cannot change, so it keeps matching the amount in the liquidator's data.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.md",
+    "note": "Pashov Audit Group, Regnum Aurum review of 2025-05-06, H-28: block deposits during liquidation in LendingPool.depositAsset with `if (position.isUnderLiquidation) revert DepositsDisabledDuringLiquidation();`. No fix commit could be checked: the report file is no longer in pashov/audits and the RegnumAurumAcquisitionCorp/contracts repository is not public. The PoC's LendingPool keeps the flag in `underLiquidation[user]`, so the check reads that mapping. Only LendingPool changes (one error declaration, one check); the adapter, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol",
+      "patched": "patch/src/test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol"
+    }
+  ],
+  "test": "test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DepositsDisabledDuringLiquidation()",
+    "label": "Reverts with DepositsDisabledDuringLiquidation(): the 1 wei deposit is rejected, the run is rolled back and the adapter holds 0 RAAC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 151,
+    "occurrence": 3,
+    "title": "Fix: the deposit during liquidation reverts",
+    "text": "depositAsset now checks underLiquidation[msg.sender] before forwarding to the adapter. initiateLiquidation has just set it, so the 1 wei deposit reverts with DepositsDisabledDuringLiquidation and the adapter balance stays exactly the 1000 RAAC the liquidation was started for."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "Same attack: the borrower mints 1000 RAAC plus 1 wei",
+      "text": "run() starts as before. The 1 wei is the front-run deposit; the 1000 is the collateral the liquidation will target."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 151,
+      "title": "The first deposit passes the new check",
+      "text": "The position is not under liquidation yet, so depositAsset forwards the 1000 RAAC to the adapter as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The adapter records 1000 (unchanged)",
+      "text": "_balances[user] becomes 1000. The adapter code is untouched; the fix sits in front of it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 158,
+      "title": "Liquidation is initiated for 1000",
+      "text": "validateLiquidationData passes because the balance is exactly 1000, and underLiquidation is set."
+    },
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "The borrower tries to deposit 1 wei",
+      "text": "This is the front-run that made the balance 1001 on the vulnerable code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 151,
+      "occurrence": 3,
+      "title": "Fix: the deposit reverts",
+      "text": "underLiquidation[msg.sender] is true, so depositAsset reverts with DepositsDisabledDuringLiquidation before the adapter is called. The revert rolls back the whole run: the balance never drifts from the liquidation amount and the adapter ends with 0 RAAC."
+    }
+  ]
+}

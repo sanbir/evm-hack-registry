@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the pair's ORB before paying the seller in _sellToken",
+  "summary": "`ORBCore._sellToken()` now calls `burnLP()` before `safeTransferETH(account, userBNB)` instead of after. A sell's swap and its burn are then adjacent, with no call to the seller in between, so re-entry can no longer move a burn to after the attacker's big buy, and the buy-then-drain loses money.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://www.aicoin.com/en/news-flash/3077700",
+    "note": "The only public account found is SlowMist's alert (linked); web searches found no ORB post-mortem, fix commit or redeployed ORBCore. The fix is the Checks-Effects-Interactions reorder of the refund named as the bug at ORBCore.sol line 670 (write-up remediation item 1, applied to _sellToken): one line moved, no storage, interface or immutable change. A nonReentrant guard (item 2) would also stop the nesting but adds a storage slot."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x24b6308ab84b182d0598b73d21a42f4c2bb33c18",
+      "chainId": 56,
+      "contractName": "ORBCore",
+      "files": ["ORBCore.sol"]
+    }
+  ],
+  "test": "test/ORB_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with \"transferFrom reverted\": the attacker is ~89,576 WBNB short of repaying Moolah, and the pair keeps its 45.318 WBNB"
+  },
+  "fix": {
+    "contract": "0xc4d27261c06407053cad16cb825ecc0eee7ee7d7",
+    "file": "ORBToken.sol",
+    "line": 735,
+    "occurrence": 1,
+    "title": "Fix: the burn runs before the seller is paid",
+    "text": "The patched _sellToken calls burnLP right after the swap and before safeTransferETH(account, userBNB). So this first burn (and every later one) runs while the pair still holds ~5.83M ORB, before the attacker's receive() gets control and re-enters. It burns 0.0000197 ORB, a negligible amount. When the big buy finally happens at the bottom of the re-entry, no burn is left to run after it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/ORB_exp.sol",
+      "line": 148,
+      "title": "Same staging: flash loans and 260,000 BNB from Venus",
+      "text": "attack() borrows Moolah's 241,591 WBNB and 3,145 BTCB, posts the BTCB on Venus and borrows 260,000 BNB, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ORB_exp.sol",
+      "line": 172,
+      "title": "Same descent: a 0.0009 BNB sell, re-entered on every payout",
+      "text": "ORB.call{value: 0.0009 ether} starts the sell path. The attacker's receive() still re-enters on each payout and nests 70 levels deep. The patch does not stop the re-entry. It changes what has already happened by the time each re-entry starts."
+    },
+    {
+      "contract": "0xc4d27261c06407053cad16cb825ecc0eee7ee7d7",
+      "file": "ORBToken.sol",
+      "line": 735,
+      "occurrence": 1,
+      "title": "Fix: each level burns before it pays out",
+      "text": "burnLP runs inside _sellToken before the userBNB payout. Every level's burn therefore hits the full ~5.83M ORB pool on the way down. The burns are wei-scale (the first is 0.0000197 ORB), and nothing is left to burn on the way back up."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ORB_exp.sol",
+      "line": 219,
+      "title": "The big buy at the bottom, as before",
+      "text": "At depth 70 the router buy pays 441,098.28 WBNB for 5,826,413.42 ORB, delivered to Core. That leaves the pair at 441,143.60 WBNB / 600 ORB. In the vulnerable run, 70 burnLP calls would now grind those 600 ORB to dust. Here the unwind runs no burns."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ORB_exp.sol",
+      "line": 237,
+      "title": "The final sell meets 600 ORB, not dust",
+      "text": "2,359.27 ORB reaches the pair after the 5% burn and swaps out only 351,521.80 WBNB. The pair keeps 89,621.79 WBNB. The attacker has paid 441,098.28 WBNB into the pool and recovered about 80% of it."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/ORB_exp.sol",
+      "line": 137,
+      "title": "Moolah cannot be repaid: the whole attack reverts",
+      "text": "Venus and the BTCB loan are repaid, but the exploit is ~89,576 WBNB short of the 241,591 WBNB it owes Moolah. Moolah's transferFrom reverts with \"transferFrom reverted\", and the pair keeps its 45.318 WBNB."
+    }
+  ]
+}

@@ -374,6 +374,79 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Report every balance with the same divisor that transfers use.** `balanceOf()` now returns
+`_gonBalances[who] / _gonsPerFragment` for every account, the rate `transfer()` already uses to
+turn a token amount into gons (and the one the contract's own `getLiquidityBacking()` uses for the
+pair). Accounts are still assigned `SideA`/`SideB`; only the balance they report changes. No
+storage layout, constructor or interface change.
+
+```diff
+     function balanceOf(address who) public view override returns (uint256) {
+-        if (keccak256(abi.encodePacked(_children_of_gainos[who])) == keccak256(abi.encodePacked(sideA))) 
+-        {
+-            return _gonBalances[who].div(TOTAL_GONS.div(_sideA));
+- 
+-        } else if (keccak256(abi.encodePacked(_children_of_gainos[who])) == keccak256(abi.encodePacked(sideB))) {
+-            return _gonBalances[who].div(TOTAL_GONS.div(_sideB));
+-        } else {
+-            return _gonBalances[who].div(_gonsPerFragment);
+-        }
++        return _gonBalances[who].div(_gonsPerFragment);
+     }
+```
+
+**Why it stops the exploit.** `transfer()` debits and credits `amount * _gonsPerFragment` gons,
+but the old `balanceOf()` divided a sided holder's gons by `TOTAL_GONS / _sideA`. At the fork
+block `_sideA` (2.797e26) is about 8.6e11 times `_totalSupply` (3.25e14), so every GAIN unit sent
+to a SideA account showed up as ~8.6e11 units of balance. The pair is on SideA: it reported
+1.8e26 GAIN but could transfer only 2.09e14. The attack sends the pair 84 GAIN, `skim()` sees a
+7.23e13 "excess" and sends it out in transfer units, which removes ~6.2e25 of the pair's reported
+balance; `sync()` books the shrunken balance and a second round takes the GAIN reserve down to
+8.17e23 before the final swap pulls 6.53 WETH. With one divisor, an account's balance is exactly
+what it can transfer, so `skim()` only ever returns real donations and `sync()` books the real
+balance. Etched over the live token, the same attack reverts at its first swap with
+`UniswapV2: K`: the pair now reports its honest 2.09e14 GAIN against the 1.8e26 reserve it had
+synced from the inflated view, and keeps all 6.4989 WETH. After `GAIN.manualSync()` aligns the
+reserve, the same attack still fails: both `skim()` calls return only the 84 and 158 GAIN just
+donated, and the final `transfer(pair, 1.3e14)` reverts with `SafeMath: subtraction overflow`
+because the attacker never held more than the ~1e5 GAIN it bought.
+
+**Provenance.** No GainOS post-mortem, fix commit or patched redeploy was found (the DeFiHackLabs
+PoC has an empty analysis; searches return only the unrelated September 2025 Griffin AI `GAIN`
+incident). The fix is remediation item 1 above, derived from the trace. Two corrections to the
+sections above, checked against the trace and the fork state: the pair was already on `SideA`
+at the fork block (the only side-assignment write in the attack, [output.txt:1616](output.txt),
+is for the attacker's contract), and `_sideA` is far *larger* than `_totalSupply`, not about
+65% of it. The reported balance does not shrink because the pair is moved onto a side; it shrinks
+because `skim()` pays out the inflated SideA "excess" in transfer units, and real gons leave the
+pool to the attacker. `getDivineWisdom()`, a display view nothing on-chain reads, still returns
+the side-scaled number and is left unchanged.
+
+**Verified with Foundry.** The patched source ([patch/src/GAIN.sol](patch/src/GAIN.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.7, 200 runs) and etched over the live `GAIN` at
+the fork block ([patch/runtime/](patch/runtime/0xde59b88abefa5e6c8aa6d742eee0f887dab136ac.hex)).
+[test/GAIN_patch.sol](test/GAIN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-GAIN_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairWeth` (control, original code) | PASS: attacker nets 6.432936950955627431 WETH; pair WETH 6.4989 → 0.0660 |
+| `test_vulnerable_sidedBalanceNotTransferable` (control, original code) | PASS: a buyer of 100,000 GAIN units is put on SideA and reports 86,074,052,174,508,330; transferring that balance reverts (arithmetic overflow) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2: K`; pair reports 209,179,390,692,383 GAIN, reserves and 6.4989 WETH unchanged, attacker gets 0 |
+| `test_patched_exploitBlockedAfterSync` (same attack after `manualSync()`) | PASS: reverts with `SafeMath: subtraction overflow` at the 1.3e14 transfer; pair keeps its WETH |
+| `test_patched_buyAndTransferFullBalance` (functionality) | PASS: a 0.01 WETH buy delivers 320,409,977,425 GAIN, `balanceOf` equals it exactly, and the whole balance can be transferred |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `balanceOf()`. "Go to the fix" stops at the pair's balance read
+inside the first swap, where `balanceOf(pair)` now returns 2.09e14 instead of 1.8e26.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

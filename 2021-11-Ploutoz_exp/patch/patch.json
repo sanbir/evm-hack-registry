@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price DOP from Twindex reserves that moved in the same block",
+  "summary": "The DOP price feed's `latestAnswer()` already reads `blockTimestampLast` from the Twindex DOP/BUSD pair but ignored it; it now reverts if the pair's reserves were updated in the current block. A lending pool can then only value DOP collateral at a price that stood across a block boundary, so a flash-loan pump earlier in the same transaction can no longer set it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://fairyproof.substack.com/p/the-attackanalysis-on-ploutoz-finance-by-fairyproof-b3c7872e95f3",
+    "note": "Fairyproof's analysis (and PeckShield's alert, https://x.com/peckshield/status/1463113809111896065) names the cause: PancakeOracle.latestAnswer() returned the instantaneous price of the DOP pair, which the attacker had just moved. No Ploutoz post-mortem, fix commit or fixed redeploy was found. Fairyproof recommends Chainlink or a PancakeSwap TWAP; a TWAP needs stored price observations that an etched contract cannot initialize, so the code fix is ours: it removes the atomic (same-transaction) manipulation by rejecting reserves updated in the current block, like the patch for the 2021-05 JulSwap spot-price exploit. The other five feeds (CAKE, DOLLY, WETH, BTCB, USDT) are separate deployments of the same PancakeOracle code and would take the same one-line change; only the DOP feed the attack abuses is patched here. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa41bf81be90fe9666cd566a80c85871f41529aed",
+      "chainId": 56,
+      "contractName": "PancakeOracle",
+      "files": [
+        "PancakeOracle.sol"
+      ]
+    }
+  ],
+  "test": "test/Ploutoz_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PancakeOracle: reserves changed in this block",
+    "label": "Reverts with \"PancakeOracle: reserves changed in this block\" on the first borrow: no profit, the six pools keep their CAKE, DOLLY, WETH, BTCB, USDT and BUSD"
+  },
+  "fix": {
+    "contract": "0xa41bf81be90fe9666cd566a80c85871f41529aed",
+    "file": "PancakeOracle.sol",
+    "line": 416,
+    "title": "Fix: the DOP feed rejects reserves that moved in this block",
+    "text": "latestAnswer() compares the Twindex pair's blockTimestampLast with the current block. The attacker's 1,000,000 BUSD pump a moment earlier set it to this block, so the require fails before any price is computed. pCAKE never values the 50 DOP at 73 BUSD, and the revert unwinds the borrow, the pump and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-borrow 1,000,400 BUSD",
+      "text": "run() flash-borrows 1,000,400 BUSD from the PancakeSwap BUSD pair, exactly as in the vulnerable run. The pair calls back pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Pump DOP on Twindex",
+      "text": "The 1,000,000 BUSD swap into the Twindex DOP/BUSD pair still goes through: its reserves go from 584,267 DOP / 24,535 BUSD to 14,033 DOP / 1,024,535 BUSD, so the spot price of DOP jumps from ~0.042 to ~73 BUSD."
+    },
+    {
+      "contract": "0xc789f6c658809eed4d1769a46fc7bce5dbb8316e",
+      "file": "TwindexPair.sol",
+      "line": 274,
+      "title": "The pair records when its reserves changed",
+      "text": "_update() writes the new reserves and sets blockTimestampLast to the current block's timestamp. This is the value the patched feed checks."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Borrow 85 CAKE against 50 DOP",
+      "text": "The first borrow posts 50 DOP to pCAKE. In the vulnerable run the pool valued it at 73 BUSD per DOP and paid out 85 CAKE."
+    },
+    {
+      "contract": "0x86043747dae9b6dd80c463a29e5b21e50bef5e7d",
+      "file": "PriceFeeds.sol",
+      "line": 791,
+      "occurrence": 1,
+      "title": "PriceFeeds asks the DOP feed for a price",
+      "text": "To size the loan, the protocol's PriceFeeds calls latestAnswer() on the DOP feed, the PancakeOracle that reads the Twindex pair."
+    },
+    {
+      "contract": "0xa41bf81be90fe9666cd566a80c85871f41529aed",
+      "file": "PancakeOracle.sol",
+      "line": 415,
+      "title": "The feed reads the pair's reserves",
+      "text": "getReserves() returns the pumped reserves and blockTimestampLast, which the pump set to this block. The original code used only the reserves."
+    },
+    {
+      "contract": "0xa41bf81be90fe9666cd566a80c85871f41529aed",
+      "file": "PancakeOracle.sol",
+      "line": 416,
+      "title": "Fix: the borrow reverts",
+      "text": "The reserves changed in this block, so latestAnswer() reverts with \"PancakeOracle: reserves changed in this block\". No price is returned, pCAKE pays nothing out, and the revert unwinds the pump and the flash loan: the attacker ends with 0 BUSD."
+    }
+  ]
+}

@@ -58,3 +58,54 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Pay the claim to the recorded staker, not to the NFP's current owner.** `_getReward` takes the
+recipient from `staker[nfpTokenId]`, the address the gauge records when the NFP is staked,
+instead of `nfp.ownerOf(nfpTokenId)`. That one line is the whole change: the storage layout, the
+interface and the approve + transferFrom payout are as before.
+
+```diff
+         uint256 reward = rewards[nfpTokenId];
+-        address owner = nfp.ownerOf(nfpTokenId); // @> VULN: recipient derived from NFP ownership — after stake this is the CLGauge itself, so the reward is self-transferred and lost to the staker
++        address owner = staker[nfpTokenId]; // FIX: pay the recorded staker, not nfp.ownerOf (the gauge itself after staking)
+ 
+         if (reward > 0) {
+             delete rewards[nfpTokenId];
+```
+
+**Why it stops the exploit.** The loss comes from the recipient lookup: after `stake()` the gauge
+owns the NFP, so `nfp.ownerOf` returns the gauge and the 1000 KITTEN payout is a gauge-to-gauge
+self-transfer. With the fix the payout goes to the staker, who receives the full 1000 KITTEN, and
+nothing stays in the gauge. The run's check that the staker received nothing
+(`require(stakerReceived == 0, ...)`) reverts with `staker unexpectedly received reward`, the run
+is rolled back and no loss is marked to the sink.
+
+**Provenance.** Pashov Audit Group's recommendation for C-02: pay the actual staker rather than
+deriving the recipient from NFP ownership, by passing the staker's address into `_getReward`. The
+report lists a fixes-review commit in `Kittenswap/contracts`, but that repository is not public,
+so the shipped code could not be checked. This PoC's gauge already records the depositor in
+`staker[nfpTokenId]`, so the patch reads it at the line that resolved the recipient; that is the
+recommendation's intent in one changed line. The recommendation also swaps the approve-to-self +
+`transferFrom` payout for a plain `_safeTransfer`; that is not needed to fix this bug and is left
+out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol](patch/src/test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol);
+[test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol](test/58151-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_clgaugeSendsRewardToItself_strandsStakerRewards` (control, original code) | PASS: staker received 0, 1000 KITTEN stranded in the gauge, 1000 marked to the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `staker unexpectedly received reward`; 0 marked to the sink, nothing stranded; replayed step by step, the staker receives 1000 KITTEN |
+| `test_patched_rewardsGoToEachStaker` (functionality) | PASS: two stakers are paid 100 and 200 KITTEN, a claim triggered by a third party still pays the staker, a second claim pays nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the line that now takes the recipient
+from `staker[nfpTokenId]`.

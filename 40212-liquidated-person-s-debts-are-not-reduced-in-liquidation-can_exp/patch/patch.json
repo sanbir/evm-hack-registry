@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reduce the borrower's debt by the burned TCAP before paying out the collateral",
+  "summary": "`liquidate` now subtracts `burnAmount` from `debtOf[user]` before `pocket.withdraw`, the `modifyPosition(-burnAmount)` call Cryptex added. The first liquidation repays the 1000 debt, so the position is no longer liquidatable and the borrower's second deposit cannot be seized.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cryptexfinance/tcapv2.0/commit/50c7925a6c3f309de1ec1ac1c16e55792a14efef",
+    "note": "Cantina recommended calling $.modifyPosition(_toMintId(user, pocketId), -burnAmount.toInt256()) before the payout. Cryptex added that call in tcapv2.0 commit 50c7925a (after pocket.withdraw) and moved it ahead of the burn and the payout in commit 441a8137, which also reorders TCAPV2.burn before pocket.withdraw. The patch adopts only the debt update, written against this PoC's model (debtOf[user] -= burnAmount, checked arithmetic standing in for modifyPosition), on the line before the payout, which is where the shipped code ends up. The burn/withdraw reorder is a separate ordering change and is left out. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40212-liquidated-person-s-debts-are-not-reduced-in-liquidation-can.sol",
+      "patched": "patch/src/test/40212-liquidated-person-s-debts-are-not-reduced-in-liquidation-can.sol"
+    }
+  ],
+  "test": "test/40212-liquidated-person-s-debts-are-not-reduced-in-liquidation-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "healthy",
+    "label": "Reverts with healthy: the first liquidation repaid the 1000 debt, so the second deposit cannot be seized"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 90,
+    "occurrence": 4,
+    "title": "Fix: the repaid position is no longer liquidatable",
+    "text": "The fixed liquidate subtracts burnAmount from debtOf[user] before paying out (the new line 93; the via-IR build folds that storage write into the function's other steps, so the trace stops here instead). The first liquidation burned 1000 TCAP and took the debt from 1000 to 0, so on the second call debtOf[user] > 0 is false and the require reverts with healthy. The borrower's second 1000 stays in the pocket."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same attack: the borrower opens a 1000 position",
+      "text": "run() starts as before. depositAndMint pulls 1000 collateral into the pocket and sets both collateral and debt to 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "The first liquidation burns 1000 TCAP",
+      "text": "The liquidator calls liquidate with burnAmount 1000, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 94,
+      "title": "The debt is repaid before the payout",
+      "text": "By the time pocket.withdraw runs, the fixed liquidate has already subtracted the 1000 burned TCAP from debtOf[user]. The borrower's debt is now 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "The liquidator still gets the first 1000",
+      "text": "This liquidation is legitimate: the 1000 collateral pays for the 1000 TCAP burned."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "The borrower deposits another 1000",
+      "text": "depositOnly adds 1000 collateral. The debt stays 0 this time."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The second liquidation is attempted",
+      "text": "The liquidator tries to seize the new 1000 with another 1000 TCAP burn."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 90,
+      "occurrence": 4,
+      "title": "Fix: the position is healthy, so liquidate reverts",
+      "text": "debtOf[user] is 0, so the require fails with healthy. run() reverts as a whole: nothing is seized and the borrower keeps the 1000 deposit."
+    }
+  ]
+}

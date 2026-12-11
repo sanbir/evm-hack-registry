@@ -1,0 +1,69 @@
+--- a/project/contracts/MokeLPDividend.sol
++++ b/project/contracts/MokeLPDividend.sol
+@@ -129,11 +129,11 @@
+     }
+ 
+     function _syncUserLP(address user) internal {
+-        uint256 currentLP = lpToken.balanceOf(user);
++        uint256 currentLP = userStakedLP[user]; // FIX: only LP held by this contract counts, never lpToken.balanceOf
+         uint256 recordedLP = userLPRecord[user];
+ 
+-        if (recordedLP > 0) {
+-            uint256 accumulated = recordedLP * totalDividendPerLP / 1e18;
++        if (currentLP > 0) {
++            uint256 accumulated = currentLP * totalDividendPerLP / 1e18; // FIX: accrue on the custodied LP
+             uint256 debt = userDividendDebt[user];
+             if (accumulated > debt) {
+                 userPendingDividend[user] += accumulated - debt;
+@@ -165,7 +165,7 @@
+             return;
+         }
+ 
+-        uint256 totalLP = lpToken.totalSupply();
++        uint256 totalLP = totalStakedLP; // FIX: the dividend is shared by deposited LP only
+         if (totalLP == 0) {
+             unprocessedBNB = bnbAmount;
+             return;
+@@ -192,7 +192,7 @@
+     }
+ 
+     function getPendingDividend(address user) external view override returns (uint256) {
+-        uint256 currentLP = lpToken.balanceOf(user);
++        uint256 currentLP = userStakedLP[user]; // FIX
+         uint256 accumulated = currentLP * totalDividendPerLP / 1e18;
+         uint256 debt = userDividendDebt[user];
+         return userPendingDividend[user] + (accumulated > debt ? accumulated - debt : 0);
+@@ -260,5 +260,33 @@
+         if (!_swapping) {
+             unprocessedBNB += msg.value;
+         }
++    }
++
++    // ============ FIX: LP custody ============
++    // Only LP deposited into this contract earns dividends. A Pancake LP transfer never notifies
++    // this contract, so balances read with lpToken.balanceOf can be recorded at many addresses
++    // for one position; LP held here can only move through depositLP / withdrawLP.
++
++    uint256 public totalStakedLP;
++    mapping(address => uint256) public userStakedLP;
++
++    function depositLP(uint256 amount) external nonReentrant whenNotPaused {
++        require(amount > 0, "Zero amount");
++        _syncUserLP(msg.sender); // settle dividends earned by the current stake
++        lpToken.safeTransferFrom(msg.sender, address(this), amount);
++        userStakedLP[msg.sender] += amount;
++        totalStakedLP += amount;
++        userLPRecord[msg.sender] = userStakedLP[msg.sender];
++        userDividendDebt[msg.sender] = userStakedLP[msg.sender] * totalDividendPerLP / 1e18;
+     }
++
++    function withdrawLP(uint256 amount) external nonReentrant {
++        require(amount > 0 && amount <= userStakedLP[msg.sender], "Bad amount");
++        _syncUserLP(msg.sender); // settle dividends earned by the current stake
++        userStakedLP[msg.sender] -= amount;
++        totalStakedLP -= amount;
++        userLPRecord[msg.sender] = userStakedLP[msg.sender];
++        userDividendDebt[msg.sender] = userStakedLP[msg.sender] * totalDividendPerLP / 1e18;
++        lpToken.safeTransfer(msg.sender, amount);
++    }
+ }

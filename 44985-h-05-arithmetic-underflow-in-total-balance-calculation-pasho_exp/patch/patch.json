@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the rewards before subtracting the withdrawals in _updateSharePrice",
+  "summary": "`_updateSharePrice` now computes `ethDeposited + rewardsClaimed - ethWithdrawn` and divides by that total. With 100 deposited, 150 withdrawn and 80 of rewards the total is 30 instead of an underflow on `100 - 150`, so the share price is written and withdraw pays out.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group H-05 recommends reordering to ethDeposited + rewardsClaimed - ethWithdrawn and dividing by that total once. The report lists a fixes-review commit (df7a1d6) of Nexus-2023/NativeYield, but that repository is not public (404), so the shipped code could not be checked. The patch applies the recommendation verbatim to the PoC's DepositETH; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol",
+      "patched": "patch/src/test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol"
+    }
+  ],
+  "test": "test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "update should revert",
+    "label": "Reverts with update should revert: the share price update and the withdraw both succeed, so no WETH is locked in DepositETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 51,
+    "title": "Fix: the rewards are added before the withdrawals are subtracted",
+    "text": "totalEthBalance is now ethDeposited + rewardsClaimed - ethWithdrawn: 100 + 80 - 150 = 30. Nothing underflows, and the share price is divided by this same total."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same run: 30 WETH of rewards are delivered to DepositETH",
+      "text": "run() starts as before. 100 deposited, 150 withdrawn and 80 of rewards leave a true balance of 30, and the 30 WETH arrives before the accounting update."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Share price is updated with the 80 of rewards",
+      "text": "poke calls _updateSharePrice(80 ether), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 51,
+      "title": "Fix: 100 + 80 - 150 = 30",
+      "text": "The rewards are added first, so the total is 30 and nothing underflows."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 56,
+      "title": "The share price is written",
+      "text": "sharePrice = 100e18 * 1e18 / 30e18 = 3333333333333333333. The update succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The holder withdraws",
+      "text": "Withdraw passes the shares check and runs the same update, which now succeeds."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Withdraw pays out the 30 WETH",
+      "text": "DepositETH transfers its 30 WETH to the holder: nothing is locked. Because the update and the withdraw both succeeded, the run's own require(!pokeOk) then reverts with update should revert and the whole run is rolled back."
+    }
+  ]
+}

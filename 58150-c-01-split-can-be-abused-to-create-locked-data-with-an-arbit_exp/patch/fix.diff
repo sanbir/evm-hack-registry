@@ -1,0 +1,13 @@
+--- a/test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol
++++ b/test/58150-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol
+@@ -88,8 +88,8 @@
+         ownerOf[_from] = address(0);
+ 
+         int128 _splitAmount = int128(uint128(_amount));
+-        // FIX: require(_splitAmount > 0 && _splitAmount <= value, "amount");
+-        _locked.amount = value - _splitAmount; // @> VULN: signed subtraction accepts an amount above the lock
++        require(_splitAmount > 0 && _splitAmount <= value, "amount"); // FIX: the split leg must fit inside the lock
++        _locked.amount = value - _splitAmount; // both legs are now in [0, value] and sum to value
+         _tokenId1 = _mint(msg.sender, _locked);
+ 
+         _locked.amount = _splitAmount;

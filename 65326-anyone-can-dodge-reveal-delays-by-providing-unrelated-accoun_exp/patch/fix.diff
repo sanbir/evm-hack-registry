@@ -1,0 +1,26 @@
+--- a/test/65326-anyone-can-dodge-reveal-delays-by-providing-unrelated-accoun.sol
++++ b/test/65326-anyone-can-dodge-reveal-delays-by-providing-unrelated-accoun.sol
+@@ -164,16 +164,19 @@
+         }
+ 
+         delete slashCommitments[account][hash];
+-        slash(privateKey, rewardRecipient); // @> pays out without ever checking account == members[poseidonHash(privateKey)] — an unrelated account skips the reveal-delay queue
+-    }
+ 
+-    // ---- faithful model of the pre-fix internal `_slash` (reward payout) ----
+-    function slash(bytes32 privateKey, address rewardRecipient) internal {
+         uint256 identityCommitment = poseidonHasher.hash(uint256(privateKey));
+         User memory member = members[identityCommitment];
+         if (member.userAddress == address(0)) {
+             revert RLN__MemberNotFound();
+         }
++
++        // FIX: the account slashed must match the account used during the commit phase,
++        // otherwise a slasher can commit against an unused account to skip the queue.
++        if (account != member.userAddress) {
++            revert RLN__InvalidCommitment();
++        }
++
+         karma.slash(member.userAddress, rewardRecipient);
+         delete members[identityCommitment];
+     }

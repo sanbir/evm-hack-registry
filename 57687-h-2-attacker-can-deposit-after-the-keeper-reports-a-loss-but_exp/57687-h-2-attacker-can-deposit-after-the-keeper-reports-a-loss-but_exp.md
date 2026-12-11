@@ -112,6 +112,70 @@ Prior depositors permanently lose a large fraction of assets to a well-timed dep
 
 ---
 
+## Fix
+
+**Count collateral awaiting auction in the strategy's reported assets.** `harvestAndReport()`
+now returns free BOLD plus `unrealizedCollateralValue`, the BOLD value of the Stability Pool
+collateral the strategy has not auctioned yet. Only that returned expression changes (plus
+two comments); storage layout and interface are unchanged.
+
+```diff
+-    /// @dev harvestAndReport: only counts free BOLD, not unrealized collateral.
++    /// @dev harvestAndReport: free BOLD plus the BOLD value of collateral awaiting auction.
+     function harvestAndReport() public view returns (uint256) {
+-        return asset.balanceOf(address(this));
++        return asset.balanceOf(address(this)) + unrealizedCollateralValue; // FIX: mark pending coll to market
+     }
+ 
+     /// @dev Keeper report — books loss when BOLD dropped but coll not yet sold.
+     function report() external returns (uint256 profit, uint256 loss) {
+         // Health check would block large losses; management disabled it.
+-        uint256 newTotalAssets = harvestAndReport(); // @> VULN: ignores unrealized coll gains → temporary loss
++        uint256 newTotalAssets = harvestAndReport(); // FIX: includes unrealized coll gains -> no temporary loss
+```
+
+**Why it stops the exploit.** The attack needs `report()` to book the liquidation as a loss so
+the share price halves before the attacker deposits. With the fix the keeper's report sees
+50e18 BOLD + 50e18 pending collateral = 100e18, the same as before the liquidation, so it books
+`loss = 0` and the share price stays at 1.0. The exploit's own check for a 50e18 loss fails and
+`run()` reverts with `loss booked`. Replaying the steps without that check: the attacker mints
+100e18 shares for 100e18 BOLD, the collateral sale adds no profit (it was already counted), and
+both attacker and victim redeem exactly 100e18. A real loss (collateral worth less than the
+BOLD burned) is still reported, and the health check still rejects it when enabled.
+
+**Provenance.** Derived. Yearn did not ship a fix: [Sherlock issue #155](https://github.com/sherlock-audit/2025-05-yearn-ybold-judging/issues/155)
+is labelled *Sponsor Confirmed* / *Won't Fix* and proposes no mitigation, and the audited
+`Strategy.sol` documents that `estimatedTotalAssets()` "Does not account for pending
+collateral reward value". The patch takes the first option in the PoC's own `FIX` comment:
+mark pending collateral to market in the harvest/report valuation. In the real strategy that
+would mean adding `SP.getDepositorCollGain()` and the COLL held by the strategy and the auction,
+valued with the `COLL_PRICE_ORACLE` it already uses in `_tend()`; the synthetic contract
+already tracks that value as `unrealizedCollateralValue`. An oracle-valued mark can still
+differ from the auction proceeds, so a residual gap remains in the real strategy, bounded by
+the auction discount rather than the whole collateral value.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol](patch/src/test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol);
+[test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but_patch.sol](test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_depositAfterLossFreeRide` (control, original code) | PASS: loss report halves the price, attacker mints 200e18 shares, profit and victim loss both > 30e18 (~33.3e18) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `loss booked`; manual replay books loss 0, attacker mints 100e18 shares, both redeem exactly 100e18 |
+| `test_patched_realLossStillReported` (functionality) | PASS: 50 BOLD burned for 40 of coll books a 10e18 loss (rejected while the health check is on); user redeems 90e18 |
+| `test_patched_depositsProfitAndRedeemsWork` (functionality) | PASS: 10e18 yield reported as profit, user redeems 110e18, a later depositor gets its 50e18 back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Strategy. "Go to the fix" stops on `harvestAndReport()` adding the
+pending collateral to the reported assets.
+
+---
+
 ## Sources
 
 - [AuditVault finding #57687](https://github.com/Auditware/AuditVault/blob/main/findings/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.md)

@@ -331,6 +331,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only redeem the xToken currently registered for the underlying.** `XTokenWrapper.unwrap()` now
+also requires `tokenToXToken[tokenAddress] == _xToken`: an xToken is redeemable only while the
+underlying still points back to it. One line changes; storage layout, events and the external
+interface are untouched.
+
+```diff
+     function unwrap(address _xToken, uint256 _amount) external returns (bool) {
+         address tokenAddress = xTokenToToken[_xToken];
+-        require(tokenAddress != address(0), "xToken is not registered");
++        require(tokenAddress != address(0) && tokenToXToken[tokenAddress] == _xToken, "xToken is not registered");
+         require(_amount > 0, "amount to wrap should be positive");
+```
+
+**Why it stops the exploit.** The attack does not need the wrapper to mint anything; it needs
+`unwrap()` to accept the two fake xTokens. At the fork block `xTokenToToken[0xD08E…1440]` is still
+DAI and `xTokenToToken[0x0a3f…d2B2]` is still USDC, left over from the January takeover, while
+`tokenToXToken[DAI]` and `tokenToXToken[USDC]` already point to Swarm's real xTokens again. With
+the patch the first `unwrap(0xD08E…1440, 7,729.32e18)` reverts with "xToken is not registered"
+before anything is burned or paid, so the whole transaction reverts and the wrapper keeps its
+7,729.322331047062319597 DAI and 3.516232 USDC. The free `mint()` on the fake tokens still
+succeeds, but nothing can redeem the result.
+
+**Provenance.** From Swarm's [post-mortem](https://medium.com/swarm-com/swarm-markets-exploit-post-mortem-3e1a1c9d5352)
+and the on-chain record, which correct the root cause given above. The two `XToken` contracts
+with the public `mint()` are not Swarm's tokens: both were deployed on 25 Jan 2024 (blocks
+19,081,459 and 19,081,795) by the January attacker `0x959e2cc5…560e`, who holds their admin role.
+Per the post-mortem, that attacker had taken over a Proxy Admin left from a 2022 vendor
+migration, upgraded a proxy that held `REGISTRY_MANAGER_ROLE` on the wrapper, and called
+`registerToken()` to point DAI, USDC, WETH and SMT at those fake xTokens; Swarm describes it as
+not a smart-contract breach. Swarm re-registered its real xTokens in block 19,084,788, but
+`registerToken()` only writes the new pair and never clears `xTokenToToken` for the xToken it
+replaces, so the fake xTokens stayed redeemable. This PoC (22 Feb, block 19,286,457, a different
+EOA) redeems through those stale entries. Swarm's response was operational: in block 19,296,325
+it called `registerToken(0x…0001, fake)` for both fake xTokens, overwriting the stale entries. The
+one-line check in `unwrap()` is ours; it removes the stale-registration cause in code. One
+consequence: after an underlying is re-registered, holders of the replaced xToken can no longer
+unwrap it, which is what Swarm's overwrite also did for the fake xTokens. The leaked Proxy Admin
+itself is a key-management failure and has no code fix.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/token/XTokenWrapper.sol](patch/src/contracts/token/XTokenWrapper.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.7.4, optimizer 1 run; the
+unmodified source reproduces the deployed bytecode) and etched over the live wrapper at the fork block
+([patch/runtime/](patch/runtime/0x2b9dc65253c035eb21778cb3898eab5a0ada0cce.hex)).
+[test/SwarmMarkets_patch.sol](test/SwarmMarkets_patch.sol) runs the same attack against both
+versions. `anvil_state.json` holds only the storage slots the original attack touched, so the test
+first stores the mainnet values of `tokenToXToken[DAI]` and `tokenToXToken[USDC]` (unchanged
+from block 19,084,788 to 19,296,325).
+
+```bash
+_shared/run_poc.sh 2024-02-SwarmMarkets_exp --match-path test/SwarmMarkets_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_wrapperDrained` (control, original code) | PASS: attacker takes 7,729.322331047062319597 DAI and 3.516232 USDC; wrapper left with 0 of each |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "xToken is not registered"; wrapper keeps 7,729.322331047062319597 DAI and 3.516232 USDC, attacker gets 0 |
+| `test_patched_staleXTokensRejected` | PASS: unwrapping the fake xUSDC on its own also reverts |
+| `test_patched_wrapUnwrapAndReRegistration` (functionality) | PASS: a registered xToken wraps and unwraps DAI 1:1; after DAI is re-registered to a new xToken, the old one reverts and the new one unwraps 1:1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed wrapper. "Go to the fix" jumps to the check in `unwrap()` that
+rejects the fake xDAI.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

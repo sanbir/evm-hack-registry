@@ -90,6 +90,75 @@ sequenceDiagram
 
 Permanent lock of bridged NFTs whose delivery messages are silently dropped from the retry queue.
 
+## Fix
+
+**Execute the last pending message, the one pop() removes.** `executeMessages` reads
+`s_pendingMessagesToExecute[s_pendingMessagesToExecute.length - 1]` instead of
+`s_pendingMessagesToExecute[0]`, so the message it runs is the message `pop()` deletes. Nothing
+else changes: the storage layout, the interface and the rest of the retry loop are as before
+(the other edited lines are comments).
+
+```diff
+         for (uint256 i = 0; i < n; i++) {
+-            // Execute the FIRST pending message.
+-            bytes memory payload = s_pendingMessagesToExecute[0];
++            // FIX: execute the LAST pending message, the one pop() removes below.
++            bytes memory payload = s_pendingMessagesToExecute[s_pendingMessagesToExecute.length - 1];
+             (bool ok,) = address(bridge).call(payload);
+             if (ok) {
+                 // Decode tokenId to clear lock (payload = receiveERC721(to, tokenId)).
+                 (, uint256 tokenId) = abi.decode(_skipSelector(payload), (address, uint256));
+                 lockedInBridge[tokenId] = false;
+             }
+ 
+-            // FIX: execute from the last index (swap-and-pop), or assign nonces per msg.
+-            // With [msg1, msg2]: executes msg1 but pop removes msg2 — msg2 irrecoverably lost.
+-            s_pendingMessagesToExecute.pop(); // @> VULN: pops LAST element, not the executed index-0 message
++            // The executed message and the removed message are now the same element:
++            // with [msg1, msg2] the retry runs msg2 and pops msg2; msg1 stays queued.
++            s_pendingMessagesToExecute.pop(); // removes the message executed above
+         }
+```
+
+**Why it stops the exploit.** The harm comes from a retry deleting a message it never ran: with
+`[msg1, msg2]`, `executeMessages(1)` delivered token 1 and popped token 2's message. With the fix
+the first retry delivers token 2 and pops that same message, leaving msg1 queued. The run's check
+that the first retry delivered token 1 (`require(bridge.delivered(1), ...)`) reverts with
+`token 1 should be delivered` and the run is rolled back. Replaying the same calls on the patched
+contracts, the first retry delivers token 2, the second delivers token 1, the queue ends empty
+and neither NFT is left locked.
+
+**Provenance.** Cantina's recommendation (finding 3.1.2 in the
+[report](https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf)): assign
+per-message nonces or, as the simple fix, execute the message from the last index, since Solidity
+arrays only support `pop()`. Sweep n' Flip replied that the issue was fixed in
+`snf-bridge-contracts-v1` PR 9 and PR 13; that repository is not public. The post-fix
+`executeMessages` quoted in the same report (finding 3.4.7) reads
+`s_pendingMessagesToExecute[lastIndex]`, the last-index approach this patch applies. Cantina noted
+that the shipped fixes did not fully mitigate the issue and that they added a new function with
+another critical bug; that function is not part of this reduced model. The fix is not the
+"swap-and-pop" mentioned in the Key info above: nothing is swapped, the retry simply runs from the
+end of the array.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol](patch/src/test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.sol);
+[test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable_patch.sol](test/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: token 1 delivered, token 2 never delivered, still locked, queue empty |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `token 1 should be delivered`; replaying the calls delivers token 2 then token 1 to the user, queue 0, nothing locked |
+| `test_patched_retriesDeliverEveryQueuedMessage` (functionality) | PASS: with 3 queued messages, `executeMessages(2)` delivers tokens 3 and 2 and leaves token 1 queued; `executeMessages(10)` delivers it; a further retry is a no-op |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed adapter. "Go to the fix" stops on the line that now reads the last
+pending message, the one the loop's `pop()` removes.
+
 ## Sources
 
 - [AuditVault finding #46494](https://github.com/Auditware/AuditVault/blob/main/findings/46494-layerzeroadapterexecutemessages-could-lead-to-irrecoverable.md)

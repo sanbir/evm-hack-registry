@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Raise the per-token lzReceive gas in getSendOptions to the real destination cost",
+  "summary": "`_INCREMENTAL_OWNERSHIP_UPDATE_COST` goes from 20_000 to 600_000, so `getSendOptions` budgets what one destination unlock/mint actually costs (about 426k gas in this model). A one-token release gets 680_000 gas instead of 100_000, lzReceive runs to completion and nothing is stored for retry.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/NFTMirror-security-review_2024-12-30.md",
+    "note": "Pashov Audit Group H-02 recommends increasing the amounts in getSendOptions' gas formula and letting users raise the lzReceive gas in releaseOnEid. The report lists a fixes-review commit (yuga-labs/NFTMIrror 4929802) but the repository is private and the report does not state what changed, so the shipped values could not be checked. The patch applies the first recommendation: the per-token constant is sized from the measured cost of this model's destination handler (the synthetic's mint stand-in costs ~426k gas, versus the report's ~46.7k for a real shadow mint). The base stays 80_000; it already covers the ~8k fixed overhead here. The user override is not modelled: the synthetic has no releaseOnEid."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50038-h-02-lzreceive-call-for-releaseoneid-results-in-oog-error-pa.sol",
+      "patched": "patch/src/test/50038-h-02-lzreceive-call-for-releaseoneid-results-in-oog-error-pa.sol"
+    }
+  ],
+  "test": "test/50038-h-02-lzreceive-call-for-releaseoneid-results-in-oog-error-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "budget formula",
+    "label": "Reverts with budget formula: getSendOptions now budgets 680,000 gas for one token, not the underfunded 100,000, so no message is left stuck for retry"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 34,
+    "title": "Fix: the budget covers the destination mint",
+    "text": "getSendOptions computes 80_000 + 600_000 * 1 = 680_000 gas for one token. The destination unlock/mint of one token costs about 426k gas in this model, so a DVN delivering the message with these options has enough gas and lzReceive does not run out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same run: ask for the options of a one-token release",
+      "text": "run() starts as before and calls shadow.getSendOptions([8903]) to get the lzReceive gas the protocol would attach."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 34,
+      "title": "Fix: 80k base + 600k per token",
+      "text": "The per-token constant is now 600_000 instead of 20_000, so the budget is 680_000 gas. One destination unlock/mint costs about 426k here: the message would execute within the options."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The underfunded budget never appears",
+      "text": "The run requires the vulnerable 100_000 budget. It got 680_000, so require reverts with budget formula and the whole run is rolled back: no message is stored for retry. Delivered with 680_000 gas, the same message mints token 8903 (see the patch test)."
+    }
+  ]
+}

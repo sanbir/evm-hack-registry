@@ -1,0 +1,24 @@
+--- a/test/64870-h-02-dust-orders-can-block-order-posting-code4rena-gte-gte-g.sol
++++ b/test/64870-h-02-dust-orders-can-block-order-posting-code4rena-gte-gte-g.sol
+@@ -684,9 +684,20 @@
+         }
+ 
+         if (orderRemoved) ds.removeOrderFromBook(makerOrder);
+-        else makerOrder.amount -= matchData.baseDelta; // @> no min-amount re-check: leaves a sub-minimum DUST order resting at the front of the book
++        else makerOrder.amount -= matchData.baseDelta;
++        // FIX: a partial fill must not leave a sub-minimum DUST order resting on the book
++        if (!orderRemoved && makerOrder.amount < ds.settings().minLimitOrderAmountInBase) _removeDustOrder(ds, makerOrder);
+     }
+ 
++    /// @dev FIX: removes a maker order whose remainder fell below `minLimitOrderAmountInBase`,
++    ///      refunding the remainder to the maker the same way an expired order is refunded
++    function _removeDustOrder(Book storage ds, Order storage order) internal {
++        if (order.side == Side.SELL) TransientMakerData.addBaseToken(order.owner, order.amount);
++        else TransientMakerData.addQuoteToken(order.owner, ds.getQuoteTokenAmount(order.price, order.amount));
++
++        ds.removeOrderFromBook(order);
++    }
++
+     /// @dev Removes an expired ask, adding the order's amount to settlement data as a base refund (VERBATIM)
+     function _removeExpiredAsk(Book storage ds, Order storage order) internal {
+         uint256 baseTokenAmount = order.amount;

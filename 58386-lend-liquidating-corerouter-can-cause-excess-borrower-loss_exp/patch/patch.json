@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay each redeemer a pro-rata share of CoreRouter's actual LToken collateral",
+  "summary": "`redeem()` now scales the claim by CoreRouter's real LToken share balance over the total it owes its suppliers (`LendStorage.totalSupplied`, a new running sum), and burns and pays only that scaled amount. After a liquidation every redeemer takes the same haircut, so the first one can no longer take full value and leave the last one with nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/824",
+    "note": "Sherlock H-17 mitigation: calculate the received amount from CoreRouter's collateral in LToken. The sponsor marked it Will Fix and Sherlock links fix commit tenfinance/Lend-V2@de4765f, but that repository is not public (GitHub 404), so the shipped code could not be read. The patch implements the recommendation: LendStorage keeps a running total of all users' totalInvestment per lToken (appended mapping, kept in step by seedInvestment/updateTotalInvestment), and redeem() burns and pays `_amount * routerShares / totalOwed` when CoreRouter holds fewer shares than it owes. The user's record is still reduced by the full `_amount`: the claim is settled at the haircut."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol",
+      "patched": "patch/src/test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol"
+    }
+  ],
+  "test": "test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "first redeemer not paid in full",
+    "maxProfitWei": "0",
+    "label": "Reverts with first redeemer not paid in full: each redeemer gets 750 of their 1000, nobody is stranded, and the run is rolled back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 203,
+    "title": "Fix: the claim is scaled to CoreRouter's real collateral",
+    "text": "CoreRouter holds 1500 shares after the liquidation but owes its suppliers 2000, so the first redeemer's 1000 becomes 1000 * 1500 / 2000 = 750 shares. Only those 750 are burned and paid out, which leaves 750 shares for the 1000 still owed to the last redeemer: the same 75% rate for both."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 190,
+      "title": "Same run: balance check passes after the liquidation",
+      "text": "run() starts as before: the liquidator has seized 500 of CoreRouter's 2000 LToken shares, so it backs only 1500 of the 2000 its two suppliers are owed. The first redeemer's recorded 1000 still covers the request, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 203,
+      "title": "Fix: the claim is scaled to 750",
+      "text": "routerShares is 1500 and totalOwed is 2000, so redeemTokens = 1000 * 1500 / 2000 = 750 instead of the full 1000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 209,
+      "title": "Only 750 shares are burned",
+      "text": "LToken.redeem burns 750 of CoreRouter's shares, not 1000. CoreRouter keeps 750 shares for the 1000 it still owes the other supplier."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 212,
+      "title": "The first redeemer receives 750",
+      "text": "The payout is expectedUnderlying = 750 * 1.0 = 750: the first redeemer takes the same 25% haircut the liquidation imposed on the pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 203,
+      "occurrence": 9,
+      "title": "The last redeemer gets the same rate",
+      "text": "The honest user's redeem now succeeds: 1000 * 750 / 1000 = 750 shares. The 500 loss is split evenly instead of falling on whoever redeems last."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 223,
+      "occurrence": 7,
+      "title": "Nobody is stranded; the run reverts",
+      "text": "RedeemSuccess fires for the honest user's 750. Back in run(), the check that the first redeemer was paid the full 1000 fails, so it reverts with first redeemer not paid in full and the whole run is rolled back."
+    }
+  ]
+}

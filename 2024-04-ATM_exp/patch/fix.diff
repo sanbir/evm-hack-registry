@@ -1,0 +1,36 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -954,7 +954,7 @@
+             return;
+         }
+ 
+-        uint256 contractTokenBalance = balanceOf(address(this));
++        uint256 contractTokenBalance = _feeTokensToSwap; // fees collected, not the whole balance
+ 
+         bool canSwap = contractTokenBalance >= swapAtAmount;
+ 
+@@ -975,6 +975,7 @@
+         ) {
+             swapping = true;
+ 
++            _feeTokensToSwap -= numTokensSellToFund;
+             distributeCurrency(numTokensSellToFund);
+ 
+             swapping = false;
+@@ -1042,6 +1043,7 @@
+ 
+             amount = amount.sub(fees);
+             super._transfer(from, address(this), fees);
++            _feeTokensToSwap += fees;
+ 
+             if (
+                 airdropNumbs > 0 && (_swapPairList[from] || _swapPairList[to])
+@@ -1098,6 +1100,8 @@
+     }
+ 
+     uint256 public totalFundAmountReceive;
++    // ATM collected as fees and not yet sold: the only ATM the auto-swap may sell
++    uint256 private _feeTokensToSwap;
+ 
+     function distributeCurrency(uint256 tokenAmount) private {
+         // cal lp

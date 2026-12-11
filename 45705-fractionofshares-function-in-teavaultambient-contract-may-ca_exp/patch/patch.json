@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round up only when _fractionOfShares is asked to round up",
+  "summary": "The non-fixed branch of `_fractionOfShares` now calls `_mulDivRoundingUp` when `_isRoundingUp` is true and floors with `_mulDiv` when it is false. `deposit` and `withdraw` pass false, so both round against the user: the 100 asset deposit mints 1 share (the floor of 1.5), not 2.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-09-25-Teahouse.md",
+    "note": "Zokyo marks the finding Resolved and recommends `amount = _isRoundingUp ? mulDivRoundingUp(...) : mulDiv(...)`. The report links no fix commit and no public TeaVaultAmbient repository was found. The patch applies that mapping in place by swapping the two helpers in the PoC's non-fixed branch (lines 70 and 72), which gives the same result as the recommended body and keeps every line number; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol",
+      "patched": "patch/src/test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol"
+    }
+  ],
+  "test": "test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rounded up to 2 shares",
+    "label": "Reverts with rounded up to 2 shares: the deposit mints 1 share, so nothing is withdrawn and the LPs keep their 200 ASSET"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: the round-down request ends in floor division",
+    "text": "With _isRoundingUp false, the else branch of _fractionOfShares (line 72) now calls _mulDiv, and this is its body: 3 * 100e18 / 200e18 = 1.5, floored to 1 share, the direction the deposit asked for. The vulnerable code called _mulDivRoundingUp here and minted 2. (The compiler shares this division with the fixedMode branch, so execution is shown on _mulDiv's body rather than on line 72 itself.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same run: the depositor approves 100 assets",
+      "text": "The vault holds 200 assets and 3 shares belonging to an existing LP, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "deposit asks for shares rounded down",
+      "text": "deposit passes false as _isRoundingUp, the depositor-adverse direction."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "The false flag takes the else branch",
+      "text": "fixedMode is false and _isRoundingUp is false, so execution goes to the else branch, which the fix changed from _mulDivRoundingUp to _mulDiv."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: the share count is floored",
+      "text": "_mulDiv(3, 100e18, 200e18) is 1. The vulnerable code rounded the same 1.5 up to 2."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "One share is credited",
+      "text": "sharesOf rises by 1. Total shares become 4 and total assets 300, so the new share is worth 75, less than the 100 deposited: the rounding stays with the LPs."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The extra share never appears",
+      "text": "The run requires the mint to be 2. It got 1, so require reverts with rounded up to 2 shares and the whole run is rolled back: no withdrawal, the vault keeps 200 ASSET and the LP keeps 3 shares."
+    }
+  ]
+}

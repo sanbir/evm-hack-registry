@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict the reward-rate and node-price setters to the owner",
+  "summary": "`changeRewardPerNode()` and `changeNodePrice()` now carry the contract's existing `onlyOwner` modifier, like `setTeamWallet()`, `setTeamFees()` and `setMaxNodes()`. A stranger can no longer rewrite `rewardPerDay`, so a claim pays only the real rate and cannot reach the pool's whole AUR balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.coinlive.com/news-flash/7642",
+    "note": "Beosin's analysis (23 Nov 2022; AnciliaInc's alert, cited in the PoC, says the same) names the cause: changeRewardPerNode() has no access check, so anyone sets rewardPerDay and claims an inflated node reward. No fix commit, fixed redeploy or project statement was found. The code fix is ours: the write-up's Remediation item 1, i.e. the onlyOwner modifier the contract already uses on its other setters, added to both unguarded setters (changeNodePrice() is unguarded the same way and is called by the Foundry PoC). No storage, interface or line-number change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x70678291bddfd95498d1214be368e19e882f7614",
+      "chainId": 56,
+      "contractName": "AurumNodePool",
+      "files": ["AurumNodePool.sol"]
+    }
+  ],
+  "test": "test/AUR_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "changeRewardPerNode() reverts with \"Ownable: caller is not the owner\": rewardPerDay stays 1,000 AUR/day, the claim pays the node only 1.28 AUR for its 111 s, and the pool keeps its ~557.77M AUR (the sell returns 0.00000039 BNB instead of 49.85 BNB)"
+  },
+  "fix": {
+    "contract": "0x70678291bddfd95498d1214be368e19e882f7614",
+    "file": "AurumNodePool.sol",
+    "line": 574,
+    "title": "Fix: only the owner may set the reward rate",
+    "text": "`changeRewardPerNode()` now runs the `onlyOwner` modifier before it writes `rewardPerDay`. The caller is the attacker, not the pool's owner, so the call reverts with \"Ownable: caller is not the owner\" and `rewardPerDay` keeps its real value of 1,000 AUR per day."
+  },
+  "story": [
+    {
+      "contract": "0x70678291bddfd95498d1214be368e19e882f7614",
+      "file": "AurumNodePool.sol",
+      "line": 574,
+      "title": "Same attack: set the reward rate to ~4.34e29",
+      "text": "The attacker calls `changeRewardPerNode(434159898144856792986061626032)`, the value that would make its node's 111-second reward equal the pool's whole AUR balance. The function now carries `onlyOwner`."
+    },
+    {
+      "contract": "0x70678291bddfd95498d1214be368e19e882f7614",
+      "file": "AurumNodePool.sol",
+      "line": 297,
+      "title": "Fix: the owner check reverts",
+      "text": "`onlyOwner` requires `_owner == _msgSender()`. The attacker is not the owner, so the call reverts with \"Ownable: caller is not the owner\" before `rewardPerDay` is written."
+    },
+    {
+      "contract": "0x70678291bddfd95498d1214be368e19e882f7614",
+      "file": "AurumNodePool.sol",
+      "line": 514,
+      "title": "The claim uses the real rate",
+      "text": "The script's next call, `claimNodeReward()`, still finds the attacker's node. `getNodeReward()` now computes 1,000 AUR/day × 111 s / 86,400 = 1.28 AUR."
+    },
+    {
+      "contract": "0x70678291bddfd95498d1214be368e19e882f7614",
+      "file": "AurumNodePool.sol",
+      "line": 516,
+      "title": "The pool pays out 1.28 AUR, not 557.77M",
+      "text": "`AURUM.transfer(account, rewardNode)` sends the node its honest 1.28 AUR. The pool keeps its ~557.77M AUR reward treasury."
+    },
+    {
+      "contract": "0xe6b2a82ff7f3414edc7ef95c42a6014913f8fd61",
+      "line": 479,
+      "occurrence": 2,
+      "title": "Selling the reward returns dust",
+      "text": "The attacker dumps its AUR into the AUR/WBNB pair as before, but there are only about 1.28 AUR to sell: the swap returns 0.00000039 BNB instead of 49.85 BNB."
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+--- a/test/49176-index-can-reach-typeuint104max-when-asset-totalsupply-is-dus.sol
++++ b/test/49176-index-can-reach-typeuint104max-when-asset-totalsupply-is-dus.sol
+@@ -30,7 +30,7 @@
+     uint256 public distributionEnd = 1;
+     uint256 public lastUpdateTimestamp;
+     uint256 public currentIndex;
+-    uint104 public rewardConfigIndex;
++    uint256 public rewardConfigIndex; // FIX: the index is a uint256, as in Cod3x's fixed RewardData
+     uint256 public totalBalance;
+     MockERC20 public reward;
+     mapping(address => uint256) public userBalance;
+@@ -52,9 +52,9 @@
+         uint256 newIndex = previewIndex();
+         uint256 oldIndex = currentIndex;
+         if (newIndex != oldIndex) {
+-            // @> VULN: dust totalBalance makes newIndex exceed uint104, so this require reverts and the claim never pays
+-            require(newIndex <= type(uint104).max, "Index overflow");
+-            rewardConfigIndex = uint104(newIndex);
++            // FIX: no uint104 cap on the claim path. The index is stored as a uint256 (Cod3x's fix),
++            // so a dust totalBalance raises it instead of reverting the claim
++            rewardConfigIndex = newIndex;
+             currentIndex = newIndex;
+             lastUpdateTimestamp = uint32(block.timestamp);
+         }

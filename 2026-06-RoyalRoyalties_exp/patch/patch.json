@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Skip the per-tier bookkeeping for zero-amount transfer items",
+  "summary": "`Royal1155LDA._beforeTokenTransfer()` now skips a batch item whose `amounts[i]` is 0, the same way it already skips a self-transfer. An item that moves no token can no longer add 1 to the receiver's `tierBalanceOf`, so the receiver stays at 0 and the 100x pro-rata claim on `Royalties` never happens.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/2069596801725002121",
+    "note": "Royal published no post-mortem and no fixed implementation: at the time of writing both proxies still point at the exploited implementations (EIP-1967 slot of 0x7c885c...8075 = 0xd5b297...5c78, of 0xfe16ee...7ec7 = 0x1e0598...9074). TenArmor's alert and the press coverage name 100 zero-value transfers inflating the LDA's per-tier balance as the cause. The fix removes that cause in the LDA transfer hook; the backfill-mode sender bypass and the missing balance <= supply cap in Royalties are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd5b297c08d890376b6cbdba6023a39ffbdf65c78",
+      "chainId": 137,
+      "contractName": "Royal1155LDA",
+      "files": [
+        "contracts/ldas/Royal1155LDA.sol"
+      ]
+    }
+  ],
+  "test": "test/RoyalRoyalties_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x01)",
+    "label": "Reverts with Panic(0x01) at the exploit's own balance check: the receiver's tier-42 balance stays 0, nothing is deposited or claimed, and Royalties keeps its 261,170.86 USDC"
+  },
+  "fix": {
+    "contract": "0xd5b297c08d890376b6cbdba6023a39ffbdf65c78",
+    "file": "contracts/ldas/Royal1155LDA.sol",
+    "line": 771,
+    "title": "Fix: a zero-amount item changes no balance",
+    "text": "_beforeTokenTransfer() still walks the 100 batch items and still notifies Royalties, but each item has amounts[i] == 0, so it now continues before the sender and receiver bookkeeping. The receiver's _BALANCES_[42] is never incremented and stays 0. A real transfer (amount 1) takes the same path as before."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: flash-swap the seed USDC",
+      "text": "execute() borrows 2,638.09 USDC from the QuickSwap WMATIC/USDC pair exactly as in the vulnerable run. uniswapV2Call() carries out the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Deploy a fresh RoyalClaimReceiver",
+      "text": "The helper that is supposed to collect the inflated tier balance is deployed. It starts with tierBalanceOf(42) = 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The same 100 zero-amount batch transfer",
+      "text": "safeBatchTransferFrom() is called with 100 copies of a tier-42 LDA id and 100 amounts of 0, from a sender that owns none of them."
+    },
+    {
+      "contract": "0xd5b297c08d890376b6cbdba6023a39ffbdf65c78",
+      "file": "contracts/ldas/Royal1155LDA.sol",
+      "line": 771,
+      "title": "Fix: zero-amount items are skipped",
+      "text": "For every item amounts[i] is 0, so the hook continues before touching _BALANCES_. The receiver's tier balance stays at 0 instead of climbing to 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The inflation never happened: the attack reverts",
+      "text": "The exploit checks that the receiver now holds 100 of tier 42. It holds 0, so the assert fails with Panic(0x01). The flash swap unwinds, no deposit or claim is made, and the Royalties float of 261,170.86 USDC stays where it is."
+    }
+  ]
+}

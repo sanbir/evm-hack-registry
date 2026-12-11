@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require signup before a shop purchase",
+  "summary": "`purchaseShopItem` now starts with `require(hasSignedUp[msg.sender], \"Has not signed up yet\")`. An account that never signed up (and so never paid the signup fee or set a referee) can no longer record an item or receive the 100 CREDIT.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/RootsofEmbervault-Ruyui-Security-Review.md",
+    "note": "Shieldify H-01 recommends require(hasSignedUp(msg.sender), \"Has not signed up yet\") in purchaseShopItem() and purchaseBattlePass(). The team marked it Fixed and the report names fixes-review commit 42d3b62 of adeelJaved-5/RuyuiMarketPlace, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The PoC's Shop has only purchaseShopItem and stores hasSignedUp as a public mapping, so the check is written hasSignedUp[msg.sender]. It replaces the VULN comment line, so no other line moves; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64703-h-01-it-is-possible-to-purchase-in-game-items-without-signin.sol",
+      "patched": "patch/src/test/64703-h-01-it-is-possible-to-purchase-in-game-items-without-signin.sol"
+    }
+  ],
+  "test": "test/64703-h-01-it-is-possible-to-purchase-in-game-items-without-signin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Has not signed up yet",
+    "label": "Reverts with Has not signed up yet: no item recorded, the buyer holds 0 CREDIT"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 36,
+    "title": "Fix: the purchase checks signup first",
+    "text": "purchaseShopItem now requires hasSignedUp[msg.sender] before it touches any state. The buyer never called signUp(), so the require fails with Has not signed up yet. userShopItemPurchases is not incremented and the 100 CREDIT mint on the next lines never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: the buyer has not signed up",
+      "text": "run() starts as before. hasSignedUp is false for the buyer and no signup fee was paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Purchase item 1 anyway",
+      "text": "purchaseShopItem(1) is called with no signup and no payment, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 36,
+      "title": "Fix: the purchase reverts",
+      "text": "require(hasSignedUp[msg.sender]) fails with Has not signed up yet. The revert propagates out of run(): no item is recorded and the buyer's CREDIT balance stays 0 instead of 100."
+    }
+  ]
+}

@@ -67,6 +67,61 @@ flowchart TD
 
 The owner, who is supposed to be able to recover every token that is not reserved for vesting, is short 400. Those tokens are not assigned to a recipient. They sit in the contract with no withdraw path under this formula. Recipients' 400 reserved tokens are untouched. The loss is the owner's unreserved surplus, not the vested amount.
 
+## Fix
+
+**Withdraw the token balance minus the tokens reserved for vesting.** `withdrawAdmin` computes
+`availableAmount` from the vesting token's real balance, `token.balanceOf(address(this))`, instead
+of the notional `allocation * recipients.length`. That one line of code is the change; the storage
+layout, the interface and the rest of the milestone are as before.
+
+```diff
+     function withdrawAdmin() public onlyOwner returns (uint256 availableAmount) {
+-        // @> VULN: allocation * recipients.length ignores the real token balance, so surplus above that product stays locked
+-        availableAmount = allocation * recipients.length - numTokensReservedForVesting;
+-        // FIX: availableAmount = token.balanceOf(address(this)) - numTokensReservedForVesting
++        // FIX: withdrawable = the contract's real token balance minus the tokens reserved for vesting
++        availableAmount = token.balanceOf(address(this)) - numTokensReservedForVesting;
++        // was: allocation * recipients.length - numTokensReservedForVesting (surplus above that product stayed locked)
+         token.safeTransfer(msg.sender, availableAmount);
+         lastWithdrawn = availableAmount;
+         emit AdminWithdrawn(msg.sender, availableAmount);
+```
+
+**Why it stops the exploit.** The harm is the short payout: with 1000 in the milestone and 400
+reserved, the original formula pays the owner `300 * 2 - 400 = 200` and leaves 400 of unreserved
+tokens locked. With the fix `withdrawAdmin` pays `1000 - 400 = 600` and the milestone keeps exactly
+the 400 reserved. The run's check that the owner got the short 200 (`require(withdrawn == NOTIONAL - RESERVED)`)
+reverts with `withdrawn is not 200` and the whole run is rolled back. Replaying the same state by
+hand, the owner receives 600 and the milestone's balance minus its reserved amount is 0.
+
+**Provenance.** OtterSec's remediation for OS-VTVL-ADV-06 in the
+[VTVL review](https://osec.io/reports/94ef4919-b1c2-4ccf-bfda-24c7ba805505): compute the amount from
+the contract balance minus `numTokensReservedForVesting`. The report says VTVL fixed it in commits
+`dbf1f5a` and `cdfa29d`, which also take withdrawn tokens into account; the VTVL repository is not
+public, so that code could not be read. The report's sample calls `balanceOf(address(this))` on the
+milestone itself, which is not a token; the patch reads the vesting token's balance instead. This
+PoC has no recipient withdrawals, so the withdrawn-amount tracking from `cdfa29d` (added for the
+related locked-token findings) is not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol](patch/src/test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol);
+[test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf_patch.sol](test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_ownerWithdrawsLessThanFair` (control, original code) | PASS: owner withdrew 200, fair 600, 400 locked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdrawn is not 200`; on the same state `withdrawAdmin` pays 600 and leaves exactly the 400 reserved |
+| `test_patched_withdrawAdminNeverTouchesReserved` (functionality) | PASS: non-owner reverts; 600 then 0 on a second call; a 50 top-up is withdrawn in full; 400 reserved always stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed milestone. "Go to the fix" stops on the line that now subtracts the
+reserved tokens from the real balance.
+
 ## How to reproduce
 
 ```bash

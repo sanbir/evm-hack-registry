@@ -1,0 +1,14 @@
+--- a/BPool.sol
++++ b/BPool.sol
+@@ -701,8 +701,11 @@
+     function _pullUnderlying(address erc20, address from, uint amount)
+         internal
+     {
++        uint balanceBefore = IERC20(erc20).balanceOf(address(this));
+         bool xfer = IERC20(erc20).transferFrom(from, address(this), amount);
+         require(xfer, "ERR_ERC20_FALSE");
++        // The records were credited with `amount`: the pool must really hold `amount` more.
++        require(bsub(IERC20(erc20).balanceOf(address(this)), balanceBefore) == amount, "ERR_ERC20_BAD_AMOUNT");
+     }
+ 
+     function _pushUnderlying(address erc20, address to, uint amount)

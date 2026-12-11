@@ -1,0 +1,37 @@
+--- a/ExchangeV4.sol
++++ b/ExchangeV4.sol
+@@ -1636,13 +1636,10 @@
+         bytes memory signature,
+         address payable buyer
+     ) external payable whenNotPaused nonReentrant {
+-        // If the payment ERC20 is the zero address, we check that enough native ETH has been sent
+-        // with the transaction. Otherwise, we use the supplied ERC20 payment token.
+-        if (paymentERC20 == address(0)) {
+-            require(msg.value >= price, "Transaction doesn't have the required ETH amount.");
+-        } else {
+-            _checkValidERC20Payment(buyer, price, paymentERC20);
+-        }
++        // ERC20 payments are disabled: they would be pulled from `buyer`, an address that
++        // the seller's signature does not cover and that never authorized this order.
++        require(paymentERC20 == address(0), "ERC20 payments are disabled.");
++        require(msg.value >= price, "Transaction doesn't have the required ETH amount.");
+ 
+         SellOrder memory sellOrder = SellOrder(
+             seller,
+@@ -1751,13 +1748,9 @@
+             dutchAuctionOrder.startPrice,
+             dutchAuctionOrder.endPrice
+         );
+-        // If the payment ERC20 is the zero address, we check that enough native ETH has been sent
+-        // with the transaction. Otherwise, we use the supplied ERC20 payment token.
+-        if (dutchAuctionOrder.paymentERC20 == address(0)) {
+-            require(msg.value >= currentPrice, "The current price is higher than the payment submitted.");
+-        } else {
+-            _checkValidERC20Payment(buyer, currentPrice, dutchAuctionOrder.paymentERC20);
+-        }
++        // ERC20 payments are disabled here too: `buyer` is not covered by the seller's signature.
++        require(dutchAuctionOrder.paymentERC20 == address(0), "ERC20 payments are disabled.");
++        require(msg.value >= currentPrice, "The current price is higher than the payment submitted.");
+ 
+         _fillDutchAuction(dutchAuctionOrder, buyer, currentPrice);
+     }

@@ -84,6 +84,72 @@ SK2 spends SK1's session. The recipient `0x2222…2222` receives 1000 CLAIM. SK1
 
 When the selector is `claim`, decode the `sessionKey` argument and require it to equal the signer. The team reported the check as fixed.
 
+## Fix
+
+**Require claim() to name the session key that signed the userOp.** `validateUserOp` now passes
+the signer to `_validateSingleCall`, which returns false for a `claim()` whose `sessionKey`
+argument is not that signer. Storage layout and the external interface are unchanged; only the
+internal helper gains a parameter. This is the fix Etherspot shipped in the report's
+fixes-review commit
+[4d4babe](https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/modules/validators/CredibleAccountModule.sol#L812-L825).
+
+```diff
+-    function _validateSingleCall(bytes calldata _callData) internal view returns (bool) {
++    function _validateSingleCall(address _sessionKey, bytes calldata _callData) internal view returns (bool) {
+         (address target,, bytes calldata execData) = ExecutionLib.decodeSingle(_callData[EXEC_OFFSET:]);
+         bytes4 selector = _validateSelector(bytes4(execData[0:4]));
+         if (selector == bytes4(0)) return false;
+         if (selector == IERC20.approve.selector) return true;
+         if (target != address(this)) return false; // If not approve call must call this contract
+-        return true; // @> VULN: claim() is accepted without sessionKey == sessionKeySigner
+-        // FIX: decode the sessionKey argument and require it equals the signer.
++        if (selector == this.claim.selector) {
++            if (_sessionKey != address(bytes20(execData[16:36]))) return false; // FIX: claim() may only spend the signer's own session
++        }
++        return true;
+     }
+ 
+     function validateUserOp(address signer, bytes calldata callData) external view returns (bool) {
+         if (sessionWallet[signer] != wallet) return false; // @beat:owns
+-        return _validateSingleCall(callData);
++        return _validateSingleCall(signer, callData);
+     }
+```
+
+`execData[16:36]` is the low 20 bytes of the first ABI word after the 4-byte selector, i.e. the
+`sessionKey` argument of `claim`.
+
+**Why it stops the exploit.** The attack needs `validateUserOp(SK2, claim(SK1, …))` to succeed.
+SK2 is still a session of the wallet, but the new check compares the claimed session (SK1) with
+the signer (SK2) and returns false. `run()` then reverts on its own
+`require(validated, "SK2 validation passed")` before the wallet executes anything: SK1 keeps its
+1000 CLAIM and `0x2222…2222` receives 0. SK1 claiming its own session still validates and pays out.
+
+**Provenance.** Shieldify recommended checking that the claimed `sessionKey` matches the signer;
+the team marked H-01 Fixed, and the fixes-review commit `4d4babe` listed in the report adds this
+exact check to `_validateSingleCall` (and the same one to `_validateBatchCall`, which this PoC's
+reduced module does not have). The same commit also restricts `approve()` spenders; that belongs
+to a different finding and is not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol](patch/src/test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol);
+[test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow_patch.sol](test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sk2_consumes_sk1_claim` (control, original code) | PASS: SK2's claim validates, 1000 CLAIM to `0x2222…2222`, SK1's session zeroed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SK2 validation passed`; recipient 0 CLAIM; replayed step by step, `validateUserOp(SK2, claim(SK1))` is false and SK1 keeps 1000 CLAIM |
+| `test_patched_ownSessionClaimStillWorks` (functionality) | PASS: SK1's own claim validates and pays 1000 CLAIM; a non-session key is rejected; `approve` still validates |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the new session-key check that
+rejects SK2's claim of SK1.
+
 ## How to reproduce
 
 ```bash

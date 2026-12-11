@@ -408,6 +408,72 @@ and internal reserves on the swap path and added revert guards on the reserve-cl
 
 ---
 
+## Fix
+
+**Price LP redemptions off the internal quote reserve, not the live quote balance.**
+`removeLiquidity()` sized the quote-token payout from `IERC20(quoteToken).balanceOf(address(this))`
+but subtracted it from `internalBalances.quoteTokenReserveQty`. The patch reads the internal quote
+reserve instead, which is what every other quote-side path in `Exchange`/`MathLib` already does:
+only the base token is elastic, so the internal quote reserve tracks every real quote deposit, swap
+and withdrawal. One line changes; storage layout, interface and the base-token (`balanceOf`) side
+are untouched.
+
+```diff
+         uint256 baseTokenReserveQty =
+             IERC20(baseToken).balanceOf(address(this));
+         uint256 quoteTokenReserveQty =
+-            IERC20(quoteToken).balanceOf(address(this));
++            internalBalances.quoteTokenReserveQty; // quote token never rebases: price LP redemptions off the internal reserve, not balanceOf
+ 
+         uint256 totalSupplyOfLiquidityTokens = this.totalSupply();
+         // calculate any DAO fees here.
+```
+
+**Why it stops the exploit.** The attack mirrors the pool into LP tokens (internal quote reserve
+393,770.26 USDC.e), donates another 393,770.26 USDC.e directly to the `Exchange`, then burns its LP.
+On the original code the payout is half of the live balance, 393,770.26 USDC.e: the whole internal
+reserve, which is clamped to 2 wei and makes the next 200-wei swap pay out ~41,119 TIC. With the fix
+the payout is half of the internal reserve, 196,885.13 USDC.e (the attacker's own deposit). The
+donation stays in the pool and the internal quote reserve stays at 196,885.13 USDC.e. The exploit
+then sizes its swap at 100x that reserve (19,688,513.15 USDC.e), cannot pay for it, and the whole
+transaction reverts with `ERC20: transfer amount exceeds balance`. The pool keeps its 41,532.65 TIC
+and 196,885.13 USDC.e.
+
+**Provenance.** Derived. Incident summaries
+([crypto-rekts entry citing BlockSec and SolidityScan](https://github.com/liqtags/crypto-rekts/blob/main/rekts/ElasticSwap.md))
+name the cause: `addLiquidity` accounts with the internal reserves while `removeLiquidity` prices
+off the live pool balance. No ElasticSwap fix commit or patched redeploy was found (the project's
+GitHub organisation is no longer online), so the one-line code change is ours. The Remediation
+section above says an upstream fix was deployed; we found no evidence of it. The address
+`0xE3C08c95aa81474f44Bee23f8C45d470ddaD37Be` listed as the "impl" in Key info is the linked
+`MathLib` library: the `Exchange` at `0x4ae1Da57…` is not a proxy, and its verified source
+recompiles to the on-chain bytecode with `MathLib` linked at that address.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/contracts/Exchange.sol](patch/src/src/contracts/Exchange.sol)) is compiled with the
+on-chain contract's exact compiler settings (bytecode match), immutables carried over, and etched
+over the live `Exchange` at the fork block
+([patch/runtime/](patch/runtime/0x4ae1da57f2d6b2e9a23d07e264aa2b3bbcaed19a.hex)).
+[test/ElasticSwap_patch.sol](test/ElasticSwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-ElasticSwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPool` (control, original code) | PASS: attacker keeps 187,460.625848 USDC.e + 40,607.38 TIC; pool TIC 41,532.65 → 413.26, USDC.e 196,885.13 → 1,756.51 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; pool still holds 41,532.65 TIC and 196,885.13 USDC.e, internal quote reserve unchanged, attacker holds nothing |
+| `test_patched_donationIsNotPaidOutAndReserveNotClamped` | PASS: an LP that deposits 4,740.49 USDC.e and then donates 50,000 USDC.e gets back 4,740.49 USDC.e; the internal quote reserve stays at 196,885.13 USDC.e |
+| `test_patched_liquidityAndSwapStillWork` | PASS: add liquidity, a 1,000 USDC.e swap returns 208.86 TIC (spot 210.95), remove liquidity returns 995.08 TIC + 4,763.97 USDC.e |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Exchange`. "Go to the fix" jumps to the redemption line in
+`removeLiquidity()`, where the attacker gets back only its deposit; the walkthrough ends at the
+swap that can no longer be paid for.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

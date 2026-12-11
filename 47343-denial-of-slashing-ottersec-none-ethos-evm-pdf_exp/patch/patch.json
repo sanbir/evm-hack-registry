@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap delegatedValidators and the length of each pubkey in updateDelegation",
+  "summary": "`updateDelegation` now always rejects a push once the list holds `MAX_DELEGATIONS` (3) entries, and rejects a `validatorPubkey` longer than `MAX_PUBKEY_LENGTH` (32 bytes). The scan in `verifyDoubleSigning` is then bounded: the worst list the manager accepts is slashed inside the 130000 gas budget, and the attacker's first 320-byte delegation is refused.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://osec.io/reports/a1b6d78b-c982-421d-b116-eb9d28077075",
+    "note": "OtterSec recommends a length limit on the delegators array (e.g. 100) plus a public method to clear it; the report says it was fixed in commit 6795911 with a follow-up in 6120463 (store a percentage instead of the ether amount), but the Ethos-Works/ethos repository is not public, so the shipped code could not be read. The patch applies the recommended length cap, sized to this model's 130000 gas slash budget instead of the 30M block gas limit (3 entries instead of 100). The report's bound assumes fixed-size keys; this PoC grows the scan with 320-byte strings, so the patch also bounds one key to 32 bytes (an ed25519 pubkey) to make the bound hold. The clear method is a liveness aid for honest operators, not part of the root cause, and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol",
+      "patched": "patch/src/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol"
+    }
+  ],
+  "test": "test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pubkey length",
+    "label": "Reverts with pubkey length: the first 320-byte delegation is refused, the list never grows, no stake is minted and nothing escapes a slash"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 107,
+    "title": "Fix: updateDelegation refuses a key longer than 32 bytes",
+    "text": "updateDelegation now checks the list length against MAX_DELEGATIONS (3) and the key length against MAX_PUBKEY_LENGTH (32). The attacker's first key is 320 bytes, so the push reverts with pubkey length. With both bounds the longest list the manager accepts (3 keys of 32 bytes) is slashed with 126472 gas, inside the 130000 budget."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "Same attack: start pushing delegations",
+      "text": "run() starts as before. The loop is about to call updateDelegation, the first of the six pushes that grew the list in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Build a 320-byte pubkey",
+      "text": "makeKey fills a 320-byte key whose last byte depends on gasleft. That key is what updateDelegation receives."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 106,
+      "title": "The list cap passes",
+      "text": "The list is empty, 0 < MAX_DELEGATIONS (3). Even with short keys the operator could not push a fourth entry."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 107,
+      "title": "Fix: the 320-byte key is refused",
+      "text": "320 > MAX_PUBKEY_LENGTH (32), so updateDelegation reverts with pubkey length. The revert unwinds run(): delegatedValidators stays empty, no 1000 STAKE is minted to the offender and no slash is dodged."
+    }
+  ]
+}

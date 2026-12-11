@@ -530,6 +530,88 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Count only signatures from staked validators toward `requiredSignatures`.** `Chain.submit()`
+compared the loop index `i`, the number of signatures supplied, with `requiredSignatures`. A
+signer with no stake in the StakingBank was skipped for `power` but still counted. The patch
+counts only signers with a non-zero stake. Nothing else changes: same storage layout and
+interface, the commented-out 66% power check stays commented out, and `FortressPriceOracle` and
+`GovernorAlpha` are untouched. This is the fix Umbrella shipped the day after the attack
+([phoenix commit `b771082`](https://github.com/umbrella-network/phoenix/commit/b7710825864e1ff341ad38bbe0657214fa760c93),
+"fix: count signatures", v4.5.1), applied verbatim to the verified `Chain` source.
+
+```diff
+-    uint256 i = 0;
++    uint256 signatures = 0;
+ 
+-    for (; i < _v.length; i++) {
++    for (uint256 i; i < _v.length; i++) {
+       address signer = recoverSigner(affidavit, _v[i], _r[i], _s[i]);
+       uint256 balance = stakingBank.balanceOf(signer);
+ 
+       require(prevSigner < signer, "validator included more than once");
+       prevSigner = signer;
+       if (balance == 0) continue;
+ 
++      signatures++;
++
+       emit LogVoter(lastBlockId + 1, signer, balance);
+       power += balance; // no need for safe math, if we overflow then we will not have enough power
+     }
+ 
+-    require(i >= requiredSignatures, "not enough signatures");
++    require(signatures >= requiredSignatures, "not enough signatures");
+     // we turn on power once we have proper DPoS
+     // require(power * 100 / staked >= 66, "not enough power was gathered");
+```
+
+**Why it stops the exploit.** The attacker's four `(v, r, s)` triples are not validator
+signatures. Each `r` and `s` is the data root with its last bytes changed, and each triple
+recovers to an address with a StakingBank balance of 0 (`0x4F2a…8714`, `0x69e5…8ADb`,
+`0xA67E…331D`, `0xFD52…61B3`; the original `LogMint` reports `power` = 0). The old code accepted
+them because four signatures were supplied and `requiredSignatures` is 4. In the patched code
+`signatures` stays 0 and `submit()` reverts with `not enough signatures`. The revert unwinds the
+whole `exploit()` call, including the `FTS-USD`/`MAHA-USD` writes and the execution of
+Proposal 11. FTS-USD stays at `44,812,050,000,000,000` (~$0.045), nothing is borrowed, all 13
+markets keep their cash, and the attacker gets 0 USDT instead of 3,010,680.43 USDT.
+
+**Provenance.** Umbrella's own commit (above). It does not re-enable the stake-power check that
+Remediation item 3 asks for. Instead it stops unstaked signers from filling the signature
+quorum, which is the flaw this attack used. The sections above say the four signatures recover
+to "live validator addresses". The trace shows otherwise: `StakingBank.balanceOf` returns 0 for
+all four signers ([output.txt:1797-1813](output.txt)), so no validator key was needed. Governance
+capture (Proposal 11) and the unbounded `getUmbrellaPrice` read are separate weaknesses. This
+patch does not change them, but without a forged price, 70% LTV on fairly priced FTS gives the
+attacker's 100 FTS only about $3 of borrowing power.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Chain.sol](patch/src/contracts/Chain.sol))
+compiles with the on-chain contract's exact settings (solc 0.6.8, no optimizer; the original source
+reproduces the deployed bytecode), with the immutables `stakingBank`, `requiredSignatures` and
+`blocksCountOffset` carried over. It is etched over the Umbrella `Chain` at the attack block
+([patch/runtime/](patch/runtime/0xc11b687cd6061a6516e23769e4657b6efa25d78e.hex)).
+[test/FortressLoans_patch.sol](test/FortressLoans_patch.sol) runs the Playground's exploit
+contract ([test/2022-05-FortressLoans.sol](test/2022-05-FortressLoans.sol)) against both versions.
+The original `test/FortressLoans_exp.sol` cannot run offline: it forks earlier blocks that
+`anvil_state.json` does not contain.
+
+```bash
+_shared/run_poc.sh 2022-05-FortressLoans_exp --match-path test/FortressLoans_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedPriceDrainsMarkets` (control, original code) | PASS: FTS-USD written as `4e34`, every market drained, attacker nets 3,010,680.43 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `not enough signatures`; FTS-USD stays `44,812,050,000,000,000`, the cash of all 13 markets is unchanged, attacker USDT 0 |
+| `test_patched_stakedValidatorsCanSubmit` (functionality) | PASS: 4 staked validators (`requiredSignatures` = 4) publish a new block and an FTS-USD value of 0.045 |
+| `test_patched_unstakedSignerDoesNotCount` (functionality) | PASS: 3 staked signers + 1 unstaked signer revert with `not enough signatures` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Chain`. "Go to the fix" jumps to the `require` in `submit()` that
+now rejects the forged block, after all four signers were skipped for having no stake.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** via the shared harness, which serves the BSC fork from a local

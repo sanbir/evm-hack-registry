@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject an unregistered committee key and the identity signature before the BLS pairing check",
+  "summary": "requireHashVerified_V2() now reverts when the committee has no registered public key (all-zero coordinates) or the signature is the point at infinity (0,0), before it asks the pairing precompile anything. The zero-signature proof for committee 2 can no longer pass as a committee attestation, so no forged SAUCE price is written and nothing can be borrowed against it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://supra.com/news/security-incident-report-hedera-pull-oracle-verifier/",
+    "note": "Supra's incident report lists three checks added to the patched verifier: committee-range and key-presence validation, identity-element rejection for public keys and signatures, and on-curve/subgroup validation. Supra did not publish the fixed source, so the code here is ours: a key-presence check (which also rejects the identity public key, the only zero-valued key this model can hold) and an identity-signature check in the reconstructed verifier. On-curve and G2 subgroup validity are already enforced by the EVM pairing precompile (EIP-197 fails the call, which the verifier turns into BLSInvalidPublicKeyorSignaturePoints), and G1 on BN254 has cofactor 1, so no extra code is needed for the third check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-07-BonzoLend.sol",
+      "patched": "patch/src/test/2026-07-BonzoLend.sol"
+    }
+  ],
+  "test": "test/BonzoLend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BLSCommitteeKeyNotRegistered",
+    "maxProfitWei": "0",
+    "label": "Reverts with BLSCommitteeKeyNotRegistered: no forged price is written and no USDC is borrowed"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 222,
+    "title": "Fix: the zero-signature proof is rejected before the pairing check",
+    "text": "verifyOracleProofV2 hands the root, sigs=[0,0] and committee 2 to requireHashVerified_V2. Committee 2 has no registered key, so the lookup returns four zero coordinates (the G2 identity). The patched verifier now checks for that first and reverts with BLSCommitteeKeyNotRegistered before calling the pairing precompile; a zero signature against a registered key would revert with BLSIdentitySignature. The revert unwinds the whole attack: no price is written for pair 425 and borrowUSDC never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Same attack: deploy the verifier (committee 2 has no key)",
+      "text": "attack() starts exactly as before. The patched VulnerableSupraVerifier is deployed and committeePublicKey[2] is never set, so it still reads as all zeros."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "The lending pool is seeded with 10M USDC",
+      "text": "MiniBonzoLend receives 10,000,000 USDC of liquidity, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "Deposit 250 SAUCE collateral",
+      "text": "The attacker posts 250 SAUCE. At an honest SAUCE price this collateral supports only a small borrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "Fix: the zero-signature update reverts",
+      "text": "verifyOracleProofV2 with sigs=[0,0], committee 2, pair 425 and price 1e30 reaches the patched requireHashVerified_V2, which reverts with BLSCommitteeKeyNotRegistered: committee 2 has no registered key. Nothing reaches the pairing precompile, no forged price is stored, and the 6,634,528.202695 USDC borrow never happens."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+--- a/UpSwing.sol
++++ b/UpSwing.sol
+@@ -124,13 +124,13 @@
+     function releasePressure(address _address) internal {
+         uint256 amount = myPressure(_address);
+         
+-        if(amount < balanceOf(UNIv2)) {
++        if(amount < balanceOf(_address)) { // FIX: the redeemer must hold the UPS it burns
+             require(_totalSupply.sub(amount) >= _initialSupply.div(1000), "There is less than 0.1% of the Maximum Supply remaining, unfortunately, kabooming is over");
+             
+             sellPressure[_address] = 0;
+             addToSteam(_address, amount);
+             
+-            ERC20._burn(UNIv2, amount);
++            ERC20._burn(_address, amount); // FIX: burn from the redeemer, never from the live pair
+ 
+             _UPSBurned = _UPSBurned.add(amount);
+             emit BurnedFromLiquidityPool(_address, amount);

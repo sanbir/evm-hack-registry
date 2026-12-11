@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject the native-ETH resource in the ERC20 deposit path",
+  "summary": "`QBridgeHandler.deposit()` now requires `tokenAddress != ETH` before the whitelist check. The ETH resource's token address is the `ETH = address(0)` sentinel, so `deposit()` could only \"pull\" it with a `transferFrom` call to an address with no code, which succeeds without moving anything; ETH deposits must go through `depositETH()`, which checks `msg.value`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/@QubitFin/protocol-exploit-report-305c34540fa3",
+    "note": "Qubit's exploit report (quoted by rekt.news, https://rekt.news/qubit-rekt) and Halborn's analysis name the cause: the handler's resource for ETH originally pointed at WETH; when depositETH() was added the token address was changed to the zero address that stands for ETH, but the legacy deposit() stayed callable, and safeTransferFrom() on the zero address does not revert. On-chain: QBridge.setResource(handler, 0x…2f422fe9…7f01, WETH) at block 13,708,310, then the same resourceID re-pointed to address(0) at block 13,797,391 (which also whitelisted address(0)). Qubit re-implemented the QBridge proxy at block 14,092,291 (logic 0xcd2cd343…9865), but that contract is unverified and the handler was never upgraded, so no published fix exists; the code change is ours: refuse the ETH sentinel in deposit(). It changes no storage, constructor or interface, and leaves depositETH(), ERC20 deposits and executeProposal() untouched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x80d1486ef600cc56d4df9ed33baf53c60d5a629b",
+      "chainId": 1,
+      "contractName": "QBridgeHandler",
+      "files": ["contracts/bridge/QBridgeHandler.sol"]
+    }
+  ],
+  "test": "test/Qubit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "QBridgeHandler: use depositETH for ETH",
+    "label": "QBridge.deposit reverts with \"QBridgeHandler: use depositETH for ETH\": no Deposit event, the deposit nonce stays at 85, so the relayers have nothing to mint on BSC"
+  },
+  "fix": {
+    "contract": "0x80d1486ef600cc56d4df9ed33baf53c60d5a629b",
+    "file": "contracts/bridge/QBridgeHandler.sol",
+    "line": 128,
+    "title": "Fix: the ERC20 deposit path refuses the ETH resource",
+    "text": "The forged deposit names the ETH resource, whose token address is the `ETH = address(0)` sentinel. The patched deposit() requires `tokenAddress != ETH` before anything else, so it reverts with \"QBridgeHandler: use depositETH for ETH\". The `transferFrom` call to an empty address that used to \"succeed\" for free never runs, and the revert also undoes QBridge's nonce bump: no Deposit event is emitted for the relayers to honour."
+  },
+  "story": [
+    {
+      "contract": "0x99309d2e7265528dc7c3067004cc4a90d37b7cc3",
+      "file": "contracts/bridge/QBridge.sol",
+      "line": 200,
+      "title": "Same attack: QBridge.deposit with the ETH resourceID",
+      "text": "The attacker EOA calls QBridge.deposit(1, 0x…2f422fe9…7f01, (105, 190e18)) with no ETH attached, exactly as in the vulnerable run. The resourceID is the bridge's ETH resource; deposit() is the ERC20 entry point, and the fee is 0 at this block."
+    },
+    {
+      "contract": "0x99309d2e7265528dc7c3067004cc4a90d37b7cc3",
+      "file": "contracts/bridge/QBridge.sol",
+      "line": 206,
+      "title": "The bridge reserves nonce 86",
+      "text": "QBridge bumps _depositCounts[1] from 85 to 86 before calling the handler, as before. This write only survives if the handler call returns."
+    },
+    {
+      "contract": "0x80d1486ef600cc56d4df9ed33baf53c60d5a629b",
+      "file": "contracts/bridge/QBridgeHandler.sol",
+      "line": 127,
+      "title": "The ETH resource resolves to address(0)",
+      "text": "resourceIDToTokenContractAddress[resourceID] is the `ETH` sentinel, address(0). In the vulnerable code this passed the whitelist (address(0) was whitelisted when the ETH resource was registered) and went on to a `transferFrom` call on an address with no code."
+    },
+    {
+      "contract": "0x80d1486ef600cc56d4df9ed33baf53c60d5a629b",
+      "file": "contracts/bridge/QBridgeHandler.sol",
+      "line": 128,
+      "title": "Fix: deposit() reverts for ETH",
+      "text": "`require(tokenAddress != ETH, \"QBridgeHandler: use depositETH for ETH\")` fails. The whole QBridge.deposit call reverts: the nonce goes back to 85, no Deposit event is emitted, and the relayers have nothing to mint 190 qXETH against on BSC."
+    }
+  ]
+}

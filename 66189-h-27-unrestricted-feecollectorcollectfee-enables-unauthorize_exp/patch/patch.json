@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let collectFee spend only the caller's own allowance",
+  "summary": "`collectFee` now reverts with `TargetNotCaller` unless `target == msg.sender`. The fee payer (the lending pool, after pulling the fee from the borrower itself) pays from its own balance, so an allowance a user granted to FeeCollector can no longer be spent by an outside caller.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize.md",
+    "note": "Pashov's recommendation (H-27, Regnum Aurum review 2025-05-06) is to stop requiring users to pre-approve FeeCollector and have borrowWithInsurance pull the fee from the user itself, like _collectLendingFee. The fixed source is in a private repository and the 2025-05-06 report is no longer in pashov/audits, so the shipped change could not be checked. This PoC models only FeeCollector, so the patch applies the collector half of that design: collectFee only pulls from msg.sender. The later public Pashov review (2025-11-27) shows the pool calling collectFee with target = address(this) after approving the collector, which this check allows."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize.sol",
+      "patched": "patch/src/test/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize.sol"
+    }
+  ],
+  "test": "test/66189-h-27-unrestricted-feecollectorcollectfee-enables-unauthorize_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TargetNotCaller",
+    "maxProfitWei": "0",
+    "label": "Reverts with TargetNotCaller: the attacker cannot spend the victim's allowance, FeeCollector receives 0 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "title": "Fix: collectFee refuses a target that is not the caller",
+    "text": "The token, amount and fee-type checks pass as before. The new check compares target (the victim) with msg.sender (the attacker's contract). They differ, so collectFee reverts with TargetNotCaller before transferFrom runs, and run() reverts with it. The victim's 1000 USDC and the allowance stay where they were."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: USDC and the insurance fee type are supported",
+      "text": "run() starts exactly as before. collectFee will accept the token and the INSURANCE_FEE fee type."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The victim holds 1000 USDC",
+      "text": "The balance they would use to pay the insurance fee. They have not borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "The victim approves FeeCollector for 1000",
+      "text": "The standing allowance the vulnerable borrow path asks for. The fix does not depend on it being absent."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The attacker calls collectFee with the victim as target",
+      "text": "Same call as in the vulnerable run: collectFee(USDC, victim, 1000, INSURANCE_FEE)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "Fix: target is not the caller, collectFee reverts",
+      "text": "target is the victim, msg.sender is the attacker's contract. collectFee reverts with TargetNotCaller before transferFrom, the whole run() unwinds, and FeeCollector receives nothing."
+    }
+  ]
+}

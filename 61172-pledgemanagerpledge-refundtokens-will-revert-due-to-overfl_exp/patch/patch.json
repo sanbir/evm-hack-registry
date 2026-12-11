@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Widen one operand to uint256 before multiplying price by token count",
+  "summary": "`pledge` computes `uint256(pricePerToken) * numTokens` and `refundTokens` computes `uint256(numTokens) * pricePerToken`, so the product is evaluated in `uint256` instead of `uint32`. A $5,000 pledge (5e9 units) no longer overflows; it is charged and recorded like any other pledge.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.md",
+    "note": "Cyfrin (Remora Pledge, 2025-07-04) recommends casting one operand to uint256 (`uint256(pricePerToken) * numTokens`) and optionally widening the protocol's amount types to uint128. Remora reports the fix in commits a0b277f and ced21ba of remora-projects/remora-smart-contracts, but that repository is not public (GitHub API 404) and Cyfrin's published PDF is a summary without the code, so the shipped change could not be checked. The patch applies the cast on both lines the finding names; the uint32 parameters, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol",
+      "patched": "patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol"
+    }
+  ],
+  "test": "test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The $5,000 pledge goes through: 5e9 units pledged, 0 DENIED-USDC marked at the DoS probe"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 50,
+    "title": "Fix: the product is computed in uint256",
+    "text": "pledge casts pricePerToken to uint256 before multiplying, so 1,000,000 x 5,000 = 5,000,000,000 is evaluated in uint256 and does not hit the uint32 ceiling of 4,294,967,295. The pledge charges the full 5e9 units instead of reverting with an overflow panic."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same run: the user is funded with 5e9 USDC units",
+      "text": "run() deploys the stablecoin, the PledgeManager and the marker as before, and mints the user the $5,000 (5e9 units at 6 decimals) the pledge should cost."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The honest $1 x 5000 pledge is sent",
+      "text": "manager.pledge(user, 1_000_000, 5000) is called with the same inputs that reverted on the vulnerable contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "Fix: the multiply happens in uint256",
+      "text": "uint256(pricePerToken) * numTokens = 5,000,000,000. The value is above type(uint32).max, but the operation is no longer uint32, so there is no overflow panic."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "The full $5,000 is charged",
+      "text": "transferFrom moves the 5e9 units from the user to the PledgeManager, and pledgedOf[user] is credited with 5,000,000,000. The pledge returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "occurrence": 5,
+      "title": "No denial to record",
+      "text": "The try succeeds, so pledgeReverted stays false and the catch branch that mints the denied amount never runs: the DoS probe ends with 0 DENIED-USDC."
+    }
+  ]
+}

@@ -202,6 +202,99 @@ addressed this. In general, share-count accounting locked in at request time
 must be reconciled against exchange-rate changes at settlement time rather
 than treated as a directly comparable, time-invariant quantity.
 
+## Fix
+
+**Value the epoch's withdrawals in shares at settlement, not at request time.** The patched
+`Coordinator.requestWithdrawal()` adds the redeemed amount to `assetsOwedCurrentEpoch` instead of
+locking in a share count, and `rebalance()` converts that amount to strategy shares at the rate
+current at settlement. The storage slot keeps its position and type (it is renamed), and
+`sharesOwedCurrentEpoch()` remains readable as a view computed at the current rate. Nothing else
+changes. This is the approach Rio shipped for this finding
+([fix review on issue #109](https://github.com/sherlock-audit/2024-02-rio-network-core-protocol-judging/issues/109)).
+
+```diff
+-    uint256 public sharesOwedCurrentEpoch;
++    uint256 public assetsOwedCurrentEpoch; // FIX: the epoch's claim is kept in assets, not in shares
+ ...
+     function requestWithdrawal(uint256 assetAmount) external returns (uint256 sharesOwed) {
+-        // The withdrawal is locked in as a FIXED share count, valued at the
+-        // CURRENT exchange rate, at request time.
++        // FIX: record the amount being redeemed. Its share value is no longer
++        // locked in here; rebalance() computes it at the settlement-time rate.
+         sharesOwed = assetRegistry.convertToSharesFromAsset(assetAmount);
+-        sharesOwedCurrentEpoch += sharesOwed;
++        assetsOwedCurrentEpoch += assetAmount;
+     }
+ ...
+     function rebalance() external {
+-        uint256 sharesOwed = sharesOwedCurrentEpoch;
++        uint256 sharesOwed = assetRegistry.convertToSharesFromAsset(assetsOwedCurrentEpoch); // FIX: valued now
+         if (sharesOwed == 0) return;
+ 
+         (, uint256 sharesSent) = depositPool.transferMaxAssetsForShares(sharesOwed);
+         uint256 sharesRemaining = sharesOwed - sharesSent;
+ 
+         if (sharesRemaining == 0) {
+-            sharesOwedCurrentEpoch = 0;
++            assetsOwedCurrentEpoch = 0;
+             return;
+         }
+ ...
+         if (sharesRemaining != sharesQueued) revert INCORRECT_NUMBER_OF_SHARES_QUEUED();
+ 
+-        sharesOwedCurrentEpoch = 0;
++        assetsOwedCurrentEpoch = 0;
+     }
++
++    /// @notice Share value of the current epoch's withdrawals at the CURRENT rate.
++    function sharesOwedCurrentEpoch() external view returns (uint256) {
++        return assetRegistry.convertToSharesFromAsset(assetsOwedCurrentEpoch);
++    }
+```
+
+(The patch also rewrites the `@> VULN` comment above `deallocateStrategyShares` to describe the
+fixed behavior; see [patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack relies on `sharesOwed` being frozen at the 1:1 rate (100e18
+shares) while `transferMaxAssetsForShares()` values the pool's 100e18 at the rate after the
+10,000e18 donation. With the fix both numbers come from the same settlement-time rate: the
+100e18 claim converts to the same share amount as the pool's 100e18 balance, the pool covers it in
+full, `sharesRemaining` is 0 and the operators' 5e18 shares are not touched. `rebalance()` no longer
+reverts, so `Exploit.run()` fails its own check with
+`harm not demonstrated: settlement should be stuck`. Replaying the same steps in the forge test,
+Bob's withdrawal settles and the pool is left with 877 wei of rounding dust.
+
+**Provenance.** Rio fixed the issue in `rio-org/rio-sherlock-audit#13`, a private repository; the
+Lead Senior Watson's fix review on the judging issue says the share value "is now computed only at
+the time of rebalance". Rio's published coordinator
+([rio-monorepo `RioLRTCoordinator.sol`](https://github.com/rio-org/rio-monorepo/blob/main/packages/protocol/contracts/restaking/RioLRTCoordinator.sol))
+queues the restaking-token amount in `requestWithdrawal()` and computes
+`epochShareValue = convertToSharesFromRestakingTokens(asset, amountOutstanding)` in
+`_processUserWithdrawalsForCurrentEpoch()` before calling `transferMaxAssetsForShares()`. The PoC's
+reduced model has no restaking token (`requestWithdrawal()` takes an asset amount), so the patch
+records that amount and values it at rebalance time. The Sherlock report itself has no written
+recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol](patch/src/test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to.sol);
+[test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to_patch.sol](test/30901-h-6-requested-withdrawal-can-be-impossible-to-settle-due-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `rebalance()` reverts with `INCORRECT_NUMBER_OF_SHARES_QUEUED`; 100e18 shares stay owed, the pool keeps its 100e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: settlement should be stuck`; the replayed steps settle Bob's withdrawal from the pool (877 wei dust left), operators keep 5e18 shares |
+| `test_patched_operatorsCoverRealShortfallAfterAppreciation` (functionality) | PASS: a 104e18 withdrawal after the rate doubles is valued at 52e18 shares; the pool pays 50e18 shares' worth, operators queue the 2e18 remainder |
+| `test_patched_noAppreciationSettlesCleanly` (functionality) | PASS: without a rate change a 40e18 withdrawal settles from the pool, which keeps 60e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Coordinator. "Go to the fix" stops in `rebalance()` where the claim is
+converted to shares at the settlement-time rate.
+
 ## How to reproduce
 
 ```bash

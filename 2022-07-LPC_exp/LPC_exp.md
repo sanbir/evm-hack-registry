@@ -358,6 +358,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Write both sides of a transfer against the live balance, not stale snapshots.** `_transfer`
+now debits `_balances[sender]` and credits `_balances[recipient]` by re-reading the mapping
+instead of writing back the `senderBalance` / `recipientBalance` locals captured before the fee
+logic. Only these two lines change: no storage layout, constructor or interface change, and the
+fee and dividend logic is untouched.
+
+```diff
+         totalHolders = totalHolders_;
+ 
+-        _balances[sender] = senderBalance.sub(amount);        
+-        _balances[recipient] = recipientBalance.add(recipientAmount);
++        _balances[sender] = _balances[sender].sub(amount); // FIX: debit the live balance, not a stale snapshot
++        _balances[recipient] = _balances[recipient].add(recipientAmount); // FIX: credit re-reads the slot, so a self-transfer keeps the debit
+         emit Transfer(sender, recipient, recipientAmount);
+```
+
+**Why it stops the exploit.** On a self-transfer both writes hit the same slot. The credit used
+to add `recipientAmount` to the pre-transfer snapshot and erase the debit; now it adds to the
+value the debit just wrote. The attacker's first self-transfer of 1,353,900.80 LPC leaves it
+1,245,588.74 LPC (it paid the 8% fees, nothing minted). The second iteration asks for the same
+1,353,900.80 LPC again and reverts with `ERC20: transfer amount exceeds balance`, which unwinds
+the flash swap: the attacker keeps 0 LPC and the pair keeps its 1,471,631.31 LPC.
+
+**Provenance.** PANews's analysis ([link](https://www.panewslab.com/zh_hk/articledetails/uwv4sma2.html))
+names the cause: `_transfer` updates the balance from the recipient's pre-read value, so a
+self-transfer inflates the caller's balance. No fix commit, fixed redeploy or project response
+was found, so the code fix is ours. It is remediation item 1 above, applied to the debit as well
+as the credit: the debit's snapshot write would otherwise overwrite a fee credit made earlier in
+the same call when the sender is `feeTo` or a referral parent.
+
+**Verified with Foundry.** The patched source ([patch/src/LPC.sol](patch/src/LPC.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.4, 200 runs; the
+bytecode match is checked), immutables carried over, and etched over the live LPC token at the
+fork block ([patch/runtime/](patch/runtime/0x1e813fa05739bf145c1f182cb950da7af046778d.hex)).
+[test/LPC_patch.sol](test/LPC_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-07-LPC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferMintsLPC` (control, original code) | PASS: attacker ends with 12,174,642.27 LPC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 LPC, pair keeps 1,471,631.31 LPC, supply unchanged |
+| `test_patched_selfTransferOnlyCostsFees` (self-transfer) | PASS: 92,000 → 84,640 LPC, exactly the 8% fees |
+| `test_patched_transferBetweenHoldersStillWorks` (normal transfer) | PASS: sender debited 50,000 LPC, recipient credited 46,000 LPC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the credit that now keeps the
+debit; the walkthrough ends at the balance check that reverts on the second self-transfer.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,19 @@
+--- a/test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte.sol
++++ b/test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte.sol
+@@ -86,12 +86,12 @@
+ 
+     function claim(uint256 _tokenId) external returns (uint256) {
+         address _owner;
+-        uint256 _amountOut = pendingRewards[_owner]; // @> reads pendingRewards[address(0)] == 0, not the caller's balance
+-        // add up the rewards of the xINTX token to the (wrongly-zero) pending total
++        uint256 _amountOut = pendingRewards[msg.sender]; // FIX: read the caller's own pending balance, not pendingRewards[address(0)]
++        // add up the rewards of the xINTX token to the caller's pending total
+         _amountOut += tokenRewards[_tokenId];
+         _owner = _ownerOf(_tokenId); // _owner set to caller only AFTER the read above
+-        pendingRewards[_owner] = 0; // caller's real pending balance wiped, never included in _amountOut
+-        rewardToken.transfer(_owner, _amountOut);
++        pendingRewards[msg.sender] = 0; // FIX: zero the same balance that was just added to _amountOut
++        rewardToken.transfer(msg.sender, _amountOut); // FIX: pay the caller whose balance was read
+         return _amountOut;
+     }
+ }

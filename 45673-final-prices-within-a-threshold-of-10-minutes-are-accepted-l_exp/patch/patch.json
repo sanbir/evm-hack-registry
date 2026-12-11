@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only a final report from at most 1 minute after endTime",
+  "summary": "`finalizeGame` now requires `priceTimestamp - endTime <= 1 minutes` and drops the `block.timestamp - priceTimestamp <= 10 minutes` alternative, the check Xyro ships on main. The report from 9 minutes after the end is rejected, so the pot cannot be settled on a price taken after the game ended.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/xyro-io/smart-contracts/commit/b6cdf101d9",
+    "note": "Zokyo recommended evaluating the price at the exact end time. Xyro first cut both windows from 10 minutes to 1 minute (commit b19109fc83, 2024-08-19, \"chailink price lesser timestamp window\"), then removed the block.timestamp clause (commit b6cdf101d9, 2024-11-05, \"UpDown,Bullseye: finalize game only on endTime\"). The result, `priceTimestamp - game.endTime <= 1 minutes`, is the check in contracts/UpDown.sol on main; the patch applies it to this PoC's finalizeGame. It keeps a 1 minute tolerance rather than exact equality, as the protocol does."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol",
+      "patched": "patch/src/test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol"
+    }
+  ],
+  "test": "test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Old chainlink report",
+    "label": "Reverts with Old chainlink report: the 9 minute late report is rejected, down is paid nothing and both 100 stakes stay unsettled"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 71,
+    "title": "Fix: the late report is rejected",
+    "text": "The check is now priceTimestamp - endTime <= 1 minutes, with no alternative clause. The report is 540 seconds after endTime, more than 60, so the require fails with Old chainlink report. The revert unwinds the finalize and the stakes, so down is not paid on the 900 price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: both sides stake 100",
+      "text": "run() starts as before. The game records this block as endTime and locks 200 of stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Finalize with a report 9 minutes later",
+      "text": "The game master submits the report from endTime plus 9 minutes, whose price 900 is below the 1000 start."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 71,
+      "title": "Fix: only 1 minute after endTime is accepted",
+      "text": "priceTimestamp - endTime is 540 seconds, above the 60 second limit, and the old block.timestamp clause that would have let it through is gone. The require reverts with Old chainlink report, so nothing is paid to down and the whole run is rolled back."
+    }
+  ]
+}

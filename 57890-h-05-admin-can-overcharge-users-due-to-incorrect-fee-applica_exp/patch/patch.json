@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the trading fee at initiation and charge it instead of the management fee",
+  "summary": "`initiateWithdrawal` now also stores the 0.035% trading fee in `WithdrawData`, and `_sharesTradingFee` scales that stored `tradingFee` instead of `managementFee`. A 10,000-share withdrawal is charged 3.5, not 100, so the user keeps the 96.5.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
+    "note": "Shieldify H-05 recommends storing the trading fee in WithdrawData during initiateWithdrawal and using it instead of the management fee in _withdraw. The team marked it Fixed in fix-review commit 9fd411cb of harmonixfi/core-contracts, but that repository is not public (GitHub 404), so the shipped code could not be read. The patch implements the recommendation: one appended struct field, the fee computed at initiation from the existing TRADING_PPM constant, and the fee line reading tradingFee. The PoC-only view chargedTradingFee, which repeated the buggy expression, now returns _sharesTradingFee so it reports what _withdraw charges."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57890-h-05-admin-can-overcharge-users-due-to-incorrect-fee-applica.sol",
+      "patched": "patch/src/test/57890-h-05-admin-can-overcharge-users-due-to-incorrect-fee-applica.sol"
+    }
+  ],
+  "test": "test/57890-h-05-admin-can-overcharge-users-due-to-incorrect-fee-applica_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "charged 100",
+    "label": "Reverts with charged 100: the withdrawal was charged the 3.5 trading fee, so the run's 100 overcharge never happens and the fee receiver keeps 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 70,
+    "occurrence": 7,
+    "title": "Fix: the withdrawal scales the stored trading fee",
+    "text": "_sharesTradingFee now returns (shares * tradingFee) / shares. tradingFee was stored as 10,000 * 350 / 1,000,000 = 3.5, so the withdrawal of all 10,000 shares is charged 3.5 instead of the 100 management fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same run: queue a withdrawal of 10,000 shares",
+      "text": "run() starts as before. The rates are unchanged: 1% management, 0.035% trading."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "Fix: the trading fee is stored too",
+      "text": "initiateWithdrawal still stores managementFee = 100, and now also tradingFee = 10,000 * 350 / 1,000,000 = 3.5 in the same WithdrawData record."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The charge read now says 3.5",
+      "text": "chargedTradingFee returns what _sharesTradingFee returns. It reports 3.5, where the vulnerable view reported 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Withdraw the full position",
+      "text": "The fund holds the 10,000 USDC gross. The fee is taken out of it as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "occurrence": 7,
+      "title": "Fix: scale tradingFee, not managementFee",
+      "text": "(10,000 * 3.5) / 10,000 = 3.5. The vulnerable line returned 100 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The fee receiver is paid 3.5",
+      "text": "The fee transfer uses sharesTradingFee, now 3.5. The next transfer pays the user 9,996.5."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The 100 charge never happened",
+      "text": "The run requires that 100 was charged. chargedTradingFee reported 3.5, so require(charged == CHARGED) reverts with charged 100 and the whole run is rolled back: the fee receiver holds 0."
+    }
+  ]
+}

@@ -404,6 +404,69 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Re-arm the pool-burn latch from the current block, not from its old value.** `_burnPool()` now
+sets `_burnBlock = block.number + 1200` instead of `_burnBlock += 1200`. That is the one changed
+line: no storage layout change, no interface change, and plain transfers still trigger the hourly
+0.3% pool burn the token was built around. It is remediation item 3 above.
+
+```diff
+     function _burnPool() private lockTheSwap returns (bool) {
+         if (_burnBlock < block.number && _burnBlock > 0) {
+-            _burnBlock += 28800 / 24;
++            _burnBlock = block.number + 28800 / 24;
+             uint256 burnAmount = (balanceOf(_swapPair) * 3) / 1000;
+             if (burnAmount > 1) {
+                 super._burn(_swapPair, burnAmount);
+```
+
+**Why it stops the exploit.** At the fork block `_burnBlock` is `20401` while `block.number` is
+36,725,819, so on the original code every call to `_burnPool()` finds the latch behind the current
+block, burns 0.3% of the pair's TGBS and moves the latch only 1,200 blocks forward: the backlog is
+worth ~30,000 burns, and the 1,600 self-transfers cash in 1,600 of them. With the fix the first
+self-transfer burns once (pair TGBS 669,723.26 → 667,714.09) and puts the latch at
+`block.number + 1200`; the other 1,599 transfers burn nothing. Selling the TGBS back then returns
+1,186.66 WBNB against the 1,229.94 WBNB flash loan (the 5% buy and sell taxes cost more than one
+burn gains), so the repayment transfer reverts and the whole transaction rolls back. The pair keeps
+its 381.98 WBNB.
+
+**Provenance.** TGBS published no post-mortem and no fixed contract. The
+[Verichains analysis](https://blog.verichains.io/p/demystifying-tgbs-token-price-manipulation)
+names the `_burnBlock` latch as the cause: it is compared with `block.number` and only advanced by
+a fixed step per call, and the owner had reset it with `setBurnBlock()` about an hour before the
+attack and restored it about ten minutes after. That reset was the whole incident response; the
+code change is ours. It removes the cause rather than this transaction: however stale the latch is,
+whether from idle time or from an owner reset, it can pay out at most one burn per 1,200 blocks.
+Two corrections to the sections above: the attack needed that owner reset (the latch value `20401`
+at the fork block), not just an hour of elapsed time; and the 1,611.91 WBNB in the walkthrough's
+"Initial" row is the pair's reserve after the attacker's 1,229.94 WBNB buy. Before the attack the
+pair holds 381.98 WBNB, of which the attack takes 377.42.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/tgbs.sol](patch/src/contracts/tgbs.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the live `TGBS` at the fork block
+([patch/runtime/](patch/runtime/0xedecfa18cae067b2489a2287784a543069f950f4.hex)).
+[test/TGBS_patch.sol](test/TGBS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-TGBS_exp --match-path test/TGBS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairWbnb` (control, original code) | PASS: attacker nets 366.81 WBNB; pair WBNB 381.98 → 4.56 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the repayment reverts; attacker gets 0, pair WBNB and both reserves unchanged (381.98 WBNB) |
+| `test_patched_burstBurnsOnlyOnce` (1,600 self-transfers by a holder) | PASS: exactly one 0.3% burn (pair TGBS 2,813,434.72 → 2,804,994.42); latch re-armed to `block.number + 1200` |
+| `test_patched_hourlyPoolBurnStillWorks` (buy, transfers, hourly burn) | PASS: buy and transfers work; one burn, none within the next 1,200 blocks, another after them |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_burnPool()`. "Go to the fix" jumps to the first self-transfer,
+where the latch is re-armed an hour ahead; the walkthrough follows the attack until the flash-loan
+repayment fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the uint128 cast of a balance's absolute value in the ETH conversion",
+  "summary": "`ExchangeRate._convertToETH` (and `_convertETHTo`) cast `balance.abs()` to `uint128` with `SafeCast.toUint128` instead of a raw `uint128(...)` that silently drops the high bits. A debt of exactly 2^128 then reverts the free-collateral check instead of being valued at 0 ETH, so the unbacked 2^128 fCash payer can no longer be minted.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.quillaudits.com/blog/hack-analysis/notional-finance-integer-overflow-exploit",
+    "note": "QuillAudits' analysis names the raw `uint128(balance.abs())` cast in `ExchangeRate._convertToETH` as the root cause and recommends `SafeCast.toUint128()` (already used a few lines below in the same function). Notional shipped no code fix: after the incident the V1 Escrow proxy (0x9abd…f683) was upgraded to a wind-down implementation, EscrowTrade 0xbd0cecf8a7b08987dfb14f70894c796b6a60efd3 (verified on Etherscan), that only swaps the remaining WETH/WBTC/DAI to USDC. The code fix is ours; it applies the recommended checked cast to both raw casts in ExchangeRate.sol and changes nothing else."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8a134e651432a902041643668940c9a9cd270633",
+      "chainId": 1,
+      "contractName": "Escrow",
+      "files": [
+        "cache/solpp-generated-contracts/utils/ExchangeRate.sol"
+      ]
+    }
+  ],
+  "test": "test/NotionalFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeCast: value doesn't fit in 128 bits",
+    "label": "Reverts with SafeCast: value doesn't fit in 128 bits: no fCash is minted, the escrow keeps its 69,257.37 DAI and 1,658,524.86 USDC"
+  },
+  "fix": {
+    "contract": "0x8a134e651432a902041643668940c9a9cd270633",
+    "file": "cache/solpp-generated-contracts/utils/ExchangeRate.sol",
+    "line": 52,
+    "occurrence": 6,
+    "title": "Fix: a 2^128 debt no longer casts to 0",
+    "text": "After the second seed the exploit's own DAI balance is -1 - (2^128 - 1) = -2^128. Its absolute value does not fit in uint128: the raw cast turned it into 0 (a 0 ETH debt, so free collateral read 0 and the mint passed), while `SafeCast.toUint128` reverts. The revert unwinds `mintfCashPair` and `safeTransferFrom`, so the unbacked 2^128 payer and the receiver leg on B_HUB are never created."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: deploy four helper accounts",
+      "text": "setup() starts exactly as before: A1, B_HUB, C_DAI and D_USDC are deployed and approve each other, and the drain is sized to the escrow's live 69,257.37 DAI and 1,658,524.86 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Seed 1: a 1-unit payer on the exploit",
+      "text": "safeTransferFrom mints a 1-unit near-maturity DAI pair with the exploit contract as payer. Its -1 DAI debt fits in uint128 and is worth 0 ETH after rounding, so this mint still passes the free-collateral check."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Seed 2: a 2^128 - 1 payer on the same account",
+      "text": "The second mint makes the exploit contract the payer of 2^128 - 1 far-maturity DAI fCash (B_HUB gets the receiver leg). Its net DAI position is now -1 - (2^128 - 1) = -2^128."
+    },
+    {
+      "contract": "0xfce1c68e7414605ff1f97d197d6ba05a6d232311",
+      "file": "cache/solpp-generated-contracts/Portfolios.sol",
+      "line": 565,
+      "occurrence": 3,
+      "title": "mintfCashPair checks the payer's free collateral",
+      "text": "Portfolios.mintfCashPair has written both legs and now values the payer's portfolio, the only solvency check this mint gets."
+    },
+    {
+      "contract": "0x8a134e651432a902041643668940c9a9cd270633",
+      "file": "cache/solpp-generated-contracts/Escrow.sol",
+      "line": 328,
+      "occurrence": 3,
+      "title": "The -2^128 DAI balance is converted to ETH",
+      "text": "Escrow.convertBalancesToETH passes the negative DAI balance to ExchangeRate._convertToETH with the collateral buffer. On the original code this is where the debt became 0 ETH."
+    },
+    {
+      "contract": "0x8a134e651432a902041643668940c9a9cd270633",
+      "file": "cache/solpp-generated-contracts/utils/ExchangeRate.sol",
+      "line": 52,
+      "occurrence": 6,
+      "title": "Fix: the checked cast reverts",
+      "text": "abs(-2^128) = 2^128 does not fit in uint128. SafeCast.toUint128 reverts with \"SafeCast: value doesn't fit in 128 bits\" instead of returning 0, and the revert unwinds the whole setup() transaction: no payer, no receiver legs, no helpers."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "TX2 has nothing to cash in",
+      "text": "drain() runs after the warp, but setup() left no state: C_DAI is still address(0), so the settle-and-withdraw call reverts. The escrow keeps all 69,257.37 DAI and 1,658,524.86 USDC."
+    }
+  ]
+}

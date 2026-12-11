@@ -144,6 +144,72 @@ Track the balance already accounted for as of the last checkpoint
 `thisBalance - lastCheckpointedBalance[token]` — as `amountReceived`, then update
 `lastCheckpointedBalance[token] = thisBalance`.
 
+## Fix
+
+**Record only the balance that arrived since the last checkpoint.** `checkpoint()` now records
+`thisBalance - lastCheckpointedBalance[token]` as the epoch's revenue and then stores `thisBalance`
+in a new `lastCheckpointedBalance` mapping, declared after `epochRevenues` (appended to the
+storage layout). The external interface is unchanged apart from the new mapping's public getter.
+
+```diff
+     mapping(uint256 => mapping(address => uint256)) public epochRevenues;
+-
++    mapping(address => uint256) public lastCheckpointedBalance; // FIX: balance already recorded as revenue
+     constructor(address _token) {
+...
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
++            uint256 amountReceived = thisBalance - lastCheckpointedBalance[token]; // FIX: only what arrived since
+ 
+-            // @> VULN: thisBalance is the WHOLE current balance -- it still contains
+-            //          any revenue recorded (but unclaimed) in earlier epochs, so it
+-            //          gets recorded AGAIN as if it were freshly-arrived revenue.
++            // FIX: revenue recorded in an earlier epoch but not yet claimed is still in
++            //      thisBalance; it is already counted in lastCheckpointedBalance, so
++            //      only the newly-arrived difference is recorded for this epoch.
+             epochRevenues[currentEpoch][token] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance[token]; lastCheckpointedBalance[token] = thisBalance;
++            lastCheckpointedBalance[token] = thisBalance; // FIX: remember what has been recorded
+```
+
+**Why it stops the exploit.** The attack relies on the second and third checkpoints recording the
+same unclaimed 1000 DAI again. With the fix the first checkpoint records 1000 and sets the tracker
+to 1000; the second checkpoint computes `1000 - 1000 = 0`, so epoch 2's revenue is 0 and
+`claimable` stays at 1000, equal to the real balance. `run()`'s check that claimable doubled to
+2000 fails, and the call reverts with `harm not demonstrated: claimable should double after
+checkpoint #2`. Revenue that really arrives between checkpoints is still recorded once.
+
+**Provenance.** Derived. jasonxiale's report (Immunefi Alchemix Boost #31253) gives no fix, and
+`alchemix-v2-dao` still has `amountReceived = thisBalance` in `RevenueHandler.checkpoint()` on
+`main`; no public branch changes the file after 2024-04-16, before the May 2024 report, so there is
+no shipped fix to copy.
+A duplicate report of the same bug
+([#31263](https://reports.immunefi.com/alchemix/31263-sc-critical-revenuehandlercheckpoint-counts-unclaimed-rewar...))
+recommends recording only the newly received balance instead of the whole balance; the patch
+implements that as a delta against the balance recorded at the previous checkpoint, as the
+Remediation above describes. This reduction has no `claim()`: in the full contract `claim()` must
+also subtract the amount paid out from `lastCheckpointedBalance[token]`, or the next checkpoint
+would underflow once users have claimed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol](patch/src/test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol);
+[test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi_patch.sol](test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_threeCheckpointsTripleCountRevenue` (control, original code) | PASS: claimable 3000 DAI against a real balance of 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the harm check; replaying the three checkpoints records 1000, 0, 0, so claimable == balance == 1000 |
+| `test_patched_newRevenueIsRecordedOnce` (functionality) | PASS: 1000 then 500 new DAI are recorded as 1000 and 500; claimable 1500 == balance 1500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the second checkpoint's
+`amountReceived` line, which now records only the difference (0).
+
 ## How to reproduce
 
 ```bash

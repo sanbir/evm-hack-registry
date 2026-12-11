@@ -343,6 +343,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let buyMiner() spend only the caller's own USDT.** `buyMiner(user, usdt)` gets one new first
+line, `require(user==_msgSender(), "buyMiner: caller is not user")`, so the USDT that
+`transferFrom(user, …)` pulls can only belong to the account that sent the call. Nothing else
+changes: the storage layout, the external interface (the `user` parameter stays) and the rest of
+`buyMiner` are as deployed.
+
+```diff
+     function buyMiner(address user,uint256 usdt)public returns (bool){
++        require(user==_msgSender(), "buyMiner: caller is not user");
+         address[]memory token=new address[](2);
+         token[0]=_usdt_token;
+         token[1]=address(this);
+```
+
+**Why it stops the exploit.** The attack's profit comes from the loop that calls
+`buyMiner(victim, …)` for every holder with a standing USDT allowance to ULME, pushing about
+250,818 USDT of their money into the pool between the attacker's buy and sell. With the fix each
+of those 100 calls reverts with `buyMiner: caller is not user` before `transferFrom` runs; the
+exploit's `try/catch` swallows the reverts. The sandwich then only has the attacker's own buy to
+work with: selling the ULME back returns about 480,514 USDT against 559,044 USDT borrowed, dodo2
+is repaid, and the dodo1 repayment fails with `BEP20: transfer amount exceeds balance`. The whole
+transaction reverts and no victim loses any USDT.
+
+**Provenance.** The
+[DeFiHackAnalysis write-up](https://autosaida.github.io/DeFiHackAnalysis/2022/221025_ULME) and
+Fairyproof's weekly recap name the cause: `buyMiner` is public and does not validate the `user`
+whose allowance it spends. ULME's response was
+operational: about four hours after the attack `_usdt_token` was pointed at a new contract that has
+no `transferFrom`, so every `buyMiner` call reverts. No fixed redeploy of the token was found, so the
+code fix of the named cause is ours. It is item 1 of the Remediation above in its smallest form:
+instead of dropping the `user` parameter (an interface change), it requires the caller to be `user`.
+
+**Verified with Foundry.** The patched source
+([patch/src/UniverseGoldMountain.sol](patch/src/UniverseGoldMountain.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.5.16, optimizer 999999 runs) and etched over the
+live ULME token at the fork block
+([patch/runtime/](patch/runtime/0xae975a25646e6eb859615d0a147b909c13d31fed.hex)).
+[test/ULME_patch.sol](test/ULME_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-ULME_exp --match-path test/ULME_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedUsdt` (control, original code) | PASS: victims lose 250,817.77 USDT, attacker keeps 45,734.71 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; the victims' 250,817.77 USDT and the pool's USDT are unchanged |
+| `test_patched_thirdPartyCannotSpendAllowance` | PASS: a stranger's `buyMiner(0x4A00…7203, 1,000 USDT)` reverts with `buyMiner: caller is not user`; the holder's USDT is untouched |
+| `test_patched_userCanBuyMinerForSelf` (functionality) | PASS: the holder calling `buyMiner` for itself pays 1,100 USDT (amount + 10%), all of which reaches the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `buyMiner()`. "Go to the fix" stops on the new `require` as it
+rejects the first victim call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that fail to

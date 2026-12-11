@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Record the new borrow before sending the borrowed ETH",
+  "summary": "`borrowFresh()` now writes `accountBorrows[borrower]` and `totalBorrows` before `doTransferOut()` instead of after (Checks-Effects-Interactions). When the ETH transfer hands control to the borrower, the debt is already on the books, so `exitMarket()` called from the callback sees it and refuses to release the collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Rari-Capital/compound-protocol/pull/9",
+    "note": "Rari Capital's 'reentrancy fix' PR (commit 78c15b2, opened on the day of the exploit, 30 Apr 2022; never merged because Fuse was wound down). It moves the storage writes above doTransferOut() in both borrowFresh() and redeemFresh() and switches CEther.doTransferOut() to transfer(). Only the borrowFresh() hunk is adopted here, verbatim: it is the step this attack re-enters through. The redeemFresh() reorder closes a sibling path this PoC does not use, and transfer() would also break contract wallets that need more than 2,300 gas."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd77e28a1b9a9cfe1fc2eee70e391c05d25853cbf",
+      "chainId": 1,
+      "contractName": "CEtherDelegate",
+      "files": [
+        "CToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Rari_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BAL#515",
+    "label": "Reverts with BAL#515: the 15M USDC collateral stays locked, so the flash loan cannot be repaid; fETH-127 keeps its 1,977.58 ETH"
+  },
+  "fix": {
+    "contract": "0xd77e28a1b9a9cfe1fc2eee70e391c05d25853cbf",
+    "file": "CToken.sol",
+    "line": 807,
+    "title": "Fix: the borrow is recorded before any ETH leaves",
+    "text": "`borrowFresh()` now writes `accountBorrows[borrower]` and `totalBorrows` here, before `doTransferOut()` at line 817 sends the 1,977 ETH with a full-gas `call`. When the attacker's `receive()` runs, the fETH-127 debt already shows in its account snapshot, so the Comptroller's liquidity check counts it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: flash-loan 150M USDC",
+      "text": "`run()` borrows 150,000,000 USDC from the Balancer Vault at zero fee, exactly as in the vulnerable run. The callback mints 15,000,000 USDC into fUSDC-127 and enters that market as collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Borrow 1,977 ETH against the USDC",
+      "text": "`borrow(1977 ether)` passes `borrowAllowed`: 15M USDC at its real price (~0.00035 ETH per USDC) is ample collateral. The borrow itself is legitimate; the attack is what happens while the ETH is in flight."
+    },
+    {
+      "contract": "0xd77e28a1b9a9cfe1fc2eee70e391c05d25853cbf",
+      "file": "CToken.sol",
+      "line": 807,
+      "title": "Fix: the debt is booked first",
+      "text": "The patched `borrowFresh()` writes the 1,977 ETH debt to `accountBorrows` and `totalBorrows` before sending anything. The ETH transfer at line 817 comes after."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "receive() still re-enters exitMarket()",
+      "text": "The ETH transfer hands control to the exploit's `receive()`, which calls `exitMarket(fUSDC)` as before, trying to pull the collateral out of the liquidity calculation."
+    },
+    {
+      "contract": "0xe16db319d9da7ce40b666dd2e365a4b8b3c18217",
+      "file": "Comptroller.sol",
+      "line": 186,
+      "occurrence": 1,
+      "title": "exitMarket() is refused",
+      "text": "Leaving fUSDC would leave the now-recorded 1,977 ETH debt with no collateral, so `redeemAllowedInternal` reports a shortfall and `exitMarket` returns `REJECTION` (14). fUSDC stays in the market as collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The collateral cannot be redeemed",
+      "text": "`redeemUnderlying(15M USDC)` is rejected by the Comptroller with `INSUFFICIENT_LIQUIDITY` (error 1004). The USDC stays in fUSDC-127 backing the loan, and the exploit holds only 135M USDC."
+    },
+    {
+      "contract": "0xba12222222228d8ba445958a75a0704d566bf2c8",
+      "file": "contracts/vault/FlashLoans.sol",
+      "line": 74,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit returns 135M of the 150M USDC. Balancer's post-loan balance check fails with `BAL#515` and the whole transaction reverts: fETH-127 keeps its 1,977.58 ETH."
+    }
+  ]
+}

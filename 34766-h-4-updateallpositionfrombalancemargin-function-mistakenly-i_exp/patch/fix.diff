@@ -1,0 +1,24 @@
+--- a/test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol
++++ b/test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol
+@@ -74,7 +74,7 @@
+                     updatePositionFromBalanceMargin(
+                         keys[i],
+                         originPositionKey.length > 0 && originPositionKey == position.key,
+-                        amount
++                        reduceAmount // FIX: credit only what is left of the settlement, not the original amount
+                     )
+                 );
+                 reduceAmount = amount > 0 ? reduceAmount - changeAmount : reduceAmount + changeAmount;
+@@ -94,10 +94,10 @@
+             * position.initialMargin / position.initialMarginInUsd;
+         uint256 amountUint = uint256(amount);
+         changeAmount = amountUint < borrowMargin ? amountUint : borrowMargin;
+-        // @> VULN: from-balance is incremented by the original amount. SOL becomes 1000, twice the 500 it should be set to
++        // amount is now the caller's remaining reduceAmount, so the credits of all positions sum to at most the settlement
+         position.initialMarginInUsdFromBalance +=
+             changeAmount * position.initialMarginInUsd / position.initialMargin;
+-        // FIX: pass reduceAmount, and set initialMarginInUsdFromBalance to that credit instead of adding the original amount
++        // += is unchanged: a position keeps the from-balance it already had and gains this credit on top
+     }
+ 
+     function pullCreditedMargin(address to) external returns (uint256 paid) {

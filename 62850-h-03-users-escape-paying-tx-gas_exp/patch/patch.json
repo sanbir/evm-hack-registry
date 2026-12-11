@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep unpaid sponsored gas reserved in the GasTank balance",
+  "summary": "`withdraw` now allows only `balances - unpaid`, the part of the balance not owed for sponsored operations, as Etherspot's `reservedForRepayment` fix does. After `postOp` records 80 units of gas, a user holding 100 can take out at most 20, so the tank can still be charged the 80.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/paymaster/GasTankPaymaster.sol",
+    "note": "Shieldify (H-03) recommended a per-user isWithdrawPaused flag set in _postOp and cleared in repaySponsoredTransaction. Etherspot's fix (fixes-review commit 4d4babe) instead added a reservedForRepayment mapping: _postOp reserves the actual token cost, gasTankWithdraw only allows balance minus the reservation, and repaySponsoredTransaction releases it. The PoC's GasTank already tracks the owed amount in unpaid, so the patch applies the withdraw half of that fix to it; the model has no repayment function, so there is nothing to release."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62850-h-03-users-escape-paying-tx-gas.sol",
+      "patched": "patch/src/test/62850-h-03-users-escape-paying-tx-gas.sol"
+    }
+  ],
+  "test": "test/62850-h-03-users-escape-paying-tx-gas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient",
+    "label": "Reverts with insufficient: only 20 of the 100 units are free, so the 80 owed for sponsored gas stay in the tank"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 36,
+    "title": "Fix: the withdrawal stops at the unpaid gas",
+    "text": "withdraw now computes the available balance as balances - unpaid: 100 - 80 = 20. The user asks for 100, so require(available >= amount) fails with insufficient. The revert rolls back the whole run, and the 100 units stay in the GasTank to cover the 80-unit repayment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same run: deposit gas collateral",
+      "text": "run() starts as before: the user deposits 100 units into the GasTank."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "postOp records 80 units owed (unchanged)",
+      "text": "The paymaster sponsored an operation and postOp records 80 units in unpaid. Repayment still happens later; what changes is that these 80 units now count as reserved."
+    },
+    {
+      "contract": "exploit",
+      "line": 36,
+      "title": "Fix: withdraw(100) reverts",
+      "text": "Only 100 - 80 = 20 units are free. withdraw(100) reverts with insufficient, the run is rolled back, and the debt stays collectable from the user's balance."
+    }
+  ]
+}

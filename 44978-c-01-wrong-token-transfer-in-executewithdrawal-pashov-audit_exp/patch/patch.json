@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the withdrawal in the deposited USD token, not ETH",
+  "summary": "`executeWithdrawal` now sends the queued amount with `usd.transfer(_receiver, amount)` instead of `_receiver.call{value: amount}`. The vault pays out the DAI it actually holds, so the withdrawal completes and the 1000 DAI no longer stays locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group (C-01) recommends reimplementing executeWithdrawal to send the correct token. The report names a fixes-review commit (df7a1d6) in Nexus-2023/NativeYield, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch replaces the ETH value call with a transfer of the vault's USD token and keeps the existing CallFailed revert for a transfer that returns false; the strategy-executor check, the execution timestamp, the event, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol",
+      "patched": "patch/src/test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol"
+    }
+  ],
+  "test": "test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrawal should revert",
+    "label": "Reverts with withdrawal should revert: executeWithdrawal pays the receiver 1000 DAI, so nothing is locked and the run's lock check fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 76,
+    "title": "Fix: the payout is a DAI transfer",
+    "text": "executeWithdrawal now calls usd.transfer(_receiver, amount) for the queued 1000 DAI. The vault holds that DAI, the transfer succeeds, and no ETH is needed. The receiver is paid instead of the call failing with CallFailed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: the user queues a 1000 DAI withdrawal",
+      "text": "run() starts as before. 1000 DAI moves into DepositUSD and a withdrawal of 1000 is recorded for the receiver."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Strategy executor calls executeWithdrawal",
+      "text": "The executor asks DepositUSD to pay the queued withdrawal, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Executor check passes (unchanged)",
+      "text": "msg.sender is the strategy executor, so the function continues to the payout."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "Fix: the receiver is paid in DAI",
+      "text": "usd.transfer sends the 1000 DAI the vault holds to the receiver. There is no ETH value call, so nothing fails for lack of ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Nothing is left locked",
+      "text": "The withdrawal succeeded. DepositUSD's DAI balance is now 0 and the receiver holds the 1000 DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The lock never happens",
+      "text": "The run requires the withdrawal to have reverted. It did not, so require reverts with withdrawal should revert and the whole run is rolled back: no DAI is stuck in DepositUSD."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/48378-improper-settlement-calculation-ottersec-none-vertex-protoco.sol
++++ b/test/48378-improper-settlement-calculation-ottersec-none-vertex-protoco.sol
+@@ -54,8 +54,8 @@
+ 
+     function settle(address trader, int256 priceX18) external returns (int256 positionPnlX18) {
+         Balance memory balance = balances[trader];
+-        // @> VULN: adds the entire AMM base and quote, not amountLp/supply of the pool
+-        positionPnlX18 = priceX18.mul(balance.amountX18 + ammBaseX18) + balance.vQuoteBalanceX18 + ammQuoteX18;
++        // FIX: credit only this LP's amountLp/supply share of the AMM base and quote
++        positionPnlX18 = priceX18.mul(balance.amountX18 + ammBaseX18 * balance.amountLp / supply) + balance.vQuoteBalanceX18 + ammQuoteX18 * balance.amountLp / supply;
+         require(positionPnlX18 > 0, "pnl");
+         quoteToken.transfer(trader, uint256(positionPnlX18));
+     }

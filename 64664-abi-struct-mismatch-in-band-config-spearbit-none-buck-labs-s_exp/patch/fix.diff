@@ -1,0 +1,49 @@
+--- a/test/64664-abi-struct-mismatch-in-band-config-spearbit-none-buck-labs-s.sol
++++ b/test/64664-abi-struct-mismatch-in-band-config-spearbit-none-buck-labs-s.sol
+@@ -117,6 +117,10 @@
+     function getBandConfig(uint8 band) external view returns (BandConfig memory) {
+         return bands[band];
+     }
++
++    function getBandFloorBps(uint8 band) external view returns (uint16) {
++        return bands[band].floorBps;
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -136,6 +140,7 @@
+     }
+ 
+     function getBandConfig(uint8 band) external view returns (BandConfig memory);
++    function getBandFloorBps(uint8 band) external view returns (uint16);
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -157,20 +162,20 @@
+         reserves = _reserves;
+     }
+ 
+-    function _calculateFloor(IPolicyManager.BandConfig memory bandConfig) internal view returns (uint256) {
+-        // floorBps here is the MISREAD 5th field (deviationThresholdBps, 25 bps).
+-        return (totalTokenSupply * bandConfig.floorBps) / BPS_DENOMINATOR;
++    function _calculateFloor(uint16 floorBps) internal view returns (uint256) {
++        // floorBps comes from PolicyManager's dedicated getter: no struct decode.
++        return (totalTokenSupply * floorBps) / BPS_DENOMINATOR;
+     }
+ 
+     /// @notice Exposes the floorBps value LiquidityWindow actually decodes.
+     function readFloorBps(uint8 currentBand) external view returns (uint16) {
+-        return IPolicyManager(policyManager).getBandConfig(currentBand).floorBps;
++        return IPolicyManager(policyManager).getBandFloorBps(currentBand);
+     }
+ 
+     function requestRefund(uint8 currentBand, uint256 amount, address to) external returns (uint256) {
+-        IPolicyManager.BandConfig memory bandConfig =
+-            IPolicyManager(policyManager).getBandConfig(currentBand); // decodes with the wrong layout
+-        uint256 floor = _calculateFloor(bandConfig);
++        uint16 floorBps =
++            IPolicyManager(policyManager).getBandFloorBps(currentBand); // dedicated floor getter
++        uint256 floor = _calculateFloor(floorBps);
+         require(reserves - amount >= floor, "below reserve floor");
+         reserves -= amount;
+         reserveToken.transfer(to, amount);

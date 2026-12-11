@@ -1,0 +1,19 @@
+--- a/contracts/WIFStaking.sol
++++ b/contracts/WIFStaking.sol
+@@ -964,7 +964,7 @@
+             if (block.timestamp >= _staking.endstakeAt && remainingAmountToUnstake > 0) {
+                 uint256 amountToUnstake = _staking.amount < remainingAmountToUnstake ? _staking.amount : remainingAmountToUnstake;
+ 
+-                _earned += amountToUnstake
++                if (_staking.stakeAt < _staking.endstakeAt) _earned += amountToUnstake // FIX: no second reward for a stake claimEarned() already paid
+                         .mul(plan.apr)
+                         .div(10000);
+ 
+@@ -1006,6 +1006,7 @@
+ 
+         for (uint256 i = 0; i < stakes[_stakingId][msg.sender].length; i++) {
+             Staking storage _staking = stakes[_stakingId][msg.sender][i];
++            if (_staking.endstakeAt > block.timestamp || _staking.stakeAt >= _staking.endstakeAt) continue; // FIX: only a matured stake, and only once (stakeAt >= endstakeAt marks it claimed)
+             _earned = _earned.add(
+                 _staking
+                     .amount

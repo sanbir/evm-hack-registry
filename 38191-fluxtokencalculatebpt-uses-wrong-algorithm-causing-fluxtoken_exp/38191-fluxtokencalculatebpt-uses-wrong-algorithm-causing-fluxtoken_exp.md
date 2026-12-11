@@ -148,6 +148,56 @@ in the contract:
  }
 ```
 
+## Fix
+
+**Divide the BPT multiplier by BPS in calculateBPT.** `calculateBPT` returns
+`(_amount * bptMultiplier) / BPS`, so `bptMultiplier = 40` is applied as the documented 0.4%.
+That one expression (and the comment above it) is the only change: `getClaimableFlux`,
+`nftClaim`, the storage layout and the interface are as before.
+
+```diff
+-    // @> VULN: missing `/ BPS` — bptMultiplier represents 0.4% (40 out of
+-    // 10_000 bps) but is never divided by BPS, so bptOut is 10_000x too large.
++    // FIX: bptMultiplier represents 0.4% (40 out of 10_000 bps), so the
++    // product is divided by BPS, like every other bps ratio in the contract.
+     function calculateBPT(uint256 _amount) public view returns (uint256 bptOut) {
+-        bptOut = _amount * bptMultiplier;
++        bptOut = (_amount * bptMultiplier) / BPS;
+     }
+```
+
+**Why it stops the exploit.** The harm is the mint: one patron NFT with 0.25e18 `tokenData`
+gets a `bpt` of 1e19 and mints 7,499,999,999,996,550,000 FLUX (7.5e18). With the fix `bpt` is
+1e15 and the same claim mints 749,999,988,558,000 FLUX (7.5e14), the documented amount and
+1/10,000 of the vulnerable mint. The run's check that it got over 9000x the documented amount
+reverts with `harm not demonstrated: inflation should be ~10000x`, the claim is rolled back and
+the Exploit holds 0 FLUX.
+
+**Provenance.** The reporter's recommendation (Immunefi Alchemix Boost,
+[report 31380](https://reports.immunefi.com/alchemix/31380-sc-high-fluxtokencalculatebpt-uses-wrong-algorithm-caus...)):
+`bptOut = _amount * bptMultiplier / BPS`. No Alchemix fix was found: the public report shows no
+team response, and `calculateBPT` on
+[alchemix-v2-dao `main`](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/FluxToken.sol)
+(last `FluxToken.sol` commit `9e14da8`, April 2024) still returns `_amount * bptMultiplier`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol](patch/src/test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken.sol);
+[test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken_patch.sol](test/38191-fluxtokencalculatebpt-uses-wrong-algorithm-causing-fluxtoken_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_calculateBPT_inflates_flux_10000x` (control, original code) | PASS: 7.5e18 FLUX minted for one NFT, over 9000x the documented 7.5e14 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not demonstrated`; 0 FLUX minted, NFT unclaimed; the same claim then mints 749,999,988,558,000 FLUX |
+| `test_patched_nftClaimMintsDocumentedRatio` (functionality) | PASS: `calculateBPT(1 ether)` = 0.004 ether; a 1 ether NFT mints its `getClaimableFlux` amount (2,999,999,989,710,000) once; non-owner and second claims revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same claim against the fixed token. "Go to the fix" stops on `calculateBPT`, which now divides by `BPS`.
+
 ## How to reproduce
 
 ```bash

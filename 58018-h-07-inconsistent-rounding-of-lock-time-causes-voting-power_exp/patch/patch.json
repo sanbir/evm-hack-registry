@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round the split lock end down to the week",
+  "summary": "`split` now stores `((block.timestamp + MAXTIME) / WEEK) * WEEK`, the same week-aligned end `create_lock` uses. A split lock is worth exactly a `create_lock` lock of the same size (62899199 at timestamp 1), and its slope change sits on a timestamp the week checkpoint visits.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group H-07 recommends replacing `_locked.end = block.timestamp + MAXTIME` with `((block.timestamp + MAXTIME) / WEEK) * WEEK` in split. The report names a fixes-review commit (bb528db) in Kittenswap/contracts, but that repository is private, the report gives no per-finding status, and the deployed veKITTEN implementation on HyperEVM (0xd2b6bf91bbbb8d86a72788a37c3886a4f821a873 behind 0x29d3a21ff35a519e00cf6d272f2ad897b109bd84) is unverified, so the shipped code could not be checked. The patch is the recommendation verbatim, one line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol",
+      "patched": "patch/src/test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol"
+    }
+  ],
+  "test": "test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unrounded power",
+    "label": "Reverts with unrounded power: the split lock is worth 62899199 like the honest lock, so no vote passes and the governor keeps its 1000 REWARD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "title": "Fix: split rounds the lock end down to the week",
+    "text": "split now stores ((block.timestamp + MAXTIME) / WEEK) * WEEK. At timestamp 1 that is 62899200, the same Thursday boundary create_lock gave the honest lock, not the raw 63072001. Both new NFTs get this end, and slope_changes is written at a timestamp the week-step checkpoint visits."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "Same run: the honest locker takes the rounded max lock",
+      "text": "run() starts as before. The honest locker deposits MAXTIME through create_lock; the end rounds down to 62899200 and the lock's power is 62899199."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 223,
+      "title": "That power votes no",
+      "text": "noVotes is increased by 62899199, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "title": "The attacker splits an identical deposit",
+      "text": "The attacker locks the same MAXTIME amount and splits the full balance into a new NFT, hoping for the raw, later end."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "Fix: the split end is rounded",
+      "text": "split stores ((1 + MAXTIME) / WEEK) * WEEK = 62899200, the honest lock's end, instead of 63072001. The new NFT's power is 62899199, not 63072000."
+    },
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "No larger power to vote with",
+      "text": "The exploit requires its split lock to be worth 63072000. It is worth 62899199, exactly the honest lock, so require(powerUnrounded == POWER_UNROUNDED) reverts with unrounded power and the whole run, both votes included, is rolled back. The governor keeps its 1000 REWARD."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price a free-debt pool with residual shares as if it held 1 wei of debt",
+  "summary": "When `totalFreeDebt == 0` but `totalFreeDebtShares > 0`, `increaseDebt` now mints `amount * totalFreeDebtShares` shares instead of `amount`, as Monolith did in PR #34. The new borrower gets almost the whole share pool and owes the full amount, so the residual shares can no longer dilute a fresh borrow into an unbacked mint.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/MonolithMarket/Monolith/pull/34",
+    "note": "The Sherlock report says only that the fix is non-trivial. Monolith's PR #34 'fix: Attacker can borrow coins without backing' (merged 2026-02-25, commit 952e3c5) changes exactly this branch of Lender.increaseDebt: shares = amount if the pool is empty, amount.mulDivUp(totalFreeDebtShares, 1) if only residual shares are left, the old formula otherwise. The patch applies that change verbatim (the extra lines shift the rest of the file down by 10). Monolith's current main does not carry PR #34 (its history was replaced by the Sherlock fix branch, PRs #37/#38/#42): increaseDebt keeps the old formula, and redeem() was rewritten to work on one borrower at a time (redeem(borrower, ...) burns that borrower's shares through decreaseDebt), removing the pool-wide redeem and debasement the attack uses to reach zero debt with residual shares. That redesign is far larger than this reduction, which has no redeem path, so the patch uses the targeted PR #34 fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64955-h-1-user-can-abuse-rounding-issue-in-order-to-borrow-unbacke.sol",
+      "patched": "patch/src/test/64955-h-1-user-can-abuse-rounding-issue-in-order-to-borrow-unbacke.sol"
+    }
+  ],
+  "test": "test/64955-h-1-user-can-abuse-rounding-issue-in-order-to-borrow-unbacke_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): USER2's position is now 1e59 of the pool's shares, its 1e27 debt overflows the exploit's getDebtOf read, and the 1e27 mint is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 117,
+    "title": "Fix: residual shares are priced as 1 wei of debt",
+    "text": "totalFreeDebt is 0 but 1e32 residual shares are left, so the new branch mints amount * totalFreeDebtShares = 1e27 * 1e32 = 1e59 shares instead of 1e27. USER2 now holds all but ~1e-27 of the pool: its share of the 1e27 debt is the whole 1e27, not the ~1e22 the 1:1 mint gave it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same setup: residual shares, zero free debt",
+      "text": "run() starts as before: 1e32 free-debt shares are left on the whale while totalFreeDebt is 0 (the post-condition of the finding's redeem and two-wallet repay sequence)."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "USER2 borrows 1e27 into the empty pool",
+      "text": "USER2 opens the same 1e27 free-debt borrow against the pool that holds no debt but 1e32 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 117,
+      "title": "Fix: 1e59 shares instead of 1e27",
+      "text": "The residual-shares branch mints amount * totalFreeDebtShares = 1e59 shares. The 1e32 residual shares are now a ~1e-27 sliver of the pool, so they carry at most 1 wei of the new debt and USER2 carries the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The debt read overflows",
+      "text": "The exploit reads getDebtOf(USER2): 1e59 shares times 1e27 debt does not fit in uint256, so the checked multiplication panics with 0x11. The real Lender's post-borrow debt check does the same multiplication, so the borrow reverts there too. The whole run is rolled back: USER2 keeps 0 mUSD and no debt is booked."
+    }
+  ]
+}

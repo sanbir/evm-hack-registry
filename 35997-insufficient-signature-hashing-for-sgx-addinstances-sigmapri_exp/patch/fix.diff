@@ -1,0 +1,18 @@
+--- a/test/35997-insufficient-signature-hashing-for-sgx-addinstances-sigmapri.sol
++++ b/test/35997-insufficient-signature-hashing-for-sgx-addinstances-sigmapri.sol
+@@ -66,12 +66,12 @@
+         external
+         returns (uint256[] memory ids)
+     {
+-        bytes32 hash = keccak256(abi.encode("ADD_INSTANCES", extraInstances));
++        bytes32 hash = keccak256(abi.encode("ADD_INSTANCES", block.chainid, address(this), newInstance, extraInstances));
+         address oldInstance = _recover(hash, signature);
+         if (!_isInstanceValid(id, oldInstance)) revert SGX_INVALID_INSTANCE();
+-        // @> VULN: newInstance is not in the signed hash, so this address was not approved by the instance.
++        // FIX: the signed hash now names newInstance, so the old instance approves its replacement.
+         this.writeInstance(id, newInstance);
+-        // FIX: keccak256(abi.encode("ADD_INSTANCES", newInstance, extraInstances))
++        // The chain id and this verifier are hashed too, so the signature cannot be replayed elsewhere.
+         ids = new uint256[](extraInstances.length);
+     }
+ 

@@ -1,0 +1,32 @@
+--- a/test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol
++++ b/test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol
+@@ -67,6 +67,10 @@
+         }
+         return (false, 0);
+     }
++
++    function getCrossChainCollaterals(address user, address underlying) external view returns (Borrow[] memory) {
++        return collaterals[user][underlying];
++    }
+ }
+ 
+ contract CrossChainRouter {
+@@ -94,11 +98,13 @@
+ 
+     function handleLiquidationSuccess(Payload memory payload) external {
+         address underlying = lendStorage.lTokenToUnderlying(payload.destlToken);
+-        // @> VULN: destEid is hardcoded to 0, so the stored collateral row is never found
+-        (bool found, uint256 index) = lendStorage.findCrossChainCollateral(
+-            payload.sender, underlying, currentEid, 0, payload.destlToken, payload.srcToken
+-        );
+-        index;
++        // FIX: destEid is not known here, so match the row on the fields that are known
++        LendStorage.Borrow[] memory rows = lendStorage.getCrossChainCollaterals(payload.sender, underlying);
++        bool found;
++        for (uint256 i = 0; i < rows.length && !found; ++i) {
++            found = rows[i].srcEid == currentEid && rows[i].borrowedlToken == payload.destlToken
++                && rows[i].srcToken == payload.srcToken;
++        }
+         require(found, "Borrow position not found");
+         usd.transfer(payload.liquidator, payload.amount);
+     }

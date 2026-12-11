@@ -380,6 +380,76 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price the burn reward from pool reserves that moved in the same block.**
+`burnToHolder()` reads `blockTimestampLast` from the WBNB/ZONGZI pair and reverts with
+`"price moved this block"` if the pair's reserves were updated in the current block, before it
+prices the BNB payout with `getAmountsOut`. The pair comes from the ZONGZI token's own public
+`uniswapPair()` (one getter added to the existing `burnToken` interface). No storage, constructor
+or external-interface change.
+
+```diff
+ interface burnToken {
+     function zongziToholder(address to,uint256 amount,uint256 balance) external payable;
+     function launch() external view returns (bool);
++    function uniswapPair() external view returns (address);
+ }
+@@
+         address[] memory path = new address[](2);
+         path[0] = address(_burnToken);
+         path[1] = uniswapRouter.WETH();
++        // A swap earlier in this block (e.g. a flash-loan pump in the same transaction)
++        // must not set the price at which the ZONGZI treasury pays BNB for burned ZONGZI.
++        (, , uint32 reservesUpdatedAt) = IUniswapV2Pair(_burnToken.uniswapPair()).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "price moved this block");
+         uint256 deserved = 0;
+         deserved = uniswapRouter.getAmountsOut(amount, path)[path.length - 1];
+```
+
+**Why it stops the exploit.** The attack only pays because the Helper buys ZONGZI with the
+flash-loaned WBNB and then, in the same transaction, burns ZONGZI at the pumped quote, so the
+ZONGZI token pays out BNB at a price no one could sell at. Every swap on the pair writes the
+current block's timestamp into `blockTimestampLast`, so after the pump `burnToHolder()` reverts
+before any BNB moves. The revert unwinds the pump and the flash loan: the ZONGZI token keeps its
+BNB and the attacker gets no WBNB. Burns at a price that has stood across a block boundary work
+as before. A price held across blocks is not covered (that needs a TWAP, remediation item 1), but
+it can no longer be set and used atomically with borrowed funds.
+
+**Provenance.** No ZongZi/ZZF post-mortem, fix commit or fixed redeploy was found; the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240325-zongzi---price-manipulation)
+classes the incident as price manipulation and its analysis link is still pending. The code fix
+is ours, aimed at the cause named above (spot-price sizing of `deserved`): it is remediation
+item 3(a), the same change made for the near-identical BurnsDeFi `burnToHolder()` in this
+registry. A Uniswap-V2 TWAP (item 1) would also cover a multi-block price, but it needs stored
+price observations that a contract patched in place over the live one cannot seed.
+
+**Verified with Foundry.** The patched source ([patch/src/ZZF.sol](patch/src/ZZF.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `ZZF` at the fork block
+([patch/runtime/](patch/runtime/0xb7a254237e05ccca0a756f75fb78ab2df222911b.hex)).
+[test/ZongZi_patch.sol](test/ZongZi_patch.sol) runs the same attack against both versions. The
+offline snapshot has `ZONGZI.launch == false` and only 0.406 BNB in the ZONGZI token, so the test
+applies the same two state repairs as the Playground (`launch = true`, a 1,300 BNB top-up) before
+each run.
+
+```bash
+_shared/run_poc.sh 2024-03-ZongZi_exp --match-path test/ZongZi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsTreasury` (control, original code) | PASS: ZONGZI token loses 1,127.36 BNB net, attacker ends with 385.06 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `price moved this block`; ZONGZI keeps 1,300.406 BNB, pair reserves unchanged, attacker 0 WBNB |
+| `test_patched_guardReadsThePricingPair` | PASS: `ZONGZI.uniswapPair()` is the WBNB/ZONGZI pair `getAmountsOut` prices from |
+| `test_patched_honestBurnAndClaimStillWork` (functionality) | PASS: a user's 1 BNB buy blocks a burn in the same block; one block later the burn pays 0.8956 BNB at the pool quote and `receiveRewards` pays out 0.8956 BNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burnToHolder()`. "Go to the fix" stops on the `require` that
+rejects the reserves the Helper moved a moment earlier.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella repo does not whole-compile):

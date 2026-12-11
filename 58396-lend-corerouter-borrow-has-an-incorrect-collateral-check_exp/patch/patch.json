@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the borrower's collateral against the hypothetical debt itself",
+  "summary": "`CoreRouter.borrow()` now requires `collateral >= borrowed`, the total debt `getHypotheticalAccountLiquidityCollateral` computes for the borrow, and drops the `borrowAmount` rescaling that was 0 whenever the caller had no earlier borrow in the market. A first borrow of 1000e18 against 100e18 of collateral now fails the solvency check.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1010",
+    "note": "Issue #1010 (H-27) recommends comparing the collateral and borrowed values returned by getHypotheticalAccountLiquidityCollateral directly and removing the borrow-index recalculation from the check. LEND confirmed it (Sponsor Confirmed, Will Fix) and Sherlock links fix commit tenfinance/Lend-V2@8df0853, but that repository is not public (GitHub returns 404), so the shipped code could not be checked; the patch implements the recommendation. The three lines of the removed borrowAmount expression become a comment so the function keeps its line numbers; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check.sol",
+      "patched": "patch/src/test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check.sol"
+    }
+  ],
+  "test": "test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient collateral",
+    "label": "Reverts with Insufficient collateral: nothing borrowed, the lToken reserve keeps its 2000e18 lUSD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 170,
+    "title": "Fix: the solvency check uses the real debt",
+    "text": "The guard now compares collateral (100e18) with borrowed (1000e18), the hypothetical debt this borrow would create, instead of the rescaled borrowAmount that was 0 on a first borrow. 100e18 < 1000e18, so borrow() reverts with Insufficient collateral before the lToken pays anything out.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 164,
+      "title": "Same attack: a 1000e18 first borrow",
+      "text": "run() posts 100e18 of collateral and calls CoreRouter.borrow(1000e18) exactly as before. The attacker has never borrowed in this market, so its borrow record is empty (borrowIndex == 0); getHypotheticalAccountLiquidityCollateral reports borrowed = 1000e18 against collateral = 100e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 170,
+      "occurrence": 5,
+      "title": "Fix: the borrow is refused",
+      "text": "The guard now compares collateral with borrowed instead of the rescaled borrowAmount, which was 0 on a first borrow. 100e18 < 1000e18, so borrow() reverts with Insufficient collateral before the lToken pays anything; the whole run rolls back and the lToken reserve keeps all 2000e18 of the honest suppliers' lUSD."
+    }
+  ]
+}

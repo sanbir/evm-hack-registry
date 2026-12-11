@@ -1,0 +1,13 @@
+--- a/test/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol
++++ b/test/66187-h-25-lock-overwrite-in-createlock-causes-undercredited-withd.sol
+@@ -74,8 +74,8 @@
+         uint256 start = block.timestamp;
+         end = start + duration;
+         Lock memory newLock = Lock({amount: amount, start: start, end: end, exists: true});
+-        _lockState.locks[user] = newLock; // @> VULN: replaces any existing lock instead of adding to it
+-        // FIX: if (_lockState.locks[user].amount != 0) revert LockFound();
++        if (_lockState.locks[user].amount != 0) revert("LockFound"); // FIX: never write a new lock over a live one
++        _lockState.locks[user] = newLock;
+         _lockState.totalLocked += amount; // @beat:total
+     }
+ 

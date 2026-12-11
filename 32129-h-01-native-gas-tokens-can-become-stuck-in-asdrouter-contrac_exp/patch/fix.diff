@@ -1,0 +1,43 @@
+--- a/test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol
++++ b/test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol
+@@ -54,8 +54,12 @@
+         if (_payload._dstLzEid == cantoLzEID) {
+             // just transfer the ASD tokens to the destination receiver
+             // ...
+-            // FIX: if (address(this).balance > 0) payable(_payload._cantoRefundAddress).transfer(address(this).balance);
+-            MockASD(_payload._cantoAsdAddress).transfer(_payload._dstReceiver, _amount); // @> VULN: 0 of msg.value used; remainder never refunded
++            // no native value is used on this path
++            MockASD(_payload._cantoAsdAddress).transfer(_payload._dstReceiver, _amount);
++            // msg.value might have been sent, refund this since it is not needed
++            if (msg.value > 0) {
++                _refundNative(_guid, _payload._cantoRefundAddress, msg.value, "no msg.value needed: canto is destination chain"); // FIX
++            }
+             emit ASDSent(_guid, _payload._dstReceiver, _payload._cantoAsdAddress, _amount, _payload._dstLzEid, false);
+         } else {
+             // cross-chain path (reduced): only feeForSend of msg.value is used
+@@ -65,11 +69,24 @@
+             }
+             (bool successfulSend, ) = payable(_payload._cantoAsdAddress).call{value: _payload._feeForSend}("");
+             require(successfulSend, "send fail");
++            // check to make sure all msg.value was used, refund if not
++            uint leftOverNativeFee = msg.value - _payload._feeForSend;
++            if (leftOverNativeFee > 0) {
++                _refundNative(_guid, _payload._cantoRefundAddress, leftOverNativeFee, "too much msg.value sent for lz fee"); // FIX
++            }
+             emit ASDSent(_guid, _payload._dstReceiver, _payload._cantoAsdAddress, _amount, _payload._dstLzEid, true);
+-            // same missing-refund issue on cross-chain success when msg.value > feeForSend
+         }
+     }
+ 
++    event TokenRefund(bytes32 guid, address token, address refundAddress, uint256 amount, uint256 nativeAmount, string reason);
++
++    /// @dev Native-token part of the protocol's _refundToken: send the unused value to the refund address.
++    function _refundNative(bytes32 _guid, address _refundAddress, uint _nativeAmount, string memory _reason) internal {
++        emit TokenRefund(_guid, address(0), _refundAddress, 0, _nativeAmount, _reason);
++        (bool sent, ) = payable(_refundAddress).call{value: _nativeAmount}("");
++        require(sent, "native refund failed");
++    }
++
+     receive() external payable {}
+ }
+ 

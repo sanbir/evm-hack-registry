@@ -141,6 +141,91 @@ flowchart TD
 3. **Do not set `roundId` to `block.timestamp`.** Persist the report's own round identity if the schema has one, so a consumer that checks `answeredInRound` cannot mistake a replay for a new round.
 4. **Cap borrows off a spot cross-check.** Even with a fresh oracle, a feed that can be 52× the pool price should not unlock 100% of the WHYPE reserve against PRFI bought in the same block from a 124 WHYPE pool. A deviation check between the Data Streams price and the WHYPE/PRFI pair, or a low LTV on PRFI, bounds the damage. PrimeFi set PRFI LTV to 0 after the incident.
 
+## Fix
+
+**Reject Data Streams reports that are expired or not newer than the stored round.** In each
+schema branch (v2, v3, v4) of `verifyReport`, the verified report is now checked before it is
+stored: its `observationsTimestamp` must be newer than the `updatedAt` already stored for that
+feed, and its `expiresAt` must not have passed; otherwise the call reverts with a new
+`StaleReport` error. Nothing else changes: `verifyReport` stays permissionless, and the storage
+layout, the `verifierProxy` immutable, the constructor and the external interface are untouched.
+
+```diff
+ 	error InvalidReportVersion(uint16 version);
+ 	error NotImplemented();
++	error StaleReport(bytes32 feedId, uint32 observationsTimestamp, uint32 expiresAt);
+     error OwnableUnauthorizedAccount(address account);
+@@
+ 			ReportV2 memory report = abi.decode(verified, (ReportV2));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = int256(report.benchmarkPrice);
+@@
+ 			ReportV3 memory report = abi.decode(verified, (ReportV3));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = report.price;
+@@
+ 			ReportV4 memory report = abi.decode(verified, (ReportV4));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = report.price;
+```
+
+**Why it stops the exploit.** The attack needs the consumer to store the replayed PRFI report
+(schema v2, price ~$0.1101). That report was observed at 1759435272 (2 Oct 2025) and expired at
+1762027272 (1 Nov 2025). At the fork block (timestamp 1789562254) the consumer already holds a
+PRFI round observed at 1789560031, priced at ~$0.0022. The replayed report fails both checks, so
+`verifyReport` reverts with `StaleReport` on the first replayed report. The revert unwinds the
+whole Morpho flash-loan callback: the PRFI price stays at ~$0.0022, nothing is swapped, deposited
+or borrowed, and aWHYPE keeps all 425.521620381705945356 WHYPE. A valid DON signature still
+passes, but it only says who produced the price, not when.
+
+**Provenance.** No PrimeFi post-mortem, fix commit or verified replacement consumer was found
+(searched the web, the DeFiHackLabs entry and its PoC pull request
+[SunWeb3Sec/DeFiHackLabs#1267](https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1267); the
+Defimon and Surf X posts were not readable). The DeFiHackLabs analysis and the Defimon alert name
+the cause: a signed but stale report is stored with no freshness check. The code fix is ours. The
+expiry check is the one Chainlink's own `FeeManager` applies (`if (expiresAt < block.timestamp)
+revert ExpiredReport();`), which never runs here because this chain's `VerifierProxy` has no
+FeeManager; the monotonic check against the stored round also blocks replays of unexpired but
+older reports. Restricting `verifyReport` to a keeper (Remediation item 2) would also block this
+attacker, but Data Streams reports are meant to be pushed by anyone, so the patch fixes what is
+stored rather than who may store it. The claims under Preconditions and Remediation that PrimeFi
+moved the oracle to a hardened consumer that rejects expired reports and set PRFI LTV to 0 could
+not be confirmed from a public source.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/prime/oracles/chainlink/DataStreamConsumer.sol](patch/src/contracts/prime/oracles/chainlink/DataStreamConsumer.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live consumer at the fork block
+([patch/runtime/](patch/runtime/0x04edbf3904789d80b0c991e0b66577f2208a2be6.hex)).
+[test/PrimeFinance_patch.sol](test/PrimeFinance_patch.sol) runs the PoC's unchanged
+`PrimeFinanceExploit` against both versions. The functionality tests mock only
+`VerifierProxy.verify` (a fresh DON-signed report cannot be produced in a test); the decoding,
+the new check, the store and `latestRoundData` are the patched consumer's real code.
+
+```bash
+_shared/run_poc.sh 2026-09-PrimeFinance_exp --match-path test/PrimeFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reserveDrained` (control, original code) | PASS: PRFI price $0.002195915405809560 → $0.110134241134708460, 425.521620381705945356 WHYPE drained, attacker profit 397.021620381705945356 WHYPE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `StaleReport(PRFI feed, 1759435272, 1762027272)`; PRFI price stays $0.002195915405809560, aWHYPE keeps 425.521620381705945356 WHYPE, attacker profit 0 |
+| `test_patched_freshReportStillStored` (functionality) | PASS: a fresh, unexpired report pushed by an arbitrary keeper is stored and served to the PRFI lending middleware, and so is the next round |
+| `test_patched_staleAndExpiredReportsRejected` (functionality) | PASS: a duplicate of the current round, an older unexpired report and a newer but expired report all revert, and the stored round is unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed consumer. "Go to the fix" jumps to the new check in the v2 branch
+of `verifyReport`, where the replayed PRFI report is rejected.
+
 ## How to reproduce
 **There is no `anvil_state.json` in this folder.** The offline harness refuses to start:
 

@@ -1,0 +1,28 @@
+--- a/test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol
++++ b/test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol
+@@ -154,6 +154,8 @@
+     address internal gateway;
+     uint48 internal currentEpoch;
+     bytes32[] internal operatorKeys; // faithful stand-in for the operator set
++    uint256 internal lastExecutionBlock; // FIX: block of the last operator-keys message (new slot, appended)
++    uint256 public constant MIN_INTERVAL_TO_SEND_OPERATOR_KEYS = 50; // FIX: 50 blocks of ~12 seconds each ≈ 10 minutes
+ 
+     error Middleware__GatewayNotSet();
+ 
+@@ -181,11 +183,16 @@
+ 
+     // ── VERBATIM from Middleware.sol — NOTE: external, NO access-control modifier ──
+     function sendCurrentOperatorsKeys() external returns (bytes32[] memory sortedKeys) { // @> VULN: permissionless — no role/owner check, anyone can trigger a fee-less outbound bridge message
++        if (block.number < lastExecutionBlock + MIN_INTERVAL_TO_SEND_OPERATOR_KEYS) { // FIX: at most one message per 50 blocks
++            return sortedKeys;
++        }
++
+         address gateway = getGateway();
+         if (gateway == address(0)) {
+             revert Middleware__GatewayNotSet();
+         }
+ 
++        lastExecutionBlock = block.number; // FIX: start the cooldown
+         uint48 epoch = getCurrentEpoch();
+         sortedKeys = IOBaseMiddlewareReader(address(this)).sortOperatorsByPower(epoch);
+         IOGateway(gateway).sendOperatorsData(sortedKeys, epoch);

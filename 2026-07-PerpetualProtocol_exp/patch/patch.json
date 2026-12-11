@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the market's Exchange call updateFundingGrowthAndLiquidityCoefficientInFundingPayment()",
+  "summary": "The funding-checkpoint update in `OrderBook` now starts with `_requireOnlyExchange()`, a new internal check that `_msgSender() == _exchange` (revert `OB_OEX`). Only `Exchange` can pass funding growth into a maker order's checkpoint, so an outside caller can no longer write a fabricated `twPremiumX96` into it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/perpetual-protocol/perp-curie-contract/commit/44c5b5c3f26ef38efd76d0f4fb3a6b9863644291",
+    "note": "Perpetual Protocol's own commit 44c5b5c (\"fix: restrict calling settleFunding and updateFundingGrowthAndLiquidityCoefficientInFundingPayment\", Dec 2021) adds `_requireOnlyExchange();` to this function and the `_requireOnlyExchange()` helper; both deployed OrderBook implementations are built from source that predates it. We adopt the OrderBook part verbatim. The same commit also adds `_requireOnlyClearingHouse()` to `Exchange.settleFunding()` and rewrites `replaySwap()`'s inline check to call the new helper; neither is needed to stop this attack, so they are left out. No incident post-mortem was found (web search was unavailable in this session). The same patch is applied to both hit implementations (their verified sources are identical)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
+      "chainId": 10,
+      "contractName": "OrderBook",
+      "files": ["contracts/OrderBook.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0x6ba44773cc1388605f57e7c3730f8aff70773e5a",
+      "chainId": 10,
+      "contractName": "OrderBook",
+      "files": ["contracts/OrderBook.sol"]
+    }
+  ],
+  "test": "test/PerpetualProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OB_OEX",
+    "label": "Reverts with OB_OEX at the direct poisoning call: both vaults keep their 3,062.213107 USDC.e"
+  },
+  "fix": {
+    "contract": "0xa0d9966de6dcb7982dc9a1bd7a6087f6f3edd928",
+    "file": "contracts/OrderBook.sol",
+    "line": 237,
+    "occurrence": 2,
+    "title": "Fix: only Exchange may update funding checkpoints",
+    "text": "`_requireOnlyExchange()` checks `_msgSender() == _exchange`. Here the caller is the exploit contract, not Market #1's Exchange, so the call reverts with `OB_OEX` before the order's `lastTwPremiumGrowth*` checkpoints are touched. The fabricated `twPremiumX96 = 1e70` never reaches storage."
+  },
+  "story": []
+}

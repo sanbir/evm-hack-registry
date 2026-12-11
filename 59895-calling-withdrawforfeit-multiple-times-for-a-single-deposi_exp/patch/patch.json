@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take each forfeit out of the deposit's reward base",
+  "summary": "`withdrawForfeit` now uses the deposit's pending `earned` rewards first and lowers `rewardTokensClaimed` by the amount paid back from the wallet, as the shipped vEPOCH contract does. The next partial forfeit is charged on what is left, so forfeiting 50% and then the rest costs 50 + 50, the same 100 as one full forfeit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x731a2572b1cf56cfb804c74555715c8c8b5e980b#code",
+    "note": "Quantstamp reports the issue fixed in commit 3f95022 (\"rewardTokensClaimed is now updated\"); the repository is not public. The verified mainnet VEpoch (vEPOCH token) contains that fix: if the forfeit exceeds pending `earned`, it does `rewardTokensClaimed -= forfeitReward - earned`, sets `earned` to 0 and pulls the difference; otherwise `earned -= forfeitReward`. The shipped code zeroes `earned` before computing the transfer amount, so it pulls the full forfeit instead of the difference; the patch computes the difference first. The double's percentage argument, state layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59895-calling-withdrawforfeit-multiple-times-for-a-single-deposi.sol",
+      "patched": "patch/src/test/59895-calling-withdrawforfeit-multiple-times-for-a-single-deposi.sol"
+    }
+  ],
+  "test": "test/59895-calling-withdrawforfeit-multiple-times-for-a-single-deposi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No over-payment: the two partial forfeits cost 50 + 50 = 100, the same as one full forfeit, so 0 OVER-REPAID is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 94,
+    "occurrence": 1,
+    "title": "Fix: the repaid amount leaves the reward base",
+    "text": "The first forfeit (50%) is 100 * 0.5 = 50. No rewards are pending, so all 50 comes from the wallet and rewardTokensClaimed drops from 100 to 50. The second forfeit is computed on the 50 that is left."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same run: one deposit, 100 rewards already claimed",
+      "text": "run() seeds the deposit exactly as before: 100 staked, 0 pending, 100 rewardTokensClaimed. A single full forfeit would cost 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "First partial forfeit: 50%",
+      "text": "The user forfeits half of the deposit, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "occurrence": 1,
+      "title": "Forfeit computed: 50",
+      "text": "(earned + rewardTokensClaimed) * percentage = (0 + 100) * 0.5 = 50. The formula is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 94,
+      "occurrence": 1,
+      "title": "Fix: rewardTokensClaimed drops to 50",
+      "text": "The 50 paid back from the wallet is taken out of rewardTokensClaimed. The vulnerable code left it at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Second partial forfeit: the rest (100%)",
+      "text": "The user forfeits what remains of the deposit, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "occurrence": 13,
+      "title": "Second forfeit is charged on what is left",
+      "text": "(earned + rewardTokensClaimed) * percentage = (0 + 50) * 1.0 = 50, not the 100 the vulnerable code charged. All 50 comes from the wallet and rewardTokensClaimed goes to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Nothing over-paid",
+      "text": "totalForfeitPaid is 50 + 50 = 100, equal to the single full forfeit. The excess is 0, so 0 OVER-REPAID is marked and the user keeps 100 of its 200 reward tokens."
+    }
+  ]
+}

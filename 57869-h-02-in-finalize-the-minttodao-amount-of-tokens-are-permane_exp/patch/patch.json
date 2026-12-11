@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the DAO allocation to the DAO manager",
+  "summary": "`finalize` now mints `_mintToDao` to `daoManager` instead of `address(this)`. The allocation lands with the manager, who can use it, and nothing is left on DaosLive, which has no way to move tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
+    "note": "Shieldify recommends either a function that transfers the tokens to the DAO manager or minting directly to the DAO manager in finalize(). The team marked H-02 Fixed (fixes review commit f65c39d), but the daoslive-sc repository is not public, so the shipped change could not be read. The patch takes the second recommendation, using the daoManager the contract already stores: a one-line change, layout and interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol",
+      "patched": "patch/src/test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol"
+    }
+  ],
+  "test": "test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mint missed the contract",
+    "label": "Reverts with mint missed the contract: the 1,000 goes to the DAO manager, so DaosLive holds 0 and nothing is stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 63,
+    "title": "Fix: the allocation is minted to the DAO manager",
+    "text": "finalize calls token.mint(daoManager, 1,000) instead of token.mint(address(this), 1,000). The manager is credited with the allocation and DaosLive's balance stays 0, so there is nothing to recover."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same run: DaosLive holds no tokens yet",
+      "text": "run() starts as before. balanceOf(DaosLive) is 0 and the manager's balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Owner calls finalize with _mintToDao of 1,000",
+      "text": "The same call as in the vulnerable run, with the same 1,000 allocation."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The 1,000 allocation takes the mint branch (unchanged)",
+      "text": "mintToDao is greater than zero, so finalize mints the allocation."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "Fix: the mint goes to daoManager",
+      "text": "The recipient is the stored DAO manager, not address(this)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "title": "The token credits 1,000 to the manager",
+      "text": "balanceOf(manager) increases by 1,000. DaosLive is not the recipient."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Nothing is stuck on the contract",
+      "text": "balanceOf(DaosLive) is 0, so the run's check that the allocation landed on the contract fails with mint missed the contract and the run is rolled back."
+    }
+  ]
+}

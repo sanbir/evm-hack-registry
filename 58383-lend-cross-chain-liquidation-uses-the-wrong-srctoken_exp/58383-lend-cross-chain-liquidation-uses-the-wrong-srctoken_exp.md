@@ -69,6 +69,77 @@ The EVM Playground pins each step to the exact executed source line in `0xe3a787
 5. **L218** — Map destlToken to underlying: The destlToken parameter resolves to the destination-chain underlying so the matched record's principle can be reduced to zero.
 6. **L237** — Seized-collateral loss sink: Setup: seized collateral is parked at this SINK; when the buggy settlement reverts it yields no debt relief, giving the measurable loss.
 
+## Fix
+
+**Translate payload.srcToken to the Chain A token before looking up the borrow.** In
+`_handleLiquidationSuccess` the last argument to `findCrossChainCollateral` becomes
+`lendStorage.crossChainAssetMap(payload.srcToken, currentEid)`: the token in the payload is Chain B's
+borrowed token, and the map returns the Chain A token that the borrow record stores as `srcToken`. The
+PoC's `LendStorage` double gets the `crossChainAssetMap` mapping that LEND's `LendStorage` has (appended
+after its last variable), filled when a borrow record is written. Nothing else changes: the finder, the
+record layout and the router's interface are as before.
+
+```diff
+     mapping(address => address) public lTokenToUnderlying;
++    // FIX: Chain B underlying => source-chain eid => Chain A underlying, as LEND's LendStorage.crossChainAssetMap
++    mapping(address => mapping(uint256 => address)) public crossChainAssetMap;
+ 
+     function addCrossChainCollateral(address user, address underlying, Borrow memory newCollateral) external {
+         crossChainCollaterals[user][underlying].push(newCollateral);
++        crossChainAssetMap[underlying][newCollateral.srcEid] = newCollateral.srcToken; // FIX: model stand-in for the owner's market pairing
+     }
+ 
+             currentEid, // srcEid is current chain
+             0, // We don't know destEid yet, but we can match on other fields
+             payload.destlToken,
+-            payload.srcToken // @> VULN: passes the destination chain's borrowed token as srcToken; the stored record's srcToken is the SOURCE chain token, so the match fails and the liquidation reverts
++            lendStorage.crossChainAssetMap(payload.srcToken, currentEid) // FIX: translate Chain B's borrowed token to the Chain A token the record stores as srcToken
+         );
+```
+
+**Why it stops the exploit.** The settlement failed because the lookup compared the record's
+`srcToken` (`USDC.a`) with the payload's `USDC.b`. With the fix the lookup receives
+`crossChainAssetMap(USDC.b, currentEid) = USDC.a`, the record matches, and the handler repays the
+borrow: the payload the liquidation pipeline produces clears the 1000e18 debt, so the 1000e18 of
+collateral seized on Chain A now comes with debt relief. In the PoC's `run()` this settlement no
+longer reverts; `run()` then makes its positive-control call with `srcToken = USDC.a`, which the
+fixed lookup maps to nothing, and that call reverts with `Borrow position not found`. The whole run
+rolls back and 0 COLL stays at the sink.
+
+**Provenance.** Issue [#720](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/720)
+(Sponsor Confirmed, Will Fix) has an empty Mitigation section. Its duplicates give one:
+[#166](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/166) replaces
+`payload.srcToken` with `lendStorage.crossChainAssetMap(payload.srcToken, currentEid)`, and
+[#374](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/374) says to use
+Chain A's borrowed token instead. Sherlock lists a fix commit (`tenfinance/Lend-V2@6730048`), but that
+repository is not public, so the shipped change could not be checked; the patch follows #166. In LEND
+the owner fills `crossChainAssetMap` when markets are paired; this model has no admin step, so the
+patched `addCrossChainCollateral` records the pair when it writes a borrow record. The map is read
+with `currentEid`, as in #166; in this model that is the record's `srcEid` (the same call already
+passes `currentEid` as the source eid). In a real deployment the key is the eid of Chain A, where the
+`LiquidationSuccess` message comes from; the eid arguments of this call are separate findings
+([#352](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/352),
+[#979](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/979)).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol](patch/src/test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken.sol);
+[test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken_patch.sol](test/58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken_patch.sol)
+runs the same `Exploit` against it and replays the settlement step by step.
+
+```bash
+cd 58383-lend-cross-chain-liquidation-uses-the-wrong-srctoken_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testFinding58383` (control, original code) | PASS: settlement reverts, debt stays 1000e18, 1000e18 COLL stuck at the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Borrow position not found` on its control call, 0 COLL at the sink; replayed step by step, the pipeline's payload clears the debt to 0 alongside the 1000e18 seize |
+| `test_patched_partialLiquidationRepaysMatchedBorrow` (functionality) | PASS: map pairs USDC.b with USDC.a; a 400e18 then a 600e18 settlement leave 600e18 then 0; a borrower with no record still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `findCrossChainCollateral` call
+whose last argument now goes through `crossChainAssetMap`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

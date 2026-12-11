@@ -194,6 +194,70 @@ found, write into the output array at that counter (not at the absolute loop
 index `i`), and resize the array to the counter's final value before
 returning — exactly as shown in the finding's diff above.
 
+## Fix
+
+**Write each liquidatable account at its offset within the segment.** The store in
+`checkLiquidatableAccounts` uses the segment-relative index `i - lowerBound` instead of the
+absolute loop index `i`. That is the only code change (two comments are reworded): the array is
+still sized `upperBound - lowerBound`, the loop, the bounds, the storage layout and the interface
+are as before.
+
+```diff
+         // prepare output array size
+-        liquidatableAccountsIds = new uint128[](upperBound - lowerBound); // @> VULN: array sized by SEGMENT WIDTH, indexed by ABSOLUTE i below
++        liquidatableAccountsIds = new uint128[](upperBound - lowerBound); // one slot per account in the segment [lowerBound, upperBound)
+...
+             // account can be liquidated if requiredMargin > marginBalance
+             if (isLiquidatableAtIndex[i]) {
+-                liquidatableAccountsIds[i] = tradingAccountId; // @> VULN: absolute index `i`, should be `i - lowerBound`
+-                // FIX: liquidatableAccountsIds[i - lowerBound] = tradingAccountId;
++                liquidatableAccountsIds[i - lowerBound] = tradingAccountId; // FIX: segment-relative offset, not the absolute index `i`
++                // was: liquidatableAccountsIds[i] -- out of bounds as soon as lowerBound != 0
+             }
+```
+
+**Why it stops the exploit.** The harm is the second segment's scan reverting:
+`checkLiquidatableAccounts(10, 20)` allocates 10 slots, and the original code wrote the first
+liquidatable account (index 10) to slot 10, which panics with `Panic(0x32)`. With the fix that
+account goes to slot `10 - 10 = 0`, and indices 11..19 fill slots 1..9, so the call returns account
+ids 110..119. The run's own check that the call reverted (`require(!ok, …)`) now fails with
+`expected checkLiquidatableAccounts(10,20) to revert (bug)` and the run is rolled back. The
+`lowerBound = 0` segment behaves exactly as before, since there the offset equals `i`.
+
+**Provenance.** Zaros's later `LiquidationBranch`, the code submitted for the January 2025
+Codehawks audit
+([Cyfrin/2025-01-zaros-part-2, `checkLiquidatableAccounts`](https://github.com/Cyfrin/2025-01-zaros-part-2/blob/fc64c07f42ca7811aa4a8929b206e0c936a8b373/src/perpetuals/branches/LiquidationBranch.sol#L40-L93)),
+loops over the offset within the segment from 0 and writes `liquidatableAccountsIds[i]` there, so
+the write index stays below the array length. That rewrite also redefines the bounds as inclusive
+account ids (the account checked is `lowerBound + i`) and drops the
+`accountsIdsWithActivePositions.at(i)` lookup. The patch adopts only the part that removes this
+bug, the segment-relative write index, written as `i - lowerBound` so the loop and the bound
+semantics of the audited code stay as they are. Another report of the same bug against the same
+code ([web3-master/audit-reports, codehawks/2024-09-zaros H-02](https://github.com/web3-master/audit-reports/blob/main/codehawks/2024-09-zaros/high/H-02.md))
+recommends exactly this one-line change. The reporter's recommendation (collect hits with a
+counter and copy them into a `count`-sized array, as quoted under "The vulnerable code") also
+removes the out-of-bounds write but changes the returned layout; Zaros's shipped code keeps one
+slot per account with zero for accounts that are not liquidatable, as this patch does.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol](patch/src/test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol);
+[test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop_patch.sol](test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_lowerBoundNonZero_revertsOutOfBounds` / `test_exploit_demonstratesOutOfBoundsRevert` (control, original code) | PASS: `checkLiquidatableAccounts(10, 20)` reverts with `Panic(0x32)` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected checkLiquidatableAccounts(10,20) to revert (bug)`; on the same 30 accounts `checkLiquidatableAccounts(10, 20)` returns ids 110..119 |
+| `test_patched_everySegmentReportsItsAccounts` (functionality) | PASS: with liquidatable indices 3, 12, 17, 25 the segments `[0,10)`, `[10,20)`, `[20,35)` report 103, 112/117, 125 at their offsets, a segment past the end stops at the last account, together they equal one `[0,30)` scan, and an empty segment returns an empty array |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed branch. "Go to the fix" stops on the store into
+`liquidatableAccountsIds[i - lowerBound]` for the first account of the `[10, 20)` segment.
+
 ## How to reproduce
 
 ```bash

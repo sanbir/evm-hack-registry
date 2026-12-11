@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a token pull that delivers less than the pool records",
+  "summary": "`_pullUnderlying()` now measures the pool's token balance before and after `transferFrom` and requires the increase to equal the `amount` the records were just credited with. A fee-on-transfer token like STA can no longer make `_records[STA].balance` run ahead of the real balance, so the reserve cannot be drained to 1 wei and `gulp(STA)` has no drift to exploit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/balancer-protocol/incident-with-non-standard-erc20-deflationary-tokens-95a0f6d46dea",
+    "note": "Balancer's post-mortem names the cause: the pool credits its internal balance with the amount it asked for, while STA burns 1% on every transfer, and gulp() then syncs the record to the drained real balance. Balancer's response was operational (reimbursement, deflationary tokens kept off its BAL liquidity-mining whitelist, more documentation); the deployed V1 BPool is immutable and no code fix shipped for it. SlowMist's analysis (https://slowmist.medium.com/detailed-analysis-of-balancer-hack-de8bd86020de) gives the repair as checking that the contract actually received the tokens during the swap. This patch is that check, written by us in BPool's own style: a balance-delta require in _pullUnderlying, the one place every swap/join pulls tokens in. gulp() is left public: once records cannot drift, it only absorbs real donations. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0e511aa1a137aad267dfe3a6bfca0b856c1a3682",
+      "chainId": 1,
+      "contractName": "BPool",
+      "files": ["BPool.sol"]
+    }
+  ],
+  "test": "test/Balancer_20200628_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERR_ERC20_BAD_AMOUNT",
+    "label": "Reverts with ERR_ERC20_BAD_AMOUNT on the first STA sale: the flash loan unwinds, the pool keeps its 455.92 WETH"
+  },
+  "fix": {
+    "contract": "0x0e511aa1a137aad267dfe3a6bfca0b856c1a3682",
+    "file": "BPool.sol",
+    "line": 708,
+    "occurrence": 17,
+    "title": "Fix: the pool checks it really received the STA it booked",
+    "text": "_pullUnderlying() compares the pool's STA balance before and after transferFrom. The attacker sells 784,542 STA, the record is credited with all of it, but STA burns 1% so the pool only receives 99%. The delta does not match the booked amount, so the swap reverts with ERR_ERC20_BAD_AMOUNT and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "Same attack: flash-borrow ~104k WETH from dYdX",
+      "text": "The attacker calls dYdX SoloMargin.operate() to borrow its entire WETH balance (~104,331 WETH), exactly as in the vulnerable run. dYdX calls back into callFunction()."
+    },
+    {
+      "contract": "0x0e511aa1a137aad267dfe3a6bfca0b856c1a3682",
+      "file": "BPool.sol",
+      "line": 708,
+      "occurrence": 1,
+      "title": "Buying STA with WETH still works",
+      "text": "The first swap pulls ~226.96 WETH into the pool. WETH has no transfer fee, so the pool's balance grows by exactly the booked amount and the new check passes. The pool pays out STA as usual."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "The attacker sells the STA back",
+      "text": "swapExactAmountIn(STA → WETH) with all the STA it holds. In the vulnerable run this is where the pool books 100% of the STA but only receives 99%, the first step of the drift."
+    },
+    {
+      "contract": "0x0e511aa1a137aad267dfe3a6bfca0b856c1a3682",
+      "file": "BPool.sol",
+      "line": 708,
+      "occurrence": 17,
+      "title": "Fix: the 1% shortfall is caught",
+      "text": "STA burns 1% in transferFrom, so the pool's real balance rises by less than the amount added to _records[STA].balance. require(delta == amount) fails with ERR_ERC20_BAD_AMOUNT. The revert unwinds the swap, the callback and the flash loan: no drift, no gulp exploit, the pool keeps its 455.92 WETH."
+    }
+  ]
+}

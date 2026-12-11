@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price each withdraw-queue balance with its own collateral token",
+  "summary": "The withdraw-queue lookup in `calculateTVLs` now passes `collateralTokens[j]` (the inner token loop index) to the oracle instead of `collateralTokens[i]` (the operator-delegator index). Each token's queue balance is valued at its own price, so TVL is no longer understated and deposits cannot mint excess shares against it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Renzo-Protocol/Contracts/pull/87/commits/2e4f4c6701ed004c2f10addde2d3089ac1b3d032",
+    "note": "Code4rena 2024-04 Renzo H-08 recommends changing the index to collateralTokens[j]; Renzo confirmed and shipped exactly that in PR #87 (commit 2e4f4c6), listed for H-08 in the code-423n4/2024-06-renzo-mitigation scope and confirmed by the mitigation reviewers (e.g. 2024-06-renzo-mitigation-findings issue #12). The patch applies the same one-token change to the PoC's reduced calculateTVLs; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol",
+      "patched": "patch/src/test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol"
+    }
+  ],
+  "test": "test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TVL not understated",
+    "label": "Reverts with TVL not understated: calculateTVLs returns the full 121e18, so no deposit runs and no shares are minted"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 98,
+    "title": "Fix: the queue balance is priced with its own token",
+    "text": "lookupTokenValue now receives collateralTokens[j], the same token whose withdraw-queue balance is read. The queue's 1 token0, 1 token1 and 1 token2 are valued at $1, $10 and $100 instead of $1 three times, so the queue adds $111, not $3."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same run: measure TVL",
+      "text": "run() starts as before and asks the manager for calculateTVLs. The operator delegator (the Exploit) holds 10 token0 = $10; the withdraw queue holds 1 of each token."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 90,
+      "title": "OD holdings are valued as before",
+      "text": "The operator-delegator leg already used index j and is unchanged: 10 token0 at $1 adds $10."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 98,
+      "title": "Fix: each queue balance gets its own price",
+      "text": "The withdraw-queue leg now prices token j's balance with token j: $1 + $10 + $100 = $111. calculateTVLs returns 121e18, not the 13e18 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Reference TVL is the same 121e18",
+      "text": "calculateTVLsCorrect also returns 121e18: the reported TVL now matches the correct one."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "No understatement, run reverts",
+      "text": "require(buggyTvl < correctTvl) fails with TVL not understated. The run is rolled back before either deposit: no shares are minted and the attacker keeps its 10 token0."
+    }
+  ]
+}

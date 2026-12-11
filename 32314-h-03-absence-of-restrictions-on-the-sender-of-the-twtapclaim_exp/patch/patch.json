@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Authorize the caller of the reward claim, not the recipient it names",
+  "summary": "twTAP `claimRewards(tokenId)` now requires `msg.sender` to own or be approved for the position and pays `msg.sender`, as in Tapioca's deployed twTAP; `TapTokenReceiver` only accepts a claim message from the position owner or an account it approved. The attacker's claim message for the victim's position now reverts, so the 1,000 TAP stays with the position.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0x492a25874513883197bfa420284bdd881f3df7cf#code",
+    "note": "The warden recommended adding `_requireClaimPermission(msg.sender, _tokenId)`; Tapioca replied that this does not help because on the receiver path `msg.sender == _to`. The twTAP Tapioca deployed on Arbitrum (verified source, 0x492A…7Cf) has `claimRewards(uint256 _tokenId)`: owner-or-approved check on `msg.sender`, rewards paid to `msg.sender`. That change is applied verbatim in shape. On its own it does not stop this PoC, whose attack goes through the approved `TapTokenReceiver`; the deployed receiver does not check the claim's sender, so the receiver check is ours, following the recommendation of the sponsor-confirmed duplicate (Code4rena issue #120: check that the source sender is the owner or approved). In this reduced model the sender of the claim message is `msg.sender` of `claimTwpTapRewards`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim.sol",
+      "patched": "patch/src/test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim.sol"
+    }
+  ],
+  "test": "test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotApproved(1, 0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4)",
+    "maxProfitWei": "0",
+    "label": "Reverts with NotApproved: the attacker gets no TAP and the victim's position still owes its 1,000 TAP"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 143,
+    "title": "Fix: the receiver rejects a claim message from a non-owner",
+    "text": "claimTwpTapRewards now checks who sent the claim. The caller is the attack contract, which neither owns position 1 nor is approved for it (the permit approved the receiver, not the attacker), so it reverts with NotApproved(1, attacker exploit) before twTAP is called. The revert unwinds the whole run: no TAP leaves twTAP and the position still owes the victim 1,000 TAP. Behind it, twTAP.claimRewards itself now authorizes msg.sender and pays msg.sender, so a direct claim aimed at the receiver fails too."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Same attack: position 1 still owes the victim 1,000 TAP",
+      "text": "run() starts exactly as before. The attacker reads claimable: the full 1,000 TAP is still escrowed in twTAP."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The attacker delivers the public permit",
+      "text": "The permit model is unchanged: anyone can deliver it. TapTokenReceiver becomes the approved operator for position 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "TapTokenReceiver is approved, the attacker is not",
+      "text": "getApproved for the victim's position is the receiver. The attack contract itself holds no permission on the position."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The attacker sends the claim message to themselves",
+      "text": "As before, the attacker asks the receiver to claim position 1 and forward the TAP to the attack contract."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 143,
+      "title": "Fix: the claim's sender is checked and the call reverts",
+      "text": "msg.sender is the attack contract, not the owner 0xbeef and not the approved receiver, so claimTwpTapRewards reverts with NotApproved. Nothing is claimed; the victim's 1,000 TAP stays on the position."
+    }
+  ]
+}

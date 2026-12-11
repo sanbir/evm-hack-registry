@@ -1,0 +1,24 @@
+--- a/MasterChef.sol
++++ b/MasterChef.sol
+@@ -2525,6 +2525,7 @@
+     function addLiquidityInternal(address _lpAddress, address _user, address[2] memory _tokens, uint256[2] memory _amounts) internal returns (uint){
+         //Stack too deep, try removing local variables
+         DepositVars memory vars;
++        require(_isPoolPair(_lpAddress, _tokens), "deposit: not the pool tokens"); // FIX: only the pool pair's own tokens
+         approveIfNeeded(_tokens[0], address(paraRouter), _amounts[0]);
+         approveIfNeeded(_tokens[1], address(paraRouter), _amounts[1]);
+         vars.oldBalance = IERC20(_lpAddress).balanceOf(address(this));
+@@ -2535,6 +2536,13 @@
+         addChange(_user, _tokens[0], _amounts[0].sub(vars.amountA));
+         addChange(_user, _tokens[1], _amounts[1].sub(vars.amountB));
+         return vars.liquidity;
++    }
++
++    // FIX: the tokens must be the pool LP pair's token0/token1 (either order)
++    function _isPoolPair(address _lpAddress, address[2] memory _tokens) private view returns (bool) {
++        address t0 = IParaPair(_lpAddress).token0();
++        address t1 = IParaPair(_lpAddress).token1();
++        return (_tokens[0] == t0 && _tokens[1] == t1) || (_tokens[0] == t1 && _tokens[1] == t0);
+     }
+ 
+     struct DepositVars{

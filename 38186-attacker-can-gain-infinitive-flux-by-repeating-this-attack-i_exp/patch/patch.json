@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to merge a position that already voted or reset this epoch",
+  "summary": "`merge()` now also requires `Voter.lastVoted(_from)` to be before the current epoch, the same epoch test `Voter.reset()` uses. A balance whose FLUX was already accrued this epoch can no longer move into a position that accrues again, so `merge(id1, id3)` reverts and no FLUX is counted twice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31198-sc-critical-votingescrowmerge-does-not-check-whether-the-_f...",
+    "note": "Report #31329 (this finding) gives no recommendation and Alchemix's alchemix-v2-dao repo has no fix commit (main is still the audited commit f100743). The fix is the one proposed in Immunefi report #31198 for the same root cause: check Voter.lastVoted(_from) against the epoch start in merge(). The write-up's own suggestion, require(!voted[_to]), does not stop this PoC: id3 never voted, so voted[id3] is already false, and in the real contract a fresh destination lock has the same property."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i.sol",
+      "patched": "patch/src/test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i.sol"
+    }
+  ],
+  "test": "test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TOKEN_ALREADY_VOTED_THIS_EPOCH",
+    "label": "Reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH: no FLUX accrued twice, the attacker claims 0 instead of 500,000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 74,
+    "title": "Fix: merge() refuses a position that already reset this epoch",
+    "text": "id1 just called reset(), so Voter.lastVoted(id1) is the current block time, which is not before the start of this 2-week epoch. The new check fails with TOKEN_ALREADY_VOTED_THIS_EPOCH: id1's balance, already paid FLUX this epoch, cannot move into id3. The revert unwinds the whole run(), including the two honest resets."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "Same attack: id1 and id2 reset once, honestly",
+      "text": "run() starts as before. reset(id1) and reset(id2) each accrue 100,000 FLUX and record lastVoted = now for their token."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The attacker tries to merge id1 into id3",
+      "text": "id3 has not been reset this epoch. Moving id1's balance into it would let id3's reset accrue FLUX for it a second time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The old check still passes",
+      "text": "reset() called abstain(id1), so voted[id1] is false and require(!voted[_from]) passes, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "Fix: the epoch check reverts",
+      "text": "lastVoted(id1) falls inside the current epoch, so merge() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH. Nothing is merged, id3 is never reset over an inflated balance, and the attacker claims no FLUX."
+    }
+  ]
+}

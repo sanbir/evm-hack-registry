@@ -1,0 +1,32 @@
+--- a/test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol
++++ b/test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol
+@@ -101,8 +101,8 @@
+     }
+ }
+ 
+-/// @dev Holds Data mapping + inlined PoolWalker.settle (vulnerable high index).
+-/// Source: PoolWalker.settle (Ammplify src/walkers/Pool.sol) — high without -1.
++/// @dev Holds Data mapping + inlined PoolWalker.settle (fixed high index).
++/// Source: PoolWalker.settle (Ammplify src/walkers/Pool.sol) — high = treeTick(highTick) - 1.
+ contract WalkerHost {
+     Data private _data;
+     PoolInfo private _pInfo;
+@@ -126,14 +126,14 @@
+         _settle(_pInfo, lowTick, highTick);
+     }
+ 
+-    /// @notice Inlined PoolWalker.settle — WRONG high index (off-by-one vs WalkerLib.modify)
++    /// @notice Inlined PoolWalker.settle — same high index as WalkerLib.modify
+     function _settle(PoolInfo memory pInfo, int24 lowTick, int24 highTick) private {
+         uint24 low = PoolLib.treeTick(pInfo, lowTick);
+-        // FIX: uint24 high = PoolLib.treeTick(pInfo, highTick) - 1;
+-        uint24 high = PoolLib.treeTick(pInfo, highTick); // @> VULN: high uses treeTick(highTick) without -1 — different route than WalkerLib.modify; skips correct right node
++        // highTick is exclusive: its last leaf is treeTick(highTick) - 1, as in WalkerLib.modify.
++        uint24 high = PoolLib.treeTick(pInfo, highTick) - 1; // FIX: walk the same route modify marked dirty
+         Route memory route = RouteImpl.make(pInfo.treeWidth, low, high);
+ 
+-        // Settle dirty nodes on THIS (wrong) route into the actual pool.
++        // Settle dirty nodes on the route modify marked into the actual pool.
+         _settleNode(pInfo, route.leftBase);
+         _settleNode(pInfo, route.rightBase);
+     }

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw the validator's balance when it is deactivated",
+  "summary": "`deactivateValidator` now always calls `processValidatorWithdrawals()` after recording the rebalance request, as the audit recommends. The 1,000 HYPE moves from the validator to the staking manager in the same call, so the recorded request is backed by funds and nothing is left on the deactivated validator.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Kinetiq-security-review_2025-02-26.md",
+    "note": "Pashov Audit Group H-02 recommends calling processValidatorWithdrawals() from deactivateValidator(). The report has no per-finding fix status (only a fixes-review commit in the private kinetiq-research/lst repo). Kinetiq's later public code (code-423n4/2025-04-kinetiq, ValidatorManager.deactivateValidator) went another way: deactivate no longer creates a rebalance request at all, and the request and the withdrawal are made together in rebalanceWithdrawal(). This PoC's model has no rebalanceWithdrawal and measures the harm as the balance left on the validator after deactivate, so the patch adopts the recommendation: the unconditional call replaces the pullOnDeactivate gate. Storage layout and interface are unchanged (pullOnDeactivate stays, now unused by deactivate)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58610-h-02-validatormanager-missing-fund-withdrawal-from-validator.sol",
+      "patched": "patch/src/test/58610-h-02-validatormanager-missing-fund-withdrawal-from-validator.sol"
+    }
+  ],
+  "test": "test/58610-h-02-validatormanager-missing-fund-withdrawal-from-validator_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vuln withdrew",
+    "label": "Reverts with vuln withdrew: deactivate pulled the 1,000 HYPE to the staking manager, so nothing is left on the validator"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 54,
+    "title": "Fix: deactivate now withdraws the validator's balance",
+    "text": "deactivateValidator ends with a call to processValidatorWithdrawals() (line 49, inlined by the via-IR compiler, so execution shows here). Still inside the deactivate call, the manager asks the validator to push its 1,000 HYPE to the staking manager, so the recorded request is backed by funds in the manager."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same run: the manager deactivates the validator",
+      "text": "run() starts as before. The validator holds 1,000 HYPE."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 44,
+      "title": "The rebalance request is recorded (unchanged)",
+      "text": "requested = 1,000e18, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "Fix: the withdrawal runs in the same call",
+      "text": "processValidatorWithdrawals() now runs on every deactivate, whatever pullOnDeactivate says. It reads the 1,000 HYPE balance and calls the validator's push."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The validator pushes 1,000 HYPE to the manager",
+      "text": "The validator's full balance moves to the staking manager. withdrawn becomes 1,000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Nothing is left on the validator",
+      "text": "leftOnValidator is 0 and the manager holds 1,000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The stuck-funds outcome never appears",
+      "text": "The run requires that nothing was withdrawn. withdrawn is 1,000e18, so require reverts with vuln withdrew and the run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol
++++ b/test/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol
+@@ -75,8 +75,8 @@
+ 
+     function closeLiquidation() external {
+         Position storage position = positions[msg.sender];
+-        if (block.timestamp > position.liquidationStartTime + liquidationGracePeriod) {
+-            revert("GracePeriodExpired"); // @> VULN: debt is not read before the grace deadline
++        if (position.rawDebtBalance > 0 && block.timestamp > position.liquidationStartTime + liquidationGracePeriod) {
++            revert("GracePeriodExpired"); // FIX: the deadline only binds a position that still owes debt
+         }
+         if (!position.isInsured) revert("NotInsured");
+         uint256 positionDebt = position.rawDebtBalance;

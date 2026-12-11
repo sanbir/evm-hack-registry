@@ -205,6 +205,93 @@ When neither mapping is set (`l1Mapping == address(0) && l2Mapping == 0`),
 treat the request's addresses as authoritative and WRITE the pairing instead
 of reverting — exactly as the upstream diff does.
 
+## Fix
+
+**Record the L1<->L2 pairing when the request carries both addresses and none is mapped.**
+`_verifyRequestAddresses()` loses `view` and gains one branch: when the request has a real L1
+address and a real L2 id and L1 has no mapping for either (`l1Mapping == address(0) && l2Mapping == 0`),
+it writes `_l1ToL2Addresses` and `_l2ToL1Addresses` from the request and returns the L1 address.
+The other branches, the storage layout and the interface are unchanged; the remaining diff lines
+are comments.
+
+```diff
+     function _verifyRequestAddresses(
+         address collectionL1Req,
+         uint256 collectionL2Req
+-    ) internal view returns (address) {
++    ) internal returns (address) {
+         address l1Req = collectionL1Req;
+         uint256 l2Req = collectionL2Req;
+         address l1Mapping = _l2ToL1Addresses[collectionL2Req];
+@@
+             }
+         }
+ 
++        // FIX: L2 is present, L1 address too, and there is no mapping:
++        // record the pairing from the request instead of reverting.
++        if (l2Req > 0 && l1Req > address(0) && l1Mapping == address(0) && l2Mapping == 0) {
++            _l1ToL2Addresses[l1Req] = collectionL2Req;
++            _l2ToL1Addresses[collectionL2Req] = l1Req;
++            return l1Req;
++        }
++
+         // L2 address is present, and L1 address too.
+         if (l2Req > 0 && l1Req > address(0)) {
+             if (l1Mapping != l1Req) {
+-                // @> VULN: l1Mapping is 0 whenever this collection's L1<->L2
+-                //    pairing was only ever recorded on L2 (from an earlier
+-                //    L1->L2 bridge) — L1Bridge's own storage was never
+-                //    written. This branch has NO path to populate the
+-                //    mapping; it can only compare and revert.
+-                //    FIX (upstream): if l1Mapping == 0 && l2Mapping == 0,
+-                //    WRITE the mapping here instead of reverting.
++                // A mapping exists and disagrees with the request.
+                 revert InvalidCollectionL1Address();
+```
+
+**Why it stops the exploit.** The harm is token #9 stuck in the bridge: the relayed L2->L1
+withdrawal carries the real L1 collection address and the L2 id `0xC0FFEE`, L1 has neither
+mapped, and the old code compared the L1 address against `address(0)` and reverted with
+`InvalidCollectionL1Address()` on every retry. With the fix the new branch records the pairing
+and `withdrawTokens()` transfers token #9 to the user. The run's check that the withdrawal failed
+(`require(!withdrawSucceeded)`) reverts with `harm not demonstrated: withdraw should revert`.
+Replaying the same withdrawal after that revert releases the NFT to the user and stores both
+mappings. A later request that disagrees with the recorded pairing (another L1 address for the
+same L2 id, or another L2 id for the same L1 address) still reverts with
+`InvalidCollectionL1Address()`.
+
+**Provenance.** This is pwnforce's recommendation in the Codehawks finding: drop `view` and, when
+both mappings are unset, write the pairing from the request and return `l1Req`. The patch applies
+that diff to the PoC's reduced bridge. ArkProject did not ship a code change for it:
+`CollectionManager._verifyRequestAddresses()` on
+[ArkProjectNFTs/bridge `main`](https://github.com/ArkProjectNFTs/bridge/blob/main/apps/blockchain/ethereum/src/token/CollectionManager.sol)
+is the audited code (the only later commit to the file is `forge fmt`). The real `Bridge.sol`
+already had an owner-only `setL1L2CollectionMapping()`, so in the deployed contract the owner can
+set the missing pairing by hand and unblock the withdrawal; the PoC's reduction leaves that
+function out, and "no admin recovery" under Impact holds only for the reduction. The patch fixes
+the cause in code so no manual step is needed. The finding also describes the mirror-image bug
+in the Cairo `verify_collection_address()` on L2; that side is not in this EVM PoC.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol](patch/src/test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol);
+[test/38504-the-bridging-process-will-revert-if-the-collection-is-matche_patch.sol](test/38504-the-bridging-process-will-revert-if-the-collection-is-matche_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_unmatchedL1Mapping_bricksWithdrawal` (control, original code) | PASS: `withdrawTokens()` reverts with `InvalidCollectionL1Address()`, token #9 stays in the bridge |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not demonstrated: withdraw should revert`; the same withdrawal then sends token #9 to the user and records both mappings |
+| `test_patched_pairingRecordedThenEnforced` (functionality) | PASS: the first withdrawal records the pairing, the second takes the "all addresses match" branch, mismatched L1 or L2 requests revert, the L2-only request returns the recorded L1 address |
+| `test_patched_firstTimeBridgeUnchanged` (functionality) | PASS: an L2-only first bridge still returns `address(0)` and records nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same withdrawal against the fixed bridge. "Go to the fix" stops on the new branch writing the
+missing pairing instead of reverting.
+
 ## How to reproduce
 
 ```bash

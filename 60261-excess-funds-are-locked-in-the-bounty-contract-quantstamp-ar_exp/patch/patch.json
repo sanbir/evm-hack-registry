@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the whole excess as fees when a bounty is closed",
+  "summary": "`closeBounty` now adds the full `excessAccrued` to `_accruedFees` instead of `fee(excessAccrued, true)`, which is only 10% of it. The owner can withdraw the entire excess with `burnAndWithdraw`, so nothing is left in the contract without a withdrawal path.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/arkham-intel-exchange-bounty-contract/f86ecee0-d44f-48c3-80e9-e8570e2abadb/index.html",
+    "note": "Quantstamp recommends adding the entire excessAccrued to _accruedFees. Arkham marked the finding Fixed in commit 07eed4efb3dceaef6f70301e188826dafcd2c652 (\"the full excess funds are now withdrawable by the owner\"); the Arkham repository is not public, so the patch implements the recommendation. One line changes in closeBounty; fee(), the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60261-excess-funds-are-locked-in-the-bounty-contract-quantstamp-ar.sol",
+      "patched": "patch/src/test/60261-excess-funds-are-locked-in-the-bounty-contract-quantstamp-ar.sol"
+    }
+  ],
+  "test": "test/60261-excess-funds-are-locked-in-the-bounty-contract-quantstamp-ar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "locked",
+    "label": "Reverts with locked: the owner withdrew the whole 1,000 excess, so the bounty holds 0, not 900"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: the whole excess is added to accrued fees",
+    "text": "closeBounty adds excessAccrued itself to _accruedFees, not fee(excessAccrued, true). The 1,000 excess is now owed to the owner as fees instead of 100 of it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same run: a bounty is funded with 1,000 initial and 1,000 excess",
+      "text": "run() starts as before. The excess models rejected-submission top-ups. The contract holds 2,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "closeBounty measures a 1,000 excess (unchanged)",
+      "text": "amount is above initialAmount, so excessAccrued is 1,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: all 1,000 is accrued as fees",
+      "text": "_accruedFees grows by 1,000, not by fee(excess) = 100. Every token of the excess now has an owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "The owner withdraws the whole 1,000",
+      "text": "burnAndWithdraw sends _accruedFees, now 1,000. The funder was already refunded the initial 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Nothing is left locked",
+      "text": "The bounty's balance is 0. The run requires 900 to be stuck, so require(locked == 900 ether) reverts with locked and the run is rolled back."
+    }
+  ]
+}

@@ -367,6 +367,69 @@ Any one of (1) or (2) fully closes this specific bug; both together is the robus
 
 ---
 
+## Fix
+
+**Apply the inherited nonReentrant guard to the withdraw functions.** `NblNftStake` already
+inherits OpenZeppelin's `ReentrancyGuard` but never uses it. The patch adds its `nonReentrant`
+modifier to `withdrawNft()` and `emergencyWithdraw()`, the two functions that send a staked NFT
+with `safeTransferFrom` (handing control to the caller) while the slot still records the NBL
+deposit. Nothing else changes: the guard's `_status` slot already exists, so there is no storage
+layout, constructor or interface change.
+
+```diff
+-    function withdrawNft(uint256 _index) public {
++    function withdrawNft(uint256 _index) public nonReentrant {
+         StakeInfo[] storage stakes = userStakeInfo[msg.sender];
+         require(_index < stakes.length, "invalid stake index");
+ 
+@@
+-    function emergencyWithdraw() public {
++    function emergencyWithdraw() public nonReentrant {
+         StakeInfo[] storage stakes = userStakeInfo[msg.sender];
+ 
+         for (uint i = 0; i < stakes.length; ++i) {
+```
+
+**Why it stops the exploit.** The outer `withdrawNft(0)` now takes the guard's lock before it
+sends NFT 737. When `onERC721Received` calls `withdrawNft(0)` again, the guard reverts with
+`ReentrancyGuard: reentrant call`, so the stale `nblStakeAmount` is never paid out a second time.
+The revert unwinds the callback, the outer withdrawal and the flash loan: `NblNftStake` keeps all
+1,773,100,000 NBL and the attacker ends with 0 USDT, 0 WETH and 0 NBL. `emergencyWithdraw()` gets
+the same guard because it also sends NFTs before zeroing `nblStakeAmount`, so a callback could
+otherwise use it to collect the same stale deposit instead of `withdrawNft()`.
+
+**Provenance.** SlowMist reported the incident as a reentrancy exploit of the staking contract
+([tweet](https://twitter.com/SlowMist_Team/status/1750526097106915453)); NBLGAME's response was a
+USDT compensation plan ([SlowMist Hacked archive](https://hacked.slowmist.io/?c=Optimism)). No
+shipped code fix could be found: the protocol's X account is gone and none of the contracts its
+deployer created after the hack is verified. The code fix is ours. It is item 1 of the Remediation
+above, limited to the two functions that pay out a slot after an ERC-721 callback; `depositNft()`
+and `depositNbl()` pay nothing out, so they need no guard to close this bug. Reordering
+`withdrawNft()` to Checks-Effects-Interactions (item 2) would also work but moves many more lines.
+
+**Verified with Foundry.** The patched source ([patch/src/NblNftStake.sol](patch/src/NblNftStake.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.18, 200 runs) and
+etched over the live `NblNftStake` at the fork block
+([patch/runtime/](patch/runtime/0x5499178919c79086fd580d6c5f332a4253244d91.hex)).
+[test/NBLGAME_patch.sol](test/NBLGAME_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-NBLGAME_exp --match-path test/NBLGAME_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStake` (control, original code) | PASS: `NblNftStake` NBL 1,773,100,000 → 0; attacker ends with 164,967.658585 USDT + 6.900257340231423430 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReentrancyGuard: reentrant call`; `NblNftStake` keeps 1,773,100,000 NBL; attacker gets 0 USDT / WETH / NBL |
+| `test_patched_stakeAndWithdrawStillWork` (functionality) | PASS: a user stakes NFT 737 + 1,000,000 NBL, `withdrawNft(0)` returns the NFT and 1,000,000 NBL once (discount 0 at this point), the slot is cleared |
+| `test_patched_emergencyWithdrawStillWorks` (functionality) | PASS: `emergencyWithdraw()` returns the NFT and the full 500,000 NBL deposit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the guard's `require` in
+`ReentrancyGuard`, where the re-entrant `withdrawNft(0)` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

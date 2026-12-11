@@ -1,0 +1,12 @@
+--- a/LockToken.sol
++++ b/LockToken.sol
+@@ -1546,6 +1546,9 @@
+         require(block.timestamp < lockedERC20.unlockTime, "Unlock time already reached");
+         require(_msgSender() == lockedERC20.withdrawalAddress, "Unauthorised sender");
+         require(!lockedERC20.withdrawn, "Already withdrawn");
++        //only this deposit's own LP, and all of it, may be migrated
++        require(params.pair == lockedERC20.tokenAddress, "Pair does not match deposit");
++        require(params.liquidityToMigrate == lockedERC20.tokenAmount, "Amount does not match deposit");
+ 
+         uint256 totalSupplyBeforeMigrate = nonfungiblePositionManager.totalSupply();
+         

@@ -1,0 +1,11 @@
+--- a/contracts/multichain/manthle/MUSDYToken.sol
++++ b/contracts/multichain/manthle/MUSDYToken.sol
+@@ -23,7 +23,7 @@
+  */
+ contract MUSDYToken is MUSDYTokenV1 {
+     /// @inheritdoc IMUSDYToken
+-    function lendRUSDY(uint256 _rUsdyLendAmount) external override {
++    function lendRUSDY(uint256 _rUsdyLendAmount) external override nonReentrant {
+         accrueInterest();
+         supervisor.beforeLend(this, msg.sender);
+ 

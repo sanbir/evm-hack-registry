@@ -87,6 +87,68 @@ The attacker receives **1,000,000 USDC** that was the victim's deposit. The vict
 
 Remove `batchUpdateAccountToken`, or restrict it to the keeper role and pull or burn the tokens that the delta claims to add.
 
+## Fix
+
+**Remove the permissionless balance write from batchUpdateAccountToken.** The base book's
+`batchUpdateAccountToken` no longer touches `balanceOf`: it reverts `removed` for every caller.
+A balance now goes up only through `deposit`, which pulls the tokens into the vault first.
+Nothing else changes: `deposit`, `withdraw`, the storage layout and the function's signature
+stay as they were.
+
+```diff
+-    function batchUpdateAccountToken(address account, int256 delta) external virtual {
+-        require(account != address(0), "account");
+-        require(exists[account], "exists");
+-        require(delta != 0, "zero");
+-        uint256 next = delta > 0 ? balanceOf[account] + uint256(delta) : balanceOf[account] - uint256(-delta);
+-        // @> VULN: no role check and no token transfer; the caller writes the balance
+-        balanceOf[account] = next;
++    function batchUpdateAccountToken(address, int256) external virtual {
++        // FIX: the permissionless balance write is removed. Balances now change only
++        // through deposit (which pulls the tokens into the vault first) and withdraw
++        // (which pays them out). A book that needs keeper adjustments must override
++        // this behind a role check, as AccountBookFixed below does.
++        // No caller can write a balance through the base book any more:
++        revert("removed");
+     }
+```
+
+**Why it stops the exploit.** The attack needs one step: raise the attacker's stored balance
+from the 1 USDC seed to 1,000,001 USDC without moving any tokens. With the fix that call reverts
+`removed`, so the stored balance stays at 1 USDC and the 1,000,000 USDC withdraw cannot be
+covered. The revert rolls back all of `run()`; the vault keeps the victim's 1,000,000 USDC and the
+victim is still booked for 1,000,000.
+
+**Provenance.** The finding recommends removing the function, which looked like a test helper,
+or adding access control and the missing token transfer. Elfi fixed the issue in
+0xCedar/elfi-perp-contracts PR #11 and the Lead Senior Watson signed off on it
+([issue #28](https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/28)). That
+repository is private, so the shipped diff could not be read; whether Elfi removed or gated the
+function is not public. The patch takes the removal option. A role check
+would not hold in this reduction: the `Exploit` deploys the book, so a role set in the
+constructor would belong to the attacker. The signature stays only because the PoC's guarded
+control contract `AccountBookFixed` overrides it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the.sol](patch/src/test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the.sol);
+[test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the_patch.sol](test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_credits_then_drains_the_vault` (control, original code) | PASS: the attacker is credited 1,000,001 USDC with no deposit and withdraws 1,000,000; the vault keeps 1 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `removed`; replaying the steps, the credit reverts, the 1,000,000 withdraw reverts `balance`, the vault keeps 1,000,000 USDC and the attacker gets back only its 1 USDC seed |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: a 250 USDC deposit is credited, a 100 USDC withdraw pays out, and direct increases or decreases of any balance revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed book. "Go to the fix" stops on the `removed` revert in
+`batchUpdateAccountToken`, before any balance is written.
+
 ## Sources
 
 - [AuditVault finding 34764](https://github.com/Auditware/AuditVault/blob/main/findings/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the.md)

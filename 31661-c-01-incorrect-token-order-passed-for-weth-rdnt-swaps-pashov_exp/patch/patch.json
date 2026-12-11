@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass WETH as tokenIn and RDNT as tokenOut in swapWethToRdnt",
+  "summary": "swapWethToRdnt now calls `_swap(REAL_WETH_ADDR, RDNT_ADDRESS, ...)`. The swap spends WETH and pays RDNT, so a caller can no longer sell the helper's RDNT inventory for WETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Radiant-security-review.md",
+    "note": "Pashov Audit Group C-01 recommends swapping the first two arguments of _swap. The report lists a fixes commit (radiant-capital/v2-core 11447f34) but that repository is private, so the shipped code could not be checked. The recommendation's `wethAddr` is a second WETH variable of the real helper; the PoC's helper only has REAL_WETH_ADDR, so the patch uses it. Only the argument order (and the two comments above it) changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31661-c-01-incorrect-token-order-passed-for-weth-rdnt-swaps-pashov.sol",
+      "patched": "patch/src/test/31661-c-01-incorrect-token-order-passed-for-weth-rdnt-swaps-pashov.sol"
+    }
+  ],
+  "test": "test/31661-c-01-incorrect-token-order-passed-for-weth-rdnt-swaps-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the swap now spends WETH the helper does not have, so the helper keeps its 100 RDNT and the caller gets no WETH"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 71,
+    "title": "Fix: WETH goes in, RDNT comes out",
+    "text": "swapWethToRdnt now calls _swap(REAL_WETH_ADDR, RDNT_ADDRESS, ...). tokenIn is WETH, so the helper has to pay WETH into the pool; it can no longer hand over its RDNT inventory and send WETH to msg.sender."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Same attack: swapWethToRdnt(100, 0)",
+      "text": "run() calls helper.swapWethToRdnt(100e18, 0) exactly as before. It sends no WETH. The helper holds 100 RDNT and no WETH; the pool holds 1000 of each."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 71,
+      "title": "Fix: WETH is tokenIn, RDNT is tokenOut",
+      "text": "The corrected call is _swap(REAL_WETH_ADDR, RDNT_ADDRESS, 100e18, 0, poolId, msg.sender). The swap now has to spend WETH; the RDNT inventory is the output token, not the input."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 82,
+      "title": "The self-call into _swap (unchanged)",
+      "text": "_swap only accepts calls from the helper itself, as before. Nothing in _swap changed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 84,
+      "title": "The helper must pay 100 WETH into the pool",
+      "text": "tokenIn is WETH now, so the helper transfers 100e18 WETH to the pool instead of 100e18 RDNT. It has 0 WETH."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "The WETH transfer underflows",
+      "text": "balanceOf[helper] -= 100e18 underflows (0 - 100e18) and reverts with Panic(0x11). The revert unwinds _swap, swapWethToRdnt and run(): the helper keeps its 100 RDNT, the pool keeps its 1000 WETH and the caller receives nothing."
+    }
+  ]
+}

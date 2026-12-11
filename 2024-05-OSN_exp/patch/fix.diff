@@ -1,0 +1,14 @@
+--- a/OSN.sol
++++ b/OSN.sol
+@@ -1640,6 +1640,11 @@
+                     require(_userInfo[to].lpAmount >= removeLPLiquidity);
+                 }
+                 uint256 blp = IUniswapV2Pair(uniswapV2Pair).balanceOf(to);
++                // share = LP still held, but never more than LP added minus LP removed
++                uint256 keptLp = _userInfo[to].lpAmount > removeLPLiquidity
++                    ? _userInfo[to].lpAmount - removeLPLiquidity
++                    : 0;
++                if (blp > keptLp) blp = keptLp;
+                 _userInfo[to].lpAmount = blp;
+                 try lpDividendTracker.setBalance(payable(to), blp) {} catch {}
+             }

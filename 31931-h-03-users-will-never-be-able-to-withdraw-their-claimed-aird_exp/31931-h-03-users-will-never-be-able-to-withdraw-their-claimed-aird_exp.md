@@ -69,6 +69,60 @@ The unpaid claim, here the entire 100 TKO, cannot be withdrawn. The tokens remai
 
 Keep withdrawals open for a buffer after `claimEnd + withdrawalWindow`, so a user can still take the fully unlocked balance. Do not close the window on the same timestamp that first reaches 100 percent.
 
+## Fix
+
+**Keep withdrawals open for a 30-day grace period after full unlock.** `ongoingWithdrawals` now
+closes at `claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD`, with a new constant
+`WITHDRAWAL_GRACE_PERIOD = 30 days`. Nothing else changes: the constant takes no storage slot,
+and `getBalance`, `withdraw` and the interface are as before. This is the fix Taiko shipped
+([taiko-mono PR #16596](https://github.com/taikoxyz/taiko-mono/pull/16596)).
+
+```diff
+     mapping(address => uint256) public withdrawnAmount;
+-
++    uint256 public constant WITHDRAWAL_GRACE_PERIOD = 30 days; // FIX: withdrawals stay open after full unlock
+     error WITHDRAWALS_NOT_ONGOING();
+ 
+     modifier ongoingWithdrawals() {
+-        // @> VULN: equality is the full unlock, and the next timestamp is already too late
+-        if (claimEnd > block.timestamp || claimEnd + withdrawalWindow < block.timestamp) {
++        // FIX: the window closes WITHDRAWAL_GRACE_PERIOD after the full unlock, not at it
++        if (claimEnd > block.timestamp || claimEnd + withdrawalWindow + WITHDRAWAL_GRACE_PERIOD < block.timestamp) {
+             revert WITHDRAWALS_NOT_ONGOING();
+         }
+         _;
+```
+
+**Why it stops the exploit.** The claim was stuck because the modifier rejected every timestamp
+after full unlock. With the fix the bound is 2000 + 2592000 = 2594000, above this block's
+1000000, so `withdraw` passes the modifier, `getBalance` returns the full 100 TKO and the vault
+pays it to the user. The run's check that the claim is stuck (`require(withdrawReverted)`) then
+reverts with `withdraw must revert` and the run is rolled back. On the same state, the patch
+test withdraws the full 100 TKO and the vault ends at 0.
+
+**Provenance.** Taiko's fix for Code4rena 2024-03 H-03, PR #16596 (merge commit `bc542d8`),
+applied verbatim to this PoC's `ERC20Airdrop2`. The warden recommended a buffer on the same
+bound; Taiko chose 30 days. The constant sits on the blank line before the error declaration so
+the rest of the file keeps its line numbers. Taiko later removed `ERC20Airdrop2` altogether.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol](patch/src/test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird.sol);
+[test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird_patch.sol](test/31931-h-03-users-will-never-be-able-to-withdraw-their-claimed-aird_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_full_claim_stuck_after_window` (control, original code) | PASS: `withdraw` reverts `WITHDRAWALS_NOT_ONGOING`, the user receives 0, 100 TKO stays in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw must revert`; on the same state the user withdraws 100 TKO and the vault ends at 0 |
+| `test_patched_linearUnlockThenRemainderInGracePeriod` (functionality) | PASS: reverts before `claimEnd`; 50 TKO at mid-window; the other 50 one second after full unlock; no double payment; the window still closes one second after the grace period |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed airdrop. "Go to the fix" stops on the window check that now passes.
+
 ## How to reproduce
 
 ```bash

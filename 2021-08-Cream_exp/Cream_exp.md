@@ -384,6 +384,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Book the new debt before sending the borrowed tokens out.** `borrowFresh` now writes
+`accountBorrows[borrower]` and `totalBorrows` before `doTransferOut`, instead of after.
+Nothing else changes: same storage layout, same interface, the per-market `nonReentrant`
+lock is left as it was. This is the fix CREAM made in its contracts repository after the incident
+([CreamFi/compound-protocol commit `da25143`](https://github.com/CreamFi/compound-protocol/commit/da251434f532f00090879c7a40328588aa2480bc),
+"handle erc777", merged in PR #132), applied verbatim to the verified source of the crAMP
+implementation, `CCollateralCapErc20Delegate`
+[`0x3c710b98…0754`](https://etherscan.io/address/0x3c710b981f5ef28da1807ce7ed3f2a28580e0754#code),
+that the crAMP proxy delegatecalls into.
+
+```diff
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write the previously calculated values into storage */
++        accountBorrows[borrower].principal = vars.accountBorrowsNew;
++        accountBorrows[borrower].interestIndex = borrowIndex;
++        totalBorrows = vars.totalBorrowsNew;
+ 
+         /*
+          * We invoke doTransferOut for the borrower and the borrowAmount.
+@@
+          */
+         doTransferOut(borrower, borrowAmount, isNative);
+ 
+-        /* We write the previously calculated values into storage */
+-        accountBorrows[borrower].principal = vars.accountBorrowsNew;
+-        accountBorrows[borrower].interestIndex = borrowIndex;
+-        totalBorrows = vars.totalBorrowsNew;
+-
+         /* We emit a Borrow event */
+         emit Borrow(borrower, borrowAmount, vars.accountBorrowsNew, vars.totalBorrowsNew);
+```
+
+**Why it stops the exploit.** The attack needs crAMP's 19.48M AMP loan to be missing from the
+books while AMP's `tokensReceived` hook runs. With the patch the loan is recorded before the AMP
+is sent, so when the hook calls `crETH.borrow(354 ETH)` the comptroller counts it: the account
+has only ~26.6 ETH of borrowing capacity left, and crETH returns `COMPTROLLER_REJECTION`
+(error 3) without sending any ETH. The exploit then holds about 257 WETH (1 ETH re-wrapped plus
+~256 WETH from selling the AMP) against a 502 WETH flash-loan repayment, so the whole
+transaction reverts: no profit, crETH and crAMP keep their cash. On the original code the same
+attack keeps 109.17 WETH and leaves CREAM with an account 327.38 ETH in shortfall.
+
+**Provenance.** CREAM's own fix commit (above). Only its `contracts/CToken.sol` `borrowFresh`
+hunk is used; the same commit also moves `doTransferOut` after the bookkeeping in `redeemFresh`
+of `CCollateralCapErc20`, `CErc20` and `CWrappedNative`, which this exploit does not use. The
+patch is applied to crAMP, the market whose token has the hook; it is the only contract whose
+stale state the reentrant borrow reads. crETH's own `borrowFresh` (line 785 of its
+`CToken.sol`) has the same ordering but sends ETH with a 2,300-gas `transfer`, and is not changed
+here.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/CToken.sol](patch/src/contracts/CToken.sol))
+compiles with the on-chain contract's exact settings (solc 0.5.17; the original source reproduces
+the deployed bytecode) and is etched over the crAMP implementation
+([patch/runtime/](patch/runtime/0x3c710b981f5ef28da1807ce7ed3f2a28580e0754.hex)).
+[test/Cream_patch.sol](test/Cream_patch.sol) runs the PoC's attack, moved into its own
+contract, against both versions at the PoC's fork block 13,125,070:
+
+```bash
+_shared/run_poc.sh 2021-08-Cream_exp --match-path test/Cream_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_crossMarketBorrowLeavesBadDebt` (control, original code) | PASS: attacker keeps 109.168 WETH; 19.48M AMP of crAMP debt booked; account shortfall 327.38 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts (empty revert data); 0 WETH profit; crETH (1,824.11 ETH) and crAMP (33.66M AMP) cash and crAMP `totalBorrows` unchanged |
+| `test_patched_reentrantBorrowRejectedInsideHook` (functionality) | PASS: a borrower's `tokensReceived` sees its full 19.48M AMP debt mid-transfer; a following 354 ETH crETH borrow returns error 3 with ~26.6 ETH capacity left |
+| `test_patched_borrowAndRepayStillWork` (functionality) | PASS: borrowing 1M AMP books the debt and `totalBorrows`; repaying it brings both back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to crAMP's `borrowFresh`, where the AMP
+debt is written before `doTransferOut` sends the tokens.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

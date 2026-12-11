@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the elyAsset price to 18 decimals before comparing it",
+  "summary": "`updateElyAssetPrice` now computes `tempElyAssetPrice` as `(totalValueInProtocol * 1e18) / elyAssetSupply`, the same 18-decimal scale as `oldElyAssetPrice`. A real price rise (1.0 to 2.0) is seen as 2e18 > 1e18, so the performance-fee branch runs and the protocol accrues its 100e18 fee instead of 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group H-03 recommends tempElyAssetPrice = (totalValueInProtocol * 1e18) / elyAssetSupply. The report marks the finding Resolved and lists fix-review commit 0722d6f68c96a23d077ee278c4c5324643ad40ee of ElytraProtocol/contracts, but that repository is not public (404), so the shipped diff could not be read; the patch applies the recommendation verbatim at the vulnerable line. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63546-h-03-scaling-error-in-elyasset-price-calculation-leads-to-fe.sol",
+      "patched": "patch/src/test/63546-h-03-scaling-error-in-elyasset-price-calculation-leads-to-fe.sol"
+    }
+  ],
+  "test": "test/63546-h-03-scaling-error-in-elyasset-price-calculation-leads-to-fe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vuln should accrue zero fee",
+    "label": "Reverts with vuln should accrue zero fee: the patched oracle accrues the owed 100e18 fee, so no foregone fee is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: the price keeps its 18 decimals",
+    "text": "tempElyAssetPrice is now (totalValueInProtocol * 1e18) / elyAssetSupply = 2000e18 * 1e18 / 1000e18 = 2e18, on the same scale as oldElyAssetPrice (1e18). The vulnerable code divided two 18-decimal numbers and got a bare 2."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Same run: the price update is called",
+      "text": "run() starts as before: updateElyAssetPrice with totalValue 2000e18 and supply 1000e18, a true price of 2.0 against a stored price of 1.0 and a 10% performance fee."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: the price is 2e18, not 2",
+      "text": "The ratio is multiplied by 1e18 before the division, so tempElyAssetPrice is 2e18, on the same scale as oldElyAssetPrice (1e18). 2e18 > 1e18, so the fee branch runs: a 1e18 increase times the 1000e18 supply is a 1000e18 reward, and 10% of it is a 100e18 fee."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 139,
+      "occurrence": 2,
+      "title": "The fee read back is 100e18",
+      "text": "The exploit reads lastProtocolFeeInHYPE: 100e18, the same as the PoC's correctly scaled reference oracle. Its next check, require(vulnFee == 0), therefore reverts with vuln should accrue zero fee and the run is rolled back: the sink holds 0 LOCKED-HYPE."
+    }
+  ]
+}

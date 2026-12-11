@@ -1,0 +1,22 @@
+--- a/test/61019-infinite-interest-rate-bug-immunefi-folks-finance-git.sol
++++ b/test/61019-infinite-interest-rate-bug-immunefi-folks-finance-git.sol
+@@ -126,13 +126,13 @@
+     uint256 internal constant ONE_14_DP = 1e14;
+     uint256 internal constant ONE_18_DP = 1e18;
+ 
+-    /// @dev VULNERABLE: pre-fix calcUtilisationRatio (audited commit 91ab9a3~1).
+-    /// Missing the `if (totalDebt > totalDeposits) revert RatioExceedsOne();`
+-    /// guard that PR #225 added — so when totalDebt exceeds totalDeposits the
+-    /// utilisation ratio runs far above 1e18 (100%), exploding every downstream
+-    /// interest rate.
++    /// @dev PATCHED: calcUtilisationRatio as fixed by PR #225 (commit 91ab9a3).
++    /// Debt above deposits now reverts with RatioExceedsOne, so utilisation can
++    /// never exceed 1e18 (100%) and the downstream interest rates stay bounded.
++    /// FIX: the guard line below is the only code change.
+     function calcUtilisationRatio(uint256 totalDebt, uint256 totalDeposits) internal pure returns (uint256) {
+-        return totalDeposits > 0 ? totalDebt.mulDiv(ONE_18_DP, totalDeposits) : 0; // @> no `if (totalDebt > totalDeposits) revert RatioExceedsOne();` guard: utilisation exceeds 1e18 when debt > deposits, exploding the borrow/deposit rates
++        if (totalDebt > totalDeposits) revert RatioExceedsOne(); // FIX: utilisation can never exceed 100%
++        return totalDeposits > 0 ? totalDebt.mulDiv(ONE_18_DP, totalDeposits) : 0;
+     }
+ 
+     /// @dev FIXED variant: the guard added by PR #225 (commit 91ab9a3). Control only.

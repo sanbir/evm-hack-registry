@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decay voting power over the lock's own duration",
+  "summary": "`getVotingPowerAtBlock` now passes `position.end - position.start` as `totalTime` instead of `MAX_LOCK`. A 7-day lock decays to 0 at its own end, so at expiry it has no votes left and cannot share the reward with the live year lock.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.md",
+    "note": "Pashov Audit Group's recommendation for C-08 in the 2025-05-06 Regnum Aurum review: use lock.end - lock.start as totalTime. The report's fix status could not be checked: the 2025-05-06 markdown is no longer in pashov/audits (only later Regnum Aurum reviews are) and the RegnumAurumAcquisitionCorp/contracts repository is private, so no fix commit is public. The patch replaces MAX_LOCK with position.end - position.start, declared one line earlier (before timeElapsed): with the assignment left in place the patched function is identical to the PoC's getVotingPowerFixed reference and the via-IR optimizer merges the two, so the fixed line never shows up in the Playground's source map. The result is the same for every input; layout and interface are unchanged. The report notes getPastTotalSupply has the same mistake; this reduction has no total-supply view, so there is nothing else to change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol",
+      "patched": "patch/src/test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re.sol"
+    }
+  ],
+  "test": "test/66162-c-08-incorrect-lock-duration-causes-extended-voting-power-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expired lock matches a year lock",
+    "label": "Reverts with expired lock matches a year lock: the expired 7-day lock has 0 votes, so 0 RWA reaches the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "title": "Fix: totalTime is the lock's own 7 days",
+    "text": "getVotingPowerAtBlock now sets totalTime = position.end - position.start. For the attacker's lock that is 7 days, and timeElapsed at the query is also 7 days, so calculateExpectedBalanceAfterDecay returns 0 instead of 358e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same run: the attacker locks 365e18 for the 7-day minimum",
+      "text": "run() starts as before. The attacker chooses MIN_LOCK, so its position ends at 7 days."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The honest locker posts a full-year lock",
+      "text": "Same amount, MAX_LOCK duration. 100 RWA is then funded for the vote-weighted payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Voting power is read at the short lock's expiry",
+      "text": "The same production call as in the vulnerable run, getVotingPowerAtBlock at t = 7 days."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "Fix: the decay uses the lock's own duration",
+      "text": "totalTime is position.end - position.start = 7 days, not 365 days. timeElapsed is 7 days, so the expired lock's power is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The reward split gives the expired lock nothing",
+      "text": "distribute() reads the same powers: 0 for the attacker, 358e18 for the year lock. payAttacker is 0 and the year lock is paid the full 100 RWA."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The tie with the year lock never happens",
+      "text": "The run requires the expired lock's power to equal the year lock's. It is 0 against 358e18, so the require reverts with expired lock matches a year lock and the whole run is rolled back: the sink holds 0 RWA."
+    }
+  ]
+}

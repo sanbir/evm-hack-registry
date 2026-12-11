@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Solve the minted supply from the running supply and the fee-adjusted balances",
+  "summary": "The supply call in `addLiquidity` now starts from `prevSupply == 0 ? sum : prevSupply`, uses the balances after the 10 percent fee, and rounds up only when `prevSupply == 0`. The first add on an empty pool no longer hits the zero-supply check, and a later add is minted the fee-adjusted supply instead of the pre-fee one.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review-June.md",
+    "note": "Pashov H-08 recommends fixing the first _calculateSupply call (running supply, _virtualBalanceProd/_virtualBalanceSum, _prevSupply == 0). Lucidly shipped that change: the first Pashov review lists fixes commit f36389e, and the follow-up review (code at 2be4150) quotes addLiquidity calling _calculateSupply(_numTokens, _supply, amplification, _virtualBalanceProd, _virtualBalanceSum, _prevSupply == 0). The lucidly-core-v1 repository is no longer public, so the shipped code is taken from that quote. In this model the fee-adjusted balances are b + a - fee, the empty-pool start is the balance sum (as in the yETH pool Lucidly forked), and the fee mint to staking that the real pool does with the final balances is not modelled. Line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au.sol",
+      "patched": "patch/src/test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au.sol"
+    }
+  ],
+  "test": "test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "seeded",
+    "label": "Reverts with seeded: the first add on the empty pool now mints 180.000000000000018000 LP, so seed() finds a live pool and the run, with its 200 LP over-mint, never happens"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 139,
+    "title": "Fix: the supply is solved from the running supply and the fee-adjusted balances",
+    "text": "prevSupply is 0, so the solve starts from the fee-adjusted sum 90 + 90 = 180 instead of passing 0 into the zero-supply check, and rounds up because this is the first add. Supply becomes 180.000000000000018000 LP. On a live pool the same line starts from prevSupply and the fee-adjusted balances, which is the 179.999999999999942197 LP previewFair quotes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Same run: the first add hits the empty pool",
+      "text": "run() starts as before with addLiquidity(100, 100) on a pool with no supply."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 133,
+      "title": "The deposit is credited after the fee",
+      "text": "The fixed code computes the balances the supply is solved from: 100 minus the 10 percent fee, 90 of each token."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 139,
+      "title": "Fix: solve from the sum, not from a zero supply",
+      "text": "prevSupply is 0, so the start value is the sum 180 and the zero-supply check passes. Supply solves to 180.000000000000018000 LP."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 142,
+      "title": "The first deposit mints",
+      "text": "The depositor receives 180.000000000000018000 LP. On the vulnerable code this add reverted and minted nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "The run tries to seed a live pool",
+      "text": "run() assumed the first add failed and now calls seed(100, 100)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 113,
+      "title": "seed() reverts with seeded",
+      "text": "The pool already has supply, so require(supply == 0) reverts. The whole run is rolled back: the depositor holds 0 LP and the buggy 200.000000000000020218 LP mint never runs. On the same seeded state the fixed add mints 179.999999999999942197 LP, the fair amount."
+    }
+  ]
+}

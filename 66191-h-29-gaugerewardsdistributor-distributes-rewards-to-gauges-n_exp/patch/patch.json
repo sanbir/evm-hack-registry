@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Distribute only to gauges registered for the reward token",
+  "summary": "`distributeRewards` now skips every active gauge whose `gaugeRewardTokens[gauge][token]` flag is false and divides the balance by the number of registered gauges. The unregistered gauge is no longer pushed into `activeCycleGauges` or paid, so its staker has nothing to claim and the registered gauge receives all 100 RWA.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group H-29 recommends wrapping the activeGauges loop body in if (gaugeRewardTokens[activeGauges[i]][token]). No Regnum Aurum fix commit or fix-review note for this finding was found: the May 2025 report is no longer at that path in pashov/audits (404; the folder now lists only the later Regnum Aurum reviews) and no public Regnum Aurum source repository was found. The patch applies the recommendation as an early continue (same effect as the if, fewer changed lines). In the real contract the collected gauges are paid in a later step; in this reduction the loop also pays them and splits the balance by activeGauges.length, so the divisor is changed to the registered count too, otherwise half the balance would stay stuck in the distributor."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol",
+      "patched": "patch/src/test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol"
+    }
+  ],
+  "test": "test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "half diverted",
+    "label": "Reverts with half diverted: the unregistered gauge gets 0 RWA, its staker claims 0 and the sink receives nothing"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 112,
+    "title": "Fix: the unregistered gauge is skipped",
+    "text": "The loop reaches the unregistered gauge first, as before. gaugeRewardTokens[gauge][RWA] is false, so the iteration continues before the gauge is pushed into activeCycleGauges, before the transfer and before accountReward. Only the registered gauge is paid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same run: the unregistered gauge is active",
+      "text": "run() starts as before. The stranger gauge is added to the controller ahead of the registered one, so the distribution loop reaches it first."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Only the other gauge is registered for RWA",
+      "text": "addGaugeRewardToken sets gaugeRewardTokens[registered][RWA]. The stranger gauge's flag stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The attacker stakes in the unregistered gauge",
+      "text": "Staking is still permissionless. The attacker is the stranger gauge's only staker."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 109,
+      "title": "The share is computed over registered gauges",
+      "text": "One of the two active gauges is registered for RWA, so each share is 100 RWA / 1 = 100 RWA instead of 100 / 2 = 50."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 112,
+      "title": "Fix: the unregistered gauge is skipped",
+      "text": "gaugeRewardTokens[stranger][RWA] is false: no push into activeCycleGauges, no transfer, no accountReward. The registered gauge then receives all 100 RWA."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The attacker's claim returns 0",
+      "text": "Nothing was credited to the stranger gauge, so claim() pays out 0 RWA."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "The 50 RWA diversion never happens",
+      "text": "The run requires that it diverted 50 RWA. It got 0, so require(stolen == 50e18) reverts with half diverted and the whole run is rolled back: the sink holds 0 RWA."
+    }
+  ]
+}

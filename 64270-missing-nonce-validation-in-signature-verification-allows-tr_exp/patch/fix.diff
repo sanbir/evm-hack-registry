@@ -1,0 +1,13 @@
+--- a/test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol
++++ b/test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol
+@@ -65,8 +65,8 @@
+     ) public {
+         bytes32 digest = hashTx(txData);
+         require(signature.length != 0 && digest != bytes32(0), "InvalidEIP712SignatureError");
+-        // FIX: require(txData.nonce == noncePerInvestor[txData.senderInvestor], "invalid nonce");
+-        noncePerInvestor[txData.senderInvestor] = noncePerInvestor[txData.senderInvestor] + 1; // @> VULN: stored nonce is incremented but txData.nonce is never validated, so an old valid signature replays.
++        require(txData.nonce == noncePerInvestor[txData.senderInvestor], "InvalidEIP712SignatureError"); // FIX: the signed nonce must be the investor's current nonce
++        noncePerInvestor[txData.senderInvestor] = noncePerInvestor[txData.senderInvestor] + 1; // consumes the nonce just checked on the line above, so the same txData cannot run twice
+         (bool ok,) = txData.destination.call(txData.data);
+         require(ok, "destination call failed");
+     }

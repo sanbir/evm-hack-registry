@@ -81,6 +81,58 @@ The lender is not paid the 1,000 WETH bid. That 1,000 WETH remains in the auctio
 
 Change the loan expiry check from `<` to `<=`, matching the mitigation Gondi applied, so the second liquidation treats as due is already expired for every other loan call.
 
+## Fix
+
+**Treat the exact expiry second as expired in `_baseLoanChecks`.** The loan check now reverts
+with `expired` when `startTime + duration <= block.timestamp` instead of `<`, the exact complement
+of liquidation's `expirationTime > block.timestamp`. Only that comparison (and its comment)
+changes; storage layout, interfaces and liquidation are untouched. This is the fix Gondi shipped
+("Strict -> `<=`", confirmed in the [Code4rena mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/93)).
+
+```diff
+     function _baseLoanChecks(uint256 loanId, Loan memory loan) private view {
+         require(loanHash[loanId] == hashLoan(loan), "loan");
+-        // @> VULN: strict < treats the exact expiry second as still live. Liquidation uses >.
+-        if (loan.startTime + loan.duration < block.timestamp) {
++        // FIX: <= makes the exact expiry second expired here too, the complement of liquidation's >.
++        if (loan.startTime + loan.duration <= block.timestamp) {
+             revert("expired");
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs `addNewTranche` to pass `_baseLoanChecks` on the
+same second that liquidation already treats as due, so it can delete loan id 1 while its auction
+is open. With `<=`, `1 <= 1` is true and `addNewTranche` reverts with `expired`; the revert rolls
+back the whole `run()`, so the auction holds 0 WETH, the loan is not mutated and no replacement
+id 2 exists. Run step by step, liquidation at the expiry second still opens the auction, the
+tranche is refused, loan id 1 keeps its hash and `settle(1)` pays the lender the full 1,000 WETH.
+
+**Provenance.** Gondi's fix (pixeldaogg/florida-contracts PR #380, branch `fix/26`, a private
+repo) changes the same comparison in `MultiSourceLoan._baseLoanChecks` from `<` to `<=`; the
+mitigation review quotes the shipped line and marks it confirmed. It matches the audit's
+Recommended Mitigation, applied here to the PoC's `_baseLoanChecks`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol](patch/src/test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol);
+[test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi_patch.sol](test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exact_expiry_locks_the_bid` (control, original code) | PASS: `settle(1)` reverts, 1,000 WETH stays in the auction, lender gets 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expired`; auction holds 0 WETH, loan not mutated, no id 2 |
+| `test_patched_liquidationAtExpirySettlesToLender` (functionality) | PASS: liquidation at expiry works, tranche refused, `settle(1)` pays the lender 1,000 WETH |
+| `test_patched_liveLoanStillTakesTranche` (functionality) | PASS: a loan expiring next second is `not due` for liquidation and still takes a new tranche |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed loan contract. "Go to the fix" stops on the `<=` check that now
+reverts `addNewTranche`.
+
 ## How to reproduce
 
 ```bash

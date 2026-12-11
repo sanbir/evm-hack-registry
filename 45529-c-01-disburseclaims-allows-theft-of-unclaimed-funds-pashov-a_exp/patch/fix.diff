@@ -1,0 +1,30 @@
+--- a/test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol
++++ b/test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol
+@@ -54,6 +54,7 @@
+     mapping(uint256 => mapping(address => uint256)) public weight;
+     mapping(uint256 => mapping(address => bool)) public hasClaimed;
+     mapping(address => uint256) public paid;
++    uint256 public totalUnclaimed; // FIX: tokens booked to some period and not yet paid out
+ 
+     modifier isManager() {
+         require(msg.sender == manager, "manager");
+@@ -77,8 +78,9 @@
+ 
+     function disburseClaims() external isManager {
+         uint256 _period = currentPeriod;
+-        totalClaimable[_period] = GammaSwapLibrary.balanceOf(claimToken, address(this)); // @> VULN: prior periods' unclaimed balance is assigned to this period
+-        // FIX: totalClaimable[_period] = newClaimable; // pass only this period's fresh rewards
++        uint256 _newClaimable = GammaSwapLibrary.balanceOf(claimToken, address(this)) - totalUnclaimed; // FIX: only tokens nobody is owed yet
++        totalClaimable[_period] += _newClaimable; // FIX: earlier periods' unclaimed balance stays with them
++        totalUnclaimed += _newClaimable;
+     }
+ 
+     /// @notice Recommended fix from the report. Not used by run().
+@@ -95,6 +97,7 @@
+         _claimable = GSMath.min(GammaSwapLibrary.balanceOf(claimToken, address(this)), _claimable);
+         GammaSwapLibrary.safeTransfer(claimToken, _to, _claimable);
+         paid[_to] += _claimable;
++        totalUnclaimed -= GSMath.min(totalUnclaimed, _claimable); // FIX: a payout releases its reservation
+     }
+ }
+ 

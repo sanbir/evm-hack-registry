@@ -162,6 +162,60 @@ flowchart TD
 3. **Keep the 20% cash cap, but do not treat it as the price-impact check.** It only slows the drain once real BNB is already leaving. A per-block borrow cap on `pairReserves` impact (or a minimum reserve move) would have made call #2 quote a different number than call #1.
 4. **Do not let `borrowAmount = type(uint256).max` silently become the internal quote.** Require the caller to pass a finite `borrowAmount` and a `borrowAmountMax` they actually computed, and revert if the quote moved.
 
+## Fix
+
+**Reject leverage == 0: remove collateral-only borrowing from addMargin.** `_margin()` now reverts with a new `InvalidLeverage` error when `leverage == 0`, always takes the `_executeAddLeverage` path, and `_executeAddCollateralAndBorrow` is deleted. The only other change is the `InvalidLeverage` declaration in `IMarginPositionManager`. Storage layout, `CreateParams` and every other function stay as deployed. This is the borrow-mode removal Likwid shipped in its response commit ([533c05f9](https://github.com/likwid-fi/likwid-margin/commit/533c05f9cfb7435abe698ccd490b5aa0cddf18f0)).
+
+```diff
+     {
++        // Collateral-only borrowing (leverage == 0) is not supported: every position must be opened
++        // through a real swap against the pair, so the pair price always reflects the exposure.
++        if (params.leverage == 0) {
++            InvalidLeverage.selector.revertWith();
++        }
+         if (params.leverage > MAX_LEVERAGE) {
+             ExceedMaxLeverage.selector.revertWith();
+         }
+```
+
+```diff
+         if (params.marginAmount < marginReserve / MARGIN_MINIMUM_RATIO) {
+             MarginBelowMinimum.selector.revertWith();
+         }
+-        uint256 minLevel;
+-        if (params.leverage > 0) {
+-            minLevel = marginLevels.minMarginLevel();
+-            (borrowAmount, delta.marginFeeAmount, swapFeeAmount) =
+-                _executeAddLeverage(params, poolState, position, delta);
+-        } else {
+-            minLevel = marginLevels.minBorrowLevel();
+-            borrowAmount = _executeAddCollateralAndBorrow(params, poolState, position, delta, minLevel);
+-        }
++        uint256 minLevel = marginLevels.minMarginLevel();
++        (borrowAmount, delta.marginFeeAmount, swapFeeAmount) = _executeAddLeverage(params, poolState, position, delta);
+```
+
+The whole `_executeAddCollateralAndBorrow` function (the `getAmountOut(poolState.pairReserves, …)` quote, the `borrowAmount == type(uint256).max` substitution and its deltas) is removed; the full diff is [patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack needs a borrow that is priced off `pairReserves` but never trades against them, so that 24 split positions each get the same spot quote. On the patched contract the attacker's first `addMargin(leverage = 0, borrowAmount = max)` reverts with `InvalidLeverage` before any quote is taken or the vault is unlocked, and the whole `run()` reverts. LikwidVault keeps its 116.454370922706374964 BNB and the exploit keeps its 218.58M TOKEN, against a 74.310377807370642618 BNB loss on the original code. Debt can now only be opened through `_executeAddLeverage`, where the borrowed BNB buys TOKEN inside the pool and `delta.pairDelta` is written, so the next quote sees the moved reserves.
+
+**Provenance.** Likwid's commit "fix: remove borrow mode and lending, harden interest and level checks" (2026-09-19, branch `v2.2_fix` of [likwid-fi/likwid-margin](https://github.com/likwid-fi/likwid-margin/commit/533c05f9cfb7435abe698ccd490b5aa0cddf18f0)) describes itself as the response to this split-borrow exploit of the deployed v2.2 contracts. This patch adopts only its borrow-mode removal in `LikwidMarginPosition` and the new error. It leaves out the rest of that commit: dropping `borrowAmount` from `CreateParams`/`MarginParams` (an ABI change; the field is simply unused on the leverage path), removing the lending module, moving the level check into the unlock callback, the matching check in `MarginPosition.update`, and the `InterestMath`/`Pool` fixes. The same commit message, and Likwid's earlier alternative fix [02b9e59](https://github.com/likwid-fi/likwid-margin/commit/02b9e59edaf69bc03270130145e60e002c074c15) (which priced each borrow-mode position net of all other borrow-mode debt), say that assigning a `pairDelta` to a borrow is not possible: the vault's reserves already balance for a borrow, and any pair change reverts with `InconsistentReserves`. So item 1 of the Remediation above ("write `pairDelta` on the borrow path") is not what Likwid did and, by Likwid's account, would not work as written; this patch did not test it.
+
+**Verified with Foundry.** The patched sources ([patch/src/src/LikwidMarginPosition.sol](patch/src/src/LikwidMarginPosition.sol), [patch/src/src/interfaces/IMarginPositionManager.sol](patch/src/src/interfaces/IMarginPositionManager.sol)) are compiled with the on-chain contract's exact settings (solc 0.8.28, via-IR, prague; the original bytecode is reproduced first), immutables carried over, and etched over the live `LikwidMarginPosition` at the fork block ([patch/runtime/](patch/runtime/0x6bec0c1dc4898484b7f094566ddf8bc82ed7abe8.hex)). [test/Likwid_patch.sol](test/Likwid_patch.sol) runs the PoC's own `LikwidExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-Likwid_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultDrained` (control, original code) | PASS: attacker gains 74.310377807370642618 BNB, LikwidVault loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidLeverage`; LikwidVault keeps 116.454370922706374964 BNB and its TOKEN balance, the exploit keeps all its TOKEN |
+| `test_patched_leveragedMarginStillWorks` (functionality) | PASS: two identical leverage-2 positions on 100,000 TOKEN open and mint to the user; BNB debt 0.105813756803682592, then 0.106034664227947908, because the first swap moved `pairReserves` |
+| `test_patched_borrowModeRejected` | PASS: an honest `leverage = 0` request reverts with `InvalidLeverage` too |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed contract. "Go to the fix" jumps to the `InvalidLeverage` revert in `_margin()`, where the first `addMargin` stops.
+
 ## How to reproduce
 The PoC runs fully offline from the committed `anvil_state.json`. `_shared/run_poc.sh` starts anvil on a free port, rewrites the test's `http://127.0.0.1:8546` fork URL, and uses BSC chain id 56:
 

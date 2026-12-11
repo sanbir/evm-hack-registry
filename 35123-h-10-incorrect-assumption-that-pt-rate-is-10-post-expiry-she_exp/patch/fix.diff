@@ -1,0 +1,17 @@
+--- a/test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol
++++ b/test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol
+@@ -180,10 +180,10 @@
+         (, int256 baseToUSD,,,) = baseToUSDOracle.latestRoundData();
+         require(baseToUSD > 0, "Chainlink Rate Error");
+ 
+-        // Past expiration, hardcode the PT oracle price to 1. It is no longer tradable and
+-        // is worth 1 unit of the underlying SY at expiration.
+-        // @> VULN: post-expiry rate is ptDecimals (1.0), not Pendle's 0.9598002817 PT-to-SY rate
+-        int256 ptRate = expiry <= block.timestamp ? ptDecimals : _getPTRate();
++        // A matured PT redeems 1 unit of the accounting asset (eETH), not 1 SY (weETH),
++        // so its rate is not 1.0. Pendle's oracle keeps returning the PT-to-SY rate.
++        // FIX: no post-expiry shortcut to ptDecimals; always use Pendle's PT rate
++        int256 ptRate = _getPTRate();
+ 
+         answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * ptDecimals);
+     }

@@ -1,0 +1,11 @@
+--- a/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol
++++ b/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol
+@@ -67,7 +67,7 @@
+     function ve_for_at(uint256 tokenId, uint256 t) public view returns (uint256) {
+         Point memory pt = points[tokenId];
+         int256 bias = int256(pt.bias) - int256(pt.slope) * int256(t);
+-        // @> VULN: bias - slope * time is zero for a perpetual lock
++        if (perpetual[tokenId]) return lockedAmount[tokenId]; // FIX: a perpetual lock keeps its locked amount as constant power
+         if (bias < 0) return 0;
+         return uint256(bias);
+     }

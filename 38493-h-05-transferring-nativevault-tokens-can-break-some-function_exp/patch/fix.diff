@@ -1,0 +1,22 @@
+--- a/test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol
++++ b/test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol
+@@ -29,9 +29,9 @@
+         totalRestakedETH[nodeOwner] += assets;
+     }
+ 
+-    function transferShares(address to, uint256 shares) external {
+-        balanceOf[msg.sender] -= shares;
+-        balanceOf[to] += shares;
++    function transferShares(address to, uint256 shares) external pure {
++        to = to; shares = shares; // to suppress warnings, as in Karak's override
++        revert NotImplemented(); // FIX: shares stay with the node owner whose totalRestakedETH backs them
+     }
+ 
+     // Quoted slash: total restaked minus the assets still held as shares.
+@@ -86,3 +86,6 @@
+ 
+     receive() external payable {}
+ }
++
++// FIX: Karak's NativeVault reverts share transfers with this error.
++error NotImplemented();

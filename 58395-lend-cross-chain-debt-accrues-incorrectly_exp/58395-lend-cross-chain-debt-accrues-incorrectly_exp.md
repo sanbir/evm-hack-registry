@@ -90,3 +90,60 @@ cd 58395-lend-cross-chain-debt-accrues-incorrectly_exp && forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a 1000-token cross-chain borrow is reported as owing 1000 while it truly owes 1500, hiding 500 tokens of bad debt**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Scale each cross-chain borrow by the destination lToken's borrow index.** In the borrows
+branch of `borrowWithInterest`, the principal is now multiplied by the index of
+`borrows[i].borrowedlToken`, the destination lToken the debt was taken from and whose index
+`borrows[i].borrowIndex` was recorded against, instead of the same-chain `_lToken`. One
+expression changes; storage layout, interface and line numbers stay the same.
+
+```diff
+             for (uint256 i = 0; i < borrows.length; i++) {
+                 if (borrows[i].srcEid == currentEid) {
+                     borrowedAmount +=
+-                        (borrows[i].principle * LTokenInterface(_lToken).borrowIndex()) / borrows[i].borrowIndex; // @> VULN: scales a cross-chain (destination) debt by the SAME-CHAIN _lToken.borrowIndex(), not the destination chain's index
++                        (borrows[i].principle * LTokenInterface(borrows[i].borrowedlToken).borrowIndex()) / borrows[i].borrowIndex; // FIX: scale by the index of the destination lToken the debt was borrowed from (borrowedlToken), the index borrows[i].borrowIndex was recorded against
+                 }
+             }
+```
+
+**Why it stops the exploit.** The under-count came from dividing an index recorded on the
+destination chain (1e18) into the local lToken's index (1e18) while the debt really accrued
+against the destination index (1.5e18). Now both numbers come from the same lToken:
+`1000e18 * 1.5e18 / 1e18 = 1500e18`, the true debt, so nothing is hidden. The exploit's own
+check that only 1000e18 is reported fails with `unexpected reported debt` and the run reverts;
+re-booking the same borrow on the patched contract reports 1500e18.
+
+**Provenance.** Sherlock issue
+[#1009](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1009)
+(Sponsor Confirmed, Will Fix) recommends changing how cross-chain borrow interest is accrued;
+its duplicate [#31](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/31)
+asks for the remote chain's borrow index to be fetched. Sherlock links LEND fix commits
+(`tenfinance/Lend-V2@8df0853` on #1009, `@1e44fe9` on #31), but that repository is not public,
+so the shipped code could not be checked. The patch applies the recommendation at the vulnerable
+line. In this reproduction both chains share one EVM, so `LendStorage` reads the destination
+lToken's index directly; a real deployment has to bring that index to the source chain with a
+cross-chain message, as #31 suggests. The collateral branch is unchanged: it only counts records
+with `destEid == srcEid == currentEid`, whose debt accrues on the current chain, so `_lToken`'s
+index is the right one there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58395-lend-cross-chain-debt-accrues-incorrectly.sol](patch/src/test/58395-lend-cross-chain-debt-accrues-incorrectly.sol);
+[test/58395-lend-cross-chain-debt-accrues-incorrectly_patch.sol](test/58395-lend-cross-chain-debt-accrues-incorrectly_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58395-lend-cross-chain-debt-accrues-incorrectly_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_crossChainDebtUsesWrongIndex` (control, original code) | PASS: 1000e18 reported, 1500e18 owed, 500e18 under-counted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unexpected reported debt`; nothing under-counted; the same borrow reports 1500e18 |
+| `test_patched_debtSumsPerDestinationIndex` (functionality) | PASS: borrows from two destination lTokens (1.5e18 and 1.2e18) sum to 2220e18; a record from another source chain is skipped |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LendStorage`. "Go to the fix" stops in `borrowWithInterest` on the
+line that now scales by the destination lToken's index.

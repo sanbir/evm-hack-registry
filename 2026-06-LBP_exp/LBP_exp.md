@@ -494,6 +494,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Never pay mining rewards to the LBP/USDT pair.** `LBPHashrate._harvest()` now returns early
+for the AMM pair, exactly as it already does for `DEAD`. That is the whole change: one line in
+`src/LBPHashrate.sol`, no storage layout, constructor, immutable or interface change (`pair` is
+an existing immutable).
+
+```diff
+     function _harvest(address user) internal {
+-        if (user == DEAD) return;
++        if (user == DEAD || user == address(pair)) return; // the AMM pair never receives mining rewards
+         _tickEmission();
+ 
+         uint256 hash = balanceOf(user);
+```
+
+**Why it stops the exploit.** The attack makes the pair a hashrate holder: in
+`_stageSecondLbpLiquidity` the `skim(LBP_PAIR)` sends LBP from the pair to the pair, so LBP's
+staging hook records the pair as the LP source, and the next operation settles the add with
+`notifyCredit(pair, …)`, minting **10,737,333** hashrate to the pair (the LP itself goes to the
+attack contract). The zero-value `hashrate.transferFrom(LBP_PAIR, dead, 0)` needs no allowance
+and runs `_harvest(pair)`. The pair's reward index had never been synced (LBP skips harvesting
+the pair, and the mint path skips harvest), so on the original code this paid out
+**115,092 LBP** straight into the pair's balance, plus a 92,074 LBP dynamic share to RefVault.
+With the fix, `_harvest(pair)` returns before paying anything: no LBP is minted, the pair's
+balance stays equal to its reserve, and the dump only sells the attacker's own LBP
+(9,705.66 LBP into the pair for 20,365,209 USDT, instead of 124,797 LBP for 21,161,734 USDT).
+After settling the Pancake Vault the attacker is about 427,190 USDT short of Moolah's
+7,772,960 USDT, Moolah's repayment pull fails, and the whole attack reverts with
+`transferFrom reverted`. The pair keeps its 439,363 USDT; the profit receiver gets 0 BNB.
+
+**Provenance.** SlowMist's analysis
+([x.com/SlowMist_Team](https://x.com/SlowMist_Team/status/2067424733747122259)) names the cause:
+a zero-value `LBPHashrate.transferFrom(pair, DEAD, 0)` bypasses the allowance check and runs
+`_harvest(pair)`, whose `LBP.mintReward(pair, reward)` raises the pair's balance but not its
+reserve, so the attacker can swap the pool's USDT out. LBP is immutable with no admin keys, and
+no fix, redeploy or project statement was found, so the code fix of that cause is ours. It
+enforces the protocol's own rule: LBP's `_update` skips harvesting the pair because the "pair
+holds no hashrate by construction", and `LBP.balanceOf(pair)` ignores pending rewards. The
+zero-value `transferFrom` is left alone: harvesting another holder only pays that holder its own
+reward. Two details of the sections above differ from the trace: the second LP add is minted to
+the attack contract, not to the pair (the pair is credited because of the `skim`), and the
+attacker's own `balanceOf` never shows pending rewards (`pendingRewards` returns 0); the profit
+is the LBP minted into the pair, not an inflated attacker balance.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/LBPHashrate.sol](patch/src/src/LBPHashrate.sol)) is compiled with the on-chain
+contract's exact compiler settings (bytecode match, immutables carried over) and etched over the
+live `LBPHashrate` at the fork block
+([patch/runtime/](patch/runtime/0x5e3cbc82d020be91a989eb747934104e9ab585fe.hex)).
+[test/LBP_patch.sol](test/LBP_patch.sol) runs the same `LBPAttack` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-LBP_exp --match-path test/LBP_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: profit receiver +592.411358371332352817 BNB; pair USDT 439,363.60 → 70,028.73 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; 0 BNB profit; pair USDT, pair LBP and LBP supply unchanged |
+| `test_vulnerable_pairHarvestMintsIntoPool` (control) | PASS: hashrate sent to the pair, a day later the zero-value poke mints 0.305 LBP into the pair |
+| `test_patched_pairHarvestMintsNothing` | PASS: the same poke mints 0 LBP into the pair |
+| `test_patched_lpProviderStillEarnsRewards` (mining still works) | PASS: an honest addLp is credited 9,534.35 hashrate and `claim()` pays 1.22 LBP after one day |
+
+The PoC's own `testExploit` fails before and after the patch with `CreateCollision`: the fork
+state already has code at the historical attack-deployer address.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LBPHashrate`. "Go to the fix" stops at the pair's harvest in the
+zero-value `transferFrom`, where nothing is minted any more (the via-IR build attributes the new
+check on line 712 to the next line).
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork served from the bundled

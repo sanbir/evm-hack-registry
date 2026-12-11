@@ -1,0 +1,11 @@
+--- a/test/46493-permanent-failure-to-bridge-wrapped-erc721-using-bridgesende.sol
++++ b/test/46493-permanent-failure-to-bridge-wrapped-erc721-using-bridgesende.sol
+@@ -155,7 +155,7 @@
+         //   address curr = w.originAddress == address(0) ? ERC721Address_ : w.wrappedAddress;
+         //   IERC721Metadata metadata = IERC721Metadata(curr);
+         lastFailedToken = originERC721Address;
+-        IERC721Metadata metadata = IERC721Metadata(originERC721Address); // @> VULN: metadata from ORIGIN even when bridging a wrap
++        IERC721Metadata metadata = IERC721Metadata(w.originAddress == address(0) ? ERC721Address_ : w.wrappedAddress); // FIX: metadata from the collection on THIS chain (the wrap when bridging a wrap)
+ 
+         // These calls succeed for origin-on-source, REVERT for wrap-on-dest:
+         metadata.name();

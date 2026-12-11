@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the receiver's balance after debiting the sender in _update",
+  "summary": "_update() now reads `_balances[to]` after it has written `_balances[from]`, instead of caching both up front. A self-transfer (`from == to`) then adds `value` back to the already-debited balance and nets to zero, so `skim(pair)` can no longer double the pair's MINER balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/miner-project-attacked-by-vulnerabilities",
+    "note": "Verichains' analysis names the cause: `_balances[to]` is written from the stale cached `toBalance` instead of the current `_balances[to]`, so a self-transfer inflates the balance. The MINER team only announced a re-audit and redeploy; no fixed source was published. The code fix is ours: it re-reads the receiver's balance after the sender's write, which is how OpenZeppelin's ERC20._update stays correct for from == to. Storage layout, interface and line numbers are unchanged (two lines edited in place)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045",
+      "chainId": 56,
+      "contractName": "ERC_X",
+      "files": [
+        "ERC_X.sol"
+      ]
+    }
+  ],
+  "test": "test/MINER_bsc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: K",
+    "label": "Reverts with Pancake: K: the pair's MINER balance never grows, the pool keeps its 3.50 WBNB"
+  },
+  "fix": {
+    "contract": "0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045",
+    "line": 1950,
+    "occurrence": 7,
+    "title": "Fix: the receiver's balance is read after the debit",
+    "text": "skim(pair) makes MINER transfer the pair's 1e13 excess from the pair to the pair. `_balances[pair]` has just been lowered by 1e13, and this line reads that lowered value as `toBalance`. The next line adds the 1e13 back, so the self-transfer is a no-op: the pair's balance stays at reserve0 + 1e13 instead of doubling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: flash-borrow 10 WBNB from DODO",
+      "text": "run() takes the same 10 WBNB flash loan from the DODO pool. The whole attack runs in the DPPFlashLoanCall callback, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Seed the pair with 1e13 excess MINER",
+      "text": "After buying 1e13 wei of MINER, the attacker sends it to the pair. The pair's MINER balance is now reserve0 + 1e13, the excess skim() will move."
+    },
+    {
+      "contract": "0x2ba9d4a8c41c60b71ff7df2c3f54b008644b954e",
+      "line": 486,
+      "title": "skim(pair) still sends the excess to the pair itself",
+      "text": "PancakePair is unchanged: skim(pair) asks MINER to transfer the 1e13 excess from the pair to the pair, a self-transfer."
+    },
+    {
+      "contract": "0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045",
+      "line": 1950,
+      "occurrence": 7,
+      "title": "Fix: the self-transfer nets to zero",
+      "text": "_update reads `_balances[pair]` after the debit, so it adds 1e13 back to the lowered balance. The pair's MINER balance stays at reserve0 + 1e13. On every later loop iteration the excess is still 1e13: nothing doubles."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The drain swap has nothing to pay with",
+      "text": "swap(0, 3.5 WBNB) now sees only 1e13 wei of MINER as input instead of ~11.26M MINER. The pair's constant-product check fails with Pancake: K, and the revert unwinds the whole flash loan. The pool keeps its 3.50 WBNB."
+    }
+  ]
+}

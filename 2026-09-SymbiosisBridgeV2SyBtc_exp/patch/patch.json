@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Bound every BTC mint by a per-synt supply cap",
+  "summary": "`metaMintSyntheticTokenBTC` now calls `_requireMintCap(syntReprAddr, amount)` before minting: the synt's total supply plus the signed `amount` must stay within `mintCap[synt]`, and an unset cap allows no mint. An MPC signature alone can no longer decide how much syBTC is printed, so the 2^62 + 330 mint reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0x92114294e42a96c9ef3163da18ee7efdba6cc661#code",
+    "note": "After the incident Symbiosis upgraded the Synthesis proxy (0x6B1bbd30…) to implementation 0x92114294…, which adds `mapping(address => uint256) public mintCap` right after `syntToMinFeeBTC`, an owner setter `setMintCap`, and a `_requireMintCap(syntReprAddr)` check at the end of every mint path (plus a chain-wide safe-mode pause on Synthesis and BridgeV2, which is operational and not adopted). The patch takes only the cap for the BTC mint path of this PoC, with the same storage slot, setter and event. Two deviations: (1) Symbiosis treats a zero cap as 'no cap', and an eth_call on BSC (Dec 2026) still returns mintCap(syBTC) = 0, so the shipped check does not bound syBTC at all; here an unset cap allows no BTC mint. (2) The check runs before the mint as `totalSupply + amount <= cap` instead of `totalSupply <= cap` after it; the result is the same, without restructuring the function's two exits. No public post-mortem text was found (web search was unavailable); the upgraded implementation was read from the proxy's EIP-1967 slot."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
+      "chainId": 56,
+      "contractName": "Synthesis",
+      "files": ["contracts/synth-core/Synthesis.sol"]
+    }
+  ],
+  "test": "test/SymbiosisBridgeV2SyBtc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Symb: mint cap",
+    "label": "Reverts with \"Symb: mint cap\": no syBTC minted, serial 7923 stays unused"
+  },
+  "fix": {
+    "contract": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
+    "file": "contracts/synth-core/Synthesis.sol",
+    "line": 962,
+    "title": "Fix: the signed amount must fit under the synt's mint cap",
+    "text": "`_requireMintCap` reads `mintCap[syBTC]` before anything is minted. The cap is unset at this block, so no BTC mint is allowed; with a cap configured, `totalSupply + 4,611,686,018,427,388,234` would still have to fit under it. The call reverts with \"Symb: mint cap\", BridgeV2 re-raises the message, and the serial and `externalID` updates roll back with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: submit the signed BridgeV2 receive",
+      "text": "attack() calls `receiveRequestV2Signed` with the same metaMint calldata (amount = 2^62 + 330, serial 7923) and the same MPC signature. BridgeV2 is unchanged."
+    },
+    {
+      "contract": "0x291a42bdffe3754eb3c8b69b4d232fa1d4a46608",
+      "file": "contracts/synth-core/bridge/BridgeV2.sol",
+      "line": 86,
+      "title": "The MPC signature still verifies",
+      "text": "`getRequestHash` binds calldata, Synthesis, chain id and this bridge, and the signature matches the MPC. The bridge still forwards the request."
+    },
+    {
+      "contract": "0x291a42bdffe3754eb3c8b69b4d232fa1d4a46608",
+      "file": "contracts/synth-core/bridge/BridgeV2.sol",
+      "line": 220,
+      "title": "BridgeV2 calls Synthesis",
+      "text": "`_processRequest` passes the calldata to the trusted transmitter Synthesis, as before."
+    },
+    {
+      "contract": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
+      "file": "contracts/synth-core/Synthesis.sol",
+      "line": 327,
+      "title": "Serial checks pass, then the cap is checked",
+      "text": "`externalID` is unused and serial 7923 is the next one, so those checks pass. Before minting, `metaMintSyntheticTokenBTC` now calls `_requireMintCap(syBTC, amount)`."
+    },
+    {
+      "contract": "0x24f6f8ee4af3a1a277ec1648133df87b1b582dd9",
+      "file": "contracts/synth-core/Synthesis.sol",
+      "line": 962,
+      "title": "Fix: no cap, no mint",
+      "text": "`mintCap[syBTC]` is 0, so the require fails with \"Symb: mint cap\". SyntFabric is never called: no syBTC is minted and the attacker's balance stays at 46,116,860,184.27388234."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+--- a/contracts/WUSD.sol
++++ b/contracts/WUSD.sol
+@@ -62,7 +62,7 @@
+ 
+   mapping(address => uint256) private _balance;
+   mapping(address => mapping(address => uint256)) private _allowance;
+-
++  uint256 private _lastSnapBlock;
+ 
+   event Transfer(address indexed from, address indexed to, uint256 value);
+   event Approval(address indexed owner, address indexed spender, uint256 value);
+@@ -291,7 +291,7 @@
+     Snapshot memory snap = _snapshot;
+ 
+ 
+-    if ((snap.cumulative - snap.last) >= _EPOCH)
++    if ((snap.cumulative - snap.last) >= _EPOCH && block.number > _lastSnapBlock)
+     {
+       _snapshot.epoch = snap.epoch + 1;
+       _snapshot.last = snap.cumulative;
+@@ -304,6 +304,7 @@
+ 
+ 
+     _snapshot.cumulative = snap.cumulative + uint112(wrapping);
++    _lastSnapBlock = block.number;
+   }
+ 
+   function _englove (uint256 wrapping) internal

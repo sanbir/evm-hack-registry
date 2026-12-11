@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reset unlocked and earned in exit and take them out of total",
+  "summary": "`exit` now subtracts `bal.unlocked + bal.earned` from `total` and sets both fields to 0, as Radiant's fixed `MultiFeeDistribution` does. After exit, `withdrawableBalance` reads 0, so `withdrawLock` subtracts only the 50 RDNT lock from a `total` of 50 and pays it out instead of underflowing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xf8c0cf497bf140aa362e65e3252dd9cb6e61e0e7#code",
+    "note": "OpenZeppelin's Radiant V2 audit marks this resolved in radiant-capital/v2-core PR #66, commit 1830760 (the repository is no longer public). The verified Radiant MultiFeeDistribution implementation on Arbitrum (0xf8c0cf49…, behind the proxy 0x76ba3eC5…) has this exit: bal.total = bal.total - bal.unlocked - bal.earned; bal.unlocked = 0; bal.earned = 0. The patch applies those three lines, with the two subtractions written as one, total - (unlocked + earned): same result, but with Radiant's exact text exit becomes identical to the PoC's exitFixed and the via-IR optimizer merges the two functions, so the Playground would show exit's code under exitFixed's lines. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol",
+      "patched": "patch/src/test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol"
+    }
+  ],
+  "test": "test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock moved",
+    "label": "Reverts with lock moved: withdrawLock no longer underflows and pays the 50 RDNT lock, so nothing is frozen"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 73,
+    "title": "Fix: exit takes unlocked and earned out of total",
+    "text": "total drops by unlocked + earned, 40 + 60, from 150 to 50, and the next two lines set unlocked and earned to 0. The position now holds only the 50 RDNT lock, and withdrawableBalance reads 0 for this staker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same run: the staker calls exit",
+      "text": "The position is 40 unlocked, 60 earned and already vested, and 50 locked. total is 150 RDNT. withdrawableBalance returns 100 RDNT with no penalty, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 73,
+      "title": "Fix: total drops by unlocked + earned, both are reset",
+      "text": "total becomes 150 - (40 + 60) = 50, the amount still locked. The next two lines set unlocked and earned to 0, so withdrawableBalance no longer counts the RDNT that exit pays out."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 105,
+      "title": "100 RDNT is paid, as before",
+      "text": "The staker gets the 40 unlocked and 60 earned. The contract still holds the 50 RDNT lock."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 94,
+      "occurrence": 5,
+      "title": "The lock update no longer underflows",
+      "text": "withdrawableBalance now returns 0, so total = 50 - 50 - 0 - 0 = 0. In the vulnerable run this subtraction took the stale 100 as well and reverted."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 96,
+      "title": "The 50 RDNT lock is paid out",
+      "text": "withdrawLock transfers the lock to the staker. The contract's RDNT balance is now 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "withdrawLock succeeded, so the run reverts",
+      "text": "ok is true and lockReverted is false. The run requires the lock to have stayed frozen, so require(lockReverted) reverts with lock moved and the whole run is rolled back."
+    }
+  ]
+}

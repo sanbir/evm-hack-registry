@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ignore donated assets when pricing a deposit into an empty vault",
+  "summary": "`convertToShares` now treats `totalAssets` as 0 while `totalShares` is 0, the donation fix Balmy shipped in earn-core PR 76. The 1 ether donated before the first deposit no longer prices that deposit down to 999 shares; it mints 1000 ether shares, so the donated reward spread over them keeps the yield accumulator far inside uint151 and the withdrawal pays the deposit back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Balmy-protocol/earn-core/pull/76",
+    "note": "Cantina's finding left the recommendation pending; Balmy answered that the fix for the related donation finding also fixes this one, implemented in earn-core PR 76 (merged 2024-12-10), and Cantina accepted it. PR 76 adds `if (totalShares == 0) { totalAssets = 0; }` to SharesMath.convertToShares. The patch adds the same three lines to the PoC vault's convertToShares, the only place shares are priced. The uint151 check in _encode is unchanged, as in Balmy's code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol",
+      "patched": "patch/src/test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol"
+    }
+  ],
+  "test": "test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shares",
+    "label": "Reverts with shares: the deposit mints 1000 ether shares instead of 999, the accumulator fits in uint151 and the withdrawal works, so the run's check for the buggy 999 shares fails and nothing stays locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 90,
+    "title": "Fix: an empty vault ignores the donated balance",
+    "text": "totalShares is 0, so the new check sets totalAssets to 0 instead of the 1 ether donated before any deposit. The 1 ether deposit is priced at 1 ether * 1000 / (0 + 1) = 1000 ether shares, not 999."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Same run: 1 ether is deposited against a 1 ether donation",
+      "text": "run() starts as before. The vault already holds 1 ether of the asset and has zero shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "Fix: the donated balance is ignored",
+      "text": "if (totalShares == 0) holds, so totalAssets is treated as 0. The deposit mints 1000 ether shares instead of 999."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "1 ether plus 100_000 of the reward token is donated",
+      "text": "The same reward donation as before. All of it is yield, now spread over 1000 ether shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "yieldPerShare is 1e30 + 1e17",
+      "text": "1e33 * (1 ether + 100_000) / 1000 ether. The vulnerable run got about 1.001e48 here; uint151 max is about 2.85e45."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 117,
+      "title": "The uint151 check passes",
+      "text": "_encode's check is unchanged, but the accumulator now fits, so the withdrawal goes on."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 127,
+      "title": "The 1 ether deposit is paid back",
+      "text": "The asset transfer that never ran in the vulnerable run sends the depositor its 1 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The 999-share state never appears",
+      "text": "The run requires the buggy 999 shares. It got 1000 ether shares, so require(shares == 999) reverts with shares and the run is rolled back. Nothing is left locked in the vault."
+    }
+  ]
+}

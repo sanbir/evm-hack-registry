@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the claimable total in stake() instead of adding it to unclaimedAmount",
+  "summary": "`claimableAmount()` already returns fresh accrual plus `unclaimedAmount`, so `stake()` now assigns it (`unclaimedAmount = claimable`) instead of adding it on top. A repeated `stake(0)` leaves the stored 1,000 RWD at 1,000, the attacker can no longer claim the other staker's share, and the run's check that the reward doubled reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-08-17-Magic%20Yearn.md",
+    "note": "Zokyo's recommendation is to store rewards correctly so staking adds no extra rewards; the re-audit marks it Resolved but the report links no fix commit and no public Magic Yearn MyStaking source was found. The patch implements that recommendation with the smallest change: `+=` becomes `=` on the vulnerable line, which stores exactly accrued + already-stored rewards. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57532-incorrect-storage-of-user-rewards-during-staking-in-mystakin.sol",
+      "patched": "patch/src/test/57532-incorrect-storage-of-user-rewards-during-staking-in-mystakin.sol"
+    }
+  ],
+  "test": "test/57532-incorrect-storage-of-user-rewards-during-staking-in-mystakin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "doubled",
+    "label": "Reverts with doubled: the stored reward stays at 1,000 RWD, each staker is paid 1,000 and nothing reaches the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 88,
+    "occurrence": 4,
+    "title": "Fix: the second stake(0) stores 1,000, not 2,000",
+    "text": "claimableAmount() returns 0 fresh accrual + the 1,000 RWD already stored. stake() now assigns that total to unclaimedAmount instead of adding it, so the stored reward stays 1,000 RWD instead of doubling to 2,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same attack: 2,000 RWD is added",
+      "text": "run() starts as before. Attacker and victim each staked 100 STK, so each has accrued 1,000 RWD."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "occurrence": 3,
+      "title": "First stake(0) stores the true 1,000",
+      "text": "claimable is 1,000 fresh accrual + 0 stored. Assigning it stores 1,000 RWD, the same value the vulnerable code stored on this call."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "occurrence": 4,
+      "title": "Fix: the second stake(0) does not double",
+      "text": "claimable is now 0 fresh accrual + 1,000 stored. stake() assigns it, so unclaimedAmount stays 1,000 RWD. The vulnerable code added it on top and stored 2,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The attacker claims only its own 1,000",
+      "text": "claim() pays unclaimedAmount, 1,000 RWD. Half the pool stays in MyStaking."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The victim is paid its 1,000",
+      "text": "The victim's claim finds its full share in the pool and is paid 1,000 RWD instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "The doubling never happens",
+      "text": "run() requires the stored reward to have doubled to 2,000. It is 1,000, so require reverts with doubled and the whole run is rolled back: the sink receives 0 RWD."
+    }
+  ]
+}

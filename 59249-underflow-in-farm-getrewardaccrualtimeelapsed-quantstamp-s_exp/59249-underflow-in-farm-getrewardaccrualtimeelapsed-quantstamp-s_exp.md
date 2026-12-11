@@ -73,6 +73,75 @@ In `_getRewardAccrualTimeElapsed()`, return `0` when the start time is in the fu
 
 The Sperax team fixed this by replacing `lastFundUpdateTime` with a dedicated `farmStartTime` in the accrual helper, so `_getRewardAccrualTimeElapsed()` returns `0` when `block.timestamp` precedes the start (or `lastFundUpdateTime == 0`). Fixed in commit `edb854e128420bb1723ef517f79c06b08bfbb6d7`.
 
+## Fix
+
+**Keep the farm start time separate and accrue nothing before it.** `setupFarm()` writes the
+start time to a new `farmStartTime` variable (appended after the existing state, so no slot
+moves) instead of `lastFundUpdateTime`, and `_getRewardAccrualTimeElapsed()` returns 0 while the
+start is in the future or before the first update. Nothing else in the Farm changes, and its
+external interface only gains the `farmStartTime()` getter. This is the fix Sperax shipped
+([Demeter-Protocol commit edb854e](https://github.com/Sperax/Demeter-Protocol/commit/edb854e128420bb1723ef517f79c06b08bfbb6d7)).
+
+```diff
+     mapping(address => uint256) public userLiquidity;
+     mapping(address => uint256) public userRewardDebt;
++    uint256 public farmStartTime; // FIX: the start time gets its own slot (appended, layout unchanged)
+ 
+     /// @notice Setup stores the (possibly future) start time into farmStartTime.
+     function setupFarm(uint256 _farmStartTime, uint256 _rewardRate) external {
+-        lastFundUpdateTime = _farmStartTime;
++        farmStartTime = _farmStartTime; // FIX: was `lastFundUpdateTime = _farmStartTime`
+         rewardRate = _rewardRate;
+     }
+ 
+     function _getRewardAccrualTimeElapsed() internal view returns (uint256) {
++        if (farmStartTime > block.timestamp || lastFundUpdateTime == 0) {
++            return 0; // FIX: nothing accrues before the farm starts or before the first update
++        }
+         unchecked {
+-            return block.timestamp - lastFundUpdateTime; // @> underflows when lastFundUpdateTime is a FUTURE start time
++            return block.timestamp - lastFundUpdateTime; // lastFundUpdateTime is only ever a past block.timestamp now
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack deposits while `block.timestamp` is 2 seconds before the
+configured start. On the original code `lastFundUpdateTime` holds that future time and the
+unchecked subtraction wraps to about 2²⁵⁶, which `_getAccRewards()` clamps to the whole
+1,000,000-token pool. With the fix `lastFundUpdateTime` is only ever set to a past
+`block.timestamp`, and the deposit returns 0 elapsed time because `farmStartTime` is still in the
+future. `accRewardPerShare` stays 0, the claim pays 0, and the Farm keeps all 1,000,000 reward
+tokens. The `lastFundUpdateTime == 0` check matters too: without it, a farm whose start has
+already passed would compute `block.timestamp - 0` on its first deposit and hand out the pool
+the same way.
+
+**Provenance.** Quantstamp recommended returning 0 when `lastFundUpdateTime` is in the future.
+Sperax shipped a fuller fix in commit `edb854e` ("Audit Fixes: QS-1"): the separate
+`farmStartTime` variable and the early `return 0` shown above. The patch applies those two
+`Farm.sol` changes to the PoC's Farm double. The commit's other changes (`updateFarmStartTime`,
+`UniV3ActiveLiquidityFarm`, `ExpirableFarm`) touch code this double does not have; its change to
+update `lastFundUpdateTime` on every call is already how the double behaves.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol](patch/src/test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol);
+[test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s_patch.sol](test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_drains_all_reward_tokens` (control, original code) | PASS: the attacker claims all 1,000,000 reward tokens, the Farm is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the claim pays 0, ATTACKER holds 0, the Farm keeps 1,000,000, `accRewardPerShare` stays 0 |
+| `test_patched_rewardsAccrueAndSplitAfterStart` (functionality) | PASS: a started farm pays 100 tokens for 100 s at 1/s, then splits 40 tokens 10/30 between 100 and 300 of liquidity |
+| `test_patched_futureStartAccruesNothingEarly` (functionality) | PASS: a claim before the start pays 0 and the pool is untouched; after the start, rewards accrue at 1 token/s (100 tokens between two claims 100 s apart) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Farm. "Go to the fix" stops on the `return 0` that the deposit
+now takes instead of the underflowing subtraction.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-spe.md

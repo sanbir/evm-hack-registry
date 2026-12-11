@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compare the purchase cap with the alive count, not the owned array",
+  "summary": "`checkCanGetExtraPenguin` now reads `aliveCount[owner]` instead of `owned[owner].length`. Dead penguins no longer count toward `maxAlivePenguins`, so a player with one of two penguins alive can buy a replacement and spend the last 100 PENG.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/PenguinGotchi-Security-Review.md",
+    "note": "Shieldify H-02 recommends replacing playerOwnedPenguins[owner].length with alivePenguins[owner].length() in checkCanGetExtraPenguin; the team marked it Fixed in fixes-review commit dc13e67 of WebitLabs/pengu-sc, which is not public (the repository returns 404), so the shipped diff could not be checked. The PoC's model tracks living penguins in aliveCount[owner] (the counterpart of the alivePenguins set), so the patch reads that. Only the modifier's count changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng.sol",
+      "patched": "patch/src/test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng.sol"
+    }
+  ],
+  "test": "test/57908-h-02-user-can-be-permanently-denied-from-purchasing-new-peng_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "third buy reverted",
+    "label": "Reverts with third buy reverted: the replacement penguin is bought and the last 100 PENG is spent, so the run's check that the buy was refused fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "occurrence": 5,
+    "title": "Fix: the cap reads the alive count",
+    "text": "On the third purchase penguinCount is aliveCount[owner], which is 1 after the death, not the owned array's length of 2. 1 >= 2 is false, so the buy goes through and spends the player's last 100 PENG."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: the player is funded with 300 PENG",
+      "text": "Each penguin costs 100. The alive cap is 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Two penguins bought, one dies",
+      "text": "The first two buys spend 200 PENG. killPenguin drops the alive count to 1; the owned array still holds both penguins."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "occurrence": 5,
+      "title": "Fix: the third buy is checked against 1 alive penguin",
+      "text": "penguinCount is aliveCount[owner] = 1, below the cap of 2. The vulnerable code read owned[owner].length = 2 here and reverted with MaximumPenguinsAcquired."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "occurrence": 7,
+      "title": "The replacement penguin is bought",
+      "text": "transferFrom has taken the player's last 100 PENG and the new penguin gets the next id. The alive count goes back to 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Nothing is left unspent",
+      "text": "The player's balance after the buy is 0, not 100. The run's later require(bought == false) fails with third buy reverted and the whole run is rolled back."
+    }
+  ]
+}

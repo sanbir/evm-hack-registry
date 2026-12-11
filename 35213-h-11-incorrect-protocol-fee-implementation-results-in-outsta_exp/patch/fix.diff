@@ -1,0 +1,15 @@
+--- a/test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol
++++ b/test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol
+@@ -138,9 +138,9 @@
+ 
+     function _handleLoanManagerCall(Tranche calldata _tranche, uint256 _sent) external {
+         require(_tranche.lender == address(pool), "loan manager");
+-        // @> VULN: protocol fee is hardcoded to 0. Origination added the post-fee APR.
+-        pool.loanLiquidation(_tranche.loanId, _tranche.principalAmount, _tranche.aprBps, _tranche.accruedInterest, 0, _sent, _tranche.startTime);
+-        // FIX: pass the loan's protocol fee instead of 0.
++        // FIX: pass the loan's protocol fee, the fee origination used to add the post-fee APR.
++        pool.loanLiquidation(_tranche.loanId, _tranche.principalAmount, _tranche.aprBps, _tranche.accruedInterest, Terms.FEE, _sent, _tranche.startTime);
++        // In this reduction every loan is originated at the protocol fee Terms.FEE (the real code passes _loan.protocolFee).
+     }
+ }
+ 

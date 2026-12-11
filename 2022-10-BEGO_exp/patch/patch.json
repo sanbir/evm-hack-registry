@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject an empty signer set in isSigners()",
+  "summary": "`isSigners()` now ends with `return _signers.length > 0` instead of `return true`, so the `isSigned` modifier only passes when at least one signature was supplied and every recovered address is a registered signer. Three empty arrays no longer authorize `mint()`: it reverts with `bad-signers` and nothing is minted.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/peckshield/status/1582892058800685058",
+    "note": "PeckShield's alert (20 Oct 2022) names the cause: BGEO's mint() is fundamentally flawed and allows unlimited mints. No post-mortem, fix commit or fixed redeploy of BGeoToken was found (searched the PeckShield/Ancilia alerts, SlowMist Hacked, DeFiHackLabs and GeoDB announcements). The code fix is ours: the one-line change that removes the vacuous truth of isSigners() over an empty array, so the existing require in isSigned fails. It keeps the contract's own policy (every supplied signature must recover to a registered signer) and adds no quorum threshold, which would need new state and an admin setter. Storage layout, interface and every other line are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "chainId": 56,
+      "contractName": "BGeoToken",
+      "files": ["BGeoToken.sol"]
+    }
+  ],
+  "test": "test/BEGO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bad-signers",
+    "label": "mint() reverts with bad-signers: no BEGO minted, the swap has nothing to sell and reverts too, the pair keeps its 12.04 WBNB"
+  },
+  "fix": {
+    "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+    "file": "BGeoToken.sol",
+    "line": 1234,
+    "title": "Fix: an empty signer set is not authorized",
+    "text": "isSigners() now returns _signers.length > 0 instead of true. With three empty arrays the recovery loop still runs zero times, so _signers is empty and isSigners([]) returns false. The require(isSigners(_signers), \"bad-signers\") in the isSigned modifier fails and mint() reverts before its body runs."
+  },
+  "story": [
+    {
+      "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "file": "BGeoToken.sol",
+      "line": 1253,
+      "title": "Same attack: mint 1e30 BEGO with empty signature arrays",
+      "text": "The attacker calls mint(1e30, 't', attacker, [], [], []) exactly as in the vulnerable run. mint() is still external and still guarded only by the isSigned modifier."
+    },
+    {
+      "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "file": "BGeoToken.sol",
+      "line": 1217,
+      "title": "The length check still passes",
+      "text": "checkSignParams is unchanged: the three arrays all have length 0, so (0 == 0) && (0 == 0) is true and the modifier continues."
+    },
+    {
+      "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "file": "BGeoToken.sol",
+      "line": 1220,
+      "title": "No signature is recovered",
+      "text": "The ecrecover loop is bounded by _r.length = 0 and does not run. The recovered _signers array is empty, as before."
+    },
+    {
+      "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "file": "BGeoToken.sol",
+      "line": 1234,
+      "title": "Fix: isSigners([]) now returns false",
+      "text": "The loop over the empty array finds nothing to reject, but the function no longer defaults to true: it returns _signers.length > 0, which is false. At least one registered signer must have signed."
+    },
+    {
+      "contract": "0xc342774492b54ce5f8ac662113ed702fc1b34972",
+      "file": "BGeoToken.sol",
+      "line": 1224,
+      "occurrence": 2,
+      "title": "mint() reverts with bad-signers",
+      "text": "require(isSigners(_signers), \"bad-signers\") fails, so the call reverts before _mint runs. The attacker holds 0 BEGO; the swap that follows has nothing to sell and reverts as well, so the BEGO/WBNB pair keeps its 12.04 WBNB."
+    }
+  ]
+}

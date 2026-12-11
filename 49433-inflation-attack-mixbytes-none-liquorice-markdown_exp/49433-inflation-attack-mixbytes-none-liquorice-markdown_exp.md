@@ -85,6 +85,90 @@ The victim pays 293 DAI and receives 1 wei of shares. The attacker, who left abo
 
 Mint and burn shares against `totalSupply + VIRTUAL` and `totalDeposits + VIRTUAL`. The report's suggested virtual amount is 1000 wei. This run's control uses that offset.
 
+## Fix
+
+**Price every share mint, burn and redemption against a virtual offset of at least 1000 wei.**
+`supply`, `withdraw` and `withdrawAll` always use `totalSupply + virtualShares` and
+`totalDeposits + virtualShares`, and the constructor floors `virtualShares` at 1000 wei, so the
+raw `amount * totalSupply / totalDeposits` branch is gone. Storage layout and the external
+interface are unchanged; the Exploit still deploys the pool with `virtualShares = 0`.
+
+```diff
+     constructor(Dai _dai, uint256 _virtualShares) {
+         dai = _dai;
+-        virtualShares = _virtualShares;
++        virtualShares = _virtualShares < 1000 ? 1000 : _virtualShares; // FIX: offset is never below 1000 wei
+     }
+ 
+     function supply(uint256 amount) external returns (uint256 shares) {
+         require(dai.transferFrom(msg.sender, address(this), amount), "pull");
+         if (totalSupply == 0) {
+             shares = amount;
+-        } else if (virtualShares == 0) {
+-            // @> VULN: shares round down against totalDeposits / totalSupply with no virtual offset
+-            shares = amount * totalSupply / totalDeposits;
+         } else {
++            // FIX: every mint prices shares against the virtual offset, never the raw ratio
+             shares = amount * (totalSupply + virtualShares) / (totalDeposits + virtualShares);
+         }
+ 
+     function withdraw(uint256 amount) external returns (uint256 shares) {
+         uint256 supplyCache = totalSupply;
+         uint256 depositsCache = totalDeposits;
+-        if (virtualShares == 0) {
+-            shares = (amount * supplyCache + depositsCache - 1) / depositsCache;
+-        } else {
+-            shares = (amount * (supplyCache + virtualShares) + depositsCache + virtualShares - 1)
+-                / (depositsCache + virtualShares);
+-        }
++        // FIX: burns use the same virtual offset (rounded up)
++        shares = (amount * (supplyCache + virtualShares) + depositsCache + virtualShares - 1)
++            / (depositsCache + virtualShares);
+ 
+     function withdrawAll() external returns (uint256 assets) {
+         uint256 shares = balanceOf[msg.sender];
+-        assets = shares * totalDeposits / totalSupply;
++        assets = shares * (totalDeposits + virtualShares) / (totalSupply + virtualShares); // FIX: same offset
+```
+
+**Why it stops the exploit.** The attack needs the 1 wei that `borrow()` adds to set the price
+of a lone share, so each round can double it. With 1000 virtual shares and 1000 virtual wei
+behind every conversion, that wei barely moves the price: the first round's `supply(3)` mints 2
+shares instead of 1, and after the same 67 rounds `totalDeposits` is again
+147573952589676412929 wei but the attacker holds 146150815107427336184 shares, about 1.01 wei
+each. The victim's 293 DAI mints 290174438476562500001 shares instead of 1. The attacker's
+`withdrawAll` returns 147573952589676412919 wei, 10 wei less than it put in, so the PoC's
+`profit = balance - start` underflows (Panic 0x11) and the run is rolled back: the victim keeps
+its 293 DAI.
+
+**Provenance.** MixBytes recommends virtual shares with the OpenZeppelin ERC4626 formula and
+1000 wei. The report marks the finding fixed in Liquorice commit `14b837f`, but the
+`Liquorice-HQ/contracts` repository is not public, so the shipped code could not be checked. The
+patch applies the recommendation: it removes the raw-ratio branches, applies the same offset in
+`withdrawAll` as OpenZeppelin does in every conversion (the PoC's own virtual-share control leaves
+`withdrawAll` raw), and floors the offset in the constructor so a deployment cannot switch it
+off with 0.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol](patch/src/test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol);
+[test/49433-inflation-attack-mixbytes-none-liquorice-markdown_patch.sol](test/49433-inflation-attack-mixbytes-none-liquorice-markdown_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_inflated_rate_takes_72_ether_from_victim` (control, original code) | PASS: rate 147573952589676412929, victim minted 1 share, attacker profit 72713023705161793535 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with Panic(0x11); victim keeps 293 DAI, attacker keeps 300 DAI, pool empty |
+| `test_patched_sameRoundsGiveVictimFairShares` (same rounds, no PoC asserts) | PASS: attacker holds 146150815107427336184 shares, victim 290174438476562500001, attacker ends at 299999999999999999990 wei |
+| `test_patched_supplyAndWithdrawStillWork` (pool still works) | PASS: supply, interest via `borrow`, partial `withdraw` and `withdrawAll` pay the expected amounts within 1000 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the victim's `supply`, which now
+mints about 290 shares.
+
 ## How to reproduce
 
 ```bash

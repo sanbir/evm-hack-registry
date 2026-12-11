@@ -84,6 +84,71 @@ flowchart TD
 
 Complete theft of all non-EVM-bound refund inventory at gas cost only. Legitimate users on Bitcoin and similar chains permanently lose those funds.
 
+## Fix
+
+**Stop defaulting the refund receiver to the caller.** `claimRefund()` declares `receiver`
+with no default, so it is set only when the stored wallet is a 20-byte EVM address, and the
+tokens go to the authorized `msg.sender` (the receiver itself or a refund bot). The
+authorization check, the storage layout and the external interface are unchanged. This is the
+fix DODO shipped for this finding
+([omni-chain-contracts PR 24, commit 928d1e4](https://github.com/Skyewwww/omni-chain-contracts/pull/24/commits/928d1e4f0b28429db9f0d5a2ab162fa1376dc328)).
+
+```diff
+         RefundInfo storage refundInfo = refundInfos[externalId];
+         require(refundInfo.amount > 0, "no refund");
+ 
+-        address receiver = msg.sender; // Default to caller
++        address receiver; // FIX: no default to the caller; a non-EVM wallet leaves it address(0)
+         if (refundInfo.walletAddress.length == 20) {
+             receiver = address(uint160(bytes20(refundInfo.walletAddress)));
+         }
+         // FIX: for non-EVM wallets require bots[msg.sender] only; never set receiver = msg.sender
+-        require(bots[msg.sender] || msg.sender == receiver, "INVALID_CALLER"); // @> VULN: when walletAddress.length != 20, receiver stays msg.sender so the check is always true — any caller steals non-EVM refunds
++        require(bots[msg.sender] || msg.sender == receiver, "INVALID_CALLER"); // non-EVM wallet: only a bot passes
+ 
+         address token = refundInfo.token;
+         uint256 amount = refundInfo.amount;
+         delete refundInfos[externalId];
+-        require(MockERC20(token).transfer(receiver, amount), "xfer");
++        require(MockERC20(token).transfer(msg.sender, amount), "xfer"); // FIX: pay the authorized caller (the receiver or a bot)
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `msg.sender == receiver` being trivially
+true when the wallet is not 20 bytes. With no default, the 42-byte Bitcoin wallet leaves
+`receiver` at `address(0)`; the Exploit is neither a bot nor `address(0)`, so `claimRefund`
+reverts with `INVALID_CALLER` before the record is deleted. The gateway keeps all 10,000
+TOKEN.Z and the refund record stays for the bots to deliver. Paying `msg.sender` instead of
+`receiver` keeps the bot path working: without it a bot's claim of a non-EVM refund would send
+the tokens to `address(0)`.
+
+**Provenance.** Sherlock's judging thread for this issue states the team fixed it in
+omni-chain-contracts PR 24. That PR was closed rather than merged through GitHub, but its single
+commit 928d1e4 is in the repository's `master` history. The patch takes the commit's
+`claimRefund` change; its other edits (checking that the refund exists first, caching token and
+amount before the `delete`, the event arguments) already match this reduction or have no
+counterpart in it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol](patch/src/test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol);
+[test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu_patch.sol](test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_nonEvmRefundStolen` (control, original code) | PASS: the Exploit takes the 10,000 TOKEN.Z Bitcoin refund, gateway balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `INVALID_CALLER`; gateway keeps 10,000 TOKEN.Z, refund record kept, another stranger is rejected too |
+| `test_patched_botClaimsNonEvmRefund` (bot path) | PASS: a refund bot claims a Bitcoin-bound refund and receives the 100 tokens; record deleted |
+| `test_patched_evmUserClaimsOwnRefund` (EVM path) | PASS: a stranger is rejected, the owner of the 20-byte wallet claims and receives 100 tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gateway. "Go to the fix" stops on the authorization check that
+now reverts.
+
 ## Sources
 
 - [AuditVault finding #58582](https://github.com/Auditware/AuditVault/blob/main/findings/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.md)

@@ -146,6 +146,75 @@ record the **delta** — `thisBalance - lastCheckpointedBalance[token]` — as n
 revenue, then update `lastCheckpointedBalance[token] = thisBalance` after each
 checkpoint.
 
+## Fix
+
+**Record only the revenue that is not already accounted for.** `RevenueHandler` gets one new
+mapping, `accountedRevenue[token]`: the revenue already recorded in `epochRevenues` and not yet
+paid out. `checkpoint()` records only `thisBalance - accountedRevenue[token]` as the epoch's new
+revenue and adds it to `accountedRevenue`. The mapping is appended after the last state
+variable. No other function and no part of the interface changes.
+
+```diff
+     mapping(uint256 => mapping(address => uint256)) public epochRevenues;
+-
++    mapping(address => uint256) public accountedRevenue; // FIX: revenue recorded in epochRevenues, not yet paid out
+     constructor(address _token) {
+     ...
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
+-
+-            // @> VULN: `thisBalance` includes previously-checkpointed, still-unclaimed
+-            //          revenue — re-adding it here double(triple, ...)-counts it.
++            uint256 amountReceived = thisBalance - accountedRevenue[token]; // FIX: only what is not recorded yet
++            accountedRevenue[token] += amountReceived;
++            // FIX: unclaimed revenue from earlier epochs is already in accountedRevenue,
++            //      so only revenue that arrived since the last checkpoint is added here.
+             epochRevenues[currentEpoch][token] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance[token]; lastCheckpointedBalance[token] = thisBalance;
++            // (A claim() that pays X out must also do accountedRevenue[token] -= X.)
+         }
+```
+
+**Why it stops the exploit.** The insolvency comes from the second checkpoint: the 1000 token
+that are still unclaimed get recorded as epoch-2 revenue too. With the fix, the first checkpoint
+records 1000 and sets `accountedRevenue` to 1000. The second checkpoint computes
+`1000 - 1000 = 0`, so epoch 2 records 0 and claimable stays at 1000, which is the handler's real
+balance. `run()` requires claimable to have doubled to 2000, so it reverts with
+`harm not demonstrated: claimable should double with no new revenue`.
+
+**Provenance.** Derived. Django's Immunefi Boost report
+([30651](https://reports.immunefi.com/alchemix/30651-sc-critical-insolvency-in-revenuehandlersol-because-unclaim...),
+listed in AuditVault as 38111) gives no mitigation and no fix status. A duplicate report on the
+same line ([31263](https://reports.immunefi.com/alchemix/31263-sc-critical-revenuehandlercheckpoint-counts-unclaimed-rewar...))
+only suggests recording the revenue received instead of the whole balance. `RevenueHandler.sol`
+in [alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/RevenueHandler.sol)
+has not changed since April 2024 and still sets `amountReceived = thisBalance`, so no shipped
+fix was found. The patch follows the Remediation above with one change. The Remediation, like
+the PoC's `RevenueHandlerFixed`, stores the last checkpointed *balance*. In the real contract
+`claim()` lowers that balance, and the next `thisBalance - lastCheckpointedBalance` would then
+underflow and revert. The patch instead tracks the revenue still owed. The PoC's reduction has
+no `claim()`; in the real contract `claim()` would subtract what it pays out from
+`accountedRevenue`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol](patch/src/test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol);
+[test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is_patch.sol](test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claimableExceedsBalance` (control, original code) | PASS: claimable 2000 token against a real balance of 1000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts; after the same two checkpoints, epoch 2 records 0 and claimable is 1000 = the balance |
+| `test_patched_newRevenueCountedOnce` (functionality) | PASS: deposits of 1000, 500 and 1 are each recorded once, in the epoch they arrive; an empty epoch records 0; claimable 1501 = balance |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed handler. "Go to the fix" stops on the second checkpoint, where the
+unclaimed 1000 now counts as 0 new revenue.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require provideLiquidity's FLUID to come from the locker's available (unstaked) balance",
+  "summary": "provideLiquidity now reverts with INSUFFICIENT_AVAILABLE_BALANCE when `supAmount` exceeds `getAvailableBalance()`, as Superfluid shipped in fluid#26. Staked FLUID can no longer be moved into an LP position, so it cannot leave the locker while `_stakedBalance` still counts it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superfluid-finance/fluid/pull/26",
+    "note": "The audit's mitigation (validate supAmount against getAvailableBalance()) and the protocol's fix (fluid PR #26, merge commit ff8a4f5) agree. Superfluid inserted the check after the pump and before reading the paired-asset balance; the PoC's reduced provideLiquidity has no pump and already marked the spot with a FIX comment two lines later, so the same `if (getAvailableBalance() < supAmount) revert INSUFFICIENT_AVAILABLE_BALANCE();` replaces those two comment lines (line numbers unchanged). The order relative to the ETH wrap does not matter: the check runs before any FLUID leaves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58281-h-1-staked-tokens-inside-fluidlocker-can-be-withdrawn-withou.sol",
+      "patched": "patch/src/test/58281-h-1-staked-tokens-inside-fluidlocker-can-be-withdrawn-withou.sol"
+    }
+  ],
+  "test": "test/58281-h-1-staked-tokens-inside-fluidlocker-can-be-withdrawn-withou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_AVAILABLE_BALANCE()",
+    "label": "Reverts with INSUFFICIENT_AVAILABLE_BALANCE: the stake is rolled back, the owner gets 0 FLUID and no phantom stake is left"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 219,
+    "title": "Fix: staked FLUID cannot be used for liquidity",
+    "text": "provideLiquidity now checks `getAvailableBalance()` (locker balance minus `_stakedBalance`) before the position manager may pull any FLUID. All 100 FLUID were just staked, so the available balance is 0 < 100 and the call reverts with INSUFFICIENT_AVAILABLE_BALANCE. The revert unwinds the whole attack, including the stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 325,
+      "title": "Same setup: 100 FLUID available",
+      "text": "run() mints 100 FLUID into the locker. Nothing is staked yet, so getAvailableBalance() is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 331,
+      "title": "Owner starts the same attack",
+      "text": "attack() is called exactly as before: stake everything, LP the staked tokens, withdraw tax-free."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 193,
+      "title": "All 100 FLUID are staked (unchanged)",
+      "text": "stake(100) passes its own available-balance check and sets _stakedBalance to 100. The available balance is now 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 293,
+      "title": "provideLiquidity with the staked tokens",
+      "text": "The owner asks the locker to open an LP position with the same 100 FLUID it just staked."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 219,
+      "title": "Fix: available balance is 0, the call reverts",
+      "text": "getAvailableBalance() is 0 < 100, so provideLiquidity reverts with INSUFFICIENT_AVAILABLE_BALANCE before the position manager pulls any FLUID. The whole run reverts: no stake, no position, and the owner gets 0 FLUID."
+    }
+  ]
+}

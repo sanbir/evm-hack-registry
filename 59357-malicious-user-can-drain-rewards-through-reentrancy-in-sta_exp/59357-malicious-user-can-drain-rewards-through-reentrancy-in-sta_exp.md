@@ -84,6 +84,77 @@ Finalize `lastUpdatedTimestamp` **before** any external call, so a reentrant `st
 
 Equivalently, add OpenZeppelin's `nonReentrant` modifier to `stake()` and `unstake()` (and mirror the fix in the ERC20/ERC777 staking path). Reordering the state write is preferred as defense-in-depth even with a guard in place.
 
+## Fix
+
+**Put a reentrancy guard on stake().** `stake()` gets a `nonReentrant` modifier: an inlined copy
+of OpenZeppelin 5's `ReentrancyGuard` (same `ReentrancyGuardReentrantCall()` error, same 1/2
+status values) whose status slot is appended after `stakers`, so the existing storage layout and
+the external interface are unchanged. This is the fix Zero shipped
+([zModules commit 0a9a94b](https://github.com/zer0-os/zModules/commit/0a9a94bb49ec54fce5e6bd8859be3f981fbbac4a),
+"ZS-1 remove reentrancy for stake() and unstake() on both contracts").
+
+```diff
+-    function stake(uint256 amount) external {
++    function stake(uint256 amount) external nonReentrant {
+         Staker storage staker = stakers[msg.sender];
+ 
+         staker.owedRewards += _checkRewards(staker); // @> accrue against the not-yet-updated timestamp
+```
+
+```diff
+         rewardToken.transfer(msg.sender, amount);
+     }
+ 
++    // FIX: OpenZeppelin ReentrancyGuard (v5) on stake(), as Zero shipped in zModules 0a9a94b.
++    error ReentrancyGuardReentrantCall();
++    uint256 private constant NOT_ENTERED = 1;
++    uint256 private constant ENTERED = 2;
++    uint256 private _status; // new slot appended after `stakers`: existing layout unchanged
++
++    modifier nonReentrant() {
++        if (_status == ENTERED) revert ReentrancyGuardReentrantCall(); // FIX: a re-entered stake() reverts
++        _status = ENTERED;
++        _;
++        _status = NOT_ENTERED;
++    }
++
+```
+
+**Why it stops the exploit.** The theft needs `stake(0)` to run again from inside
+`onERC721Received`, while the outer `stake(0)` has not yet written `lastUpdatedTimestamp`. With the
+guard, the outer call holds the status at `ENTERED` across `_safeMint`, so the first re-entered
+`stake(0)` reverts with `ReentrancyGuardReentrantCall()` before `_checkRewards` runs. The revert
+unwinds the callback, the mint and the outer stake, so the PoC's `run()` reverts as a whole and the
+pool keeps all 1,000,000 RWD. Replaying the same calls step by step, the attacker's `owedRewards`
+stays 0 after the blocked cascade and a later `claim()` pays the fair 1,000 RWD instead of 5,000.
+
+**Provenance.** Quantstamp recommended either a reentrancy guard on `stake()` and `unstake()` or
+writing `lastUpdatedTimestamp` before any external call; the Remediation section above shows the
+second option, but Zero shipped the first: `StakingBase` now inherits OpenZeppelin 5.0.2
+`ReentrancyGuard`, and `stake()`/`unstake()` of both `StakingERC20` and `StakingERC721` are
+`nonReentrant`. The PoC's `StakingERC721` has no `unstake()` and no OpenZeppelin dependency, so
+the patch inlines the same guard and applies it to `stake()` only. The PoC's
+`StakingERC721Fixed` (the timestamp-reorder variant used by the control test) is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol](patch/src/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol);
+[test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta_patch.sol](test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta_patch.sol)
+runs the same `Exploit` and `MaliciousStaker` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reentrancy_inflatesRewards` (control, original code) | PASS: fair 1,000 RWD, claimed 5,000 RWD, 4,000 RWD stolen |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` and `exploitStake()` revert with `ReentrancyGuardReentrantCall()`; pool keeps 1,000,000 RWD, `owedRewards` 0, later claim pays the fair 1,000 RWD |
+| `test_patched_honestStakeAndClaimWork` (functionality) | PASS: an EOA stakes twice and claims exactly 1,300 RWD; a non-reentering contract receiver stakes twice and claims 1,000 RWD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed staking contract. "Go to the fix" stops on the guard check that
+reverts the re-entered `stake(0)`.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/59357-malicious-user-can-drain-rewards-through-reentrancy-in-staki.md

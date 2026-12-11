@@ -1,0 +1,47 @@
+--- a/test/49177-in-updateatoken-and-updatevariabledebttoken-of-the-lendingpo.sol
++++ b/test/49177-in-updateatoken-and-updatevariabledebttoken-of-the-lendingpo.sol
+@@ -50,6 +50,7 @@
+ 
+     struct UpdateATokenInput {
+         address asset;
++        uint256 reserveType; // FIX: the update input names the reserve (as the real UpdateATokenInput does)
+         address incentivesController;
+         uint8 decimals;
+         string name;
+@@ -63,15 +64,19 @@
+     }
+ 
+     function updateAToken(UpdateATokenInput memory input) external returns (uint256 applied) {
+-        bytes memory encodedCall = abi.encodeWithSelector(
+-            IInitializableAToken.initialize.selector,
+-            cachedPool,
+-            input.asset,
+-            input.incentivesController,
+-            input.decimals,
+-            input.name,
+-            input.symbol,
+-            input.params
++        // FIX: abi.encodeCall type-checks the arguments against initialize, and reserveType is passed after decimals
++        bytes memory encodedCall = abi.encodeCall(
++            IInitializableAToken.initialize,
++            (
++                cachedPool,
++                input.asset,
++                input.incentivesController,
++                input.decimals,
++                input.reserveType,
++                input.name,
++                input.symbol,
++                input.params
++            )
+         );
+         applied = aToken.applyUpdate(encodedCall);
+     }
+@@ -119,6 +124,7 @@
+     function run() external {
+         LendingPoolConfigurator.UpdateATokenInput memory input = LendingPoolConfigurator.UpdateATokenInput({
+             asset: address(0xA11CE),
++            reserveType: 1, // the reserve the deposit is on: the patched input struct requires it
+             incentivesController: address(0xB0B),
+             decimals: 18,
+             name: "aWETH",

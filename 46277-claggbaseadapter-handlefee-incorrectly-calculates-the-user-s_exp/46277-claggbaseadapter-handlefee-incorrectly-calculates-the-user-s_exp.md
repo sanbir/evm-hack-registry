@@ -66,6 +66,59 @@ flowchart TD
 
 The depositor cannot take the last 10 tokens of a position that has already paid a fee on an earlier profitable withdraw. The adapter balance stays 10, the user balance stays 109, and the fee sink has the 1 token from the first withdraw only.
 
+## Fix
+
+**Treat the whole withdrawal as gain once withdrawn has reached deposited.** The gain line no
+longer computes `deposited - withdrawn`. When `deposited <= withdrawn` the whole `amount` is gain;
+otherwise the gain is `withdrawn + amount - deposited`. That one line is the only change: the fee
+condition, the storage layout and the interface are as before.
+
+```diff
+         if (fee > 0 && userInfo.withdrawn + amount > userInfo.deposited) {
+-            uint256 gain = amount - (userInfo.deposited - userInfo.withdrawn); // @> VULN: deposited - withdrawn underflows once withdrawn exceeds deposited, so the rest of the position cannot be withdrawn
++            uint256 gain = userInfo.deposited <= userInfo.withdrawn ? amount : userInfo.withdrawn + amount - userInfo.deposited; // FIX: once withdrawn reaches deposited the whole amount is gain; no deposited - withdrawn underflow
+             perfFee = (gain * fee) / 10000;
+         }
+```
+
+**Why it stops the exploit.** The harm is the second withdraw: with `deposited = 100` and
+`withdrawn = 110`, the old line computed `100 - 110` and reverted, locking the last 10 tokens.
+With the fix the first withdraw is unchanged (gain 10, fee 1, the user receives 109), and the
+second withdraw takes the `deposited <= withdrawn` branch: gain 10, fee 1, the user receives 9 and
+the adapter is empty. The PoC's run requires the second withdraw to revert, so on the patched
+adapter it reverts with `second withdraw did not revert` and is rolled back. Replaying the same
+calls as the same depositor, the user ends with 118, the fee sink with 2 and the adapter with 0.
+The fee on the last 10 is 1, not 2: it is charged on this withdrawal's gain, not on the lifetime
+profit of 20 (the finding's second point).
+
+**Provenance.** Clave fixed the finding in commit `46aece01`, which is not in any public getclave
+repository. Cantina's fix review in the
+[report](https://cdn.cantina.xyz/reports/cantina_clave_december2024.pdf) describes the shipped
+calculation: no profit when `withdrawn + amount <= deposited`, the whole amount when
+`deposited <= withdrawn`, otherwise `withdrawn + amount - deposited`. The patch implements those
+three cases in this model's `withdraw`. The existing fee condition already handles the first case,
+so only the gain line changes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s.sol](patch/src/test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s.sol);
+[test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s_patch.sol](test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_withdraw_reverts_and_locks_10` (control, original code) | PASS: second withdraw reverts, 10 stuck in the adapter, user holds 109 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `second withdraw did not revert`; the replayed calls leave the adapter at 0, the user at 118, the fee sink at 2 |
+| `test_patched_feeChargedOnlyOnGain` (functionality) | PASS: withdraw 60 pays no fee; after 20 of yield, withdraw 50 pays 1 and withdraw 10 pays 1; user 118, sink 2, adapter 0 |
+| `test_patched_noProfitNoFee` (functionality) | PASS: deposit 100, withdraw 100, no fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed adapter. "Go to the fix" stops on the gain line during the second
+withdraw, where the remaining 10 is now counted as gain instead of underflowing.
+
 ## How to reproduce
 
 ```bash

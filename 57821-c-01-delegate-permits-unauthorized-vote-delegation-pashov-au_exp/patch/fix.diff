@@ -1,0 +1,11 @@
+--- a/test/57821-c-01-delegate-permits-unauthorized-vote-delegation-pashov-au.sol
++++ b/test/57821-c-01-delegate-permits-unauthorized-vote-delegation-pashov-au.sol
+@@ -42,7 +42,7 @@
+     }
+ 
+     function delegate(uint256 _from, uint256 _to) public {
+-        // @> VULN: delegate does not require _isApprovedOrOwner(msg.sender, _from)
++        require(ownerOf[_from] == msg.sender, "not owner"); // FIX: only the lock owner may delegate it
+         _delegate(_from, _to);
+     }
+ 

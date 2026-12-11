@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Consume the transient init flag on its first check",
+  "summary": "`Initializable.requireInitializable()` now clears `INIT_SLOT` (`tstore(slot, 0)`) right after it passes. The proxy constructor's own `initializeAccount` uses up the flag, so a second, external `initializeAccount` in the same transaction reverts with `NotInitializable()` before any bootstrap is delegatecalled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x000006B2874cf8a9bbe24fA1C3A32225AE826951#code",
+    "note": "Startale's v1.0.1 StartaleSmartAccount implementation (0x000006B2…6951, deployed 2026-08-07 at block 25,702,358 with factory 0x00000Be7…c15F; the SCS SDK's default since its 2026-08-19 accountVersion change) ships this exact src/lib/Initializable.sol: requireInitializable() loses `view` and clears the flag after the check. The patched file is byte-identical to the v1.0.1 verified file. The rest of the v1.0.0 -> v1.0.1 diff (a new StartaleAccountInitialized event, version strings, formatting) is not part of this fix and is left out. The attack hit counterfactual accounts of the legacy v1.0.0 factory, which stayed callable."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a",
+      "chainId": 1,
+      "contractName": "StartaleSmartAccount",
+      "files": [
+        "src/lib/Initializable.sol"
+      ]
+    }
+  ],
+  "test": "test/Startale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotInitializable()",
+    "label": "Reverts with NotInitializable(): no account is re-initialized, the 32.555561 USDC stays put and the collector gets nothing"
+  },
+  "fix": {
+    "contract": "0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a",
+    "file": "src/lib/Initializable.sol",
+    "line": 28,
+    "title": "Fix: the second init finds the flag already used up",
+    "text": "This is requireInitializable() running for the attacker's second initializeAccount. The proxy constructor's legit init already passed this check and cleared INIT_SLOT with tstore(slot, 0), so tload(INIT_SLOT) now reads 0 and the call reverts with NotInitializable() before the malicious bootstrap is delegatecalled.",
+    "occurrence": 4
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: craft the malicious re-init payload",
+      "text": "attack() builds the second init data exactly as before: an EvilBootstrap address plus a sweep(token, collector) call."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Seed the pre-funded victim balance",
+      "text": "The exploit sends the first victim's 10.1 USDC to the account address the factory predicts, standing in for the victim's own pre-funding."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Factory deploys and legitimately initializes the account",
+      "text": "createAccount() deploys AccountProxy. Its constructor sets INIT_SLOT and runs the victim's legit bootstrap through initializeAccount, as before."
+    },
+    {
+      "contract": "0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a",
+      "file": "src/lib/Initializable.sol",
+      "line": 28,
+      "title": "The legit init consumes the flag",
+      "text": "requireInitializable() runs for the constructor's call (msg.sender is the factory, not the account): the flag is 1, so it passes, and the new tstore(slot, 0) clears INIT_SLOT. The flag no longer outlives the init it was set for.",
+      "occurrence": 1
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The attacker re-inits the account",
+      "text": "Still in the same transaction, the exploit calls initializeAccount(evilInit) on the fresh account, the call that swept 10.1 USDC in the vulnerable run."
+    },
+    {
+      "contract": "0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a",
+      "file": "src/StartaleSmartAccount.sol",
+      "line": 296,
+      "occurrence": 3,
+      "title": "initializeAccount checks the flag for the external caller",
+      "text": "The caller is the exploit, not the account itself, so initializeAccount calls Initializable.requireInitializable() as before."
+    },
+    {
+      "contract": "0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a",
+      "file": "src/lib/Initializable.sol",
+      "line": 28,
+      "title": "Fix: NotInitializable()",
+      "text": "tload(INIT_SLOT) is now 0, so the call reverts with NotInitializable(). The revert unwinds the whole attack: no bootstrap runs, no account stays deployed, and the collector receives nothing.",
+      "occurrence": 4
+    }
+  ]
+}

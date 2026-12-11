@@ -1,0 +1,41 @@
+--- a/test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett.sol
++++ b/test/63976-h-01-anyone-can-finalize-the-sale-early-via-testfinalizesett.sol
+@@ -101,12 +101,12 @@
+         totalAccepted += amount;
+     }
+ 
+-    // ── VERBATIM vulnerable function from the finding (contracts/token_sales/
+-    //    HarTokenSale.sol#L182-L185). External, no owner check, no time check. ──
+-    function testFinalizeSettlement() external { // @> unprotected public finalize: any EOA flips settlementFinalized and permanently freezes purchase()
+-        require(!settlementFinalized, "Settlement: finalized");
+-        _finalizeSettlement();
+-    }
++    // ── FIX: the leftover test hook testFinalizeSettlement() (contracts/token_sales/
++    //    HarTokenSale.sol#L182-L185) is removed, as the audit recommended. ──
++    // FIX: no external function lets an arbitrary caller flip settlementFinalized,
++    //    so nobody can close the sale early and purchase() stays open to buyers.
++    //    The real HarTokenSale settles only via finalizeSettlement() (onlyOwner,
++    //    after saleConfig.settleTime), which keeps using _finalizeSettlement().
+ 
+     function _finalizeSettlement() internal {
+         settlementFinalized = true;
+@@ -234,7 +234,7 @@
+         // --- ATTACK: any unprivileged EOA finalizes the settlement early ---
+         // The Exploit contract holds no owner role; this is the permissionless
+         // freeze the finding describes.
+-        sale.testFinalizeSettlement();
++        IHarTokenSaleV1(address(sale)).testFinalizeSettlement();
+         settlementFinalizedFlag = sale.settlementFinalized();
+ 
+         // --- AFTER attack: a fresh buyer (bob) can no longer purchase ---
+@@ -248,3 +248,10 @@
+         sinkMarkerBalance = marker.balanceOf(SINK);
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector, no arguments) as in the vulnerable run; the patched HarTokenSale no
++// longer exposes it.
++interface IHarTokenSaleV1 {
++    function testFinalizeSettlement() external;
++}

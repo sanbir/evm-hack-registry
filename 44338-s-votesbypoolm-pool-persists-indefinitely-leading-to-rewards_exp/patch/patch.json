@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Vote with live escrow power and count each pool's votes only for the epoch they are cast in",
+  "summary": "`vote()` now records `escrow.getVotesByTokenId` (0 once the lock has expired) instead of the locked amount, and `s_votesByPool[pool]` is tagged with the epoch it was cast in: `notifyReward` pays it only during that epoch. An expired lock can no longer cast weight, and a weight cast before expiry lapses at the epoch boundary instead of paying the gauge forever.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#4-s_votesbypoolm_pool-persists-indefinitely-leading-to-rewards-allocation-after-lock-expiry",
+    "note": "MixBytes recommended tracking votes per epoch and marks the finding Fixed in commit 39fba4b on EYWA's private GitLab (not publicly readable). EYWA's EscrowVoteManagerV1 documentation (https://docs.eywa.fi/developer-documentation/guide-for-developers/technical-documentation-for-eywa-dao-smart-contracts/escrowvotemanagerv1) shows the shipped design: s_votesByEpochAndPool keyed by epoch start, with votes recast through vote/poke. The patch models that design in the PoC's reduced manager with an appended per-pool epoch tag and a 1-week epoch; it pays the current epoch's votes (the real contract pays the previous epoch's) and leaves reset() unchanged, since a lapsed weight no longer needs clearing. vote() also reads live power, as the audited contract's _vote already did (the PoC's reduction read the locked amount)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44338-s-votesbypoolm-pool-persists-indefinitely-leading-to-rewards.sol",
+      "patched": "patch/src/test/44338-s-votesbypoolm-pool-persists-indefinitely-leading-to-rewards.sol"
+    }
+  ],
+  "test": "test/44338-s-votesbypoolm-pool-persists-indefinitely-leading-to-rewards_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroEntry",
+    "maxProfitWei": "0",
+    "label": "Reverts with ZeroEntry: the expired lock has 0 live votes, so no weight is stored and the gauge receives 0 reward"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 56,
+    "title": "Fix: the vote reads the lock's live power, which is 0",
+    "text": "vote() now takes the weight from escrow.getVotesByTokenId instead of the locked amount. The lock's end (0) is already behind the block timestamp, so its live power is 0 and the next line reverts ZeroEntry. No weight is written to s_votesByPool, so notifyReward has nothing stale to pay. A weight cast while a lock was live is tagged with its epoch and stops counting when the epoch ends."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same run: a lock of 1000 that has already expired",
+      "text": "run() starts as before. lockEnd is 0, so at this block the lock carries no voting power."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Live votes are 0",
+      "text": "getVotesByTokenId returns 0 once block.timestamp >= lockEnd, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The expired lock tries to vote for the gauge",
+      "text": "In the vulnerable run this stored the locked 1000 as the gauge's weight."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 56,
+      "title": "Fix: the weight is the live power, 0",
+      "text": "vote() reads escrow.getVotesByTokenId(1) instead of escrow.locked(1). The expired lock has no power to cast."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 57,
+      "title": "ZeroEntry: nothing is stored, nothing is paid",
+      "text": "The zero-power vote reverts and unwinds the run: s_votesByPool for the gauge stays 0, the 1000 reward is never minted or sent, and the gauge receives 0."
+    }
+  ]
+}

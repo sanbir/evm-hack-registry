@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the source-chain collateral behind a pending cross-chain borrow",
+  "summary": "`borrowCrossChain()` now records the amount it sends as a pending cross-chain borrow in `LendStorage`, and `getHypotheticalAccountLiquidityCollateral()` counts pending borrows next to recorded ones. `redeem()` can then release only collateral that is not backing a borrow in flight, so the attacker cannot pull its collateral out before the destination chain pays the borrow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/909",
+    "note": "The report's mitigation is to add a flag in lendStorage that locks collateral when a cross-chain borrow is initiated. The sponsor marked the issue Will Fix and linked commit tenfinance/Lend-V2@54e2e97, but that repository is private (the commit returns 404), so the shipped code could not be inspected. The patch implements the recommended lock in LendStorage as a pending-borrow amount that the liquidity check counts, which locks exactly the collateral backing the in-flight borrow instead of the whole market. The PoC's model has no settlement message back to the source chain; in the protocol the pending amount would be cleared when the borrow is recorded there."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58390-lend-borrower-can-redeem-collateral-immediately-after-borrowing.sol",
+      "patched": "patch/src/test/58390-lend-borrower-can-redeem-collateral-immediately-after-borrowing.sol"
+    }
+  ],
+  "test": "test/58390-lend-borrower-can-redeem-collateral-immediately-after-borrowing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient liquidity",
+    "label": "Reverts with Insufficient liquidity: the full redeem is refused while the 75e18 borrow is pending, nothing is borrowed and the Chain B pool keeps its 1000e18 USD"
+  },
+  "fix": {
+    "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+    "line": 392,
+    "title": "Fix: the borrow in flight locks the collateral",
+    "text": "Before sending the LayerZero message, borrowCrossChain() records the 75e18 as a pending cross-chain borrow of the attacker against its source-chain lToken. The liquidity check now counts it as debt until the borrow settles, so the 100e18 of collateral (75e18 of borrowing power) is fully committed and redeem() cannot release it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 547,
+      "title": "Same attack: supply 100e18 collateral",
+      "text": "run() starts exactly as before: the attacker supplies 100e18 on Chain A, worth 75e18 of borrowing power at the 0.75 collateral factor."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 389,
+      "title": "Collateral snapshot (unchanged)",
+      "text": "borrowCrossChain() reads the current collateral, 75e18, to send in the message, as before."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 392,
+      "title": "Fix: the pending borrow is recorded",
+      "text": "New line: the 75e18 being borrowed is recorded in LendStorage as pending against the attacker's collateral. Until it settles, the liquidity check treats it as debt."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 396,
+      "title": "The borrow message is still sent",
+      "text": "The cross-chain borrow request goes out unchanged; an honest borrower's borrow still pays out on Chain B."
+    },
+    {
+      "contract": "exploit",
+      "line": 557,
+      "title": "Redeeming the collateral reverts",
+      "text": "The attacker tries to redeem all 100e18. redeem()'s liquidity check now sees 0 collateral left against the 75e18 pending borrow and reverts with Insufficient liquidity. The whole run unwinds: the message is never delivered, nothing is borrowed and the Chain B pool keeps its 1000e18."
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Ignore a Fulcrum venue that does not lend the vault's own token",
+  "summary": "yUSDT's `fulcrum` address points at bZx iUSDC, a USDC market, in a USDT vault. `balanceFulcrum()` / `_balanceFulcrum()` now return 0 unless `Fulcrum(fulcrum).loanTokenAddress() == token`, and `supplyFulcrum()` requires it. Donated iUSDC no longer counts as USDT in the share price, and `rebalance()` can no longer burn it into USDC that the vault never counts again.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.halborn.com/blog/post/explained-the-yearn-finance-hack-april-2023",
+    "note": "Halborn's analysis (and DeFiHackLabs' classification, 'Misconfiguration') give the root cause: the immutable yUSDT contract's Fulcrum address was a copy-paste error pointing at the Fulcrum USDC token instead of Fulcrum USDT. No code fix was shipped (the iEarn v1 contracts were legacy and immutable). The configuration fix is fulcrum = iUSDT, but an etched runtime cannot change the stored address, so the code fix is ours: every read of the Fulcrum position and the only Fulcrum deposit check that the venue lends `token`. No storage, constructor or external interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x83f798e925bcd4017eb265844fddabb448f1707d",
+      "chainId": 1,
+      "contractName": "yUSDT",
+      "files": ["yUSDT.sol"]
+    }
+  ],
+  "test": "test/YearnFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient balance",
+    "label": "Reverts with insufficient balance: the donated iUSDC does not move the share price, so the attacker's sized withdrawal exceeds its shares; no yUSDT minted from an empty pool, no Curve Y pool drain"
+  },
+  "fix": {
+    "contract": "0x83f798e925bcd4017eb265844fddabb448f1707d",
+    "file": "yUSDT.sol",
+    "line": 583,
+    "title": "Fix: the iUSDC position is not counted as USDT",
+    "text": "TBD"
+  },
+  "story": []
+}

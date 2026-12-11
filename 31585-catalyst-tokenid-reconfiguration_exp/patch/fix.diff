@@ -1,0 +1,11 @@
+--- a/test/31585-catalyst-tokenid-reconfiguration.sol
++++ b/test/31585-catalyst-tokenid-reconfiguration.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 31585: IPSeed tokenId reconfiguration drain. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public tokenId; mapping(uint256 => uint256) public ethByToken; function configure(uint256 id) external { tokenId = id; } function fund(uint256 amount) external { ethByToken[tokenId] += amount; } function withdraw() external returns (uint256) { uint256 amount = ethByToken[tokenId]; ethByToken[tokenId] = 0; return amount; }
++    uint256 public tokenId; mapping(uint256 => uint256) public ethByToken; function configure(uint256 id) external { require(id != 0, "configure: empty tokenId"); require(tokenId == 0, "configure: tokenId already configured"); tokenId = id; } function fund(uint256 amount) external { ethByToken[tokenId] += amount; } function withdraw() external returns (uint256) { uint256 amount = ethByToken[tokenId]; ethByToken[tokenId] = 0; return amount; }
+ }
+ 
+ contract Exploit {

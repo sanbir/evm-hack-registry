@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only add liquidity with the pool pair's own two tokens",
+  "summary": "`addLiquidityInternal` now requires the two deposit tokens to be the pool LP pair's `token0`/`token1` (in either order). A caller-chosen token can no longer run its `transferFrom` inside the LP-balance measurement, so a nested deposit cannot be counted a second time for the outer caller.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/not-all-tokens-are-good-the-quick-analysis-of-the-paraluni-attack",
+    "note": "BlockSec names the missing check that the pool's reserve tokens equal the passed tokens as a root cause, next to the re-entrant deposit it enables. No code fix from Paraluni was found and it never upgraded the MasterChef proxy (its implementation slot still points at 0xa386f308… on BSC), so the code change is ours: one require plus a private view helper in addLiquidityInternal, which covers depositByAddLiquidity, depositByAddLiquidityETH and depositSingle. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa386f30853a7eb7e6a25ec8389337a5c6973421d",
+      "chainId": 56,
+      "contractName": "MasterChef",
+      "files": ["MasterChef.sol"]
+    }
+  ],
+  "test": "test/Paraluni_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deposit: not the pool tokens",
+    "label": "Reverts with \"deposit: not the pool tokens\": no stake is credited and pool 18 keeps its USDT/BUSD"
+  },
+  "fix": {
+    "contract": "0xa386f30853a7eb7e6a25ec8389337a5c6973421d",
+    "file": "MasterChef.sol",
+    "line": 2528,
+    "title": "Fix: the deposit tokens must be the pool pair's tokens",
+    "text": "Before any approval or `paraRouter.addLiquidity` call, `addLiquidityInternal` checks that the two tokens are pool 18's LP pair `token0`/`token1`. The attacker passes its two EvilTokens, so the check fails and the deposit reverts. The router never calls the malicious `transferFrom`, the nested USDT/BUSD deposit never runs, and no LP delta is credited to anyone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same attack: flash-borrow 10,000 USDT + 10,000 BUSD",
+      "text": "run() flash-borrows 10,000 of each token from the USDT/BUSD Pancake pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The borrowed funds are parked on the EvilToken",
+      "text": "pancakeCall() moves the borrowed USDT/BUSD onto token1 so its transferFrom hook could deposit them during a re-entry."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Deposit into pool 18 with two EvilTokens",
+      "text": "depositByAddLiquidity(18, [token0, token1], [1, 1]). MasterChef pulls 1 unit of each fake token from the attacker (no hook fires here, the caller is MasterChef) and moves on to add liquidity."
+    },
+    {
+      "contract": "0xa386f30853a7eb7e6a25ec8389337a5c6973421d",
+      "file": "MasterChef.sol",
+      "line": 2528,
+      "title": "Fix: EvilTokens are not pool 18's tokens",
+      "text": "Pool 18's LP is the USDT/BUSD pair, and the attacker passed two EvilTokens. The require fails before paraRouter.addLiquidity runs, so the hook never gets control and the deposit reverts. The revert unwinds pancakeCall and the flash swap: no stake, no withdrawal, no profit."
+    }
+  ]
+}

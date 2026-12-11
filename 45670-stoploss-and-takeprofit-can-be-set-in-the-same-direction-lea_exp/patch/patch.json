@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require both the stop and the target on the correct side of the start",
+  "summary": "`createSetup` now joins the two price checks with `&&` instead of `||`, for longs and for shorts. A long must have its stop below the start and its target above it, so stop 15 with target 20 at start 10 is rejected with `Wrong tp or sl price` and no setup can pay the stop side on a rising price.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-08-29-Xyro.md",
+    "note": "Zokyo's Xyro review (29 August 2024) recommends using && instead of || in the createSetup require and marks the finding Resolved, but publishes no fix commit, and Xyro's contracts are not public (GitHub code search for the revert string finds only report mirrors). The patch applies the recommendation to both branches, since the report says the short branch has the same bug. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol",
+      "patched": "patch/src/test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol"
+    }
+  ],
+  "test": "test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Wrong tp or sl price",
+    "label": "Reverts with Wrong tp or sl price: no setup, nothing staked, the attacker gets 0 VOTE"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "title": "Fix: both checks must hold",
+    "text": "accepted is now stopBelow && targetAbove. The target 20 is above the start 10, but the stop 15 is not below it, so accepted is false and the require two lines down reverts with Wrong tp or sl price. The whole run is rolled back: no setup is stored and no stake moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: a long with stop 15 and target 20",
+      "text": "run() starts exactly as before. The start price is 10, and both levels are above it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "The stop is not below the start",
+      "text": "stopBelow compares 10 > 15, which is false: the stop is above the start."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "Fix: the AND is false",
+      "text": "accepted = stopBelow && targetAbove is false as soon as the stop check fails; the target being above the start (10 < 20) no longer rescues the setup."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "The setup is rejected",
+      "text": "require(accepted) reverts with Wrong tp or sl price. The revert unwinds run(): no setup, no stakes, no resolve, and the attacker ends with 0 VOTE instead of the 200 VOTE pot.",
+      "occurrence": 2
+    }
+  ]
+}

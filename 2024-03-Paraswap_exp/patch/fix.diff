@@ -1,0 +1,113 @@
+--- a/src/util/UniswapV3Utils.sol
++++ b/src/util/UniswapV3Utils.sol
+@@ -67,7 +67,58 @@
+         uint256 uniswapV3FactoryAndFF = UNISWAP_V3_FACTORY_AND_FF;
+         uint256 uniswapV3PoolInitCodeHash = UNISWAP_V3_POOL_INIT_CODE_HASH;
+         address permit2Address = PERMIT_2;
++        address poolAddress;
+         bool isPermit2 = data.length == 512;
++
++        // Check if the caller is a UniswapV3Pool deployed by the canonical UniswapV3Factory
++        //solhint-disable-next-line no-inline-assembly
++        assembly {
++            // Pool address
++            poolAddress := caller()
++
++            // Get free memory pointer
++            let ptr := mload(64)
++
++            // We need make sure the caller is a UniswapV3Pool deployed by the canonical UniswapV3Factory
++            // 1. Prepare data for calculating the pool address
++            // Store ff+factory address, Load token0, token1, fee from bytes calldata and store pool init code hash
++
++            // Store 0xff + factory address (right padded)
++            mstore(ptr, uniswapV3FactoryAndFF)
++
++            // Store data offset + 21 bytes (UNISWAP_V3_FACTORY_AND_FF SIZE)
++            let token0Offset := add(ptr, 21)
++
++            // Copy token0, token1, fee to free memory pointer + 21 bytes (UNISWAP_V3_FACTORY_AND_FF SIZE) + 1 byte
++            // (direction)
++            calldatacopy(add(token0Offset, 1), add(data.offset, 65), 95)
++
++            // 2. Calculate the pool address
++            // We can do this by first calling the keccak256 function on the fetched values and then
++            // calculating keccak256(abi.encodePacked(hex'ff', address(factory_address),
++            // keccak256(abi.encode(token0,
++            // token1, fee)), POOL_INIT_CODE_HASH));
++            // The first 20 bytes of the computed address are the pool address
++
++            // Calculate keccak256(abi.encode(address(token0), address(token1), fee))
++            mstore(token0Offset, keccak256(token0Offset, 96))
++            // Store POOL_INIT_CODE_HASH
++            mstore(add(token0Offset, 32), uniswapV3PoolInitCodeHash)
++            // Calculate keccak256(abi.encodePacked(hex'ff', address(factory_address), keccak256(abi.encode(token0,
++            // token1, fee)), POOL_INIT_CODE_HASH));
++            mstore(ptr, keccak256(ptr, 85)) // 21 + 32 + 32
++
++            // Get the first 20 bytes of the computed address
++            let computedAddress := and(mload(ptr), 0xffffffffffffffffffffffffffffffffffffffff)
++
++            // Check if the caller matches the computed address (and revert if not)
++            if xor(poolAddress, computedAddress) {
++                mstore(0, 0x48f5c3ed00000000000000000000000000000000000000000000000000000000) // store the selector
++                    // (error InvalidCaller())
++                revert(0, 4) // revert with error selector
++            }
++        }
++
+         // Check if data length is greater than 160 bytes (1 pool)
+         // We pass multiple pools in data when executing a multi-hop swapExactAmountOut
+         if (data.length > 160 && !isPermit2) {
+@@ -88,51 +139,10 @@
+                 let token
+                 // Amount to send to the pool
+                 let amount
+-                // Pool address
+-                let poolAddress := caller()
+ 
+                 // Get free memory pointer
+                 let ptr := mload(64)
+ 
+-                // We need make sure the caller is a UniswapV3Pool deployed by the canonical UniswapV3Factory
+-                // 1. Prepare data for calculating the pool address
+-                // Store ff+factory address, Load token0, token1, fee from bytes calldata and store pool init code hash
+-
+-                // Store 0xff + factory address (right padded)
+-                mstore(ptr, uniswapV3FactoryAndFF)
+-
+-                // Store data offset + 21 bytes (UNISWAP_V3_FACTORY_AND_FF SIZE)
+-                let token0Offset := add(ptr, 21)
+-
+-                // Copy token0, token1, fee to free memory pointer + 21 bytes (UNISWAP_V3_FACTORY_AND_FF SIZE) + 1 byte
+-                // (direction)
+-                calldatacopy(add(token0Offset, 1), add(data.offset, 65), 95)
+-
+-                // 2. Calculate the pool address
+-                // We can do this by first calling the keccak256 function on the fetched values and then
+-                // calculating keccak256(abi.encodePacked(hex'ff', address(factory_address),
+-                // keccak256(abi.encode(token0,
+-                // token1, fee)), POOL_INIT_CODE_HASH));
+-                // The first 20 bytes of the computed address are the pool address
+-
+-                // Calculate keccak256(abi.encode(address(token0), address(token1), fee))
+-                mstore(token0Offset, keccak256(token0Offset, 96))
+-                // Store POOL_INIT_CODE_HASH
+-                mstore(add(token0Offset, 32), uniswapV3PoolInitCodeHash)
+-                // Calculate keccak256(abi.encodePacked(hex'ff', address(factory_address), keccak256(abi.encode(token0,
+-                // token1, fee)), POOL_INIT_CODE_HASH));
+-                mstore(ptr, keccak256(ptr, 85)) // 21 + 32 + 32
+-
+-                // Get the first 20 bytes of the computed address
+-                let computedAddress := and(mload(ptr), 0xffffffffffffffffffffffffffffffffffffffff)
+-
+-                // Check if the caller matches the computed address (and revert if not)
+-                if xor(poolAddress, computedAddress) {
+-                    mstore(0, 0x48f5c3ed00000000000000000000000000000000000000000000000000000000) // store the selector
+-                        // (error InvalidCaller())
+-                    revert(0, 4) // revert with error selector
+-                }
+-
+                 // If the caller is the computed address, then we can safely assume that the caller is a UniswapV3Pool
+                 // deployed by the canonical UniswapV3Factory
+ 

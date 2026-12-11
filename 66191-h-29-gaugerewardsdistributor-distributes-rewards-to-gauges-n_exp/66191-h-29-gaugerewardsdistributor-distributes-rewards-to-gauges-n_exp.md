@@ -74,6 +74,69 @@ Reward tokens that should have gone entirely to the registered gauge are split w
 
 Skip gauges that are not in `gaugeRewardTokens` for this token, and divide the balance by the eligible count. That is `distributeRewardsFixed`. The stranger then claims 0 and the registered gauge holds 100.
 
+## Fix
+
+**Distribute only to gauges registered for the reward token.** `distributeRewards` skips every
+active gauge whose `gaugeRewardTokens[gauge][token]` flag is false, before the gauge is pushed into
+`activeCycleGauges`, paid or credited. The share is computed over the registered gauges only. That
+is the only change: the storage layout, the interface and `distributeRewardsFixed` are as before.
+
+```diff
+     function distributeRewards() external {
+         address[] memory activeGauges = controller.getActiveGauges();
+         uint256 count;
+-        uint256 each = token.balanceOf(address(this)) / activeGauges.length;
++        uint256 eligible; // FIX: only gauges registered for the token share the balance
+         for (uint256 i = 0; i < activeGauges.length; i++) {
++            if (gaugeRewardTokens[activeGauges[i]][address(token)]) eligible += 1;
++        }
++        uint256 each = token.balanceOf(address(this)) / eligible;
++        for (uint256 i = 0; i < activeGauges.length; i++) {
+             address gauge = activeGauges[i];
+-            activeCycleGauges[address(token)].push(gauge); // @> VULN: no gaugeRewardTokens[gauge][token] check
++            if (!gaugeRewardTokens[gauge][address(token)]) continue; // FIX: skip gauges not registered for the token
++            activeCycleGauges[address(token)].push(gauge);
+             count += 1;
+             if (count >= MAX_ACTIVE_GAUGES) break;
+             token.transfer(gauge, each);
+```
+
+**Why it stops the exploit.** The attack needs the distributor to pay the unregistered gauge the
+attacker staked in. With the fix the loop reaches that gauge first, finds its flag false and moves
+on: no push, no transfer, no `accountReward`. The registered gauge receives all 100 RWA and the
+attacker's `claim` returns 0. The run's check that it diverted 50 RWA (`require(stolen == 50e18)`)
+reverts with `half diverted`, so the sink holds 0 RWA. Replaying the same steps without that check
+gives a 0 claim, 100 RWA on the registered gauge and only the registered gauge in
+`activeCycleGauges`.
+
+**Provenance.** Pashov Audit Group's recommendation for H-29: include a gauge only if
+`gaugeRewardTokens[activeGauges[i]][token]` is set. The patch writes it as an early `continue`,
+which has the same effect as the recommended `if` with fewer changed lines. No Regnum Aurum fix
+commit or fix-review note for this finding was found: the May 2025 report is no longer at the
+linked path in pashov/audits, and no public Regnum Aurum source repository was found. In the real
+contract the collected gauges are paid in a later step. In this reduction the same loop pays them
+and divides by `activeGauges.length`, so the divisor is changed to the registered count as well;
+otherwise the unregistered gauge's share would stay stuck in the distributor.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol](patch/src/test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n.sol);
+[test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol](test/66191-h-29-gaugerewardsdistributor-distributes-rewards-to-gauges-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unregistered_gauge_takes_half` (control, original code) | PASS: attacker claims 50 RWA, registered gauge holds 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `half diverted`; replayed steps: claim 0, registered gauge holds 100 RWA, distributor holds 0 |
+| `test_patched_registeredGaugesShareTheBalance` (functionality) | PASS: 90 RWA split 45/0/45 across two registered gauges and one unregistered; the staker claims 45; after the third gauge registers, the next 90 RWA splits 30/30/30 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed distributor. "Go to the fix" stops on the check that skips the
+unregistered gauge.
+
 ## How to reproduce
 
 ```bash

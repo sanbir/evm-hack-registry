@@ -177,6 +177,86 @@ sequenceDiagram
 4. **Bind `from` to the signer** if a token pull remains. `transferFrom(from, …)` with a caller-supplied `from` is the bug even if the callee is a trusted helper.
 5. **Users revoke allowances to `0x9B58…163e`.** A code fix does not zero approvals already granted. WETH on Polygon has no permit that would expire them.
 
+## Fix
+
+**Bind a module call's transferFrom to the caller.** Before `_executeInternal()` forwards a call
+to a module, it checks whether the call data is a `transferFrom`. If it is, it decodes the
+arguments and requires `from` to equal `_msgSender()` (the caller, or the signer when a relayer
+submits the call through `executeMetaTransaction`). Nothing else changes: same storage layout,
+same external functions, same whitelist. The only other addition is one custom error, declared at
+the end of the contract.
+
+```diff
+         // Ensure the target is a contract
+         if (!module.isContract()) {
+             revert UnsuccessfulExecution();
+         }
+ 
++        // A module call may only spend the allowance of the caller (or of the meta-transaction signer)
++        if (executionInfo.data.length >= 4 && bytes4(executionInfo.data[:4]) == IERC20.transferFrom.selector) {
++            (address from, , ) = abi.decode(executionInfo.data[4:], (address, address, uint256));
++            if (from != _msgSender()) {
++                revert UnauthorizedTransferFrom();
++            }
++        }
++
+         (bool success, ) = module.call{ value: executionInfo.value }(executionInfo.data);
+         if (!success) {
+             revert UnsuccessfulExecution();
+         }
+     }
+@@
+     function _msgSender() internal view override returns (address sender) {
+         sender = EIP712MetaTransaction.msgSender();
+     }
++
++    /// @dev Thrown when a module call would pull tokens from an address other than `_msgSender()`.
++    error UnauthorizedTransferFrom();
+ }
+```
+
+**Why it stops the exploit.** The attack makes the enabler call `WETH.transferFrom(victim,
+attacker, amount)`, which spends the approval the victim gave the enabler. With the fix, the first
+`ExecutionInfo` names victim 1 as `from`, but `_msgSender()` is the attacker's contract. The call
+reverts with `UnauthorizedTransferFrom` before WETH is called, and the revert undoes the whole
+batch. The three victims keep their 2.354604103666610298 WETH and their allowances are not
+touched. WETH is still on `moduleWhitelist`, and a caller can still pull its own tokens through a
+module. What it can no longer do is make the enabler spend another address's approval.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy from the enabler's deployer was
+found. The only public source is the SlowMist alert
+([x.com/SlowMist_Team](https://x.com/SlowMist_Team/status/2102227043979313539)), which reports
+unauthorized spending of token allowances. The patch is ours. It implements remediation item 4
+above (bind `from` to the signer) inside `_executeInternal()`. `_msgSender()` is the same subject
+the contract's own transfer loop already pulls from. Item 1 (remove WETH from `moduleWhitelist`)
+is an admin action rather than a code change, and item 5 (users revoke) is not a code change
+either. The check covers the ERC-20 `transferFrom` selector, which ERC-721 `transferFrom` shares.
+It does not inspect other allowance-spending selectors such as ERC-721/1155 `safeTransferFrom`.
+This contract only handles ERC-20 approvals.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/normal_deployment/GaslessReservoirEnabler.sol](patch/src/contracts/normal_deployment/GaslessReservoirEnabler.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.11, 200 runs) and
+etched over the live enabler at the fork block
+([patch/runtime/](patch/runtime/0x9b58fdadc16e30fba313e044bf9e88689c3f163e.hex)).
+[test/GaslessReservoirEnabler_patch.sol](test/GaslessReservoirEnabler_patch.sol) runs the same
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-GaslessReservoirEnabler_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApprovals` (control, original code) | PASS: attacker takes 2.354604103666610298 WETH; the victims lose the same amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `drain` reverts `UnauthorizedTransferFrom`; attacker 0 WETH, victims still hold 2.354604103666610298 WETH, allowance unchanged |
+| `test_patched_callerCanStillMoveOwnTokens` (functionality) | PASS: a holder pulls its own WETH through the WETH module, and the pull-then-module-call flow still works |
+| `test_patched_metaTransactionPullsOnlyTheSigner` (gasless path) | PASS: a relayed meta-transaction moves the signer's own 0.2 WETH; a validly signed one naming another holder as `from` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed enabler. "Go to the fix" stops on the new `from != _msgSender()`
+check, which reverts on the first victim.
+
 ## How to reproduce
 
 The PoC runs **fully offline** from the committed `anvil_state.json`. No RPC.

@@ -67,3 +67,53 @@ flowchart TD
     D --> E["Liquidation reverts as over-collateralized"]
     E --> F["80 USD leaves the lender pool"]
 ```
+
+## Fix
+
+**Pass the updated stable index first to calcBorrowBalance.** `calcStableBorrowBalance` now calls
+`calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex)`, the order
+`updateLoanBorrowInterests` already uses. That one call is the only change: storage layout and
+interface are as before. This is the fix Folks Finance shipped
+([xchain-contracts commit 919b2ec](https://github.com/Folks-Finance/xchain-contracts/commit/919b2ece3b6ebe05c37bf71189db568a45eba239), PR #220).
+
+```diff
+         if (correctOrder) {
+             return balance.calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex);
+         }
+-        // @> VULN: loanInterestIndex is the old index, so calcBorrowBalance divides the debt by the updated index
+-        return balance.calcBorrowBalance(loanInterestIndex, stableBorrowInterestIndex);
++        // FIX: updated index first, stored index second, as in updateLoanBorrowInterests
++        return balance.calcBorrowBalance(stableBorrowInterestIndex, loanInterestIndex);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the debt being multiplied by old/new
+(1e18/2e18), which shrinks 100 of principal plus a year of 100 percent interest to 50. With the
+fix the multiplier is new/old, so `debtOf` returns 200, the same as `trueDebtOf`. Inside
+`borrow(80)` the check `150 >= 200 + 80` fails and the call reverts with `over`, which rolls back
+`run()`: the borrower receives nothing and the pool keeps its 200 USD. The position now reads as
+underwater, so `liquidate` succeeds instead of reverting with `OverCollateralizedLoan`.
+
+**Provenance.** Folks Finance's commit "fix: stable borrow balance increases" swaps the two index
+arguments in `UserLoanLogic.calcStableBorrowBalance`, which is also what the Immunefi report
+(Boost 34122) recommends. The patch makes the same swap in the PoC's `LoanManager`. The PoC's
+`correctOrder` branch, used by the original control test, is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol](patch/src/test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun.sol);
+[test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun_patch.sol](test/61079-wrong-borrow-balance-calculation-in-the-getloanliquidity-fun_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_shrunk_debt_lets_the_borrower_draw_more` (control, original code) | PASS: debt views as 50 against a true 200, 80 USD drawn, liquidation reverts, collateral stays 150 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `debtOf` returns 200; `run()` reverts with `over`; borrower holds 0 USD, pool keeps 200, principal stays 100; `liquidate` then succeeds |
+| `test_patched_stableDebtAccruesAndBorrowsWithinHeadroom` (functionality) | PASS: with 300 collateral a 200 debt can borrow exactly 100 more and not 1 wei more; a zero-rate loan owes its principal and cannot be liquidated |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LoanManager`. "Go to the fix" stops on the corrected call inside
+`borrow()`, where the debt now reads as 200.

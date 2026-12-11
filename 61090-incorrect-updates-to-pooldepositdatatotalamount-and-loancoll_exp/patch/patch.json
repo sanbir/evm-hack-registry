@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract only the principal from total deposits on repay-with-collateral",
+  "summary": "`updateWithRepayWithCollateral` now does `pool.depositData.totalAmount -= principalPaid` instead of `-= principalPaid - interestPaid`, the fix Folks Finance shipped. The paid interest is no longer added to total deposits a second time, so after the repay the pool books 100 against the 100 tokens it holds and there is no phantom deposit to redeem.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/xchain-contracts/commit/8db6321144dbba3b43e09acbe6a3e40c1b3ea2fe",
+    "note": "Folks Finance fixed this in xchain-contracts PR #196 (commit 8db6321, \"fix: don't increase total deposits by interest in repay with collateral\"): HubPoolLogic.updateWithRepayWithCollateral changed `pool.depositData.totalAmount -= principalPaid - interestPaid;` to `pool.depositData.totalAmount -= principalPaid;`, the same change the finding recommends. The patch applies that line to the PoC's reduced library; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol",
+      "patched": "patch/src/test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol"
+    }
+  ],
+  "test": "test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "totalDeposited not inflated to 160",
+    "label": "Reverts with totalDeposited not inflated to 160: total deposits are 100, equal to the pool's tokens, so there is no double-counted interest to drain and the attacker keeps only its own 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 113,
+    "title": "Fix: only the principal leaves total deposits",
+    "text": "updateWithRepayWithCollateral now subtracts principalPaid (900) from depositData.totalAmount, not principalPaid - interestPaid (840). totalAmount goes from 1000 to 100, the same as the 100 tokens the pool holds with nothing borrowed. The 60 of interest is not added back, so no deposit exists without tokens behind it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 280,
+      "title": "Same attack: deposit 1000 as collateral",
+      "text": "run() starts as before. The attacker deposits 1000 and receives 1000 deposit-shares at a 1:1 index. Pool token balance: 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "Borrow 900 against it",
+      "text": "The attacker borrows 900 against its collateral. Pool token balance drops to 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "title": "Repay 960 with collateral",
+      "text": "After 60 of interest accrues (debt 960), the attacker repays with its own collateral: principalPaid 900, interestPaid 60. 960 deposit-shares are burned; no tokens flow in."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 113,
+      "title": "Fix: only the principal leaves total deposits",
+      "text": "depositData.totalAmount -= principalPaid takes 900 off, so totalAmount is 100, not the 160 the vulnerable line produced. The books match the 100 tokens in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "No inflated deposits to drain",
+      "text": "The run requires totalDeposited to be the inflated 160. It is 100, so require reverts with totalDeposited not inflated to 160 and the whole run is rolled back: the attacker keeps its 1000, gains nothing, and Carol never deposits into a broken pool."
+    }
+  ]
+}

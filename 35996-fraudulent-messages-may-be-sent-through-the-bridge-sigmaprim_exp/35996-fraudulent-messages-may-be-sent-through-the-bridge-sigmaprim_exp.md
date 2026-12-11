@@ -77,6 +77,63 @@ The bridge's 100 is transferred to the caller. No trusted relayer is involved. B
 
 Reject `message.to` values that are not the vault's message handler, and do not allow the bridge to call `SignalService.sendSignal`.
 
+## Fix
+
+**Never let the bridge invoke the signal service.** `processMessage` treats a message whose
+`to` is SignalService as a special address: the message is consumed and `message.to` is not
+called. This is the check Taiko shipped for this finding
+([PR 15577](https://github.com/taikoxyz/taiko-mono/pull/15577)). Nothing else changes: the
+storage layout, the external interface and the withdrawal path are as before.
+
+```diff
+     function processMessage(Message calldata m) external {
+         if (m.to == address(signal)) {
+-            // @> VULN: any caller can make the bridge call SignalService
+-            invoked = m.to;
+-            (bool ok,) = m.to.call(m.data);
+-            require(ok, "call");
++            // FIX: SignalService is a special address the bridge never invokes (Taiko PR 15577).
++            // The message is consumed without calling message.to, so the bridge can never
++            // become msg.sender of sendSignal and store a hash the caller chose.
++            // (invoked stays unset: nothing was called.)
+             return;
+         }
+```
+
+**Why it stops the exploit.** The attack needs the bridge to be `msg.sender` of
+`SignalService.sendSignal(hash)`, so that `signaled[bridge][hash]` becomes true for a withdrawal
+the caller made up. With the fix the spoof message never reaches SignalService. The forged
+withdrawal then fails the signal check with `signal`, `run()` reverts, and the bridge keeps its
+100. The caller receives 0.
+
+**Provenance.** Sigma Prime recommended restricting `message.to` to the contracts the bridge may
+call, and restricting the invoked selector. Taiko's resolution (PR 15577) is that
+`processMessage` handles `message.to` equal to the signal service, address 0, the bridge itself,
+or an address on an owner-managed `addressBanned` list as a special address: the message is
+marked done and the target is not invoked. The patch applies the signal-service part of that
+check. The ban list is a separate admin feature and is left out. This model has no message status
+and no value refund, so the special branch only returns.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol](patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol);
+[test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim_patch.sol](test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_any_caller_credits_100` (control, original code) | PASS: the caller gets 100, `released` 100, the bridge is empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `signal`; replayed outside `run()`, SignalService is not invoked, no hash is stored, the bridge keeps 100 and the attacker has 0 |
+| `test_patched_signaledWithdrawalStillPays` | PASS: a withdrawal the bridge really signaled pays 40 to its owner. Unsignaled messages and other amounts still revert with `signal` |
+| `test_patched_signalServiceTargetIsInert` | PASS: any caller's message to SignalService stores no signal and invokes nothing. `processStrict` still rejects it with `banned` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bridge. "Go to the fix" stops in `processMessage`, where the
+message to SignalService returns without calling it.
+
 ## How to reproduce
 
 ```bash

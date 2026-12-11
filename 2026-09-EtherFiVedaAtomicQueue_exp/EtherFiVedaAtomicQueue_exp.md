@@ -379,6 +379,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only let the solver itself call solve().** `solve()` now reverts with a new
+`AtomicQueue__SolverNotCaller(solver)` error unless `msg.sender == solver`. That is the whole
+change: one custom error and one check. No storage, no other function and no external interface
+changes; `updateAtomicRequest` stays permissionless.
+
+```diff
+     error AtomicQueue__ZeroOfferAmount(address user);
++    error AtomicQueue__SolverNotCaller(address solver);
+ 
+ ...
+         address solver
+     ) external nonReentrant {
++        // `want` is pulled from `solver`, so only the solver itself may start a solve.
++        if (msg.sender != solver) revert AtomicQueue__SolverNotCaller(solver);
++
+         // Save offer asset decimals.
+         uint8 offerDecimals = offer.decimals();
+```
+
+**Why it stops the exploit.** The drain works because the caller picks the address that
+`want.safeTransferFrom(solver, users[i], assetsToUser)` pulls from, and any prior approver of the
+queue can be named. With the check, the address whose allowance is spent must be the one that
+started the solve, so a third party can only spend its own approval. In the PoC the exploit
+contract calls `solve(junk, liquidETH, [exploit], "", 0x69da…47D4)`; the first `solve()` reverts
+with `AtomicQueue__SolverNotCaller(0x69da…47D4)` before the junk transfer, the `finishSolve`
+callback or the `want` pull, and the whole attack transaction reverts. The attacker gets 0
+liquidETH and 0 USDC instead of 14.445541086626480232 liquidETH and 7.047848 USDC, and the eleven
+approvers keep their balances and allowances.
+
+**Provenance.** The cause is the one named in SlowMist's incident analysis
+([@SlowMist_Team](https://x.com/SlowMist_Team/status/2098344499923784048)): `solve()` never checks
+`solver == msg.sender` and has no signature, registration or consent step. The deployed queue
+cannot be paused or upgraded, and no code fix was published, so this code change is ours: it adds
+exactly the check the analysis says is missing. Veda's later `AtomicQueue`
+([Se7en-Seas/boring-vault](https://github.com/Se7en-Seas/boring-vault/blob/main/src/atomic-queue/AtomicQueue.sol))
+instead restricts `solve()` with `requiresAuth`; that needs `Auth`'s owner/authority storage and a
+constructor, so it cannot be placed over this deployment. Veda's own `AtomicSolverV3` always calls
+`queue.solve(..., address(this))`, so legitimate solver contracts already pass the check. The
+Remediation section's other items (requiring `finishSolve` to provision `want`, pause and revoke)
+are not part of this patch.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/modules/atomic-queue/AtomicQueue.sol](patch/src/src/modules/atomic-queue/AtomicQueue.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.21, 200 runs, shanghai)
+and etched over the live queue at the fork block
+([patch/runtime/](patch/runtime/0xd45884b592e316eb816199615a95c182f75dea07.hex)).
+[test/EtherFiVedaAtomicQueue_patch.sol](test/EtherFiVedaAtomicQueue_patch.sol) runs the PoC's own
+`EtherFiVedaAtomicQueueExploit` against both versions, offline from `anvil_state.json`:
+
+```bash
+_shared/run_poc.sh 2026-09-EtherFiVedaAtomicQueue_exp --match-path test/EtherFiVedaAtomicQueue_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovers` (control, original code) | PASS: attacker gains 14.445541086626480232 liquidETH and 7.047848 USDC, exactly what the approvers lose |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `AtomicQueue__SolverNotCaller(0x69da…47D4)`; attacker 0 liquidETH / 0 USDC; approvers keep 153.378863039176156688 liquidETH and 38.387858 USDC; the first victim's allowance is unchanged |
+| `test_patched_solverStillFillsRequests` (functionality) | PASS: a third party naming a solver is refused; a solver contract that calls `solve()` itself fills a 1 liquidETH request at 2,500 USDC, and the user receives 2,500 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed queue. "Go to the fix" jumps to the new `msg.sender != solver` check
+in `solve()`, where the first fill reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

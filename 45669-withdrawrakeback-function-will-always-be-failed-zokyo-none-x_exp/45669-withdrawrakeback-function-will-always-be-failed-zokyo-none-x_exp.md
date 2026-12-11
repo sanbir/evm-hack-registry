@@ -65,6 +65,64 @@ flowchart TD
 
 Every rakeback claim reverts. The 1000 XYRO credited in this run cannot be withdrawn until the interface matches the token.
 
+## Fix
+
+**Declare IERC20Mint.mint without a bool return, matching the Xyro token.** The interface's
+`mint` loses `returns (bool)`, so the treasury's call expects no returndata, which is exactly what
+`XyroToken.mint` returns. `withdrawRakeback`'s code is unchanged (only its comment changes); the
+storage layout and the external interfaces of `Treasury` and `XyroToken` are as before. This is
+the fix Xyro shipped ([xyro-io/smart-contracts PR #26](https://github.com/xyro-io/smart-contracts/pull/26/commits/10ef6ea16b1ef1c182462e11bcdc0eae27c3bec1)).
+
+```diff
+ interface IERC20Mint {
+-    function mint(address to, uint256 value) external returns (bool);
++    function mint(address to, uint256 value) external; // FIX: no bool, matching XyroToken.mint
+ }
+ 
+ contract Treasury {
+     ...
+     function withdrawRakeback(uint256 amount) public {
+         require(earnedRakeback[msg.sender] >= amount, "Amount is greated than earned rakeback");
+         earnedRakeback[msg.sender] -= amount;
+-        IERC20Mint(address(token)).mint(msg.sender, amount); // @> VULN: mint is declared to return bool, XyroToken.mint returns nothing
+-        // FIX: drop `returns (bool)` from IERC20Mint.mint so it matches XyroToken
++        IERC20Mint(address(token)).mint(msg.sender, amount); // FIX: the interface expects no return data, as XyroToken.mint returns none
++        // IERC20Mint.mint no longer declares `returns (bool)`, so no bool is decoded here
+     }
+```
+
+**Why it stops the exploit.** The harm is the claim that cannot be paid: `withdrawRakeback(1000 XYRO)`
+reverted on decoding a bool from the token's empty returndata, so the earner kept 0 XYRO and
+1000 XYRO of `earnedRakeback` stayed stuck. With the fix the call no longer decodes a return value,
+the token mints 1000 XYRO to the earner and the debit stays. The PoC's `run()` requires the claim to
+have reverted, so on the patched code it reverts with `withdraw did not revert` and is rolled back.
+Making the same claim directly (credit 1000 XYRO, then `withdrawRakeback(1000 XYRO)` from the same
+address) leaves the earner with 1000 XYRO and `earnedRakeback` at 0.
+
+**Provenance.** Zokyo recommended either matching the interface to the token or making the token's
+`mint` return a value. Xyro took the first option: commit `10ef6ea` ("Treasury: IERC20Mint interface
+mint() fix", merged in PR #26) removes `returns (bool)` from `IERC20Mint.mint` in `Treasury.sol`.
+The patch applies that one-line change verbatim to the PoC's interface.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol](patch/src/test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol);
+[test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x_patch.sol](test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_reverts_and_rakeback_stays` (control, original code) | PASS: the claim reverts, the earner holds 0 XYRO, `earnedRakeback` stays 1000e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw did not revert`; the same 1000 XYRO claim then mints 1000e18 XYRO and leaves `earnedRakeback` at 0 |
+| `test_patched_partialClaimsAndLimitStillWork` (functionality) | PASS: claims of 400 and 600 mint exactly what is debited, a claim of 601 against 600 remaining and a claim with no earned balance revert with `Amount is greated than earned rakeback` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed treasury. "Go to the fix" stops on the mint call, which no longer expects a bool.
+
 ## How to reproduce
 
 ```bash

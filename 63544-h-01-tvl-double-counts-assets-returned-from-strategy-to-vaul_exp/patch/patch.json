@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the pool's strategy allocation when a strategy returns assets to the vault",
+  "summary": "`receiveFromStrategy` now calls the deposit pool's `decreaseStrategyAllocation` after crediting `claimableAssets`, so returned assets move from `assetsAllocatedToStrategies` to the vault instead of being in both. `getTotalAssetTVL` then reports the true 100e18, not 200e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group (H-01, marked Resolved) recommends decreasing assetsAllocatedToStrategies (and assetStrategyAllocations) of ElytraDepositPoolV1 when receiveFromStrategy is triggered. The fixes-review commit 0722d6f is in ElytraProtocol/contracts, which is not public, so the shipped code could not be checked. The patch applies the recommendation through the pool's existing decreaseStrategyAllocation (callable only by the configured unstaking vault). The PoC's pool has no per-strategy assetStrategyAllocations map, so only assetsAllocatedToStrategies is settled. The PoC's vault had no link to the pool, so it gains an appended depositPool slot and setter (the same pair the file's own ElytraUnstakingVaultV1Fixed control uses), and the Exploit's buggy scenario gets one deployment-wiring line, vaultB.setDepositPool(poolB), mirroring the fixed scenario. Deployment order, addresses and the attack calls are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63544-h-01-tvl-double-counts-assets-returned-from-strategy-to-vaul.sol",
+      "patched": "patch/src/test/63544-h-01-tvl-double-counts-assets-returned-from-strategy-to-vaul.sol"
+    }
+  ],
+  "test": "test/63544-h-01-tvl-double-counts-assets-returned-from-strategy-to-vaul_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy TVL not double-counted",
+    "label": "Reverts with buggy TVL not double-counted: TVL is the true 100e18, so no phantom 100e18 is marked to the sink"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 109,
+    "title": "Fix: the return settles the pool's strategy allocation",
+    "text": "After crediting the 100e18 to claimableAssets, receiveFromStrategy calls the deposit pool's decreaseStrategyAllocation(asset, 100e18). assetsAllocatedToStrategies drops from 100e18 to 0, so the returned tokens are counted once, in the vault, and not again as still allocated to the strategy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "Same run: 100e18 goes out to the strategy",
+      "text": "run() deploys the protocol as before and the pool allocates all 100e18 to the strategy, so assetsAllocatedToStrategies is 100e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "title": "The strategy returns everything to the vault",
+      "text": "The strategy transfers the 100e18 to the unstaking vault and calls receiveFromStrategy, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "title": "The vault credits the returned assets (unchanged)",
+      "text": "claimableAssets[asset] goes to 100e18, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "Fix: the pool's allocation is settled",
+      "text": "decreaseStrategyAllocation lowers assetsAllocatedToStrategies by the same 100e18, to 0. The tokens now sit in one bucket only."
+    },
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "TVL is the true 100e18",
+      "text": "getTotalAssetTVL sums pool balance 0, strategy allocation 0 and vault claimable 100e18: 100e18, equal to the real holdings."
+    },
+    {
+      "contract": "exploit",
+      "line": 316,
+      "title": "The double count never appears",
+      "text": "The run requires the TVL to be the double-counted 200e18. It is 100e18, so require reverts with buggy TVL not double-counted and the whole run is rolled back: no phantom TVL is marked to the sink."
+    }
+  ]
+}

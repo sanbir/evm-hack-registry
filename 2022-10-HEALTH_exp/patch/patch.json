@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reset the burn timer to now so the pool burn runs at most once per interval",
+  "summary": "When a transfer runs the drip burn, `_transfer()` now sets `pairStartTime = block.timestamp` instead of `pairStartTime += jgTime`. Intervals that passed without a transfer are forfeited, so the 0.1% pool burn runs at most once per `jgTime` (15 min) and the 3,637-interval backlog can no longer be burned 1,000 times in one transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1583073442433495040",
+    "note": "No fix commit, patched redeploy or protocol post-mortem for HEALTH was found. BlockSec's alert and SolidityScan's analysis (https://blog.solidityscan.com/?p=35) name the cause, the burn of the pair's HEALTH inside _transfer() that any transfer can trigger; SolidityScan recommends rejecting zero-amount transfers, which would not stop the attack (1-wei self-transfers fire the burn just as well). The drip burn was meant to run once per jgTime, but each burn advanced pairStartTime by only one interval while 3,637 intervals (about 38 days) had passed since it was set, so every transfer burned again. The patch is the write-up's remediation item 2 done with the existing timer: one changed line, no storage, constructor or interface change. The drip burn itself (0.1% of the pair per interval, a design choice of the token) is kept."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x32b166e082993af6598a89397e82e123ca44e74e",
+      "chainId": 56,
+      "contractName": "token",
+      "files": ["token.sol"]
+    }
+  ],
+  "test": "test/HEALTH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts when repaying the flash loan: the sell returns only 38.31 of the 40 WBNB borrowed, the pair keeps its 38.50 WBNB"
+  },
+  "fix": {
+    "contract": "0x32b166e082993af6598a89397e82e123ca44e74e",
+    "file": "token.sol",
+    "line": 799,
+    "title": "Fix: the burn timer jumps to now",
+    "text": "The first zero-value transfer still finds the burn due, so it burns 0.1% of the pair's HEALTH once (30,724,318 to 30,693,594). Then the patched line sets `pairStartTime = block.timestamp` instead of adding one 15-minute interval. The 3,636 other missed intervals are forfeited, and the next burn is due only 15 minutes from now."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: flash-loan 40 WBNB",
+      "text": "run() borrows 40 WBNB from the DODO DVM pool, exactly as in the vulnerable run. The callback has to pay it back before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Buy HEALTH with the 40 WBNB",
+      "text": "The swap gives the attacker 31.84M HEALTH (30.57M after the token's 4% transfer fees) and leaves the pair at 30,724,318 HEALTH and 78.50 WBNB, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The first zero-value self-transfer",
+      "text": "The loop starts its 1,000 `transfer(self, 0)` calls. In the vulnerable run every one of them burned 0.1% of the pair's HEALTH and synced."
+    },
+    {
+      "contract": "0x32b166e082993af6598a89397e82e123ca44e74e",
+      "file": "token.sol",
+      "line": 799,
+      "title": "Fix: one burn, then the timer jumps to now",
+      "text": "The burn was due, so the pair loses 0.1% of its HEALTH once. The patched line then sets `pairStartTime` to the current block time instead of moving it forward by one of the 3,637 missed 15-minute intervals."
+    },
+    {
+      "contract": "0x32b166e082993af6598a89397e82e123ca44e74e",
+      "file": "token.sol",
+      "line": 793,
+      "occurrence": 7,
+      "title": "The next 999 transfers burn nothing",
+      "text": "On the second transfer `block.timestamp >= pairStartTime + jgTime` is now false, so the burn branch is skipped. The same happens on every remaining transfer: the pair's HEALTH stays at 30,693,594 and its WBNB at 78.50."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Sell the HEALTH back",
+      "text": "The attacker sells 29.34M HEALTH (after fees) into an almost unchanged pool and gets only 38.31 WBNB back, not the 56.64 WBNB of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The flash loan cannot be repaid",
+      "text": "Returning 40 WBNB with 38.31 in hand fails in WBNB's balance check. The revert unwinds the whole transaction: the burn, both swaps and the loan. The pair keeps its 62.56M HEALTH and 38.50 WBNB."
+    }
+  ]
+}

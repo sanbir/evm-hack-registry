@@ -1,0 +1,11 @@
+--- a/Hackathon.sol
++++ b/Hackathon.sol
+@@ -589,7 +589,7 @@
+             _balances[recipient] = _balances[recipient].add(amount);
+             emit Transfer(sender, recipient, amount);
+         }
+-        if(pair[recipient]){
++        else if(pair[recipient]){ // FIX: a transfer is a BUY or a SELL, never both
+             //SELL
+             _balances[dead] = _balances[dead].add(sellFeeAmount);
+             emit Transfer(sender, dead, sellFeeAmount);

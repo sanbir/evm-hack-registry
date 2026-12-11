@@ -1,0 +1,10 @@
+--- a/test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol
++++ b/test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol
+@@ -97,6 +97,7 @@
+ 
+     function addVault(address vault) external {
+         require(msg.sender == owner, "owner");
++        require(ERC4626(vault).totalAssets() == 0, "vault not empty"); // FIX: the 1e18 start price is only right for an empty vault
+         highWaterMarks[vault] = 1e18; // STORY: watermark
+         oracle.setPrice(vault, address(ERC4626(vault).asset()), 1e18, 1e18); // @> VULN: price is forced to 1e18 even when the vault already holds assets
+     }

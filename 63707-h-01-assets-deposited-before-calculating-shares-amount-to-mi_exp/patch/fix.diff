@@ -1,0 +1,20 @@
+--- a/test/63707-h-01-assets-deposited-before-calculating-shares-amount-to-mi.sol
++++ b/test/63707-h-01-assets-deposited-before-calculating-shares-amount-to-mi.sol
+@@ -113,7 +113,7 @@
+     function deposit(uint256 amount, address recipient) external {
+         require(amount > 0, "amt");
+         HYBR.transferFrom(msg.sender, address(this), amount);
+-
++        uint256 shares = calculateShares(amount); // FIX: priced at the ratio before this deposit reaches the escrow
+         if (veTokenId == 0) {
+             HYBR.approve(address(votingEscrow), amount);
+             veTokenId = votingEscrow.create_lock(amount, 0);
+@@ -125,7 +125,7 @@
+         }
+ 
+         // FIX: calculate shares BEFORE deposit_for / create_lock so totalAssets excludes this deposit
+-        uint256 shares = calculateShares(amount); // @> VULN: shares calculated AFTER deposit increased totalAssets
++        // (moved: shares are now calculated before deposit_for / create_lock, above)
+ 
+         // Mint gHYBR shares
+         _mint(recipient, shares);

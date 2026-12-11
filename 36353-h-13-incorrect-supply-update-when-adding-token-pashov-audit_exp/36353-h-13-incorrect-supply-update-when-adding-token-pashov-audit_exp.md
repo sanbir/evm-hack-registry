@@ -96,6 +96,62 @@ The adder is under-minted by **4.187399816552179222 LP**. The next depositor is 
 
 Pass `amplification_` into `_calculateSupply` before writing it to storage, matching yETH `add_asset`.
 
+## Fix
+
+**Solve the supply in addToken with the new amplification.** The supply update in `addToken`
+passes `amplification_`, the amplification of the new pool state, to `_calculateSupply` instead
+of the stored `amplification`. That one argument is the only code change. The storage layout, the
+interface and the order of writes are the same: `amplification_` is still written to storage after
+the supply update, as in yETH `add_asset`.
+
+```diff
+         uint256 prev = supply;
+         uint256 __supply;
+-        // @> VULN: amplification_ is the new pool state, but the supply update reads amplification
+-        (__supply, _virtualBalanceProd) = _calculateSupply(_numTokens, _virtualBalanceSum, amplification, _virtualBalanceProd, _virtualBalanceSum, true);
+-        // FIX: pass amplification_ into _calculateSupply
++        // FIX: amplification_ is the new pool state, so the supply update is solved with it
++        (__supply, _virtualBalanceProd) = _calculateSupply(_numTokens, _virtualBalanceSum, amplification_, _virtualBalanceProd, _virtualBalanceSum, true);
++        // (amplification_ is written to storage only after the supply update, as in yETH add_asset)
+         amplification = amplification_;
+         supply = __supply;
+         lp.mint(receiver, __supply - prev);
+```
+
+**Why it stops the exploit.** The harm comes from the short supply after the add: 520.411 LP
+instead of the 524.599 LP invariant at `3125e18`. The next deposit is minted the new invariant
+minus that short supply. With the fix, `addToken` stores 524.599 LP and mints the adder 25.791 LP
+instead of 21.604 LP. `quoteSupply(3125e18)` returns the same value, so there is no shortfall and no
+share-price gap. The deposit of 100 mints the fair 99.792 LP instead of 103.979 LP. The run requires
+the supply to be short by 4.187 LP. The gap is 0, so that `require` reverts with `supply`, the
+whole run is rolled back and the depositor holds 0 LP.
+
+**Provenance.** This is the Pashov Audit Group recommendation for H-13 ("Change `amplification` to
+`amplification_`"). yETH `add_asset` does the same: it passes `_amplification` into `_calc_supply`
+([yearn/yETH Pool.vy#L868](https://github.com/yearn/yETH/blob/8d831fd6b4de9f004d419f035cd2806dc8d5cf7e/contracts/Pool.vy#L868)).
+The report lists a fixes-review commit, `lucidlyfi/lucidly-core-v1@f36389e`, but that repository is
+not public. The change Lucidly shipped, and the "Fixed" status in Key info above, could not be
+checked against code.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol](patch/src/test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.sol);
+[test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit_patch.sol](test/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_supply_and_deposit_shares_are_wrong` (control, original code) | PASS: supply short by 4.187 LP, adder minted 21.604 LP, depositor minted 103.979 LP |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `supply`; depositor holds 0 LP. Replayed outside the run: supply 524.599 LP equals the quote at `3125e18`, adder 25.791 LP, depositor 99.792 LP |
+| `test_patched_addTokenKeepsSupplyConsistent` (functionality) | PASS: with the amplification unchanged the result equals the quote at `256e18`; with `3125e18` the stored supply equals the invariant, the adder is minted the increase, and a later deposit mints 99.792 LP with LP `totalSupply` equal to the stored supply |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the `_calculateSupply` call that now
+receives `amplification_`.
+
 ## Sources
 
 - [AuditVault finding 36353](https://github.com/Auditware/AuditVault/blob/main/findings/36353-h-13-incorrect-supply-update-when-adding-token-pashov-audit.md)

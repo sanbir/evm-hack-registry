@@ -1,0 +1,13 @@
+--- a/test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol
++++ b/test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol
+@@ -42,8 +42,8 @@
+     }
+ 
+     function privilegedPull(address callerCode, address to, uint256 amount) external {
+-        // @> VULN: the allowlist is the caller code address, not the execution address.
+-        require(allowed[callerCode], "unauthorized");
++        // FIX: authorize the caller's own address (msg.sender), never the code address it claims.
++        require(allowed[msg.sender], "unauthorized");
+         asset.transfer(to, amount);
+     }
+ 

@@ -1,0 +1,23 @@
+--- a/contracts/JoeAgentToken.sol
++++ b/contracts/JoeAgentToken.sol
+@@ -1078,6 +1078,10 @@
+         uint256 ethBefore = address(this).balance;
+         uint256 lpAmountBefore = lpInfo[user].lpAmount;
+         uint256 principalBefore = lpPrincipalValue[user];
++
++        uint256 principalReduction = lpAmountBefore == 0 ? 0 : (principalBefore * liquidity) / lpAmountBefore;
++        lpInfo[user].lpAmount = lpAmountBefore - liquidity;
++        lpPrincipalValue[user] = principalBefore > principalReduction ? principalBefore - principalReduction : 0;
+ 
+         uniswapV2Router.removeLiquidityETHSupportingFeeOnTransferTokens(
+             address(this),
+@@ -1103,9 +1107,6 @@
+             require(ok, "eth transfer failed");
+         }
+ 
+-        uint256 principalReduction = lpAmountBefore == 0 ? 0 : (principalBefore * liquidity) / lpAmountBefore;
+-        lpInfo[user].lpAmount = lpAmountBefore - liquidity;
+-        lpPrincipalValue[user] = principalBefore > principalReduction ? principalBefore - principalReduction : 0;
+         _syncLPWeight(user);
+         emit ProtocolLpPositionUpdated(user, lpInfo[user].lpAmount, quoteLPValue(user));
+     }

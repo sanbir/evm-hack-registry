@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept an EIP-1271 signature only when the isValidSignature staticcall succeeds",
+  "summary": "`_isValidContractSignature` now keeps the `success` flag of the `isValidSignature` staticcall and returns `success && bytes4(returnData) == EIP1271_MAGIC_VALUE`. Revert data that starts with `0x1626ba7e` no longer counts as a valid contract signature, so `moduleTxSignedBy()` returns no signer and `moduleOnly` rejects the forged queue call.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gnosisguild/zodiac-core/commit/11708aca2f75a29a0a8a40be6aa8e8b925e8c9ad",
+    "note": "Gnosis Guild's zodiac-core commit 11708ac (\"Simplify Base Contracts (#34)\", 27 Feb 2026) changes exactly these two lines of SignatureChecker._isValidContractSignature: `(bool success, bytes memory returnData) = signer.staticcall(...)` and `return success && bytes4(returnData) == EIP1271_MAGIC_VALUE;`. Verichains identifies this commit as the silent fix that never reached the Gnosis Pay Delay clones, which still ran the legacy @gnosis.pm/zodiac SignatureChecker. Adopted verbatim into the verified Delay v1.1.0 implementation source; nothing else in the commit is needed for this bug."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "chainId": 100,
+      "contractName": "Delay",
+      "files": [
+        "@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol"
+      ]
+    }
+  ],
+  "test": "test/GnosisPay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotAuthorized",
+    "label": "Reverts with NotAuthorized(attacker) on the queue call, then executeNextTx finds an empty queue: the Safe keeps its 22,871.78 EURe and 10.97 GNO"
+  },
+  "fix": {
+    "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+    "file": "@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol",
+    "line": 135,
+    "title": "Fix: a reverted isValidSignature is not a valid signature",
+    "text": "The staticcall to the Biconomy Safe's isValidSignature reverted (the nested trap reverts with data starting 0x1626ba7e), so success is false. The patched check returns false even though the first four bytes of the revert data equal the EIP-1271 magic value, and moduleTxSignedBy() returns signer address(0)."
+  },
+  "story": [
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "contracts/Delay.sol",
+      "line": 128,
+      "title": "Same attack: queue the MultiSend drain",
+      "text": "The attacker sends the historical execTransactionFromModule calldata: a MultiSend DelegateCall moving the Safe's EURe and GNO to the attacker, followed by the forged trailing signature."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "@gnosis.pm/zodiac/contracts/core/Modifier.sol",
+      "line": 79,
+      "title": "moduleOnly: the caller is not a module",
+      "text": "The attacker EOA is not an enabled module, so auth falls through to moduleTxSignedBy() on the trailing bytes, as before."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol",
+      "line": 14,
+      "title": "The forged signature is parsed as before",
+      "text": "v = 0 selects the contract-signature path; r = the Biconomy Safe (an enabled module); s points at the nested signature whose owner is the revert trap."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol",
+      "line": 127,
+      "title": "isValidSignature still reverts with the magic prefix",
+      "text": "The staticcall to the Biconomy Safe reaches the trap, which reverts with data starting 0x1626ba7e. The revert bubbles back; the patched code now records success = false."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol",
+      "line": 135,
+      "title": "Fix: the failed call is rejected",
+      "text": "success && bytes4(returnData) == EIP1271_MAGIC_VALUE is false, so no signer is returned."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "@gnosis.pm/zodiac/contracts/core/Modifier.sol",
+      "line": 84,
+      "title": "NotAuthorized: nothing is queued",
+      "text": "modules[address(0)] is unset, so moduleOnly reverts with NotAuthorized(attacker). The MultiSend drain never enters the queue."
+    },
+    {
+      "contract": "0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5",
+      "file": "contracts/Delay.sol",
+      "line": 182,
+      "title": "Outcome: executeNextTx has nothing to run",
+      "text": "The second call replays the historical executeNextTx with the same MultiSend body. txNonce == queueNonce, so it reverts with \"Transaction queue is empty\". The Safe keeps its 22,871.78 EURe and 10.97 GNO."
+    }
+  ]
+}

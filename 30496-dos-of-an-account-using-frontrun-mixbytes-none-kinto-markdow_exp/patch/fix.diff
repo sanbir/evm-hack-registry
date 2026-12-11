@@ -1,0 +1,32 @@
+--- a/test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol
++++ b/test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol
+@@ -51,7 +51,7 @@
+     function deployContract(uint256 amount, bytes memory bytecode, bytes32 salt) external returns (address deployed) {
+         require(isKYC(msg.sender), "KYC required");
+         require(amount == 0, "amount");
+-        // @> VULN: CREATE2 may be a KintoWallet and walletTs is never written
++        _preventCreationBytecode(bytecode); // FIX: wallets of this factory only come from createAccount
+         deployed = _create2(salt, bytecode);
+     }
+ 
+@@ -71,6 +71,20 @@
+         }
+         require(addr != address(0), "create2");
+     }
++
++    function _preventCreationBytecode(bytes memory bytecode) internal view {
++        // Prevent direct deployment of Wallet contracts bound to this factory
++        bytes memory walletCode = type(Wallet).creationCode;
++        if (bytecode.length >= walletCode.length + 96) {
++            // Third constructor argument of Wallet: the factory the wallet trusts
++            uint256 factoryArg;
++            uint256 offset = 0x20 + walletCode.length + 64;
++            assembly {
++                factoryArg := mload(add(bytecode, offset))
++            }
++            require(address(uint160(factoryArg)) != address(this), "Direct KintoWallet deployment not allowed");
++        }
++    }
+ }
+ 
+ contract Wallet {

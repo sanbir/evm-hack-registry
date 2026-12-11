@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Recompute fs for the sponsor and the payer inside shareCommission",
+  "summary": "`shareCommission` now calls `_reCalFs(sponsor)` right after crediting the sponsor and `_reCalFs(account_)` after the payer's `maxEarning` update. The pool owner's fs follows its earning balance at once (150/200 = 0.75), so no payout can read the stale 0.5.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf",
+    "note": "Cantina finding 3.1.6 (cccz) recommends wrapping _reCalFs in a public function so anyone can refresh a pool's fs; Goat answered 'correct. fixed' with exactly that wrapper, reCalFs(poolOwner_). The PoC's EarningBook already contains that wrapper (the control uses it), and it only helps if someone calls it before a payout, so it does not change this run. The patch removes the cause instead: the function that moves the earnings refreshes the cached fs of both accounts it changes. The fix is ours; the shipped wrapper is kept unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol",
+      "patched": "patch/src/test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol"
+    }
+  ],
+  "test": "test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fs stayed 0.5",
+    "label": "Reverts with fs stayed 0.5: shareCommission refreshed the owner's fs to 75, so nothing is paid on the stale 50"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 77,
+    "title": "Fix: the sponsor's fs is recomputed right after the credit",
+    "text": "shareCommission has just moved the payer's 50 to the pool owner, whose balance is now 150. It now calls _reCalFs(sponsor) at once: 150 * 100 / 200 = 75. The cached fs is 0.75 before any payout can read it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same run: the pool owner starts at balance 100 and max earning 200",
+      "text": "fs = 100/200 = 0.5, stored in hundredths as 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "A payer has 50 unshared earnings",
+      "text": "balance 50 and sharedA 0. shareCommission will send the whole 50 to the pool owner, the payer's sponsor."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "shareCommission runs for the payer",
+      "text": "The sponsor part is the pool owner and the amount is 50, as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 88,
+      "title": "The 50 moves (unchanged)",
+      "text": "The payer is debited and the owner's earning balance becomes 150. maxEarning stays 200."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 77,
+      "title": "Fix: the owner's fs is refreshed to 75",
+      "text": "_reCalFs(sponsor) recomputes 150 * 100 / 200 = 75. At the end of shareCommission _reCalFs(account_) also brings the payer's fs from 25 to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The stale fs never appears",
+      "text": "The run requires the stored fs to still be the stale 50. It is 75, so require reverts with fs stayed 0.5 and the whole run is rolled back: no reward is paid on a stale power. The same pot of 200 now pays 200 * 75 / 100 = 150."
+    }
+  ]
+}

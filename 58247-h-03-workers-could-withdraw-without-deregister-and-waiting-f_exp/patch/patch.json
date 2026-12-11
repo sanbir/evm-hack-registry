@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require a deregistration before a worker can withdraw its bond",
+  "summary": "withdraw() now checks `worker.deregisteredAt > 0` before the lock-period check, as Subsquid did after the review. A worker that never called deregister() no longer passes the lock check with `deregisteredAt == 0`, so it cannot pull its bond and leave its id behind in `activeWorkerIds`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/WorkerRegistration.sol#L124",
+    "note": "Pashov's report lists 4bcd8ee as the fixes-review commit. There withdraw() reads `require(worker.deregisteredAt > 0 && block.number >= worker.deregisteredAt + lockPeriod(), \"Worker is locked\")`, the same check the audit recommended (`deregisteredAt != 0`). The same commit also moved activeWorkerIds to an EnumerableSet and the removal from deregister() to withdraw(); that is a separate change for the unbounded-loop issue and is not part of this patch. Only the require line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58247-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol",
+      "patched": "patch/src/test/58247-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol"
+    }
+  ],
+  "test": "test/58247-h-03-workers-could-withdraw-without-deregister-and-waiting-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Worker is locked",
+    "label": "Reverts with Worker is locked: no ghost entry stays in activeWorkerIds and 0 GHOSTWRK is recorded"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 203,
+    "title": "Fix: a never-deregistered worker cannot withdraw",
+    "text": "withdraw() now requires deregisteredAt > 0. The attacker's first worker was registered a moment ago and never deregistered, so deregisteredAt is still 0 and the call reverts with Worker is locked. In the vulnerable code this check reduced to block.number >= 0 + lockPeriod(), which any real block height passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Same attack: fund five bonds",
+      "text": "run() starts as before: it mints itself 5 x 100,000 tSQD and approves the registry, planning to register and immediately withdraw five workers."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 162,
+      "title": "register adds the worker to the active list (unchanged)",
+      "text": "register() pulls the 100,000 tSQD bond, sets registeredAt to the next epoch boundary and pushes the worker id into activeWorkerIds. Only deregister() removes it from there."
+    },
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "Immediate withdraw, no deregister",
+      "text": "In the same block the exploit calls withdraw() for the worker it just registered, skipping deregister() and the lock period."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 201,
+      "title": "Not active yet, so this check passes",
+      "text": "The worker's registration epoch has not started, so !isWorkerActive is true, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 203,
+      "title": "Fix: deregisteredAt is 0, so withdraw reverts",
+      "text": "deregisteredAt > 0 fails and withdraw reverts with Worker is locked. The revert unwinds the whole run: the registration is rolled back, no ghost entry stays in activeWorkerIds and nothing is minted to the sink."
+    }
+  ]
+}

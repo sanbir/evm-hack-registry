@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the new address claim the payout migrated to it on resolve",
+  "summary": "`claimPayout()` now adds the caller's `_resolvedPay` to its own settled payout and clears it before the transfer, and `_resolvePay` adds to `_resolvedPay[newAddress]` instead of overwriting it. The dividend migrated by `resolveUser` is paid to the new address instead of staying locked in the manager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/remora-projects/remora-dynamic-tokens/commit/1a698942c15a8a0ab7b866bca2a6409bcb221828",
+    "note": "Remora fixed the finding in commit 1a69894; Cyfrin verified that payouts of resolved users are claimable by the newAddress via ChildToken::claimPayout. The repository is no longer public (the commit URL returns 404) and Cyfrin's published report is a summary without code, so the patch implements the described fix in the PoC's claimPayout: it pays and clears _resolvedPay[msg.sender]. The finding also notes that a second resolve to the same newAddress overwrites the earlier amount; the patch changes that write from = to += (our addition, not confirmed as part of the shipped commit). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63778-pending-payouts-when-resolving-an-investor-are-lost-because.sol",
+      "patched": "patch/src/test/63778-pending-payouts-when-resolving-an-investor-are-lost-because.sol"
+    }
+  ],
+  "test": "test/63778-pending-payouts-when-resolving-an-investor-are-lost-because_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "new address could not claim the migrated payout",
+    "label": "Reverts with \"new address could not claim the migrated payout\": the new address received the 1,000 USDC, nothing is locked, so no LOCKED-USDC is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 135,
+    "title": "Fix: claimPayout also pays the migrated payout",
+    "text": "claimPayout adds _resolvedPay[msg.sender] to the caller's own settled payout. The new address has no pending of its own, but resolveUser recorded 1,000 USDC for it, so amount is 1000000000 and the next lines clear the record and transfer it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 269,
+      "title": "Same run: the old account has 1,000 USDC pending",
+      "text": "run() starts as before. The old account is owed 1000000000 units of USDC and the manager already holds those tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 122,
+      "title": "resolveUser records the payout for the new address",
+      "text": "_resolvePay settles the old account's pending and adds it to _resolvedPay[newAddress] (now +=, so an earlier resolve to the same address would be kept). No tokens move yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "The new address claims",
+      "text": "The new investor account calls claimPayout(), the only claim path, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 135,
+      "title": "Fix: the migrated payout is included",
+      "text": "amount = own pending (0) + _resolvedPay[new] (1000000000). Before the fix this line read only the caller's own pending, so the claim paid 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 137,
+      "title": "1,000 USDC is transferred",
+      "text": "After _resolvedPay[new] is cleared, the manager transfers the 1,000 USDC to the new address. The manager's balance drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "title": "Nothing is locked",
+      "text": "The run requires the new address to have received nothing. It received 1,000 USDC, so the require reverts and the whole run is rolled back: no LOCKED-USDC is marked to the sink."
+    }
+  ]
+}

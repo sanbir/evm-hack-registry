@@ -423,6 +423,80 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Keep the liability list in sync when a stake is released.** `requestReleaseStake()` now
+remembers whether the user's ORN balance was negative and, if it was, calls
+`MarginalFunctionality.updateLiability` after crediting the stake, exactly as the exchange's own
+`generalDeposit()` does. A repaid ORN liability is removed (a partly repaid one is reduced).
+No storage variable, function signature or other code path changes.
+
+```diff
+ 	function requestReleaseStake() public {
+ 		address user = _msgSender();
+ 		Stake storage stake = stakingData[user];
++		bool wasLiability = assetBalances[user][address(_orionToken)] < 0;
+ 		assetBalances[user][address(_orionToken)] += int192(uint192(stake.amount));
+ 		emit LibExchange.BalanceChange(user, address(_orionToken), int192(uint192(stake.amount)));
++		if (wasLiability)
++			MarginalFunctionality.updateLiability(
++				user,
++				address(_orionToken),
++				liabilities,
++				uint112(stake.amount),
++				assetBalances[user][address(_orionToken)]
++			);
+ 		stake.amount = 0;
+ 		stake.phase = StakePhase.NOTSTAKED;
+ 	}
+```
+
+**Why it stops the exploit.** The trace shows what alice's setup really does to the liability
+list. The first `redeemAtomic` takes her ORN from 0 to -0.1 and `_updateBalance` pushes an ORN
+liability. The original `requestReleaseStake()` puts the balance back to 0 but leaves the entry,
+so the next debit (0 to -0.1 again) pushes a second ORN entry; after the second
+stake/redeem/release round alice has **three** ORN entries for a single -0.1 ORN balance. When
+the attacker key credits her ~1,963,756 ORN, `updateLiability` removes only one entry, and
+`calcLiabilities` then adds `balance * price` for each of the two left over: her ORN counts as
+collateral three times, which is what lets her move out 4,019,844.69 BUSDT, 498,921.93 ORN,
+79.90 BNB and 62,444.73 XRP. With the patch every release removes the entry it repays: alice ends
+the setup with one ORN entry, the 1.96M ORN credit removes it, and the first drain order (4,019,844.69
+BUSDT, about 2.81M ORN at the oracle price, against at most ~1.96M ORN of collateral) fails
+`checkPosition(alice)`. `redeemAtomic` reverts with `IncorrectPosition()`, the flash loan unwinds,
+and no ORN, BNB, XRP or BUSDT leaves the vault.
+
+**Provenance.** Derived. No post-mortem or fix commit was found (Orion's public `orion-exchange`
+repository ends in 2021). After the incident the proxy `0xe9d1…17Ca` was pointed at a new
+implementation, `0x3677ff2d89ea10ba5200e6bb3a37106ae33db0ad`, which is not verified on BscScan;
+its bytecode no longer contains the `lockStake`, `requestReleaseStake` or `lockAtomic` selectors, so
+Orion appears to have removed staking rather than repaired it. Removing the function would also
+break the PoC's setup, so this patch keeps it and adds the liability bookkeeping the protocol already
+uses for deposits. It does not implement the doc-comment rule "unlock is impossible if user has
+liabilities", which is a stricter policy and not needed to remove the cause. Note on the sections
+above: `checkPosition` is not bypassed through an empty `liabilities[]` array — on-chain storage
+shows alice's array length going 1 → 2 → 3, and the PoC's control test reads 3 entries after the
+setup. Negative balances on the redeem path are allowed by the margin design and are what
+`checkPosition` is for; the drain comes from the duplicate entries inflating that check.
+
+**Verified with Foundry.** Patched source:
+[patch/src/contracts/OrionVault.sol](patch/src/contracts/OrionVault.sol); test:
+[test/Tradeonorion_patch.sol](test/Tradeonorion_patch.sol).
+
+```bash
+_shared/run_poc.sh 2024-05-Tradeonorion_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: alice has 3 ORN liability entries for a -0.1 ORN balance; 498,921.93 ORN, 79.90 BNB, 62,444.73 XRP drained, 17,844.69 BUSDT kept |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: alice has 1 ORN entry; the flash loan reverts with `IncorrectPosition()`; the vault keeps all its ORN/BUSDT/XRP/BNB (plus alice's own 0.3 ORN and 1 BUSDT deposits) |
+| `test_patched_releaseStakeRepaysLiability` (functionality) | PASS: a user whose stake repays a -0.1 ORN debt ends with balance 0, no liability, a positive position, and withdraws his 1 BUSDT |
+| `test_patched_stakeReleaseWithdraw` (functionality) | PASS: deposit 5 ORN, stake 3, release, withdraw 5 ORN — unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `checkPosition(order.sender)`
+line of `redeemAtomic`, where the first drain order now reverts.
+
 ## How to reproduce
 
 ```bash

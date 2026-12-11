@@ -396,6 +396,66 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay out the BNB only after the LP's WMRP share has left the pool.** `_removeLiquidity()` now
+moves the redeemed WMRP out of the pool (`_transfer` + `_withdraw`) before it sends the BNB share
+with the raw call in `_safeEthTransfer`, instead of after. This is the Checks-Effects-Interactions
+half of remediation item 2 above, and nothing more: one line moves, with no storage layout change,
+no interface change and no other function touched.
+
+```diff
+         _burnLP(account);
+-        _safeEthTransfer(account, amountETH);
+         _transfer(address(this), account, amountMRP);
+         _withdraw(account, amountMRP);
++        _safeEthTransfer(account, amountETH);
+         if (LPTotalSupply == 0) {
+```
+
+**Why it stops the exploit.** In the original code the raw BNB call hands control to the
+attacker's `fallback` after the ~58 BNB has left the pool but while the 2,316.44 WMRP owed to the
+remover is still counted in `balanceOf(address(this))`. The re-entrant 58 BNB buy (53.94 BNB after
+the fee) is therefore priced against a pool with too little BNB and too much WMRP, and pays out
+2,232.15 MRP. With the fix both reserves are settled when the call happens, so the same buy pays
+out 1,119.89 MRP. The 1,268 MRP sale then returns 57.43 BNB instead of 104.11 BNB. The attack runs
+to the end but the exploit contract finishes with 115.02 of its 200 BNB working capital (an
+84.98 BNB loss instead of a 17.96 BNB gain), and WMRP's tradeable BNB reserve grows from 18.28 to
+108.85 BNB instead of falling to 8.23 BNB.
+
+**Provenance.** Verichains' analysis (<https://blog.verichains.io/p/mrp-token-exploit-analysis>)
+attributes the loss to re-entrancy during `_removeLiquidity`: the attacker's `fallback`, called while
+liquidity is being removed, re-enters WMRP's `receive()`. No fix commit, fixed redeploy or
+remediation from the MRP team was found, so the code change is ours: the minimal CEI reorder of
+`_removeLiquidity()`. A `nonReentrant` guard would also work but needs a new storage slot. Item 1
+of the root-cause section above (asymmetric reserve snapshots) is not needed to explain the profit:
+`_addLiquidity` values the deposit against the pre-deposit reserves, as Uniswap V2 does, and in the
+patched run the attacker's add-then-remove returns 57.999999999999999999 BNB and 2,316.44 WMRP for
+the 58 BNB and 2,316.44 WMRP deposited.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/WMRP.sol](patch/src/contracts/WMRP.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.24, `paris`) and etched over
+the live `WMRP` at the fork block
+([patch/runtime/](patch/runtime/0x35f5cef517317694df8c50c894080caa8c92af7d.hex)).
+[test/MRP_patch.sol](test/MRP_patch.sol) runs the same attack, seeded with 200 BNB, against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-07-MRP_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker 200 → 217.96 BNB; WMRP BNB reserve 18.28 → 8.23 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker 200 → 115.02 BNB (no profit); WMRP BNB reserve 18.28 → 108.85 |
+| `test_patched_addAndRemoveLiquidityStillWork` (functionality) | PASS: an LP adds 5 BNB + 895.44 WMRP and gets back its exact pro-rata share (4.999999999999999999 BNB, 895.44 MRP) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_removeLiquidity()`. "Go to the fix" jumps to the BNB payout, which
+now runs after the WMRP share has left the pool.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

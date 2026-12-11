@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn and settle only on a successful destination; mark failed messages FAILED",
+  "summary": "`receive_cross_chain_callback` now reads `crossChainMsgStatus`: on Success it burns the escrow (MintBurn) and writes SETTLED, on Failed it only writes FAILED. A failed destination message keeps its 1000 CHK escrow on the handler and is no longer recorded as settled.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-08-chakra-findings/issues/84",
+    "note": "Code4rena 2024-08 Chakra H-12 recommends checking the given status and setting tx_status from it. The sponsor confirmed and labelled it 'intends to fix'; no fix commit is linked. The patch implements the recommendation with the branch structure of the contest's own Solidity handler (ChakraSettlementHandler.receive_cross_chain_callback): burn and Settled only on Success, Failed on Failed. The message status codes (1 = Failed, as the exploit passes; 2 = Success) and FAILED = 3 are new public constants appended at the end of Handler; storage layout and the existing functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49145-h-12-handlers-receive-cross-chain-callback-will-always-set-t.sol",
+      "patched": "patch/src/test/49145-h-12-handlers-receive-cross-chain-callback-will-always-set-t.sol"
+    }
+  ],
+  "test": "test/49145-h-12-handlers-receive-cross-chain-callback-will-always-set-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not settled",
+    "label": "Reverts with not settled: the Failed callback marks the tx FAILED, nothing is burned, the handler keeps its 1000 CHK escrow"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 61,
+    "title": "Fix: a Failed callback marks the source tx FAILED",
+    "text": "crossChainMsgStatus is 1 (Failed), so the Success branch with the burn and the SETTLED write is skipped. The callback only sets created[1].status to FAILED (3). The 1000 CHK stays on the handler."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same run: open a MintBurn escrow of 1000 tokens",
+      "text": "run() starts as before. The handler holds the tokens for cross-chain message 1, and the destination will be reported as Failed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 49,
+      "title": "The created tx is stored with status 0 (unchanged)",
+      "text": "The amount is 1000. Nothing has been burned yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Deliver the callback with status Failed",
+      "text": "failed is 1, the same callback as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "The status is checked before any burn",
+      "text": "crossChainMsgStatus is 1, not MSG_SUCCESS (2). The branch that burns the escrow and writes SETTLED does not run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "Fix: the source tx is marked FAILED",
+      "text": "created[1].status becomes 3 (FAILED). The handler still holds the 1000 CHK escrow; the burn sink holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The tx is not settled, so the run reverts",
+      "text": "The exploit requires the status to be SETTLED (2). It reads FAILED (3), so require reverts with not settled and the whole run is rolled back."
+    }
+  ]
+}

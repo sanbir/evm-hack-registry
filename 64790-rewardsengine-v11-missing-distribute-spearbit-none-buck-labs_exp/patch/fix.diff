@@ -1,0 +1,16 @@
+--- a/test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol
++++ b/test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol
+@@ -109,10 +109,10 @@
+     }
+ }
+ 
+-/// @dev Standalone V1.1. No distribute. Same storage prefix as V1.
+-contract RewardsEngineV1_1 is RewardsStorage {
++/// @dev V1.1 inherits V1 and only adds claimFor and batchClaimFor. Same storage layout as V1.
++contract RewardsEngineV1_1 is RewardsEngineV1 { // FIX: strict superset of V1, so distribute is still there
+     function claimFor(address user, address recipient) external returns (uint256 amount) {
+-        amount = claimable[user]; // @> VULN: V1.1 has no distribute, so the coupon was never credited
++        amount = claimable[user]; // credited by the inherited distribute
+         claimable[user] = 0;
+         if (amount != 0) require(rewardToken.transfer(recipient, amount), "PAY");
+         return amount;

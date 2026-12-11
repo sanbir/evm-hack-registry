@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward every transaction with call value 0",
+  "summary": "`forward` now makes each call with `value: 0` instead of the caller-supplied `transaction.value`, so it can relay calls but never move ETH. A request that names the whole 5 ETH balance sends nothing; the sink is not credited and the treasury stays at 5 ETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://osec.io/reports/598960a1-40c2-46f0-aaf5-7995393e9ba7",
+    "note": "OtterSec OS-SWB-ADV-01 remediation: \"Disallow transfer of funds through forward by setting the call value to zero\"; the report marks it Resolved, \"Fixed in e833e48\". The switchboard-evm repository is not public, so the commit itself could not be read; the patch implements the report's remediation on the PoC's forward. It changes only the call value (and the comment above it); storage layout and the interface are unchanged. The PoC's control contract SbFunctionFixed uses a different fix (require msg.value == sum of values); the patch follows the report instead."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47981-unchecked-fund-provision-ottersec-none-switchboard-evm-pdf.sol",
+      "patched": "patch/src/test/47981-unchecked-fund-provision-ottersec-none-switchboard-evm-pdf.sol"
+    }
+  ],
+  "test": "test/47981-unchecked-fund-provision-ottersec-none-switchboard-evm-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sink was not credited N",
+    "label": "Reverts with sink was not credited N: forward sent 0, the sink gets nothing and SbFunction keeps its 5 ETH"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 32,
+    "title": "Fix: the forwarded call carries no ETH",
+    "text": "The call to transaction.to is made with value 0. The transaction still asks for 5 ETH, but that field is no longer used, so SbFunction's own balance cannot be spent by whoever calls forward. The call to the sink succeeds and transfers nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: read the pre-funded balance",
+      "text": "SbFunction already holds 5 ETH that this caller did not send, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Call forward with no payment",
+      "text": "The transaction names the sink and sets value to 5 ETH. The caller attaches msg.value 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 29,
+      "title": "The caller paid 0",
+      "text": "lastMsgValue stores msg.value, which is 0. Nothing here changed."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 32,
+      "title": "Fix: the call sends value 0",
+      "text": "forward calls the sink with value 0 instead of transaction.value. The call succeeds, but no ETH leaves SbFunction."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The sink got nothing: the run reverts",
+      "text": "credited is 0, not 5 ETH, so require(credited == N) reverts with sink was not credited N. The sink holds 0 and SbFunction keeps its 5 ETH."
+    }
+  ]
+}

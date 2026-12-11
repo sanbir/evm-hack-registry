@@ -381,6 +381,104 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Apply the base pool's virtual price to LP amounts in `MetaSwapUtils._calculateSwap`.** When the
+base-pool LP token (nerve3LP, index 1) is the token sold, `_calculateSwap` now scales `dx` up by
+`baseVirtualPrice` before adding it to the curve balances; when it is the token bought, it scales
+`dy` down by `baseVirtualPrice` before the fee is taken. Nothing else changes: the 10-minute
+`baseVirtualPrice` cache, the library's other functions, the MetaSwap contracts' storage and the
+external interface are untouched. This is the fix Saddle, whose metapool code Nerve forked,
+shipped for the same bug ([saddle-contract commit 716d2de, PR #469](https://github.com/saddle-finance/saddle-contract/commit/716d2de67e538fe590c8d1993ce1b08c172e1b5a)).
+
+```diff
+         require(
+             tokenIndexFrom < xp.length && tokenIndexTo < xp.length,
+             "Token index out of range"
+         );
+-        uint256 x =
+-            dx.mul(self.tokenPrecisionMultipliers[tokenIndexFrom]).add(
+-                xp[tokenIndexFrom]
+-            );
++        uint256 baseLPTokenIndex = xp.length.sub(1);
++
++        uint256 x = dx.mul(self.tokenPrecisionMultipliers[tokenIndexFrom]);
++        if (tokenIndexFrom == baseLPTokenIndex) {
++            // When swapping from a base Swap token, scale up dx by its virtual price
++            x = x.mul(baseVirtualPrice).div(BASE_VIRTUAL_PRICE_PRECISION);
++        }
++        x = x.add(xp[tokenIndexFrom]);
++
+         uint256 y =
+             getY(getAPrecise(self), tokenIndexFrom, tokenIndexTo, x, xp);
+         dy = xp[tokenIndexTo].sub(y).sub(1);
++
++        if (tokenIndexTo == baseLPTokenIndex) {
++            // When swapping to a base Swap token, scale down dy by its virtual price
++            dy = dy.mul(BASE_VIRTUAL_PRICE_PRECISION).div(baseVirtualPrice);
++        }
++
+         dyFee = dy.mul(self.swapFee).div(FEE_DENOMINATOR);
+-        dy = dy.sub(dyFee).div(self.tokenPrecisionMultipliers[tokenIndexTo]);
++        dy = dy.sub(dyFee);
++
++        dy = dy.div(self.tokenPrecisionMultipliers[tokenIndexTo]);
+     }
+```
+
+**Why it stops the exploit.** `_xp` values the LP balance at the base pool's virtual price
+(1.002986 at the fork block), so the curve's output `xp[to] - y` is a value, not an LP amount.
+The original `swap(fUSD -> nerve3LP)` paid that value out as LP tokens (and took it off the pool's
+LP balance), so every swap overpaid by the virtual price: for 10,000 fUSD it paid 9,882.47 LP
+instead of 9,853.05. `swapUnderlying` already applied the virtual price, so the attack's loop
+(`swap`, `removeLiquidityOneToken`, `swapUnderlying`) turned that gap into fUSD. With the fix,
+`swap` pays the LP's fair amount and each loop loses fees instead: over the 7 loops the
+attacker's 51,192.78 fUSD shrinks to 50,649.74 fUSD, which Ellipsis turns into 49,428.04 BUSD,
+less than the 50,040 BUSD owed to ForTube. The repayment reverts with
+`BEP20: transfer amount exceeds balance`, the whole flash loan reverts, and the metapool keeps its
+160,453.48 fUSD (on the original code the attack leaves it 70,948.07 fUSD and keeps 39,052.28 BUSD).
+
+**Provenance.** [BlockSec's analysis](https://blocksec.com/blog/the-analysis-of-nerve-bridge-security-incident)
+gives the cause as `swap` ignoring the LP token's virtual price while `swapUnderlying` applies it,
+the bug used against Synapse (another Saddle fork) on 6 November 2021, nine days earlier. Saddle fixed its
+`MetaSwapUtils` in the commit linked above; no Nerve fix was published. The patch adopts that
+commit's `_calculateSwap` hunk verbatim, adjusted only to this fork's local `getY` and
+`getAPrecise`. The commit's other hunks (admin-fee scaling in `_calculateWithdrawOneTokenDY` and
+`swapUnderlying`, a fee estimate in `calculateSwapUnderlying`) correct fee accounting and quotes
+off this exploit's path and are left out. Correction to the sections above: the stale
+`baseVirtualPrice` cache is not the cause (Remediation items 1 and 3 address the cache, not the
+missing scaling). At the fork block the cached price (1.002986474004989400) and the base pool's live
+`getVirtualPrice()` (1.002986474005025420) differ by about 4e-14, and the patched library still
+uses the unchanged cache, yet the attack fails.
+
+**Verified with Foundry.** The original is the verified MetaSwap source
+[sources/MetaSwap_d0fBF0/contracts_meta_MetaSwapUtils.sol](sources/MetaSwap_d0fBF0/contracts_meta_MetaSwapUtils.sol),
+the patched copy [patch/src/contracts/meta/MetaSwapUtils.sol](patch/src/contracts/meta/MetaSwapUtils.sol)
+([patch/fix.diff](patch/fix.diff)). The math runs in the `MetaSwapUtils` library at
+`0x91d1dB…4E65`, which the MetaSwap logic delegatecalls. [patch/build-runtime.py](patch/build-runtime.py)
+checks that the verified source (solc 0.6.12, 10000 runs) reproduces that library's deployed
+runtime, apart from the metadata hash and its own call-protection address, and compiles the patched
+copy into `patch/runtime/0x91d1…4e65.hex`, which [test/NerveBridge_patch.sol](test/NerveBridge_patch.sol)
+etches over the library at the PoC's fork block.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2021-12-NerveBridge_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsMetapool` (control, original code) | PASS: attacker keeps 39,052.28 BUSD; metapool fUSD 160,453.48 → 70,948.07 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` at the flash-loan repayment; attacker keeps 0 BUSD; metapool fUSD and LP balances unchanged (160,453.48 fUSD) |
+| `test_patched_roundTripLosesValue` (one loop by a plain user) | PASS: 50,000 fUSD in, 49,923.15 fUSD out |
+| `test_patched_swapPricesLpAtVirtualPrice` (functionality) | PASS: 10,000 fUSD buys 9,853.05 LP, equal to `calculateSwap()` and to the original's 9,882.47 divided by the virtual price; selling it back returns 9,984.03 fUSD |
+
+The EVM Playground above has no Patched mode for this page: the bug is in the `MetaSwapUtils`
+library behind the MetaSwap clone, and the Playground has no source view of the clone, its logic
+or the library to patch.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

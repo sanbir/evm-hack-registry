@@ -112,6 +112,60 @@ Subtract the slippage budget from the quote. That is the diff in the report:
   );
 ```
 
+## Fix
+
+**Subtract the slippage slice from the quote instead of replacing the quote with it.** In
+`mintlvlUSD` the assignment `lvlUSDAmount = lvlUSDAmount.mulDiv(…)` becomes
+`lvlUSDAmount -= lvlUSDAmount.mulDiv(…)`, and the comment on the `mint` call is updated. Nothing
+else changes: the storage layout, the interface and `minOutPassed` are as before. This is the fix
+Level shipped in [Level-Money/contracts PR 25](https://github.com/Level-Money/contracts/pull/25).
+
+```diff
+         // Apply max slippage threshold
+-        lvlUSDAmount = lvlUSDAmount.mulDiv(
++        lvlUSDAmount -= lvlUSDAmount.mulDiv( // FIX: subtract the 5 bps slice from the quote
+             maxSlippageThresholdBasisPoints,
+             MAX_BASIS_POINTS
+         );
+         minOutPassed = lvlUSDAmount;
+         // FIX: lvlUSDAmount -= lvlUSDAmount.mulDiv(maxSlippageThresholdBasisPoints, MAX_BASIS_POINTS);
+-        // @> VULN: mint is called with the 5 bps slice (0.5) as minOut, not the quote minus that slice (999.5)
++        // FIX: mint is called with the quote minus the 5 bps slice (999.5) as minOut
+         return levelMinting.mint(msg.sender, minOutPassed);
+```
+
+**Why it stops the exploit.** The harm comes from the `minOut` that `mint` receives. On the
+original code it is the 0.5 slippage slice, which the 0.5 dust fill satisfies. With the fix it is
+`1000 - 1000 * 5 / 10_000 = 999.5`. The minting contract can only deliver 0.5, so
+`require(ATTACK_FILL >= minOut, "minOut")` reverts. The revert also undoes the collateral
+transfer: no lvlUSD is minted and the minter keeps its 1,000 collateral.
+
+**Provenance.** Cantina (Mario Poneder) recommended replacing `=` with `-=`. Level's PR 25
+("Audit Fixes", merged 2024-10-30) makes that change in `LevelBaseReserveManager.mintlvlUSD` as
+`lvlUSDAmount -= lvlUSDAmount.mulDivDown(…)`. The PoC's local `Math.mulDiv` is
+`x * y / denominator`, which already rounds down, so the patch keeps `mulDiv`. The PR's other
+changes, such as the new cap in `setMaxSlippageThresholdBasisPoints`, do not address this bug
+and are not part of the patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol](patch/src/test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol).
+[test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none_patch.sol](test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_minter_receives_less_than_stated_minimum` (control, original code) | PASS: `minOut` 0.5, 0.5 lvlUSD received for 1,000 collateral, stated minimum 999.5 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `minOut`; the same mint, done step by step, reverts with `minOut`; the minter keeps 1,000 collateral and holds 0 lvlUSD |
+| `test_patched_mintEnforcesQuoteMinusSlippage` (functionality) | PASS: a 0.5 quote mints 0.5 with `minOut` 0.49975; a 0.50025 quote (floor 0.499999875) accepts the 0.5 fill; a 0.5003 quote (floor 0.50004985) reverts with `minOut` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the `mint` call, which now submits a
+`minOut` of 999.5. viaIR gives the subtraction three lines up no step of its own.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.md

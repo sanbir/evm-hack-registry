@@ -320,6 +320,63 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Do not count a zero-value transfer out of the pair as a purchase.** `EXgirl._update()` now
+takes the "buy" branch only when `value > 0`. Nothing else changes: same storage layout, same
+interface, no new state, immutables or modifiers.
+
+```diff
+                 // buy
+-            } else if (from == pair && !isRemoveLiquidity()) {
++            } else if (from == pair && value > 0 && !isRemoveLiquidity()) { // FIX: a zero-value transfer out of the pair is not a purchase
+                 if (block.timestamp < timeManagement.whitelistTime && !tokenDistributor.isWhitelist(to)) {
+                     revert NotStarted();
+                 }
+```
+
+**Why it stops the exploit.** The attack credits the same 399,000 BUSDT donation 290 times by
+calling `transferFrom(pair, attacker, 0)`. A zero-value `transferFrom` passes OpenZeppelin's
+allowance check without any allowance, so anyone can make the pair the `from` of a transfer. A
+non-zero transfer out of the pair needs the pair's allowance, which the pair never grants, so
+with `value > 0` only transfers the pair makes itself (its swaps) reach the purchase accounting. In a
+swap, the BUSDT drift is input the pair keeps (the swap folds it into `reserve0`), so it cannot
+be counted twice or skimmed back. In the patched run `purchasedAmount` stays at 3,207.72 through
+all 290 calls (vulnerable: 115,713,207.72), `_distribute()` only rebalances the genuine prior
+buys, the pool's BUSDT reserve ends at 69,833.75 (vulnerable: 144.39), and the attacker ends
+7.0077 BNB down instead of 32.885 BNB up.
+
+**Provenance.** No post-mortem with a fix, fix commit or patched redeploy of `EXgirl` was found;
+the only public analysis linked from DeFiHackLabs is
+[SlowMist's alert](https://x.com/SlowMist_Team/status/1795648617530995130). The patch is
+ours: the one-line guard from remediation item 3 above. It removes the free, repeatable credit.
+The drift measurement itself (items 1–2) stays as the protocol wrote it, because on a non-zero
+transfer from the pair it only sees BUSDT the pair actually received.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/EXgirl.sol](patch/src/contracts/EXgirl.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.22, optimizer 200, paris),
+immutables carried over, and etched over the live `EXgirl` at block 39,123,756
+([patch/runtime/](patch/runtime/0xb1de93dae1cddf429eec9db30b78759d17495758.hex)).
+[test/EXcommunity_patch.sol](test/EXcommunity_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-EXcommunity_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: `purchasedAmount` 3,207.72 → 115,713,207.72; attacker +32.885 BNB; pool BUSDT reserve 68,481.50 → 144.39 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `purchasedAmount` unchanged at 3,207.72; attacker −7.0077 BNB; pool BUSDT reserve 68,481.50 → 69,833.75 |
+| `test_patched_realBuyStillCountsAndDistributes` (functionality) | PASS: a 1,000 BUSDT router buy delivers 566.95 EXgirl and credits exactly 1,000 to `purchasedAmount`; the next plain transfer runs `_distribute()` and resets it to 1 |
+| `test_patched_playgroundSeedValue` (reference) | PASS: with no attack, selling the 25,380.99 EXboy the Playground seeds for free returns 8.4354 BNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `EXgirl`. "Go to the fix" stops on the first zero-value
+`transferFrom`, where the buy branch is now skipped. The Patched run still shows about 8.42 BNB
+of "profit": that is the free EXboy seed sold back, which is worth 8.44 BNB with no attack at all.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that fail under a whole-project `forge build`):

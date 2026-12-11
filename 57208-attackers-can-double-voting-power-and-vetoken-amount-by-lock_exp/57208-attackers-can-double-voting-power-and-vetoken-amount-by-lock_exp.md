@@ -80,6 +80,60 @@ The attacker deposits 100 RAAC and receives `200 ether - 1` wei of veRAAC, which
 
 Pass `userLock.amount` into the bias update. Do not add `amount` again. The report's diff is that one-line change in `veRAACToken.increase`.
 
+## Fix
+
+**Compute the new bias from the stored lock only, without adding the increase again.** In
+`increase`, `counted` is now `userAmount` alone: `_increaseLock` has already added `amount` to the
+lock, so the bias, the ve balance and the voting power count the new RAAC once. Nothing else
+changes: the storage layout, the interface and `lock` are as before.
+
+```diff
+         // Increase lock using LockManager. `amount` is already added.
+         _increaseLock(msg.sender, amount);
+         uint256 userAmount = lockedAmount[msg.sender];
+-        // @> VULN: userAmount already includes `amount`, and amount is added again
+-        uint256 counted = userAmount + amount;
++        // FIX: userAmount already includes `amount`; the bias uses the stored lock once
++        uint256 counted = userAmount;
+         uint256 newPower = counted * MAX_LOCK_DURATION / MAX_LOCK_DURATION;
+         balanceOf[msg.sender] = newPower;
+         votingPower[msg.sender] = newPower;
+```
+
+**Why it stops the exploit.** The attack relies on `increase` counting the `100 ether - 1` twice
+on top of the 1 wei dust lock. With the fix the lock holds 100 ether and the bias is 100 ether, so
+`balanceOf` and `votingPower` are 100 ve, the same as one lock of 100 RAAC. The run's check that it
+got `200 ether - 1` (`require(power == 200 ether - 1, "power")`) reverts with `power` and the whole
+run is rolled back: no ve, no voting power, and the 100 RAAC stay with the exploit. Making the same
+two calls directly on the patched locker gives exactly 100 ve and 100 voting power.
+
+**Provenance.** The finding's recommended diff: pass `userLock.amount` instead of
+`userLock.amount + amount` to `calculateAndUpdatePower` in `veRAACToken.increase`
+([AuditVault 57208](https://github.com/Auditware/AuditVault/blob/main/findings/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.md)).
+No fix commit for this finding was found: RAAC's later core-contracts snapshot
+([GuardianOrg/RAAC-Core-Contracts-Bounty-Contest](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest))
+no longer contains `veRAACToken.sol` and documents a redesigned, epoch-based veRAAC. The patch
+applies the recommended one-line change to the PoC's model of `increase`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol](patch/src/test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol);
+[test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock_patch.sol](test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_dust_lock_then_increase_mints_double_ve` (control, original code) | PASS: 100 RAAC mints `200 ether - 1` ve and voting power |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `power`; 0 ve, 0 voting power, exploit keeps 100 RAAC; the same lock + increase made directly gives 100 ve |
+| `test_patched_lockAndIncreaseMintOneVePerRaac` (functionality) | PASS: lock 40 + increase 25 + increase 35 gives 40, 65, then 100 ve, equal to a single lock of 100; `increase` without a lock still reverts with `no lock` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed locker. "Go to the fix" stops on the store of the voting power, which
+is now 100 ether (the compiler folds the corrected line 61 into that store).
+
 ## How to reproduce
 
 ```bash

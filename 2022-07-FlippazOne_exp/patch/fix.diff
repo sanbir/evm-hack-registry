@@ -1,0 +1,31 @@
+--- a/FlippazOne.sol
++++ b/FlippazOne.sol
+@@ -1339,24 +1339,24 @@
+         _burn(tokenId);
+     }
+ 
+-    function ownerWithdraw() public  {
++    function ownerWithdraw() public onlyOwner {
+         require(auctionEnded || block.timestamp > auctionEndTimestamp, "Cannot withdraw until auction is ended");
+         (bool success, ) = owner().call{value: highestBid}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawTo(address toAddress) public  {
++    function ownerWithdrawTo(address toAddress) public onlyOwner {
+         require(auctionEnded || block.timestamp > auctionEndTimestamp, "Cannot withdraw until auction is ended");
+         (bool success, ) = toAddress.call{value: highestBid}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawAll() public  {
++    function ownerWithdrawAll() public onlyOwner {
+         (bool success, ) = owner().call{value: address(this).balance}("");
+         require(success, "Failed to withdraw funds.");
+     }
+ 
+-    function ownerWithdrawAllTo(address toAddress) public  {
++    function ownerWithdrawAllTo(address toAddress) public onlyOwner {
+         (bool success, ) = toAddress.call{value: address(this).balance}("");
+         require(success, "Failed to withdraw funds.");
+     }

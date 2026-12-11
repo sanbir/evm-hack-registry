@@ -1,0 +1,13 @@
+--- a/contracts/Pool.sol
++++ b/contracts/Pool.sol
+@@ -258,8 +258,9 @@
+         uint256 _ftmIn = msg.value;
+         address _minter = msg.sender;
+ 
+-        (uint256 _xftmOut, , uint256 _minFantasmIn, uint256 _ftmFee) = calcMint(_ftmIn, _fantasmIn);
++        (uint256 _xftmOut, uint256 _minFtmIn, uint256 _minFantasmIn, uint256 _ftmFee) = calcMint(_ftmIn, _fantasmIn);
+         require(_minXftmOut <= _xftmOut, "Pool::mint: slippage");
++        require(_minFtmIn <= _ftmIn, "Pool::mint: Not enough FTM input");
+         require(_minFantasmIn <= _fantasmIn, "Pool::mint: Not enough Fantasm input");
+         require(maxXftmSupply >= xftm.totalSupply() + _xftmOut, "Pool::mint: > Xftm supply limit");
+ 

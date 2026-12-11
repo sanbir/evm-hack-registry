@@ -1,0 +1,11 @@
+--- a/test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol
++++ b/test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol
+@@ -43,7 +43,7 @@
+ 
+     // The audited source line is preserved verbatim.  It should use
+     // onlyAllowedCaller so TraitForgeNft can invoke it during rollover.
+-    function initializeAlphaIndices() public whenNotPaused onlyOwner { // @> VULN: NFT is the intended caller, but onlyOwner rejects it
++    function initializeAlphaIndices() public whenNotPaused onlyAllowedCaller { // FIX: the NFT (allowedCaller) runs it on every generation rollover
+         alphaIndexVersion++;
+     }
+ 

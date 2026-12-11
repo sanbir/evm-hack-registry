@@ -79,6 +79,75 @@ The honest joiner deposited 1,000 USDC and is paid 0.999999 USDC back. The attac
 
 Reject an option price below a floor, or take the price from an admin setter, which is the recommendation in the Zokyo report. Do not let the joiner choose the divisor of their own option mint.
 
+## Fix
+
+**Enforce a fixed 1 USDC floor on the option price in joinDuel.** `joinDuel` now always
+requires `_optionPrice >= MIN_OPTION_PRICE`, a protocol constant of 1,000,000 base units
+(1 USDC), before it takes the wager. The deployer's `minOptionPrice` is still checked, but it
+can only raise the floor. A constant needs no storage slot, so the layout is unchanged, and the
+interface is unchanged.
+
+```diff
+     uint256 public minOptionPrice;
++    uint256 public constant MIN_OPTION_PRICE = 1_000_000; // FIX: 1 USDC floor, fixed by the protocol
+```
+
+```diff
+         require(_amount >= _optionPrice, "below price");
+-        if (minOptionPrice != 0) {
+-            require(_optionPrice >= minOptionPrice, "min price");
+-        }
++        // FIX: the floor always applies; the deployer's minOptionPrice can only raise it
++        require(_optionPrice >= MIN_OPTION_PRICE, "min price");
++        require(_optionPrice >= minOptionPrice, "min price");
+         require(usdc.transferFrom(msg.sender, address(this), _amount), "usdc");
+-        // @> VULN: the joiner picks _optionPrice, so 1 wei mints _amount * 1e18 tokens
++        // _optionPrice >= 1 USDC, so the mint is at most 1e18 option tokens per USDC wagered
+         uint256 amountTokenToMint = (_amount * 1e18) / _optionPrice;
+-        // FIX: require(_optionPrice >= MIN_OPTION_PRICE) before this division.
+         optionToken.mint(msg.sender, amountTokenToMint);
+```
+
+**Why it stops the exploit.** The attack needs a tiny divisor: a price of 1 turns a 1 USDC
+wager into 1e24 option tokens. In the vulnerable contract the only floor was `minOptionPrice`,
+which the PoC's deployment leaves at 0, so it was skipped. With the fix the 1 wei price fails
+`_optionPrice >= MIN_OPTION_PRICE` and `joinDuel` reverts with `min price` before any USDC
+moves. The revert unwinds the whole `run()`, so no option tokens are minted and nothing is
+settled: the attacker keeps its 1 USDC and gains nothing, and the honest joiner keeps its
+1,000 USDC. With the floor no joiner can get more than 1e18 option tokens per USDC; choosing a
+higher price only lowers the caller's own mint.
+
+**Provenance.** Zokyo's recommendation: "Have a min cap on the option price or let the admin
+decide this value in a setter function"
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-11-21-Filament.md)).
+The report marks the finding Resolved but links no fix commit, and no public Filament
+FlashDuels source was found, so the patch follows the recommendation. It uses the minimum cap
+as a constant rather than an admin setter: in this PoC the `Exploit` deploys `FlashDuels`, so
+an admin-set floor would be set by the attacker. The 1 USDC value is the floor the PoC's own
+control test uses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol](patch/src/test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol);
+[test/45830-user-controlled-options-price-zokyo-none-filament-markdown_patch.sol](test/45830-user-controlled-options-price-zokyo-none-filament-markdown_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 45830-user-controlled-options-price-zokyo-none-filament-markdown_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_usdc_takes_the_wager_pool` (control, original code) | PASS: attacker paid 999999999 for a 1000000 stake, honest joiner paid 999999 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `min price`; no option tokens, attacker keeps 1000000, honest joiner keeps 1000000000, the duel holds 0 USDC |
+| `test_patched_priceJustBelowFloorReverts` | PASS: a price of 999999 also reverts with `min price` |
+| `test_patched_joinAndSettleProRata` (functionality) | PASS: 1,000 USDC and 1 USDC joins at the 1 USDC price mint 1,000e18 and 1e18; settlement pays 999999999 and 999999 |
+| `test_patched_deployerMinRaisesFloor` (functionality) | PASS: with `minOptionPrice` 2 USDC, price 1 USDC reverts and price 2 USDC mints 2e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `FlashDuels`. "Go to the fix" stops on the floor check that
+rejects the attacker's 1 wei price.
+
 ## How to reproduce
 
 ```bash

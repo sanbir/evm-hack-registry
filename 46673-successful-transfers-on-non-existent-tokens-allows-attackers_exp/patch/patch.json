@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject offered incentive tokens that have no code",
+  "summary": "`createIPOrder` now reverts with `TokenDoesNotExist()` when an offered token address has no code, before calling `safeTransferFrom`. A transfer from a not-yet-deployed token can no longer \"succeed\" for free, so no phantom funded order is ever recorded and there is nothing for the attacker to fill against the genuine provider's deposit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco/commit/8313a51e84ac430215bb86d0a8afe5e2be214780",
+    "note": "Royco's fix for Cantina finding #46673: commit 8313a51e added `address token = tokensOffered[i]; if (token.code.length == 0) revert;` before the pull in createIPOrder, and commit e553f190 (https://github.com/roycoprotocol/royco/commit/e553f190695170bc21ddeb1775c4848a5954749e) turned the bare revert into the custom error `TokenDoesNotExist()`. The patch applies those lines verbatim to the PoC's reduced createIPOrder (which has no points-program branch or protocol fee) and declares the error at the end of the contract so the orderbook's other line numbers stay put. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol",
+      "patched": "patch/src/test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol"
+    }
+  ],
+  "test": "test/46673-successful-transfers-on-non-existent-tokens-allows-attackers_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TokenDoesNotExist()",
+    "label": "Reverts with TokenDoesNotExist: no phantom order is recorded, the attacker drains nothing"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 183,
+    "title": "Fix: the pull from a codeless token reverts",
+    "text": "Before pulling each offered token, createIPOrder checks `token.code.length`. The reward token is not deployed yet, so its code length is 0 and the call reverts with TokenDoesNotExist() instead of letting SafeTransferLib report a transfer that moved nothing. The revert rolls back the attacker's market and order, so the whole run fails."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 269,
+      "title": "Same attack: predict the reward token's address",
+      "text": "run() starts as before. The CREATE2 factory yields the reward token's future address, which has no code yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 273,
+      "title": "The attacker creates a market (unchanged)",
+      "text": "createMarket is untouched by the fix: the attacker opens market 0 with the LP token as input and a 0.2% frontend fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "The attacker offers 100e18 of the codeless token",
+      "text": "createIPOrder is called with the predicted, still-empty reward token address and 100e18 as the incentive amount, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 181,
+      "title": "createIPOrder reads the offered token",
+      "text": "The pull loop now takes the token address first, so it can be checked before any transfer is attempted."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 183,
+      "title": "Fix: no code, no order",
+      "text": "token.code.length is 0, so createIPOrder reverts with TokenDoesNotExist(). No funded order is recorded for the attacker, the token is never deployed in this run and no genuine deposit is ever exposed: the attacker ends with 0 reward tokens."
+    }
+  ]
+}

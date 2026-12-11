@@ -89,6 +89,95 @@ The assigned prover receives **0** instead of **5 TKO**, and the block is not ma
 
 Require `msg.sender` to be `TaikoL1` or the next verifier in the tiered hierarchy before `_replaceInstance`.
 
+## Fix
+
+**Allow only TaikoL1 to call SgxVerifier.verifyProof.** `verifyProof` gets an `onlyTaiko`
+modifier that reverts with `RESOLVER_DENIED` unless the caller is the registered `TaikoL1`.
+This is the access control Taiko shipped in [PR #15514](https://github.com/taikoxyz/taiko-mono/pull/15514)
+(`onlyTaikoOrCombinedVerifier`). The model has no address manager, so the allowed caller is
+kept in a new `taiko` variable, appended after `instances`, that `TaikoL1` sets once from its
+constructor. The signature check and every function signature stay as they were.
+
+```diff
+ contract SgxVerifier {
+     mapping(uint32 => address) public instances;
++    address public taiko; // FIX: the TaikoL1 allowed to call verifyProof
+ 
++    error RESOLVER_DENIED();
++
+     constructor(address instance) {
+         instances[1] = instance;
+     }
+ 
+-    function verifyProof(uint32 id, address newInstance, uint8 v, bytes32 r, bytes32 s) external {
++    // FIX: stands in for resolve("taiko"): TaikoL1 registers itself once, from its constructor
++    function bindTaiko() external {
++        require(taiko == address(0), "bound");
++        taiko = msg.sender;
++    }
++
++    // FIX (Taiko PR #15514): only TaikoL1 may verify a proof and so rotate the instance
++    modifier onlyTaiko() {
++        if (msg.sender != taiko) revert RESOLVER_DENIED();
++        _;
++    }
++
++    function verifyProof(uint32 id, address newInstance, uint8 v, bytes32 r, bytes32 s) external onlyTaiko {
+         address current = instances[id];
+         bytes32 digest = keccak256(abi.encode(id, current, newInstance));
+         address signer = ecrecover(digest, v, r, s);
+-        // @> VULN: any address that presents the signature passes; TaikoL1 is not required
++        // the signature still has to come from the current instance; the caller is now checked too
+         require(signer == current && signer != address(0), "instance");
+         instances[id] = newInstance;
+     }
+```
+
+`TaikoL1` registers itself when it is deployed:
+
+```diff
+     constructor(SgxVerifier verifier_, Reward reward_) {
+         verifier = verifier_;
+         reward = reward_;
++        verifier_.bindTaiko(); // FIX: register this TaikoL1 as the verifier's only caller
+     }
+```
+
+**Why it stops the exploit.** The attack needs the front-runner's own `verifyProof` call to
+consume the instance rotation before `TaikoL1.proveBlock` does. With the fix that call reverts
+with `RESOLVER_DENIED`, because the caller is not the registered `TaikoL1`. `instances[1]` keeps
+the old instance and `run()` reverts as a whole. In the patch test, `TaikoL1.proveBlock` then
+submits the same proof: the block is proved and the assigned prover receives the **5 TKO**.
+
+**Provenance.** Sigma Prime recommended allowing `verifyProof` only from `TaikoL1` and the
+verifiers of the tiered proving hierarchy. Taiko's PR #15514 (merge commit `47b07bb`) added a
+modifier that reverts `RESOLVER_DENIED` unless `msg.sender` is `resolve("taiko")` or
+`resolve("tier_sgx_and_pse_zkevm")`. This model has neither the address manager nor a combined
+verifier, so the patch checks one stored address, which `TaikoL1` registers in its constructor
+(a second `bindTaiko` reverts with `bound`). The PR also bound the signed hash to the chain ID
+and the verifier address; that guards against replay across deployments, not this front-run,
+and is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol](patch/src/test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol);
+[test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b_patch.sol](test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_front_run_blocks_the_prover` (control, original code) | PASS: instance rotated by the front-run, block not proved, prover paid 0, 5 TKO left in `TaikoL1` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `RESOLVER_DENIED`; instance unchanged; `proveBlock` with the same proof then pays the prover 5 TKO |
+| `test_patched_directFrontRunReverts` (outside caller) | PASS: a direct `verifyProof` call with the copied proof reverts, instance unchanged |
+| `test_patched_proveBlockStillPaysProver` (functionality) | PASS: `TaikoL1` proves, the instance rotates, the prover receives 5 TKO; a second `bindTaiko` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed verifier. "Go to the fix" stops on the `onlyTaiko` check that
+rejects the front-runner's call.
+
 ## Sources
 
 - [AuditVault finding 36000](https://github.com/Auditware/AuditVault/blob/main/findings/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.md)

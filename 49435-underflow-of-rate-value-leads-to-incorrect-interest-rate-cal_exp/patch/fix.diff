@@ -1,0 +1,13 @@
+--- a/test/49435-underflow-of-rate-value-leads-to-incorrect-interest-rate-cal.sol
++++ b/test/49435-underflow-of-rate-value-leads-to-incorrect-interest-rate-cal.sol
+@@ -54,8 +54,8 @@
+ 
+     function getFundingRate(address asset) external view returns (uint256) {
+         int256 rate = consumer.rates(tickers[asset]);
+-        uint256 unsignedRate = uint256(rate); // @> VULN: a negative int256 cast to uint256 underflows to 2^256+rate
+-        // FIX: require(rate > type(int256).min) and do not cast a negative rate; floor it at 0 or keep it signed
++        if (rate < 0) return 0; // FIX: a negative funding rate adds no interest; it is never cast to uint256
++        uint256 unsignedRate = uint256(rate); // rate >= 0 here, so the cast keeps its value
+         return unsignedRate;
+     }
+ }

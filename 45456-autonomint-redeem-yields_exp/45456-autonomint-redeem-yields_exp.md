@@ -64,6 +64,55 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Require the caller to be the user whose yields are redeemed.** `redeemYields` now starts with
+`require(msg.sender == user, "caller is not user")`, so the account whose bond is debited and the
+account the redemption is booked for are always the same. Nothing else changes: same storage
+layout, same function signature, same line.
+
+```diff
+ contract Vulnerable {
+-    mapping(address => uint256) public bond; function seed(address who) external { bond[who] = 100; } function redeemYields(address user, uint256 amount) external { bond[msg.sender] -= amount; bond[user] += amount; }
++    mapping(address => uint256) public bond; function seed(address who) external { bond[who] = 100; } function redeemYields(address user, uint256 amount) external { require(msg.sender == user, "caller is not user"); bond[msg.sender] -= amount; bond[user] += amount; }
+ }
+```
+
+**Why it stops the exploit.** The attack seeds the `Exploit` contract with 100 bond and then calls
+`redeemYields(0xBEEF, 10)`: on the original code the `Exploit` is debited 10 while the redemption is
+booked for `0xBEEF` (90 / 10). With the fix `msg.sender` (the `Exploit`) differs from `user`
+(`0xBEEF`), so the call reverts with `caller is not user` and the revert unwinds all of `attack()`:
+nothing is debited, nothing is booked for `0xBEEF`, `success` stays false. Replaying the same
+cross-user redemption after seeding leaves the caller at 100 and `0xBEEF` at 0. In the real
+protocol this is what stops an attacker from burning cheaply bought ABOND from one address while
+`Treasury::withdrawFromExternalProtocol` pays out ETH computed from another address's older
+`ethBacked` / `cumulativeRate` state.
+
+**Provenance.** The finding's recommended mitigation: "Enforce `msg.sender` to be equal to `user`"
+([Sherlock issue #271](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/271)).
+The issue is labelled Sponsor Confirmed / Will Fix and links Autonomint's fix PR
+(`Autonomint/Blockchain#15`), but that repository is private, so the shipped code could not be
+checked; the patch implements the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45456-autonomint-redeem-yields.sol](patch/src/test/45456-autonomint-redeem-yields.sol);
+[test/45456-autonomint-redeem-yields_patch.sol](test/45456-autonomint-redeem-yields_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the `Exploit` is debited 10 (100 → 90) while 10 is booked for `0xBEEF` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `caller is not user`; caller bond 100, `0xBEEF` 0 |
+| `test_patched_selfRedeemStillWorks` (functionality) | PASS: a user redeeming for itself succeeds, other accounts untouched, over-redeeming still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `redeemYields(0xBEEF, 10)`
+call in `attack()` as its revert comes back.
+
 ## How to reproduce
 
 ```bash

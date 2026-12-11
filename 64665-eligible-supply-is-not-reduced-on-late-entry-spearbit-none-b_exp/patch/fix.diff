@@ -1,0 +1,56 @@
+--- a/test/64665-eligible-supply-is-not-reduced-on-late-entry-spearbit-none-b.sol
++++ b/test/64665-eligible-supply-is-not-reduced-on-late-entry-spearbit-none-b.sol
+@@ -73,6 +73,7 @@
+         bool excluded;
+         uint256 lastAccrualTime;
+         uint256 accruedUnits;
++        uint256 lateInflow; // FIX: tokens received after checkpointStart (non-earning this epoch)
+     }
+ 
+     MiniToken public rewardToken;
+@@ -123,7 +124,7 @@
+         // settle this account's per-account accrual up to now (before eligibility flips)
+         uint256 acctElapsed = now_ - s.lastAccrualTime;
+         if (s.eligible && acctElapsed > 0) {
+-            s.accruedUnits += s.balance * acctElapsed;
++            s.accruedUnits += _earningBalance(s) * acctElapsed; // FIX: late inflows do not earn
+         }
+ 
+         // time since the global integrator was last advanced
+@@ -132,7 +133,11 @@
+         // ─── verbatim vulnerable block (RewardsEngine.sol#L1257-L1274) ───
+         bool isLateEntry = (checkpointStart > 0 && now_ >= checkpointStart && now_ < epochEnd);
+         if (isLateEntry) {
+-            s.eligible = false; // @> late entry marks the account ineligible but its prior eligible balance is NEVER subtracted from currentEligibleSupply
++            s.lateInflow += amount; // FIX: track the late tokens as non-earning; they are NOT added to currentEligibleSupply
++            // FIX: do not disqualify the account: its pre-checkpoint balance, already in currentEligibleSupply, keeps earning
++            if (!s.excluded && !s.eligible) {
++                s.eligible = true;
++            }
+             s.lastAccrualTime = now_;
+         } else {
+             if (!s.excluded) {
+@@ -166,7 +171,7 @@
+             Account storage s = accounts[accts[i]];
+             uint256 e = now_ - s.lastAccrualTime;
+             if (s.eligible && e > 0) {
+-                s.accruedUnits += s.balance * e;
++                s.accruedUnits += _earningBalance(s) * e; // FIX: late inflows do not earn
+             }
+             s.lastAccrualTime = now_;
+         }
+@@ -182,6 +187,14 @@
+             }
+         }
+     }
++
++    /// @dev FIX: the balance that earns this epoch = balance minus late inflows.
++    function _earningBalance(Account storage s) internal view returns (uint256 b) {
++        b = s.balance;
++        if (s.lateInflow > 0) {
++            b = b > s.lateInflow ? b - s.lateInflow : 0;
++        }
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

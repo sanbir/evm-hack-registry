@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hard-code the swap() call in reBalance and check what comes back",
+  "summary": "`reBalance` drops the caller-supplied `_swapData` and calls `uni.swap()` itself with the pool as recipient, then counts the tokens that actually arrived and checks them against a new `minAmountOut`. No caller can route the pool's WETH through `quoteExactInput` and strand it in the integration, and the old calldata no longer matches any function.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#4-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft",
+    "note": "MixBytes recommended removing `_swapData` and hard-coding the call to `swap()`, validating the result, and adding a `minAmount` slippage check. The report marks the finding Fixed in Liquorice commit 6100e3f, but the Liquorice-HQ/contracts repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch implements the recommendation in this PoC's model: the model's `swap()` returns nothing, so the amount out is measured as the pool's balance change instead of a decoded return value. The patched Exploit reaches the old `reBalance(..., bytes)` selector through a one-function interface (ILendingPoolV0), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol",
+      "patched": "patch/src/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol"
+    }
+  ],
+  "test": "test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the reBalance call: no WETH leaves the pool and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 85,
+    "title": "Fix: reBalance no longer accepts swap calldata",
+    "text": "The exploit sends the same `reBalance(..., _swapData)` call with `quoteExactInput` calldata. The patched pool's `reBalance` takes a `minAmountOut` instead and calls `swap()` itself, so no function matches the old selector and there is no fallback. The call reverts with empty data before any WETH is transferred, and `run()` reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: the pool holds 5 WETH of supplied liquidity",
+      "text": "run() starts exactly as in the vulnerable run and mints the 5 WETH that reBalance is supposed to swap into the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The attacker builds quoteExactInput calldata",
+      "text": "The calldata names `quoteExactInput`, not `swap()`, the same bytes the vulnerable run used to make the pool decode an amount out of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Fix: the arbitrary-call entry point is gone",
+      "text": "The patched `reBalance` has no `_swapData` parameter. The pool reverts on the unknown selector, so the 5 WETH is never sent to the integration and the follow-up `swap()` that took it never runs. The pool keeps all 5 WETH."
+    }
+  ]
+}

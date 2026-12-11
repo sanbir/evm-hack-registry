@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the remaining reduceAmount, not the original amount, to each position",
+  "summary": "`updateAllPositionFromBalanceMargin` now calls `updatePositionFromBalanceMargin` with `reduceAmount`, the part of the settlement not yet credited, instead of the original `amount`. Each position's credit is capped by what is left, so the credits sum to at most the settlement: ETH takes 500, SOL the remaining 500, and the account can pull 1000, not 1500.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/35",
+    "note": "Sherlock H-4 recommends replacing `amount` with `reduceAmount` in the call to updatePositionFromBalanceMargin. The ELFI team marked the issue fixed in 0xCedar/elfi-perp-contracts PR #13 and the Lead Senior Watson signed off, but that repository is private (the GitHub API returns 404), so the shipped diff could not be read; the patch applies the recommendation verbatim. The `+=` in updatePositionFromBalanceMargin is kept: with the capped input it is correct, and it preserves a position's existing from-balance (the PoC's control test overwrites it with `=`, which is not part of the recommendation). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol",
+      "patched": "patch/src/test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i.sol"
+    }
+  ],
+  "test": "test/34766-h-4-updateallpositionfrombalancemargin-function-mistakenly-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SOL was not doubled",
+    "label": "Reverts with SOL was not doubled: SOL is credited the remaining 500, not 1000, so nothing is pulled and the book keeps its 1500 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 74,
+    "occurrence": 4,
+    "title": "Fix: SOL is passed the remaining 500",
+    "text": "The second call, for SOL, now passes reduceAmount (the argument on line 77) instead of amount. ETH already took 500 of the 1000 settlement, so SOL is offered 500, not the original 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same run: a 1000 settlement is applied",
+      "text": "run() starts as before. ETH needs 500 of from-balance, SOL needs 1000, both start at 0. The book holds 1500 USDC."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "reduceAmount starts as the full 1000",
+      "text": "The loop copies amount into reduceAmount. With the fix this is the value each position is offered."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "ETH takes 500, 500 is left",
+      "text": "ETH was offered the full 1000 and capped at its 500 borrow. reduceAmount drops to 500."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "occurrence": 4,
+      "title": "Fix: SOL is offered the remaining 500",
+      "text": "The call for SOL passes reduceAmount (line 77), 500, not the original 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 96,
+      "occurrence": 2,
+      "title": "SOL's credit is capped at 500",
+      "text": "changeAmount = min(500 offered, 1000 borrow) = 500. On the vulnerable code SOL was offered 1000 here and took all of it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 98,
+      "occurrence": 5,
+      "title": "SOL from-balance goes to 500",
+      "text": "The += adds 500 to SOL's 0. Together with ETH's 500 the credits equal the 1000 settlement."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "SOL was not doubled: the run reverts",
+      "text": "The run requires SOL's from-balance to be the doubled 1000. It is 500, so require reverts with SOL was not doubled before pullCreditedMargin runs: nothing is pulled and the book keeps its 1500 USDC."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/contracts/banana/BananaSwapToken.sol
++++ b/contracts/banana/BananaSwapToken.sol
+@@ -226,6 +226,7 @@
+ 
+ 
+     function handleDeductFee(ActionType actionType, uint256 feeAmount, address from,address user) external override {
++        require(msg.sender == address(this), "Not self");
+         distributeFee(actionType, feeAmount, from,user);
+     }
+ 

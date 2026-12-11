@@ -1,0 +1,39 @@
+--- a/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol
++++ b/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol
+@@ -84,12 +84,14 @@
+         uint256 amountIn
+     ) external returns (uint amountOut) {
+         amountOut = quoter.quoteExactInput(path, amountIn);
++        _checkPegDeviation(amountIn, amountOut);
+     }
+ 
+     function getOutputPositionValue(
+         uint256 amountOut
+     ) public returns (uint amountIn) {
+         amountIn = quoter.quoteExactOutput(path, amountOut);
++        _checkPegDeviation(amountOut, amountIn);
+     }
+ 
+     // EXTERNAL FUNCTION //
+@@ -197,4 +199,21 @@
+             amountInMaximum: type(uint256).max
+         });
+     }
++
++    uint256 private constant BPS = 10_000;
++    uint256 private constant MAX_PEG_DEVIATION_BPS = 200; // 2%
++
++    /**
++     * @notice Rejects a Uniswap quote that is more than MAX_PEG_DEVIATION_BPS away from
++     * 1:1. This module prices a pegged pair with equal decimals (USDC.e -> USDC), and the
++     * quote is read from the pool's spot state, which anyone can move inside one
++     * transaction; an unbounded quote must never be used as a collateral value.
++     */
++    function _checkPegDeviation(uint256 amountIn, uint256 amountOut) private pure {
++        require(
++            amountOut * BPS <= amountIn * (BPS + MAX_PEG_DEVIATION_BPS) &&
++                amountOut * BPS >= amountIn * (BPS - MAX_PEG_DEVIATION_BPS),
++            "UniswapModule: quote deviates from peg"
++        );
++    }
+ }

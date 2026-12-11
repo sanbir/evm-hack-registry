@@ -1,0 +1,57 @@
+--- a/src/router/Dispatcher.sol
++++ b/src/router/Dispatcher.sol
+@@ -319,35 +319,6 @@
+             address lpToken = ICurvePool(pool).token();
+             lps = _resolveTokenValue(lpToken, lps);
+             ICurvePool(pool).remove_liquidity_one_coin(lps, i, min_amount, false, recipient);
+-        } else if (command == Commands.KYBER_SWAP) {
+-            (
+-                address kyberRouter,
+-                address tokenIn,
+-                uint256 amountIn,
+-                address tokenOut,
+-                ,
+-                bytes memory targetData
+-            ) = abi.decode(_inputs, (address, address, uint256, address, uint256, bytes));
+-            if (tokenOut == Constants.ETH) {
+-                revert AddressError();
+-            }
+-            if (tokenIn == Constants.ETH) {
+-                if (msg.value != amountIn) {
+-                    revert AmountError();
+-                }
+-                (bool success, ) = kyberRouter.call{value: msg.value}(targetData);
+-                if (!success) {
+-                    revert CallFailed();
+-                }
+-            } else {
+-                amountIn = _resolveTokenValue(tokenIn, amountIn);
+-                IERC20(tokenIn).forceApprove(kyberRouter, amountIn);
+-                (bool success, ) = kyberRouter.call(targetData);
+-                if (!success) {
+-                    revert CallFailed();
+-                }
+-                IERC20(tokenIn).forceApprove(kyberRouter, 0);
+-            }
+         } else if (command == Commands.ASSERT_MIN_BALANCE) {
+             (address token, address owner, uint256 minValue) = abi.decode(
+                 _inputs,
+@@ -632,18 +603,6 @@
+             }
+             // rate : ibts * rayUnit / shares
+             return _expectedIBTs.mulDiv(RayMath.RAY_UNIT, shares);
+-        } else if (command == Commands.KYBER_SWAP) {
+-            (, address tokenIn, uint256 amountIn, address tokenOut, uint256 expectedAmountOut) = abi
+-                .decode(_inputs, (address, address, uint256, address, uint256));
+-            if (tokenOut == Constants.ETH) {
+-                revert AddressError();
+-            }
+-            if (tokenIn != Constants.ETH) {
+-                amountIn = _decreasePreviewTokenValue(amountIn, tokenIn, _balances);
+-            }
+-            _increasePreviewTokenValue(expectedAmountOut, tokenOut, _balances);
+-            // rate : expectedAmountOut * rayUnit / amountIn
+-            return expectedAmountOut.mulDiv(RayMath.RAY_UNIT, amountIn);
+         } else if (command == Commands.ASSERT_MIN_BALANCE) {
+             return (RayMath.RAY_UNIT);
+         } else {

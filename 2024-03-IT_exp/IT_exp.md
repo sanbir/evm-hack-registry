@@ -346,6 +346,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop minting IT into the pair when the pair sends IT.** `_transfer` no longer calls
+`mintToPoolIfNeeded(amount)` on the buy path (`sender == exchange`); the call is replaced by a
+comment so the line numbers stay put. Everything else in the buy branch (rate tracking, referral
+unlocks, the 5% mint to the owner) still runs. No storage layout or interface change;
+`mintToPoolIfNeeded` stays in the contract, unused.
+
+```diff
+             if(exchange.totalSupply() >= _lastExchangeTotalSupply) {
+                 updateCurrMaxUsdtRateIfNeeded();
+                 _makeReferralUnlocksIfNeeded(recipient, amount);
+-                mintToPoolIfNeeded(amount);
++                // FIX: no mintToPoolIfNeeded(amount) here. IT minted into the pair mid-swap counts as swap input.
+                 _mint(_owner, amount.div(20));
+             }
+         }
+```
+
+**Why it stops the exploit.** A Pancake pair sends the output tokens first and checks `K`
+afterwards, counting any balance above `reserve - amountOut` as input. On the vulnerable token the
+pair's own IT transfer minted IT into the pair (152,279 IT in the first round), so that IT paid
+for USDT the attacker never deposited. With the fix nothing is minted: after
+`swap(reserve0 - 1, amountout - 1, ...)` the pair holds 1 wei of IT against a 2,000 USDT deposit,
+and the swap reverts with `Pancake: K`. `Money` makes that call with a low-level `call`, so the
+failure is swallowed, but the exploit then holds only the 2,000 USDT it borrowed and cannot pay
+the flash-loan fee: `run()` reverts with `BEP20: transfer amount exceeds balance` and the pair
+keeps its 15,363.18 USDT.
+
+**Provenance.** No statement, fix or redeploy from the IT team was found. SolidityScan's
+[IT Token Hack Analysis](https://blog.solidityscan.com/it-token-hack-analysis-4823ae64c1eb/) names
+the mint to the pair in the token's transfer as the cause and recommends blocking the mint when the
+sender is the pair address. The code change is ours and implements that recommendation; it is also
+item 1 of the Remediation above. Any mint into the pair while it is sending IT can be claimed by
+whoever calls `swap()` directly, so a cap (item 4) would only shrink the loss.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/bsc/BEP20.sol](patch/src/contracts/bsc/BEP20.sol)) is compiled with the
+on-chain contract's exact compiler settings and etched over the live `IntrospectionToken` at the
+fork block ([patch/runtime/](patch/runtime/0x1ac5fac863c0a026e029b173f2ae4d33938ab473.hex)).
+[test/IT_patch.sol](test/IT_patch.sol) runs the Playground's exploit contract (`IT_Drain` from
+[test/IT_exp.sol](test/IT_exp.sol)) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-IT_exp --match-path test/IT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairUsdt` (control, original code) | PASS: attacker keeps 13,356.873044389055648103 USDT; pair USDT 15,363.18 → 2,006.11 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; pair keeps 15,363.18 USDT and its IT, IT total supply unchanged |
+| `test_patched_honestBuyStillWorks` (buying still works) | PASS: 100 USDT buys the quoted 877.879 IT; the pair's IT drops by exactly that amount and only the owner's 5% is minted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the pair's `K` check that the rigged
+swap now fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

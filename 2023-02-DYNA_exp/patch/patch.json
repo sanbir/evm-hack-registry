@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle accrued interest and restart the clock on every top-up deposit",
+  "summary": "StakingDYNA.deposit() now books the interest earned so far into `pendingReward` and sets `lastProcessAt` to now before it adds a top-up to `principal`. New principal then only earns interest from the moment it is deposited, so a flash-loaned top-up redeemed in the same block earns nothing and the attacker cannot repay the flash swap.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1628319536117153794",
+    "note": "The PoC's cited analyses (BlockSec, Beosin) name StakingDYNA's interest accounting as the cause; their threads could not be read from this environment, and no fix commit or patched redeploy of StakingDYNA was found (the DeFiHackLabs entry only links the two threads). The fix is ours: the standard settle-then-update pattern, using the contract's own getInterest() and pendingReward field. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9",
+      "chainId": 56,
+      "contractName": "StakingDYNA",
+      "files": [
+        "contracts/staking/StakingDYNA.sol"
+      ]
+    }
+  ],
+  "test": "test/DYNA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the 200 round trips earn no interest, so the flash swap cannot be repaid"
+  },
+  "fix": {
+    "contract": "0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9",
+    "file": "contracts/staking/StakingDYNA.sol",
+    "line": 95,
+    "occurrence": 201,
+    "title": "Fix: a top-up first settles the interest earned so far",
+    "text": "Before adding the flash-loaned DYNA to principal, deposit() books the interest earned so far into pendingReward and sets lastProcessAt to now. The ~62.6M DYNA top-up therefore earns interest from this second on, not from the week-old first stake."
+  },
+  "story": [
+    {
+      "contract": "0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9",
+      "file": "contracts/staking/StakingDYNA.sol",
+      "line": 85,
+      "title": "Same attack: seed 200 staking positions",
+      "text": "The helper deploys 200 StakingReward proxies and each deposits 5 DYNA into StakingDYNA, exactly as in the vulnerable run. Their stakes are dated a week back."
+    },
+    {
+      "contract": "0xb6148c6fa6ebdd6e22ef5150c5c3cee78b24a3a0",
+      "line": 452,
+      "title": "Flash-swap the pair's DYNA reserve",
+      "text": "The helper calls Pair.swap() for all but 3 wei of the pair's DYNA and gets control back in pancakeCall() before it has to repay."
+    },
+    {
+      "contract": "0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9",
+      "file": "contracts/staking/StakingDYNA.sol",
+      "line": 95,
+      "occurrence": 201,
+      "title": "Fix: the top-up settles interest and restarts the clock",
+      "text": "The first proxy deposits the whole flash-loaned balance. deposit() first books whatever interest the existing stake had earned into pendingReward and sets lastProcessAt to now, then adds the top-up to principal."
+    },
+    {
+      "contract": "0xa7b5eabc3ee82c585f5f4ccc26b81c3bd62ff3a9",
+      "file": "contracts/staking/StakingDYNA.sol",
+      "line": 123,
+      "title": "Redeem pays back the principal, nothing more",
+      "text": "redeem() runs in the same second, so getInterest() sees a duration of zero on the top-up: the proxy gets back what it deposited plus at most the interest its small seed stake had really earned. Repeated over 200 proxies, the loop creates no surplus DYNA."
+    },
+    {
+      "contract": "0x5c0d0111ffc638802c9efccf55934d5c63ab3f79",
+      "line": 531,
+      "title": "Repaying the flash swap",
+      "text": "After the 200 round trips the helper holds about what it borrowed. It now has to send the pair the borrowed amount plus the PoC's margin, about 11% more than it borrowed."
+    },
+    {
+      "contract": "0x5c0d0111ffc638802c9efccf55934d5c63ab3f79",
+      "line": 718,
+      "occurrence": 1202,
+      "title": "The repayment reverts",
+      "text": "DYNA's balance check fails: without the fabricated interest the helper cannot cover the repayment. The transfer reverts with BEP20: transfer amount exceeds balance, which rolls back the flash swap and every deposit and redeem in it; StakingDYNA keeps its DYNA."
+    }
+  ]
+}

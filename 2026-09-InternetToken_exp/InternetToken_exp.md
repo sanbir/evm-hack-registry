@@ -221,6 +221,86 @@ sequenceDiagram
 4. **Do not hold a public minter that any callback can trigger.** If keepers must mint, gate `swapV3` with a keeper role and drop `currentPoolV3` as an authenticator. The callback can check `msg.sender == knownPool` for a pool set by the admin, not by the caller of this transaction.
 5. **Pause Convertor while a mint callback is open, or forbid Convertor calls in the same frame as `swapV3`.** The round trip is the bypass. Burning INT inside the guarded call is what makes the snapshot lie.
 
+## Fix
+
+**Accept only pools the Uniswap V3 factory deployed.** `_validatePoolV3Tokens` keeps its
+`token0()`/`token1()` check and now also requires `pool` to be the address the Uniswap V3
+factory deploys for `(token0, token1, pool.fee())`, recomputed with CREATE2 the way Uniswap's
+`PoolAddress.computeAddress` does. Two constants and one internal pure helper are added; storage
+layout and the external interface are unchanged.
+
+```diff
+         if (!(token0 == rewardToken && token1 == token || token0 == token && token1 == rewardToken)) {
+             revert("invalid pool");
+         }
++        if (pool != _computePoolV3(token0, token1, IUniswapV3Pool(pool).fee())) {
++            revert("invalid pool");
++        }
+     }
+ 
+     function _distribute(
+...
+         uint256 poolBalance = IERC20(rewardToken).balanceOf(pool);
+         RewardToken(rewardToken).burn(pool, poolBalance);
+     }
++
++    // the Uniswap V3 factory that deployed the rewardToken/WETH pool, and the Uniswap V3 pool init code hash
++    address internal constant UNISWAP_V3_FACTORY = 0x0Fd83557b2be93617c9C1C1B6fd549401C74558C;
++    bytes32 internal constant POOL_INIT_CODE_HASH = 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54;
++
++    /// @dev Address of the factory's pool for (token0, token1, fee), as in Uniswap's PoolAddress.computeAddress.
++    function _computePoolV3(address token0, address token1, uint24 fee) internal pure returns (address) {
++        return address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff", UNISWAP_V3_FACTORY, keccak256(abi.encode(token0, token1, fee)), POOL_INIT_CODE_HASH
++        )))));
++    }
+ }
+```
+
+**Why it stops the exploit.** The mint in `uniswapV3SwapCallback` is only as safe as the address
+stored in `currentPoolV3`, and `swapV3` stored whatever contract the caller passed. With the fix,
+`swapV3` reverts inside `_validatePoolV3Tokens`, before `currentPoolV3` is set, unless the pool
+sits at the factory's CREATE2 address. An attacker can copy `token0()`/`token1()` (and `fee()`),
+but cannot deploy code at that address. The PoC's `FakePool` has no `fee()`, so the call reverts
+with empty data and the whole attack reverts: INT supply stays at 808,409,913.595513467171581989,
+the real INT/WETH pool keeps its 5.847033390701967596 WETH, and the attacker gets nothing. A fake
+pool that does answer `fee()` with the real pool's tier (10000) reverts with `invalid pool`.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `LiquidityUnifier` was found;
+the two public alerts on X describe the bug only. The patch implements item 1 of the Remediation
+above (only swap pools the factory deployed) without an external call to the factory. The factory
+is the one the real INT/WETH pool `0xDEc6…969d` reports in `factory()`
+(`0x0Fd83557…558C`, a verified `UniswapV3Factory` on Base), and the CREATE2 address with the
+standard Uniswap V3 init code hash reproduces that pool exactly. `swapV2` validates its pair the
+same way (code, exclusion list, `token0()`/`token1()`) and is not touched here, because this PoC
+does not use it and the intended V2 factory is not known; it needs the equivalent `getPair`/CREATE2
+check.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/liquidity/LiquidityUnifier.sol](patch/src/contracts/liquidity/LiquidityUnifier.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.34, via-IR), immutables
+carried over, and etched over the live `LiquidityUnifier` at the fork block
+([patch/runtime/](patch/runtime/0x837dbabc4f5fa78baf177597edbda09645822032.hex)).
+[test/InternetToken_patch.sol](test/InternetToken_patch.sol) runs the same attack against both
+versions. The offline anvil replay passes, including the original
+[test/InternetToken_exp.sol](test/InternetToken_exp.sol) `testExploit` (5.846988019325688317 WETH,
+764,145,702.183763063166443405 INT), so the note under How to reproduce that it reverts is out of date:
+
+```bash
+_shared/run_poc.sh 2026-09-InternetToken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitMintsIntAndTakesWeth` (control, original code) | PASS: INT supply +925,411,678.379023085745037207; attacker takes 5.846988019325688317 WETH and keeps 764,145,702.183763063166443405 INT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with empty data; INT supply 808,409,913.595513467171581989 unchanged; pool keeps 5.847033390701967596 WETH; attacker gets 0 |
+| `test_patched_fakePoolWithFeeRejected` (fake pool that also answers `fee()`) | PASS: `swapV3` reverts with `invalid pool`, no INT minted |
+| `test_patched_realPoolKeeperSwapStillWorks` (keeper job on the real pool) | PASS: with `swapAmount` set to 1,000,000 INT, the swap takes 0.120602438868794338 WETH out of the real pool, the keeper gets 0.001206024388687943 and the treasury 0.119396414480106395; INT supply does not increase |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LiquidityUnifier`. "Go to the fix" jumps to the new factory-address
+check in `_validatePoolV3Tokens`, where `swapV3` reverts before any INT is minted.
+
 ## How to reproduce
 
 The committed [output.txt](output.txt) is an **online** fork trace, not the offline anvil replay. Line 17 is `VM::createSelectFork("base", 51593877)`. The registry test file has since been pointed at `http://127.0.0.1:8548`, and that offline replay **reverts**. The exploit itself is what the online trace records: `[PASS]`, the WETH line, and the INT line below. Re-running `_shared/run_poc.sh` against `anvil_state.json` is not expected to pass.

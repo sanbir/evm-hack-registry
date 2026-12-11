@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject Data Streams reports that are expired or not newer than the stored round",
+  "summary": "`verifyReport` now reverts with `StaleReport` unless the verified report's `observationsTimestamp` is newer than the `updatedAt` already stored for that feed and its `expiresAt` has not passed. A replayed, genuinely signed but months-old PRFI report can no longer overwrite the live price, so the collateral is never over-valued.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1267",
+    "note": "No official PrimeFi post-mortem, fix commit or verified replacement consumer was found (searched the web, PrimeFi docs and the DeFiHackLabs entry; the Defimon/Surf X posts are not readable without login). The DeFiHackLabs PoC PR and the Defimon alert name the cause: verifyReport stores any DON-signed report without checking that it is fresh. The code fix is ours: in each schema branch, the freshness check Chainlink's FeeManager applies (expiresAt >= block.timestamp, not enforced on this chain because there is no FeeManager) plus a monotonic check against the stored round. verifyReport stays permissionless (keepers keep working); no storage layout, immutable, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x04edbf3904789d80b0c991e0b66577f2208a2be6",
+      "chainId": 999,
+      "contractName": "DataStreamConsumer",
+      "files": [
+        "contracts/prime/oracles/chainlink/DataStreamConsumer.sol"
+      ]
+    }
+  ],
+  "test": "test/PrimeFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "StaleReport",
+    "label": "Reverts with StaleReport(PRFI feed, 1759435272, 1762027272) on the first replayed report: the PRFI price stays at ~$0.0022, nothing is borrowed and aWHYPE keeps its 425.52 WHYPE"
+  },
+  "fix": {
+    "contract": "0x04edbf3904789d80b0c991e0b66577f2208a2be6",
+    "file": "contracts/prime/oracles/chainlink/DataStreamConsumer.sol",
+    "line": 227,
+    "title": "Fix: the stale PRFI report is rejected before it is stored",
+    "text": "The replayed PRFI report was observed at 1759435272 (2 Oct 2025) and expired at 1762027272 (1 Nov 2025). The consumer already holds a PRFI round observed at 1789560031, about 37 minutes before the attack block (1789562254). The report is both older than the stored round and past its own expiry, so verifyReport reverts with StaleReport instead of writing the ~$0.1101 price. The revert unwinds the whole flash-loan callback."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same attack: flash-loan 100 WHYPE from Morpho Blue",
+      "text": "run() calls Morpho.flashLoan for 100 WHYPE exactly as in the vulnerable run. Morpho calls back into onMorphoFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Replay the captured PRFI report",
+      "text": "The callback pushes the first captured report (the PRFI feed, priced ~$0.1101) through verifyReport. Anyone may still call it; the patch does not add a role."
+    },
+    {
+      "contract": "0x04edbf3904789d80b0c991e0b66577f2208a2be6",
+      "file": "contracts/prime/oracles/chainlink/DataStreamConsumer.sol",
+      "line": 219,
+      "title": "The DON signatures still verify",
+      "text": "VerifierProxy.verify checks the DON signatures and accepts the report: it is genuinely signed. A valid signature says who produced the price, not when, so the consumer has to decide whether it is still current."
+    },
+    {
+      "contract": "0x04edbf3904789d80b0c991e0b66577f2208a2be6",
+      "file": "contracts/prime/oracles/chainlink/DataStreamConsumer.sol",
+      "line": 227,
+      "title": "Fix: StaleReport, nothing is stored",
+      "text": "observationsTimestamp 1759435272 is not newer than the stored PRFI round (1789560031) and expiresAt 1762027272 is long past. The call reverts, the PRFI price stays at ~$0.0022, and the attack never reaches the swap, the deposit or the borrow."
+    }
+  ]
+}

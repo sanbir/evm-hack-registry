@@ -1,0 +1,20 @@
+--- a/LockedDeal.sol
++++ b/LockedDeal.sol
+@@ -1176,7 +1176,7 @@
+         returns(uint256, uint256)
+     {
+         require(_Owner.length == _StartAmount.length, "Amount Array Invalid");
+-        TransferInToken(_Token, msg.sender, getArraySum(_StartAmount) * _FinishTime.length);
++        TransferInToken(_Token, msg.sender, SafeMath.mul(getArraySum(_StartAmount), _FinishTime.length));
+         uint256 firstPoolId = Index;
+         for(uint i=0 ; i < _FinishTime.length ; i++){
+             for(uint j=0 ; j < _Owner.length ; j++){
+@@ -1190,7 +1190,7 @@
+     function getArraySum(uint256[] calldata _array) internal pure returns(uint256) {
+         uint256 sum = 0;
+         for(uint i=0 ; i<_array.length ; i++){
+-            sum = sum + _array[i];
++            sum = SafeMath.add(sum, _array[i]); // FIX: checked sum, a wrapped total cannot under-collect the deposit
+         }
+         return sum;
+     }

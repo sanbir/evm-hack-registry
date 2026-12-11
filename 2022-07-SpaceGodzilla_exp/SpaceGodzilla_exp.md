@@ -390,6 +390,82 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Take the swap and liquify helpers out of the public interface.** `swapTokensForOther` and
+`swapAndLiquify` become `private`: they are steps of the fee auto-liquify that `_transfer` runs,
+and nothing else calls them. `swapAndLiquifyStepv1` becomes `onlyOwner`, like the contract's other
+manual helpers (`warpWithdraw`, `warpaddTokenldx`). Three declaration lines change; storage layout,
+constructor and every other function stay as they are.
+
+```diff
+-	function swapAndLiquify() public {
++	function swapAndLiquify() private { // FIX: internal auto-liquify step only (was public)
+ 		uint256 allAmount = balanceOf(address(this));
+ 		uint256 canswap = allAmount.div(6).mul(5);
+ 		uint256 otherAmount = allAmount.sub(canswap);
+ ...
+-    function swapTokensForOther(uint256 tokenAmount) public {
++    function swapTokensForOther(uint256 tokenAmount) private { // FIX: only swapAndLiquify() may sell the contract's tokens (was public)
+ 		address[] memory path = new address[](2);
+         path[0] = address(this);
+         path[1] = address(_baseToken);
+ ...
+-    function swapAndLiquifyStepv1() public {
++    function swapAndLiquifyStepv1() public onlyOwner { // FIX: owner-only manual liquidity add (was callable by anyone)
+         uint256 ethBalance = ETH.balanceOf(address(this));
+         uint256 tokenBalance = balanceOf(address(this));
+         addLiquidityUsdt(tokenBalance, ethBalance);
+```
+
+**Why it stops the exploit.** The profit comes from the token contract's own USDT: in the
+vulnerable run `swapAndLiquifyStepv1()` adds all of it to the pair at the attacker-skewed ratio
+(the contract holds 30,378.84 USDT before the attack and 0 after), and the attacker's final
+`swap()` takes it out as 22,516.38 USDT of profit. With the fix the attack's first call,
+`swapTokensForOther(69.13e9 SGZ)`, finds no public function for its selector (the contract only has
+a `receive()`), so it reverts with empty data and the whole attack reverts with it. Even with that
+step skipped, step 4 would fail on `onlyOwner`. The pair keeps its 90,560.73 USDT reserve, the
+token contract keeps its 30,378.84 USDT, and the attacker gains nothing.
+
+**Provenance.** Numen Cyber Labs' analysis
+([PANews copy](https://www.panewslab.com/zh_hk/articledetails/u25j5p3kdvu9.html),
+[Medium](https://medium.com/numen-cyber-labs/spacegodzilla-attack-event-analysis-d29a061b17e1))
+names `swapAndLiquifyStepv1()`, which anyone could call to add all of the contract's USDT and SGZ
+to the pair at an unbalanced ratio, as the cause. It gives no code fix, and SpaceGodzilla shipped
+none. The patch is ours: it closes outside access to all three helpers, because a public
+`swapAndLiquify()` gives the same sell-and-add-liquidity power on demand. It does not touch the
+spoofable `_isAddLiquidityV1` check or the zero slippage bounds (Remediation items 2 and 3).
+This is item 1 of the Remediation section above. One correction to the TL;DR and walkthrough:
+the pair ends the attack with more USDT than it started with (98,357.49 vs 90,560.73), so in USDT
+terms the attacker's profit is the token contract's USDT routed through the pool, not the pool's
+original liquidity.
+
+**Verified with Foundry.** The patched source
+([patch/src/SpaceGodzilla.sol](patch/src/SpaceGodzilla.sol)) is compiled with the on-chain
+contract's exact compiler settings (solc 0.8.7, optimizer off; the original source reproduces the
+deployed bytecode) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x2287c04a15bb11ad1358ba5702c1c95e2d13a5e0.hex)).
+[test/SpaceGodzilla_patch.sol](test/SpaceGodzilla_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-07-SpaceGodzilla_exp --match-path test/SpaceGodzilla_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker +22,516.38 USDT; token contract USDT 30,378.84 → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; pair stays at 90,560.73 USDT, reserves and token contract balances unchanged, attacker keeps exactly its 2,952,797.73 USDT |
+| `test_patched_helpersNotCallableByOutsiders` | PASS: an outsider's `swapAndLiquifyStepv1()` reverts with `Ownable: caller is not the owner`; `swapAndLiquify()` and `swapTokensForOther()` revert |
+| `test_patched_ownerCanStillAddLiquidity` | PASS: the owner's `swapAndLiquifyStepv1()` still adds the contract's USDT + SGZ to the pair (91.56 USDT at the pool ratio) |
+| `test_patched_autoLiquifyStillWorks` | PASS: a holder-to-holder transfer still triggers the auto-liquify sale (83,333,363,731.97 SGZ), identical to the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the exploit's first call,
+`swapTokensForOther(...)`, which now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

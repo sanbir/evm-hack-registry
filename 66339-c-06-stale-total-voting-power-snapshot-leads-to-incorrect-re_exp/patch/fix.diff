@@ -1,0 +1,77 @@
+--- a/test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol
++++ b/test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol
+@@ -63,6 +63,7 @@
+     }
+ 
+     function lock(uint256 amount, uint256 duration) external {
++        _updateReward(msg.sender); // FIX: checkpoint the index before the voting power changes
+         require(stakeToken.transferFrom(msg.sender, address(this), amount), "lock");
+         uint256 vp = amount * duration / YEAR;
+         votingPower[msg.sender] += vp;
+@@ -72,6 +73,7 @@
+     function notifyRewardAmount(address rewardToken, uint256 amount) external {
+         require(ERC20Mini(rewardToken).transferFrom(msg.sender, address(this), amount), "fund");
+         RewardData storage r = rewardData[rewardToken];
++        if (r.periodFinish == 0) rewardTokens.push(rewardToken); // FIX: lock() checkpoints every reward token
+         r.rewardRate = amount * PRECISION / DURATION;
+         r.lastUpdateTime = block.timestamp;
+         r.periodFinish = block.timestamp + DURATION;
+@@ -82,7 +84,7 @@
+     function rewardPerToken(address rewardToken) public view returns (uint256) {
+         RewardData memory rData = rewardData[rewardToken];
+ 
+-        uint256 totalVeSupply = rData.totalVotingPowerAtNotify;
++        uint256 totalVeSupply = totalVotingPower; // FIX: live voting power, not the notify-time snapshot
+         if (totalVeSupply == 0) {
+             return rData.rewardPerTokenStored;
+         }
+@@ -95,27 +97,45 @@
+         uint256 timeDelta = lastTimeRewardApplicable - rData.lastUpdateTime;
+         uint256 rewardDelta = (timeDelta * rData.rewardRate) / PRECISION;
+ 
+-        // Use total supply from notification time
+-        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply; // @> VULN: denominator is the notify-time snapshot, not the voting power that actually accrued
+-        // FIX: divide by the current totalVotingPower so later lockers dilute the index
++        // Use the current total voting power; lock() checkpoints the index before it changes
++        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply;
+         return rData.rewardPerTokenStored + rewardPerTokenDelta;
+     }
+ 
+     function earned(address user, address rewardToken) public view returns (uint256) {
+         uint256 rpt = rewardPerToken(rewardToken);
+-        return (votingPower[user] * (rpt - userRewardPerTokenPaid[rewardToken][user])) / PRECISION;
++        return (votingPower[user] * (rpt - userRewardPerTokenPaid[rewardToken][user])) / PRECISION
++            + rewards[rewardToken][user]; // FIX: plus the accrual settled at the last checkpoint
+     }
+ 
+     function claim(address rewardToken) external {
+         uint256 amt = earned(msg.sender, rewardToken);
+         require(amt > 0, "zero");
+         userRewardPerTokenPaid[rewardToken][msg.sender] = rewardPerToken(rewardToken);
++        rewards[rewardToken][msg.sender] = 0; // FIX: the settled accrual is paid out now
+         require(ERC20Mini(rewardToken).transfer(msg.sender, amt), "transfer");
+     }
+ 
+     function _lastTimeRewardApplicable(uint256 periodFinish) internal view returns (uint256) {
+         return block.timestamp < periodFinish ? block.timestamp : periodFinish;
+     }
++
++    // FIX: appended state and checkpoint (Synthetix updateReward): accrue the index at the old
++    // supply and settle the user's earnings before lock() changes the voting power.
++    address[] public rewardTokens;
++    mapping(address => mapping(address => uint256)) public rewards;
++
++    function _updateReward(address user) internal {
++        for (uint256 i = 0; i < rewardTokens.length; i++) {
++            address token = rewardTokens[i];
++            RewardData storage r = rewardData[token];
++            uint256 rpt = rewardPerToken(token);
++            rewards[token][user] = earned(user, token);
++            userRewardPerTokenPaid[token][user] = rpt;
++            r.rewardPerTokenStored = rpt;
++            r.lastUpdateTime = _lastTimeRewardApplicable(r.periodFinish);
++        }
++    }
+ }
+ 
+ contract VeFixed {

@@ -1,0 +1,14 @@
+--- a/ORBCore.sol
++++ b/ORBCore.sol
+@@ -667,10 +667,10 @@
+         if(beyondBNBTax > 0) TransferHelper.safeTransferETH(leader2, beyondBNBTax);
+         if(sellBNBTax > 0) TransferHelper.safeTransferETH(leader2, sellBNBTax);
+         require(userBNB > 0, 'user get zero error');
+-        TransferHelper.safeTransferETH(account, userBNB);
+         // 卖出token, 会通缩池子50%.
+         uint256 sellBurnTax = sellTokenAmount * sellBurnTokenRatio / DENOMINATOR;
+         if(sellBurnTax > 0) IToken(Token_Address).burnLP(sellBurnTax);
++        TransferHelper.safeTransferETH(account, userBNB);
+ 
+         emit AccountSell(account, sellTokenAmount, userBNB, block.timestamp);
+     }

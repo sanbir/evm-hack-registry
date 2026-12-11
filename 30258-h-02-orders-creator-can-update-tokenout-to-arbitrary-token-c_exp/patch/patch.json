@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the updated tokenOut to be the position's base or quote asset",
+  "summary": "updateOrder() now makes the same check createOrder() makes: the new `_tokenOut` must be `marginPos.baseAsset` or `marginPos.quoteAsset`. The creator can no longer repoint an Active order at WBTC, so the front-running rewrite reverts with INVALID_INPUT and fillOrder can only ever pull one of the position's own two tokens from the executor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/init-capital/init-capital-contracts/blob/main/contracts/hook/MarginTradingHook.sol",
+    "note": "INIT confirmed the finding (code-423n4/2024-01-init-capital-invitational-findings#23). In its published MarginTradingHook, updateOrder is gone: cancelAndCreateNewOrder cancels the order and re-creates it through _createOrder, which requires `_tokenOut == marginPos.baseAsset || _tokenOut == marginPos.quoteAsset` for every new tokenOut. The patch adopts only that part, as the one-line check the warden recommended inside updateOrder; the cancel-and-recreate restructuring (new order id, owner check in cancelOrder) addresses the sibling findings H-01 and H-03 and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30258-h-02-orders-creator-can-update-tokenout-to-arbitrary-token-c.sol",
+      "patched": "patch/src/test/30258-h-02-orders-creator-can-update-tokenout-to-arbitrary-token-c.sol"
+    }
+  ],
+  "test": "test/30258-h-02-orders-creator-can-update-tokenout-to-arbitrary-token-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_INPUT",
+    "label": "Reverts with INVALID_INPUT: the rewrite to WBTC is rejected, the creator gets 0 WBTC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 155,
+    "title": "Fix: updateOrder rejects a tokenOut outside the pair",
+    "text": "The creator's front-running updateOrder passes WBTC as the new tokenOut. The position is WETH/USDC, so the new check fails and the call reverts with INVALID_INPUT, the same error createOrder gives for an off-pair token. The order keeps tokenOut = USDC; because the PoC runs the whole attack in one transaction, the revert rolls back all of run() and no WBTC moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "Same attack: creator opens a WETH/USDC position",
+      "text": "run() starts exactly as before. The creator opens a long-WETH position with USDC as the quote asset."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "A valid order with tokenOut = USDC",
+      "text": "createOrder passes its base/quote check: USDC is the position's quote asset."
+    },
+    {
+      "contract": "exploit",
+      "line": 265,
+      "title": "Executor pre-approves USDC and WBTC",
+      "text": "The executor holds 10 USDC and 10 WBTC and gives the hook unlimited allowances for both, as a bot filling many orders would."
+    },
+    {
+      "contract": "exploit",
+      "line": 274,
+      "title": "Creator front-runs: rewrite tokenOut to WBTC",
+      "text": "The creator calls updateOrder with tokenOut = WBTC, a token outside {WETH, USDC}, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 155,
+      "title": "Fix: the off-pair tokenOut is rejected",
+      "text": "require(_tokenOut == baseAsset || _tokenOut == quoteAsset) fails and updateOrder reverts with INVALID_INPUT. The revert propagates through the creator wallet and run(): fillOrder never runs, the executor's WBTC is not touched and the creator receives 0 WBTC."
+    }
+  ]
+}

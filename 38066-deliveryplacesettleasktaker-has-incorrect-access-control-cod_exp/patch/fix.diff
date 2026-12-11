@@ -1,0 +1,19 @@
+--- a/test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol
++++ b/test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol
+@@ -200,11 +200,11 @@
+         }
+ 
+         if (status_ == MarketPlaceStatus.AskSettling) {
+-            if (_msgSender() != offerInfo.authority) {
+-                // @> VULN: checks offerInfo.authority (the offer's original maker) instead of
+-                //          stockInfo.authority (the real owner of THIS settlement stock), even
+-                //          though the function's own devdoc says "caller must be stock authority".
+-                // FIX: if (_msgSender() != stockInfo.authority) revert Errors.Unauthorized();
++            if (_msgSender() != stockInfo.authority) {
++                // FIX: checks stockInfo.authority (the real owner of THIS settlement stock),
++                //      as the function's own devdoc says ("caller must be stock authority"),
++                //      instead of offerInfo.authority (the offer's original maker).
++                //      Was: if (_msgSender() != offerInfo.authority) revert Errors.Unauthorized();
+                 revert Errors.Unauthorized();
+             }
+         } else {

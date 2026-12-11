@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume each signed order once instead of using the maker's balance as the nonce",
+  "summary": "`swap()` now marks the order hash in a new `usedOrders` mapping before settling and reverts with `OrderAlreadyUsed` if the hash was already filled. A recovered maker balance passes the old balance check but can no longer re-enable an order that has been filled.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Barter%20DAO/Superposition/README.md#1-replay-attack-via-balance-based-nonce",
+    "note": "MixBytes recommends descending from OpenZeppelin's Nonces so a signed order carries a nonce that is used up when it is filled. The report marks the finding fixed in BarterLab/superposition-contract commit c3611a7, but that repository is not public (GitHub returns 404), so the shipped code could not be read. A per-maker sequential nonce would have to be added to the Order struct and its hash, which changes what the maker signs; the patch keeps the signed order unchanged and implements the same single-use rule keyed by the order hash. The new error and mapping are declared after swap() so the vault's other lines keep their numbers; the balance check is left in place."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63501-replay-attack-via-balance-based-nonce-mixbytes-none-barter-d.sol",
+      "patched": "patch/src/test/63501-replay-attack-via-balance-based-nonce-mixbytes-none-barter-d.sol"
+    }
+  ],
+  "test": "test/63501-replay-attack-via-balance-based-nonce-mixbytes-none-barter-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OrderAlreadyUsed",
+    "label": "Reverts with OrderAlreadyUsed: the replay is rejected and the whole run rolls back, the attacker gets 0 STOLEN-MAKER"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 144,
+    "occurrence": 2,
+    "title": "Fix: the replayed order is already used",
+    "text": "swap() checks usedOrders[orderHash] right after the signature check. The first fill set it to true, so the replay of the same signed order reverts with OrderAlreadyUsed, even though the maker's balance is back at 100 and would pass the old balance check. The revert rolls back the whole run(): the attacker EOA ends with 0 STOLEN-MAKER instead of 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 241,
+      "title": "Same attack: fill #1 is authorized",
+      "text": "run() starts as before: the maker holds 100 STOLEN-MAKER, signs one order for a single 100 fill, and the taker submits it."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 144,
+      "occurrence": 1,
+      "title": "The order is marked as used",
+      "text": "usedOrders[orderHash] is still false, so the check passes; the next line sets it to true before any token moves. The fill settles 100 STOLEN-MAKER to the taker."
+    },
+    {
+      "contract": "exploit",
+      "line": 246,
+      "title": "The maker's balance recovers",
+      "text": "100 STOLEN-MAKER is minted to the maker from an unrelated source. The balance is back at nonceBalance, which was all the old guard looked at."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "The same signed order is replayed",
+      "text": "The taker submits the identical order and signature a second time."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 144,
+      "occurrence": 2,
+      "title": "Fix: the replay reverts",
+      "text": "usedOrders[orderHash] is true, so swap() reverts with OrderAlreadyUsed before the balance check. run() is rolled back and the attacker gets 0 STOLEN-MAKER."
+    }
+  ]
+}

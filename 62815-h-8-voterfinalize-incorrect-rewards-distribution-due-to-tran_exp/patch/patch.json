@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the new reward rate before transferring the WETH to the distributor",
+  "summary": "`finalize` now calls `distributor.setTokensPerInterval` first and transfers the WETH afterwards. The `distribute` that closes the old week runs while the new pot is not yet on the distributor, so the old rate is paid only from WETH that was already there (here none) and the 604800 WETH stays to stream at the new rate.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/useboardwalk/deli-swap-contracts/pull/20",
+    "note": "Sherlock issue 242 (0x73696d616f) recommends calling setTokensPerInterval before transferring the WETH. The protocol shipped exactly that in deli-swap-contracts PR #20 (merge commit 0199def; the repository moved from morphex-labs to useboardwalk): in Voter.finalize the WETH.safeTransfer to the distributor moved below distributor.setTokensPerInterval. The patch makes the same swap in the PoC's simplified Voter; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol",
+      "patched": "patch/src/test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran.sol"
+    }
+  ],
+  "test": "test/62815-h-8-voterfinalize-incorrect-rewards-distribution-due-to-tran_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "staker was not paid the whole pot",
+    "label": "Reverts with \"staker was not paid the whole pot\": the staker is paid 0 at finalize and the 604800 WETH stays on the distributor"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 107,
+    "title": "Fix: the rate is updated before the WETH moves",
+    "text": "finalize calls setTokensPerInterval first. Its updateRewards → distribute closes the old week while the distributor still holds 0 WETH, so the 604800 ether of pending rewards at the old rate is capped to 0. The new rate, 604800 ether / 1 week = 1 ether per second, is stored."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Same run: the weekly pot is loaded onto the voter",
+      "text": "run() starts as before. The voter holds 604800 ether of WETH, the pot this finalize should stream over the week."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The old rate has been running for a week",
+      "text": "tokensPerInterval is 1 ether per second and lastDistributionTime is one week ago, so 604800 ether is pending at the old rate. The distributor holds 0 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Finalize the epoch",
+      "text": "finalize reads the voter's whole WETH balance, 604800 ether."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 107,
+      "title": "Fix: the rate is updated first",
+      "text": "setTokensPerInterval runs before any WETH moves. It calls updateRewards, which calls distribute to close the old week."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "The old week is capped at the empty balance",
+      "text": "pending is still 604800 ether, but the distributor's balance is 0, so the amount becomes 0 and nothing is sent to the tracker. lastDistributionTime is now, and the new rate is 1 ether per second."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "title": "Only now the WETH moves",
+      "text": "The 604800 ether is transferred to the distributor, where it streams at the new rate over the coming week."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The staker was paid nothing",
+      "text": "The staker's balance is 0, not the pot, so require(paid == pot) reverts with \"staker was not paid the whole pot\" and the run is rolled back."
+    }
+  ]
+}

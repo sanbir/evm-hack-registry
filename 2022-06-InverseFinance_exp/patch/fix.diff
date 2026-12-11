@@ -1,0 +1,39 @@
+--- a/YVCrv3CryptoFeed.sol
++++ b/YVCrv3CryptoFeed.sol
+@@ -114,11 +114,11 @@
+     IERC20 public crv3CryptoLPToken = IERC20(0xc4AD29ba4B3c580e6D59105FFf484999997675Ff);
+ 
+     function latestAnswer() public view returns (uint256) {
+-        uint256 crvPoolBtcVal = WBTC.balanceOf(address(CRV3CRYPTO)) * uint256(BTCFeed.latestAnswer()) * 1e2;
+-        uint256 crvPoolWethVal = WETH.balanceOf(address(CRV3CRYPTO)) * uint256(ETHFeed.latestAnswer()) / 1e8;
+-        uint256 crvPoolUsdtVal = USDT.balanceOf(address(CRV3CRYPTO)) * uint256(USDTFeed.latestAnswer()) * 1e4;
++        uint256 usdtPrice = uint256(USDTFeed.latestAnswer()) * 1e10;
++        uint256 btcPrice = uint256(BTCFeed.latestAnswer()) * 1e10;
++        uint256 ethPrice = uint256(ETHFeed.latestAnswer()) * 1e10;
+ 
+-        uint256 crvLPTokenPrice = (crvPoolBtcVal + crvPoolWethVal + crvPoolUsdtVal) * 1e18 / crv3CryptoLPToken.totalSupply();
++        uint256 crvLPTokenPrice = 3 * CRV3CRYPTO.get_virtual_price() * _cbrt(usdtPrice * btcPrice * ethPrice) / 1e18;
+ 
+         return (crvLPTokenPrice * vault.pricePerShare()) / 1e18;
+     }
+@@ -126,4 +126,20 @@
+     function decimals() public pure returns (uint8) {
+         return 18;
+     }
++
++    // Fair LP pricing for a 3-coin Curve crypto pool: 3 * virtual_price * cbrt(pUSDT * pBTC * pETH).
++    // virtual_price follows the pool invariant D, which a swap does not move (only fees raise it),
++    // so pushing tokens through the pool cannot inflate the price the way balanceOf() could.
++    // Integer cube root: Newton's method from an overestimate, rounds down.
++    function _cbrt(uint256 x) internal pure returns (uint256 z) {
++        if (x == 0) return 0;
++        uint256 bits;
++        for (uint256 t = x; t > 0; t >>= 1) bits++;
++        z = uint256(1) << (bits / 3 + 1);
++        while (true) {
++            uint256 next = (2 * z + x / (z * z)) / 3;
++            if (next >= z) return z;
++            z = next;
++        }
++    }
+ }

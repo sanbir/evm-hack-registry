@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap utilization at 100% and bound compounded interest to 10,000% APR",
+  "summary": "The interest rate model now caps utilization (`totalBorrowAmount / totalDeposits`) at 100% and limits `rcomp` to the per-second 10,000% APR rate times the elapsed time. A donation-inflated 1e13 utilization can no longer saturate `rcomp` to `RCOMP_MAX`, so a dust deposit cannot be re-valued into enough collateral to borrow the XAI market.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/silo-finance/silo-core-v1/blob/master/contracts/InterestRateModelV2.sol",
+    "note": "Silo replaced the vulnerable InterestRateModel with InterestRateModelV2 (CHANGELOG 1.47.1, 2023-04-28: 'merging two IRM models into one, optimizing model behavior'; released in silo-core-v1 1.51.0). V2 computes utilization with EasyMathV2.calculateUtilization ('fixed version', capped at 100%) and adds _compoundInterestRateCAP (rcomp <= 3170979198376 * T, i.e. 10,000% APR). The patch applies exactly those two changes in place to the deployed model; V2's display-only rcur cap, its config-migration helper and its unchecked gas tweaks are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
+      "chainId": 1,
+      "contractName": "InterestRateModel",
+      "files": [
+        "contracts/InterestRateModel.sol",
+        "contracts/lib/EasyMath.sol"
+      ]
+    }
+  ],
+  "test": "test/silo_finance_exp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MaximumLTVReached()",
+    "label": "Reverts with MaximumLTVReached(): nothing borrowed, the Silo keeps its 450,000 XAI"
+  },
+  "fix": {
+    "contract": "0x7e9e7ea94e1ff36e216a703d6d66ece356a5fd44",
+    "file": "contracts/lib/EasyMath.sol",
+    "line": 101,
+    "title": "Fix: utilization is capped at 100%",
+    "text": "calculateUtilization() still computes totalBorrowAmount * 1e18 / totalDeposits = 1e18 * 1e18 / 1e5 (about 1e31, a 1e13x utilization) for the primed WETH market, but now clamps it to 1e18 (100%). The rate model then works with a fully utilized market instead of an impossible one, and the compounded rate over the 24 seconds stays tiny."
+  },
+  "story": []
+}

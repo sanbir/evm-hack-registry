@@ -1,0 +1,11 @@
+--- a/src/pools/constant-product/ConstantProductPool.sol
++++ b/src/pools/constant-product/ConstantProductPool.sol
+@@ -162,7 +162,7 @@
+         uint256 effectiveFee1e9 = fee1e9;
+         if (lastWithdrawTimestamp == block.timestamp) {
+             unchecked {
+-                effectiveFee1e9 = effectiveFee1e9 * feeMultiplier / 1e9;
++                effectiveFee1e9 = Math.min(effectiveFee1e9 * feeMultiplier / 1e9, 1e9); // the fee never exceeds 100%
+             }
+         }
+ 

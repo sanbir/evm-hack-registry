@@ -80,6 +80,58 @@ The caller receives 2000 USDC. Their fair balance at the real elapsed time is 10
 
 Add `onlyEndpoint` and pass `dt` from the endpoint's stored `lastUpdated`, not from the caller.
 
+## Fix
+
+**Restrict updateStates to the endpoint and reject a dt of 7 days or more.** `updateStates` gets
+two checks before it touches the index: `msg.sender == endpoint`, the `onlyEndpoint` fix Vertex
+shipped, and `dt < 7 days`, the bound Vertex's own `SpotEngine.updateStates` starts with
+([vertex-contracts `SpotEngine.sol`](https://github.com/vertex-protocol/vertex-contracts/blob/e138181537bb023bd9d776016270a9362caad3c6/core/contracts/SpotEngine.sol#L395-L397)).
+No state variable, signature or other function changes.
+
+```diff
+     function updateStates(uint256 dt) external {
+-        // @> VULN: any caller can pass dt. onlyEndpoint is missing.
++        require(msg.sender == endpoint, "onlyEndpoint"); // FIX: only the endpoint, which computes dt from its stored time
++        require(dt < 7 days, "invalid time"); // FIX: a single update can never cover a week or more
+         index += index * dt / YEAR;
+     }
+```
+
+**Why it stops the exploit.** The attack needs `updateStates(365 days)` to double the index from 1
+to 2 so its 1000 shares withdraw 2000 USDC. In Vertex any caller other than the endpoint now
+stops at the first check, and the endpoint passes the `dt` it computed from its stored tick time.
+In this reduction the `Exploit` deploys the engine and names itself the endpoint, so the second
+check is the one that bites here: 365 days is not below 7 days, the call reverts with
+`invalid time`, and `run()` reverts with it. The index stays at 1, nothing is withdrawn and the
+engine keeps both 1000 USDC deposits.
+
+**Provenance.** OtterSec recommended adding `onlyEndpoint` to `updateStates` of the spot and perp
+engines, and the finding records it as fixed in #116 (not public). Vertex's published
+`SpotEngine.updateStates` is `external onlyEndpoint` and also requires
+`dt < 7 * SECONDS_PER_DAY` (`ERR_INVALID_TIME`, the string `"ITI"`); the patch applies both
+checks and spells the revert string out as `invalid time`. The `updateStatesAsEndpoint` helper
+that the control test uses is left as it was.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol](patch/src/test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro.sol);
+[test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro_patch.sol](test/48377-unauthorized-access-to-updatestates-ottersec-none-vertex-pro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_arbitrary_dt_withdraws_the_other_deposit` (control, original code) | PASS: caller withdraws 2000 USDC against a fair 1000, engine cash 0, other depositor still holds 1000 shares |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `invalid time`; index stays 1, engine keeps 2000 USDC, caller withdrew nothing |
+| `test_patched_nonEndpointRejected` (access check) | PASS: a non-endpoint caller reverts with `onlyEndpoint` for a 1-day and a 365-day `dt` |
+| `test_patched_endpointUpdateAccruesInterest` (functionality) | PASS: endpoint update with dt 0 keeps index 1; 1 day and 7 days minus 1 second accrue interest (index 1.02197), 7 days reverts, honest withdraw pays 1021.970319 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed engine. "Go to the fix" stops on the `dt` check that rejects the
+one-year update.
+
 ## How to reproduce
 
 ```bash

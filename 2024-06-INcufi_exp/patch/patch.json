@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only pay commission on real lock periods and only redeem earned commission",
+  "summary": "`STAKE()` now refuses a lock period the owner has not configured (`ApyLock[day] > 0`), so a `day = 0` stake that can be withdrawn a second later no longer pays referral commission. `swapCommision()` now redeems at most the caller's own `commisionAmount` and debits it, so AKITADEF that was farmed, bought or passed in from other addresses cannot be swapped 1:1 for the BUSD treasury.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240618-incufi---business-logic-flaw",
+    "note": "No post-mortem, fix commit or patched redeploy of INcufi was found: the DeFiHackLabs entry lists the incident as a business logic flaw with its analysis link still [Pending]. The patch implements the write-up's remediation items 1 and 4 with two guards in the existing functions. `swapCommision()` checks and debits the `commisionAmount` ledger that `STAKE()` already maintains but nothing read. `STAKE()` requires an owner-configured lock period: the live contract configures 30 days (APY 24) and 90 days (APY 30) and leaves `ApyLock[0]` at 0. The ledger check alone is not enough (the attacker's upline contracts earn the farmed commission in the ledger and could redeem it themselves), and the lock check alone still lets bought AKITADEF be redeemed 1:1. No storage layout change, no interface change; two blank lines are removed so the line numbers after each function stay the same."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x80df77b2ae5828ff499a735ee823d6cd7cf95f5a",
+      "chainId": 56,
+      "contractName": "INcufi",
+      "files": [
+        "INcufi.sol"
+      ]
+    }
+  ],
+  "test": "test/INcufi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid lock period",
+    "label": "Reverts with \"invalid lock period\" on the first day = 0 STAKE: no commission is paid and INcufi keeps its 59,643.22 BUSD"
+  },
+  "fix": {
+    "contract": "0x80df77b2ae5828ff499a735ee823d6cd7cf95f5a",
+    "file": "INcufi.sol",
+    "line": 203,
+    "title": "Fix: STAKE() only accepts a configured lock period",
+    "text": "STAKE() now starts with `require(ApyLock[day] > 0, \"invalid lock period\")`. The owner configures 30- and 90-day locks; day = 0 has no APY entry. A day = 0 stake ends the moment it starts and can be withdrawn a second later, so it was a free way to make INcufi pay 15% of the stake as AKITADEF commission to the attacker's own upline. Now the first such stake reverts and the whole attack unwinds. The second guard, in swapCommision(), only lets an address redeem the commission it has earned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Same attack: bootstrap a self-referral upline",
+      "text": "The exploit deploys `Money` (which CREATE2-deploys `Moneys`) and registers itself under `Moneys`, exactly as in the vulnerable run. register() is unchanged, so the exploit is still its own sponsor and 2nd-level sponsor."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "First stake: 10,000 BUSD for day = 0",
+      "text": "The loop starts with STAKE(10,000 BUSD, day = 0, country 1), the call that paid 1,500 AKITADEF to the attacker's upline on the original contract."
+    },
+    {
+      "contract": "0x80df77b2ae5828ff499a735ee823d6cd7cf95f5a",
+      "file": "INcufi.sol",
+      "line": 203,
+      "title": "Fix: day = 0 is not a lock period",
+      "text": "`ApyLock[0]` is 0: the owner never offered a zero-day lock. STAKE() reverts with \"invalid lock period\" before it takes any BUSD or pays any commission, and the revert unwinds the whole run(): no AKITADEF is farmed and swapCommision() is never reached. INcufi keeps its 59,643.218325 BUSD."
+    }
+  ]
+}

@@ -68,6 +68,59 @@ flowchart TD
 
 The voter is paid 604.8 ether. The vote weight a correct block extrapolation would still attach to block 850000 is 1209.6 ether. The reward is short 604.8 ether, one week of slope. Any historical balance that binary-searches these blocks picks the wrong epoch.
 
+## Fix
+
+**Copy last_point into a fresh Point before the week loop.** `initial_last_point` is built as a
+new `Point` from `last_point`'s `bias`, `slope`, `ts` and `blk` instead of being assigned
+the same memory struct. The only other change rewords the `VULN` comment; the storage layout,
+the interface and the rest of `_checkpoint` are as before.
+
+```diff
+-        Point memory initial_last_point = last_point;
++        Point memory initial_last_point = Point({bias: last_point.bias, slope: last_point.slope, ts: last_point.ts, blk: last_point.blk}); // FIX: a fresh copy, not an alias
+         uint256 t_i = (lastTs / WEEK) * WEEK;
+         uint256 last_checkpoint = lastTs;
+         t_i += WEEK;
+         last_point.bias -= last_point.slope * int128(int256(t_i - last_checkpoint));
+         last_checkpoint = t_i;
+         last_point.ts = t_i;
+-        // @> VULN: initial_last_point aliases last_point, so (t_i - initial_last_point.ts) is 0
++        // initial_last_point is a separate copy, so (t_i - initial_last_point.ts) is one week
+         last_point.blk = initial_last_point.blk + (block_slope * (t_i - initial_last_point.ts)) / MULTIPLIER;
+```
+
+**Why it stops the exploit.** The bug needs `last_point.ts = t_i` to also overwrite
+`initial_last_point.ts`, which makes the block delta 0. With a separate copy the delta is one
+week, so the week point records block 899999 instead of 800000. Block 850000 is below it, so the
+lookup returns the old point's full 1209.6 ether bias rather than the decayed 604.8. The run
+funds the escrow with only the 604.8 ether the buggy read pays, so the claim's transfer reverts
+with `bal` and the whole run is rolled back: the voter is never paid the decayed bias. Funded
+with 1209.6 ether, the same patched escrow pays the full 1209.6 ether and records block 899999.
+
+**Provenance.** Pashov's H-05 recommendation: build `initial_last_point` as
+`Point({bias, slope, ts, blk})` from `last_point`. The report names a fixes-review commit in
+`Kittenswap/contracts`, but that repository is not public, and the live veKITTEN implementation
+on HyperEVM is not verified, so the shipped code could not be checked. The patch writes the copy
+on one line so the PoC's other line numbers do not shift.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol](patch/src/test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor.sol);
+[test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor_patch.sol](test/58016-h-05-incorrect-last-pointblk-calculation-due-to-shared-memor_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_historicalBlockStaysAndRewardIsLow` (control, original code) | PASS: `historicalBlk` 800000, paid 604.8 ether, short 604.8 ether |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bal`; voter holds 0, nothing stored; funded with 1209.6 ether the escrow records block 899999 and pays 1209.6 ether |
+| `test_patched_checkpointExtrapolatesBlock` (functionality) | PASS: week point block 899999 with bias 604.8 ether, same block and votes as the PoC's `VotingEscrowFixed`; with half the blocks the week point is 849999 and the read at 850000 correctly pays 604.8 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed escrow. "Go to the fix" stops on the line that now copies the old point.
+
 ## How to reproduce
 
 ```bash

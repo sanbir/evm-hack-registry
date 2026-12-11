@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept the flash-loan callback only for loans the Zap itself started",
+  "summary": "`onFlashLoan()` now names its `initiator` argument and requires it to be the Zap (`initiator == address(this)`). Only `migrateTrove()`, which encodes `msg.sender` and that trove's own collateral into `data`, can then reach the close/open logic; a direct `DebtToken.flashLoan(Zap, …)` with someone else's account reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://hackmd.io/@PrismaRisk/PostMortem0328",
+    "note": "Prisma's post-mortem gives a twofold root cause: anyone could call flashLoan() directly to act on other users' troves, and the callback allowed the new position's collateral to differ from the old one. The response was operational (protocol paused, users told to revoke zap approvals); no fixed MigrateTroveZap or fix commit was published (prisma-fi/prisma-contracts and prisma-periphery have no later zap change). The code fix is ours: binding the callback to the Zap's own loans removes the first cause, and with it the second, because migrateTrove() always re-deposits the collateral it read from the caller's trove."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcc7218100da61441905e0c327749972e3cbee9ee",
+      "chainId": 1,
+      "contractName": "MigrateTroveZap",
+      "files": ["contracts/zaps/MigrateTroveZap.sol"]
+    }
+  ],
+  "test": "test/Prisma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!Initiator",
+    "label": "Reverts with !Initiator: the victim trove keeps its 1,745.08 wstETH and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xcc7218100da61441905e0c327749972e3cbee9ee",
+    "file": "contracts/zaps/MigrateTroveZap.sol",
+    "line": 70,
+    "title": "Fix: the callback rejects loans the Zap did not start",
+    "text": "DebtToken passes the flash-loan caller to `onFlashLoan()` as `initiator`. Here that is the attack contract, not the Zap, so `require(initiator == address(this))` reverts before `data` is decoded. `closeTrove(victim)` never runs, so the victim's 1,745.08 wstETH stays in its trove. `migrateTrove()` still works because the Zap calls `flashLoan()` itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: name the victim's trove as the account",
+      "text": "run() builds the same `data` as in the vulnerable run: `account` is the victim trove `0x56A201…`, not the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Ask to re-deposit far less collateral",
+      "text": "`coll` is 463.18 wstETH, against the victim's 1,745.08 wstETH, and both TroveManager fields point at the same wstETH TroveManager."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Flash-loan mkUSD straight to the Zap",
+      "text": "The attack calls `DebtToken.flashLoan(Zap, mkUSD, 1,442,100.64 mkUSD, data)` itself, skipping `migrateTrove()`. DebtToken mints the loan to the Zap and calls its callback with the attack contract as `initiator`."
+    },
+    {
+      "contract": "0xcc7218100da61441905e0c327749972e3cbee9ee",
+      "file": "contracts/zaps/MigrateTroveZap.sol",
+      "line": 69,
+      "title": "The old guard still passes",
+      "text": "`msg.sender` really is DebtToken, so the original check is satisfied, exactly as in the vulnerable run. On its own it says nothing about who started the loan."
+    },
+    {
+      "contract": "0xcc7218100da61441905e0c327749972e3cbee9ee",
+      "file": "contracts/zaps/MigrateTroveZap.sol",
+      "line": 70,
+      "title": "Fix: a loan started by someone else reverts",
+      "text": "`initiator` is the attack contract, not the Zap, so the callback reverts with !Initiator. The revert unwinds the flash loan: no trove is closed or reopened, and no wstETH reaches the Zap or the attacker."
+    }
+  ]
+}

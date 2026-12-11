@@ -1,0 +1,15 @@
+--- a/test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol
++++ b/test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol
+@@ -153,9 +153,9 @@
+         virtual
+     {
+         epochs[epochId].redeemRequestBalance[receiver] += shares;
+-        // FIX: lastRedeemRequestId[receiver] = epochId;
+-        // @> VULN: claimRedeem reads lastRedeemRequestId[msg.sender]; this stores the owner
+-        lastRedeemRequestId[owner] = epochId;
++        // FIX: tag the request id on the receiver, whose bucket was just credited (Amphor PR #103)
++        if (lastRedeemRequestId[receiver] != epochId)
++            lastRedeemRequestId[receiver] = epochId;
+         if (data.length != 0) revert("receiver hook");
+     }
+ 

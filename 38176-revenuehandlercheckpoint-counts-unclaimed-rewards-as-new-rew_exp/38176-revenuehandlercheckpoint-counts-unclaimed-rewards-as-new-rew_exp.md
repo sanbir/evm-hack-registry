@@ -206,6 +206,79 @@ balance**, as revenue:
 This ensures `checkpoint()` only ever records genuinely new inflows,
 regardless of how many users have left prior revenue unclaimed.
 
+## Fix
+
+**Record only the balance not yet accounted for as new epoch revenue.** `RevenueHandler` gets
+one new state variable, `accountedBalance` (the revenue already recorded but not yet claimed),
+appended after the existing ones. `checkpoint()` records `thisBalance - accountedBalance` instead
+of the whole balance, and `claim()` lowers `accountedBalance` by what it pays out. The external
+interface and the existing storage layout are unchanged.
+
+```diff
+     mapping(uint256 => uint256) public epochRevenues; // epoch -> total recorded revenue
+     mapping(address => uint256) public claimed; // user -> total ever claimed
+-
++    uint256 public accountedBalance; // FIX: revenue already recorded but not yet claimed
+     constructor(MockBAL bal) {
+...
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
+-
+-            // @> VULN: thisBalance is the WHOLE current balance -- it still contains
+-            //          any revenue recorded (but unclaimed) by users who haven't
+-            //          claimed yet, so it gets recorded AGAIN as if freshly-arrived.
++            uint256 amountReceived = thisBalance - accountedBalance;
++            accountedBalance = thisBalance;
++            // FIX: only the part of the balance that was not recorded before is new
++            //      revenue. Revenue recorded in an earlier epoch but not yet claimed
++            //      stays in accountedBalance and is no longer recorded a second time.
+             epochRevenues[currentEpoch] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance; lastCheckpointedBalance = thisBalance;
+         }
+...
+         claimed[user] += amt;
++        accountedBalance -= amt; // FIX: claimed revenue leaves the recorded-but-unclaimed balance
+         BAL_TOKEN.transfer(user, amt);
+```
+
+**Why it stops the exploit.** The attack relies on the second `checkpoint()` recording user2's
+unclaimed 50 BAL again. With the fix, after epoch 1 `accountedBalance` is 100 BAL, and user1's
+50 BAL claim lowers it to 50. When epoch 2 is checkpointed the balance is 150 BAL, so
+`amountReceived = 150 - 50 = 100` and `epochRevenues[2]` is 100, not 150. The total recorded
+(200 BAL) now equals what really arrived. `run()`'s own check that epoch 2 was double-counted
+fails, so the attack reverts. Replayed step by step, user1 ends with the fair 100 BAL (not 125)
+and user2's late claim pays 100 BAL instead of reverting.
+
+**Provenance.** The reporter (yttriumzz) suggested "record the balance as a reward instead of
+using all the balance directly"
+([Immunefi report 31263](https://reports.immunefi.com/alchemix/31263-sc-critical-revenuehandlercheckpoint-counts-unclaimed-rewar...)),
+without code. The public `alchemix-v2-dao` repository has no later fix (`RevenueHandler.sol` on
+`main` is still the reported `f1007439` code), so the code here is ours. It follows the
+recommendation's intent with a running total that `claim()` also lowers. The Remediation sketch
+above (`lastCheckpointedBalance = thisBalance` with no update on claim) would get the opposite
+error: after user1's 50 BAL claim the epoch-2 balance is 150, and `150 - 100` would record only
+50 BAL of the 100 that arrived.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol](patch/src/test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol);
+[test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew_patch.sol](test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_lateClaimerLosesToDoubleCount` (control, original code) | PASS: user1 gets 125 BAL, user2 0, 75 BAL left against user2's 125 BAL claim |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; the same calls give `epochRevenues[2]` = 100 BAL, user1 100 BAL, user2 100 BAL, contract 0 |
+| `test_patched_lateClaimerGetsFairShare` (functionality) | PASS: 100/60/40 BAL over three epochs, each recorded exactly; user1 claiming every epoch and user2 once at the end both get 100 BAL |
+| `test_patched_checkpointWithoutInflowRecordsNothing` (functionality) | PASS: a checkpoint with no new BAL records 0 while 100 BAL stays unclaimed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed handler. "Go to the fix" stops on the epoch-2 `amountReceived` line,
+where 150 BAL of balance becomes 100 BAL of new revenue.
+
 ## How to reproduce
 
 ```bash

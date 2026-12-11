@@ -1,0 +1,14 @@
+--- a/test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol
++++ b/test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol
+@@ -58,9 +58,9 @@
+     }
+ 
+     function _borrow(uint256 amount) external {
+-        // @> VULN: collateral is checked on the stale usage index, then interest accrues
+-        _validateBorrow(amount);
++        // FIX: accrue interest first, then check collateral on the updated usage index
+         updateReserveState();
++        _validateBorrow(amount);
+         scaledDebt[msg.sender] += amount * 1e18 / usageIndex;
+         borrowed = amount;
+         asset.transfer(msg.sender, amount);

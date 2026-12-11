@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the notified amount into the gauge before sizing the campaign",
+  "summary": "`notifyRewardAmount` now `transferFrom`s `amount_` from the escrow vote manager first, then reads `balanceOf(address(this))` and campaigns that balance. The notified 1,000 EYWA reaches the gauge and the campaign is 1,200 (the 1,000 plus the 200 already held), not the stale 200.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#1-incorrect-logic-in-gaugev1notifyrewardamount",
+    "note": "MixBytes marks the finding Fixed in eywa-dao commit 39fba4bee623a3e60a529416f93d76e73658440d, on EYWA's private GitLab (sign-in required). EYWA's GaugeV1 documentation (https://docs.eywa.fi/developer-documentation/guide-for-developers/technical-documentation-for-eywa-dao-smart-contracts/gaugev1) describes the shipped function: transfer amount_ from the caller, then check the new balance against the minimum, approve the whole balance and set the campaign amount to the new balance. The patch inserts that transfer before the balance read. The fixed contract uses SafeERC20.safeTransferFrom; the PoC has no SafeERC20, so the patch calls transferFrom on its token, which reverts on a short balance or allowance. Unlike the write-up's Remediation (campaign exactly amount_), the shipped fix campaigns the whole balance, so leftovers below the creator's minimum roll into the next campaign."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44335-incorrect-logic-in-gaugev1notifyrewardamount-mixbytes-none-e.sol",
+      "patched": "patch/src/test/44335-incorrect-logic-in-gaugev1notifyrewardamount-mixbytes-none-e.sol"
+    }
+  ],
+  "test": "test/44335-incorrect-logic-in-gaugev1notifyrewardamount-mixbytes-none-e_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "campaign used 200",
+    "label": "Reverts with campaign used 200: the gauge pulled the notified 1,000 and campaigned 1,200, so the run's check for the 200-only campaign fails and nothing is paid out"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 100,
+    "title": "Fix: the gauge pulls the notified 1,000 EYWA in first",
+    "text": "notifyRewardAmount now calls transferFrom(msg.sender, address(this), amount_) before it reads its balance. The manager's approval of 1,000 is spent here, so the gauge holds 1,200 EYWA: the 200 it already had plus the 1,000 that was notified."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: the gauge already holds 200 EYWA",
+      "text": "run() starts as before. The manager holds the 1,000 EYWA it is about to notify."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The manager approves 1,000 and notifies 1,000",
+      "text": "Exactly the vulnerable run: approve(gauge, 1,000), then notifyRewardAmount(1,000e18)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "Fix: transferFrom pulls the 1,000 into the gauge",
+      "text": "The approval is now used. The manager's 1,000 EYWA moves to the gauge before anything is sized."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "The balance read is 1,200 EYWA",
+      "text": "balanceOf(address(this)) now includes the notified amount: 200 leftover + 1,000 notified."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 108,
+      "title": "createCampaign is sent 1,200 EYWA",
+      "text": "The campaign amount is the new balance, so the notified 1,000 is part of it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "The creator pulls 1,200 EYWA for the stakers",
+      "text": "createCampaign transfers params.amount, 1,200, from the gauge to the stakers."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The 200-only campaign never happens",
+      "text": "The run requires the campaign to have used the stale 200. It used 1,200, so require reverts with campaign used 200 and the whole run is rolled back: stakers hold 0, the manager keeps its 1,000."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+--- a/test/57634-eth-can-get-stuck-on-the-contract-zokyo-none-onemind-markdow.sol
++++ b/test/57634-eth-can-get-stuck-on-the-contract-zokyo-none-onemind-markdow.sol
+@@ -23,8 +23,8 @@
+     }
+ 
+     function handleMintFee() external payable {
+-        // @> VULN: call() success is ignored, so a failed ETH transfer does not revert
+         (bool ok,) = address(feeReceiver).call{value: msg.value}("");
++        if (!ok) revert("fee transfer"); // FIX: a failed fee transfer reverts the mint, so no ETH stays here
+         mintCount += 1;
+         if (!ok) stuckRecorded = msg.value;
+     }

@@ -1,0 +1,13 @@
+--- a/test/31663-h-01-incorrect-quoteweth-implementation-out-of-scope-pashov.sol
++++ b/test/31663-h-01-incorrect-quoteweth-implementation-out-of-scope-pashov.sol
+@@ -53,8 +53,8 @@
+         uint256 rdnt = token0 == rdntAddr ? reserve0 : reserve1;
+         uint256 lpTokenSupply = totalSupply;
+         fair = (wethReserve * lpAmount) / lpTokenSupply;
+-        // @> VULN: neededWeth is taken from the RDNT reserve, not the WETH reserve
+-        neededWeth = (rdnt * lpAmount) / lpTokenSupply;
++        // FIX: neededWeth is the WETH share of lpAmount, so it uses the WETH reserve
++        neededWeth = (wethReserve * lpAmount) / lpTokenSupply;
+         quoted = neededWeth;
+     }
+ 

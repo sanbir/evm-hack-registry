@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the user's integral when updateUserRewards credits pending rewards",
+  "summary": "`updateUserRewards()` now also sets `userRewardData[token][msg.sender].integral` to `rd.rewardPerTokenStored` after adding `pending` to `rewards`. The checkpoint that `claimRewards()` reads is then closed, so the claim sees a zero delta and the same accrual is not credited a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group, Regnum Aurum review (2025-05-06), finding C-04: after crediting pending, set userRewardData[token][msg.sender].integral to the rewardPerTokenStored value. The report is no longer in the pashov/audits repo (the AuditVault mirror keeps the finding) and the Regnum Aurum contracts repo is private, so no protocol fix commit could be checked. The patch adds that one write directly after the rewards credit (where the report places it) and drops the VULN comment line above it, so every other line keeps its number; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+      "patched": "patch/src/test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol"
+    }
+  ],
+  "test": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "double",
+    "label": "Reverts with double: the claim pays the fair 1000, not 2000, so the run is rolled back and the gauge keeps its 2000 RWD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+    "line": 98,
+    "title": "Fix: the claim finds the checkpoint already closed",
+    "text": "The patched updateUserRewards wrote integral = rewardPerTokenStored (1e18) right after booking the pending 1000 (line 85). So when claimRewards reaches _updateUserReward, rewardPerToken - integral is 1e18 - 1e18 = 0 and no second reward is credited. (via-IR merges the new store into the neighbouring statements, so the recording has no step on line 85 itself; this is the line where its effect shows.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: the staker calls updateUserRewards",
+      "text": "run() starts exactly as before. The stake is 1000 tokens, rewardPerTokenStored is 1e18 and integral is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+      "line": 82,
+      "title": "Pending is the fair 1000 (unchanged)",
+      "text": "_calculatePendingRewards uses rewardPerTokenStored minus integral: 1000 * 1e18 / 1e18 = 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+      "line": 84,
+      "title": "The 1000 is booked, and integral now follows",
+      "text": "rewards[staker] becomes 1000. The patched helper's next line sets integral = rewardPerTokenStored (1e18), alongside lastUpdate and userRewardPerTokenPaid."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "claimRewards runs _updateUserReward",
+      "text": "rewards[staker] holds one fair accrual of 1000. The claim checks for anything still unpaid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+      "line": 98,
+      "title": "Fix: the integral delta is 0",
+      "text": "rewardPerToken - integral is 1e18 - 1e18 = 0, so the second 1000 is not added. rewards stays 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "file": "test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol",
+      "line": 118,
+      "title": "The gauge pays 1000",
+      "text": "Only the booked 1000 RWD moves to the staker; 1000 stays in the gauge."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The double payout never happens",
+      "text": "The run requires received == 2000. It got 1000, so require reverts with double and the whole run is rolled back: the gauge keeps all 2000 RWD."
+    }
+  ]
+}

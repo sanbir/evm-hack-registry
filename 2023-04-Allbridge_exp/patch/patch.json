@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject any withdraw or swap that leaves the pool's real and virtual balances more than 20:1 apart",
+  "summary": "The BUSD `Pool` gets the relaunched Allbridge Core `validateBalanceRatio` guard on `withdraw()`, `swapToVUsd()` and `swapFromVUsd()`: after the call, the smaller of `tokenBalance` and `vUsdBalance` must still be at least 5% of the larger. The attacker's `withdraw()` would leave 43,740 real BUSD units against 968,132,255 vUSD units (about 0.45 BP), so it reverts, and the pool can never reach the lopsided state in which 40,000 BUSD bought ~789,632 BSC-USD.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/allbridge-io/allbridge-core-evm-contracts/blob/13bfc0fe7a9c69e1a8c45ebca97b6f59685d69d4/contracts/Pool.sol#L84-L94",
+    "note": "Allbridge paused Core after the April 2023 hack and relaunched it with a reworked Pool. That Pool adds the validateBalanceRatio modifier (on swapToVUsd/swapFromVUsd, threshold balanceRatioMinBP) and replaces the _preWithdrawSwap withdraw with a proportional one backed by a new `reserves` ledger, so a withdrawal can no longer move the two balances apart. We adopt the guard verbatim, with the threshold as a 500 BP constant (an etched runtime cannot run a constructor or setter), and apply it to withdraw() as well: in this old Pool the withdraw is the call that makes the pool lopsided (43,740 real against 968,132,255 virtual units), while the relaunched Pool's proportional withdraw cannot change the ratio at all. The proportional withdraw needs the new reserves ledger and different LP units (new storage), so it is not part of this minimal patch. Only the BUSD pool is patched; the BSC-USD pool has the same code, but the attack already reverts at the BUSD pool."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x179aad597399b9ae078acfe2b746c09117799ca0",
+      "chainId": 56,
+      "contractName": "Pool",
+      "files": ["Pool.sol"]
+    }
+  ],
+  "test": "test/Allbridge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pool: low token balance",
+    "label": "Reverts with \"Pool: low token balance\": the whole flash-loan transaction unwinds and both pools keep their liquidity"
+  },
+  "fix": {
+    "contract": "0x179aad597399b9ae078acfe2b746c09117799ca0",
+    "file": "Pool.sol",
+    "line": 2722,
+    "occurrence": 10,
+    "title": "Fix: withdraw() may not leave the pool lopsided",
+    "text": "After withdraw() runs, the guard compares the two balances. They would be 43,740 real BUSD units against 968,132,255 vUSD units, about 0.45 basis points against the 500 BP minimum, so the call reverts with \"Pool: low token balance\". The pool never reaches the state in which a 40,000 BUSD bridge swap buys ~789,632 BSC-USD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-loan 7.5M BUSD",
+      "text": "run() flash-swaps 7,500,000 BUSD from the PancakeSwap BUSD/BSC-USD pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Deposit 5M BUSD while the pool is balanced",
+      "text": "The attacker still mints a large LP stake (4,996,709,485 LP) in the BUSD pool. deposit() is unchanged: it adds the same amount to both balances, which never makes the pool more lopsided."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Unbalance #1: bridge-swap BSC-USD into BUSD",
+      "text": "The bridge swap still goes through and pays ~490,849 BUSD. It moves the BUSD pool to 4,831,042,798 real against 5,799,131,313 virtual units, a ratio of about 83%, well inside the 5% limit."
+    },
+    {
+      "contract": "0x179aad597399b9ae078acfe2b746c09117799ca0",
+      "file": "Pool.sol",
+      "line": 2722,
+      "occurrence": 3,
+      "title": "The guard passes for an ordinary swap",
+      "text": "swapFromVUsd() now runs the balance-ratio check after the swap. The pool is still within the limit, so this swap is allowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Withdraw nearly all LP from the imbalanced pool",
+      "text": "BUSD pool withdraw() is called with 4,830,262,616 LP, as before."
+    },
+    {
+      "contract": "0x179aad597399b9ae078acfe2b746c09117799ca0",
+      "file": "Pool.sol",
+      "line": 2532,
+      "title": "withdraw() computes the same lopsided payout",
+      "text": "The body of withdraw() is unchanged: it subtracts the same amountSP from both balances and would pay ~4.83M BUSD, leaving 43,740 real units against 968,132,255 vUSD units."
+    },
+    {
+      "contract": "0x179aad597399b9ae078acfe2b746c09117799ca0",
+      "file": "Pool.sol",
+      "line": 2722,
+      "occurrence": 10,
+      "title": "Fix: the balance-ratio guard reverts",
+      "text": "The resulting ratio is about 0.45 BP, far below the 500 BP minimum, so withdraw() reverts with \"Pool: low token balance\". The revert unwinds the flash loan and every step before it; the attacker ends with 0 BUSD."
+    }
+  ]
+}

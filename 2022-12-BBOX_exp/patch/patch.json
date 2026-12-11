@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop the token from burning BBOX out of the LP pair and calling sync()",
+  "summary": "`_transfer()` no longer subtracts `pairAmount` from the pair's balance and no longer calls `IUniswapV2Pair(uniswapV2Pair).sync()`. A plain transfer can then never delete one side of the pool's reserves, so the attacker's buy-transfer-sell loop pays fees instead of draining the pool.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/AnciliaInc/status/1599599614490877952",
+    "note": "No post-mortem or fixed redeploy by the BBOX team was found; the Ancilia analysis (the PoC's reference) names the cause but describes no code fix. The patch removes the burn-from-pair + sync() block of _transfer(), remediation item 1 of the write-up. pairAmount keeps accruing as before but no longer moves any tokens. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5dfc7f3ebbb9cbfe89bc3fb70f750ee229a59f8c",
+      "chainId": 56,
+      "contractName": "BBOXToken",
+      "files": [
+        "BBOXToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BBOX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts at the flash-loan repayment: without the burn the buy-sell round trip returns less WBNB than it cost, so DODO cannot be repaid and the pair keeps its 40.88 WBNB"
+  },
+  "fix": {
+    "contract": "0x5dfc7f3ebbb9cbfe89bc3fb70f750ee229a59f8c",
+    "file": "BBOXToken.sol",
+    "line": 717,
+    "occurrence": 3,
+    "title": "Fix: the plain transfer no longer touches the pair",
+    "text": "The helper's transfer is the call that burned BBOX out of the pair on the original code: pairAmount (~4,978 BBOX after the buy) sat just below the pair's 5,203 BBOX. The patched _transfer() has no burn-and-sync() block, so execution goes from _isLiquidity() straight to the normal fee and balance update. The pair's BBOX balance and reserves stay where the buy left them, and k is intact."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: flash-borrow ~3,043 WBNB from DODO",
+      "text": "run() borrows the DODO pool's whole WBNB balance, exactly as in the vulnerable run. The callback must repay it before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Buy BBOX with 1,300 WBNB (pairAmount still accrues)",
+      "text": "The taxed buy still adds 3% of the bought amount to pairAmount, which now stands at ~4,978 BBOX against the pair's 5,203 BBOX. On the original code that was the trigger for the burn; on the patched token pairAmount is only a counter."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The helper forwards its BBOX",
+      "text": "A plain transfer between two non-pair addresses, the step that tripped the burn-from-pair + sync() in the vulnerable run."
+    },
+    {
+      "contract": "0x5dfc7f3ebbb9cbfe89bc3fb70f750ee229a59f8c",
+      "file": "BBOXToken.sol",
+      "line": 717,
+      "occurrence": 3,
+      "title": "Fix: no burn, no sync()",
+      "text": "_transfer() goes straight to the normal transfer path. No BBOX leaves the pair and its reserves are not re-synced, so the pool still prices BBOX as the buy left it."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Sell 90% of the BBOX back into an intact pool",
+      "text": "The sell goes into the same pool the buy just used, not a BBOX-starved one. After the token's 6% fees and the swap fees it returns less WBNB than the 1,300 WBNB the buy cost (about 1,286 WBNB in the forge round-trip test)."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Repaying DODO reverts",
+      "text": "The exploit is ~13.5 WBNB short of the 3,043 WBNB it owes, so WBNB.transfer() reverts. The whole transaction unwinds: the pair keeps its 40.88 WBNB and the attacker ends with nothing."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol
++++ b/test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol
+@@ -54,8 +54,8 @@
+         userShare = stake[user] * accrued / totalStake;
+         uint256 boost = _applyBoost(user, userShare);
+         if (!scaleBoost) {
+-            // @> VULN: the basis-point boost replaces the token share
+-            userShare = boost > 0 ? boost : userShare;
++            // FIX: scale the token share by the basis-point boost
++            userShare = boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare;
+         } else {
+             userShare = boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare;
+         }

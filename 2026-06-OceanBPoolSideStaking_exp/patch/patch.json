@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let gulp() only lower a reserve record, never credit surplus tokens to LPs",
+  "summary": "`gulp()` now sets `_records[token].balance` to the pool's real balance only when that balance is lower (tokens lost); it no longer raises the record to `balanceOf(pool)`. The mOCEAN the pools hold above their records (OPC and market fees, stray transfers) can no longer be booked into the reserve and redeemed by whoever minted most of the BPT a moment earlier.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/defimonalerts/status/2070362661540286735",
+    "note": "No Ocean Protocol post-mortem or fixed BPool was found: the V4 pools had been deprecated, and oceanprotocol/contracts main still ships the same gulp(). The public alert and press coverage only name single-sided join/exit accounting. The trace shows each pool already held far more mOCEAN than its record before the attack (pool 1: 3,001.13 real vs 74.53 recorded) and that all profit comes from gulp() booking that surplus; the joins themselves are recorded correctly. The fix is the write-up's remediation 1(b): gulp() may only sync a record down. No storage, interface or other function changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbb3051df2d3e408dae6e6daa2296bc6215f0dcfd",
+      "chainId": 137,
+      "contractName": "BPool",
+      "files": ["contracts/pools/balancer/BPool.sol"]
+    }
+  ],
+  "test": "test/OceanBPoolSideStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: the exits return only the 1,261.59 mOCEAN deposited, 3.80 short of the 1,265.39 flash-loan repayment; the 8 pools keep all 180,364.71 mOCEAN"
+  },
+  "fix": {
+    "contract": "0xbb3051df2d3e408dae6e6daa2296bc6215f0dcfd",
+    "file": "contracts/pools/balancer/BPool.sol",
+    "line": 1250,
+    "occurrence": 1,
+    "title": "Fix: gulp() no longer books the surplus into the reserve",
+    "text": "After the joins, pool 1 really holds 4,262.73 mOCEAN but its record is 1,336.12: the ~2,926.6 extra were in the pool before the attack started. The original gulp() set the record to the real balance, so the attacker's freshly minted BPT suddenly redeemed against 4,262.73. The patched gulp() only lowers a record; the real balance is higher, so the record stays at 1,336.12 and the surplus is not LP liquidity."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: flash-borrow 1,261.59 mOCEAN",
+      "text": "run() borrows 99% of the pair's mOCEAN, exactly as in the vulnerable run. It must repay 1,265.39 mOCEAN (0.3% fee) at the end of the callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same max single-sided joins",
+      "text": "The exploit joins pool 1 eight times with its whole stack. The joins are unchanged and correctly booked: pool 1's mOCEAN record goes from 74.53 to 1,336.12, and the attacker holds most of the BPT minted at that low record."
+    },
+    {
+      "contract": "0xbb3051df2d3e408dae6e6daa2296bc6215f0dcfd",
+      "file": "contracts/pools/balancer/BPool.sol",
+      "line": 1250,
+      "occurrence": 1,
+      "title": "Fix: gulp() leaves the record alone",
+      "text": "The real balance (4,262.73) is above the record (1,336.12), so the patched gulp() does not touch it. On the original code this line raised the record to 4,262.73 and handed the ~2,926.6 mOCEAN surplus to the BPT holders."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The exits return only the deposit",
+      "text": "exitswapPoolAmountIn prices the BPT against the unchanged record, so the exits pay back 1,261.59 mOCEAN, what went in, instead of 4,024.94. The same happens in the other seven pools."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The flash loan cannot be repaid",
+      "text": "After all 8 pools the contract still holds about 1,261.59 mOCEAN but owes 1,265.39. The repayment transfer reverts with 'ERC20: transfer amount exceeds balance' and the whole transaction unwinds: the pools keep all 180,364.71 mOCEAN."
+    }
+  ]
+}

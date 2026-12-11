@@ -1,0 +1,19 @@
+--- a/test/64835-h-02-backstop-bid-side-frozen-by-tick-size-constraint-code4r.sol
++++ b/test/64835-h-02-backstop-bid-side-frozen-by-tick-size-constraint-code4r.sol
+@@ -115,13 +115,13 @@
+         if (newOrder.amount == 0) revert ZeroAmount();
+         ds.assertPriceInBounds(newOrder.price);
+ 
+-        if (newOrder.side == Side.BUY) _executeBuyOrder(ds, newOrder, newOrder.tif);
++        if (newOrder.side == Side.BUY) _executeBuyOrder(ds, newOrder, newOrder.tif, bookType);
+         else _executeSellOrder(ds, newOrder, newOrder.tif);
+     }
+ 
+-    function _executeBuyOrder(Book storage ds, Order memory newOrder, TiF tif) internal {
++    function _executeBuyOrder(Book storage ds, Order memory newOrder, TiF tif, BookType bookType) internal {
+         // if price crosses the book
+-        if (ds.getBestAsk() <= newOrder.price) { // @> CLOBLib.sol:231 non-strict `<=` traps the min-tick bid against a min-tick ask
++        if (bookType == BookType.BACKSTOP ? ds.getBestAsk() < newOrder.price : ds.getBestAsk() <= newOrder.price) { // FIX: one-tick buffer, a post-only backstop bid may rest AT the best ask
+             if (tif == TiF.MOC) revert PostOnlyOrderWouldBeFilled();
+         }
+         // post the maker bid

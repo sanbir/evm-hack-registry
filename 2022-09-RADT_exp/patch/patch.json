@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept WRAP reward moves only while TWN itself is calling WRAP",
+  "summary": "TWN sets a new `_inWrap` flag around its own `_wrap.withdraw(...)` call in `transfer()` / `transferFrom()`, and its `fallback()` now refuses a reward move unless that flag is set. WRAP can still redistribute fees during a real transfer, but a `withdraw()` call that the attacker makes directly can no longer move anyone's RADT, so the pair's reserve cannot be drained.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1573252869322846209",
+    "note": "No post-mortem, fix commit or patched redeploy from the RADT-DAO team was found (searched the DeFiHackLabs entry and its BlockSec alert, BlockSec/PeckShield/CertiK write-ups, and the web). The root cause sits in two places: the WRAP contract's public withdraw(from, to, amount), which is unverified and cannot be patched here, and TWN's fallback(), which lets WRAP move any balance at any time. This patch fixes the TWN side: a reward move is accepted only during TWN's own call to WRAP, whose from/to/amount are the real transfer's. The code is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdc8cb92aa6fc7277e3ec32e3f00ad7b8437ae883",
+      "chainId": 56,
+      "contractName": "TWN",
+      "files": [
+        "TWN.sol"
+      ]
+    }
+  ],
+  "test": "test/RADT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TWN: reward move outside a transfer",
+    "label": "Reverts with \"TWN: reward move outside a transfer\": the whole flash loan unwinds, the pair keeps its 94,453.47 USDT and 8,163.66 RADT, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xdc8cb92aa6fc7277e3ec32e3f00ad7b8437ae883",
+    "file": "TWN.sol",
+    "line": 202,
+    "occurrence": 5,
+    "title": "Fix: TWN rejects a reward move it did not start",
+    "text": "WRAP calls back into TWN to move RADT out of the pair. `fallback()` now also requires `_inWrap`, which TWN sets only while its own `transfer()` / `transferFrom()` is calling WRAP. The attacker called `wrap.withdraw()` directly, so the flag is false and the move reverts. The two reward moves during the buy passed, because they came from the pair's real transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 29,
+      "title": "Same attack: flash-borrow 200,000 USDT",
+      "text": "testExploit() approves the router and takes the fee-free 200,000 USDT DODO flash loan, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Buy a little RADT with 1,000 USDT",
+      "text": "buyRADT() swaps 1,000 USDT for RADT. The pair sends the RADT with a normal `transfer()`, and the ~8% reflection fee still applies."
+    },
+    {
+      "contract": "0xdc8cb92aa6fc7277e3ec32e3f00ad7b8437ae883",
+      "file": "TWN.sol",
+      "line": 156,
+      "title": "An honest transfer opens the reward window",
+      "text": "Inside the pair's `transfer()`, TWN sets `_inWrap = true` before calling `_wrap.withdraw(pair, attacker, amount)`. WRAP's two fee moves for this transfer are accepted; TWN clears the flag when WRAP returns."
+    },
+    {
+      "contract": "0xdc8cb92aa6fc7277e3ec32e3f00ad7b8437ae883",
+      "file": "TWN.sol",
+      "line": 202,
+      "occurrence": 5,
+      "title": "Fix: the direct wrap.withdraw call is refused",
+      "text": "The exploit now calls `wrap.withdraw(0x68Dbf..., pair, balanceOf(pair) * 100 / 9)` directly. WRAP still accepts the call and calls TWN's `fallback()` to move 893 RADT out of the pair, but TWN did not start this call: `_inWrap` is false and the require reverts with \"TWN: reward move outside a transfer\". The revert unwinds the whole flash loan; the pair keeps its RADT and USDT, and the attacker gets nothing."
+    }
+  ]
+}

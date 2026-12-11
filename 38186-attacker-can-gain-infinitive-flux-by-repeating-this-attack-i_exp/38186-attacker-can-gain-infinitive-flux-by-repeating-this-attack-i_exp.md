@@ -176,6 +176,63 @@ Require the destination token also be unvoted before allowing a merge:
  }
 ```
 
+## Fix
+
+**Refuse to merge a position that already voted or reset this epoch.** `merge()` gets one
+extra check: `Voter.lastVoted(_from)` must be before the start of the current 2-week epoch,
+which is the same epoch test `Voter.reset()` applies through `onlyNewEpoch`. Only the guard
+line and its comment change; storage layout and the external interface stay as they were.
+
+```diff
+     function merge(uint256 _from, uint256 _to) external {
+-        // @> VULN: only checks `voted[_from]` -- `_to` can be mid-vote (or,
+-        // as here, about to be reset) with no restriction at all.
++        // FIX: `_from` must not have voted/reset (and so accrued FLUX) this
++        // epoch -- its balance cannot carry into a token that accrues again.
+         require(!voted[_from], "voting in progress for token");
+-        // FIX: also require(!voted[_to], "voting in progress for token");
++        require((block.timestamp / 2 weeks) * 2 weeks > Voter(voter).lastVoted(_from), "TOKEN_ALREADY_VOTED_THIS_EPOCH");
+         require(_from != _to, "must be different tokens");
+```
+
+**Why it stops the exploit.** The attack needs `merge(id1, id3)` right after `reset(id1)` has
+paid id1's FLUX for this epoch. `reset()` sets `lastVoted[id1]` to the current block time, so
+the new check fails with `TOKEN_ALREADY_VOTED_THIS_EPOCH`. The revert unwinds the whole
+`run()`: nothing is merged, id3 is never reset over a 300,000 balance, and the attacker claims
+0 FLUX instead of 500,000. Positions that have not voted or reset this epoch can still be
+merged. A position that has can be merged again from the next epoch on.
+
+**Provenance.** The original report (Immunefi #31329, this finding) has no recommendation,
+and the `alchemix-v2-dao` repository has no fix commit (its `main` is still the audited commit
+`f1007439`). The check comes from
+[Immunefi report #31198](https://reports.immunefi.com/alchemix/31198-sc-critical-votingescrowmerge-does-not-check-whether-the-_f...),
+which reports the same root cause and proposes comparing `lastVoted(_from)` with the epoch start
+inside `merge()`. The patch adds a revert message and reads the epoch length as `2 weeks`, the
+reduced `Voter`'s `DURATION`. The **Remediation** above (`require(!voted[_to])`) does not stop
+this attack: id3 never voted, so `voted[id3]` is already false. In the real contract a freshly
+created destination lock is in the same state. That check only blocks the original report's
+variant, where id3 voted in the previous epoch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i.sol](patch/src/test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i.sol);
+[test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i_patch.sol](test/38186-attacker-can-gain-infinitive-flux-by-repeating-this-attack-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mergeThenReset_doubleCountsFlux` (control, original code) | PASS: attacker claims 500,000 FLUX (5x BAL) instead of 300,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TOKEN_ALREADY_VOTED_THIS_EPOCH`; 0 FLUX accrued or claimed, id3 keeps 100,000 |
+| `test_patched_mergeBeforeResetAccruesOnce` (functionality) | PASS: merging id1 and id2 into id3 before any reset works; id3's reset accrues 300,000 once |
+| `test_patched_mergeAllowedNextEpoch` (functionality) | PASS: a just-reset id1 cannot merge this epoch but can in the next; id3 then accrues the 200,000 once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new epoch check in `merge()`,
+which reverts on the first merge.
+
 ## How to reproduce
 
 ```bash

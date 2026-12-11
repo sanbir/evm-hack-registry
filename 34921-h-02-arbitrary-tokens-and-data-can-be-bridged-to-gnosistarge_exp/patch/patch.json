@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the onTokenBridged callback so staking data only arrives through the authenticated AMB",
+  "summary": "`GnosisTargetDispenserL2` no longer implements `onTokenBridged`, as Olas did in autonolas-tokenomics PR #156. The Omnibridge mediator cannot tell the dispenser who started a transfer on L1, so data riding on a token bridge is no longer processed at all; staking data is accepted only from `receiveMessage`, which checks the AMB's L1 sender.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/valory-xyz/autonolas-tokenomics/pull/156",
+    "note": "The warden recommended bridging OLAS with relayTokens() (no data), sending staking data only through the AMB with requireToPassMessage(), and removing onTokenBridged(). Olas shipped exactly that in PR #156 (merge commit 10bdd73). The patch adopts the L2 part that removes the root cause: the onTokenBridged callback is deleted. Olas also dropped the now-unused l2TokenRelayer immutable and constructor parameter; the patch keeps them so the deployment (and the PoC's Exploit constructor) is unchanged. The L1 side of PR #156 (GnosisDepositProcessorL1 switching to relayTokens + requireToPassMessage) is not part of this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol",
+      "patched": "patch/src/test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol"
+    }
+  ],
+  "test": "test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts when the bridge calls onTokenBridged: the dispenser keeps its 100 OLAS and no forged batch is processed"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 337,
+    "title": "Fix: the dispenser has no onTokenBridged to run",
+    "text": "The mediator calls `onTokenBridged(junk, 1, forgedData)` on the dispenser exactly as before. The patched `GnosisTargetDispenserL2` no longer has that function and has no fallback, so its function dispatcher finds no match and reverts with empty data. The forged payload is never decoded: `_processData` does not run and no OLAS is approved or deposited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 505,
+      "title": "Same attack: run() is called",
+      "text": "An arbitrary attacker (not the L1 deposit processor, not the owner) starts the attack exactly as in the vulnerable run. The dispenser holds 100 OLAS of withheld incentives."
+    },
+    {
+      "contract": "exploit",
+      "line": 511,
+      "title": "Forged staking data",
+      "text": "The exploit encodes `([itself], [100 OLAS])` as staking instructions, naming itself as the staking target."
+    },
+    {
+      "contract": "exploit",
+      "line": 515,
+      "title": "The forged data is bridged with a worthless token",
+      "text": "`relayTokensAndCall(junk, dispenser, 1, data)` on the Omnibridge mediator, the same call as in the vulnerable run. The mediator credits 1 JUNK and calls the dispenser's `onTokenBridged` callback with the forged data."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 337,
+      "title": "Fix: the callback no longer exists",
+      "text": "The dispenser has no `onTokenBridged`, so the call reverts with empty data. The revert unwinds the JUNK credit, the mediator call and `run()`: the dispenser keeps all 100 OLAS and its batch nonce stays 0. Staking data can now only arrive through `receiveMessage`, which checks the L1 sender."
+    }
+  ]
+}

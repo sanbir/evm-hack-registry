@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Auction the sell amount net of the EasyAuction fee",
+  "summary": "`GnosisTrade.init` still approves the full `sellAmount` but passes `sellAmount * FEE_DENOMINATOR / (FEE_DENOMINATOR + feeNumerator)` to `initiateAuction`. EasyAuction adds its fee back on top, so the pull is at most the allowance and the auction starts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/reserve-protocol/protocol/blob/1.0.0/contracts/plugins/trading/GnosisTrade.sol#L110-L118",
+    "note": "Trail of Bits (TOB-RES, all auction initiation attempts may fail) recommended approving sellAmount but auctioning sellAmount / (1 + fee). Reserve shipped exactly that: from release 1.0.0 GnosisTrade.init downsizes the auctioned amount with _divrnd(req.sellAmount * FEE_DENOMINATOR, FEE_DENOMINATOR + gnosis.feeNumerator(), FLOOR) while the allowance stays at the full balance (still the case on master). The patch applies the same floor division in the PoC's GnosisTrade, on the one line that calls initiateAuction; layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol",
+      "patched": "patch/src/test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re.sol"
+    }
+  ],
+  "test": "test/57069-all-auction-initiation-attempts-may-fail-trailofbits-none-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "auction started",
+    "label": "Reverts with auction started: the auction opened and took the 10100 collateral, so the PoC's check that it failed does not hold"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 72,
+    "title": "Fix: auction 10000, not 10100",
+    "text": "init passes sellAmount * 100 / 101 = 10000 to initiateAuction. The allowance is still the full 10100, which is exactly what EasyAuction will pull once it adds its 1 percent fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same run: the trade is funded with 10100 collateral",
+      "text": "run() starts as before and mints the 10100 the trade will sell."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 71,
+      "title": "EasyAuction is approved for 10100 (unchanged)",
+      "text": "The allowance is still the whole sell budget."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 72,
+      "title": "Fix: the auctioned amount is net of the fee",
+      "text": "initiateAuction is called with 10100 * 100 / 101 = 10000 instead of 10100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 45,
+      "title": "The pull of 10100 fits the allowance",
+      "text": "10000 * 101 / 100 = 10100. transferFrom succeeds and the collateral moves to the auction."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 46,
+      "title": "The auction opens",
+      "text": "auctionId becomes 1, so bidders can now pay."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 74,
+      "title": "The trade records the started auction",
+      "text": "The try branch succeeds: auctionId is 1 and started is true."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The PoC's failure check no longer holds",
+      "text": "run() requires the auction not to have started. It did, so the require reverts with auction started. Outside the PoC's checks the same init leaves 0 in the trade and 10100 on the auction."
+    }
+  ]
+}

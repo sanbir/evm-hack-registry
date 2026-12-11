@@ -162,6 +162,71 @@ sequenceDiagram
 +        if (claimProposal.shorter != msg.sender || claimProposal.shortId != id) revert Errors.CanOnlyClaimYourShort();
 ```
 
+## Fix
+
+**Require both the shorter and the Short Record id to match the claimed proposal.** The check in
+`claimRemainingCollateral` uses `||` instead of `&&`, so it reverts with `CanOnlyClaimYourShort`
+when the caller is not the proposal's shorter **or** `id` is not the proposal's `shortId`. This
+is the check DittoETH ships in its next audited codebase
+([`ClaimRedemptionFacet.sol#L71`](https://github.com/code-423n4/2024-07-dittoeth/blob/main/contracts/facets/ClaimRedemptionFacet.sol#L71)).
+Only the operator changes (plus the comment block around it); the storage layout, the interface
+and `disputeRedemption` are as before.
+
+```diff
+-        // ============ VULNERABLE CHECK (verbatim, RedemptionFacet.sol#L361) ============
+-        if (claimProposal.shorter != msg.sender && claimProposal.shortId != id) revert CanOnlyClaimYourShort();
+-        // @> VULN: `&&` instead of `||`. `id` is supposed to be cross-checked against
+-        //          claimProposal.shortId, but the `&&` short-circuits to `false`
+-        //          (no revert) whenever msg.sender == claimProposal.shorter — so `id`
+-        //          can name a COMPLETELY DIFFERENT Short Record than the one this
+-        //          redeemer's proposal is actually about.
+-        // FIX: if (claimProposal.shorter != msg.sender || claimProposal.shortId != id) revert ...;
++        // ============ FIXED CHECK (DittoETH ClaimRedemptionFacet, `||`) ============
++        if (claimProposal.shorter != msg.sender || claimProposal.shortId != id) revert CanOnlyClaimYourShort();
++        // FIX: `||` instead of `&&`. The claim now reverts unless BOTH the caller is the
++        //      shorter of this proposal AND `id` is that proposal's shortId, so `id` can
++        //      only name the Short Record whose redeemer's dispute window has elapsed.
++        //      A Short Record from another redeemer's still-open proposal can no longer
++        //      be closed early, so a later honest dispute never credits the asset totals
++        //      for a Short Record that is already Closed.
+         // ================================================================================
+ 
+         _claimRemainingCollateral(msg.sender, id);
+```
+
+**Why it stops the exploit.** The attack is `claimRemainingCollateral(redeemer, 0, 2)`: redeemer's
+dispute window has elapsed, but redeemer's proposal is about SR#1, and id 2 is SR#2 from
+redeemer2's still-open proposal. With `||` the id mismatch alone reverts the call with
+`CanOnlyClaimYourShort`, and the whole run is rolled back. Replaying the same sequence step by
+step: SR#2 stays open (`FullyFilled`, 10 ETH collateral), no collateral is paid out (asset
+collateral stays 70 ETH), and the honest dispute of redeemer2's proposal restores an active
+Short Record, so the asset totals (80 ETH collateral, 13000 ercDebt) equal the sum of active
+Short Records instead of overshooting by 10 ETH / 5000 ercDebt.
+
+**Provenance.** The Code4rena report's recommended mitigation is `||` instead of `&&`; DittoETH
+confirmed the finding. In the codebase DittoETH brought to the July 2024 Code4rena audit,
+`RedemptionFacet` is split into separate facets and `ClaimRedemptionFacet.claimRemainingCollateral`
+has exactly this `||` check. The patch applies it to the PoC's reduced contract.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol](patch/src/test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol);
+[test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto_patch.sol](test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_flawedCheckCorruptsProtocolAccounting` (control, original code) | PASS: asset collateral overshoots the active sum by 10 ETH, ercDebt by 5000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CanOnlyClaimYourShort`; step-by-step replay keeps SR#2 open, and after the dispute asset totals (80 ETH / 13000) equal the active sum |
+| `test_patched_claimWithMatchingIdStillWorks` (functionality) | PASS: SR#1 claimed with its own id (collateral 70 → 60 ETH); SR#2 blocked until redeemer2's window elapses, then claimed (50 ETH / 8000 left); a non-shorter caller is rejected; totals match the active sum throughout |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `||` check that now reverts
+the claim of SR#2.
+
 ## How to reproduce
 
 ```bash

@@ -478,6 +478,93 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop subtracting the contract's own LPT balance from circulating supply.** `_updatePrice()`
+keeps `circulatingSupply = totalSupply - PRE_MINED_LP` and no longer also subtracts
+`balanceOf(address(this))`. The four removed lines are replaced by a four-line comment, so every
+other line keeps its number. Nothing else changes: no storage layout change, no
+interface change, no new immutable.
+
+```diff
+         uint256 circulatingSupply = total <= PRE_MINED_LP
+             ? 1
+             : total - PRE_MINED_LP;
+-        uint256 contractLPTBalance = balanceOf(address(this));
+-        if (circulatingSupply > contractLPTBalance) {
+-            circulatingSupply = circulatingSupply - contractLPTBalance;
+-        }
++        // FIX: do not also subtract balanceOf(address(this)). It already holds
++        // PRE_MINED_LP (subtracted above) and the LPT buy() parks for buyers, so the
++        // second subtraction collapsed the denominator once outside holdings passed
++        // PRE_MINED_LP. Every LPT minted for users stays in circulatingSupply.
+         if (circulatingSupply == 0) circulatingSupply = 1;
+ 
+         uint256 newPrice = (reserve18 * 1e18) / circulatingSupply;
+```
+
+**Why it stops the exploit.** The contract's LPT balance already contains the 500,000
+`PRE_MINED_LP`, so `totalSupply - PRE_MINED_LP - balanceOf(this)` equals *outside holdings
+minus 500,000*. The `if` only takes that branch once outside holdings pass 500,000 LPT; below that
+the denominator is the whole user supply. That is the switch the attack flips. Replaying the two
+buys at the fork block:
+
+| | outside holdings | `totalSupply − PRE_MINED_LP` | denominator, original code | `livePrice`, original | `livePrice`, patched |
+|---|---:|---:|---:|---:|---:|
+| fork block | 313,495 | 446,199 | 446,199 | 0.4126 | 0.4126 |
+| after buy #1 (420,000 USDT) | 391,360 | 1,307,036 | 1,307,036 | 0.4622 | 0.4622 |
+| after buy #2 (1,000,000 USDT) | 564,227 | 3,135,932 | **64,227** | **24.9757** | 0.5115 |
+
+The referral bonus from buy #2 (73,560 LPT to the coordinator) carries outside holdings over
+500,000, and the original code divides by 64,227 LPT instead of 3,135,932 (49× less). The patched contract keeps
+dividing by all 3,135,932 LPT minted for users, so the price rises 11%. The coordinator sells the
+same 73,560.39 LPT for 37,628.25 USDT instead of 1,646,119 USDT, cannot repay the
+1,423,558.90 USDT flash swap, and USDT's `transfer` reverts with "BEP20: transfer amount exceeds
+balance". The whole transaction unwinds and `DLMCToken` keeps its 226,119 USDT. Paid with the
+attacker's own 1,420,000 USDT instead of a flash swap, the same two buys and sell return only
+37,628 USDT.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `DLMCToken` was found: the
+[TenArmor alert](https://x.com/TenArmorAlert/status/2069957542109958498) and press coverage
+([Cryip](https://cryip.co/dlmc-token-flash-loan-exploit-bnb-chain/)) report no statement from the
+team. The patch is derived: it removes the double subtraction and changes nothing else. At the fork
+block it yields exactly the `livePrice` already stored on chain (0.4126), so honest trading is
+unaffected. It does not implement the broader Remediation items above (an external or
+time-averaged price, per-transaction caps): a buy still raises the price a little, because 15% of
+every deposit stays in the reserve without minting LPT (+11% for buy #2 here, +15% for the
+1,000,000 USDT buy in the functionality test). Two corrections to the sections above, checked against the
+fork state: the ~54× jump comes from this branch flip, not from mint-to-self alone (before buy #2
+the original code divides by the full 1,307,036 user LPT, contract-held ones included); and
+`daoUsdtBalance` is 42,000 USDT at the fork block, not 0, so the price numerator is the USDT
+balance minus 42,000.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/DLMCToken.sol](patch/src/contracts/DLMCToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.31, optimizer 50 runs; the
+original source recompiles to the on-chain bytecode), immutables carried over, and etched over
+`DLMCToken` at the fork block ([patch/runtime/](patch/runtime/0xf2ca2a3572b26ae7c479dc7ae36d922113b1bdf2.hex)).
+[test/DLMC_patch.sol](test/DLMC_patch.sol) runs the PoC's own `DLMCExploit` against both
+versions (deployed with CREATE2, because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2026-06-DLMC_exp --match-path test/DLMC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdtBacking` (control, original code) | PASS: attacker profit 222,560.22 USDT; `DLMCToken` USDT 226,119.12 → 6 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `execute()` reverts with "BEP20: transfer amount exceeds balance"; `DLMCToken` keeps 226,119.12 USDT, attacker gains nothing, `livePrice` unchanged |
+| `test_patched_selfFundedAttackLoses` (same buys and sell, own capital) | PASS: `livePrice` 0.5115 after the buys and the sell, 73,560.39 LPT sold for 37,628.25 USDT out of 1,420,000 deposited; `DLMCToken` holds 1,608,490.87 USDT |
+| `test_patched_buyReferralAndSellStillWork` (token still trades) | PASS: a 1,000,000 USDT buy moves `livePrice` 0.4190 → 0.4807; the referrer sells its 81,151.18 LPT bonus for 39,011.18 USDT = amount × `livePrice` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_updatePrice()`. "View the fix" shows this diff; "Go to the fix"
+stops on the exploit's second buy, the call whose price update no longer jumps. The walkthrough
+markers sit on exploit lines because the Playground's step-to-line mapping for this
+`DLMCToken` source is offset by its many non-ASCII characters (emoji and box-drawing comments).
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against the bundled `anvil_state.json` snapshot (no public RPC required). From the

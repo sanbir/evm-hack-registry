@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Swap the amount that reaches the target price, not 1 wei",
+  "summary": "When the pool price is below the target, `_adjustPoolPrice` now swaps `sqrtPriceX96 - sqrtPriceX96Start` instead of a hardcoded 1 wei. The swap carries the price from 1000 to the 5000 target, `adjustFailed` is false and `migrate` moves the 1000 tokens into the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md",
+    "note": "Pashov Audit Group H-01 recommends computing the exact amount needed to reach the target price and swapping that. The report lists a fixes review commit (g8keep/audit-v2 7759b78) and H-01 is recorded as fixed, but that repository is private, so the shipped code could not be read. In this reduction the pool moves one price unit per unit swapped, so the exact amount is the price gap sqrtPriceX96 - sqrtPriceX96Start. The recommendation's second part, a tolerance on the final price comparison, is not adopted: with the right amount the swap stops exactly at sqrtPriceX96 (the swap's price limit), so the strict check passes and the root cause is the amount alone. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol",
+      "patched": "patch/src/test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol"
+    }
+  ],
+  "test": "test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price not reached",
+    "label": "Reverts with price not reached: the swap reaches the 5000 target and migrate moves all 1000 tokens into the pool, so the run's check that adjustment failed fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 118,
+    "title": "Fix: the swap amount is the gap to the target",
+    "text": "The swap amount is now sqrtPriceX96 - sqrtPriceX96Start, 5000 - 1000 = 4000, instead of 1 wei. The pool no longer stops at the constrained tick 1001: the swap runs to its price limit, the 5000 target."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same run: 1000 tokens are minted for migration",
+      "text": "run() starts as before. These tokens are the inventory that migration has to move into the Uniswap V3 pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "migrate starts the price adjustment",
+      "text": "The migrator holds the 1000 tokens. The pool's sqrt price is 1000 and the target is 5000, so _adjustPoolPrice takes the branch that pushes the price up."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "Fix: the swap amount is the gap to the target",
+      "text": "The swap amount is sqrtPriceX96 - sqrtPriceX96Start = 4000, not 1 wei. It is enough to carry the price from 1000 to 5000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "The swap stops at its price limit, the target",
+      "text": "amountSpecified is 4000, not 1, so the pool skips the constrained-tick branch. price + 4000 reaches the 5000 limit, so the price is set to the limit, 5000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 121,
+      "title": "slot0 matches the target",
+      "text": "sqrtPriceX96New is 5000, equal to the target, so adjustFailed is false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "The 1000 tokens move into the pool",
+      "text": "migrate no longer returns early. It transfers the migrator's whole balance, 1000 tokens, into the pool and sets migrated."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "The failed migration never appears",
+      "text": "The run requires adjustFailed to be true. It is false, so require reverts with price not reached. Replaying the same steps without that check leaves 0 tokens on the migrator and 1000 in the pool at price 5000."
+    }
+  ]
+}

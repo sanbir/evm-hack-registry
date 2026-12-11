@@ -73,6 +73,66 @@ sequenceDiagram
 
 Decode the `claim` calldata and require its session key to equal the recovered signer before consuming state. Include the session key in the signed digest and test cross-session claims.
 
+## Fix
+
+**Require the claimed session to be the signer's own session key.** `claim` gains one check,
+`require(requestedSession == sessionKeySigner, "session key not signer")`, on the line the VULN
+comment marked. That is the only change: the storage layout, the interface and the two existing
+checks are as before. This is the binding Etherspot shipped for this finding
+([CredibleAccountModule at the fixes-review commit](https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/modules/validators/CredibleAccountModule.sol#L812-L826)).
+
+```diff
+     function claim(address sessionKeySigner, address requestedSession, address wallet) external {
+         require(sessionWallet[sessionKeySigner] == wallet, "signer not wallet session");
+         require(!claimed[requestedSession], "already claimed");
+-        // @> VULN: the requested session is not required to equal the signer.
++        require(requestedSession == sessionKeySigner, "session key not signer"); // FIX: claim only the signer's own session
+         claimed[requestedSession] = true;
+     }
+```
+
+**Why it stops the exploit.** The attack is `claim(SESSION_TWO, SESSION_ONE, WALLET)`: SESSION_TWO
+(0x1002) is a live session of the wallet and SESSION_ONE (0x1001) is unclaimed, so the two old
+checks pass. The new check compares the requested session with the signer, 0x1001 against 0x1002,
+and reverts with `session key not signer` before `claimed[SESSION_ONE]` is written. `run()` reverts
+with it: SESSION_ONE and SESSION_TWO both stay unclaimed. A session key can still claim its own
+session.
+
+**Provenance.** Shieldify's H-01 (review commit `9019f2a`, fixes reviewed at `4d4babe`) recommends
+checking that the session key passed to `claim()` matches the signer; the team marked it Fixed.
+In Etherspot's fix, `validateUserOp` passes the recovered `sessionKeySigner` into
+`_validateSingleCall` / `_validateBatchCall`, which fail validation when a `claim()` call's session
+key argument differs from it:
+
+```solidity
+if (selector == this.claim.selector) {
+    if (_sessionKey != address(bytes20(execData[16:36]))) return false;
+}
+```
+
+The PoC's `SessionClaimModule.claim` folds validation and execution into one function (the signer
+and the requested session are both arguments), so the patch puts the same equality check in
+`claim` itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol](patch/src/test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol);
+[test/62848-h-01-sessionkey-owner-impersonate-session-key-owner_patch.sol](test/62848-h-01-sessionkey-owner-impersonate-session-key-owner_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_session_key_can_consume_sibling_session` (control, original code) | PASS: SESSION_ONE claimed by SESSION_TWO's call, SESSION_TWO unclaimed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `session key not signer`; SESSION_ONE and SESSION_TWO both unclaimed; the same cross-session claim on live sessions reverts too |
+| `test_patched_ownSessionClaimStillWorks` (functionality) | PASS: each session claims itself once; `already claimed` and `signer not wallet session` still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the `claim` call, which now reverts
+with `session key not signer`.
+
 ## How to reproduce
 
 ```bash

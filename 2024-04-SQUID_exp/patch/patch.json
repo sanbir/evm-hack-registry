@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the owner trigger the contract's sell-and-burn",
+  "summary": "`sellSwappedTokens()` gets the contract's existing `onlyOwner` modifier. The attacker can no longer make the swap contract dump its SQUID V1 and buy SQUID V2 inside the attacker's own transaction, so the V1 it just migrated stays in the contract and the flash-loaned position cannot be unwound at a profit.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of SquidTokenSwap was found (the DeFiHackLabs entry links only an alert tweet and calls it a sandwich attack; web search was unavailable in this session). The fix restricts the permissionless sell to the owner, item 2(b) of the write-up's Remediation, using the Ownable modifier the contract already inherits. No storage, constructor or interface change; swapTokens() is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd309f0fd5c3b90ecfb7024ede7d329d9582492c5",
+      "chainId": 56,
+      "contractName": "SquidTokenSwap",
+      "files": [
+        "contracts/SquidV1toSquidV2TokenSwap.sol"
+      ]
+    }
+  ],
+  "test": "test/SQUID_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: the contract's sell is owner-only, the attacker's V2 dump returns 3,110 of the 10,000 borrowed WBNB, and the whole flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xd309f0fd5c3b90ecfb7024ede7d329d9582492c5",
+    "file": "contracts/SquidV1toSquidV2TokenSwap.sol",
+    "line": 152,
+    "occurrence": 3,
+    "title": "Fix: sellSwappedTokens() is owner-only",
+    "text": "The function now carries `onlyOwner`. The exploit contract is not the owner, so the call reverts with `OwnableUnauthorizedAccount` before any SQUID V1 is sold or any SQUID V2 is bought and burned. The attacker can no longer make the swap contract recycle the V1 it just deposited into buys of the V2 the attacker is holding."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: flash-borrow 10,000 WBNB",
+      "text": "run() borrows 10,000 WBNB from the PancakeV3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Buy SQUID V1 with 7,000 WBNB",
+      "text": "The swap returns 40,823,599 V1 (4.08e25 wei), the same amount as before. Nothing here touches the patched function."
+    },
+    {
+      "contract": "0xd309f0fd5c3b90ecfb7024ede7d329d9582492c5",
+      "file": "contracts/SquidV1toSquidV2TokenSwap.sol",
+      "line": 140,
+      "title": "The 1:1 migration still works",
+      "text": "swapTokens() is unchanged: it takes the 4.08e25 V1 and pays out the same amount of SQUID V2 from the contract's inventory. Any holder can still migrate."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Buy more V2 with the last 3,000 WBNB",
+      "text": "Another 3.66e25 V2 for the attacker's bag. In the vulnerable run the contract's sells would now push this bag's price up."
+    },
+    {
+      "contract": "0xd309f0fd5c3b90ecfb7024ede7d329d9582492c5",
+      "file": "contracts/SquidV1toSquidV2TokenSwap.sol",
+      "line": 152,
+      "occurrence": 3,
+      "title": "Fix: the sell-and-burn is owner-only",
+      "text": "The first sellSwappedTokens(0) reverts with OwnableUnauthorizedAccount. The exploit's try/catch breaks out of the loop after zero sells: the contract's V1 is never sold and no V2 is bought or burned."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Dumping the V2 bag returns only 3,110 WBNB",
+      "text": "Without the contract's buys the 7.74e25 V2 sells for 3,110.46 WBNB, against the 10,000 WBNB spent and 10,005 WBNB owed."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "The next round cannot be paid for",
+      "text": "Buying V1 with another 7,000 WBNB fails: the router's transferFrom reverts with TransferHelper: TRANSFER_FROM_FAILED. The flash loan and every swap unwind; SquidTokenSwap keeps its V1 and its 487,993,566 V2."
+    }
+  ]
+}

@@ -69,6 +69,58 @@ The creator is paid 91,666,666 USDC for an offer of 100,000,000 USDC. 8,333,334 
 
 Divide `(maxValueUsdc - flatFeeUsdc) * 10000` by `10000 + advertiserFeePercentageBP` from the offer, not by `10000 + creatorFeePercentageBP`.
 
+## Fix
+
+**Back out the creator payment with the offer's advertiser fee.** `sendFunctionsRequest` divides
+`(maxValueUsdc - flatFeeUsdc) * 10000` by `10000 + s_offers[offerId].advertiserFeePercentageBP`,
+the fee `maxValueUsdc` was grossed up with, instead of `10000 + s_config.creatorFeePercentageBP`.
+That divisor is the only code change; the two comments around it are reworded. Storage layout,
+interface and line numbers are unchanged.
+
+```diff
+     function sendFunctionsRequest(uint256 offerId) external virtual returns (uint256 maxCreatorPayment) {
+-        // @> VULN: divisor is creatorFeePercentageBP. It must be advertiserFeePercentageBP, so the creator is paid 91666666 instead of 100000000
+-        maxCreatorPayment = uint256((s_offers[offerId].maxValueUsdc - s_offers[offerId].flatFeeUsdc) * 10000) / uint256(10000 + s_config.creatorFeePercentageBP);
+-        // FIX: / uint256(10000 + s_offers[offerId].advertiserFeePercentageBP)
++        // FIX: back out the fee maxValueUsdc was grossed up with: the offer's own advertiserFeePercentageBP
++        maxCreatorPayment = uint256((s_offers[offerId].maxValueUsdc - s_offers[offerId].flatFeeUsdc) * 10000) / uint256(10000 + s_offers[offerId].advertiserFeePercentageBP);
++        // was: / uint256(10000 + s_config.creatorFeePercentageBP), which paid 91666666 instead of 100000000
+```
+
+**Why it stops the exploit.** The harm is the short relayed maximum: `110000000 * 10000 / 12000 =
+91666666`, paid to the creator in full. With the fix the same offer gives `110000000 * 10000 / 11000
+= 100000000`, the offer itself. The run's check that it got the short quote (`require(quoted ==
+WRONG)`) reverts with `relayed maximum` and the run is rolled back. Settling the same offer again
+on the patched contract pays the creator 100000000 USDC and leaves exactly the 10000000 advertiser
+fee in the contract. Using the fee stored on the offer, not the config, also keeps the payout right
+when the config fee changes after the offer was created.
+
+**Provenance.** Cyfrin's Recommended Mitigation in the
+[Tunnl v2.0 report](https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2024-07-01-cyfrin-tunnl-v2.0.pdf):
+divide by `10000 + s_offers[offerId].advertiserFeePercentageBP`. Tunnl reports the fix in
+[PR 37](https://github.com/tunnl-io/Tunnl-Contracts/pull/37/files) and Cyfrin marked it verified,
+but that repository is not public, so the shipped diff could not be read. The patch applies the
+recommended one-line change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin.sol](patch/src/test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin.sol);
+[test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin_patch.sol](test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_creator_is_paid_the_wrong_amount` (control, original code) | PASS: paid 91666666, fair 100000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `relayed maximum`; the same offer then pays the creator 100000000 and leaves 10000000 in the contract |
+| `test_patched_creatorPaidOfferForAnyFees` (functionality) | PASS: with a 5 USDC flat fee and a creator fee below the advertiser fee the creator gets the 100000000 offer; after the config's advertiser fee changes, an offer grossed up at 1000 bp still pays its 50000000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the division that now uses the
+offer's advertiser fee.
+
 ## How to reproduce
 
 ```bash

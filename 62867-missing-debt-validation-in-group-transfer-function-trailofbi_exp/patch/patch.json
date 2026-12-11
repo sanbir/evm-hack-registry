@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the group transfer when the live groups cannot cover the amount",
+  "summary": "After the group loop, `_transferGroups` now reverts with `InsufficientBalance(from, available, requested, id)` if `debt` is not 0, the check Radius shipped in evmauth-core. A transfer of 4 that only 3 live tokens can back is rolled back before the vault releases any collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/evmauth/evmauth-core/commit/54a99e37f154844c6c4140f3ad1ed4ad14d7b474",
+    "note": "Trail of Bits (TOB-RADIUS-3) recommended a check at the end of _transferGroups that debt equals zero. Radius resolved it in commit 54a99e3 (PR #39): the renamed _transferBalanceRecords ends with `if (debt > 0) revert InsufficientBalance(from, amount - debt, amount, id);`, and the report's Fix Review Results mark the finding Resolved. The patch adds that check and error to the PoC's GroupVault. It also rewrites the `@> VULN` comment in settle(), which no longer describes the code; settle itself is unchanged. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol",
+      "patched": "patch/src/test/62867-missing-debt-validation-in-group-transfer-function-trailofbi.sol"
+    }
+  ],
+  "test": "test/62867-missing-debt-validation-in-group-transfer-function-trailofbi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientBalance(0x00000000000000000000000000000000000A11cE, 3, 4, 1)",
+    "label": "Reverts with InsufficientBalance: only 3 of the 4 tokens are live, so no COLL is released and neither ledger changes"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 108,
+    "title": "Fix: the transfer reverts while debt remains",
+    "text": "The loop skipped Alice's 2 expired tokens and moved her 3 live ones, so debt is 1. The new check reverts with InsufficientBalance(Alice, 3 available, 4 requested, id 1) before settle() and before the vault sends any collateral. The revert also undoes the ERC1155 credit and the group moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "Same run: fund the pool with 500 COLL",
+      "text": "run() starts as before. The vault receives 100 COLL for each of Alice's 5 tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "Seed 2 expired tokens and 3 live ones",
+      "text": "Alice's ERC1155 balance is 5. One group of 2 expires at this block's timestamp; the group of 3 never expires."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "Transfer 4 tokens to the recipient",
+      "text": "The requested amount is 4, but only 3 of Alice's tokens are live."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "The ERC1155 ledger credits 4 (unchanged)",
+      "text": "transfer() still updates the token balances first. The fix does not touch this; the revert below undoes it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 102,
+      "title": "Debt falls by the 3 live tokens only",
+      "text": "The expired group is skipped and the live group of 3 moves, so debt goes from 4 to 1, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 108,
+      "title": "Fix: debt 1 reverts the transfer",
+      "text": "if (debt > 0) revert InsufficientBalance(...) fires with available 3 and requested 4. The revert rolls back the whole run: no COLL reaches the recipient and the 400 COLL release never happens."
+    }
+  ]
+}

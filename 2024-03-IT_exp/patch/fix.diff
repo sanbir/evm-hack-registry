@@ -1,0 +1,11 @@
+--- a//contracts/bsc/BEP20.sol
++++ b//contracts/bsc/BEP20.sol
+@@ -607,7 +607,7 @@
+             if(exchange.totalSupply() >= _lastExchangeTotalSupply) {
+                 updateCurrMaxUsdtRateIfNeeded();
+                 _makeReferralUnlocksIfNeeded(recipient, amount);
+-                mintToPoolIfNeeded(amount);
++                // FIX: no mintToPoolIfNeeded(amount) here. IT minted into the pair mid-swap counts as swap input.
+                 _mint(_owner, amount.div(20));
+             }
+         }

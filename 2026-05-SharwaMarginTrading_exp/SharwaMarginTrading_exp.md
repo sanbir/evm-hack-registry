@@ -164,6 +164,94 @@ flowchart TD
 5. **Use deep, manipulation-resistant pools** (or none) for valuation paths; the `USDC/USDC.e` 0.05% thin pool is a known manipulation target.
 6. **Add a defensive oracle health check**: freshness/stale checks and a fallback if the Chainlink feed is unavailable, rather than silently degrading to the unguarded spot quote.
 
+## Fix
+
+**Reject a Uniswap quote that strays from the USDC.e/USDC peg.** `getInputPositionValue()` and
+`getOutputPositionValue()` of `UniswapModuleBase` now pass the Quoter's answer through
+`_checkPegDeviation()`, which reverts when it is more than 2% away from 1:1. Nothing else changes:
+the storage layout and the external interface stay the same. The two new values are `private constant`s and the check is a
+`private pure` helper.
+
+```diff
+     function getInputPositionValue(
+         uint256 amountIn
+     ) external returns (uint amountOut) {
+         amountOut = quoter.quoteExactInput(path, amountIn);
++        _checkPegDeviation(amountIn, amountOut);
+     }
+ 
+     function getOutputPositionValue(
+         uint256 amountOut
+     ) public returns (uint amountIn) {
+         amountIn = quoter.quoteExactOutput(path, amountOut);
++        _checkPegDeviation(amountOut, amountIn);
+     }
+@@
++    uint256 private constant BPS = 10_000;
++    uint256 private constant MAX_PEG_DEVIATION_BPS = 200; // 2%
++
++    function _checkPegDeviation(uint256 amountIn, uint256 amountOut) private pure {
++        require(
++            amountOut * BPS <= amountIn * (BPS + MAX_PEG_DEVIATION_BPS) &&
++                amountOut * BPS >= amountIn * (BPS - MAX_PEG_DEVIATION_BPS),
++            "UniswapModule: quote deviates from peg"
++        );
++    }
+```
+
+**Why it stops the exploit.** The option is priced by `HegicModule.getOptionValue()`, which
+converts the option's USDC.e payoff into USDC with `getInputPositionValue()` of this module. Sharwa
+calls it in the margin-ratio check after every `borrow()` and `withdrawERC20()`. `provideERC721()`
+does not price the option. On the fork block the pool quotes 1 USDC.e at 0.991813 USDC and the
+option is worth 0.137351 USDC. After the attacker's 22,000 USDC push the same quote is
+21,845.92 USDC and the option is "worth" 21,223.48 USDC. That inflated value is what let the
+original attack borrow and withdraw 16,384.54 USDC, 5.16 WETH and 0.078 WBTC. The patched module
+rejects any quote that far from par. Every borrow probe of the exploit's binary search now reverts
+inside the ratio check, so the search concludes that nothing can be borrowed, and the exploit's
+final `borrow(0)` is rejected by Sharwa ("Amount must be greater than 0!"). The flash loan
+unwinds, the attacker keeps 0 USDC and the USDC, WETH and WBTC lending pools keep every token.
+In the Playground run the exploit calls `getInputPositionValue()` directly once the pool is pushed,
+so it reverts there, with "UniswapModule: quote deviates from peg".
+
+**Provenance.** Derived. Sharwa published no post-mortem, fix commit or patched redeploy that we
+could find; the only public source is the
+[DeFiMon alert](https://t.me/defimon_alerts/2975). The patch removes the cause the alert and this
+write-up name: a collateral value taken from a manipulable spot quote with no reference price. Elsewhere
+Sharwa uses a Chainlink feed for that reference (`UniswapModuleWithChainlink`). That module has no feed
+address, and an etched patch cannot add one through the constructor. For the pair it prices, USDC.e → USDC
+(same unit, both 6 decimals), the 1:1 peg is the reference. The 2% band leaves room for the
+pool's honest rate (0.9918 at the fork block). The check assumes a pegged, equal-decimals path. A
+module pointed (via `setPath`) at a non-pegged pair would need a price feed instead. One
+correction to the sections above: the `UniswapModuleWithChainlink` sibling would not have helped as
+wired. It only overrides `getPositionValue()`, while `getInputPositionValue()`, the function
+`HegicModule` calls, is inherited from `UniswapModuleBase` unchanged. Also, the PoC now passes
+locally (the "NOT PASSED locally" note under How to reproduce is out of date): the attacker ends
+with 34,122.78 USDC.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol](patch/src/contracts/modularSwapRouter/uniswap/UniswapModuleBase.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live module
+at the fork block ([patch/runtime/](patch/runtime/0x729cf665c09ef112c607290415a566fffa45826f.hex)).
+[test/SharwaMarginTrading_patch.sol](test/SharwaMarginTrading_patch.sol) runs the unchanged
+exploit contract from the PoC against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-SharwaMarginTrading_exp --match-path test/SharwaMarginTrading_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overBorrowDrainsPools` (control, original code) | PASS: attacker +34,122.78 USDC; pools lose 16,384.54 USDC, 5.16 WETH, 0.078 WBTC |
+| `test_vulnerable_pushInflatesOptionValue` (control, original code) | PASS: quote 0.991813 → 21,845.92 USDC per USDC.e; option 0.137351 → 21,223.48 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts, attacker +0 USDC, USDC/WETH/WBTC pools unchanged, option still with the attacker |
+| `test_patched_pushedValuationReverts` (patched code) | PASS: after the same push, `getOptionValue()` reverts with "UniswapModule: quote deviates from peg" |
+| `test_patched_honestQuoteUnchanged` (functionality) | PASS: unmanipulated pool gives the same 0.991813 quote and 0.137351 option value as the original |
+| `test_patched_honestDepositAndBorrow` (functionality) | PASS: honest deposit, borrow and withdraw of 0.114459 USDC (ratio 1.2) works; a second loan is refused by the 1.05 margin ratio |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" jumps to the `require` in
+`_checkPegDeviation()` that rejects the 21,846-USDC quote for 1 USDC.e.
+
 ## How to reproduce
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json`:
 

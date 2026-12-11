@@ -1,0 +1,11 @@
+--- a/Shoco.sol
++++ b/Shoco.sol
+@@ -949,7 +949,7 @@
+         return _tFeeTotal;
+     }
+ 
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner() {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,) = _getValues(tAmount);

@@ -385,6 +385,77 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Accept only the callback data the router itself sent to the pool.** Before each V3 `swap()` the
+router stores `keccak256(abi.encode(data))` of the `SwapCallbackData` it hands to the pool, and
+`_processV3Callback` requires the callback's `_data` to hash to that value, then clears it. Nothing
+else changes: `isV3()`, `_validatePoolTokens()` and the external interface stay as they are, and the
+one new `bytes32` is appended after `__gap` (a free slot; nothing inherits the router).
+
+```diff
+     //Gap
+     uint256[46] private __gap;
+-
++    bytes32 private v3CallbackDataHash; // keccak256 of the SwapCallbackData the router sent to the pool it is calling
+     ...
+     // _exactInputInternalV3 (the same line is added in _exactOutputInternalV3)
+         bool zeroForOne = tokenA < tokenB;
+-
++        v3CallbackDataHash = keccak256(abi.encode(data));
+         (int256 amount0, int256 amount1) = IUniswap(data.pool).swap(
+     ...
+     // _processV3Callback
+         SwapCallbackData memory data = abi.decode(_data, (SwapCallbackData));
+         require(msg.sender == data.pool, "Invalid caller");
++        require(keccak256(_data) == v3CallbackDataHash, "Invalid callback data"); // only the data the router itself sent
++        delete v3CallbackDataHash;
+         (address tokenIn, address tokenOut, ) = data.path.decodeFirstPool();
+```
+
+**Why it stops the exploit.** The router still treats `Moneys` as a V3 pool and still calls its
+`swap()`, but it first records the hash of the data it sent: `payer` = the `Exploit` contract that
+called `swapTokensForTokens`, `pool` = `Moneys`. `Moneys` calls back with its own payload,
+`payer` = the victim. `msg.sender == data.pool` still passes (the attacker is the pool), but the
+hash does not match, so the callback reverts with `Invalid callback data` before `pay()` runs and
+the whole attack transaction reverts. The victim keeps all 293,182.42 WINR. A pool can now only
+report how much it is owed; who pays is whatever the router wrote, as in Uniswap's own router.
+
+**Provenance.** Ours (derived). The router proxy was never upgraded after the attack: its ERC1967
+implementation slot still points to the exploited `0x58637aaa…` (the last `Upgraded` event is at
+block 215,606,695, before the attack at 216,881,055), and no post-mortem with a code fix was found;
+the [ChainAegis analysis](https://x.com/ChainAegis/status/1796484286738227579) linked from the PoC
+could not be retrieved. The patch implements remediation items 2 and 4 above in one check. Deleting
+the `fee()` heuristic from `isV3()` (item 1) on its own would not be enough: a fake pool without
+`fee()` goes down the V2 branch and can call the public `algebraSwapCallback` the same way, which
+the second pair of tests below demonstrates.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/swap/MixedSwapRouter.sol](patch/src/contracts/swap/MixedSwapRouter.sol)) is
+compiled with the on-chain implementation's exact compiler settings (solc 0.8.12, 200 runs),
+immutables carried over, and etched over the implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0x58637aaac44e2a2f190d9e1976e236d86d691542.hex)).
+[test/MixedSwapRouter_patch.sol](test/MixedSwapRouter_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-05-MixedSwapRouter_exp --match-path test/MixedSwapRouter_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVictim` (control, original code) | PASS: victim 293,182.42 → 0 WINR, attacker gains 293,182.42 WINR |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Invalid callback data`; victim keeps 293,182.42 WINR, attacker gains 0 |
+| `test_vulnerable_v2BranchForgedCallbackDrains` (control: fake pool without `fee()`, V2 branch) | PASS: victim drained to 0 WINR |
+| `test_patched_v2BranchForgedCallbackBlocked` (same variant, patched code) | PASS: reverts with `Invalid callback data`; victim keeps its WINR |
+| `test_patched_honestV3SwapsStillWork` (functionality) | PASS: a single-hop V3 swap (1 A → 0.997 B) and a two-hop V3 swap (1 A → 0.994009 C, hop 2 paid by the router) settle correctly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the new `require` in
+`_processV3Callback`, where the fake pool's forged callback reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,22 @@
+--- a/contracts/core/BYToken.sol
++++ b/contracts/core/BYToken.sol
+@@ -184,17 +184,11 @@
+             ? contractBalance
+             : burnAmount;
+         uint256 remaining = burnAmount - fromContract;
+-        if (remaining > 0) {
+-            if (!allowPoolBurn) return;
+-            if (balanceOf(pool) < remaining) return;
+-        }
++        // Never burn BY held by the AMM pair: _burn(pool) + sync() breaks x*y=k.
++        if (remaining > 0) return;
+ 
+         if (fromContract > 0) {
+             _burn(address(this), fromContract);
+-        }
+-        if (remaining > 0) {
+-            _burn(pool, remaining);
+-            IUniswapV2Pair(pool).sync();
+         }
+ 
+         lastBurnTimestamp += intervalsPassed * BURN_INTERVAL;

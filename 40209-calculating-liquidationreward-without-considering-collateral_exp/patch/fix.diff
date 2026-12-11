@@ -1,0 +1,26 @@
+--- a/test/40209-calculating-liquidationreward-without-considering-collateral.sol
++++ b/test/40209-calculating-liquidationreward-without-considering-collateral.sol
+@@ -29,12 +29,12 @@
+ }
+ 
+ contract LiquidationLib {
+-    function liquidationReward(uint256 burnAmount, uint256 tcapPrice, uint256 collateralPrice, uint64 liquidationPenalty)
++    function liquidationReward(uint256 burnAmount, uint256 tcapPrice, uint256 collateralPrice, uint64 liquidationPenalty, uint8 collateralDecimals)
+         public
+         pure
+         returns (uint256)
+     {
+-        return burnAmount * tcapPrice * (1e18 + liquidationPenalty) / collateralPrice / 1e18; // @> VULN: S3 no collateral decimals
++        return burnAmount * tcapPrice * (1e18 + liquidationPenalty) / collateralPrice / 1e18 * 10 ** collateralDecimals / 10 ** 18; // FIX: scale from TCAP's 18 decimals to the collateral's
+     }
+ }
+ 
+@@ -51,7 +51,7 @@
+         external
+         returns (uint256 reward)
+     {
+-        reward = lib.liquidationReward(burnAmount, tcapPrice, collateralPrice, penalty); // S2
++        reward = lib.liquidationReward(burnAmount, tcapPrice, collateralPrice, penalty, token.decimals()); // S2 FIX: pass the collateral's decimals
+         token.transfer(msg.sender, reward); // S4
+     }
+ }

@@ -83,6 +83,73 @@ The first pair's WETH balance rises by 1 WETH. The user receives 996995029979775
 
 Track `_amountIn`, pass it to `_calculateAmountOut`, and set `_amountIn = amountOut` after each hop.
 
+## Fix
+
+**Feed each hop's amountOut into the next hop's input.** `_executeV2Swap` gets a running
+`_amountIn` local that starts at `amountIn`, quotes every hop with it, and is set to `amountOut`
+after each pair swap. Nothing else changes: the router has the same storage, the same external
+functions and the same single-hop behaviour.
+
+```diff
+         address _router = router;
++        uint256 _amountIn = amountIn; // FIX: running input, starts at the first hop's amountIn
+         for (uint256 i = 0; i < path.length - 1; i++) {
+             address tokenIn = path[i];
+             address tokenOut = path[i + 1];
+ 
+             address pair = _calculatePairAddress(tokenIn, tokenOut, _router);
+             if (pair.code.length == 0) revert PairDoesNotExist();
+ 
+             (uint256 reserveIn, uint256 reserveOut, bool zeroForOne) =
+                 _getReservesAndDirection(pair, path[i], path[i + 1]);
+ 
+-            // @> VULN: every hop quotes with the original amountIn, not the previous hop's amountOut
+-            amountOut = _calculateAmountOut(reserveIn, reserveOut, amountIn, _router);
++            // FIX: every hop quotes with the tokens that actually arrived from the previous hop
++            amountOut = _calculateAmountOut(reserveIn, reserveOut, _amountIn, _router);
+ 
+             address to = i < path.length - 2 ? _calculatePairAddress(tokenOut, path[i + 2], _router) : address(this);
+ 
+             Pair(pair).swap(zeroForOne ? 0 : amountOut, zeroForOne ? amountOut : 0, to, new bytes(0));
++            _amountIn = amountOut; // FIX: this hop's output is the next hop's input
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm is hop 2 being priced with 1 WETH instead of the DOGE that
+reached the second pair. With the fix, hop 1 sends 1974316068794122597700 wei of DOGE to the
+DOGE/DAI pair, `_amountIn` takes that value, and hop 2 asks for 1949209071948685202240 wei of DAI,
+exactly the chained `quote()`. The trader is paid the full output instead of 996995029979775550
+wei. The run's check that it received dust (`gotDai * 1_000 < fairDai`) then reverts with
+`dust out`, the whole run is rolled back, the trader keeps its 1 WETH and the first pair keeps
+100 WETH.
+
+**Provenance.** Shieldify's recommendation for H-01 in the
+[Berabot security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Berabot-Security-Review.md),
+applied verbatim. The team marked the issue Fixed, but the report's "Fixes Review Commit Hash" is
+empty and the `berabot-product/contract` repository is not public, so the shipped code could not
+be compared. The Background section above calls this "the published fix"; what is published is the
+recommendation, not a fix commit.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol](patch/src/test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol);
+[test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is_patch.sol](test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_multihop_pays_dust_and_keeps_weth` (control, original code) | PASS: fair 1949209071948685202240 wei DAI, paid 996995029979775550; pair1 gains 1 WETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `dust out`; trader keeps 1 WETH, pair1 holds 100 WETH; the same swap sent directly pays 1949209071948685202240 wei DAI, equal to the quote |
+| `test_patched_multihopMatchesQuoteAndSingleHopUnchanged` (functionality) | PASS: a single-hop swap pays the x*y=k amount as before; the 3-token swap equals `quote()` and the reference `FixedRouter` on identical pools, with no DAI or DOGE left in the router |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on hop 2's quote, now computed from the
+1974.316 DOGE hop 1 delivered.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the 30% sell burn out of the seller's transfer, not out of the pair",
+  "summary": "`_sellTransfer()` now sends the 30% sell burn from the seller to `deadWallet` and only the rest to the pair, instead of booking it in `accumulatedBurnAmount`, which an ordinary transfer later burned out of the AIDC/WBNB pair before calling `sync()`. Sells no longer lower the pair's AIDC reserve below what it holds, so the attacker cannot push the price up for free.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.cryptotimes.io/2026/06/29/aidc-token-burn-bug-exploit-drains-121k-from-pancakeswap/",
+    "note": "Post-incident analyses (SlowMist, reported by Crypto Times and Coinfomania) name the cause: _sellTransfer() booked a 30% burn without deducting it from the seller, and _executeAccumulatedBurn() then burned that amount out of the PancakeSwap pair. No fix commit, patched redeploy or team statement was found; the code fix of that named cause is ours. It changes two lines of _sellTransfer() and nothing else: no storage layout change (accumulatedBurnAmount stays and simply no longer grows), no interface change. The seller still pays exactly `amount`, of which 10% fee, 30% burn and the rest to the pair."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5021d71859f81b4c905b573591db8f9cc4a0c6fe",
+      "chainId": 56,
+      "contractName": "AIDCToken",
+      "files": [
+        "contracts/AIDCToken.flatten.sol"
+      ]
+    }
+  ],
+  "test": "test/AIDC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the exploit ends with ~100.11 WBNB and cannot repay the 200.1 WBNB flash loan; the pair keeps its 221.23 WBNB"
+  },
+  "fix": {
+    "contract": "0x5021d71859f81b4c905b573591db8f9cc4a0c6fe",
+    "file": "contracts/AIDCToken.flatten.sol",
+    "line": 471,
+    "occurrence": 7,
+    "title": "Fix: the sell burn comes out of the seller's own transfer",
+    "text": "The first helper sells 64.6M AIDC into the pair. `_sellTransfer()` now burns 30% of it (19.38M AIDC) from the helper to 0xdEaD right here and sends the pair only 60%. Nothing is added to `accumulatedBurnAmount`, so there is no debt for a later transfer to burn out of the pair. In the vulnerable run this sale booked 19.38M AIDC of burn debt that the next ordinary transfer burned out of the pair's reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: flash-loan 200 WBNB",
+      "text": "The attack starts exactly as before: 200 WBNB flash-borrowed from the Pancake V3 pool, to be repaid with a 0.1 WBNB fee in the same transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Buy AIDC from the pair",
+      "text": "100 WBNB buys 64.6M AIDC. The pair goes from 207.9M AIDC / 221.23 WBNB to 143.29M AIDC / 321.23 WBNB, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Sell through a fresh helper",
+      "text": "A brand-new helper contract sells all the AIDC into the pair, sidestepping the per-address cooldown as before."
+    },
+    {
+      "contract": "0x5021d71859f81b4c905b573591db8f9cc4a0c6fe",
+      "file": "contracts/AIDCToken.flatten.sol",
+      "line": 471,
+      "occurrence": 7,
+      "title": "Fix: 30% is burned from the seller",
+      "text": "The 30% burn (19.38M AIDC) leaves the helper's own transfer for 0xdEaD; the pair receives only 60%. `accumulatedBurnAmount` stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The trigger burns nothing from the pair",
+      "text": "The tiny removeLiquidityETH still routes AIDC between two non-pair addresses, but `_executeAccumulatedBurn()` finds no debt. Each round the pair's AIDC reserve only shrinks by the LP slice withdrawn (it stays at 143.29M); its price does not move, while every round costs the attacker 40% of its AIDC in fee and burn."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The final swap gets the fair price",
+      "text": "After 13 rounds the exploit has 84,384 AIDC left; after the sell fee and burn only 60% of it (about 50,630 AIDC) reaches the pair. Against an intact 143.29M AIDC reserve that buys only 0.113 WBNB, not the 321 WBNB of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds about 100.11 WBNB but owes 200.1 WBNB. The WBNB transfer reverts, unwinding the whole attack: the pair keeps its 221.23 WBNB and the attacker gets nothing."
+    }
+  ]
+}

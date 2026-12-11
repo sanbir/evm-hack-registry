@@ -1,0 +1,13 @@
+--- a/test/29664-low-level-call-missing-existence-check.sol
++++ b/test/29664-low-level-call-missing-existence-check.sol
+@@ -11,8 +11,9 @@
+         returns (bytes memory)
+     {
+         (bool success, bytes memory returndata) = target.delegatecall(data);
+-        // @> VULN: no target.code.length check is made before accepting success.
++        // FIX: verify the result as functionDelegateCall does: a codeless target is not success.
+         if (success) {
++            if (returndata.length == 0) require(target.code.length > 0, "Address: call to non-contract");
+             return returndata;
+         }
+         revert("delegatecall failed");

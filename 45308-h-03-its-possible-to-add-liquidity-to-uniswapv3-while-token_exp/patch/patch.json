@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse buys for the Uniswap V3 pool until the token has migrated",
+  "summary": "`buy()` now reverts with `no pool buy` when `to` is the pool and `migrated` is false, the same condition `transfer()` already enforces. The mint callback can no longer pay the pool's token side, so nobody can add liquidity before migration.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md",
+    "note": "Pashov Audit Group H-03 recommends not allowing buys for the pool's address. The report lists a fixes-review commit (7759b78) of the private g8keep/audit-v2 repository but no per-finding fix; that repository is not public and no verified g8keepBondingCurve source could be retrieved, so the shipped code could not be checked. The patch adds the recommendation as one guard in buy(), copying transfer()'s pre-migration condition so buys for the pool work again after migration; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol",
+      "patched": "patch/src/test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol"
+    }
+  ],
+  "test": "test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no pool buy",
+    "label": "Reverts with no pool buy: no pre-migration LP is created, the sink gets 0 WETH and the empty pool can still be migrated"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 72,
+    "title": "Fix: buy(pool) reverts before migration",
+    "text": "buy() now checks the same condition as transfer(): the pool is set and migrated is false, so crediting the pool reverts with no pool buy. The callback cannot raise the pool's G8 balance, the pool's M0 check never gets a chance to pass, and mint() unwinds with the rest of run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Same attack: a direct transfer into the pool reverts",
+      "text": "token.transfer(pool, 0) hits the pre-migration guard, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The revert is caught",
+      "text": "transferBlocked is set. The attacker turns to buy(), the path the vulnerable token left open."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "mint() asks the attacker for tokens and 100 WETH",
+      "text": "The pool records its balances and calls uniswapV3MintCallback(1e15, 100e18), as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The callback tries buy(pool)",
+      "text": "To pay the token side, the callback calls token.buy(address(pool), 1e15) instead of a transfer."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "Fix: the pool cannot be credited before migration",
+      "text": "migrated is false and to is the pool, so buy() reverts with no pool buy. The revert unwinds the callback, mint() and run(): no LP is created, no victim swap happens, the sink holds 0 WETH and migrate() is still possible."
+    }
+  ]
+}

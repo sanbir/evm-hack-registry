@@ -1,0 +1,35 @@
+--- a/test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol
++++ b/test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol
+@@ -116,10 +116,11 @@
+     }
+ 
+     function mint(uint256 tokenId, uint256 amount) external payable {
+-        (uint256 gross,,,) = getBuyPrice(tokenId, amount);
++        (uint256 gross, uint256 net,,) = getBuyPrice(tokenId, amount);
+         require(msg.value >= gross, "underpaid");
+         balanceOf[tokenId][msg.sender] += amount;
+         _totalSupply[tokenId] += amount;
++        reserves[tokenId] += net; // FIX: the ETH this token's buyers paid into its curve
+         uint256 refund = msg.value - gross;
+         if (refund != 0) {
+             (bool ok,) = msg.sender.call{value: refund}("");
+@@ -129,7 +130,9 @@
+ 
+     function burn(address account, uint256 tokenId, uint256 amount) public {
+         require(account == msg.sender, "not holder");
+-        (, uint256 net,,) = getSellPrice(tokenId, amount);
++        (uint256 gross, uint256 net,,) = getSellPrice(tokenId, amount);
++        require(gross <= reserves[tokenId], "exceeds token reserve"); // FIX: a sale is paid only from this token's own reserve
++        reserves[tokenId] -= gross;
+         balanceOf[tokenId][account] -= amount;
+         _totalSupply[tokenId] -= amount;
+         (bool ok,) = account.call{value: net}("");
+@@ -137,6 +140,8 @@
+     }
+ 
+     receive() external payable {}
++
++    mapping(uint256 => uint256) public reserves; // FIX: per-token ETH reserve (appended; storage layout unchanged)
+ }
+ 
+ contract HonestBuyer {

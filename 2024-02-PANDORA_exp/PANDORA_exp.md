@@ -345,6 +345,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require enough allowance before transferFrom moves ERC20 units.** The ERC20 branch of
+`transferFrom()` now checks `allowed >= amountOrId` before it subtracts from the allowance. The
+new line replaces a blank line, so no other line moves. The storage layout, the interface, the
+NFT branch and `_transfer()` are unchanged.
+
+```diff
+         } else {
+             uint256 allowed = allowance[from][msg.sender];
+-
++            require(allowed >= amountOrId, "insufficient allowance");
+             if (allowed != type(uint256).max)
+                 allowance[from][msg.sender] = allowed - amountOrId;
+ 
+```
+
+**Why it stops the exploit.** Everything in the attack depends on the first step:
+`transferFrom(pair, PANDORA, 185.52e18 - 1)` called with zero allowance from the pair. With the
+fix, `0 >= 185.52e18` fails and the call reverts with `insufficient allowance` before
+`_transfer()` moves any BLOCK. The pair's balance never drops to 1 wei, so the attacker has no
+starved reserve to `sync()` and no stale snapshot to price the swap against. The whole `attack()`
+call reverts: the attacker gets 0 WETH, and the pair keeps its 7.548019801980198019 WETH and
+185.520527453721770725 BLOCK, with its reserves unchanged.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `PandorasNodes404` was found;
+the patch is derived. Its `ERC404.sol` copies Pandora's original ERC404
+([verified Pandora token](https://etherscan.io/address/0x9E9FbDE7C7a83c43913BddC8779158F1368F0413#code),
+compiled with Solidity 0.8.23). That original has the same `allowed - amountOrId` line and no
+explicit check either: there, 0.8 checked arithmetic makes the subtraction revert on underflow.
+This fork lowered the pragma to `^0.7.0` and lost that protection. The patch has to keep the
+on-chain compiler (0.7.6) so that it can be etched over the deployed contract. It therefore
+restores the check explicitly, as Remediation item 1 above recommends. `_transfer()`'s
+`balanceOf[from] -= amount` is also unchecked under 0.7.6, but the PoC does not reach it with a
+short balance, so the patch leaves it alone.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/ERC404.sol](patch/src/contracts/ERC404.sol))
+is compiled with the on-chain contract's exact compiler settings (0.7.6, optimizer 200 runs) and
+etched over the live `PandorasNodes404` at the fork block
+([patch/runtime/](patch/runtime/0xddadf1bf44363d07e750c20219c2347ed7d826b9.hex)).
+[test/PANDORA_patch.sol](test/PANDORA_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-PANDORA_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker receives 7.548019801980198018 WETH; the pair is left with 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `insufficient allowance`; attacker 0 WETH; the pair keeps 7.548019801980198019 WETH and 185.520527453721770725 BLOCK, with reserves unchanged |
+| `test_patched_approvedTransferFromStillWorks` (functionality) | PASS: an approved spender moves 10 BLOCK and the allowance drops from 15 to 5; 6 more reverts; an unlimited approval is not decremented |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new allowance check, where the
+first `transferFrom()` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

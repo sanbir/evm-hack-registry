@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price a mint when spot has moved away from the block's start price",
+  "summary": "mint() now runs the vault's own `_checkSlippage` guard on the live `slot0` price, in both directions, against a 1-second TWAP: the price the pool had when the block started. A mint right after a same-block swap that moved spot more than `gelatoSlippageBPS` reverts with `high slippage`, so shares can no longer be issued against an inventory valued at a manipulated price.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2091738634210996429",
+    "note": "No code fix was shipped: the vault's manager and upgrade roles were renounced, Arrakis deprecated V1 and pointed users to Arrakis Pro. The SlowMist alert (linked; not readable without an X login) is the write-up's reference. The fix is ours and follows remediation item 2 of the write-up: reuse the vault's existing TWAP guard (_checkSlippage, which only wrapped Gelato rebalance()) on the user mint path. _checkSlippage now takes the TWAP window as a parameter; rebalance() still passes gelatoSlippageInterval, mint() passes 1 second, i.e. the price at the end of the previous block. That removes same-block (flash-loan) manipulation. The 5-minute gelatoSlippageInterval window would also guard against multi-block moves, but replaying it here needs the pool's whole observation ring buffer, which the fork state does not hold. burn() is left alone: it pays a pro-rata slice at any price and must stay open for exits. Storage layout and external interface are unchanged; runtime grows 9 bytes (24104 bytes, under the 24576-byte limit)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "chainId": 1,
+      "contractName": "ArrakisVaultV1",
+      "files": ["contracts/ArrakisVaultV1.sol"]
+    }
+  ],
+  "test": "test/ArrakisGUNI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "high slippage",
+    "label": "Reverts with high slippage: no shares minted, the vault keeps its 6.234 WETH and 924.33 ENS idle"
+  },
+  "fix": {
+    "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+    "file": "contracts/ArrakisVaultV1.sol",
+    "line": 117,
+    "title": "Fix: mint() checks spot against the block's start price",
+    "text": "Before valuing the vault's holdings, mint() calls _checkSlippage(sqrtRatioX96, true, 1): it reads the pool's 1-second TWAP (the tick from before the attacker's dump in this block) and requires the live slot0 price to be within gelatoSlippageBPS of it. The dump moved spot from tick 60,333 (just above the vault's 32000-60000 range) to far below the range, well outside the band, so the check fails with high slippage and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same attack: flash-loan 1,800 WETH from Morpho",
+      "text": "attack() flash-borrows 1,800 WETH from Morpho Blue exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Dump WETH, push spot below the vault range",
+      "text": "150 WETH is sold into the ENS/WETH pool down to MIN_SQRT. This first tick-moving swap of the block writes a pool oracle observation that records the tick the block started at."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Try to mint shares at the distorted price",
+      "text": "VAULT.mint(MINT_SHARES, this) is called with the same 4,486.62 shares as before."
+    },
+    {
+      "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "file": "contracts/ArrakisVaultV1.sol",
+      "line": 117,
+      "title": "Fix: compare spot with the block's start price",
+      "text": "mint() now runs _checkSlippage on the live slot0 price against a 1-second TWAP before it calls getUnderlyingBalances()."
+    },
+    {
+      "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "file": "contracts/ArrakisVaultV1.sol",
+      "line": 812,
+      "title": "Spot is far below the band: revert",
+      "text": "The 1-second TWAP is the pre-dump tick 60,333; spot now sits far below the vault range, far outside the 5% sqrt-price band (gelatoSlippageBPS = 500). The require fails with high slippage, nothing is minted and the flash loan, both swaps and the mint all roll back."
+    }
+  ]
+}

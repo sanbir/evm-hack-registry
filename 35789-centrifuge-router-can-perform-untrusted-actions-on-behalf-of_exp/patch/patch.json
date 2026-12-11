@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the request's owner to be the caller or the router",
+  "summary": "`requestDeposit` now starts with `require(owner == msg.sender || owner == address(this))`, the check Centrifuge shipped after the Spearbit review. The router's operator rights over an owner who called `open` can then only be used by that owner, so a stranger's request naming them reverts before the vault is called.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/centrifuge/liquidity-pools/commit/7b367a604bcf3bf7de5afb1bcfd956f922669779",
+    "note": "Spearbit recommended requiring `owner == _initiator() || owner == address(this)` and Centrifuge answered 'Fixed in commit 3b21650d'. That commit is not on the public main branch; the change reached it in the squashed 'Add fixes from Spearbit review' commit 7b367a6, which adds `require(owner == msg.sender || owner == address(this), \"CentrifugeRouter/invalid-owner\")` at the top of CentrifugeRouter.requestDeposit (and the same line in requestRedeem). The patch applies that line verbatim to the reduced router. In this reduction `protected` records `msg.sender` as the initiator, so the check is the same as the recommendation. The rest of that commit (open/close renamed to enable/disable, transient-storage changes, claim refactor) is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol",
+      "patched": "patch/src/test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol"
+    }
+  ],
+  "test": "test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CentrifugeRouter/invalid-owner",
+    "maxProfitWei": "0",
+    "label": "Reverts with CentrifugeRouter/invalid-owner: the owner keeps 1,000 USDC and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 133,
+    "title": "Fix: the router rejects a request for someone else's owner",
+    "text": "The caller is the attacker's contract, but the `owner` argument is the account that opened the vault. The new check needs `owner` to be the caller or the router itself, so it reverts with CentrifugeRouter/invalid-owner before `vault.requestDeposit` is reached. The router's operator rights are never used, no USDC moves, and the revert unwinds the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same attack: the owner holds 1,000 USDC approved to the vault",
+      "text": "run() starts exactly as before. The assets sit on the owner, with allowance for the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The owner opens the vault",
+      "text": "open is unchanged by the fix. It still endorses the router as the owner's operator, which permissionless claims rely on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The router is the owner's operator, as before",
+      "text": "isOperator[owner][router] is set. The vault would still accept a requestDeposit from the router for this owner."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "A different caller requests the deposit",
+      "text": "The attacker sends the same call: 1,000 USDC, controller = the attacker, owner = the account that opened the vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 133,
+      "title": "Fix: owner is not the caller, the call reverts",
+      "text": "require(owner == msg.sender || owner == address(this)) fails with CentrifugeRouter/invalid-owner. The vault is never called, the owner keeps 1,000 USDC, and nothing is escrowed for the attacker to claim."
+    }
+  ]
+}

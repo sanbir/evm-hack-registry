@@ -1,0 +1,13 @@
+--- a/test/47981-unchecked-fund-provision-ottersec-none-switchboard-evm-pdf.sol
++++ b/test/47981-unchecked-fund-provision-ottersec-none-switchboard-evm-pdf.sol
+@@ -28,8 +28,8 @@
+             Transaction memory transaction = transactions[i];
+             lastMsgValue = msg.value;
+             lastSent = transaction.value;
+-            // @> VULN: the call spends transaction.value from this contract's balance; the caller does not have to pay it
+-            (bool success, bytes memory returnData) = transaction.to.call{value: transaction.value}(
++            // FIX: forward never moves ETH; transaction.value is ignored, so the contract's balance cannot be spent
++            (bool success, bytes memory returnData) = transaction.to.call{value: 0}(
+                 abi.encodePacked(transaction.data, transaction.from)
+             );
+             // FIX: require(msg.value == transaction.value) and forward that payment, or pass value: 0

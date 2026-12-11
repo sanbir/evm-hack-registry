@@ -186,6 +186,82 @@ UUPS pattern) on `vote()`/`voteWithReason()`/`_delegate()`, using a real
 `immutable` contract variable set at construction time to detect and reject
 direct calls to the implementation.
 
+## Fix
+
+**Allow vote() only through a delegatecall from an escrow clone.** The implementation stores
+its own address in an immutable when it is deployed, and `vote()` gets an `onlyDelegateCall`
+modifier that reverts when `address(this)` is that address. A clone reaches the code by
+delegatecall, so for it `address(this)` is the clone and the check passes; a direct call to the
+shared implementation reverts. Nothing else changes: the immutable lives in the code, not in
+storage, and the external interface is the same. This is the fix Rio shipped
+([rio-org/rio-vesting-escrow#6](https://github.com/rio-org/rio-vesting-escrow/pull/6)).
+
+```diff
++abstract contract OnlyDelegateCall {
++    /// @notice Throws when called directly.
++    error CALL_NOT_DELEGATE_CALL();
++
++    /// @dev The address of the original contract that was deployed.
++    address private immutable _ORIGINAL;
++
++    /// @dev Sets the original contract address.
++    constructor() {
++        _ORIGINAL = address(this);
++    }
++
++    /// @notice Only allows delegate calls.
++    modifier onlyDelegateCall() {
++        if (address(this) == _ORIGINAL) revert CALL_NOT_DELEGATE_CALL();
++        _;
++    }
++}
+ ...
+-contract VestingEscrowVuln {
++contract VestingEscrowVuln is OnlyDelegateCall { // FIX: inherits the delegatecall-only guard
+ ...
+-    function vote() external onlyRecipient whenVotingAdaptorIsSet returns (bytes memory result) {
++    function vote() external onlyRecipient onlyDelegateCall whenVotingAdaptorIsSet returns (bytes memory result) {
+```
+
+**Why it stops the exploit.** The attack only works when `vote()` runs as the implementation
+itself: Bomb calls the shared implementation directly and forges the calldata tail so that
+`recipient()` and `factory()` both name Bomb. The forged recipient still passes `onlyRecipient`,
+but `onlyDelegateCall` then sees `address(this) == _ORIGINAL` and reverts with
+`CALL_NOT_DELEGATE_CALL()` before `_votingAdaptor()` is read, so Bomb's code is never
+delegatecalled and no `selfdestruct` runs. `Bomb.attack()` returns `false` and the PoC's
+`run()` reverts with `attack call should succeed (selfdestruct does not revert)`. Run outside
+that wrapper, the implementation keeps its 1 ETH and its code, and a clone created after the
+blocked attack still votes. A forged tail cannot get past the check: `_ORIGINAL` is in the
+implementation's bytecode, not in calldata.
+
+**Provenance.** Rio's merged fix (PR #6) adds `src/utils/OnlyDelegateCall.sol` and puts its
+modifier on `vote()`, `voteWithReason()` and the internal `_delegate()`, the three paths that
+delegatecall the factory-supplied voting adaptor. The mixin is copied verbatim into the PoC
+file (without its own `pragma` line). The PoC's reduced `VestingEscrowVuln` only has `vote()`,
+so that is the one function that gets the modifier, in the same position as in Rio's code
+(after `onlyRecipient`). Sherlock's recommendation was to use a state/contract variable for
+anything that is delegatecalled; the reporter reviewed PR #6 on the issue and confirmed it
+mitigates the bug.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol](patch/src/test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol);
+[test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations_patch.sol](test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations_patch.sol)
+runs the same `Exploit` and `Bomb` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_selfdestructBricksImplementation` (control, original code) | PASS: the forged direct `vote()` succeeds and the implementation's 1 ETH goes to 0 (selfdestruct ran as the implementation) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `attack call should succeed (selfdestruct does not revert)`; the direct call reverts with `CALL_NOT_DELEGATE_CALL()`; the implementation keeps 1 ETH and its code; a new clone still votes |
+| `test_patched_cloneVotesThroughDelegateCall` (functionality) | PASS: a clone votes twice through the patched implementation (vote count 2 in the clone's storage); a non-recipient caller is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" stops on the `onlyDelegateCall`
+check that rejects Bomb's direct call.
+
 ## How to reproduce
 
 ```bash

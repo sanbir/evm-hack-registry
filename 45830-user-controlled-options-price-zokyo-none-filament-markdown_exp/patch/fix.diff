@@ -1,0 +1,28 @@
+--- a/test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol
++++ b/test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol
+@@ -66,6 +66,7 @@
+     OptionToken public optionToken;
+     uint256 public totalWager;
+     uint256 public minOptionPrice;
++    uint256 public constant MIN_OPTION_PRICE = 1_000_000; // FIX: 1 USDC floor, fixed by the protocol
+ 
+     constructor(Usdc _usdc, uint256 _minOptionPrice) {
+         usdc = _usdc;
+@@ -81,13 +82,12 @@
+         uint256 _amount
+     ) external {
+         require(_amount >= _optionPrice, "below price");
+-        if (minOptionPrice != 0) {
+-            require(_optionPrice >= minOptionPrice, "min price");
+-        }
++        // FIX: the floor always applies; the deployer's minOptionPrice can only raise it
++        require(_optionPrice >= MIN_OPTION_PRICE, "min price");
++        require(_optionPrice >= minOptionPrice, "min price");
+         require(usdc.transferFrom(msg.sender, address(this), _amount), "usdc");
+-        // @> VULN: the joiner picks _optionPrice, so 1 wei mints _amount * 1e18 tokens
++        // _optionPrice >= 1 USDC, so the mint is at most 1e18 option tokens per USDC wagered
+         uint256 amountTokenToMint = (_amount * 1e18) / _optionPrice;
+-        // FIX: require(_optionPrice >= MIN_OPTION_PRICE) before this division.
+         optionToken.mint(msg.sender, amountTokenToMint);
+         totalWager += _amount;
+     }

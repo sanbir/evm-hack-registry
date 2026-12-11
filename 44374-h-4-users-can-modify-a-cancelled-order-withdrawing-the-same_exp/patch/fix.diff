@@ -1,0 +1,29 @@
+--- a/test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol
++++ b/test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol
+@@ -1850,7 +1850,7 @@
+     ) internal {
+         //fetch order
+         Order memory order = orders[orderId];
+-
++        require(_isPending(orderId), "order doesn't exist"); // FIX: a cancelled (or filled) order can no longer be modified
+         require(msg.sender == order.recipient, "only order owner");
+ 
+         //deduce any amountIn changes
+@@ -1965,6 +1965,17 @@
+             return (0, amount);
+         }
+     }
++
++    ///@notice FIX: true only while @param orderId is still in pendingOrderIds
++    ///@notice cancelled and filled orders are removed from it but stay in `orders`
++    function _isPending(uint96 orderId) internal view returns (bool) {
++        for (uint96 i = 0; i < pendingOrderIds.length; i++) {
++            if (pendingOrderIds[i] == orderId) {
++                return true;
++            }
++        }
++        return false;
++    }
+ }
+ 
+ 

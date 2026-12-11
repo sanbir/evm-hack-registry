@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Redeem only bond tokens the teller itself deployed",
+  "summary": "`redeem()` reads `underlying()` and `expiry()` once and requires `token_ == bondTokens[underlying][expiry]`, the teller's own registry of the clones it deployed, before it burns or pays anything. A look-alike token is not in that registry, so `redeem()` reverts with `Teller_UnsupportedToken()` and no collateral leaves the teller.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Bond-Protocol/bond-contracts/commit/cc252d658c1cdab2e56bde6d95cf03c9f357b49d",
+    "note": "Bond Protocol's post-incident redeem() (bond-contracts commit cc252d6, 'add updated contracts from zellic and sherlock audits', src/BondFixedExpiryTeller.sol), applied to the verified on-chain source. Only the registry check and the cached underlying/expiry are adopted; the shipped version also switches the payout to `safeTransfer`, which is unrelated to this bug and left out. Incident report: https://medium.com/@Bond_Protocol/bond-protocol-incident-report-e0aa1dfdeab"
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x007fe7c498a2cf30971ad8f2cbc36bd14ac51156",
+      "chainId": 1,
+      "contractName": "BondFixedExpiryTeller",
+      "files": ["src/BondFixedExpiryTeller.sol"]
+    }
+  ],
+  "test": "test/OlympusDao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Teller_UnsupportedToken()",
+    "label": "Reverts with Teller_UnsupportedToken(): the fake token is not one of the teller's bond tokens, so the teller keeps its 30,437.08 OHM"
+  },
+  "fix": {
+    "contract": "0x007fe7c498a2cf30971ad8f2cbc36bd14ac51156",
+    "file": "src/BondFixedExpiryTeller.sol",
+    "line": 142,
+    "title": "Fix: the token must be the teller's own bond token",
+    "text": "redeem() looks up bondTokens[underlying][expiry], the clone the teller deployed for that pair, and compares it with the caller-supplied token. The fake token reports OHM and expiry 1, but the teller never deployed a bond token for that pair, so the lookup returns address(0), the comparison fails and redeem() reverts with Teller_UnsupportedToken() before any burn or transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: deploy the fake bond token",
+      "text": "The attacker deploys the same FakeToken as before: underlying() returns OHM, expiry() returns 1 and burn() does nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 55,
+      "title": "Ask for the teller's whole OHM balance",
+      "text": "The attacker reads the teller's balance, 30,437.077948152 OHM, and passes it as the amount to redeem, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x007fe7c498a2cf30971ad8f2cbc36bd14ac51156",
+      "file": "src/BondFixedExpiryTeller.sol",
+      "line": 139,
+      "title": "redeem() still asks the token what it is",
+      "text": "The patched redeem() reads underlying() and expiry() from the supplied token once. The fake token answers OHM and 1, but these answers are now only used as a key into the teller's own registry."
+    },
+    {
+      "contract": "0x007fe7c498a2cf30971ad8f2cbc36bd14ac51156",
+      "file": "src/BondFixedExpiryTeller.sol",
+      "line": 142,
+      "title": "Fix: not a token the teller deployed",
+      "text": "bondTokens[OHM][1] is address(0): the teller never deployed a bond token for that pair. The fake token does not match, so redeem() reverts with Teller_UnsupportedToken(). Nothing is burned, nothing is transferred, and the teller keeps all 30,437.08 OHM."
+    }
+  ]
+}

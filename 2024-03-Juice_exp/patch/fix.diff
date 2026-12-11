@@ -1,0 +1,31 @@
+--- a/contracts/JuiceStaking.sol
++++ b/contracts/JuiceStaking.sol
+@@ -137,13 +137,13 @@
+ 			   uint256 adjustedTokenPerShare = rewardPerShare + (stakingReward * precisionFactor) / JuiceStaked;
+ 			   
+ 			   uint256 pending = (((mapStakingInfo[address(staker)][stakeCount].stakedAmount * adjustedTokenPerShare) / precisionFactor) - mapStakingInfo[address(staker)][stakeCount].rewardDebt);
+-		       uint256 bonus = ((pending * (mapStakingInfo[address(staker)][stakeCount].stakingWeek - 1) * 9) / 100);
++		       uint256 bonus = ((pending * (_bonusWeeks(mapStakingInfo[address(staker)][stakeCount].stakingWeek) - 1) * 9) / 100);
+ 			   return (pending, bonus);
+ 			}
+ 			else
+ 			{
+ 			   uint256 pending = (((mapStakingInfo[address(staker)][stakeCount].stakedAmount * rewardPerShare) / precisionFactor) - mapStakingInfo[address(staker)][stakeCount].rewardDebt);
+-		       uint256 bonus = ((pending * (mapStakingInfo[address(staker)][stakeCount].stakingWeek - 1) * 9) / 100);
++		       uint256 bonus = ((pending * (_bonusWeeks(mapStakingInfo[address(staker)][stakeCount].stakingWeek) - 1) * 9) / 100);
+ 			   return (pending, bonus);
+ 			}
+         } 
+@@ -170,4 +170,12 @@
+ 	   require(receiver != address(0), "address cannot be zero");
+ 	   IERC20(Juice).safeTransfer(address(receiver), (IERC20(Juice).balanceOf(address(this)) - JuiceStaked));
+     }
++
++    // The lock bonus may only count lock weeks that fit the 90-day reward window
++    // (12 weeks = 84 days); a larger user-supplied stakeWeek earns no extra bonus.
++    uint256 private constant MAX_STAKE_WEEK = 12;
++
++    function _bonusWeeks(uint256 stakingWeek) private pure returns (uint256) {
++        return stakingWeek > MAX_STAKE_WEEK ? MAX_STAKE_WEEK : stakingWeek;
++    }
+ }

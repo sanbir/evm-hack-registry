@@ -1,0 +1,11 @@
+--- a/contracts/XBridge4.sol
++++ b/contracts/XBridge4.sol
+@@ -416,6 +416,8 @@
+         require(_baseToken != address(0), "INVALID_ADDR");
+         require(_correspondingToken != address(0), "INVALID_ADDR");
+         require(tokenToTokenWithChainId[baseToken.chain][correspondingToken.chain][_baseToken] == address(0) && tokenToTokenWithChainId[baseToken.chain][correspondingToken.chain][_correspondingToken] == address(0), "THIS_PAIR_ALREADY_LISTED");
++        address _ownedToken = (_baseToken == _correspondingToken || _baseToken.code.length > 0) ? _baseToken : _correspondingToken;
++        require(_tokenOwner[_ownedToken] == address(0) || _tokenOwner[_ownedToken] == msg.sender, "TOKEN_ALREADY_OWNED");
+ 
+         isMintableWithChainId[baseToken.chain][correspondingToken.chain][_baseToken][_correspondingToken] = _isMintable;
+         isMintableWithChainId[baseToken.chain][correspondingToken.chain][_correspondingToken][_baseToken] = _isMintable;

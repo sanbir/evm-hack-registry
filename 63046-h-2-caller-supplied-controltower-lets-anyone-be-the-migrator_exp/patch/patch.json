@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the market's own trusted ControlTower instead of a caller-supplied one",
+  "summary": "`Market.migrateFrom` no longer takes an `IControlTower` argument: it asks the market's own `controlTower` whether `msg.sender` is a position migrator, as Tangent did in its fix. A fake tower passed by the caller is never consulted, so the attacker cannot make itself the migrator.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Tangent-labs/tangent-contracts/commit/925e46fafbd3465feff24bfc4badfb64f3fc6a42",
+    "note": "The Sherlock issue has no recommended mitigation; the sponsor's fix commit 925e46f (\"Fix Issue 61\") drops the `_controlTower` parameter from migrateFrom/migrateTo/reeantrancyOn/reeantrancyOff and makes _verifySenderMigrator() query the stored `controlTower`. The PoC's Market only models migrateFrom, so the patch applies that change to it. In Tangent the stored tower is set by the protocol at market initialization; in this model the Exploit deploys the Market itself, so a deployer-supplied tower would be attacker-chosen, and the patched Market pins its canonical ControlTower as a constant instead. Because migrateFrom(IControlTower) no longer exists, the patched Exploit reaches the old selector through a one-function interface (IMarketV1), so it still sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63046-h-2-caller-supplied-controltower-lets-anyone-be-the-migrator.sol",
+      "patched": "patch/src/test/63046-h-2-caller-supplied-controltower-lets-anyone-be-the-migrator.sol"
+    }
+  ],
+  "test": "test/63046-h-2-caller-supplied-controltower-lets-anyone-be-the-migrator_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the migrateFrom(fakeTower) call: the attacker never becomes the migrator and nothing is migrated"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 10,
+    "title": "Fix: the caller-supplied-tower entry point is gone",
+    "text": "The exploit sends the same `migrateFrom(fakeTower)` call as before, but the patched Market only has `migrateFrom()`, which checks the market's own `controlTower`. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. `migrated` is never set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "Same attack: deploy a Market and a fake ControlTower",
+      "text": "run() starts exactly as before: it deploys the Market and a `FakeControlTower` whose `isPositionMigrator` returns true for anyone."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "The attacker passes its fake tower",
+      "text": "It calls `migrateFrom(fakeTower)`, the same selector and argument as in the vulnerable run, hoping the Market will ask the fake tower for permission."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "Fix: the call reverts",
+      "text": "The patched Market takes no tower from the caller; its only `migrateFrom()` asks its own trusted `controlTower`. The old selector matches nothing, so the call reverts with empty data: `migrated` stays false and no Proof event is emitted."
+    }
+  ]
+}

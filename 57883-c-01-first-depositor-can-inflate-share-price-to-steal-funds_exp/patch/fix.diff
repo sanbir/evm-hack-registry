@@ -1,0 +1,22 @@
+--- a/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol
++++ b/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol
+@@ -74,6 +74,7 @@
+     uint256 public withdrawPoolAmount;
+     uint256 public excludedTradingFee;
+     mapping(address => uint256) public balanceOf;
++    uint256 public constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
+ 
+     constructor(address _asset, address _box) {
+         asset = AssetToken(_asset);
+@@ -110,7 +111,10 @@
+     function deposit(uint256 _amount, address _receiver) public returns (uint256 shares) {
+         asset.transferFrom(msg.sender, balanceContract, _amount);
+         if (_totalSupply == 0) {
+-            shares = _amount;
++            require(_amount > MINIMUM_SHARES, "first deposit too small"); // FIX
++            shares = _amount - MINIMUM_SHARES;
++            _totalSupply = MINIMUM_SHARES; // FIX: 10**3 shares minted to address(0), never redeemable
++            balanceOf[address(0)] = MINIMUM_SHARES;
+             pricePerShare = 10 ** decimals();
+         } else {
+             _updateNav();

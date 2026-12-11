@@ -1,0 +1,11 @@
+--- a/trading.sol
++++ b/trading.sol
+@@ -526,7 +526,7 @@
+     }
+ 
+     //公共调用结算平仓
+-    function settleExpiredPositions(uint256 minTokensToReceive) public nonReentrant {
++    function settleExpiredPositions(uint256 minTokensToReceive) public onlyOwner nonReentrant {
+         require(expiredNotClosedUSDT > 0, "No funds to settle positions");
+ 
+         uint256 usdtAvailable = IERC20(USDT).balanceOf(address(this));

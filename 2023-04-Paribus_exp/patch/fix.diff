@@ -1,0 +1,24 @@
+--- a/contracts/PToken/PToken.sol
++++ b/contracts/PToken/PToken.sol
+@@ -601,6 +601,10 @@
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        // We write previously calculated values into storage
++        totalSupply = vars.totalSupplyNew;
++        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         /*
+          * We invoke doTransferOut for the redeemer and the redeemAmount.
+@@ -609,10 +613,6 @@
+          *  doTransferOut reverts if anything goes wrong, since we can't be sure if side effects occurred.
+          */
+         doTransferOut(redeemer, vars.redeemAmount);
+-
+-        // We write previously calculated values into storage
+-        totalSupply = vars.totalSupplyNew;
+-        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         // We emit a Transfer event, and a Redeem event
+         emit Transfer(redeemer, address(0), vars.redeemTokens);

@@ -369,6 +369,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make `earn()` callable only by governance.** `earn()` now starts with
+`require(msg.sender == governance, "!governance")`, the same check `setMin`, `setGovernance` and
+`setController` already use. That one added line is the whole patch: no storage layout change, no
+constructor change, and `deposit` / `withdraw` / `earn` keep their signatures.
+
+```diff
+     function earn() public {
++        require(msg.sender == governance, "!governance");
+         uint _bal = available();
+         token.safeTransfer(controller, _bal);
+         Controller(controller).earn(address(token), _bal);
+```
+
+**Why it stops the exploit.** Each cycle of the attack depends on calling `earn()` right after
+starving the 3pool of USDT. That call makes the vault ship its DAI to the strategy, which then
+deposits it single-sided into the imbalanced pool, and the vault's depositors pay for the
+rebalance. With the fix, the attacker can still skew the pool and deposit into the vault, but its
+`earn()` call reverts with `!governance` before any DAI leaves the vault, and the revert unwinds
+the whole transaction. Without the forced deposit the attacker has nothing to extract: a
+deposit followed by a withdraw only returns the attacker's own DAI. The vault's `balance()` stays at
+34,960,872 DAI and the price per share at 1.1101, where the original code drops them to 33,814,343
+DAI and 1.0737 and hands the attacker 349,852 3Crv + 185,137 USDT.
+
+**Provenance.** [Yearn's disclosure](https://github.com/yearn/yearn-security/blob/master/disclosures/2021-02-04.md)
+lists three causes: the strategy's slippage protection was set too loose (1%), the 0.5% withdrawal
+fee was set to 0%, and, as a v1 vault, yDAI let the attacker call `earn()` to push deposits into
+the strategy at will. During the incident Yearn stopped the attack with `setMin(0)`, a governance
+setting that makes `available()`, and so `earn()`, move nothing. Yearn did not ship a code fix for
+v1; those vaults were retired in favour of v2, where only keepers move funds into strategies. This
+patch is the code form of that response and targets the third cause. Tighter slippage or a
+withdrawal fee would only make each cycle less profitable, while gating `earn()` removes the
+attacker's ability to choose when the vault deposits. Governance (or a keeper it controls) still
+calls `earn()` as before.
+
+**Verified with Foundry.** The patched source ([patch/src/yVault.sol](patch/src/yVault.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.5.17, optimizer off) and
+etched over the live yDAI vault at the fork block
+([patch/runtime/](patch/runtime/0xacd43e627e64355f1861cec6d3a6688b31a6f952.hex)).
+[test/Yearn_ydai_patch.sol](test/Yearn_ydai_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-02-Yearn_ydai_exp --match-path test/Yearn_ydai_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker nets 349,852.84 3Crv + 185,137.04 USDT; vault `balance()` 34,960,872 → 33,814,343 DAI, price per share 1.1101 → 1.0737 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!governance`; attacker holds 0 3Crv and 0 USDT; vault `balance()` and price per share unchanged |
+| `test_patched_depositEarnWithdrawStillWork` (functionality) | PASS: a 1M DAI deposit mints shares; an outsider's `earn()` reverts; governance's `earn()` moves 1,048,430 DAI to the strategy; `withdrawAll()` returns 999,754 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the new `require` in `earn()`, where
+the attacker's first `earn()` call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

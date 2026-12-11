@@ -1,0 +1,23 @@
+--- a/test/57713-h-01-incorrect-accounting-of-currentwithheldethininstantwith.sol
++++ b/test/57713-h-01-incorrect-accounting-of-currentwithheldethininstantwith.sol
+@@ -52,17 +52,18 @@
+         if (amount <= currentWithheldETH) {
+             fee = amount * INSTANT_REDEMPTION_FEE / RATIO_PRECISION;
+             withdrawn = amount;
++            currentWithheldETH -= amount; // FIX: instant payouts come out of the withheld ETH
+         } else {
+             fee = 0;
+             withdrawn = 0;
+         }
+         uint256 cachedWithheldETH = currentWithheldETH;
+         cachedWithheldETH = cachedWithheldETH;
+-        // @> VULN: instant path adds withdrawn and then subtracts amount, so currentWithheldETH does not fall
++        // instant path: adding withdrawn and subtracting amount cancel out; the FIX line above does the real subtraction
+         currentWithheldETH += withdrawn;
+         withHoldEth += fee;
+         currentWithheldETH -= amount;
+-        uint256 payout = withdrawn;
++        uint256 payout = amount - fee; // FIX: pay the amount net of the instant fee
+         ethToken.transfer(recipient, payout);
+         paid = payout;
+         fairPayout = amount - fee;

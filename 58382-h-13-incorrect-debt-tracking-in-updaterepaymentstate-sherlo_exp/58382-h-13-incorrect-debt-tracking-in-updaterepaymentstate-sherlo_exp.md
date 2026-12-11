@@ -81,6 +81,63 @@ The borrower receives 250 of collateral. The protocol still records 250 of same-
 
 Clear the borrowed-asset flag only when the repaid row was the last cross-chain row and same-chain principal for that asset is 0. Do not treat a cross-chain length of 1 as proof that no debt remains.
 
+## Fix
+
+**Clear the borrowed-asset flag only when no cross-chain row and no same-chain principal remain.**
+The cleanup condition in `CrossChainRouter.updateRepaymentState` gains one term,
+`book.sameChainDebt(borrower) == 0`. Nothing else changes: the storage layout, the interface and
+the cross-chain row removal are as before.
+
+```diff
+         LendBook.Borrow[] memory userCrossChainCollaterals = book.getCrossChainCollaterals(borrower, token);
+         if (repayAmountFinal == borrowedAmount) {
+             book.removeCrossChainCollateral(borrower, token, index);
+-            // @> VULN: length == 1 is the pre-removal snapshot, so the borrowed asset is cleared while same-chain debt remains
+-            if (userCrossChainCollaterals.length == 1) {
++            // FIX: clear the borrowed asset only when the last cross-chain row is gone and no same-chain principal remains
++            if (userCrossChainCollaterals.length == 1 && book.sameChainDebt(borrower) == 0) {
+                 book.removeUserBorrowedAsset(borrower);
+             }
+         }
+```
+
+**Why it stops the exploit.** The harm comes from clearing the flag after the 100 cross-chain row
+is repaid while 250 of same-chain principal is still owed. With the fix the snapshot length is
+still 1, but `sameChainDebt` is 250, so the flag stays set. Tracked debt is 250, equal to the fair
+debt, and `releaseIfUnlisted` pays out nothing. The run's check that the books show zero debt
+(`require(tracked == 0)`) reverts with `books say zero`. The whole run is rolled back and the
+borrower holds 0 USD. Repeating the same seed and repay without that check, tracked debt is 250,
+0 is released and the 250 of collateral stays in the book.
+
+**Provenance.** Derived. Sherlock issue 672 recommends reading `userCrossChainCollaterals.length`
+before `removeCrossChainCollateral`. The audited code already reads it from a `memory` snapshot
+taken before the removal, and so does this PoC, so that change alone would not stop this run. The
+sponsor marked the issue "Will Fix" and Sherlock links the fix commit
+`tenfinance/Lend-V2@98220010`, but that repository is private, so the shipped change could not be
+checked. The patch adds the condition the Remediation above names: the borrowed asset is cleared
+only when no same-chain principal remains either. This is the same condition as the PoC's
+`FixedRouter` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol](patch/src/test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol);
+[test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo_patch.sol](test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_releases_collateral_against_remaining_debt` (control, original code) | PASS: flag cleared, tracked debt 0, fair debt 250, 250 USD released |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `books say zero`; borrower gets 0 USD; on the same state the flag stays, tracked debt is 250, 0 is released and 250 collateral stays |
+| `test_patched_fullRepayOfLastDebtReleasesCollateral` (functionality) | PASS: with no same-chain debt, repaying the only cross-chain row clears the flag and releases the 250 collateral |
+| `test_patched_flagKeptWhileCrossChainDebtRemains` (functionality) | PASS: a partial repay and a full repay of one of two rows keep the flag; repaying the last row clears it and releases the collateral |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the cleanup condition that now also
+requires the same-chain principal to be 0.
+
 ## How to reproduce
 
 ```bash

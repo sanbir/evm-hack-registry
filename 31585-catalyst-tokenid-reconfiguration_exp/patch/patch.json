@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to re-configure a tokenId once it is set",
+  "summary": "`configure(id)` now requires a non-zero `id` and reverts once a `tokenId` is configured, so a token's parameters are fixed after the first configuration. The attacker's second `configure(1)` reverts and the whole attack is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review.md",
+    "note": "Pashov Audit Group (C-01) recommended disallowing re-configuration of a tokenId in IPSeed.spawn(), e.g. by requiring a non-empty projectId: spawn() already reverts with TokenAlreadyExists when the stored projectId is non-empty, so requiring it non-empty makes the first spawn final. The report lists a fixes commit (0dc2ee33) in moleculeprotocol/desci-ecosystem, but that repository is not public, so the shipped diff could not be checked. In the reduced model the configured tokenId plays the role of the projectId marker: id 0 means 'not configured', so the patch requires a non-zero id and rejects configure() once tokenId is set. One line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31585-catalyst-tokenid-reconfiguration.sol",
+      "patched": "patch/src/test/31585-catalyst-tokenid-reconfiguration.sol"
+    }
+  ],
+  "test": "test/31585-catalyst-tokenid-reconfiguration_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "configure: tokenId already configured",
+    "label": "Reverts with \"configure: tokenId already configured\": token 1 cannot be re-configured, nothing is withdrawn"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 6,
+    "title": "Fix: the second configure(1) reverts",
+    "text": "`bug.configure(1)` is called a second time, but `tokenId` is already 1. The patched `configure` checks `tokenId == 0` first, so the call reverts with \"configure: tokenId already configured\" and the token's configuration stays final. The revert rolls back the whole `attack()`, including the funding, and `withdraw()` is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same steps as in the vulnerable run: configure token 1, fund it with 100, configure token 1 again, then withdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "First configuration is accepted",
+      "text": "`bug.configure(1)` passes both new checks: the id is non-zero and no tokenId is configured yet. `tokenId` becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Token 1 is funded",
+      "text": "`bug.fund(100)` books 100 under token 1, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 6,
+      "title": "Fix: the re-configuration reverts",
+      "text": "The second `bug.configure(1)` finds `tokenId` already set to 1 and reverts with \"configure: tokenId already configured\". The token's configuration is final, so it cannot be swapped after the token has been funded."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 7,
+      "title": "The attack is rolled back",
+      "text": "The revert bubbles up through `attack()` before `withdraw()` is reached. The whole transaction is undone: `tokenId` is back to 0, token 1 holds nothing and `success` stays false."
+    }
+  ]
+}

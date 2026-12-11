@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value the x side at 0 when debt reaches the collateral instead of underflowing",
+  "summary": "`loadSwapState` (the model of the `xNav` calculation in `Treasury._loadSwapState`) now returns 0 when `collateral <= debt` and only subtracts otherwise. An undercollateralized system no longer makes the function revert, so the operations that need it, including the ones that would restore the collateral ratio, keep working.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RWf(x)-security-review_2025-08-20.md",
+    "note": "Pashov's H-01 recommends computing baseSupplyNav and fSupplyNav separately and setting xNav = 0 when baseSupplyNav <= fSupplyNav, plus a redeem() branch that pays fToken holders pro rata while xNav == 0. The report marks H-01 Resolved and names a fixes-review commit (80c514e) in RegnumAurumAcquisitionCorp/fx-contracts, but that repository is not public (GitHub API 404), so the shipped code could not be checked. The reduced model has only collateral, debt and loadSwapState (no redeem, no supplies or navs), so the patch applies the xNav clamp: return 0 when collateral <= debt, else collateral - debt. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63647-rwfx-undercollateralized-underflow.sol",
+      "patched": "patch/src/test/63647-rwfx-undercollateralized-underflow.sol"
+    }
+  ],
+  "test": "test/63647-rwfx-undercollateralized-underflow_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: with collateral 1 and debt 2, loadSwapState returns 0 instead of reverting, so success stays false (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: loadSwapState answers 0 instead of reverting",
+    "text": "The exploit calls `loadSwapState()` while debt (2) exceeds collateral (1), as before. The patched function checks `collateral <= debt` first and returns 0, so the subtraction that underflowed on the original code never runs and the call succeeds.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs exactly as in the vulnerable run. The stand-in Treasury is undercollateralized: `collateral` is 1, `debt` is 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "The exploit asks for the swap state",
+      "text": "It encodes a `loadSwapState()` call, the model of `Treasury._loadSwapState()`, which Market operations such as `mintXToken` and `addBaseToken` run first."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the swap state loads while undercollateralized",
+      "text": "The patched `loadSwapState()` sees `collateral <= debt` and returns 0 (the x side is worth nothing) instead of computing `1 - 2`, which reverted with an arithmetic underflow on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "No denial of service",
+      "text": "The low-level call came back with `ok = true`, so `success = !ok` stores false: the operations that depend on the swap state, including the ones that would raise the collateral ratio, are no longer blocked."
+    }
+  ]
+}

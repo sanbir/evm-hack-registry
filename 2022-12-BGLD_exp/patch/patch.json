@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take old BGLD's transfer fee out of the amount, not on top from the sender",
+  "summary": "Old BGLD's `_transfer()` debited the sender `amount` plus a 10% fee, so every `skim()` made a PancakeSwap pair pay 110% of its surplus out of its own reserves. The fee is now subtracted from what the recipient receives (sender debited exactly `amount`), and `migrate()` pulls the caller's whole v1 balance, since its 10/11 adjustment only existed to fit the old fee-on-top.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1602335214356660225",
+    "note": "The BlockSec thread linked by DeFiHackLabs (which files BGLD as a deflationary-token flash-loan price manipulation) could not be read (x.com returns 402) and no protocol fix or redeploy was found. The trace shows the mechanism: old BGLD's _transfer charges its 10% fee from the sender on top of `amount`, so pair.skim() pays the surplus plus 10% out of the pair's reserves and sync() then sets the oldBGLD reserve to 5 wei. The fix is ours: the standard fee-on-transfer form (fee deducted from the recipient's credit). BlackGoldMigration.migrate() is patched alongside it because its `(balance*10/11)-1` pull was sized for the fee-on-top; with the fee taken from the amount it pulls the whole balance, which keeps the migration's intended economics (the user gives up their whole v1 balance and receives that balance plus 10% in v2)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc2319e87280c64e2557a51cb324713dd8d1410a3",
+      "chainId": 56,
+      "contractName": "BlackGold",
+      "files": [
+        "BlackGold.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x67d7249d581169516e49a88eec11370234100fb7",
+      "chainId": 56,
+      "contractName": "BlackGoldMigration",
+      "files": [
+        "/contracts/BlackGoldMigration.sol"
+      ]
+    }
+  ],
+  "test": "test/BGLD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "maxProfitWei": "0",
+    "label": "Reverts inside the DODO flash loan: the WBNB/oldBGLD pair keeps its reserves, nothing is migrated, 0 USDT profit"
+  },
+  "fix": {
+    "contract": "0xc2319e87280c64e2557a51cb324713dd8d1410a3",
+    "file": "BlackGold.sol",
+    "line": 655,
+    "occurrence": 1,
+    "title": "Fix: the fee comes out of what the recipient receives",
+    "text": "When the WBNB/oldBGLD pair pays out the attacker's swap, the pair is debited exactly the amount it sends; the 10% fee is taken from the attacker's credit instead of from the pair's balance. A pair now loses exactly what it transfers, so skim() can only hand out the surplus and can never eat into the reserves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: flash-loan 125 WBNB from DODO",
+      "text": "run() borrows 125 WBNB from the DODO pool exactly as in the vulnerable run. Everything that follows happens inside the DPPFlashLoanCall callback, which must repay the loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Buy oldBGLD from the WBNB/oldBGLD pair",
+      "text": "The 125 WBNB goes into the pair and swap() asks for 90% of the quote: 194,825,186,934,031 raw oldBGLD out of the pair's 231,743,012,965,866."
+    },
+    {
+      "contract": "0xc2319e87280c64e2557a51cb324713dd8d1410a3",
+      "file": "BlackGold.sol",
+      "line": 655,
+      "occurrence": 1,
+      "title": "Fix: the pair pays exactly what it sends",
+      "text": "The pair is debited exactly 194,825,186,934,031; the 10% fee is taken from the attacker's credit, which nets 175,342,668,240,631. On the original token the pair paid the fee on top and kept only 17,435,307,338,435. Here it keeps 36,917,826,031,835, and its balance matches the reserve the swap records."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The donate-and-skim step needs 10x the pair's balance",
+      "text": "The attack now sends 10x the pair's oldBGLD plus 10 back into the pair, planning to skim() the surplus so the pair pays the fee out of its reserves. That is 369,178,260,318,360 raw, more than the 175,342,668,240,631 the attacker holds. And with the fee taken from the amount, a skim could only return the surplus; it could never eat into the reserves."
+    },
+    {
+      "contract": "0xc2319e87280c64e2557a51cb324713dd8d1410a3",
+      "file": "BlackGold.sol",
+      "line": 646,
+      "occurrence": 4,
+      "title": "Revert: transfer amount exceeds balance",
+      "text": "The sender debit fails with \"BEP20: transfer amount exceeds balance\". The revert unwinds the flash loan callback and the whole transaction: no pool reserve moves, migrate() is never reached, and the attacker ends with 0 USDT."
+    }
+  ]
+}

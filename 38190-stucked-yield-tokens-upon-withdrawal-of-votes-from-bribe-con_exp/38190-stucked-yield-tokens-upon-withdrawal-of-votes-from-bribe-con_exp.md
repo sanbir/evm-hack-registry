@@ -178,6 +178,71 @@ The original finding also suggests adding a recovery mode for the edge case
 where *all* voters withdraw before a reward is claimed (so the entire reward
 would otherwise be unrecoverable).
 
+## Fix
+
+**Decrement totalVoting in withdraw(), symmetric with deposit().** `withdraw()` gains one
+statement, `totalVoting -= amount;`, so it reverses all three counters that `deposit()` raises.
+Nothing else changes: the storage layout, the interface, `deposit()` and the reward split are as
+before (the other changed lines are comments).
+
+```diff
+-    // Verbatim from Bribe.sol#L319-L329.
++    // Bribe.sol#L319-L329, patched: totalVoting is decremented (line 96).
+     function withdraw(uint256 amount, uint256 tokenId) external {
+         require(msg.sender == voter);
+ 
+         totalSupply -= amount;
+         balanceOf[tokenId] -= amount;
+ 
+-        // @> VULN: totalVoting is NEVER decremented here — unlike deposit(),
+-        // which increments it. Every voter's reward share is computed against
+-        // this stale, too-large denominator.
+-        // FIX: totalVoting -= amount;
++        // FIX: withdraw() now reverses totalVoting too, symmetric with deposit()'s
++        // increment, so every voter's share is computed against the votes that
++        // remain. (The real Bribe also re-writes its voting checkpoint here.)
++        totalVoting -= amount;
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the denominator: after Bob withdraws his 20
+votes, `totalVoting` stays at 100, so the four remaining voters get 20 each and 20 of the 100
+reward units stay in the Bribe. With the fix, Bob's withdrawal takes `totalVoting` from 100 to 80.
+The run's check that `totalVoting` is still 100 reverts with
+`VULN observed: totalVoting did not shrink after withdraw`, the run is rolled back and the Bribe
+holds 0 reward tokens. Replaying the same scenario on a patched Bribe, each of the four remaining
+voters receives 25 (20 × 100 / 80) and 0 is left in the contract.
+
+**Provenance.** The finding's own recommendation (Immunefi report #38190): decrement
+`totalVoting` in `withdraw()` and write a voting checkpoint. No protocol fix was found:
+`Bribe.withdraw()` is unchanged on
+[alchemix-v2-dao main](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/Bribe.sol)
+(last `Bribe.sol` commit 2024-04-19) and on the repository's other branches. The recommendation's
+sample calls `_writeVotingCheckpoint()` before `totalVoting -= amount`, which would checkpoint the
+stale total; in the real contract the decrement must come first, then the checkpoint, as in the
+Remediation section above. This PoC's reduced Bribe keeps no checkpoints, so the patch is the
+decrement alone. The suggested recovery mode for the case where every voter withdraws is a
+separate feature and is not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con.sol](patch/src/test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con.sol);
+[test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con_patch.sol](test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdrawnVoterShare_getsStuck` (control, original code) | PASS: 4 remaining voters split 80 of 100; 20 stuck in the Bribe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `VULN observed: totalVoting did not shrink after withdraw`; 0 stuck. Same scenario on a patched Bribe: `totalVoting` 80, each remaining voter gets 25, 0 left in the contract |
+| `test_patched_depositWithdrawKeepTotalsInSync` (functionality) | PASS: `totalVoting` equals `totalSupply` across deposits, a partial and a full withdrawal; the sole remaining voter gets the whole reward; the voter who left has no claim |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Bribe. "Go to the fix" stops on the new `totalVoting -= amount` in
+`withdraw()`.
+
 ## How to reproduce
 
 ```bash

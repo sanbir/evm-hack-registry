@@ -66,3 +66,71 @@ cd 58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain_exp && forge tes
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **repay 100e18, seize 550e18 collateral lTokens against the borrower when the correct amount is 275e18 — the borrower is robbed of an extra 275e18 and the liquidator pockets it**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Price the seize with the Chain A collateral lToken that is actually seized.**
+`_executeLiquidationCore` now resolves the Chain A twin of the collateral lToken
+(`crossChainLTokenMap(params.lTokenToSeize, params.srcEid)`) before the calculation and passes
+it to `liquidateCalculateSeizeTokens`, so `seizeTokens` is divided by the exchange rate of the
+lToken the seize is applied to. The same address is still sent to Chain A as the seize target.
+Storage layout, the external interface and the line numbers are unchanged.
+
+```diff
+     function _executeLiquidationCore(LendStorage.LiquidationParams memory params) private {
+         // Calculate seize tokens
+         address borrowedlToken = lendStorage.underlyingTolToken(params.borrowedAsset);
+-
++        address destlToken = lendStorage.crossChainLTokenMap(params.lTokenToSeize, params.srcEid); // Chain A version: the lToken that is actually seized
+         (uint256 amountSeizeError, uint256 seizeTokens) = LendtrollerInterfaceV2(lendtroller)
+-            .liquidateCalculateSeizeTokens(borrowedlToken, params.lTokenToSeize, params.repayAmount); // @> VULN: seizeTokens computed with Chain B's collateral lToken (params.lTokenToSeize) exchange rate, but the seize is applied to Chain A's collateral lToken (different rate) → wrong amount seized
++            .liquidateCalculateSeizeTokens(borrowedlToken, destlToken, params.repayAmount); // FIX: price and exchange rate of the Chain A collateral lToken
+ 
+         require(amountSeizeError == 0, "Seize calculation failed");
+ 
+         // ...
+             params.storedBorrowIndex,
+             0,
+             params.borrower,
+-            lendStorage.crossChainLTokenMap(params.lTokenToSeize, params.srcEid), // Convert to Chain A version before sending
++            destlToken, // Chain A version, resolved above
+             msg.sender,
+             params.borrowedAsset,
+             ContractType.CrossChainLiquidationExecute
+```
+
+**Why it stops the exploit.** The liquidator repays the same `100e18` and passes the same Chain B
+lToken (`lCOL-B`, rate 0.2). The seize is now priced with `lCOL-A` (rate 0.4):
+`100e18 × 1.1 / 0.4 = 275e18`, so Chain A takes 275e18 lCOL-A from the borrower instead of 550e18
+and the liquidator gets only what the repaid debt plus the 10% incentive is worth. The PoC's
+`run()` requires the 550e18 over-seizure, so on the patched code it reverts with
+`seize calc did not use Chain B rate` and nothing is seized.
+
+**Provenance.** Sherlock issue
+[#321](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/321) (H-5)
+recommends either computing the seize on Chain A or using the Chain A lToken in the calculation;
+the patch takes the second option. The sponsor confirmed the issue and Sherlock links a fix commit
+(`tenfinance/Lend-V2@8df0853`), but that repository is not public, so its change could not be
+checked or copied. In this synthetic both chains share one EVM, so the router can read the
+Chain A lToken's rate directly; in the real deployment Chain B cannot read Chain A's
+`exchangeRateStored()`, and the same calculation has to run in Chain A's liquidation handler
+(the recommendation's first option).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol](patch/src/test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol);
+[test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain_patch.sol](test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrongCrossChainSeizeAmount_overSeizesBorrower` (control, original code) | PASS: seize 550e18 vs correct 275e18; borrower loses 550e18, 275e18 of it excess |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `seize calc did not use Chain B rate`; replaying the liquidation seizes exactly 275e18 lCOL-A |
+| `test_patched_seizeFollowsChainARate` (functionality) | PASS: Chain A rate 0.1 vs Chain B 0.2 seizes 1100e18 (was under-seized at 550e18); equal rates still seize 550e18; both guards still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the `liquidateCalculateSeizeTokens`
+call that now gets the Chain A lToken.

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require enough allowance before transferFrom moves ERC20 units",
+  "summary": "The ERC20 branch of `transferFrom()` now requires `allowed >= amountOrId` before it subtracts from the allowance. Under Solidity 0.7.6 the subtraction used to wrap around; now a caller without allowance gets a revert, so the attacker can no longer pull the pair's BLOCK out.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0x9E9FbDE7C7a83c43913BddC8779158F1368F0413#code",
+    "note": "No post-mortem, fix commit or patched redeploy of PandorasNodes404 was found. Its ERC404.sol copies Pandora's original ERC404 (linked, compiled with Solidity 0.8.23), where the same `allowed - amountOrId` line reverts on underflow through 0.8 checked arithmetic. The fork lowered the pragma to ^0.7.0 and lost that check. The etch patch must keep the on-chain compiler (0.7.6), so it restores the check explicitly with a `require`, as the write-up's Remediation item 1 recommends. It replaces a blank line, so no other line moves, and changes no storage or interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xddadf1bf44363d07e750c20219c2347ed7d826b9",
+      "chainId": 1,
+      "contractName": "PandorasNodes404",
+      "files": ["contracts/ERC404.sol"]
+    }
+  ],
+  "test": "test/PANDORA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient allowance",
+    "label": "Reverts with \"insufficient allowance\" on the first transferFrom: the pair keeps its 7.548 WETH and 185.52 BLOCK"
+  },
+  "fix": {
+    "contract": "0xddadf1bf44363d07e750c20219c2347ed7d826b9",
+    "file": "contracts/ERC404.sol",
+    "line": 253,
+    "title": "Fix: transferFrom checks the allowance before spending it",
+    "text": "The attacker has zero allowance from the pair and asks to move 185.52 BLOCK. The new `require(allowed >= amountOrId)` fails, so `transferFrom()` reverts with \"insufficient allowance\" before the subtraction can wrap and before `_transfer()` moves any tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: read the pair's BLOCK balance",
+      "text": "attack() starts exactly as before: it reads PandorasNodes404.balanceOf(pair), the 185.52 BLOCK it wants to pull out."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Pull BLOCK out with zero allowance",
+      "text": "transferFrom(pair, PANDORA, balance - 1) is sent with no approval from the pair. The amount is far above `minted`, so it takes the ERC20 branch as before."
+    },
+    {
+      "contract": "0xddadf1bf44363d07e750c20219c2347ed7d826b9",
+      "file": "contracts/ERC404.sol",
+      "line": 253,
+      "title": "Fix: the allowance is checked first",
+      "text": "allowed is 0 and amountOrId is 185.52e18, so `require(allowed >= amountOrId)` fails and transferFrom() reverts with \"insufficient allowance\". The pair's BLOCK never moves, so there is no starved reserve to sync() and no stale snapshot to swap against; the whole attack() call reverts and the pair keeps its 7.548 WETH."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "End the insurance when a repay brings the debt to zero",
+  "summary": "`_repay` now sets `rawInsuredBalance` to 0 and `isInsured` to false once `rawDebtBalance` is 0, as RAAC's later `LendingPool` does. The next `borrow` sees an uninsured position and charges the 1 percent fee again, so a repaid loan can no longer carry its insurance into a new one.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/97587ed3688ff62ab67e292719bbd4a33140b264/contracts/core/pools/LendingPool/LendingPool.sol#L617-L626",
+    "note": "Pashov's H-20 recommends resetting isInsured when all debt is repaid; the report has no fix log. RAAC's later LendingPool (the code published for the Guardian bounty contest) adds `if (position.rawDebtBalance == 0) { position.rawInsuredBalance = 0; position.isInsured = false; }` right after the cap, the same place this PoC's repay has it. The patch copies that block into the model's _repay in place of the PoC's control switch, so the flag is cleared whatever clearFlagOnFullRepay holds; the now-unused state variable and constructor argument stay, so layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas.sol",
+      "patched": "patch/src/test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas.sol"
+    }
+  ],
+  "test": "test/66182-h-20-users-can-avoid-insurance-fee-when-reborrowing-debt-pas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the reborrow is charged the 100-token fee again, the borrower spent its only 100 on the first fee, so no fee-free 10,000 loan is opened"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 87,
+    "title": "Fix: a full repay ends the insurance",
+    "text": "rawDebtBalance is 0 after the 10,000 repay, so the new branch in _repay sets rawInsuredBalance to 0 and isInsured to false. The position is uninsured again, and the next borrow has to buy insurance like a new loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: the borrower opens a 10,000 loan",
+      "text": "run() starts as before. isInsured is false, so the pool charges 100 tokens, 1 percent of principal."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 71,
+      "title": "The first insurance fee is pulled",
+      "text": "100 tokens move from the borrower to the insurance vault and isInsured becomes true. The borrower has now spent all of its 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The borrower repays the full 10,000",
+      "text": "rawDebtBalance returns to 0 and the insured balance is capped to 0, as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 87,
+      "title": "Fix: isInsured is cleared",
+      "text": "The debt is 0, so the patched _repay sets isInsured to false. The vulnerable code stopped after the cap and left the flag true."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The borrower draws 10,000 again",
+      "text": "This time the position is uninsured, so borrow takes the fee branch."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 71,
+      "occurrence": 9,
+      "title": "The second fee is demanded and the run reverts",
+      "text": "The pool asks for another 100 tokens. The borrower holds 0, so the token's balance subtraction underflows with Panic(0x11) and the whole run is rolled back: no fee-free loan, the vault is not short a premium."
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+--- a/test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol
++++ b/test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol
+@@ -67,9 +67,9 @@
+                 ? _mulDivRoundingUp(_assetAmount, _shares, _totalShares)
+                 : _mulDiv(_assetAmount, _shares, _totalShares);
+         } else if (_isRoundingUp) {
+-            amount = _mulDiv(_assetAmount, _shares, _totalShares);
++            amount = _mulDivRoundingUp(_assetAmount, _shares, _totalShares); // FIX: a round-up request rounds up
+         } else {
+-            amount = _mulDivRoundingUp(_assetAmount, _shares, _totalShares); // @> VULN: round-down request uses mulDivRoundingUp
++            amount = _mulDiv(_assetAmount, _shares, _totalShares); // FIX: a round-down request floors
+         }
+     }
+ 

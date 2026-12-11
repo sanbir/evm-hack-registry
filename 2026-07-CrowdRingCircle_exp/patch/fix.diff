@@ -1,0 +1,26 @@
+--- a/contracts/CrowdRingCircle.sol
++++ b/contracts/CrowdRingCircle.sol
+@@ -182,21 +182,8 @@
+             super._update(from, feeReceiver, fee);  
+         }
+ 
+-        if (isDexPair[to] && sellDestroyEnabled && !isExemptFromRestriction[from]) {
+-            if (amount == 0) return;
+-            uint256 pairBalanceBefore = balanceOf(to);
+-            uint256 burnAmount = _safeDeductBalance(to, amount);
+-            if (burnAmount == 0) return;
+-            super._update(to, address(0), burnAmount);
+-            try IUniswapV2Pair(to).sync() {} catch {}
+-            uint256 pairBalanceAfter = balanceOf(to);
+-            emit BurnFromPair(
+-                burnAmount,
+-                pairBalanceBefore,
+-                pairBalanceAfter,
+-                "sellTaxBurn"
+-            );
+-        }
++        // FIX: no "sell destroy" here. Burning CRC out of the pair and calling sync() before the
++        // sale is credited let every sell trade against a shrunken reserve and drain the pair.
+         
+         super._update(from, to, amount);
+         

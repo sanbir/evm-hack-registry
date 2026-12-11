@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write grantLendInternal's remainder back to lendAccrued after each claim",
+  "summary": "claimLend now keeps the value `grantLendInternal` returns (0 once the LEND is transferred, the full amount if the reserve cannot cover it) and stores it with `lendStorage.updateLendAccrued`. A paid reward is reset to 0, so a repeat claim has nothing left to pay.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/148",
+    "note": "Sherlock issue #148 (H-1) recommends storing grantLendInternal's return value through a new LendStorage.updateLendAccrued setter, the reset Compound's Lendtroller does with lendAccrued[holder] = grantLendInternal(...). The sponsor confirmed it and Sherlock links a fix commit (tenfinance/Lend-V2@8df0853), but that repository is not public (404), so its exact change could not be checked; the patch implements the recommendation. In the PoC's LendStorage double the new setter is unrestricted like its existing setAccrued seeding hook; in Lend-V2 it would sit behind LendStorage's onlyAuthorized modifier."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves.sol",
+      "patched": "patch/src/test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves.sol"
+    }
+  ],
+  "test": "test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "did not re-claim the same reward",
+    "label": "Reverts with did not re-claim the same reward: 6 claims pay 100e18 once, not 600e18; the run rolls back and the router keeps its 1000e18 LEND"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 148,
+    "title": "Fix: the paid reward is reset to 0",
+    "text": "grantLendInternal transferred the 100e18 and returned 0. claimLend now writes that 0 back with lendStorage.updateLendAccrued, so lendAccrued for the attacker is cleared as the reward leaves the router.",
+    "occurrence": 1
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Same run: 100e18 of LEND accrued once",
+      "text": "run() starts as before: the attacker is owed 100e18 LEND, and the router holds the 1000e18 reserve that backs every user's rewards."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 164,
+      "title": "First claim pays the 100e18 (unchanged)",
+      "text": "The reserve covers the accrued 100e18, so grantLendInternal transfers it to the attacker and returns 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 148,
+      "title": "Fix: lendAccrued is set to the remainder, 0",
+      "text": "The returned 0 is written back to lendStorage. The vulnerable loop dropped it and left lendAccrued at 100e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 146,
+      "occurrence": 3,
+      "title": "Second claim finds nothing owed",
+      "text": "The repeat claim reads lendAccrued = 0, so the grant is skipped. The same happens on claims 3 to 6: no more LEND leaves the router."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The 600e18 never arrives",
+      "text": "The attacker received 100e18, not 600e18, so require(totalReceived == ACCRUED * CLAIMS) reverts with did not re-claim the same reward. The whole run rolls back: the router keeps its 1000e18 LEND."
+    }
+  ]
+}

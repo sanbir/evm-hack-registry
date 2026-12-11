@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the repay amount, not the seize amount, in the liquidation success message",
+  "summary": "`_handleLiquidationExecute` now sends `repayAmount` back in the `LIQUIDATION_SUCCESS` message instead of reusing `amount` (the seize). `repayCrossChainBorrowInternal` then reduces the borrower's debt by the 100 the liquidator actually repaid, not by the 150 of collateral seized.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/836",
+    "note": "Sherlock H-19 (issue 836) recommends encoding the repay amount instead of payload.amount in the LiquidationSuccess message. The sponsor reports a fix in tenfinance/Lend-V2 commit 8df0853, but that repository is not public (GitHub returns 404), so the shipped diff could not be checked. The recommendation's sample code uses params.repayAmount, which is not in scope in the real _handleLiquidationExecute (it only has the payload); in this PoC's model the repay amount reaches the collateral leg as repayAmount, so the patch sends that. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol",
+      "patched": "patch/src/test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol"
+    }
+  ],
+  "test": "test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reduced by seize",
+    "label": "Reverts with reduced by seize: debt falls by the 100 repaid, not the 150 seized, so no 50 of debt is erased"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 83,
+    "title": "Fix: the success message carries the 100 repay",
+    "text": "_handleLiquidationExecute now sends repayAmount (100) back to the debt leg instead of amount, which is the 150 seize. The collateral side is unchanged: the 150 seize still sets the protocol share (15) and the liquidator's 135."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: liquidate is called with repayAmount 100",
+      "text": "run() starts as before. Borrower debt is 200, the liquidator holds 100 debt tokens and 150 collateral sits on the router."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 74,
+      "title": "The execute message still carries the 150 seize",
+      "text": "The collateral leg needs the seize size to move collateral. The fix leaves this message alone."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 81,
+      "title": "135 collateral is paid to the liquidator (unchanged)",
+      "text": "The 10 percent protocol share keeps 15 of the 150 seize. The liquidator's premium is the same as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 83,
+      "title": "Fix: the success message sends 100, the repay",
+      "text": "repayAmount, not the seize, goes back to the debt leg. This is the amount the router escrowed from the liquidator."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 91,
+      "title": "Borrower debt is reduced by 100",
+      "text": "Debt goes from 200 to 100. debtReducedBy equals cashIn, so no debt is erased without matching cash."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The 150 reduction never happens",
+      "text": "The run requires debtReducedBy to be the 150 seize. It is 100, so the require reverts with reduced by seize and the whole liquidation is rolled back: the borrower still owes 200."
+    }
+  ]
+}

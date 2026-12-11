@@ -64,6 +64,55 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Mark the registered id as existing under the same key the token is stored under.** `register`
+now sets `exists[id]` instead of `exists[1]`, so the existence flag is written under the same key
+that `tokenMapping` uses and that `isMapped` reads. Nothing else changes: same storage layout, same
+function signatures, same line.
+
+```diff
+ contract Vulnerable {
+-    mapping(uint256 => address) public tokenMapping; mapping(uint256 => bool) public exists; function register(uint256 id, address token) external { tokenMapping[id] = token; exists[1] = true; } function isMapped(uint256 id) external view returns (bool) { return exists[id]; }
++    mapping(uint256 => address) public tokenMapping; mapping(uint256 => bool) public exists; function register(uint256 id, address token) external { tokenMapping[id] = token; exists[id] = true; } function isMapped(uint256 id) external view returns (bool) { return exists[id]; }
+ }
+```
+
+**Why it stops the exploit.** The attack registers token `0xBEEF` under id 7 and then asks whether
+id 7 is mapped. On the original code the write path flags key 1 while the lookup reads key 7, so
+`isMapped(7)` returns false for an id that holds a token and `success` becomes true. With the fix
+both paths use key 7: `isMapped(7)` returns true, `exists(1)` stays false and `success` stays
+false. In Abacus the same split let `getHeldTokenExistence` keep returning true for an NFT that
+`remove` had already cleared (under the reversed key), so its owner could sign and remove it
+repeatedly until `nftRemoved == nftsInPool` closed the pool.
+
+**Provenance.** OtterSec's report recommends one consistent key encoding for every read and write
+of `tokenMapping`, and its Patch note says Abacus shipped that: `(nft << 95 | id)` in all places,
+fixed in commit `c48c3cb` ([AuditVault finding 48698](https://github.com/Auditware/AuditVault/blob/main/findings/48698.md)).
+The commit itself could not be inspected: the finding links no public repository. The reduced
+model has a single key, `id`, with the write path using the constant `1` instead, so the shipped
+fix reduces to writing under `id`. The report's second recommendation (update `tokenMapping` only
+after `Factory.updateNftInUse`) has no counterpart in this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48698-abacus-token-mapping.sol](patch/src/test/48698-abacus-token-mapping.sol);
+[test/48698-abacus-token-mapping_patch.sol](test/48698-abacus-token-mapping_patch.sol) runs the
+same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: after `register(7, 0xBEEF)`, `isMapped(7)` is false and `success` is true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `tokenMapping(7)` is `0xBEEF`, `isMapped(7)` is true, `exists(1)` is false, `success` is false |
+| `test_patched_registerAndLookupAgree` (functionality) | PASS: ids 1 and 42 are reported as mapped with their tokens, unregistered id 7 stays unmapped, re-registering id 42 updates only its token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `bug.register(7, ...)` call
+in `attack()`, which now flags id 7 itself.
+
 ## How to reproduce
 
 ```bash

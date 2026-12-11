@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the remaining share of harvested interest, not the elapsed share",
+  "summary": "`_vestingInterest()` now returns `(vestingDuration - (block.timestamp - lastUpdate)) * vestingInterest / vestingDuration`: the full harvested interest right after an update, falling linearly to 0 at `vestingDuration`. `totalAssets()` no longer counts fresh interest at once, so a deposit/redeem sandwiching the harvest gets back exactly its deposit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/LoopVaults-security-review_2025-04-30.md",
+    "note": "Pashov Audit Group's recommendation for H-01, applied verbatim to the one vulnerable line. The report lists a fixes-review commit (spacegliderrrr/loopedVault@5818614c) but that repository is not public, so the shipped code could not be checked. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol",
+      "patched": "patch/src/test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol"
+    }
+  ],
+  "test": "test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no MEV profit (vesting would be correct)",
+    "label": "Reverts with no MEV profit: the same-block redeem returns exactly the 1000e18 deposited, the 100e18 yield stays locked for the honest holder"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 108,
+    "occurrence": 2,
+    "title": "Fix: the fresh harvest is fully locked",
+    "text": "In the attacker's redeem, block.timestamp == lastUpdate, so _vestingInterest() returns (1 day - 0) * 100e18 / 1 day = 100e18. totalAssets() is 2100e18 - 100e18 = 2000e18, the pre-harvest value, and the attacker's 1000e18 shares are worth exactly 1000e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Same attack: the bot deposits before the harvest",
+      "text": "run() starts as before. The honest holder has 1000e18 in the vault; the bot deposits another 1000e18 at the pre-harvest price and gets 1000e18 shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 151,
+      "title": "The harvest is recorded (unchanged)",
+      "text": "harvest(100e18) raises lastTotalAssets to 2100e18, sets vestingInterest = 100e18 and lastUpdate = now, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The bot redeems in the same block",
+      "text": "redeem() prices the bot's 1000e18 shares with totalAssets() while block.timestamp == lastUpdate."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 108,
+      "occurrence": 2,
+      "title": "Fix: the fresh harvest is fully locked",
+      "text": "_vestingInterest() returns (1 day - 0) * 100e18 / 1 day = 100e18, so totalAssets() is 2100e18 - 100e18 = 2000e18: the pre-harvest value."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 120,
+      "occurrence": 2,
+      "title": "The shares are worth exactly the deposit",
+      "text": "_convertToAssets() pays 1000e18 * 2000e18 / 2000e18 = 1000e18, not the 1050e18 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "No profit: the run reverts",
+      "text": "profit is 0, so require(profit > 0) reverts with no MEV profit and the whole run is rolled back. The 100e18 stays locked and vests to the honest holder over the day."
+    }
+  ]
+}

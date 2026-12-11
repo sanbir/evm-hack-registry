@@ -373,6 +373,86 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Disable ERC-20 payments on fills whose payer is not signed.** `fillSellOrder` now requires
+`paymentERC20 == address(0)` and is paid only with the caller's own `msg.value`, so the exchange
+never pulls ERC-20 from the unsigned `buyer` argument. `fillDutchAuctionOrder` has the same
+unsigned `buyer`, so it gets the same guard. This is the guard Quixotic shipped in its replacement
+exchange, `ExchangeV5`
+([verified source](https://optimistic.etherscan.io/address/0x3f9da045b0f77d707ea4061110339c4ea8ecfa70#code)).
+Nothing else changes: same storage layout, same external interface, and signed ERC-20 offers
+(`fillBuyOrder`, where the payer is the signer) still work.
+
+```diff
+     ) external payable whenNotPaused nonReentrant {
+-        // If the payment ERC20 is the zero address, we check that enough native ETH has been sent
+-        // with the transaction. Otherwise, we use the supplied ERC20 payment token.
+-        if (paymentERC20 == address(0)) {
+-            require(msg.value >= price, "Transaction doesn't have the required ETH amount.");
+-        } else {
+-            _checkValidERC20Payment(buyer, price, paymentERC20);
+-        }
++        // ERC20 payments are disabled: they would be pulled from `buyer`, an address that
++        // the seller's signature does not cover and that never authorized this order.
++        require(paymentERC20 == address(0), "ERC20 payments are disabled.");
++        require(msg.value >= price, "Transaction doesn't have the required ETH amount.");
+ 
+         SellOrder memory sellOrder = SellOrder(
+ ...
+             dutchAuctionOrder.endPrice
+         );
+-        // If the payment ERC20 is the zero address, we check that enough native ETH has been sent
+-        // with the transaction. Otherwise, we use the supplied ERC20 payment token.
+-        if (dutchAuctionOrder.paymentERC20 == address(0)) {
+-            require(msg.value >= currentPrice, "The current price is higher than the payment submitted.");
+-        } else {
+-            _checkValidERC20Payment(buyer, currentPrice, dutchAuctionOrder.paymentERC20);
+-        }
++        // ERC20 payments are disabled here too: `buyer` is not covered by the seller's signature.
++        require(dutchAuctionOrder.paymentERC20 == address(0), "ERC20 payments are disabled.");
++        require(msg.value >= currentPrice, "The current price is higher than the payment submitted.");
+```
+
+**Why it stops the exploit.** The attack is a sell order the attacker signed for itself, priced at
+the victim's 2,736.19 OP, payable in OP, with the victim named as `buyer`. On the patched exchange
+the call reverts at the first check in its body with "ERC20 payments are disabled.", before the signature check,
+the NFT transfer and both `safeTransferFrom(buyer, …)` calls. The victim keeps all 2,736.19 OP and
+its allowance, the maker wallet takes no fee, and the attacker gains nothing. A sell order can now
+only be paid with ETH the caller sends, so whoever submits the fill is the one who pays.
+
+**Provenance.** Quixotic paused `ExchangeV4` on 1 July 2022 and on 2 July deployed `ExchangeV5`
+(`0x3f9d…fa70`), whose `fillSellOrder` starts with
+`require(paymentERC20 == address(0), "ERC20 payments are disabled.")`. V5 also dropped dutch
+auctions and buy orders altogether; the patch adopts only the guard, applied to both functions that
+took an unsigned `buyer`. The shipped fix did not add `buyer` to the signed struct or require a
+buyer signature (Remediation item 1); it removed the ERC-20 path. The PoC's closing comment
+("issues was only check seller signature") describes the bug, not a fix the team applied.
+
+**Verified with Foundry.** The patched source
+([patch/src/ExchangeV4.sol](patch/src/ExchangeV4.sol)) is compiled with the on-chain contract's
+exact compiler settings and etched over the live `ExchangeV4` at the fork block
+([patch/runtime/](patch/runtime/0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6.hex)).
+[test/Quixotic_patch.sol](test/Quixotic_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2022-07-Quixotic_exp --match-path test/Quixotic_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsVictimAllowance` (control, original code) | PASS: victim loses 2,736.19 OP, attacker gains 2,667.79 OP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "ERC20 payments are disabled."; victim keeps 2,736.19 OP, attacker, maker wallet and allowance unchanged |
+| `test_patched_erc20DutchAuctionRefused` (same hole in dutch auctions) | PASS: an OP-priced auction naming the victim as `buyer` reverts; nothing moves |
+| `test_patched_ethSellOrderStillFills` (honest ETH sale) | PASS: 1 ETH sale delivers the NFT, 0.025 ETH to the maker wallet, 0.975 ETH to the seller |
+| `test_patched_signedErc20OfferStillFills` (signed OP offer) | PASS: a buyer-signed 100 OP offer fills: 2.5 OP fee, 97.5 OP to the seller |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same call against the fixed exchange. "Go to the fix" stops on the `require` that refuses the OP
+payment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

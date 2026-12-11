@@ -1,0 +1,44 @@
+--- a/test/57521-reentrancy-in-main-functions-zokyo-none-trustswap-markdown.sol
++++ b/test/57521-reentrancy-in-main-functions-zokyo-none-trustswap-markdown.sol
+@@ -70,13 +70,23 @@
+     mapping(uint256 => uint256) public depositOf;
+     mapping(uint256 => address) public ownerOf;
+     mapping(uint256 => bool) public nftMinted;
++    bool private _notEntered; // FIX: reentrancy lock (appended after the last state variable)
+ 
++    // FIX: the guard Team Finance's LockToken uses on lockToken and withdrawTokens
++    modifier nonReentrant() {
++        require(_notEntered, "ReentrancyGuard: reentrant call");
++        _notEntered = false;
++        _;
++        _notEntered = true;
++    }
++
+     constructor(HookToken _token, NftBurn _nft) {
+         token = _token;
+         nft = _nft;
++        _notEntered = true; // FIX
+     }
+ 
+-    function lockTokens(uint256 amount) external returns (uint256 id) {
++    function lockTokens(uint256 amount) external nonReentrant returns (uint256 id) {
+         token.transferFrom(msg.sender, address(this), amount);
+         id = ++nextId;
+         depositOf[id] = amount;
+@@ -84,14 +94,13 @@
+         nftMinted[id] = true;
+     }
+ 
+-    function withdrawTokens(uint256 id) external {
++    function withdrawTokens(uint256 id) external nonReentrant {
+         require(nftMinted[id], "not minted");
+         require(ownerOf[id] == msg.sender, "not owner");
+         uint256 amount = depositOf[id];
+-        // @> VULN: external transfer and burn run before nftMinted[id] is cleared
++        nftMinted[id] = false; // FIX: clear the flag before the external transfer and burn
+         token.transfer(msg.sender, amount);
+         nft.burn(id);
+-        nftMinted[id] = false;
+     }
+ }
+ 

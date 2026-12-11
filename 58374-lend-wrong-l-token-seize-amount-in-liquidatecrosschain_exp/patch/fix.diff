@@ -1,0 +1,23 @@
+--- a/test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol
++++ b/test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol
+@@ -320,9 +320,9 @@
+     function _executeLiquidationCore(LendStorage.LiquidationParams memory params) private {
+         // Calculate seize tokens
+         address borrowedlToken = lendStorage.underlyingTolToken(params.borrowedAsset);
+-
++        address destlToken = lendStorage.crossChainLTokenMap(params.lTokenToSeize, params.srcEid); // Chain A version: the lToken that is actually seized
+         (uint256 amountSeizeError, uint256 seizeTokens) = LendtrollerInterfaceV2(lendtroller)
+-            .liquidateCalculateSeizeTokens(borrowedlToken, params.lTokenToSeize, params.repayAmount); // @> VULN: seizeTokens computed with Chain B's collateral lToken (params.lTokenToSeize) exchange rate, but the seize is applied to Chain A's collateral lToken (different rate) → wrong amount seized
++            .liquidateCalculateSeizeTokens(borrowedlToken, destlToken, params.repayAmount); // FIX: price and exchange rate of the Chain A collateral lToken
+ 
+         require(amountSeizeError == 0, "Seize calculation failed");
+ 
+@@ -333,7 +333,7 @@
+             params.storedBorrowIndex,
+             0,
+             params.borrower,
+-            lendStorage.crossChainLTokenMap(params.lTokenToSeize, params.srcEid), // Convert to Chain A version before sending
++            destlToken, // Chain A version, resolved above
+             msg.sender,
+             params.borrowedAsset,
+             ContractType.CrossChainLiquidationExecute

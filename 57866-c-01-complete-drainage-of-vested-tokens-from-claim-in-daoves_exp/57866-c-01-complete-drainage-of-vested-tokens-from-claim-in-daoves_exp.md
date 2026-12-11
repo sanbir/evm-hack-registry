@@ -80,6 +80,89 @@ flowchart TD
 
 Every token sitting in `DaosVesting` for this DAO can be taken by the first caller who deploys a matching fake. Contributors cannot claim afterwards because the balance is gone. The same vesting contract serves every DAO, so the pot of each token it holds is exposed the same way.
 
+## Fix
+
+**Pay each DAO's claims only out of the tokens that DAO locked in the vesting contract.**
+`DaosVesting` gets a `lock(token, amount)` function that pulls a DAO's tokens in and records,
+per DAO, the token and the amount (`lockedToken`, `lockedAmounts`, appended after the existing
+state). `claim` pays the recorded token instead of `dao.token()`, and reverts with
+`ExceedsLocked()` when a payout would exceed what that DAO still has locked. The signature of
+`claim`, the schedules, `getClaimablePercent` and the existing storage layout are unchanged. The
+stand-in `DaoToken` gets the standard `approve`/`transferFrom` so `lock` can pull tokens.
+
+```diff
+     function claim(address dao, address user, uint256 index) external {
+         IDaosLive daosLive = IDaosLive(dao);
+-        // @> VULN: dao is not checked. token() and the contribution amount come from that contract, and the transfer pays them out of this vesting pot.
+-        address token = daosLive.token();
++        // FIX: the token is the one this dao locked here, not whatever dao.token() reports.
++        address token = lockedToken[dao];
+ 
+         uint256 maxPercent = getClaimablePercent(dao, index);
+         if (maxPercent > DENOMINATOR) revert InvalidCalculation();
+@@
+             if (amount > 0) {
++                // FIX: a dao can only be paid out of the tokens it locked itself, whatever amount it reports.
++                if (amount > lockedAmounts[dao] - totalClaimeds[dao]) revert ExceedsLocked();
+                 claimedAmounts[dao][user] += amount;
+                 totalClaimeds[dao] += amount;
+                 TransferHelper.safeTransfer(token, user, amount);
+             }
+         }
+     }
++
++    // FIX: each dao's tokens are held for that dao alone. claim pays from this record.
++    error ExceedsLocked();
++
++    mapping(address => address) public lockedToken;
++    mapping(address => uint256) public lockedAmounts;
++
++    function lock(address token, uint256 amount) external {
++        if (lockedToken[msg.sender] == address(0)) lockedToken[msg.sender] = token;
++        else if (lockedToken[msg.sender] != token) revert InvalidCalculation();
++        lockedAmounts[msg.sender] += amount;
++        DaoToken(token).transferFrom(msg.sender, address(this), amount);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs `claim` to pay a fake DAO out of tokens that
+other DAOs put into the shared vesting contract. With the fix, the fake can still arm a 100%
+schedule and report the whole 1,000 DAO as its contribution, so `amount` is still 1,000. But the
+fake never locked anything, so `lockedAmounts[fake] - totalClaimeds[fake]` is 0 and `claim`
+reverts with `ExceedsLocked()` before any transfer. The vesting contract keeps all 1,000 DAO and
+the attacker receives 0. A fake that locks 1 wei of its own can at most get that 1 wei back.
+
+**Provenance.** Shieldify's C-01 recommends letting claims go only through the `DaosLive`
+contract and validating that the DAO is legitimate. The team marked the finding Fixed (fix review
+commit `f65c39d` in the [report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md)),
+but the `ED3N-Ventures/daoslive-sc` repository now returns 404 and no verified `DaosVesting`
+source could be found, so the shipped code could not be checked. The recommendation's
+legitimacy check needs a factory registry. In this synthetic model the vesting contract has no
+factory and is deployed by the exploit contract, so a registry or owner role would belong to the
+attacker. The patch implements the same intent, that only a DAO's own tokens can be paid to its
+contributors, with per-DAO custody. This fix is derived, not the protocol's.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol](patch/src/test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol);
+[test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves_patch.sol](test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves_patch.sol)
+runs the PoC's unchanged `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claim_drains_the_vesting_pot` (control, original code) | PASS: attacker receives 1,000 DAO, contributor 0, vesting balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ExceedsLocked()`; vesting keeps 1,000 DAO, attacker 0 |
+| `test_patched_lockedDaoPaysContributors` | PASS: a DAO locks 1,000; contributors vest 125 then 250 (no double claim) and 750; pot fully distributed |
+| `test_patched_fakeDaoCannotTakeAnotherDaosPot` | PASS: against a pot a real DAO locked, the fake's claim reverts, also after it locks 1 wei; attacker 0, the real contributor still vests 125 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vesting contract. "Go to the fix" stops on the new `ExceedsLocked`
+check in `claim`, which reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.md

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the gauge's own notified rate instead of the distributor's getRewardRate",
+  "summary": "`_calculatePendingRewards` no longer asks the shared distributor for `getRewardRate` and copies it into `currentRate`; it uses `notifiedRate`, the rate this gauge was notified. The claim pays 100 ether for one second instead of 200 ether, so the other gauge's 100 ether stays in the pot.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.md",
+    "note": "Pashov Audit Group (Regnum Aurum review, 2025-05-06, H-14) recommends calculating the reward rate from the actual notified reward amount. No fix commit is public: the May 2025 report is no longer in pashov/audits (only the later Regnum Aurum reviews are), and the RegnumAurumAcquisitionCorp/contracts repository is private, so no fix log could be checked. The patch implements the recommendation in this model: the distributor lookup is removed and currentRate is set from notifiedRate. Storage layout and the external interface are unchanged (rd and controller stay, now unused by this function)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol",
+      "patched": "patch/src/test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol"
+    }
+  ],
+  "test": "test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claimed",
+    "label": "Reverts with claimed: the gauge paid the notified 100 ether, not the distributor's 200 ether, so the run rolls back and the gauge keeps its 200 ether pot"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 81,
+    "title": "Fix: currentRate is this gauge's notified rate",
+    "text": "_calculatePendingRewards no longer calls getRewardRate on the shared distributor. currentRate is set to notifiedRate, 100 ether per second, the amount this gauge was notified. The distributor's 200 ether per second covers every gauge it funds and is no longer used here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same run: the staker deposits one share",
+      "text": "run() starts as before. One staker owns the whole gauge supply, so the gauge's rate is paid entirely to that address."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "The gauge records the stake (unchanged)",
+      "text": "balanceOf and totalSupply become 1 ether. lastUpdate is still 0, so one second of rewards is due at timestamp 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Fair payout is the notified rate",
+      "text": "fairPayout uses notifiedRate, 100 ether per second, and returns 100 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "claim computes the pending rewards",
+      "text": "claim calls _calculatePendingRewards, which in the vulnerable code asked the distributor for its rate."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Fix: currentRate stays at 100 ether per second",
+      "text": "No getRewardRate call. currentRate is set to notifiedRate, so the distributor's 200 ether per second never reaches the payout."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "occurrence": 2,
+      "title": "The gauge pays 100 ether",
+      "text": "pending is 100 ether times one second. The transfer sends 100 ether and leaves the other gauge's 100 ether in the pot."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The 200 ether payout never happens",
+      "text": "The run requires claim to have paid the distributor-wide 200 ether. It paid 100 ether, so require(claimed == 200 ether) reverts with claimed and the whole run is rolled back: the staker holds 0 RWD and the gauge keeps 200 ether."
+    }
+  ]
+}

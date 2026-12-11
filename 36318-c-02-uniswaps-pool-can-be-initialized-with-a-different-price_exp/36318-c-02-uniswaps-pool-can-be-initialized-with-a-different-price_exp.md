@@ -191,6 +191,71 @@ token/pool creation atomic and dropping the silent "already exists" no-op:
 +   // never a silent no-op against an attacker-controlled existing pool.
 ```
 
+## Fix
+
+**Always initialize the pool in createPoolAndAddLiquidity instead of skipping an existing one.**
+`createPoolAndAddLiquidity()` loses its "only if it does not already exist" branch and always
+calls `pool.initialize(NORMAL_PRICE)`. The pool accepts only one initialization, so if anyone
+initialized it first, the call reverts with `AI` and the market adds no liquidity at a price it did
+not set. Nothing else changes: same storage, same interface, same mint amounts.
+
+```diff
+     function createPoolAndAddLiquidity() external returns (uint256 tokenUsed, uint256 wethUsed) {
+-        // @> VULN: only initializes the pool if it does not already exist. If an
+-        // attacker pre-created and initialized the pool at a DIFFERENT price,
+-        // this silently accepts and adds liquidity at THAT price instead of the
+-        // protocol's intended one -- with no check that the two match.
+-        if (!pool.initialized()) {
+-            pool.initialize(NORMAL_PRICE);
+-        }
++        // FIX (C-02): no "only if it does not already exist" branch. The market
++        // always initializes the pool itself, at its own NORMAL_PRICE. If anyone
++        // initialized the pool first, initialize() reverts ("AI") and the whole
++        // call reverts, so the market's liquidity is never added at a price it
++        // did not set. (The audit pairs this with creating the token inside the
++        // launch via create2 + salt, so nobody can pre-compute its pool first.)
++        pool.initialize(NORMAL_PRICE);
+         token.approve(address(pool), tokenAmount);
+         weth.approve(address(pool), ethAmount);
+         (tokenUsed, wethUsed) = pool.mint(address(this), tokenAmount, ethAmount);
+```
+
+**Why it stops the exploit.** The attack needs the market to deposit its 10 WETH while the pool
+sits at the attacker's 7x price. With the fix, the market's own `initialize()` runs first and
+reverts with `AI` because the attacker already initialized the pool, so `run()` reverts before
+any approve or mint. The market keeps its 10 WETH and 1,000,000 tokens, the pool holds no WETH,
+and the attacker's 1-token swap never happens: 0 WETH drained instead of 7.
+
+**Provenance.** Pashov's C-02 recommendation: remove the pool-existence check (Uniswap V3's
+`initialize` reverts if the pool is already initialized) and create the token inside
+`createPoolAndAddLiquidity` with `create2` and a salt, so the call is not a silent no-op and the
+token's pool cannot be pre-computed and initialized by someone else. The report lists a
+fixes-review commit in `serious-market/serious-core`, but that repository is not public, so the
+code Serious shipped could not be checked. The patch applies the first half. The create2 half
+has no counterpart in this reduction, where the token is deployed before the launch; without it a
+front-runner can still make the launch revert (a denial of service), but can no longer take the
+market's WETH.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol](patch/src/test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol);
+[test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price_patch.sol](test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_drains_disproportionate_weth_via_skewed_price` (control, original code) | PASS: 10 WETH added at the 7x price, 1 token swapped for 7 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `AI`; market keeps 10 WETH and 1,000,000 tokens, attacker gets 0 WETH |
+| `test_patched_honestLaunchAddsLiquidityAtIntendedPrice` (launch still works) | PASS: pool initialized at 1:1, 10 WETH + 10 tokens added, 1 token swaps for 1 WETH |
+| `test_patched_secondLaunchReverts` | PASS: a second launch call reverts with `AI` instead of adding liquidity again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the market's `initialize()` call
+that now reverts.
+
 ## How to reproduce
 
 ```bash

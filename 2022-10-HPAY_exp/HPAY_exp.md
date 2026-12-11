@@ -398,6 +398,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the public setToken() from the staking pool.** The patched
+`MintableAutoCompundRelockBonus` no longer has `setToken()`, so after `initialize` nothing can
+change `configuration.stakingToken` / `configuration.rewardsToken`. That is the whole change: no
+storage layout change, and the rest of the interface (stake, withdraw, the admin setters) is
+untouched. This is the fix HedgePay shipped: its post-incident implementation
+[0x624822cf…](https://bscscan.com/address/0x624822cf369050bffe7e10098ce9553e947832d6) is this
+code (see Provenance).
+
+```diff
+     function _canWithdraw(address, uint256) internal pure override(BaseStaking, FixedTimeLockStaking) {
+         return;
+     }
+-
+-    function setToken(address _addr) public {
+-        configuration.stakingToken = ERC20(_addr);
+-        configuration.rewardsToken = ERC20(_addr);
+-    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs two `setToken()` calls: one to point the pool at
+the junk token before staking it, one to point it back at HPAY before withdrawing. On the patched
+implementation the first `setToken(SHIT)` call (selector `0x144fa6d7`) matches no function, and
+the contract has no fallback, so it reverts with empty data and the whole attack reverts. No junk
+is staked, no HPAY is minted or paid out, the HPAY/WBNB pair keeps its 270.01 WBNB, and the
+attacker ends with 0 WBNB instead of 114.43 WBNB. Stake units can only ever be withdrawn in the
+token they were staked in.
+
+**Provenance.** HedgePay published no post-mortem or fix source. On-chain, the BONUS proxy's
+EIP-1967 implementation slot changed twice after the PoC's fork block (22,280,853, about 11:00 UTC
+on 18 Oct 2022). At block 22,281,762 it was set to `0xd12e82be…`, which is the same vulnerable
+code again (runtime identical to `0xe9bc03ef…` apart from the metadata hash; `setToken()` still
+succeeds for any caller). At block 22,282,118 (12:04 UTC) it was set to the unverified
+`0x624822cf…`. The patched source here, compiled with the original compiler settings (v0.8.9,
+optimizer on, 200 runs), gives a runtime byte-identical to `0x624822cf…` apart from the trailing CBOR
+metadata hash, so deleting `setToken()` is exactly what HedgePay deployed. Of the options in
+Remediation item 1 (gate it with `onlyRole(DEFAULT_ADMIN_ROLE)` or remove it), the protocol chose
+removal.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/presets/MintableAutoCompundRelockBonus.sol](patch/src/contracts/presets/MintableAutoCompundRelockBonus.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the
+implementation `0xE9bc03…` that the BONUS proxy delegates to
+([patch/runtime/](patch/runtime/0xe9bc03ef08e991a99f1bd095a8590499931dcc30.hex)).
+[test/HPAY_patch.sol](test/HPAY_patch.sol) runs the PoC's attack (as one contract, at fork block
++ 1000 like the PoC) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-HPAY_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gets 114.433555702427267533 WBNB, the pair loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts on `setToken`; attacker 0 WBNB, 0 HPAY, 0 stake units; pair keeps 270.011697890923210138 WBNB; pool HPAY and HPAY supply unchanged; staking token still HPAY |
+| `test_patched_stakeAndWithdrawHpay` (staking still works) | PASS: an honest user stakes 10,000 HPAY, is credited 9,800 units (2% stake tax), and after the lock withdraws 9,604 HPAY (2% unstake tax) |
+| `testExploit` (the original PoC) | PASS: 114.43 WBNB on the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" stops where the proxy's
+`setToken(SHIT)` call reaches the patched implementation and its dispatcher finds no such function.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

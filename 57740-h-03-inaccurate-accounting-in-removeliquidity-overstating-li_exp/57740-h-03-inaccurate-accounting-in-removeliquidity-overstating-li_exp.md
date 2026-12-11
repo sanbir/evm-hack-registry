@@ -79,6 +79,60 @@ After one removal the books overstate liquidity by the fee. The remaining LP is 
 
 Subtract `outAmount` (`netOutAmount + pFee`) from `poolAmount`, not `netOutAmount` alone.
 
+## Fix
+
+**Subtract the full outAmount (net plus fee) from poolAmount.** In `_removeLiquidityFromPool`,
+`poolAmount` now drops by `outAmount` instead of `netOut`. That is the only change: `protocolFee`
+still books the fee, both transfers are as before, and the storage layout, constructor and
+interface are unchanged (the `chargeFull` flag stays but no longer affects the subtraction).
+
+```diff
+         pFee = outAmount / 10;
+         netOut = outAmount - pFee;
+         protocolFee += pFee;
+-        // @> VULN: poolAmount loses only netOut. The tokens that leave are netOut + pFee.
+-        poolAmount -= chargeFull ? outAmount : netOut;
++        // FIX: netOut and pFee both leave the pool, so poolAmount loses the full outAmount.
++        poolAmount -= outAmount;
+         totalLp -= lpAmount;
+         lpOf[user] -= lpAmount;
+         require(token.transfer(user, netOut), "net");
+```
+
+**Why it stops the exploit.** The harm is the gap between the books and the tokens: the first LP's
+500-share removal sends 450 ether net and 50 ether fee out of the pool, but the vulnerable code
+lowers `poolAmount` by 450 only, leaving 550 ether booked against 500 ether held. With the fix
+`poolAmount` drops by the full 500 ether and equals the token balance, so the later LP is owed
+500 ether, the shortfall is 0, and that LP can withdraw (450 ether net, 50 ether fee). The PoC's
+run requires the inflated 550 (`require(accounted == 550 ether)`), so it reverts with
+`poolAmount is 550`: the whole run rolls back, the pool keeps its 1000 tokens and the fee
+receiver holds 0.
+
+**Provenance.** Pashov Audit Group's recommendation for H-03: deduct
+`outAmount` (`netOutAmount + pFee`) from `poolAmount`. The report lists a fixes-review commit
+(`a4430e7`) in Hyperhyperfi/protocol, but that repository is not public, so the code Hyperhyper
+shipped could not be checked. The patch applies the recommendation to the one line of the PoC's
+synthetic pool.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol](patch/src/test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.sol);
+[test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li_patch.sol](test/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_pool_amount_overstates_and_the_later_lp_is_short_50` (control, original code) | PASS: `poolAmount` 550 ether against 500 ether of tokens; the later LP is short 50 ether and its withdrawal reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `poolAmount is 550`; pool keeps 1000 tokens, fee receiver 0; the first removal alone leaves `poolAmount` 500 ether, equal to the tokens, shortfall 0 |
+| `test_patched_bothLpsWithdrawInFull` (functionality) | PASS: both LPs receive 450 ether, the fee receiver and `protocolFee` hold 100 ether, `poolAmount` and the pool balance end at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the line that now subtracts the full
+`outAmount`.
+
 ## Sources
 
 - [AuditVault finding 57740](https://github.com/Auditware/AuditVault/blob/main/findings/57740-h-03-inaccurate-accounting-in-removeliquidity-overstating-li.md)

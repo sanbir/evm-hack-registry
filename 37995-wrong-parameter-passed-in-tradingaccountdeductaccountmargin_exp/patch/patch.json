@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct the account's real unrealized loss on liquidation, plus the maintenance margin",
+  "summary": "`liquidateAccount` now passes `accountTotalUnrealizedLossUsdX18 + requiredMaintenanceMarginUsdX18` as the pnl deduction instead of the maintenance margin alone, the form Zaros shipped. The real 60,000 loss leaves the account, so nothing extra stays behind for the liquidated trader to withdraw.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cyfrin/2025-01-zaros-part-2/blob/fc64c07f42ca7811aa4a8929b206e0c936a8b373/src/perpetuals/branches/LiquidationBranch.sol#L234-L236",
+    "note": "The audited code (Cyfrin/2024-07-zaros, LiquidationBranch.sol L158) passed pnlUsdX18: requiredMaintenanceMarginUsdX18. Zaros's later code, published for the Codehawks Zaros Part 2 contest (Jan 2025), passes pnlUsdX18: accountTotalUnrealizedPnlUsdX18.abs().intoUD60x18().add(requiredMaintenanceMarginUsdX18): the real loss is added and the maintenance margin is still seized. The finding recommended the loss alone (|accountTotalUnrealizedPnlUsdX18|); the patch follows the shipped form. No fix commit is public (the Zaros core repo is private), so the change is dated by the two contest snapshots."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol",
+      "patched": "patch/src/test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin.sol"
+    }
+  ],
+  "test": "test/37995-wrong-parameter-passed-in-tradingaccountdeductaccountmargin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unexpected liquidated collateral (bug)",
+    "label": "Reverts with unexpected liquidated collateral (bug): 91,000 is liquidated, not the buggy 31,000, so the trader never withdraws the 69,000"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 120,
+    "title": "Fix: the real loss is part of the deduction",
+    "text": "liquidateAccount passes accountTotalUnrealizedLossUsdX18 + requiredMaintenanceMarginUsdX18 (60,000 + 30,000) as pnlDeductionUsdX18, as Zaros's later LiquidationBranch does, instead of the 30,000 maintenance margin alone. With the 1,000 fee, deductAccountMargin takes 91,000 of the 100,000 deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same run: the trader deposits 100,000 USDz",
+      "text": "run() starts as before. The trading account is funded with 100,000 units of margin collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The account is liquidated with a 60,000 loss",
+      "text": "liquidateAccount is called with the real unrealized loss (60,000), the required maintenance margin (30,000) and a 1,000 liquidation fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 120,
+      "title": "Fix: loss plus maintenance margin is deducted",
+      "text": "pnlDeductionUsdX18 is now 60,000 + 30,000 = 90,000 instead of the 30,000 maintenance margin alone."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "91,000 is liquidated",
+      "text": "deductAccountMargin adds the 1,000 fee: 91,000, below the 100,000 balance, so the full amount is taken. 9,000 stays in the account instead of 69,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The protocol receives the real loss",
+      "text": "91,000 USDz goes to the fee recipient, not the short 31,000 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The short liquidation never happens",
+      "text": "The run requires liquidatedCollateral to be the buggy 31,000. It is 91,000, so require reverts with unexpected liquidated collateral (bug) and the whole run is rolled back: the trader withdraws nothing, let alone the inflated 69,000."
+    }
+  ]
+}

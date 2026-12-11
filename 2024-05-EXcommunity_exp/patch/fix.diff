@@ -1,0 +1,11 @@
+--- a/contracts/EXgirl.sol
++++ b/contracts/EXgirl.sol
+@@ -186,7 +186,7 @@
+                 }
+ 
+                 // buy
+-            } else if (from == pair && !isRemoveLiquidity()) {
++            } else if (from == pair && value > 0 && !isRemoveLiquidity()) { // FIX: a zero-value transfer out of the pair is not a purchase
+                 if (block.timestamp < timeManagement.whitelistTime && !tokenDistributor.isWhitelist(to)) {
+                     revert NotStarted();
+                 }

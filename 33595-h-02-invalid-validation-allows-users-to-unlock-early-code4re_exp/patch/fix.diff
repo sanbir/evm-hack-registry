@@ -1,0 +1,28 @@
+--- a/test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol
++++ b/test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol
+@@ -56,17 +56,17 @@
+     function setLockDuration(uint256 _duration) external {
+         preferredDurationOf[msg.sender] = uint32(_duration);
+         if (quantityOf[msg.sender] > 0) {
+-            // @> VULN: checks against block.timestamp (i.e. "now") ...
+-            if (uint32(block.timestamp) + uint32(_duration) < unlockTimeOf[msg.sender]) {
++            uint32 lastLockTime = lastLockTimeOf[msg.sender]; // FIX: read the commit's anchor before the check
++            if (lastLockTime + uint32(_duration) < unlockTimeOf[msg.sender]) { // FIX: check the value that is committed below
+                 revert("LockDurationReducedError");
+             }
+ 
+-            uint32 lastLockTime = lastLockTimeOf[msg.sender];
+-            // @> VULN: ...but COMMITS using lastLockTime (the ORIGINAL lock
+-            // time), a different anchor than the check above. Once
+-            // block.timestamp has drifted past lastLockTime, this lets the
+-            // new unlockTime land far earlier than the check's own bound
+-            // would suggest is safe.
++            // FIX: lastLockTime is now read above the check.
++            // The check and the commit use the SAME anchor
++            // (lastLockTime), so the check rejects exactly the
++            // durations that would move unlockTime earlier, however
++            // much time has passed since the lock.
++            // (The commit line itself is unchanged.)
+             unlockTimeOf[msg.sender] = lastLockTime + uint32(_duration);
+         }
+     }

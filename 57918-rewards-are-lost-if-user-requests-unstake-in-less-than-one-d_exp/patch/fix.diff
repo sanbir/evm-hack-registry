@@ -1,0 +1,15 @@
+--- a/test/57918-rewards-are-lost-if-user-requests-unstake-in-less-than-one-d.sol
++++ b/test/57918-rewards-are-lost-if-user-requests-unstake-in-less-than-one-d.sol
+@@ -57,9 +57,9 @@
+     function getRewardForStakingStore(uint256 stakingStoreIndex) public view virtual returns (uint256) {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+         uint256 passedSeconds = currentStore.unstakingRequestTime - currentStore.stakingStartTime;
+-        // @> VULN: passedDays = passedSeconds / (24 * 60 * 60) drops a partial day
+-        uint256 passedDays = passedSeconds / (24 * 60 * 60);
+-        return (rewardRatePerDay * passedDays * currentStore.principal) / 10000;
++        // FIX: accrue by the second, so a partial day earns its pro-rata share instead of 0
++        uint256 scaledReward = rewardRatePerDay * passedSeconds * currentStore.principal;
++        return scaledReward / (24 * 60 * 60 * 10000);
+     }
+ 
+     function unstake(uint256 stakingStoreIndex) external returns (uint256 rewardToSend) {

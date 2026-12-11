@@ -68,6 +68,62 @@ A filler who submits a zero-amount fill against a market that was never created 
 
 Require `orderHashToRemainingQuantity[orderHash] > 0` before adjusting quantity or transferring incentives, and reject a market id that was never created.
 
+## Fix
+
+**Reject a zero fill before any incentive is pulled.** `fillLPOrder` now reverts with
+`CannotFillZeroQuantityOrder()` when `fillAmount` is 0, right after the existing over-fill check.
+Nothing else changes: same storage, same functions, and the PoC's `enforceRemaining` control book
+is left as it was. This is the fix Royco shipped
+([commit 8b0d931d](https://github.com/roycoprotocol/royco/commit/8b0d931d3ea52123ccaaab80899087871669cd80)).
+
+```diff
+     error NotEnoughRemainingQuantity();
+-
++    error CannotFillZeroQuantityOrder(); // FIX: Royco commit 8b0d931d
+     constructor(bool enforce) {
+```
+
+```diff
+     function fillLPOrder(Order memory order, uint256 fillAmount) external {
+         ...
+         if (fillAmount > orderHashToRemainingQuantity[orderHash]) revert NotEnoughRemainingQuantity();
++        if (fillAmount == 0) revert CannotFillZeroQuantityOrder(); // FIX: a zero fill (null or exhausted order) never reaches the transfers
+         orderHashToRemainingQuantity[orderHash] -= fillAmount;
+-
+         WeirollMarket memory market = marketIDToWeirollMarket[order.targetMarketID];
+```
+
+**Why it stops the exploit.** The attack fills an order that does not exist, so its remaining
+quantity is 0 and the only fill the over-fill check lets through is a fill of 0. That zero fill
+now reverts before the null market is read as Upfront, so the `transferFrom` never runs. The
+same `run()` reverts with `CannotFillZeroQuantityOrder()`: the LP receives 0 INC and the filler
+keeps all 2000. A live order with quantity left still fills and pays its incentive.
+
+**Provenance.** Cantina recommended `require(orderHashToRemainingQuantity[orderHash] > 0)`.
+Royco shipped `if (fillAmount == 0) revert CannotFillZeroQuantityOrder();` after the over-fill
+check instead; together the two checks reject every fill of an order with no remaining quantity,
+which is the same guarantee. The patch applies the shipped check verbatim. Neither change rejects
+a never-created market id on its own; the order must also exist and have quantity left, which a
+null market's order cannot.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol](patch/src/test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol);
+[test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar_patch.sol](test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_null_market_moves_N` (control, original code) | PASS: 1000 INC moved to the LP; the checked control book keeps the second 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CannotFillZeroQuantityOrder()`; LP receives 0, filler keeps 2000 INC |
+| `test_patched_fillLiveOrderStillWorks` (functionality) | PASS: fills of 40 and 60 on a 100-unit order pay the LP 10 INC each and leave 0; a later zero fill and an over-fill both revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed book. "Go to the fix" stops on the zero-fill check that now reverts.
+
 ## How to reproduce
 
 ```bash

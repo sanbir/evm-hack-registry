@@ -1,0 +1,65 @@
+--- a/MoneyMarket.sol
++++ b/MoneyMarket.sol
+@@ -1501,7 +1501,7 @@
+       * @param amount The amount to supply
+       * @return uint 0=success, otherwise a failure (see ErrorReporter.sol for details)
+       */
+-    function supply(address asset, uint amount) public returns (uint) {
++    function supply(address asset, uint amount) public nonReentrant returns (uint) {
+         if (paused) {
+             return fail(Error.CONTRACT_PAUSED, FailureInfo.SUPPLY_CONTRACT_PAUSED);
+         }
+@@ -1627,7 +1627,7 @@
+       * @param requestedAmount The amount to withdraw (or -1 for max)
+       * @return uint 0=success, otherwise a failure (see ErrorReporter.sol for details)
+       */
+-    function withdraw(address asset, uint requestedAmount) public returns (uint) {
++    function withdraw(address asset, uint requestedAmount) public nonReentrant returns (uint) {
+         if (paused) {
+             return fail(Error.CONTRACT_PAUSED, FailureInfo.WITHDRAW_CONTRACT_PAUSED);
+         }
+@@ -1942,7 +1942,7 @@
+       * @param amount The amount to repay (or -1 for max)
+       * @return uint 0=success, otherwise a failure (see ErrorReporter.sol for details)
+       */
+-    function repayBorrow(address asset, uint amount) public returns (uint) {
++    function repayBorrow(address asset, uint amount) public nonReentrant returns (uint) {
+         if (paused) {
+             return fail(Error.CONTRACT_PAUSED, FailureInfo.REPAY_BORROW_CONTRACT_PAUSED);
+         }
+@@ -2136,7 +2136,7 @@
+       * @param requestedAmountClose The amount to repay (or -1 for max)
+       * @return uint 0=success, otherwise a failure (see ErrorReporter.sol for details)
+       */
+-    function liquidateBorrow(address targetAccount, address assetBorrow, address assetCollateral, uint requestedAmountClose) public returns (uint) {
++    function liquidateBorrow(address targetAccount, address assetBorrow, address assetCollateral, uint requestedAmountClose) public nonReentrant returns (uint) {
+         if (paused) {
+             return fail(Error.CONTRACT_PAUSED, FailureInfo.LIQUIDATE_CONTRACT_PAUSED);
+         }
+@@ -2545,7 +2545,7 @@
+       * @param amount The amount to borrow
+       * @return uint 0=success, otherwise a failure (see ErrorReporter.sol for details)
+       */
+-    function borrow(address asset, uint amount) public returns (uint) {
++    function borrow(address asset, uint amount) public nonReentrant returns (uint) {
+         if (paused) {
+             return fail(Error.CONTRACT_PAUSED, FailureInfo.BORROW_CONTRACT_PAUSED);
+         }
+@@ -2666,5 +2666,17 @@
+         emit BorrowTaken(msg.sender, asset, amount, localResults.startingBalance, localResults.borrowAmountWithFee, localResults.userBorrowUpdated);
+ 
+         return uint(Error.NO_ERROR); // success
++    }
++
++    /**
++      * @dev re-entrancy lock for the token-moving entry points (packs into the free bytes of `paused`'s slot)
++      */
++    bool internal reentrancyLock;
++
++    modifier nonReentrant() {
++        require(!reentrancyLock, "re-entered");
++        reentrancyLock = true;
++        _;
++        reentrancyLock = false;
+     }
+ }

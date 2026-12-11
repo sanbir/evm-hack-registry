@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the deposited amount in cashIn, not msg.value",
+  "summary": "`cashIn` now calls `_mint(msg.sender, amount)`, the same `amount` it pulls with `transferFrom`. An ERC20 deposit sends no ETH, so minting `msg.value` credited 0 shares; minting `amount` credits the 100 USDT that was pulled.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-12-lambowin",
+    "note": "Code4rena 2024-12 Lambo.win H-01 recommends `_mint(msg.sender, amount)` in VirtualToken.cashIn. The sponsor (Shaneson) confirmed and linked a fix PR (github.com/Lambo-Win/Lambo-Virtual-Liquidity-Code4rena/pull/1), which is no longer public (GitHub returns 404), so its exact diff could not be checked; the sponsor's comment says the fix is the same change (use amount instead of msg.value). The patch replaces `msg.value` with `amount` in the mint call only. The recommendation's sample also drops the `CashIn` event; this PoC's model has no event, and nothing else changes (layout, interface, the `lastValue` probe)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49608-h-01-loss-of-user-funds-in-virtualtokens-cashin-function-due.sol",
+      "patched": "patch/src/test/49608-h-01-loss-of-user-funds-in-virtualtokens-cashin-function-due.sol"
+    }
+  ],
+  "test": "test/49608-h-01-loss-of-user-funds-in-virtualtokens-cashin-function-due_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minted 0",
+    "label": "Reverts with minted 0: the 100 USDT deposit is credited 100 shares, so no deposit is left locked and nothing is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 52,
+    "title": "Fix: the mint records the 100 that was pulled",
+    "text": "cashIn now calls _mint(msg.sender, amount) on line 47 instead of passing msg.value, which is 0 for an ERC20 cash-in. The compiler inlines _mint, so the run steps onto its body: the amount minted here is 100e18, the same 100 USDT transferFrom just moved in, and the depositor is credited 100 shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same run: cashIn 100 USDT with no ETH",
+      "text": "run() deploys the asset and the virtual token as before, mints 100 USDT to itself, approves it and calls cashIn(100e18) without sending ETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "100 USDT is pulled (unchanged)",
+      "text": "transferFrom moves the 100 USDT deposit into the virtual token, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "msg.value is still 0",
+      "text": "An ERC20 cash-in sends no ETH. The patched mint no longer uses this value."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "Fix: the mint is 100, not 0",
+      "text": "cashIn now passes amount to _mint (line 47) instead of msg.value. The inlined mint records 100e18 and the depositor's share balance goes from 0 to 100e18, matching the 100 USDT the token holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The 0-share outcome never happens",
+      "text": "The run requires the depositor to hold 0 shares. It holds 100e18, so require reverts with minted 0 and the whole run is rolled back: nothing is marked as locked."
+    }
+  ]
+}

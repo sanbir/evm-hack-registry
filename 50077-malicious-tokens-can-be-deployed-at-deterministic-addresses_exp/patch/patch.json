@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the CREATE2 salt to the deployer so only the token's own deployer can occupy its address",
+  "summary": "`Create2Factory.deploy()` and `computeAddress()` now replace the salt with `keccak256(abi.encode(msg.sender, salt))`, so a token's address depends on who deploys it. An attacker deploying identical init code lands at a different address, so it can never occupy the canonical token address the bridge mints on.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ethereum-optimism/docs/blob/main/pages/interop/superchain-erc20.mdx",
+    "note": "Spearbit (finding 50077) recommended that SuperchainERC20 authors set every important value in the constructor; OP Labs acknowledged and changed no contract code. Their documented mitigation is to use a deployer that only deploys a trusted ERC-20, or to deploy with CREATE2 from an account you control. This PoC models a generic factory, so the patch applies the second option in the factory itself: the caller is mixed into the salt (as permissioned-salt CREATE2 factories do), making the address deployer-bound. The bridge and the token are unchanged; the Spearbit constructor-allocation recommendation would change the token's constructor arguments, which the PoC's fixed init code cannot carry."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol",
+      "patched": "patch/src/test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol"
+    }
+  ],
+  "test": "test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CREATE2 address was not deployer-independent",
+    "label": "Reverts with CREATE2 address was not deployer-independent: the attacker's copy lands at another address, no USDC is minted at the canonical address"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 134,
+    "title": "Fix: the salt is bound to the caller",
+    "text": "deploy() replaces the salt with keccak256(abi.encode(msg.sender, salt)) before CREATE2. The caller here is the Attacker, so identical init code with the same salt lands at a different address from the one the honest project predicted for itself. The attacker's 100M from initialize() sit on its own token, not on the canonical one."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "Same attack: the honest project predicts its token address",
+      "text": "run() starts as before. HonestProject asks the factory where its token will live, with the same salt and init code."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 142,
+      "title": "The prediction now includes the caller",
+      "text": "computeAddress() mixes msg.sender (HonestProject) into the salt. The predicted address belongs to HonestProject: only a deploy by HonestProject lands there."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 200,
+      "title": "The attacker deploys identical code",
+      "text": "claimCanonicalToken() calls factory.deploy with the same salt and init code, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 134,
+      "title": "Fix: the attacker's salt is its own",
+      "text": "deploy() binds the salt to msg.sender, the Attacker. CREATE2 puts the copy at a different address, and initialize() mints the 100M on that copy, not on the canonical token."
+    },
+    {
+      "contract": "exploit",
+      "line": 251,
+      "title": "The canonical address is out of reach",
+      "text": "The attack needs the attacker's deployment to sit at the honest-expected address. It does not, so require reverts with CREATE2 address was not deployer-independent. The bridge never mints: no USDC exists at the canonical address."
+    }
+  ]
+}

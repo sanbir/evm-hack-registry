@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the reduced debt back to the loan in repay",
+  "summary": "`repay` now writes the reduced debt, `borrowed - amount` (the `newBorrow` it already computes), to `loans[msg.sender].borrowed` instead of storing a discarded difference. A 40 SONIC payment against a 100 SONIC loan leaves the debt at 60, so the payment is no longer lost.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/toshimon-io/eggs/blob/2f02fb778da9b002833c090e4e1ac8d038a92a7d/src/Eggs.sol#L372",
+    "note": "Cantina (Eggs review, February 2025) recommended changing the line to `Loans[msg.sender].borrowed = newBorrow;`; Eggs Finance marked it fixed at 2f02fb77 and Cantina confirmed 'Fixed as recommended'. Eggs.sol at that revision has exactly that assignment in repay() (L372; it was `Loans[msg.sender].borrowed - newBorrow;` at L342 in the audited revision 28dd9fd). The patch makes the same assignment in the PoC's model of repay, in place of the line that stored the discarded difference. It spells the value as `borrowed - amount`, which is `newBorrow` by the line above: with the verbatim `= newBorrow` (tested, same forge results) the via-IR optimizer attributes the store to shared helper code, so the Playground has no instruction on the fix line to stop at. Layout and interface are unchanged; `newBorrow` is left in place (an unused-local warning)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol",
+      "patched": "patch/src/test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol"
+    }
+  ],
+  "test": "test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt unchanged",
+    "label": "Reverts with debt unchanged: the 40 SONIC payment cuts the debt to 60, so the run's check for an unchanged 100 debt fails and nothing is lost"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 68,
+    "title": "Fix: the new debt is stored on the loan",
+    "text": "repay now does loans[msg.sender].borrowed = borrowed - amount, the newBorrow it computed on the line above. After the 40 SONIC payment the loan records 60 SONIC owed instead of staying at 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same run: Eggs is funded with 100 SONIC",
+      "text": "run() starts exactly as before. That is the amount the borrower will be lent."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "borrowed is stored as 100 (unchanged)",
+      "text": "borrow() is untouched: the loan records 100 SONIC and the 100 SONIC is paid out."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The borrower repays 40 SONIC",
+      "text": "Same call as in the vulnerable run: approve 40, then repay(40)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "40 SONIC is pulled from the borrower",
+      "text": "The payment moves into Eggs, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Fix: the reduced debt is stored",
+      "text": "loans[borrower].borrowed = borrowed - amount = 100 - 40. The loan now records 60."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The debt is no longer 100",
+      "text": "The run requires the debt to still be 100. It is 60, so require reverts with debt unchanged and the run is rolled back: the borrower's 40 SONIC payment is not lost."
+    }
+  ]
+}

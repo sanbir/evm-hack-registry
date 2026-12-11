@@ -1,0 +1,29 @@
+--- a/test/35207-h-05-triggerfee-is-stolen-from-other-auctions-during-settlew.sol
++++ b/test/35207-h-05-triggerfee-is-stolen-from-other-auctions-during-settlew.sol
+@@ -132,7 +132,7 @@
+     }
+ 
+     /// @notice Main lender buys out: repays other lenders, pays triggerFee.
+-    ///         BUG: triggerFee taken from contract balance, not from buyer.
++    ///         FIX: triggerFee pulled from the buyer, not the contract balance.
+     function settleWithBuyout(uint256 auctionId) external {
+         Auction storage _auction = auctions[auctionId];
+         require(!_auction.settled, "settled");
+@@ -153,12 +153,12 @@
+ 
+         MultiSourceLoanStub(_auction.loanAddress).loanLiquidated(_auction.loanId, bytes32(0));
+ 
+-        // @> VULN: triggerFee paid from the CONTRACT balance via safeTransfer,
+-        // not from the buyer via safeTransferFrom. Steals escrow belonging to
+-        // other auctions sharing this balance.
+-        // FIX: asset.safeTransferFrom(msg.sender, _auction.originator, fee);
++        // FIX: the buyer (msg.sender) pays the triggerFee with safeTransferFrom,
++        // like the repayments above. The fee no longer comes out of the
++        // contract balance that holds other auctions' escrow.
++        // (Gondi's mitigation of H-05: "Change to safeTransferFrom buyer".)
+         uint256 fee = (totalOwed * _auction.triggerFee) / _BPS;
+-        asset.safeTransfer(_auction.originator, fee);
++        asset.safeTransferFrom(msg.sender, _auction.originator, fee);
+ 
+         _auction.settled = true;
+         // Accounting: this auction's escrow is notionally still here, but the

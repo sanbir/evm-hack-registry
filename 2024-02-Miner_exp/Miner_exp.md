@@ -483,6 +483,75 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Read the receiver's balance after the sender has been debited.** `_update()` now re-reads
+`_balances[to]` after writing `_balances[from]`, instead of crediting the `toBalance` snapshot
+it took before the debit. One line changes, in place of a blank line: no storage layout change,
+no interface change, no new guard, and normal transfers between two addresses behave exactly as
+before.
+
+```diff
+         unchecked {
+             // Overflow not possible: value <= fromBalance <= totalSupply.
+             _balances[from] = fromBalance - value;
+-
++            toBalance = _balances[to]; // re-read after the debit: when from == to, never credit a stale balance
+             // Overflow not possible: balance + value is at most totalSupply, which we know fits into a uint256.
+             _balances[to] = toBalance + value;
+         }
+```
+
+**Why it stops the exploit.** The attack does not depend on NFT rounding: it depends on
+self-transfers. `_update()` read both balances up front, so for `transfer(self, x)` with
+`from == to` it wrote `b - x` and then overwrote it with the stale `b + x`, adding `x` MINER
+each time. In the callback each `transfer(self, 0.499999999999999999)` refilled the 0.5 MINER the
+previous line had just sent to the pool, so a 3.572592720467130237 MINER seed paid the swap's
+999.999999999999998 MINER and the attack kept 27.077994095269408515 WETH. With the fix the
+self-transfer credits the already-debited balance and is a no-op. The seed covers 7 deposits;
+the 8th finds 0.072592720467130244 MINER, `_update()` reverts with `ERC20InsufficientBalance`,
+the swap unwinds and the pool keeps its WETH. Re-reading `toBalance` also makes the self-transfer's
+NFT mint count equal its burn count, so the NFT count stays at one per whole token.
+
+**Provenance.** [Verichains' post-mortem](https://blog.verichains.io/p/miner-project-attacked-by-vulnerabilities)
+identifies the cause: when `from` and `to` are the same address, `_update()` writes the
+recipient balance from the stale `toBalance` value. Neither the post-mortem nor any source we found
+publishes a fixed MINER contract or fix commit, so this code change is ours. It is the pattern
+bZx shipped for the same bug in its iToken (see the `2020-09-bzx` fix) and the one OpenZeppelin's
+ERC20 `_update` uses (`_balances[to] += value`); a `require(from != to)` guard would also stop
+it but would make ordinary self-transfers revert. Correction to the sections above: the
+mint/burn asymmetry and the whitelisted pool they describe are not what creates the MINER. In
+the vulnerable run the attacker's balance is the same 3.572592720467130237 MINER before and
+after the loop, so the ~1,000 MINER paid to the pool came from the 2,000 self-transfers, each
+adding 0.499999999999999999 MINER.
+
+**Verified with Foundry.** The patched source ([patch/src/ERC_X.sol](patch/src/ERC_X.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.8.24, optimizer 100000 runs),
+immutables carried over, and etched over MINER at the PoC's fork block
+([patch/runtime/](patch/runtime/0xe77ec1bf3a5c95bfe3be7bdbacfe3ac1c7e454cd.hex)).
+[test/Miner_patch.sol](test/Miner_patch.sol) runs the PoC's attack against both versions.
+The vulnerable attack burns ~825M gas, above the fork block's 30M gas limit that forge 1.x
+enforces by default, so the run needs `--disable-block-gas-limit` (the original
+`test/Miner_exp.sol` needs it too):
+
+```bash
+_shared/run_poc.sh 2024-02-Miner_exp --disable-block-gas-limit -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker gains 27.077994095269408515 WETH, the pool loses the same; attacker MINER 3.572592720467130237 before and after |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientBalance(attacker, 0.072592720467130244, 0.499999999999999999)`; attacker gets 0 WETH, pool WETH and MINER unchanged |
+| `test_patched_selfTransferIsNoOp` (functionality) | PASS: 11 self-transfers leave the 3.572592720467130237 MINER balance and the 3 NFTs unchanged |
+| `test_patched_transferBetweenHolders` (functionality) | PASS: 3 MINER to alice mints her 3 NFTs; alice sends bob 1.5 MINER, she keeps 1.5 and 1 NFT, he gets 1.5 and 1 NFT |
+| `testExploit` (original PoC, original code) | PASS: 27077994095269408515 wei WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_update()`. "Go to the fix" stops on the first self-transfer,
+where the re-read balance makes the credit a no-op.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

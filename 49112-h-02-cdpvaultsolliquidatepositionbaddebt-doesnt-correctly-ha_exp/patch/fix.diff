@@ -1,0 +1,28 @@
+--- a/test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol
++++ b/test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol
+@@ -50,7 +50,8 @@
+         repaidAmount;
+         if (profit > 0) {
+             _mint(treasury, _convertToShares(profit));
+-        } else if (loss > 0) {
++        }
++        if (loss > 0) { // FIX: profit and loss are booked independently, not else-if
+             uint256 sharesToBurn = _convertToShares(loss);
+             uint256 sharesInTreasury = balanceOf[treasury];
+             if (sharesToBurn > sharesInTreasury) sharesToBurn = sharesInTreasury;
+@@ -154,13 +155,10 @@
+         uint256 takeCollateral = positionCollateral;
+         uint256 repayAmount = takeCollateral * discountedPrice / 1 ether;
+         uint256 loss = debtData.debt + debtData.accruedInterest - repayAmount;
+-        uint256 profit;
+-        if (repayAmount > debtData.debt) {
+-            profit = repayAmount - debtData.debt;
+-        }
++        uint256 profit = debtData.accruedInterest; // FIX: the accrued interest is passed as profit
+         lastLoss = loss;
+         lastProfit = profit;
+-        // @> VULN: loss is the full 60 shortfall and profit is 0, so the pool burns 60 treasury shares instead of 10
++        // the pool mints shares for the 50 of interest, then burns shares for the 60 loss
+         pool.repayCreditAccount(debtData.debt, profit, loss);
+         require(collateral.transfer(msg.sender, takeCollateral), "coll");
+         positionCollateral = 0;

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Keep the red-black tree's parent links intact when the order book drops matched orders",
+  "summary": "Secured Finance's fix commit 5bb5128 to `OrderStatisticsTreeLib` (inlined into the `OrderActionLogic` library the market delegatecalls): `remove`/`dropRight` no longer write a parent pointer into the EMPTY sentinel, and `removeFixup` is told the removed node's real parent, so a rotation can no longer detach a still-resting order's subtree. A resting order therefore stays active, is never settled as filled, and mints no unbacked future value to withdraw against.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Secured-Finance/contracts/commit/5bb5128417d9f13456322df734a35f0aa3ee5f71",
+    "note": "Root cause and fix per the Quantstamp incident report (https://github.com/Secured-Finance/contracts/blob/develop/audits/2026-09-Quantstamp-Incident-Technical-Report.pdf): a red-black tree rebalancing error in OrderStatisticsTreeLib orphans a live order; commit 5bb5128 fixes it. The deployed OrderStatisticsTreeLib is byte-identical to 5bb5128's parent, so the patched file is 5bb5128's file verbatim."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0x41eb72013fd9b65fb9b9bbfa36894ca3a630750b", "chainId": 1, "contractName": "OrderActionLogic",
+      "files": ["contracts/protocol/libraries/OrderStatisticsTreeLib.sol"], "allowUnmatched": true }
+  ],
+  "test": "test/SecuredFi_patch.sol"
+}

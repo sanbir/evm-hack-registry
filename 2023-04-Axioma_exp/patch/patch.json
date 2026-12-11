@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse presale buys priced below the AXT/WBNB market",
+  "summary": "`buyToken()` now reads the AXT/WBNB PancakeSwap reserves and reverts with `PRICE_BELOW_MARKET` when the fixed `rate` would hand out more AXT per BNB than the pool quotes. The presale can no longer be the cheaper venue, so there is no gap to buy into and dump.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/HypernativeLabs/status/1650382589847302145",
+    "note": "No Axioma post-mortem, fix commit or patched redeploy was found; the public analyses (the Hypernative disclosure above, the DeFiHackLabs entry) only name the cause: a fixed-price presale selling AXT far below its PancakeSwap price. The patch implements the write-up's remediation item 2 (bound the presale to the market): one reserve read and one require in buyToken(), plus a file-level constant for the pair and a two-function pair interface after the contract. No storage, constructor or interface change; the owner's existing updateRate() is how the sale is brought back in line with the market. The reference is the pool's spot price, which a holder of enough AXT could still push down for one transaction; a production version would use a time-weighted price."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3",
+      "chainId": 56,
+      "contractName": "AxiomaPresale",
+      "files": ["AxiomaPresale.sol"]
+    }
+  ],
+  "test": "test/Axioma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PRICE_BELOW_MARKET",
+    "label": "Reverts with PRICE_BELOW_MARKET: the presale keeps its 9,999,996 AXT, the AXT/WBNB pool keeps its 135.48 WBNB"
+  },
+  "fix": {
+    "contract": "0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3",
+    "file": "AxiomaPresale.sol",
+    "line": 410,
+    "title": "Fix: the presale may not undercut the pool",
+    "text": "buyToken() compares its payout with the pool: `tokenAmount * bnbReserve <= msg.value * tokenReserve`. At the fork block the pool holds 14,157.67 AXT / 135.48 WBNB (about 104.5 AXT per BNB) while `rate` would give 9,750 AXT for 32.5 BNB (300 per BNB). The check fails with PRICE_BELOW_MARKET and the revert unwinds the flash loan and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-loan 32.5 WBNB",
+      "text": "run() borrows 32.5 WBNB from the DODO WBNB/USDT DVM pool exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Unwrap and buy the presale",
+      "text": "The callback unwraps the WBNB and calls `buyToken{value: 32.5 BNB}()`, the call that paid out 9,750 AXT in the vulnerable run."
+    },
+    {
+      "contract": "0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3",
+      "file": "AxiomaPresale.sol",
+      "line": 406,
+      "title": "The payout is still priced from the fixed rate",
+      "text": "`tokenAmount = 32.5e18 * 3e11 / 1e9 = 9,750 AXT`, 300 AXT per BNB. The patch leaves the pricing alone; it adds a check on the result."
+    },
+    {
+      "contract": "0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3",
+      "file": "AxiomaPresale.sol",
+      "line": 408,
+      "title": "Read the market price",
+      "text": "buyToken() reads the AXT/WBNB pair's reserves: 14,157.67 AXT and 135.48 WBNB, so the pool sells about 104.5 AXT per BNB."
+    },
+    {
+      "contract": "0x2c25aee99ed08a61e7407a5674bc2d1a72b5d8e3",
+      "file": "AxiomaPresale.sol",
+      "line": 410,
+      "title": "Fix: 300 AXT per BNB is below market",
+      "text": "The presale would sell almost 3x more AXT per BNB than the pool, so `require` fails with PRICE_BELOW_MARKET. The revert unwinds the buy, the flash loan and the transaction: no AXT leaves the presale and the pool keeps its 135.48 WBNB."
+    }
+  ]
+}

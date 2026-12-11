@@ -96,4 +96,90 @@ Restrict `lzCompose` to trusted/whitelisted executors, or redesign to implement
 no front-runnable window — exists. At minimum, bind the composed payload's
 receiver to the authenticated `composeFrom`.
 
+## Fix
+
+**Accept lzCompose only from the LayerZero endpoint.** `ASDRouter` gets one new state
+variable, `cantoLzEndpoint` (appended after `asdUSDC`, so no existing slot moves), set from a
+new constructor argument, and `lzCompose` now starts with an endpoint-only `require`. Nothing
+else in the router changes; the composed-message handling, refunds and the external interface
+of `lzCompose` are as before. This is the fix Canto shipped
+([Plex-Engineer/ASD-V2#4](https://github.com/Plex-Engineer/ASD-V2/pull/4)).
+
+```diff
+     // asdUSDC contract for swapping to $NOTE
+     address public asdUSDC;
++    address public cantoLzEndpoint;
+ 
+-    constructor(address _noteAddress, uint32 _cantoLzEID, address _crocSwapAddress, address _crocImpactAddress, address _asdUSDCAddress) {
++    constructor(address _noteAddress, uint32 _cantoLzEID, address _crocSwapAddress, address _crocImpactAddress, address _asdUSDCAddress, address _cantoLzEndpoint) {
+         noteAddress = _noteAddress;
+         cantoLzEID = _cantoLzEID;
+         crocSwapAddress = _crocSwapAddress;
+         crocImpactAddress = _crocImpactAddress;
+         asdUSDC = _asdUSDCAddress;
++        cantoLzEndpoint = _cantoLzEndpoint;
+     }
+ 
+     function lzCompose(address _from, bytes32 _guid, bytes calldata _message, address _executor, bytes calldata _extraData) external payable {
++        // only time this function will revert if the caller is incorrect (only lz endpoint can call this)
++        require(msg.sender == cantoLzEndpoint, "ASDROUTER: only lz endpoint");
+         /* log event */
+         emit LZReceived(_guid, _from, _message, _executor, _extraData, msg.value);
+```
+
+In the PoC the exploit contract also plays Canto's deployer, so the patched synthetic file passes
+the endpoint it already deploys (and already gives to the asD OFT) to the router:
+
+```diff
+         router = new ASDRouterView( // nonce 9 (REAL asdRouter.sol, vulnerable)
+             address(note),
+             CANTO_EID,
+             address(crocSwap),
+             address(crocImpact),
+-            address(asdUSDC)
++            address(asdUSDC), address(lz) // FIX: the router trusts only the LayerZero endpoint
+         );
+```
+
+**Why it stops the exploit.** The theft needs a forged `lzCompose` call that runs before the
+executor's, while the victim's 100 USDC OFT already sits in the router. LayerZero V2 delivers a
+composed message through its endpoint (`EndpointV2.lzCompose` calls the composer after checking
+that the OFT queued exactly that message), so only the endpoint should ever call the router.
+With the check, the attacker's call reverts with `ASDROUTER: only lz endpoint` before anything is
+decoded: no `asdUSDC` deposit, no swap, no asD minted, and the 100 USDC OFT stays in the router
+until the endpoint delivers the real message, whose `_dstReceiver` the attacker cannot change.
+
+**Provenance.** The three lines are taken verbatim from Canto's PR, merged after the sponsor
+confirmed the finding (code-423n4/2024-03-canto-findings#5). Two differences: the PR declares
+`cantoLzEndpoint` between `cantoLzEID` and `asdUSDC`, which would push `asdUSDC` into a new slot,
+so the patch appends it after `asdUSDC` instead; and the patched copy of the router re-points its
+three relative imports (`./asdOFT.sol`, `./asdUSDC.sol`, `../ambient/CrocInterfaces.sol`) at the
+unchanged originals so it compiles from `patch/src` (as do the three matching imports in the
+patched synthetic file); those lines change no code. The audit's first recommendation
+("restrict `lzCompose` to trusted executors") would not be enough on its own, because executors
+call the endpoint, not the composer; the endpoint check is what the protocol shipped.
+
+**Verified with Foundry.** The patched router is
+[patch/src/src/canto/contracts/asd/asdRouter.sol](patch/src/src/canto/contracts/asd/asdRouter.sol),
+the patched synthetic file
+[patch/src/test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol](patch/src/test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol),
+and [test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al_patch.sol](test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al_patch.sol)
+runs the same `Exploit` against them.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attackerFrontRunsComposedMessageAndStealsFunds` (control, original code) | PASS: attacker asD 0 → 100, victim 0, router's 100 USDC OFT consumed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ASDROUTER: only lz endpoint`; 0 asD minted, router still holds the victim's 100 USDC OFT |
+| `test_patched_directCallFromAnyoneReverts` (attacker EOA calls `lzCompose` directly) | PASS: reverts with `ASDROUTER: only lz endpoint`; attacker gets 0 asD |
+| `test_patched_endpointComposeDeliversToReceiver` (honest compose) | PASS: the forged call reverts, then the endpoint's `lzCompose` mints and sends 100 asD to the victim; the router keeps nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the endpoint check that now
+reverts; the router's source appears under its patched-copy path
+(`patch/src/src/canto/contracts/asd/asdRouter.sol`).
+
 Sources: [AuditVault finding #32130](https://github.com/Auditware/AuditVault/blob/main/findings/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.md) · [Canto @ `1516028`](https://github.com/code-423n4/2024-03-canto/blob/1516028017a34ccfb4b0b19f5c5f17f5fa4cad42/contracts/asd/asdRouter.sol#L61-L111) · [Code4rena report](https://code4rena.com/reports/2024-03-canto) · fix PR: [Plex-Engineer/ASD-V2#4](https://github.com/Plex-Engineer/ASD-V2/pull/4).

@@ -1,0 +1,19 @@
+--- a/test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol
++++ b/test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol
+@@ -49,13 +49,13 @@
+         require(token.transfer(to, amount), "pull");
+     }
+ }
+-
++uint256 constant BASE_COLLECTION_CHAIN_ID = 1; // FIX: the collection's native chain (the NFT lives on Ethereum)
+ contract Beacon {
+     function triggerOwnershipUpdate(address shadowAddress, address newOwner, bytes32 guid) external {
+         NFT(shadowAddress).setOwner(newOwner);
+         INFTShadow _shadow = INFTShadow(shadowAddress);
+-        // @> VULN: on the native chain shadowAddress is the NFT, so executeCallback reverts and the owner write rolls back
+-        _shadow.executeCallback(guid);
++        bool isNative = block.chainid == BASE_COLLECTION_CHAIN_ID; // FIX: on the native chain shadowAddress is the NFT itself
++        if (!isNative) _shadow.executeCallback(guid); // FIX: only an NFTShadow on a remote chain gets the callback
+     }
+ }
+ 

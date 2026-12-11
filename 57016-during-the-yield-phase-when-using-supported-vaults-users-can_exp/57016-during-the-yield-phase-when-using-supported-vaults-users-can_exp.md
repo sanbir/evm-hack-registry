@@ -82,6 +82,66 @@ The supported-vault depositor extracts 600 USDe from the sUSDe that backs the ot
 
 In the yield-phase withdraw, redeem supported-vault shares before unwrapping sUSDe, up to the shortfall. Do not pay a supported-vault deposit out of another user's staked USDe.
 
+## Fix
+
+**Redeem supported-vault shares before unwrapping sUSDe in the yield-phase withdraw.** When loose
+USDe cannot cover the withdrawal, `withdraw` redeems the supported-vault shares pUSDe holds, up
+to the shortfall, and unwraps sUSDe only for what is left. That is the only change: the storage
+layout, the interface and the other functions (`startYieldPhase`, `depositSupported`) are as before.
+
+```diff
+         if (loose < assets) {
+             uint256 need = assets - loose;
+-            // @> VULN: yield-phase withdraw unwraps sUSDe and never redeems supported-vault shares.
+-            pulledFromSusde = need;
+-            susde.withdraw(need, address(this));
++            uint256 held = supported.balanceOf(address(this)); // FIX: redeem supported-vault shares first
++            uint256 fromVault = need < held ? need : held;
++            if (fromVault > 0) supported.redeem(fromVault, address(this));
++            pulledFromSusde = need - fromVault;
++            if (need > fromVault) susde.withdraw(need - fromVault, address(this));
+         }
+```
+
+**Why it stops the exploit.** The attacker's withdrawal of 600 finds 0 loose USDe. pUSDe holds 600
+supported-vault shares, so all 600 is redeemed from the supported vault: `pulledFromSusde` is 0
+and user1's 1000 sUSDe is not touched. user1's withdrawal of 1000 then succeeds. The run checks
+that sUSDe on pUSDe is 400 (user1 600 short). It is 0 because user1 was paid in full, so the
+check reverts with `sUSDe depositor is 600 short`, the whole run is rolled back and the attacker
+holds 0 USDe. Replaying the same steps on the patched vault, the supported-vault depositor gets
+its own 600, user1 gets 1000, and no vault shares are left locked.
+
+**Provenance.** This is Cyfrin's recommendation: call `redeemRequiredBaseAssets` in the yield-phase
+branch of `pUSDeVault._withdraw` when the USDe balance is short
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-06-11-cyfrin-strata-v2.1.md)).
+Strata shipped the report's alternative instead: commit
+[076d23e](https://github.com/Strata-Money/contracts/commit/076d23e2446ad6780b2c014d66a46e54425a8769)
+allows `addVault` / `removeVault` only in the points phase. That relies on the real
+`startYieldPhase` redeeming and removing every supported vault, which this reduction leaves out
+(it has no `addVault`, and its `startYieldPhase` does not redeem the supported vault). In this
+model, gating supported deposits alone would still pay a points-phase supported deposit out of
+sUSDe. The patch therefore fixes the root cause where it sits: the yield-phase withdraw now
+redeems the supported vault.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol](patch/src/test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol);
+[test/57016-during-the-yield-phase-when-using-supported-vaults-users-can_patch.sol](test/57016-during-the-yield-phase-when-using-supported-vaults-users-can_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pulls_600_from_susde` (control, original code) | PASS: attacker holds 600 USDe, sUSDe on pUSDe is 400, 600 supported-vault shares locked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `sUSDe depositor is 600 short`; attacker holds 0. Replayed: depositor paid 600 from the vault, 0 pulled from sUSDe, user1 withdraws 1000 |
+| `test_patched_withdrawsPayEveryDepositorInFull` (functionality) | PASS: withdrawals of 400, 1000 and 200 pay user1 1000 and user2 600; the vault is redeemed first (800 of user1's 1000 from sUSDe), nothing left locked |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `withdraw`. "Go to the fix" stops on the redeem that pays the 600 from
+the supported vault.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only register and mint bonds whose payoff is backed by deposited ETH collateral",
+  "summary": "registerNewBond stays permissionless but rejects a bond whose payoff exceeds its ETH collateral, and mintBond now requires that collateral to be deposited for every bond minted. A crafted bond can no longer be priced above what actually backs it, so the OTC pool only ever pays for backed value.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/lien-finance-hack-analysis",
+    "note": "Verichains (and SlowMist) trace the loss to two flaws that only drain together: exchangeEquivalentBonds minted bond tokens without burning equivalent input bonds (an aggregate exception count instead of a per-bondID multiset check), and GeneralizedDotc's pricer trusted the payoff of a permissionlessly registered bond group without checking that it was collateralised. Verichains recommends validating registration and cross-checking prices against real collateral. Lien Finance published no fix or statement. The code fix is ours: this reconstruction models the unbacked mint as mintBond, so the patch enforces both halves of the backing invariant there (payoff <= collateral at registration, collateral deposited on mint)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-07-LienFinance.sol",
+      "patched": "patch/src/test/2026-07-LienFinance.sol"
+    }
+  ],
+  "test": "test/2026-07-LienFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payoff exceeds collateral",
+    "label": "Reverts with \"payoff exceeds collateral\": no bond is registered, the LP keeps its 542,144.63 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 76,
+    "title": "Fix: registerNewBond rejects the unbacked bond",
+    "text": "The exploit's first call into BondMaker is registerNewBond. Its new first statement (the require on the next line) checks that the payoff the pricer will read, 289,850,628 units of 6-dp ETH (about 289.85 ETH), is covered by the declared ETH collateral. The exploit declares 0, so the call reverts with \"payoff exceeds collateral\": no bond is registered, minted or sold. Declaring the collateral without paying it does not help either, because mintBond now requires the deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same attack: a crafted bond",
+      "text": "run() starts exactly as before: the exploit builds a bond whose payoff the pool will price at the LP's whole USDC balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Zero collateral behind it",
+      "text": "The payoff is 542,144.628604 USDC * 1e8 / the honest ETH price ($1,870.43) = 289,850,628 (about 289.85 ETH), registered with realCollateralPerBond = 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 76,
+      "title": "Fix: the unbacked bond is rejected",
+      "text": "registerNewBond now first requires payoff * 1e12 wei <= collateral. 289,850,628 * 1e12 wei is more than 0, so it reverts with \"payoff exceeds collateral\". The whole run() reverts: no bond exists, the pool pays nothing and the LP keeps all 542,144.63 USDC."
+    }
+  ]
+}

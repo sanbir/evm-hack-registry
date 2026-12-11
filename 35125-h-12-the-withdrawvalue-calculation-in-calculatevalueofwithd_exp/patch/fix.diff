@@ -1,0 +1,19 @@
+--- a/test/35125-h-12-the-withdrawvalue-calculation-in-calculatevalueofwithd.sol
++++ b/test/35125-h-12-the-withdrawvalue-calculation-in-calculatevalueofwithd.sol
+@@ -48,9 +48,15 @@
+             piece = w.vaultShares;
+             if (s.finalized) {
+                 return fullValue[w.requestId] * w.vaultShares / s.totalShares;
++            } else {
++                uint256 totalValue = _getValueOfWithdrawRequest(w);
++                // FIX: scale the total value of the withdraw request to the account's share of the request
++                borrowTokenValue = totalValue * w.vaultShares / s.totalShares;
++                lastValue = borrowTokenValue;
++                return borrowTokenValue;
+             }
+         }
+-        borrowTokenValue = _getValueOfWithdrawRequest(w); // @> VULN: the unfinalized 40-share piece is valued as the whole 100
++        borrowTokenValue = _getValueOfWithdrawRequest(w); // not split: the whole request belongs to this account
+         lastValue = borrowTokenValue;
+     }
+ }

@@ -1,0 +1,12 @@
+--- a/contracts/presets/MintableAutoCompundRelockBonus.sol
++++ b/contracts/presets/MintableAutoCompundRelockBonus.sol
+@@ -170,9 +170,4 @@
+     function _canWithdraw(address, uint256) internal pure override(BaseStaking, FixedTimeLockStaking) {
+         return;
+     }
+-
+-    function setToken(address _addr) public {
+-        configuration.stakingToken = ERC20(_addr);
+-        configuration.rewardsToken = ERC20(_addr);
+-    }
+ }

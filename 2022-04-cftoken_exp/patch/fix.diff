@@ -1,0 +1,11 @@
+--- a/CFTokenSinglePool_merge.sol
++++ b/CFTokenSinglePool_merge.sol
+@@ -564,7 +564,7 @@
+         address from,
+         address to,
+         uint256 amount
+-    ) public {
++    ) internal {
+         require(from != address(0), "ERC20: transfer from the zero address");
+         require(amount > 0, "Transfer amount must be greater than zero");
+         if(useWhiteListSwith){

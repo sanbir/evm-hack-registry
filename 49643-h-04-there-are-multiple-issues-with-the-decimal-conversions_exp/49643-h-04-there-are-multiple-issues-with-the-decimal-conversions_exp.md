@@ -83,6 +83,58 @@ The caller receives `1e18` raw USDC, which is 1e12 USDC, for a share that repres
 
 Scale `withdrawAmount` from 18 decimals to the token's decimals before `_undeploy`, `_withdraw`, and the debt and swap helpers listed in H-04. The team's mitigation aligns the vault decimals with the underlying token so the conversion is not required on every path.
 
+## Fix
+
+**Scale the 18-decimal withdraw amount down to USDC's decimals before paying it out.** `_undeploy`
+divides `withdrawAmount` by `10 ** (18 - usdc.decimals())` before the transfer and returns that
+raw amount. The books (`totalAssets`, `totalSupply`) stay in 18 decimals; the storage layout and
+the interface are unchanged.
+
+```diff
+     function _undeploy(uint256 amount) internal returns (uint256) {
+-        // @> VULN: withdrawAmount is 18-decimal and _undeploy spends it as raw USDC (6 decimals)
++        amount = amount / 10 ** (18 - usdc.decimals()); // FIX: 18-decimal withdrawAmount -> raw USDC units
+         require(usdc.transfer(msg.sender, amount), "pull");
+         return amount;
+     }
+```
+
+**Why it stops the exploit.** `redeem(1 ether)` still computes `withdrawAmount = 1 ether` and
+retires one 18-decimal token from `totalAssets`. The payment is now `1 ether / 1e12 = 1e6` raw
+units, 1 USDC, instead of `1e18`. The run's check that it got `1 ether` (`require(got == 1 ether)`)
+reverts with `got`, the whole run is rolled back, the exploit holds 0 USDC and the strategy keeps
+its `1000 ether` of raw units. The same redeem made directly by the share holder pays `1e6` and
+leaves `1000 ether - 1e6` in the strategy.
+
+**Provenance.** H-04 point 2 says the withdraw path receives an 18-decimal amount and must convert
+it to the token's decimals before withdrawing; the patch adds that conversion at the one place this
+model pays out, with the factor taken from `usdc.decimals()`. BakerFi's shipped mitigation
+([baker-fi/bakerfi-contracts PR 24](https://github.com/baker-fi/bakerfi-contracts/pull/24)) took
+the report's broader recommendation instead: it removed the `SYSTEM_DECIMALS` (18) normalization
+from the strategy's position, so `totalAssets()` is in the token's native decimals, and made the
+vault's `decimals()` follow the asset. In this model `totalAssets` is seeded directly as an
+18-decimal number, so PR 24's native-decimal books have no one-line equivalent here; scaling on
+the way out removes the same mismatch where the money moves.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol](patch/src/test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol);
+[test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions_patch.sol](test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_redeems_1e12_times_the_fair_usdc` (control, original code) | PASS: 1 share pays `1e18` raw, fair `1e6`; strategy left with `999 ether` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `got`; exploit holds 0 USDC, strategy keeps `1000 ether` raw; a direct `redeem(1 ether)` pays `1e6` |
+| `test_patched_redeemPaysTokenDecimals` (functionality) | PASS: 1000 shares backed by 1500 USDC; 10 shares pay `15e6`, the other 990 pay `1485e6`, strategy emptied exactly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed strategy. "Go to the fix" stops on the line in `_undeploy` that scales
+the amount to 6 decimals.
+
 ## How to reproduce
 
 ```bash

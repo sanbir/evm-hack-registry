@@ -1,0 +1,20 @@
+--- a/ACOWriter.sol
++++ b/ACOWriter.sol
+@@ -9,7 +9,7 @@
+  * @dev Contract to write ACO tokens. Minting them and then selling through the 0x protocol.
+  */
+ contract ACOWriter {
+-    
++    address constant internal ZRX_EXCHANGE = 0x61935CbDd02287B511119DDb11Aeb42F1593b7Ef; // 0x Exchange v3, the exchange behind erc20proxy
+     /**
+      * @dev The WETH address.
+      */
+@@ -111,7 +111,7 @@
+     {
+         require(msg.value > 0,  "ACOWriter::write: Invalid msg value");
+         require(collateralAmount > 0,  "ACOWriter::write: Invalid collateral amount");
+-        
++        require(exchangeAddress == ZRX_EXCHANGE, "ACOWriter::write: Invalid exchange");
+         address _collateral = IACOToken(acoToken).collateral();
+         if (_isEther(_collateral)) {
+             IACOToken(acoToken).mintToPayable{value: collateralAmount}(msg.sender);

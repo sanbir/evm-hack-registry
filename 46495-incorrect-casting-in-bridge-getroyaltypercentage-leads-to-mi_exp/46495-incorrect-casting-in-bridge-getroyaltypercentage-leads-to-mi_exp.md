@@ -73,6 +73,58 @@ The creator is paid 0.001 ether on a 1 ether sale. The royalty they set is 0.01 
 
 Convert the probe result back into basis points: `royaltyAmount * 10000 / probePrice`. Apply that percentage to the real sale price.
 
+## Fix
+
+**Convert the probe royalty back into basis points before applying it.** `_getRoyaltyPercentage`
+still probes `royaltyInfo(0, PROBE)`, but it now returns `royaltyAmount * 10_000 / PROBE`, the
+royalty as basis points of the probe price, instead of the raw amount. Nothing else changes: same
+probe price, same token ID 0, same storage and interface.
+
+```diff
+     function _getRoyaltyPercentage(RoyaltyNft nft) internal view returns (uint256) {
+         (, uint256 royaltyAmount) = nft.royaltyInfo(0, PROBE);
+-        // @> VULN: the absolute royalty for the probe price is returned as the percentage.
+-        return royaltyAmount;
++        // FIX: convert the royalty for the probe price back into basis points (10_000 = 100%).
++        return royaltyAmount * 10_000 / PROBE;
+     }
+```
+
+**Why it stops the exploit.** The underpayment comes from applying the probe amount (10) as if it
+were basis points. With the fix, 10 becomes `10 * 10000 / 1000 = 100` bps, so `executeSale` pays
+the creator `1 ether * 100 / 10000 = 1e16` (0.01 ether), the same figure `royaltyInfo` gives for a
+1 ether sale, and the seller gets 0.99 ether instead of 0.999 ether. The PoC's run requires the
+creator to have received only `1e15`, so it reverts with `callback paid 0.001 ether` and the sale
+is rolled back.
+
+**Provenance.** Cantina's recommendation (finding 3.2.1 of the
+[report](https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf)) is to make
+`_getRoyaltyPercentage` return the real royalty percentage for the sale price it passes to
+`royaltyInfo`. Sweep n' Flip fixed it in snf-bridge-contracts-v1 PR 12, which is not public; Cantina
+verified the fix and noted that it still probes token ID 0, which can revert for collections whose
+IDs start at 1. The patch implements the recommendation and keeps the probe as it is. The scale is
+written as the literal `10_000` (equal to `BPS`) so the Playground can attribute the conversion to
+its own line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol](patch/src/test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol);
+[test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi_patch.sol](test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_probe_amount_is_paid_as_a_percentage` (control, original code) | PASS: creator got 1e15, fair 1e16, seller kept 9e15 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `callback paid 0.001 ether`; the same 1 ether sale then pays the creator 1e16 and the seller 0.99 ether |
+| `test_patched_royaltyMatchesSalePrice` (functionality) | PASS: sales of 1, 3 and 250 ether each pay the creator exactly `royaltyInfo` for the real price (2.54 ether in total) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bridge. "Go to the fix" stops on the line that turns the probe amount
+into 100 basis points.
+
 ## How to reproduce
 
 ```bash

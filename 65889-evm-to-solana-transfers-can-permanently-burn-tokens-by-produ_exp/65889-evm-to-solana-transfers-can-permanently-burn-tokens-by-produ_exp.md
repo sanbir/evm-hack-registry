@@ -89,6 +89,60 @@ The user loses `type(uint64).max + 1` DS tokens. Solana mints nothing, and the s
 
 Before publishing or burning, reject `_value` above `type(uint64).max` when the destination is Solana. Securitize acknowledged that cap. The same rule applies to attribute widths and to the 1024-byte payload limit; this run demonstrates the value-overflow path from the report.
 
+## Fix
+
+**Cap Solana-bound bridge amounts at type(uint64).max before publishing and burning.**
+`_bridgeDSTokensInternal` gets one `require`: when the target is Wormhole chain 1 (Solana),
+`_value` must fit in a `u64`. The check runs before the payload is encoded, before
+`publishMessage` and before `burn`. Storage layout, the external interface and the other chains'
+path are unchanged.
+
+```diff
+         investorId = detail.investorId;
++        require(_targetChain != 1 || _value <= type(uint64).max, "value exceeds Solana u64"); // FIX: Wormhole chain 1 = Solana
+         bytes memory encoded = _encodePayload(
+             _targetChain, _value, bytes32(uint256(uint160(msg.sender))), _destinationAddress, detail
+         );
+         uint64 sequence = wormholeCore.publishMessage(0, encoded, 1);
+         require(sequence == 1, "published");
+-        dsToken.burn(msg.sender, _value, BRIDGE_REASON); // @> VULN: burn runs even when Solana cannot decode _value
+-        // FIX: if (_targetChain == SOLANA && _value > type(uint64).max) revert();
++        dsToken.burn(msg.sender, _value, BRIDGE_REASON); // only reached once the u64 cap above has passed
+     }
+```
+
+**Why it stops the exploit.** The attack bridges `type(uint64).max + 1` to chain 1, a value
+Solana's `u64::try_from` rejects. With the cap the bridge call reverts with
+`value exceeds Solana u64` before anything is published or burned. The user keeps all
+18446744073709551616 DS, the burn sink holds 0 and no Wormhole message exists. Amounts up to and
+including `type(uint64).max` still bridge and mint.
+
+**Provenance.** This is Cyfrin's recommendation 1, which Securitize acknowledged: cap the value
+to `type(uint64).max` on the EVM bridge when the destination is Solana, before the burn
+([Cyfrin report](https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2026-04-30-cyfrin-securitize-solana-bridge-v2.1.pdf)).
+No fix commit is public, so the code is ours. Securitize also committed to a 1024-byte payload cap
+(recommendation 3) and declined separate attribute-width checks (recommendation 2). Those cover
+other inputs than this PoC's value overflow and are not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol](patch/src/test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol);
+[test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ_patch.sol](test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_u64_overflow_burns_with_no_solana_mint` (control, original code) | PASS: 18446744073709551616 DS burned, Solana rejects the payload, 0 minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `value exceeds Solana u64`; user keeps 18446744073709551616 DS, 0 burned, no message published |
+| `test_patched_smallTransferStillBridges` (functionality) | PASS: 1000 DS burned on EVM and 1000 minted on Solana |
+| `test_patched_u64MaxStillBridges` (boundary) | PASS: exactly `type(uint64).max` is burned and minted in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bridge. "Go to the fix" stops on the `require` that now reverts.
+
 ## How to reproduce
 
 ```bash

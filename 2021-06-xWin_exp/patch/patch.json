@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the caller's slippage tolerance at 3% in the fund's swaps",
+  "summary": "`_swapBNBToTokens` and `_swapTokenToBNB` in the `xWinFarm` fund now `require(priceImpactTolerance <= 300)` before they compute the swap's minimum output. A caller can no longer pass `10000` to make `minOut = 0`, so a deposit that would sink half its BNB into a pool far too thin to price it reverts instead of being booked at its full claimed amount.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://peckshield.medium.com/xwin-finance-incident-root-cause-analysis-71d0820e6bc1",
+    "note": "PeckShield's analysis (cited by the PoC) names the cause as an invalid slippage control, exploited with a flash loan to obtain extra XWIN rewards. xWin's response was operational: it paused vault deposits and withdrawals, ended the referral program and other rewards, and compensated stakers; no fixed redeploy of this fund was found. The code fix is ours: it bounds the caller-supplied tolerance in both swap helpers of the fund (3%, the bound the write-up's Remediation suggests). No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8f52e0c41164169818c1fb04b263fdc7c1e56088",
+      "chainId": 56,
+      "contractName": "xWinFarm",
+      "files": [
+        "xWinFarmVaultSingleFile.sol"
+      ]
+    }
+  ],
+  "test": "test/xWin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "priceImpactTolerance too high",
+    "label": "Reverts with priceImpactTolerance too high: the flash loan is unwound, no XWIN reward is booked or paid, no BNB profit"
+  },
+  "fix": {
+    "contract": "0x8f52e0c41164169818c1fb04b263fdc7c1e56088",
+    "file": "xWinFarmVaultSingleFile.sol",
+    "line": 747,
+    "title": "Fix: the fund refuses a 100% slippage tolerance",
+    "text": "_swapBNBToTokens now requires priceImpactTolerance <= 300 (3%) before it sets the swap's minimum output. The attacker passes 10000, which on the original code made minOut = quote − quote = 0. The require fails on the attacker's very first deposit, so the transaction reverts: no deposit is credited, no referral reward is booked, and the flash loan is unwound."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same attack: flash-loan 76,000 BNB",
+      "text": "run() borrows 76,000 BNB from xWin's Bank exactly as in the vulnerable run. The Bank is not patched; the loan arrives and executeOperation() starts."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Deploy the referral account",
+      "text": "The exploit deploys SimpleAccount (account1), which will be named as referral on every 76,000-BNB deposit and later collects the referral reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Prime deposit with tolerance 10000",
+      "text": "account1.subscribe() calls xWinDefi.Subscribe with 11 wei and priceImpactTolerance = 10000, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x1bf7fe7568211ecff68b6bc7ccad31ecd8fe8092",
+      "file": "xWinDefi.sol",
+      "line": 1061,
+      "title": "xWinDefi hands the deposit to the fund",
+      "text": "xWinDefi has forwarded the 11 wei and now calls the fund's Subscribe with the caller's TradeParams, tolerance included. The reward and referral bookkeeping would only run after this call returns."
+    },
+    {
+      "contract": "0x8f52e0c41164169818c1fb04b263fdc7c1e56088",
+      "file": "xWinFarmVaultSingleFile.sol",
+      "line": 747,
+      "title": "Fix: tolerance above 3% is rejected",
+      "text": "_swapBNBToTokens checks priceImpactTolerance <= 300 before building the swap. 10000 fails, so the call reverts with priceImpactTolerance too high. The revert unwinds the deposit, the flash loan and the whole transaction: the 20-loop never runs and the 303,998.83 XWIN reward is never booked."
+    }
+  ]
+}

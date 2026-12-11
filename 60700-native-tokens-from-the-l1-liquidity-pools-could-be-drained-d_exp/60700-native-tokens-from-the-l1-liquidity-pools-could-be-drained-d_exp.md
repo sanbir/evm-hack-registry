@@ -82,6 +82,62 @@ The liquidity provider's **100 ETH** is transferred to the attacker, who paid **
 
 Use a compiler that reverts on overflow, or a checked add, so `ethAmount == msg.value` cannot be satisfied by a wrapped list of amounts.
 
+## Fix
+
+**Add the batch's native amounts with checked arithmetic.** `clientDepositL1Batch` sums the
+native amounts outside the `unchecked` block, so the addition reverts on overflow instead of
+wrapping. Nothing else changes: same storage layout, same interface, same settlement code.
+This is the behaviour of the fix Boba shipped
+([commit c6e85b4](https://github.com/bobanetwork/boba_legacy/commit/c6e85b4873ad6947ea52fe72c521aa2bc3aa0cac)).
+
+```diff
+         for (uint256 i; i < amounts.length; i++) {
+-            unchecked {
+-                // @> VULN: pre-0.8 addition wraps, so a 1-wei call credits the pool
+-                ethAmount += amounts[i];
+-            }
++            // FIX: checked addition, as Boba shipped (pragma >=0.8.0, SafeMath add):
++            // a list of amounts that wraps now reverts instead of matching msg.value
++            ethAmount += amounts[i];
+         }
++
+         acceptedValue = ethAmount;
+         require(ethAmount == msg.value, "value");
+```
+
+**Why it stops the exploit.** The attack needs the sum of `100 ETH` and `2^256 - 100 ETH + 2`
+to come out as `1`, so that it matches the 1 wei sent. With a checked add the second amount
+overflows and `clientDepositL1Batch` reverts with `Panic(0x11)`. The value check never runs and
+no credit is stored, so settlement has nothing to pay. The attacker's `run()` reverts, the pool
+keeps the LP's **100 ETH** and the attacker gets **0**. Honest batches, whose amounts add up to
+`msg.value` without overflowing, are unaffected.
+
+**Provenance.** Quantstamp recommended SafeMath and a `>=0.8.0` pragma. Boba's commit c6e85b4
+(BOB1-3) did both in `L1LiquidityPool` and `L1LiquidityPoolAltL1`: `pragma solidity >=0.8.0` and
+`ETHAmount = ETHAmount.add(token.amount)`. This PoC is compiled with 0.8.27 and models the
+pre-0.8 build with an `unchecked` block, so removing that block is the same fix here: the
+addition gets the overflow check that a 0.8 compiler (or `SafeMath.add`) gives the real contract.
+The blank line keeps the line numbers of the rest of the file unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol](patch/src/test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol);
+[test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d_patch.sol](test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrap_drains_the_pool` (control, original code) | PASS: 1 wei batch accepted, attacker receives 100 ETH, pool left with 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; pool keeps 100 ETH, attacker 0, LP deposit 100 ETH |
+| `test_patched_honestBatchDepositAndSettlement` (functionality) | PASS: a 1 + 2 ETH batch with 3 ETH is accepted and settlement pays 3 ETH; 2 ETH reverts with `value`; the LP's 100 ETH stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the checked addition of the second
+amount, which now reverts.
+
 ## Sources
 
 - [AuditVault finding 60700](https://github.com/Auditware/AuditVault/blob/main/findings/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.md)

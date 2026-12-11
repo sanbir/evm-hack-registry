@@ -1,0 +1,11 @@
+--- a/test/49608-h-01-loss-of-user-funds-in-virtualtokens-cashin-function-due.sol
++++ b/test/49608-h-01-loss-of-user-funds-in-virtualtokens-cashin-function-due.sol
+@@ -44,7 +44,7 @@
+         pulled = amount;
+         asset.transferFrom(msg.sender, address(this), amount);
+         lastValue = msg.value;
+-        _mint(msg.sender, msg.value); // @> VULN: ERC20 cash-in mints msg.value, which is 0
++        _mint(msg.sender, amount); // FIX: mint the amount that was pulled, not msg.value
+     }
+ 
+     function _mint(address to, uint256 amount) internal {

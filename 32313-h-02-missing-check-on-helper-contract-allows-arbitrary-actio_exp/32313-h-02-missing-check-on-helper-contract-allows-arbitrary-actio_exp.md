@@ -66,6 +66,58 @@ Malicious marketHelper steals victim collateral via Magnetar approval
 
 - missing-modifier, direct-drain, access-roles
 
+## Fix
+
+**Check marketHelper against the Cluster whitelist before using it.** `exitPositionAndRemoveCollateral()`
+gets one more line: `marketHelper` must be whitelisted in the Cluster, exactly like the `bigBang`
+market it already checks. The check replaces the `// FIX:` placeholder comment, so no other line
+moves; the storage layout and the function's interface are unchanged.
+
+```diff
+         if (bigBang != address(0)) {
+             require(cluster.isWhitelisted(0, bigBang), "Magnetar_TargetNotWhitelisted(bigBang)");
+         }
+-        // FIX: require(cluster.isWhitelisted(0, marketHelper));
++        require(cluster.isWhitelisted(0, marketHelper), "Magnetar_TargetNotWhitelisted(marketHelper)"); // FIX
+```
+
+**Why it stops the exploit.** The attack depends on Magnetar trusting whatever `Module[]`/`bytes[]`
+payload the caller's helper returns, and BigBang then running it with Magnetar's approval from the
+victim. With the fix, the attacker's `MaliciousMarketHelper` is rejected before it is called: `run()`
+reverts with `Magnetar_TargetNotWhitelisted(marketHelper)`, the victim keeps all 500 collateral,
+the attacker receives none, and the victim's approval to Magnetar is untouched. Honest users who
+pass a whitelisted helper are unaffected.
+
+**Provenance.** This is the finding's recommended mitigation ("check the helper contract against a
+whitelist", [Code4rena issue #179](https://github.com/code-423n4/2024-02-tapioca-findings/issues/179)),
+which Tapioca confirmed. No fix commit is linked from the finding, and the tapioca-periph repository
+is no longer public, so the shipped code could not be checked. The check follows the pattern the
+finding quotes from Tapioca's own `MagnetarMintCommonModule`
+(`if (!cluster.isWhitelisted(0, marketHelper)) revert Magnetar_TargetNotWhitelisted(marketHelper);`),
+written as a `require` like the reduction's existing `bigBang` check. The reduction leaves out the
+real function's `_checkSender(data.user)`. That check is separate from this finding, and the patch
+does not add it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol](patch/src/test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.sol);
+[test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio_patch.sol](test/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_malicious_helper_steals_victim_collateral` (control, original code) | PASS: victim's 500 collateral moved to the attacker |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Magnetar_TargetNotWhitelisted(marketHelper)`; victim keeps 500, attacker 0, approval unchanged |
+| `test_patched_whitelistedHelperRemovesOwnCollateral` (functionality) | PASS: with a whitelisted honest helper a user removes 40 of their 100 collateral through Magnetar; the 40 approval is spent |
+| `test_patched_unwhitelistedHelperRejected` (functionality) | PASS: the same honest helper is rejected while it is not whitelisted; collateral untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new helper check in
+`exitPositionAndRemoveCollateral`, where the call reverts.
+
 ## Sources
 
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/32313-h-02-missing-check-on-helper-contract-allows-arbitrary-actio.md)

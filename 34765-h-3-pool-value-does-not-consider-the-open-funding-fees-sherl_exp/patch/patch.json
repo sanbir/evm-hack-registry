@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count the open funding fee in the pool value",
+  "summary": "`getPoolIntValue` now sums `amount + unsettledAmount + unPnl + openFundingFee`. The 1000 BASE of funding already owed to the pool is in the price before the position update, so the share price is 2e18, a 1000 BASE deposit mints the fair 500 shares, and realizing the funding no longer makes the value jump.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/33",
+    "note": "Sherlock H-3 (mstpr-brainbot) recommends adding the market's net funding fee to the pool value. ELFI disputed the finding and labelled it Won't Fix; no fix PR is linked, so there is no shipped fix to adopt. The patch adds the PoC's openFundingFee term (the modelled net open funding) to the sum in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol",
+      "patched": "patch/src/test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol"
+    }
+  ],
+  "test": "test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quoted price",
+    "label": "Reverts with quoted price: the share price already includes the 1000 BASE of open funding (2e18), so nothing is deposited and the existing LP keeps its funding"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 81,
+    "title": "Fix: the open funding is part of the pool value",
+    "text": "getPoolIntValue now adds openFundingFee to amount + unsettledAmount + unPnl. The pool's 1000 BASE of cash and the 1000 BASE of funding it is owed give a value of 2000 BASE, so the share price on 1000 shares is 2e18, not 1e18. There is no low quote to deposit against."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same run: read the share price before the position update",
+      "text": "run() starts as before. The pool holds 1000 BASE, is owed 1000 BASE of open funding, and has 1000 shares outstanding."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Fix: openFundingFee is in the sum",
+      "text": "The value is 1000 + 0 + 0 + 1000 = 2000 BASE. The funding the pool is owed counts now, not only after realizeFunding() copies it into unsettledAmount."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "The quoted price is the fair 2e18",
+      "text": "sharePrice = 2000 BASE * 1e18 / 1000 shares = 2e18. In the vulnerable run this was 1e18.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The cheap quote never appears",
+      "text": "The run needs the low 1e18 price to deposit against. It got 2e18, so require(quotedPrice == 1e18) reverts with quoted price. Nothing is deposited or withdrawn: the exploit keeps its 1000 BASE and the existing LP keeps the 1000 BASE of funding."
+    }
+  ]
+}

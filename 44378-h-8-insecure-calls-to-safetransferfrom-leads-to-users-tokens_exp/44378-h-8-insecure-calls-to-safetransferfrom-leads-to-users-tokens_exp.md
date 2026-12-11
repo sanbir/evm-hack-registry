@@ -54,6 +54,58 @@ sequenceDiagram
     Note over Att: attacker keeps victim's 100e18
 ```
 
+## Fix
+
+**Pull the order's tokens from the caller, not from the recipient.** `createOrder()` passes
+`msg.sender` to `procureTokens()` instead of the caller-chosen `recipient`. The recipient is still
+stored on the order and still receives the output and any refund; only the address the tokens are
+pulled from changes. No storage, interface or other function changes. This is the fix Oku shipped
+in its audit-fix PR ([gfx-labs/oku-custom-order-types#1](https://github.com/gfx-labs/oku-custom-order-types/pull/1)).
+
+```diff
+     ) external override returns (uint96 orderId) {
+         //procure tokens
+-        procureTokens(tokenIn, amountIn, recipient, permit, permitPayload);
++        procureTokens(tokenIn, amountIn, msg.sender, permit, permitPayload); // FIX: pull from the caller, not the recipient
+ 
+         //construct and store order
+         orderId = MASTER.generateOrderId(recipient);
+```
+
+**Why it stops the exploit.** The attack needs `createOrder()` to spend the victim's leftover
+allowance. With the fix, the attacker's `createOrder(…, recipient = victim, …)` makes OracleLess call
+`transferFrom(attacker, OracleLess, 100e18)`. The attacker's contract holds no VAL and never approved
+OracleLess, so the token reverts with an arithmetic underflow (`Panic(0x11)`) and the whole `run()` is
+rolled back: no order exists, nothing is filled, and the victim keeps its 100 VAL and its 100 VAL
+approval. `modifyOrder()` still pulls from `order.recipient`, which is safe because it already
+requires `msg.sender == order.recipient`.
+
+**Provenance.** The Sherlock finding (issue #789) recommends funding the order from `msg.sender`;
+Oku's PR #1 does exactly that in `OracleLess.createOrder` and also moves `Bracket` and `StopLimit` to
+pull from `msg.sender`. The patch takes only the one-line `OracleLess.createOrder` change, the code
+this PoC runs; the PR's other changes (order fee, pause, `nonReentrant`, `amountIn != 0`) address
+other findings and are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol](patch/src/test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol);
+[test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens_patch.sol](test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_steals_victim_tokens_via_recipient_transferFrom` (control, original code) | PASS: attacker ends with the victim's 100e18 VAL; the victim gets 2 wei of the worthless token |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; the victim keeps 100e18 VAL and its 100e18 allowance, the attacker gets 0, no order exists |
+| `test_patched_createAndFillOrderStillWorks` (orders still work) | PASS: the creator funds a 50e18 order for another recipient, whose own 70e18 (max-approved) stays untouched; the fill pays the recipient 50e18 tokenOut |
+| `test_patched_cancelRefundsRecipient` (cancel still works) | PASS: a 10e18 order is escrowed and refunded in full on cancel |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OracleLess`. "Go to the fix" stops in `createOrder()` where the tokens
+are now pulled from the caller, just before the token call that reverts.
+
 ## Reproduce
 
 ```bash

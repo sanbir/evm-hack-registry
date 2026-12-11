@@ -89,6 +89,74 @@ Theft of distributor quote balances; can brick further claims for honest stakers
 
 ---
 
+## Fix
+
+**Reject reward donations in any quote token other than the pool's registered one.** Right
+after `addRewards` resolves the reward pool (and the token order), it now checks that the quote
+side of the call is the pool's registered `quoteAsset`. The launch side is already pinned by
+the pool lookup, so both sides of a donation are now validated. Two comments that described the
+bug are reworded in place; no line moves, and the storage layout and interface are unchanged.
+
+```diff
+         if (token0 != launchAsset) {
+             (launchAsset_, quoteAsset_, launchAssetAmount, quoteAssetAmount) = (token1, token0, amount1, amount0);
+         }
+-
++        if (quoteAsset_ != quoteAsset) revert("InvalidQuoteAsset"); // FIX: only the registered quote
+         if (totalShares == 0) revert("NoSharesToIncentivize");
+ 
+         if (launchAssetAmount > 0) {
+             // not used in this PoC
+             launchAssetAmount;
+         }
+ 
+         if (quoteAssetAmount > 0) {
+-            // @> VULN: no validation that quoteAsset_ == registered quoteAsset
++            // quoteAsset_ is the registered quoteAsset here (checked after the pool lookup)
+             pendingQuoteRewards += quoteAssetAmount;
+             totalPending[quoteAsset_] += quoteAssetAmount;
+-            // pulls from msg.sender on the PROVIDED quoteAsset_ (may be a fake token)
++            // pulls from msg.sender on the PROVIDED quoteAsset_ (only the registered quote reaches here)
+             require(MockERC20(quoteAsset_).transferFrom(msg.sender, address(this), uint256(quoteAssetAmount)), "tf");
+-            // FIX: require(quoteAsset_ == quoteAsset, "bad quote");
++            // (the FIX check above runs before any reward accounting)
+         }
+```
+
+**Why it stops the exploit.** The attack needs `addRewards(launch, FakeQuote, 0, 10_000e18)` to
+raise `pendingQuoteRewards` without any real USDC coming in. With the fix that call reverts with
+`InvalidQuoteAsset` before any accounting, so the reward index is never inflated and the claim
+has nothing to pay. In the PoC the whole `run()` reverts: the attacker gets 0 USDC instead of
+5,000. Putting the fake token on the `token0` side does not help either; after the order swap it
+is still the quote side and is rejected the same way. Donations in the real quote token work as
+before, in either token order.
+
+**Provenance.** The Code4rena report's recommended mitigation is to validate both the launch
+asset and the quote asset in `addRewards`. The report shows no sponsor fix commit or mitigation
+review for this finding, so the patch implements that recommendation: the quote-side check is
+the missing half, against the pool's registered quote (`rs.quoteAsset` in GTE's code).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol](patch/src/test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol);
+[test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can_patch.sol](test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the attacker claims 5,000 real USDC (`stolen` = 5e21) after donating only the fake token |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidQuoteAsset`; nothing stolen, no rewards booked; replayed step by step with 10,000 USDC in the pool, the fake donation is rejected in both token orders, the attacker's claim pays 0 and the distributor keeps all 10,000 |
+| `test_patched_realQuoteRewardsStillDistributed` (functionality) | PASS: two 4,000 USDC donations (both token orders) are pulled and paid pro rata, 2,000 to a 100-share staker and 6,000 to a 300-share staker |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Distributor. "Go to the fix" stops on the new quote-token check in
+`addRewards`, where the fake-token donation now reverts.
+
+---
+
 ## Sources
 
 - AuditVault: https://github.com/Auditware/AuditVault/blob/main/findings/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.md

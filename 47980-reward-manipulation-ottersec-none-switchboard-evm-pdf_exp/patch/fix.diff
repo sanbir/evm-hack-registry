@@ -1,0 +1,14 @@
+--- a/test/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf.sol
++++ b/test/47980-reward-manipulation-ottersec-none-switchboard-evm-pdf.sol
+@@ -40,8 +40,10 @@
+         require(verified[verifierId], "verifier");
+         verifierId;
+         failed[enclaveId] = true;
++        if (queueReward > enclaveBalance[enclaveId]) revert("reward exceeds enclave balance"); // FIX: no payout the enclave did not fund
+         if (queueReward > 0) {
+-            payable(msg.sender).transfer(queueReward); // @> VULN: pays the mutable queue reward even when it exceeds the enclave balance
++            enclaveBalance[enclaveId] -= queueReward; // FIX: the reward comes out of the enclave's own balance
++            payable(msg.sender).transfer(queueReward);
+         }
+     }
+ }

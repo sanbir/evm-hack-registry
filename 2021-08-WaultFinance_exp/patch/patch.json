@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Deliver minted WUSD and redeemed USDT/WEX one block later",
+  "summary": "`stake()` no longer mints WUSD on the spot: it records a claim that `claimWusd()` pays out from the next block, and an address with an open claim cannot stake again. `redeem()` likewise burns the WUSD and records a claim that `claimUsdt()` pays out from the next block. The stake-pump-sell loop has to finish inside one flash-loan transaction, so it can no longer close.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/WaultFinance/WUSD/commit/91c541c2f1c0ac781ddcfb2be6a62555a5e1e8d1",
+    "note": "Wault's recap (https://waultfinance.medium.com/wusd-incident-recap-and-solution-1751a042e170) announced a 1-block mint timelock and a 1-block redeem timelock to stop flash-loan attacks, plus a minting fee and selling WEX on redeem. Commit 91c541c ('security fixes and sell wex on redeem') in WaultFinance/WUSD implements them. This patch adopts that commit's mint and redeem timelocks verbatim (the claim mappings, claimWusd(), claimUsdt() and its `totalSupply() + amount` denominator). It leaves out the parts that are not this bug's fix or cannot be etched: the fee/treasury permille initializer changes (initializers do not run on an etched runtime; the live values come from storage) and sell-WEX-on-redeem, which inserts a new swapPathReverse variable in the middle of the layout and sets it in the constructor."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa79fe386b88fbee6e492eeb76ec48517d1ec759a",
+      "chainId": 56,
+      "contractName": "WUSDMaster",
+      "files": ["WUSDMaster.sol"]
+    }
+  ],
+  "test": "test/WaultFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "you have to claim first",
+    "label": "Reverts with 'you have to claim first' on the second stake(): no BUSD profit, WUSDMaster keeps its WEX and USDT"
+  },
+  "fix": {
+    "contract": "0xa79fe386b88fbee6e492eeb76ec48517d1ec759a",
+    "file": "WUSDMaster.sol",
+    "line": 703,
+    "occurrence": 2,
+    "title": "Fix: a second stake in the same transaction reverts",
+    "text": "The first stake() only recorded a WUSD claim for the next block. The attacker's second stake() finds that claim still open and reverts with 'you have to claim first'. The attack needs 68 stakes in one transaction, and the WUSD they mint, to repay the WUSD flash loan; neither is possible now, so the whole transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: flash-borrow nearly all WUSD",
+      "text": "run() borrows ~16.84M WUSD from the WUSD/BUSD pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Redeem the borrowed WUSD",
+      "text": "waultSwapCall redeems all 16.84M WUSD, as before."
+    },
+    {
+      "contract": "0xa79fe386b88fbee6e492eeb76ec48517d1ec759a",
+      "file": "WUSDMaster.sol",
+      "line": 744,
+      "title": "Redeem only records a claim",
+      "text": "The patched redeem() burns the WUSD and records a USDT/WEX claim that claimUsdt() can pay from the next block. In this transaction the attacker receives no USDT and no WEX."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Inner flash and the early WEX buy",
+      "text": "pancakeCall borrows 40M USDT and buys WEX with 23M of it, before the planned pump. This step is unchanged."
+    },
+    {
+      "contract": "0xa79fe386b88fbee6e492eeb76ec48517d1ec759a",
+      "file": "WUSDMaster.sol",
+      "line": 722,
+      "title": "The first stake mints nothing",
+      "text": "stake(250,000) still buys WEX with 10% of the USDT, but instead of minting WUSD it records a claim for the next block. The attacker gets no WUSD to recycle."
+    },
+    {
+      "contract": "0xa79fe386b88fbee6e492eeb76ec48517d1ec759a",
+      "file": "WUSDMaster.sol",
+      "line": 703,
+      "occurrence": 2,
+      "title": "Fix: the second stake reverts",
+      "text": "The second stake() sees the open claim and reverts with 'you have to claim first'. The revert unwinds both flash loans and every swap: no BUSD for the attacker, and WUSDMaster keeps its WEX and USDT."
+    }
+  ]
+}

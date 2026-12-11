@@ -1,0 +1,13 @@
+--- a/test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol
++++ b/test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol
+@@ -158,8 +158,8 @@
+         }
+ 
+         uint256 depositAmount = stockInfo.points.mulDiv(
+-            preOfferInfo.points,
+-            preOfferInfo.amount, // @> VULN: numerator/denominator swapped — should be (preOfferInfo.amount, preOfferInfo.points)
++            preOfferInfo.amount,
++            preOfferInfo.points, // FIX: taker's points * offer amount / offer points (the createTaker formula)
+             MathLib.Rounding.Floor
+         );
+         // FIX: stockInfo.points.mulDiv(preOfferInfo.amount, preOfferInfo.points, Math.Rounding.Floor);

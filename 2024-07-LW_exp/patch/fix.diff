@@ -1,0 +1,19 @@
+--- a/contracts/LW.sol
++++ b/contracts/LW.sol
+@@ -242,6 +242,7 @@
+         address recipient,
+         uint256 amount
+     ) public override returns (bool) {
++        require(_allowances[sender][msg.sender] >= amount, "allowanceNotEnough");
+         _transfer(sender, recipient, amount);
+         if (_allowances[sender][msg.sender] != MAX) {
+             _allowances[sender][msg.sender] =
+@@ -371,7 +372,7 @@
+     // 内部swap
+     function _internalSwap(uint swapAmount, address account) private {
+         // 完成转账
+-        _balances[address(this)] -= swapAmount;
++        // fee already debited from the sender in _tokenTransfer
+         _balances[_mainPair] += swapAmount;
+ 
+         // 内部兑换计算

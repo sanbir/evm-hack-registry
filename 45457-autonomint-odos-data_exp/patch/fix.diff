@@ -1,0 +1,11 @@
+--- a/test/45457-autonomint-odos-data.sol
++++ b/test/45457-autonomint-odos-data.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 45457: Autonomint odos data manipulation. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public output; function execute(uint256 assembledAmount) external { output = assembledAmount; }
++    uint256 public output; mapping(address => uint256) public positionAmountToSwap; constructor() { positionAmountToSwap[msg.sender] = 0.05 ether; } function execute(uint256 assembledAmount) external { require(assembledAmount == positionAmountToSwap[msg.sender], "execute: payload not built for this position"); output = assembledAmount; }
+ }
+ 
+ contract Exploit {

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the L2-minted xezETH amount with each sweep and lock exactly that much ezETH on L1",
+  "summary": "`xRenzoDeposit` now records the xezETH it mints and sends that total in the sweep's xcall data; `xRenzoBridge.xReceive` mints exactly that amount of ezETH (via `depositETHForEzETH`) instead of re-pricing the bridged ETH at the current L1 valuation. The lockbox then holds one ezETH for every xezETH in circulation, whatever the price did in between.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-04-renzo",
+    "note": "Code4rena 2024-04-renzo H-06 recommends tracking the xezETH minted by xRenzoDeposit.deposit() and minting the equivalent ezETH in xRenzoBridge.xReceive() by passing the amount in the xcall data. Renzo acknowledged the finding and shipped no code fix (H-06 is listed as out of scope of the 2024-06 mitigation review). The patch implements the recommendation: an appended L2 counter, a two-word xcall payload, and a RestakeManager entry point that mints a given ezETH amount (added to the PoC's RestakeManagerStub). In production that entry point must be bridge-only and xReceive must accept the amount only from the registered xRenzoDeposit over Connext's authenticated path; the PoC's stub and mock messenger model neither. The patched file's 12 relative `../src/selected` imports are rewritten to `../../../src/selected` so it compiles from patch/src/test/ (same source units)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33493-h-06-the-amount-of-xezeth-in-circulation-will-not-represent.sol",
+      "patched": "patch/src/test/33493-h-06-the-amount-of-xezeth-in-circulation-will-not-represent.sol"
+    }
+  ],
+  "test": "test/33493-h-06-the-amount-of-xezeth-in-circulation-will-not-represent_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no harm",
+    "label": "Reverts with \"no harm\": the lockbox holds 0.999000250000000000 ezETH for the 0.999000250000000000 xezETH minted on L2, so no xezETH is stranded"
+  },
+  "fix": {
+    "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+    "line": 744,
+    "title": "Fix: L1 mints exactly the ezETH the L2 already issued xezETH for",
+    "text": "xReceive passes the L2-minted amount (0.999000250000000000) to the RestakeManager, which mints that much ezETH for the bridged 0.9995 ETH. Before the fix it re-priced the ETH at the risen 2.0 valuation and minted only 0.499749999999999921 ezETH."
+  },
+  "story": [
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 294,
+      "title": "L2 mints xezETH at the OLD valuation (unchanged)",
+      "text": "xRenzoDeposit.deposit() still mints 0.999000250000000000 xezETH for 1 ETH at the L2 price of 1.0, while the L1 valuation is already 2.0."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 296,
+      "title": "The L2 records what it minted",
+      "text": "The new `xezETHMintedSinceSweep` counter adds the 0.999000250000000000 xezETH just minted."
+    },
+    {
+      "contract": "0x8f7a45ebde059392e46a46dcc14ab24681a961ea",
+      "line": 462,
+      "title": "The sweep sends the amount to L1",
+      "text": "sweep() encodes the collateral balance and the minted total into the xcall data, then resets the counter for the next batch."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 741,
+      "title": "xReceive reads the L2-minted amount",
+      "text": "The bridge decodes 0.999000250000000000 from the message instead of ignoring the payload."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 744,
+      "title": "Fix: ezETH minted 1:1 with the L2 xezETH",
+      "text": "The RestakeManager mints exactly 0.999000250000000000 ezETH for the bridged ETH, not the 0.4997 ezETH the 2.0 valuation would give."
+    },
+    {
+      "contract": "0x15452ec016c4dc8c549e7fe6ff4b26324ea8b7a4",
+      "line": 762,
+      "title": "Lock + burn now match the L2 supply",
+      "text": "The full 0.999000250000000000 ezETH is locked and the matching xezETH minted and burned, so backing equals circulating xezETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 1601,
+      "title": "Nothing stranded: the PoC's check reverts",
+      "text": "The exploit redeems all 0.999000250000000000 xezETH 1:1; its stranded balance is 0, so `require(stranded > 0, \"no harm\")` reverts."
+    }
+  ]
+}

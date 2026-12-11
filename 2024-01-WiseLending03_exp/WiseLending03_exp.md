@@ -453,6 +453,142 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap the lending share price at its maximum possible interest growth.** After every pool
+action, `_compareSharePrice()` now also reverts with `SharePriceIncreasedTooMuch()` when the
+lending share price exceeds `_getCurrentSharePriceMax()`: 1.0 plus 10 per year since the pool's
+`initialTimeStamp`. That needs a new `initialTimeStamp` field appended to `TimestampsPoolEntry`
+(set by `createPool()`), a `RESTRICTION_FACTOR` constant and the new error. Nothing else changes:
+no existing storage slot moves and no external function is added or removed (the public
+`timestampsPoolData` getter just returns the extra field). This is the fix
+Wise Lending shipped after the exploit
+([commit b17ccd1](https://github.com/wise-foundation/lending-audit/commit/b17ccd1e3f7e2215615d6f9c196a43ae2b6b0c55)),
+remediation item 5 above.
+
+```diff
+         if (lendSharePriceAfter < _lendSharePriceBefore) {
+             revert SharePriceDecreased();
+         }
+ 
++        uint256 currentSharePriceMax = _getCurrentSharePriceMax(
++            _poolToken
++        );
++
++        if (lendSharePriceAfter > currentSharePriceMax) {
++            revert SharePriceIncreasedTooMuch();
++        }
++
+         if (borrowSharePriceAfter > _borrowSharePriceBefore) {
+             revert SharePriceIncreased();
+         }
++    }
++
++    /**
++    * @dev Since pool inception share price
++    * increase for both lending and borrow shares
++    * is capped at 500% apr max in between a transaction.
++    */
++    function _getCurrentSharePriceMax(
++        address _poolToken
++    )
++        private
++        view
++        returns (uint256)
++    {
++        uint256 timeDifference = block.timestamp
++            - timestampsPoolData[_poolToken].initialTimeStamp;
++
++        return timeDifference
++            * RESTRICTION_FACTOR
++            + PRECISION_FACTOR_E18;
+     }
+```
+
+```diff
+ // contracts/WiseLendingDeclaration.sol
+ error SharePriceIncreased();
++error SharePriceIncreasedTooMuch();
+ ...
+     struct TimestampsPoolEntry {
+         uint256 timeStamp;
+         uint256 timeStampScaling;
++        uint256 initialTimeStamp;
+     }
+ ...
++    // APR RESTRICTIONS
++    uint256 internal constant RESTRICTION_FACTOR = 10
++        * PRECISION_FACTOR_E36
++        / PRECISION_FACTOR_YEAR;
+
+ // contracts/PoolManager.sol (createPool)
+         timestampsPoolData[_params.poolToken] = TimestampsPoolEntry({
+             timeStamp: block.timestamp,
+-            timeStampScaling: block.timestamp
++            timeStampScaling: block.timestamp,
++            initialTimeStamp: block.timestamp
+         });
+```
+
+**Why it stops the exploit.** The rounding asymmetry itself is still there, but its only use is
+to push one share's price far beyond anything interest could produce. The cap lets a share
+price grow by at most 10 per year since the pool started, so the pool is stopped long before it
+reaches the 36e18 underlying per share the attack needs. In the same attack transaction, the pool drops to 2 underlying for
+1 share and the donation loop takes it 4 → 10 → 28 → 82 → 244. In the 6th loop the deposit
+brings it to 731 for 2 shares, and the 1-wei withdraw would leave 730 for 1 share. That is
+above the cap of 543.17, so the call reverts with `SharePriceIncreasedTooMuch()` and the
+whole transaction rolls back. The helper borrows and the final cash-out never run. WiseLending
+keeps its 92.01 WETH and 104.07 wstETH, and the attacker keeps only its 520.54 PendleLPT seed.
+
+**Provenance.** Wise Lending's post-exploit commit
+[b17ccd1](https://github.com/wise-foundation/lending-audit/commit/b17ccd1e3f7e2215615d6f9c196a43ae2b6b0c55)
+(29 Jan 2024) added `initialTimeStamp`, `RESTRICTION_FACTOR`, `_getCurrentSharePriceMax()` and
+the `SharePriceIncreasedTooMuch` checks. The same code is in the
+[Code4rena 2024-02 Wise Lending scope](https://github.com/code-423n4/2024-02-wise-lending/blob/main/contracts/WiseLending.sol).
+The lending-share cap is adopted verbatim. The commit's matching borrow-share cap
+(`_borrowSharePriceBefore > currentSharePriceMax`) and its unrelated refactors are left out.
+Two things differ in this setting:
+- **Existing pools have no inception time.** Pools created before the fix, like this LPT pool,
+  read `initialTimeStamp` = 0, so in the etched run the cap counts from 1970: 543.17 underlying
+  per share at the fork block. That is still about 1e17 times below the price the attack needs.
+- **The ghost shares are not part of this patch.** The protocol later seeded new pools with
+  1e3 dead shares (`GHOST_AMOUNT`,
+  [commit 7482c9f](https://github.com/wise-foundation/lending-audit/commit/7482c9fd1a)), which
+  only applies to newly created pools.
+
+The upstream comment says "500% apr", but `RESTRICTION_FACTOR = 10` allows 10 per year; the
+code is kept as shipped. The patched runtime is 24,675 bytes, over the 24,576-byte deploy limit;
+`vm.etch` and the Playground do not enforce that limit. One correction to the numeric trace
+above: after each loop the pool holds 4, 10, 28, 82, 244 … (deposit minus the 1 wei
+withdrawn), not 7, 19, 55 … as its last column says; the deposit amounts in that table are correct.
+
+**Verified with Foundry.** The patched sources
+([WiseLending.sol](patch/src/contracts/WiseLending.sol),
+[WiseLendingDeclaration.sol](patch/src/contracts/WiseLendingDeclaration.sol),
+[PoolManager.sol](patch/src/contracts/PoolManager.sol)) are compiled with the on-chain contract's
+exact compiler settings (solc 0.8.23, 280 runs, shanghai), immutables carried over, and etched
+over the live `WiseLending` at the fork block
+([patch/runtime/](patch/runtime/0x37e49bf3749513a02fa535f0cbc383796e8107e4.hex)).
+[test/WiseLending03_patch.sol](test/WiseLending03_patch.sol) runs the PoC's attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-01-WiseLending03_exp --match-path test/WiseLending03_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker takes 73.498936 WETH and 93.787705 wstETH out of WiseLending |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SharePriceIncreasedTooMuch()`; WiseLending's WETH, wstETH, LPT and the LPT pool's totals unchanged; attacker has 0 WETH / 0 wstETH |
+| `test_patched_donationLoopStopsAtCap` (where the cap bites) | PASS: cap 543.17 per share; 5 loops complete (pool 244 for 1 share), the 6th 1-wei withdraw reverts |
+| `test_patched_depositWithdrawBorrowStillWork` (functionality) | PASS: a new user deposits 9.97 LPT, borrows 0.5 WETH against it and withdraws part of the collateral; share price stays 1.0000011 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `SharePriceIncreasedTooMuch()`
+revert in `_compareSharePrice()`, hit by the 6th loop's 1-wei withdraw.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

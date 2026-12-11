@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Release the managed surplus to the diamond before the self-swap",
+  "summary": "For managed collateral, `processSurplus` now calls `manager.release(address(this), collateralSurplus)` before it approves and self-calls `swapExactInput`. The diamond then holds the surplus that `_swap` pulls from `msg.sender`, so the transfer succeeds and the 8e6 strategy yield is processed instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-protocol/parallel-parallelizer/commit/2dfad6252bf84c3b1d66607f8f9969a164bb26ff",
+    "note": "Parallel fixed the finding in commit 2dfad62 by adding `if (collatInfo.isManaged > 0) LibManager.release(collateral, address(this), collateralSurplus, collatInfo.managerData.config);` to Surplus.processSurplus before the forceApprove and swapExactInput; Cyfrin verified it. This is also the report's Recommended Mitigation. The PoC's model has the manager as a MockManager with release(to, amount), so the patch calls manager.release(address(this), collateralSurplus) when isManaged, on the line where the vulnerable file already noted the fix. No other line, state variable or interface changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65528-surplusprocesssurplus-always-reverts-for-managed-collateral.sol",
+      "patched": "patch/src/test/65528-surplusprocesssurplus-always-reverts-for-managed-collateral.sol"
+    }
+  ],
+  "test": "test/65528-surplusprocesssurplus-always-reverts-for-managed-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "processSurplus should revert for managed collat",
+    "label": "Reverts with the PoC's own check: processSurplus succeeded, the 8e6 yield was processed instead of staying stuck on the manager"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 114,
+    "title": "Fix: the manager releases the surplus to the diamond",
+    "text": "processSurplus sees isManaged and calls manager.release(address(this), 8e6) before the self-swap. The diamond now holds the 8e6 surplus it is about to pull from itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Same run: mint with managed collateral",
+      "text": "100e6 is minted; the tokens go user → manager, so the diamond's balance is 0, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Strategy yield appears on the manager",
+      "text": "8e6 of yield lands on the manager; getCollateralSurplus reports 8e6."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "processSurplus is called",
+      "text": "The same call that always reverted on the vulnerable code."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 114,
+      "title": "Fix: surplus released to the diamond",
+      "text": "For managed collateral the manager first sends the 8e6 surplus to the diamond."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 130,
+      "title": "The self-swap pull now succeeds",
+      "text": "transferFrom(diamond, manager, 8e6) has the balance it needs: the surplus goes back to the manager and is booked by the swap. processSurplus returns 8e6."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "No DoS: the PoC's check fails",
+      "text": "The run requires processSurplus to have reverted. It succeeded, so require(processReverts, ...) reverts and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/src/LBPHashrate.sol
++++ b/src/LBPHashrate.sol
+@@ -709,7 +709,7 @@
+     ///      so repeated harvest calls in one tx (e.g. `_update` Step 2 harvesting
+     ///      both `from` and `to`) only tick once.
+     function _harvest(address user) internal {
+-        if (user == DEAD) return;
++        if (user == DEAD || user == address(pair)) return; // the AMM pair never receives mining rewards
+         _tickEmission();
+ 
+         uint256 hash = balanceOf(user);

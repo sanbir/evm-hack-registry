@@ -1,0 +1,42 @@
+--- a/test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol
++++ b/test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol
+@@ -105,8 +105,8 @@
+     }
+ 
+     /// @dev Minimal faithful reconstruction of the fee accrual in _calculateMarketState.
+-    ///      Fee is added to protocolFeeGrowth but is NOT excluded from the
+-    ///      baseTokenSupply value used by downstream operations (the root cause).
++    ///      Fee is added to protocolFeeGrowth and excluded from the
++    ///      baseTokenSupply value used by downstream operations.
+     function _calculateMarketState(uint256 marketId)
+         internal
+         view
+@@ -116,8 +116,8 @@
+         // Accrue fee based on baseTokenSupply.
+         protocolFees = (marketStateMem.baseTokenSupply * protocolFeeRate) / FEE_DENOM;
+         marketStateMem.protocolFeeGrowth += protocolFees;
+-        // ROOT CAUSE: accrued protocolFees is NOT excluded from baseTokenSupply here,
+-        //    so downstream operations use the fee-inclusive (full) baseTokenSupply.
++        // FIX: remove the accrued fee from baseTokenSupply for all calculations going forward.
++        marketStateMem.baseTokenSupply -= protocolFees;
+     }
+ 
+     /// @dev Faithful reconstruction of the redeem amount-out helper. `marketState`
+@@ -135,7 +135,7 @@
+         }
+     }
+ 
+-    /// @notice Redeem. On a full redeem with fees on, the state update underflows.
++    /// @notice Redeem. On a full redeem with fees on, amountOut excludes the accrued fee.
+     function redeem(RedeemParams memory redeemParams) external returns (uint256 amountOut) {
+         uint256 baseSupply = marketState[redeemParams.marketId].baseSupply;
+         (MarketState memory calculatedState, uint256 protocolFees) = _calculateMarketState(redeemParams.marketId);
+@@ -143,7 +143,7 @@
+         (amountOut,) = _computeAmountOut(calculatedState, redeemParams.aTokenAmountIn, redeemParams.zTokenAmountIn);
+ 
+         // Update market state (storage). VERBATIM state-update line from the finding:
+-        marketState[redeemParams.marketId].baseSupply = baseSupply - amountOut - protocolFees; // @> full redeem sets amountOut=baseTokenSupply(==baseSupply, fee never excluded); subtracting protocolFees>0 underflows -> full/last redeem reverts, base supply locked
++        marketState[redeemParams.marketId].baseSupply = baseSupply - amountOut - protocolFees; // full redeem: amountOut = baseSupply - protocolFees, so this is 0 (no underflow)
+         if (protocolFees > 0) marketState[redeemParams.marketId].protocolFeeGrowth += protocolFees;
+     }
+ }

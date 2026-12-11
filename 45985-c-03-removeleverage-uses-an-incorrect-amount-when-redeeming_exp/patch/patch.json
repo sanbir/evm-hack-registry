@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem the lending-pair shares the swap minted, not the leftover pods",
+  "summary": "After the self-lending swap, `_acquireBorrowTokenForRepayment` now redeems `pair.balanceOf(address(this))` and no longer writes `redeem`'s return value into `_podAmtRemaining`. All 990 shares the swap minted are burned for 990 borrow tokens, so the 990 debt is repaid and no shares are left on the manager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/peapodsfinance/contracts/blob/53ac7647c3b64fc8a757145de68ee677510009f5/contracts/lvf/LeverageManager.sol#L383-L387",
+    "note": "Pashov's C-03 recommendation is to redeem IERC20(lendingPair).balanceOf(address(this)) and drop the _podAmtRemaining assignment. Peapods shipped exactly that in the fixes-review commit 53ac764 listed in the report (LeverageManager._acquireBorrowTokenForRepayment). The same commit also converts the swap's target amount with convertToShares, a separate change this PoC's 1:1 pair does not need; the patch adopts only the redeem change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol",
+      "patched": "patch/src/test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming.sol"
+    }
+  ],
+  "test": "test/45985-c-03-removeleverage-uses-an-incorrect-amount-when-redeeming_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck",
+    "label": "Reverts with stuck: all 990 shares are redeemed and the debt is repaid, so the run's check that 980 shares are stuck fails"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 121,
+    "title": "Fix: redeem the manager's whole share balance",
+    "text": "redeem is now given pair.balanceOf(address(this)), the 990 shares the swap just minted, instead of the 10 leftover pods. _podAmtRemaining is no longer overwritten with redeem's return value, so it still means the pods that were not spent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Same run: removeLeverage repays 990 from 1000 pods",
+      "text": "run() starts exactly as before. The position is self-lending, so the swap target is the lending pair."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 107,
+      "title": "The swap spends 990 pods (unchanged)",
+      "text": "exact-out pulls 990 pods into the DEX adapter. The helper still returns the 10 pods that were not spent."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "990 lending-pair shares are minted to the manager",
+      "text": "These are the shares the deleverage has to turn back into the borrow token."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 121,
+      "title": "Fix: redeem the whole share balance",
+      "text": "redeem is called with pair.balanceOf(address(this)), 990 shares, not with the 10 leftover pods."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "All 990 shares are burned",
+      "text": "The pair sends 990 borrow tokens to the manager. No shares are left behind."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 130,
+      "title": "990 covers the 990 debt, so it is cleared",
+      "text": "got is 990 and the debt is 990, so the repayment branch runs: debt is set to 0 and the 990 borrow tokens go to the position owner."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "No shares are stuck, so the run's check fails",
+      "text": "The run requires 980 shares to be stuck on the manager. The patched manager holds 0, so require reverts with stuck and the run is rolled back."
+    }
+  ]
+}

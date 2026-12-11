@@ -64,6 +64,59 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Accept only an Odos payload built for the caller's own position.** `execute` now starts with
+`require(assembledAmount == positionAmountToSwap[msg.sender], ...)`: the payload's input amount
+must be the amount the caller's own position has to swap. The new `positionAmountToSwap` mapping
+is appended after `output` and set for the deployer (the borrower) in a new constructor; the rest
+of the contract, the storage order of existing state and the interface are unchanged.
+
+```diff
+ contract Vulnerable {
+-    uint256 public output; function execute(uint256 assembledAmount) external { output = assembledAmount; }
++    uint256 public output; mapping(address => uint256) public positionAmountToSwap; constructor() { positionAmountToSwap[msg.sender] = 0.05 ether; } function execute(uint256 assembledAmount) external { require(assembledAmount == positionAmountToSwap[msg.sender], "execute: payload not built for this position"); output = assembledAmount; }
+ }
+```
+
+**Why it stops the exploit.** The exploit is the borrower; its position has 0.05 ether of
+remaining collateral to swap, but it calls `bug.execute(999)` with a payload for 999 wei, the
+reduced form of reusing a signed `odosAssembledData` built for another withdrawal. With the fix
+that call reverts with `execute: payload not built for this position`, so `output` stays 0 and
+the exploit records no success. A borrower who submits the payload for its own position still
+swaps the full 0.05 ether.
+
+**Provenance.** The Sherlock finding
+([issue #345](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/345))
+recommends that `odosAssembledData` and its signature be valid only for one borrower's specific
+borrowing index. The sponsor confirmed it and Sherlock lists the fix as Autonomint/Blockchain
+PR #15, but that repository is private, so the shipped diff could not be checked; the patch
+implements the recommendation. In the real `borrowing.withDraw` the backend signature would cover
+the borrower and index (and so the amount to swap); the reduced model has no signature, only the
+payload's input amount and the caller, so the binding is modelled as "the payload's amount must be
+this caller's position's amount to swap". The 0.05 ether position size is the figure from the
+finding's example.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45457-autonomint-odos-data.sol](patch/src/test/45457-autonomint-odos-data.sol);
+[test/45457-autonomint-odos-data_patch.sol](test/45457-autonomint-odos-data_patch.sol) runs the
+same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the 999-wei payload is accepted and `output` becomes 999 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `execute: payload not built for this position`; `output` stays 0 |
+| `test_patched_matchingPayloadStillSwaps` (functionality) | PASS: the borrower's own 0.05 ether payload is accepted; `output` is 0.05 ether |
+| `test_patched_otherBorrowerCannotReusePayload` (functionality) | PASS: an account without that position cannot submit the 0.05 ether payload |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `bug.execute(999)` call that now
+reverts.
+
 ## How to reproduce
 
 ```bash

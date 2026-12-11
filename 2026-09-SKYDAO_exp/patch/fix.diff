@@ -1,0 +1,11 @@
+--- a/SKYDAO.sol
++++ b/SKYDAO.sol
+@@ -262,7 +262,7 @@
+                 _basicTransfer(from, results[25], taxAmount);
+             }else{
+                 _basicTransfer(from, results[8], taxAmount);
+-                IPancakeFactory(results[8]).sellToken(amount,_swapLock);
++                // no sellToken() callout here: it burned the gross sell out of the pair and synced before the net was credited
+             }
+ 
+             amount -= taxAmount;

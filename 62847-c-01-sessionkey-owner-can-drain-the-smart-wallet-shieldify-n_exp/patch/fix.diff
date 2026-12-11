@@ -1,0 +1,22 @@
+--- a/test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol
++++ b/test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol
+@@ -63,11 +63,17 @@
+ 
+     function _validateSingleCall(address target, bytes calldata _callData) internal view returns (bool) {
+         bytes4 selector = bytes4(_callData);
+-        if (selector == APPROVE) return true; // @> VULN: approve of any spender and any amount is allowed
+-        // FIX: (address spender, uint256 amount) = abi.decode(_callData[4:], (address, uint256)); require(spender == address(this));
++        if (selector == APPROVE) return _validateApproveCall(_callData); // FIX: the spender must be this module
+         if (target != address(this)) return false;
+         return true;
+     }
++
++    /// FIX (Etherspot commit c82e4a1): an approve is valid only if it names this module as the spender.
++    function _validateApproveCall(bytes calldata callData) internal view returns (bool) {
++        if (callData.length != 68) return false;
++        (address spender,) = abi.decode(callData[4:], (address, uint256));
++        return spender == address(this);
++    }
+ }
+ 
+ contract Wallet {

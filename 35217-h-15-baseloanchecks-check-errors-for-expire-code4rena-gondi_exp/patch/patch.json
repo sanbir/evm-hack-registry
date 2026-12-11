@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat the exact expiry second as expired in _baseLoanChecks",
+  "summary": "`_baseLoanChecks` now reverts with `expired` when `startTime + duration <= block.timestamp` instead of `<`, the exact complement of liquidation's `expirationTime > block.timestamp` check. A loan that liquidation already treats as due can no longer be replaced by `addNewTranche` in the same second, so the auction keeps a loan id it can settle.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/93",
+    "note": "Gondi mitigated H-15 with 'Strict -> <=' (pixeldaogg/florida-contracts PR #380, branch fix/26, a private repo); the Code4rena mitigation review quotes the shipped _baseLoanChecks line and confirms it. This is the same one-operator change as the audit's Recommended Mitigation, applied to the PoC's _baseLoanChecks."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol",
+      "patched": "patch/src/test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi.sol"
+    }
+  ],
+  "test": "test/35217-h-15-baseloanchecks-check-errors-for-expire-code4rena-gondi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expired",
+    "label": "Reverts with expired: loan id 1 cannot be replaced at its expiry second, nothing is stranded in the auction"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 120,
+    "title": "Fix: the exact expiry second is already expired",
+    "text": "startTime + duration <= block.timestamp is 1 <= 1, which is true, so _baseLoanChecks reverts with expired. Liquidation (expirationTime > block.timestamp) and the other loan calls now split time with no overlap: from the expiry second on, the loan can only be liquidated. addNewTranche cannot delete loan id 1 while its auction is open, and the revert rolls back the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: expiry equals this block's timestamp",
+      "text": "run() starts exactly as before. The loan was started at 0 with duration 1 and block.timestamp is 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Liquidation is opened on that second",
+      "text": "The attacker liquidates loan id 1 and posts a 1,000 WETH bid. The fix does not touch liquidation."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 110,
+      "title": "Liquidation still treats the second as due (unchanged)",
+      "text": "expirationTime > block.timestamp is 1 > 1, false, so liquidation proceeds and 1,000 WETH moves into the auction."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "A new tranche is submitted at the exact expiry",
+      "text": "addNewTranche is called with the same loan id 1, which would delete it and write id 2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 120,
+      "title": "Fix: <= rejects the expired loan",
+      "text": "1 <= 1 is true, so _baseLoanChecks reverts with expired. Loan id 1 is not deleted and the revert unwinds the whole attack: no bid is left stranded in the auction."
+    }
+  ]
+}

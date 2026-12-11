@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the single-asset join deposit up, not to nearest",
+  "summary": "`calcSingleInGivenPoolOut` now computes the deposit as `(tokenInRatio - 1) * balance` and rounds it, and the fee gross-up, up with two new `BNum` helpers (`bmulUp`, `bdivUp`), as Balancer V2's weighted math does. A caller who picks the BPT out can no longer have a ~1.5-satoshi deposit rounded down to 1 on a dust WBTC reserve, so the attacker's `maxAmountIn = 1` joins revert with `ERR_LIMIT_IN`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/balancer/balancer-v2-monorepo/blob/master/pkg/pool-weighted/contracts/WeightedMath.sol",
+    "note": "No Balancer post-mortem or fix for this incident was found (the only source is SlowMist's alert, https://x.com/SlowMist_Team/status/2094272540193722744, which is not readable without login; web search was unavailable in this session). Balancer V1 BPools are immutable, so no code fix could ship for them. The patch applies the rounding rule Balancer itself adopted in V2's WeightedMath._calcTokenInGivenExactBptOut: the BPT ratio is divided up and the token amount is multiplied and divided up, so the caller always pays at least the exact amount. V2's powUp (a margin for the power approximation) is not ported: bpow's error is ~1e-10 relative and does not decide the rounding at the token unit. Only BMath.calcSingleInGivenPoolOut changes, plus two internal helpers in BNum; no storage, constructor or interface change. The write-up's other remediation ideas (a live minimum balance, preferring joinswapExternAmountIn) are not needed once the join rounds against the caller."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "chainId": 1,
+      "contractName": "BPool",
+      "files": ["BMath.sol", "BNum.sol"]
+    }
+  ],
+  "test": "test/BalancerV1JoinswapRounding_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERR_LIMIT_IN",
+    "label": "Reverts with ERR_LIMIT_IN on the first 1-sat join: no BPT minted, the pool keeps its 546.8 DPI, 11.46 WETH and 27,744 USDC"
+  },
+  "fix": {
+    "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+    "file": "BMath.sol",
+    "line": 180,
+    "title": "Fix: the join deposit is rounded up — 3 sats, not 1",
+    "text": "For the attacker's first join (0.3022 BPT out of a 6.0764 BPT supply, WBTC reserve 7 sats) the exact deposit is about 1.506 sats. The original math rounded the new balance to nearest — the attacker sized the join so it lands at 8.499999999999999995, which rounds to 8 — and charged 8 - 7 = 1 sat. The patched math rounds (tokenInRatio - 1) * balance up to 2 sats and grosses up the swap fee rounding up again, so the pool asks for 3 sats. That is more than the attacker's maxAmountIn of 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: compress WBTC with public swaps",
+      "text": "The schedule's USDC→WBTC and WETH→WBTC swaps run exactly as in the vulnerable run and drive the pool's WBTC reserve down to 7 sats. Swaps are not changed by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The first join asks for 0.3022 BPT for at most 1 sat",
+      "text": "joinswapPoolAmountOut(WBTC, 0.302217 BPT, maxAmountIn = 1). In the vulnerable run this mints the BPT for a single satoshi."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BPool.sol",
+      "line": 595,
+      "title": "The pool prices the deposit on the dust reserve",
+      "text": "joinswapPoolAmountOut calls calcSingleInGivenPoolOut with the 7-sat WBTC balance, weight 12.5 of 50 and the 0.5% swap fee."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BMath.sol",
+      "line": 175,
+      "title": "Fix: the deposit is rounded up",
+      "text": "(tokenInRatio - 1) * 7 sats is 1.5 sats; bmulUp turns it into 2. The original code computed round(8.499999999999999995) - 7 = 8 - 7 = 1."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BMath.sol",
+      "line": 180,
+      "title": "Fix: the fee gross-up rounds up too — 3 sats",
+      "text": "bdivUp(2, 1 - 0.75 × 0.5%) = 3 sats. The exact price of the BPT is about 1.506 sats, so the caller pays at least that, never less."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BPool.sol",
+      "line": 605,
+      "title": "The 1-sat limit fails: ERR_LIMIT_IN",
+      "text": "3 > maxAmountIn = 1, so the join reverts and the whole attack transaction unwinds: no BPT is minted and nothing leaves the pool."
+    }
+  ]
+}

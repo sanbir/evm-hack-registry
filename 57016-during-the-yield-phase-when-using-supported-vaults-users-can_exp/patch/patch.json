@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Redeem supported-vault shares before unwrapping sUSDe in the yield-phase withdraw",
+  "summary": "When loose USDe cannot cover a yield-phase withdrawal, `withdraw` now redeems the supported-vault shares pUSDe holds, up to the shortfall, and unwraps sUSDe only for what is left. The supported-vault depositor's 600 is paid from the supported vault, so user1's 1000 sUSDe stays in place and no vault shares are left locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-06-11-cyfrin-strata-v2.1.md",
+    "note": "Cyfrin recommended calling redeemRequiredBaseAssets inside the yield-phase branch of pUSDeVault._withdraw when the USDe balance is short. Strata instead shipped commit 076d23e (https://github.com/Strata-Money/contracts/commit/076d23e2446ad6780b2c014d66a46e54425a8769), which only allows addVault/removeVault in the points phase; it relies on the real startYieldPhase redeeming and removing every supported vault. This reduction has no addVault and its startYieldPhase does not redeem supported vaults, so gating deposits alone would leave a points-phase supported deposit paid out of sUSDe. The patch therefore applies the recommendation: one change to PVault.withdraw (redeem up to the shortfall from the supported vault, then sUSDe for the remainder). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol",
+      "patched": "patch/src/test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol"
+    }
+  ],
+  "test": "test/57016-during-the-yield-phase-when-using-supported-vaults-users-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sUSDe depositor is 600 short",
+    "label": "Reverts with \"sUSDe depositor is 600 short\": the 600 is paid from the supported vault and user1's 1000 exit succeeds, so the run's check of the buggy state fails and the attacker keeps 0 USDe"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 105,
+    "title": "Fix: the 600 is redeemed from the supported vault",
+    "text": "Loose USDe is 0, so the withdrawal needs 600. pUSDe holds 600 supported-vault shares, so fromVault is 600 and supported.redeem(600) pays the caller from their own deposit. pulledFromSusde is 0 and sUSDe is not unwrapped: user1's 1000 stays staked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: user1 puts 1000 USDe in pUSDe",
+      "text": "run() starts as before. user1 is credited 1000 shares and the yield phase stakes the 1000 into sUSDe."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Attacker deposits 600 supported-vault shares",
+      "text": "pUSDe now holds the 600 supported-vault shares, backed by 600 USDe in the supported vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Attacker withdraws 600 during the yield phase",
+      "text": "There is no loose USDe on pUSDe, so the withdrawal must find 600."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 105,
+      "title": "Fix: the 600 is redeemed from the supported vault",
+      "text": "fromVault is min(600 needed, 600 held) = 600. supported.redeem pays the 600 from the attacker's own deposit; pulledFromSusde is 0 and sUSDe is not unwrapped."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "user1's withdrawal of 1000 now succeeds",
+      "text": "All 1000 sUSDe is still there, so user1's full exit goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The short sUSDe never appears",
+      "text": "The run requires sUSDe on pUSDe to be 400 (user1 600 short). It is 0 because user1 was paid in full, so the require reverts with \"sUSDe depositor is 600 short\" and the whole run is rolled back: the attacker holds 0 USDe."
+    }
+  ]
+}

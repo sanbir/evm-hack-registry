@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the first-cycle reward rate instead of replacing it",
+  "summary": "In the first-cycle branch of `_handleRewardNotification`, `rd.rate = quoteRate(...)` becomes `rd.rate += quoteRate(...)`. Each notify adds its own rate on top of the rewards already notified for the cycle, so a 1000-wei notify can no longer wipe the rate of a 1000e18 notify.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-05-06, H-16: \"Accrue the rewards in the first cycle.\" The report gives no code and no fix commit. The 2025-05-06 report is no longer in pashov/audits (no commit history for that path either), the later Regnum Aurum reviews there do not cover GaugeRewardsDistributor, and the Regnum Aurum contracts repo is not public, so the shipped fix could not be checked. All first-cycle notifies end at the same periodFinish (firstCycleStart), so adding amount / firstCycleDuration to the stored rate pays every notify in full by firstCycleStart; this is the same rate a Synthetix-style (leftover + amount) / remaining recomputation gives. The patch changes that one assignment (and drops the VULN marker on quoteRate); layout and interface are unchanged. Same fix as the twin finding 66178."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol",
+      "patched": "patch/src/test/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au.sol"
+    }
+  ],
+  "test": "test/66357-h-16-reward-rate-can-be-manipulated-in-first-cycle-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cycle pays more than the dust notify",
+    "label": "Reverts with \"cycle pays more than the dust notify\": the rate is 1e18 + 1, the cycle pays 1000e18 + 1000 wei and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 73,
+    "occurrence": 14,
+    "title": "Fix: the dust notify adds to the rate",
+    "text": "rd.rate += quoteRate(1000, 1000) adds 1 to the stored 1e18 instead of replacing it. The rate becomes 1e18 + 1 per second, so the honest 1000e18 notify is still paid out over the first cycle."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same run: an honest notify of 1000e18",
+      "text": "run() starts as before. firstCycleStart is far in the future and the first-cycle duration is 1000 seconds."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 7,
+      "title": "The honest notify sets the rate to 1e18",
+      "text": "The stored rate is 0, so rd.rate += 1000e18 / 1000 gives 1e18 per second, the same as the vulnerable code on the first notify."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The dust notify of 1000 wei",
+      "text": "The same function runs again with 1000 wei. quoteRate returns 1000 / 1000 = 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "occurrence": 14,
+      "title": "Fix: the dust rate is added, not assigned",
+      "text": "rd.rate += 1 leaves the honest rate in place. The stored rate is 1e18 + 1 per second."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The cycle pays both notifies",
+      "text": "cyclePayout is (1e18 + 1) * 1000 = 1000e18 + 1000 wei, exactly the distributor's balance. Nothing is left undistributed."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The wipe never happens",
+      "text": "The run requires the cycle to pay only the 1000-wei dust. It pays 1000e18 + 1000, so the require reverts with \"cycle pays more than the dust notify\" and the whole run is rolled back."
+    }
+  ]
+}

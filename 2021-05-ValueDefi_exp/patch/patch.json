@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price the Alpaca ibBNB position while Alpaca's work() is running",
+  "summary": "`StrategyAlpacaWBNB.getAlpacaVaultPricePerFullShare()` now requires Alpaca's `POSITION_ID()` to be idle (`uint256(-1)`) before it reads `totalToken()`. Inside `work()` the loan has left the Alpaca vault but is not yet booked as debt, so `totalToken()` is understated; with the check, a deposit made from inside `work()` cannot be priced against that number, and the attack reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://inspexco.medium.com/value-defis-invalid-share-calculation-exploit-in-depth-analysis-1c8f97c1416e",
+    "note": "Inspex's analysis names the cause: while Alpaca's work() runs, the vault's WBNB has been sent to the worker but its debt value is not yet updated, so the balance the vSafe strategy reads is too low and the vSafe vault mints too many shares. No Value DeFi fix commit or patched redeploy of StrategyAlpacaWBNB was found, so the code fix is ours: refuse the ibBNB price while Alpaca's execution-scope variable POSITION_ID is set (it is uint256(-1) whenever no work() is in progress). The guard sits in the one function both balanceOfPool() and _withdrawSome() use. No storage, constructor or interface change apart from one view added to the local IAlpacaVault interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb43410a271c71f2fda2d1ed9c1165e924be159d9",
+      "chainId": 56,
+      "contractName": "StrategyAlpacaWBNB",
+      "files": ["StrategyAlpacaWBNB.sol"]
+    }
+  ],
+  "test": "test/ValueDefi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!safeApprove",
+    "label": "Reverts: the strategy refuses to price ibBNB mid-work() (surfacing as !safeApprove through Alpaca's strategy); no vSafeWBNB minted, the vault's share supply and assets are unchanged"
+  },
+  "fix": {
+    "contract": "0xb43410a271c71f2fda2d1ed9c1165e924be159d9",
+    "file": "StrategyAlpacaWBNB.sol",
+    "line": 1664,
+    "title": "Fix: no ibBNB price while Alpaca's work() is in progress",
+    "text": "getAlpacaVaultPricePerFullShare() first asks the Alpaca vault for POSITION_ID. Alpaca sets it to the position being worked on (12392 here) for the whole of work() and resets it to uint256(-1) at the end. It is set now, so the check reverts with \"Strategy: Alpaca vault in work()\" instead of returning an ibBNB price of 0.519 WBNB (the honest price is 1.015). The attacker token's approve() hook reverts, Alpaca's strategy turns that into !safeApprove, and the whole work() transaction unwinds before depositFor() is ever reached."
+  },
+  "story": [
+    {
+      "contract": "0x7eeaa96bf1abaa206615046c0991e678a2b12da1",
+      "line": 1376,
+      "title": "Same attack: Alpaca work() with a 393,652 WBNB loan",
+      "text": "The attacker EOA opens a new Alpaca position with 1 BNB principal and a 393,652.74 WBNB loan, with exactly the same arguments as in the vulnerable run. Alpaca is not patched; this call starts normally."
+    },
+    {
+      "contract": "0x7eeaa96bf1abaa206615046c0991e678a2b12da1",
+      "line": 1409,
+      "occurrence": 4,
+      "title": "The loan leaves Alpaca before it is booked as debt",
+      "text": "work() sends principal + loan (393,653.74 WBNB) to the worker and only books the new debt after the worker returns. Until then Alpaca's totalToken() = WBNB held + vaultDebtVal - reserves is short by the whole loan."
+    },
+    {
+      "contract": "0xbfa618f7b7078be3b00f5ccfb85907083efab9f0",
+      "line": 378,
+      "occurrence": 5,
+      "title": "The borrowed WBNB is routed to the attacker",
+      "text": "Through Alpaca's add-base-token strategy, the pair with the attacker's own token and a series of syncs, the 393,653 WBNB ends up in the attacker's wallet, as before. Alpaca still holds only about 5,640 WBNB."
+    },
+    {
+      "contract": "0x2b4f87d9d0a32a04b2d045fd5927cb57bedb076e",
+      "line": 769,
+      "title": "The vSafe controller values its strategies",
+      "text": "The attacker token's approve() hook calls the vSafe controller, which sums balanceOf() of every strategy, the same values depositFor() would use to price new shares. The first strategy is StrategyAlpacaWBNB."
+    },
+    {
+      "contract": "0xb43410a271c71f2fda2d1ed9c1165e924be159d9",
+      "file": "StrategyAlpacaWBNB.sol",
+      "line": 1643,
+      "title": "The strategy asks for the ibBNB price",
+      "text": "balanceOfPool() prices its 60,955 staked ibBNB with getAlpacaVaultPricePerFullShare(). On the original code that returned totalToken()/totalSupply() = 411,678 / 793,301 = 0.519 WBNB per ibBNB, halving the strategy's value."
+    },
+    {
+      "contract": "0xb43410a271c71f2fda2d1ed9c1165e924be159d9",
+      "file": "StrategyAlpacaWBNB.sol",
+      "line": 1664,
+      "title": "Fix: the price read reverts",
+      "text": "POSITION_ID is 12392, not uint256(-1), so the new check reverts with \"Strategy: Alpaca vault in work()\". The revert unwinds the hook, the worker and work() itself: no vSafeWBNB is minted and the vault's 82,549 shares keep their 1.0576 WBNB price."
+    }
+  ]
+}

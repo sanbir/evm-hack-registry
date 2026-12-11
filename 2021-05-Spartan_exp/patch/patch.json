@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price LP redemptions off the pool's stored reserves, not its token balance",
+  "summary": "`Utils.calcLiquidityShare()` now values LP units against the pool's stored `baseAmount` / `tokenAmount` instead of `balanceOf(pool)`. A bare transfer into the pool no longer raises what `removeLiquidity()` pays out, so the donation round-trip loses money and the flash loan cannot be repaid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spartan-protocol/spartanswap-contracts/blob/master/V1SP/utilsM.sol#L383-L394",
+    "note": "After the attack Spartan deployed an update to its Utils contract against the calcLiquidityShare vector (reported from Spartan's May 2021 development report and Amber Group's write-up). Spartan's repo holds that V1 Utils change as V1SP/utilsM.sol: the deployed Utils with calcLiquidityShare reading iPOOL(pool).baseAmount() / tokenAmount() instead of iBEP20(token).balanceOf(pool). The patch adopts that change. Deviations: the shipped code picks the reserve with `token == BASE` (Utils' own storage variable); the patch compares with `iPOOL(pool).BASE()`, the same SPARTA address, because the replay state only holds storage slots the original transaction touched and Utils' BASE slot is not among them (it would read as address(0) and price both sides off tokenAmount). The shipped version also dropped `view`; the patch keeps it (the function still writes nothing). The redeployed Utils' verified source was not checked (BscScan API not available with the free key)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcaf0366af95e8a03e269e52ddb3dbb8a00295f91",
+      "chainId": 56,
+      "contractName": "Utils",
+      "files": [
+        "Utils.sol"
+      ]
+    }
+  ],
+  "test": "test/Spartan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the flash-loan repayment: the attacker holds 96,393.60 WBNB but owes 100,300.90; the pool keeps its 29,893.32 WBNB"
+  },
+  "fix": {
+    "contract": "0xcaf0366af95e8a03e269e52ddb3dbb8a00295f91",
+    "file": "Utils.sol",
+    "line": 384,
+    "occurrence": 1,
+    "title": "Fix: the payout is priced on the stored reserve",
+    "text": "calcLiquidityShare() now reads the pool's stored baseAmount instead of SPARTA.balanceOf(pool). The donation the attacker just transferred in is not part of baseAmount, so the 830,464.6 LP units redeem for 1,789,875.6 SPARTA and 13,580.61 WBNB (on the original code: 2,317,347.8 SPARTA and 18,137.74 WBNB). The donated tokens stay in the pool instead of being paid to the redeemer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-borrow 100k WBNB",
+      "text": "run() flash-borrows 100,000 WBNB from the CAKE/WBNB pair exactly as before. pancakeCall must repay 100,300.90 WBNB by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "addLiquidity mints 830,464.6 units",
+      "text": "After four WBNB to SPARTA swaps, the attacker deposits 2,127,268 SPARTA + 11,853.33 WBNB and receives 830,464.6 LP units, the same as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Donate without sync",
+      "text": "After nine more swaps the attacker transfers 2,503,847 SPARTA + 21,632.14 WBNB straight into the pool. The pool's token balances rise; its stored baseAmount / tokenAmount do not."
+    },
+    {
+      "contract": "0xcaf0366af95e8a03e269e52ddb3dbb8a00295f91",
+      "file": "Utils.sol",
+      "line": 384,
+      "occurrence": 1,
+      "title": "Fix: redemption reads baseAmount, not balanceOf",
+      "text": "removeLiquidity() asks Utils for the payout. The patched calcLiquidityShare() prices the units on the stored reserves, which exclude the donation: 1,789,875.6 SPARTA + 13,580.61 WBNB instead of 2,317,347.8 SPARTA + 18,137.74 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Re-add and re-remove: the donation only comes back as fair LP units",
+      "text": "addLiquidity() counts the unsynced donation as a new deposit (1,216,441.1 units), and the second removeLiquidity() pays those units their share of the stored reserves: 2,588,619 SPARTA + 20,381.43 WBNB. No honest LP capital is added on top."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The flash loan cannot be repaid",
+      "text": "After selling the SPARTA back, the attacker holds 96,393.60 WBNB but owes 100,300.90. The WBNB transfer reverts and the whole transaction unwinds; the pool keeps its 29,893.32 WBNB and 11,000,170.65 SPARTA."
+    }
+  ]
+}

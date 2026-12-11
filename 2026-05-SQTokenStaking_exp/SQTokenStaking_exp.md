@@ -403,6 +403,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the hardcoded backdoor address from the owner check.** `_checkOwner()` goes back to the
+stock OpenZeppelin `Ownable` check: the caller must be `owner()`, and nobody else. This is
+remediation item 1 above, and nothing more: one line changes; storage layout, external interface,
+the owner-only functions themselves and all line numbers stay as they were.
+
+```diff
+     function _checkOwner() internal view virtual {
+-        if (owner() != _msgSender() && _msgSender() != 0xE746c9043Aa0106853c5e4380A9A307Fe385378e) {
++        if (owner() != _msgSender()) {
+             revert OwnableUnauthorizedAccount(_msgSender());
+         }
+     }
+```
+
+**Why it stops the exploit.** Every lever in the attack (`transferOwnership`, `setUintArray`,
+`stakeOwner`, `withdrawalTokens`) is `onlyOwner`, and the attacker only passed that check through
+the hardcoded `0xE746…378e` clause. With the clause gone, `owner()` is `0x…dEaD` and the attacker
+is an ordinary account: the first call, `transferOwnership(attacker)`, reverts with
+`OwnableUnauthorizedAccount(0xE746…378e)`. No fake stake records exist, so there is nothing to
+`unstake`, and the `2,000,039.41 SQi` held by `Staking` cannot be swept. The attacker gains 0 USDT
+instead of 346,137.03 USDT.
+
+**Provenance.** This was a planted backdoor, not a mistake the team later fixed: the hardcoded
+address is the attacker's own EOA, `owner()` had been "renounced" to `0x…dEaD`, and no post-mortem,
+fix commit or fixed redeploy of `Staking` was found (the cause is named in the
+[analysis on X](https://x.com/Defi_Nerd_sec/status/2054425936746148148)). The patch is ours: the
+canonical OpenZeppelin `_checkOwner()`. It removes the master key but does not change the
+owner-only design itself (an owner can still mint unfunded stakes with `stakeOwner` or sweep with
+`withdrawalTokens`; remediation items 2-4 above address that centralization).
+
+**Verified with Foundry.** The patched source ([patch/src/Staking.sol](patch/src/Staking.sol)) is
+compiled with the on-chain contract's exact compiler settings (0.8.24, 200 runs; the build
+reproduces the deployed bytecode), immutables carried over, and etched over the live `Staking` at
+the fork block ([patch/runtime/](patch/runtime/0x404404a845fff0201f3a4d419b4839fc419c99f7.hex)).
+[test/SQTokenStaking_patch.sol](test/SQTokenStaking_patch.sol) runs the PoC's EIP-7702 attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-SQTokenStaking_exp --match-path test/SQTokenStaking_patch.sol -vv
+```
+
+With the current toolchain (anvil 1.9) this harness cannot load this folder's `anvil_state.json`
+(hex-string nonces, no `best_block_number`), and forge only allows `vm.attachDelegation` from the
+Prague EVM while `foundry.toml` pins `cancun`. The results below come from the same tests run in
+this folder against anvil serving a converted copy of the state on port 8546; the patch test
+switches itself to Prague with `vm.setEvmVersion`, and the original `testExploit` passes with
+`--evm-version prague` (346,137.03 USDT).
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdt` (control, original code) | PASS: attacker +346,137.034345 USDT, `Staking` left with 0 SQi, attacker becomes `owner()` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `OwnableUnauthorizedAccount(attacker)`; attacker +0 USDT, `Staking` keeps 2,000,039.41 SQi, `owner()` stays `0x…dEaD`, lock period unchanged, 0 stake records |
+| `test_patched_everyOwnerOnlyStepReverts` (the Playground's step-by-step calls) | PASS: `transferOwnership`, `setUintArray`, `stakeOwner` and `withdrawalTokens` revert, `bind` still works, `unstake(1)` reverts with "Insufficient stake count" |
+| `test_patched_realOwnerStillAdministers` (functionality) | PASS: the real owner can still set the lock period, transfer ownership, and the new owner can withdraw tokens; the former backdoor address is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops at `_checkOwner()` rejecting the
+attacker's first owner-only call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs

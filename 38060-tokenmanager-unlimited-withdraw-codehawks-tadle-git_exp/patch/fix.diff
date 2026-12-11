@@ -1,0 +1,12 @@
+--- a/test/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git.sol
++++ b/test/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git.sol
+@@ -56,7 +56,8 @@
+     }
+ 
+     function withdraw(address _tokenAddress, uint8 _tokenBalanceType) external {
+-        uint256 claimAbleAmount = userTokenBalanceMap[msg.sender][_tokenAddress][_tokenBalanceType]; // @> VULN: the credit is read and paid, then never written back to zero. FIX: set this slot to 0 before the transfer.
++        uint256 claimAbleAmount = userTokenBalanceMap[msg.sender][_tokenAddress][_tokenBalanceType];
++        userTokenBalanceMap[msg.sender][_tokenAddress][_tokenBalanceType] = 0; // FIX: the credit is consumed before it is paid
+         if (claimAbleAmount == 0) {
+             return;
+         }

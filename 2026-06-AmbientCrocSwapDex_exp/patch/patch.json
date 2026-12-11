@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Always flip a tick's fee odometer when the price crosses it",
+  "summary": "`LevelBook.crossLevel()` skipped the odometer flip `feeOdometer_ = feeGlobal - feeOdometer_` whenever the two values were equal, so a freshly minted tick crossed before any fee accrued kept `feeGlobal` instead of 0. The patch always flips it, so a range's fee mileage can no longer wrap around and harvest pays only fees actually earned.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/CrocSwap/CrocSwap-protocol/commit/1d4c2efc59ddc59613a481c1c728c013c0c674b0",
+    "note": "CrocSwap's commit 1d4c2ef (Feb 2025, \"Correct gas optimization corner case that causes LP positions to get stuck\") removes the `if (feeGlobal != lvl.feeOdometer_)` guard in LevelBook.crossLevel. The HotProxy sidecar at 0xa9dd…85cb still ran the pre-fix code at the exploit block. We adopt only the LevelBook hunk (the root cause); the same commit also adds defensive bounds on rewards in LiquidityCurve.sol and a knockout boundary change in KnockoutLiq.sol, which are left out. No official post-mortem for the June 2026 incident was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa9dd587ad17aed82cac5596b16dcc9defec885cb",
+      "chainId": 1,
+      "contractName": "HotProxy",
+      "files": ["contracts/mixins/LevelBook.sol"]
+    }
+  ],
+  "test": "test/AmbientCrocSwapDex_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts repaying Balancer: the harvest pays ~0 instead of 57.55 ETH + 33,016.99 USDC, the attacker's surplus comes back as 49.51 ETH, short of the 50 WETH loan, and the pool keeps its funds"
+  },
+  "fix": {
+    "contract": "0xa9dd587ad17aed82cac5596b16dcc9defec885cb",
+    "file": "contracts/mixins/LevelBook.sol",
+    "line": 66,
+    "occurrence": 292,
+    "title": "Fix: the crossed tick's odometer is flipped to 0",
+    "text": "The nudge swap crosses the lower tick of the attacker's new range. It was minted moments ago and no fee has accrued since, so `feeOdometer_ == feeGlobal`. The vulnerable code skipped the flip and left `feeGlobal` in the tick; the patched line always flips it, giving `feeGlobal - feeOdometer_ = 0`. The range's fee mileage now measures only fees earned inside it, which is about nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Deposit 50 ETH as Ambient surplus, as before",
+      "text": "The flash-loaned 50 WETH is unwrapped and deposited as the attacker's native surplus collateral (ColdPath command 73)."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Walk the price up 13 grid steps",
+      "text": "The same 13 reserve-settled swaps push the ETH/USDC pool from tick 202381 to 212781. The patched HotProxy runs them exactly like the original."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Mint the razor-thin range above the price",
+      "text": "The attacker mints liquidity on ticks 212784-212816, paying 736 wei of USDC. No fee accrues between the mint and the next swap, so the lower tick's odometer still equals `feeGlobal` when the price reaches it."
+    },
+    {
+      "contract": "0xa9dd587ad17aed82cac5596b16dcc9defec885cb",
+      "file": "contracts/mixins/LevelBook.sol",
+      "line": 66,
+      "occurrence": 292,
+      "title": "The nudge crosses the range's lower tick: odometer flipped",
+      "text": "The +19 tick swap crosses tick 212784 with no fee accrued since the mint. The patched `crossLevel` flips the odometer to 0 instead of leaving `feeGlobal` behind, so the range's fee mileage does not wrap around."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Harvest pays almost nothing",
+      "text": "The harvest returns 861,272,209 wei of ETH and 0 USDC. On the original code the same call paid 57.55 ETH into the attacker's surplus plus 33,016.99 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Disburse returns less than was deposited",
+      "text": "After swapping back (paying 41,336.39 USDC), the attacker disburses its native surplus: 49.51 ETH, below the 50 ETH it deposited (vs 83.72 ETH on the original code)."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Repaying Balancer reverts",
+      "text": "The attacker holds 49.51 WETH and owes 50. `WETH.transfer` fails, the whole transaction reverts, and the pool keeps its ETH and USDC."
+    }
+  ]
+}

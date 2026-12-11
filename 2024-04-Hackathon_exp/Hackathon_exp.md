@@ -391,6 +391,64 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make the BUY and SELL branches of _transfer mutually exclusive.** The SELL check in
+`Hackathon._transfer()` becomes `else if (pair[recipient])`, so a transfer is taxed as a BUY or
+as a SELL, never both. This is remediation item 1 above in its smallest form: one line changes;
+storage layout, constructor and external interface are untouched.
+
+```diff
+             _balances[recipient] = _balances[recipient].add(amount);
+             emit Transfer(sender, recipient, amount);
+         }
+-        if(pair[recipient]){
++        else if(pair[recipient]){ // FIX: a transfer is a BUY or a SELL, never both
+             //SELL
+             _balances[dead] = _balances[dead].add(sellFeeAmount);
+             emit Transfer(sender, dead, sellFeeAmount);
+```
+
+**Why it stops the exploit.** The attack relies on `skim(pair)`, a transfer whose sender and
+recipient are both the pair, getting credited by both branches. With the fix only the BUY branch
+runs: in the first `skim(pair)` the pair's 18,028,923.93 Hackathon surplus is credited once, minus
+the 5% buy fee, and shrinks to 17,127,477.73 instead of nearly doubling. The remaining nine
+`skim(pair)` calls move nothing. `skim(self)` then returns 16,271,103.85 Hackathon (another 5% fee),
+which sells for 196,776.96 BUSD, so the first cycle costs the attacker about 3,223 BUSD. The second
+cycle's 200,000 BUSD buy reverts (`TransferHelper: TRANSFER_FROM_FAILED`), the flash loan
+unwinds, and the pair keeps all 21,022.46 BUSD.
+
+**Provenance.** EXVULSEC's analysis
+([x.com/EXVULSEC](https://x.com/EXVULSEC/status/1779519508375613827)) names the cause: when
+`sender == recipient == pair` the recipient is credited once in each branch. No fix commit, patched
+redeploy or project post-mortem was found, so the code change is ours. The token has a second,
+separate quirk that this patch leaves alone: the SELL and plain-transfer branches send the fee to
+`dead` without deducting it from `amount`, so those fees are minted to `dead`. That gives no one a
+profit and is not what this exploit uses.
+
+**Verified with Foundry.** The patched source ([patch/src/Hackathon.sol](patch/src/Hackathon.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.16, optimizer 200) and
+etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x11cee747faaf0c0801075253ac28ab503c888888.hex)).
+[test/Hackathon_patch.sol](test/Hackathon_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-Hackathon_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPairBusd` (control, original code) | PASS: attacker keeps 20,910.97 BUSD, all of it taken from the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TransferHelper: TRANSFER_FROM_FAILED`; attacker 0 BUSD, pair keeps 21,022.46 BUSD, DPP unchanged |
+| `test_patched_selfSkimDoesNotMint` (root cause) | PASS: `skim(pair)` lowers the pair's balance from 20,930,102.18 to 20,884,963.79 Hackathon, exactly the fee sent to `dead`; total supply unchanged |
+| `test_patched_buyAndSellStillWork` (functionality) | PASS: 1,000 BUSD buys 902,767.77 Hackathon, selling it back returns 947.61 BUSD; a wallet-to-wallet transfer delivers the full amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `else if` in the first
+`skim(pair)`, right after the single BUY credit, where the second credit used to happen.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -336,6 +336,70 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make TokenHandler's `safeApprove`, `safeTransfer` and `safeTransferFrom` internal.** The three
+token helpers that `BancorNetwork` inherits from `TokenHandler` change from `public` to `internal`.
+Their bodies, the storage layout and every other function stay as they were; the only interface
+change is that the three helper selectors leave the contract's external ABI. This is the fix Bancor
+shipped ([commit 47d8663](https://github.com/bancorprotocol/contracts-solidity/commit/47d8663d720d49aed55710039875070d514baca4),
+contracts v0.6.4).
+
+```diff
+-    function safeApprove(IERC20Token _token, address _spender, uint256 _value) public {
++    function safeApprove(IERC20Token _token, address _spender, uint256 _value) internal {
+        execute(_token, abi.encodeWithSelector(APPROVE_FUNC_SELECTOR, _spender, _value));
+     }
+ ...
+-    function safeTransfer(IERC20Token _token, address _to, uint256 _value) public {
++    function safeTransfer(IERC20Token _token, address _to, uint256 _value) internal {
+        execute(_token, abi.encodeWithSelector(TRANSFER_FUNC_SELECTOR, _to, _value));
+     }
+ ...
+-    function safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) public {
++    function safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) internal {
+        execute(_token, abi.encodeWithSelector(TRANSFER_FROM_FUNC_SELECTOR, _from, _to, _value));
+     }
+```
+
+**Why it stops the exploit.** The attack is a single external call to
+`BancorNetwork.safeTransferFrom(XBP, victim, attacker, 905,987.98 XBP)`, which makes Bancor send
+`transferFrom` on the victim's standing approval. Once the helper is `internal` the compiler leaves
+its selector out of the dispatcher; `BancorNetwork` has no fallback, so the same call reverts with
+empty data before any helper code runs. XBP is never called: the victim keeps all 905,987.98 XBP and
+its allowance, the attacker gets 0. The same applies to `safeTransfer` (which would hand out tokens
+the network holds) and `safeApprove`. Bancor's own code paths (`convertByPath`'s token pulls with
+`_from = msg.sender`, the owner's `withdrawTokens`) still reach the helpers internally.
+
+**Provenance.** Bancor's commit "fixed token handler, updated changelog" (June 18, 2020; changelog
+0.6.4: "Fixed a security vulnerability that allowed any wallet to invoke the transfer functions")
+changes exactly these three visibilities in `TokenHandler.sol`. It is applied verbatim to the
+verified, flattened `BancorNetwork` source; the commit's only other source change (the
+`ConverterBase` version constant) is not part of this contract. Line numbers do not move.
+
+**Verified with Foundry.** The patched source ([patch/src/BancorNetwork.sol](patch/src/BancorNetwork.sol))
+is compiled with the on-chain contract's exact compiler settings (0.4.26, 200 runs) and etched over
+the live `BancorNetwork` at the fork block
+([patch/runtime/](patch/runtime/0x5f58058c0ec971492166763c8c22632b583f667f.hex)).
+[test/Bancor_patch.sol](test/Bancor_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2020-06-Bancor_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedBalance` (control, original code) | PASS: victim 905,987.98 → 0 XBP, attacker 0 → 905,987.98 XBP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with empty data; victim keeps 905,987.98 XBP and its allowance, attacker 0 |
+| `test_patched_otherHelpersNotCallable` | PASS: external `safeTransfer` / `safeApprove` calls revert; 1,000 XBP held by the network stay, no allowance granted |
+| `test_patched_ownerWithdrawUsesInternalSafeTransfer` (functionality) | PASS: the owner's `withdrawTokens` moves 100 XBP through the internal `safeTransfer`; a non-owner gets `ERR_ACCESS_DENIED` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same call against the fixed `BancorNetwork`. "Go to the fix" stops in the contract's dispatcher,
+where the call now reverts because no external `safeTransferFrom` exists.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

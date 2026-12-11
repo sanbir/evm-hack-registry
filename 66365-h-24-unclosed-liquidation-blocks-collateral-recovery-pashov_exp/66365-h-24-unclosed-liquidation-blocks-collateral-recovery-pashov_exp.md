@@ -82,6 +82,60 @@ The borrower cannot withdraw 80 crvUSD of collateral after repaying. The report 
 
 Read the debt first. If it is 0, skip the grace check and clear `isUnderLiquidation`, which is the diff in the report.
 
+## Fix
+
+**Enforce the grace deadline only while the position still owes debt.** The grace check in
+`closeLiquidation` gains one condition, `position.rawDebtBalance > 0`. The insurance check, the
+debt check and the flag reset after it are unchanged, and so are the storage layout and the
+interface.
+
+```diff
+     function closeLiquidation() external {
+         Position storage position = positions[msg.sender];
+-        if (block.timestamp > position.liquidationStartTime + liquidationGracePeriod) {
+-            revert("GracePeriodExpired"); // @> VULN: debt is not read before the grace deadline
++        if (position.rawDebtBalance > 0 && block.timestamp > position.liquidationStartTime + liquidationGracePeriod) {
++            revert("GracePeriodExpired"); // FIX: the deadline only applies while debt is still owed
+         }
+         if (!position.isInsured) revert("NotInsured");
+         uint256 positionDebt = position.rawDebtBalance;
+```
+
+**Why it stops the exploit.** The harm is a repaid position that can never leave liquidation:
+debt 0, deadline passed, `closeLiquidation` reverts, so `withdrawAsset` keeps the 80 crvUSD. With
+the fix the expired deadline does not apply to a zero-debt position. `closeLiquidation` clears
+`isUnderLiquidation`, so the run's own check that the close fails reverts with `closed` and the
+whole run is rolled back. Rebuilding the same expired, zero-debt position on the patched pool, the
+borrower closes it and withdraws all 80 crvUSD; the pool keeps 0. A position that still owes debt
+past the deadline still reverts `GracePeriodExpired`.
+
+**Provenance.** Pashov Audit Group's recommendation for H-24: bypass the grace-period check when
+the position's debt is zero. The report's sample diff tests `postionDebt`, which the function only
+declares after the grace check, so the patch reads `position.rawDebtBalance` in the condition
+instead (the same value the debt check reads). No shipped fix could be checked: the report's
+markdown is no longer at its `pashov/audits` path and the Regnum Aurum contracts repository is
+private.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol](patch/src/test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol);
+[test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov_patch.sol](test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_zero_debt_still_cannot_close_or_withdraw` (control, original code) | PASS: debt 0, both calls revert, flag still set, 80 crvUSD stays in the pool |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `closed`; the same expired zero-debt position then closes and the borrower withdraws 80 crvUSD, pool 0 |
+| `test_patched_graceDeadlineStillEnforcedWithDebt` (functionality) | PASS: with 5 crvUSD of debt, past the deadline the close reverts `GracePeriodExpired`; inside a 72 hour window it reverts `DebtNotZero`; withdraw stays blocked |
+| `test_patched_closeInsideWindowThenWithdraw` (functionality) | PASS: zero debt inside a 72 hour window, close clears the flag and withdraw returns 80 crvUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the grace check that no longer applies
+to the zero-debt position.
+
 ## How to reproduce
 
 ```bash

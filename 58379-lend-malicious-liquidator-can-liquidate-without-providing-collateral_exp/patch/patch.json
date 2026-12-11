@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Escrow the liquidator's repayment before dispatching the cross-chain seize",
+  "summary": "`liquidateCrossChain` now pulls `repayAmount` of the borrowed asset from the liquidator into the router before `_executeLiquidation` sends the seize message to Chain A, and the `LiquidationSuccess` handler repays from that escrow instead of pulling from the liquidator again. A liquidator who holds or approves nothing can no longer start a seize, so no collateral leaves Chain A unpaid.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/636",
+    "note": "Sherlock issue #636 says the team fixed this in tenfinance/Lend-V2 commit 8df0853, but that repository is private (GitHub 404), so the shipped diff could not be read. The patch follows the auditors' recommendation (escrow the liquidator's repayment before the liquidation starts). The issue itself notes that the LiquidationFailure path already refunds the liquidator from the router, which assumes such an escrow. The LiquidationSuccess handler therefore repays from the escrow instead of pulling from the liquidator a second time."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol",
+      "patched": "patch/src/test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol"
+    }
+  ],
+  "test": "test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the liquidator has no BRW and no allowance, so the escrow pull fails before any seize is sent. Chain A keeps the 50e18 COL and the borrower's 100e18 debt is untouched"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 270,
+    "title": "Fix: the repayment is pulled into escrow first",
+    "text": "PLACEHOLDER"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 478,
+      "title": "Same attack",
+      "text": "PLACEHOLDER"
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 270,
+      "title": "Fix",
+      "text": "PLACEHOLDER"
+    }
+  ],
+  "_draft": "BLOCKED: fix/story locators not set. scripts/lib/solidity-sourcemap.mjs makeLineLookup treats UTF-16 char indices as byte offsets, so in this file's pc->line map every line is shifted by about 14-27 lines (761 non-ASCII chars)."
+}

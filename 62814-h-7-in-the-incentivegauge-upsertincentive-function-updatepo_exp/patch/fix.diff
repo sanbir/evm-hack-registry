@@ -1,0 +1,15 @@
+--- a/test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol
++++ b/test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol
+@@ -76,10 +76,10 @@
+ 
+     function _upsertIncentive(uint256 amount) internal returns (uint128 rate) {
+         IncentiveInfo storage info = incentive;
++        // FIX: always sync the pool before updating the incentive, also when rewardRate is 0
++        _updatePool();
+         uint256 total = amount;
+-        // @> VULN: the pool checkpoint is inside this branch, so a zero rate skips it
+         if (info.rewardRate > 0) {
+-            _updatePool();
+             if (block.timestamp < info.periodFinish) {
+                 uint256 remainingTime = info.periodFinish - block.timestamp;
+                 uint256 leftover = remainingTime * info.rewardRate;

@@ -1,0 +1,16 @@
+--- a/test/58389-h-20-multiple-cross-chain-borrows-using-same-collateral-sh.sol
++++ b/test/58389-h-20-multiple-cross-chain-borrows-using-same-collateral-sh.sol
+@@ -91,9 +91,10 @@
+         // Get current collateral amount for the LayerZero message
+         uint256 collateral = store.availableCollateral(msg.sender);
+ 
+-        // @> The collateral is shipped to the destination and the borrow is
+-        // @> approved there, but it is NEVER locked/reserved on the source chain
+-        // @> before sending — so the next request re-reads the SAME full value.
++        // FIX: reserve the borrowed amount on the source chain BEFORE sending, so a
++        // concurrent request to another destination only sees what is left.
++        require(_amount <= collateral, "insufficient collateral");
++        store.lock(msg.sender, _amount);
+         dest.handleBorrow(msg.sender, _amount, collateral);
+     }
+ }

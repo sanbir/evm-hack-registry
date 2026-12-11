@@ -1,0 +1,37 @@
+--- a/test/65419-myriadctfexchangematchcrossmarketorders-allows-taker-to-rece.sol
++++ b/test/65419-myriadctfexchangematchcrossmarketorders-allows-taker-to-rece.sol
+@@ -100,7 +100,7 @@
+             priceSum += orders[i].price;
+         }
+         // MyriadCTFExchange.sol:252
+-        require(priceSum >= ONE, "price sum < 1"); // @> VULN: allows priceSum > ONE (should be == ONE)
++        require(priceSum >= ONE, "price sum < 1"); // kept as shipped: any overage above ONE is now sent to the fee module
+ 
+         uint256 notionalSoFar;
+         for (uint256 i = 0; i < orders.length - 1; i++) {
+@@ -110,8 +110,8 @@
+         }
+ 
+         // MyriadCTFExchange.sol:263-264
+-        uint256 notional = notionalSoFar >= fillAmount ? 0 : fillAmount - notionalSoFar; // @> VULN: when priceSum>ONE makers overpay → taker pays 0
+-        // FIX: each buyer pays fillAmount * price / ONE; route surplus to treasury/feeModule
++        uint256 notional = fillAmount * orders[orders.length - 1].price / ONE; // FIX: the taker pays its own price, like every maker
++        if (notionalSoFar + notional < fillAmount) notional = fillAmount - notionalSoFar; // FIX: top up only the rounding dust
+ 
+         Order memory taker = orders[orders.length - 1];
+         if (notional > 0) {
+@@ -123,10 +123,13 @@
+             ctf.mint(orders[i].maker, tokenId, fillAmount);
+         }
+ 
+-        // Send fillAmount to adapter sink; surplus remains stuck on exchange
++        // Send fillAmount to adapter sink
+         if (collateral.balanceOf(address(this)) >= fillAmount) {
+             collateral.transfer(address(0xAdA9), fillAmount);
+         }
++        // FIX: the surplus (priceSum > ONE overage) goes to the fee module sink instead of staying on the exchange
++        uint256 surplus = notionalSoFar + notional - fillAmount;
++        if (surplus > 0) collateral.transfer(address(0xFEE), surplus);
+     }
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol
++++ b/test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol
+@@ -197,7 +197,8 @@
+         // Only owner or approved can get rewards.
+         if (!veKitten.isApprovedOrOwner(msg.sender, _tokenId))
+             revert NotApprovedOrOwner();
+-        _getReward(_period, _tokenId, _token, msg.sender); // @> VULN: no `_period <= getCurrentPeriod()` check — rewards of a still-open FUTURE period are claimable
++        require(_period <= getCurrentPeriod(), "future period"); // FIX: a period still collecting votes cannot be claimed
++        _getReward(_period, _tokenId, _token, msg.sender);
+     }
+ }
+ 

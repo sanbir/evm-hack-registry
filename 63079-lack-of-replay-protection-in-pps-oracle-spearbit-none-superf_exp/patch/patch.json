@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sign the PPS update over chain id, oracle address and a nonce, and consume the nonce",
+  "summary": "`update` now hashes `block.chainid`, `address(this)` and the oracle's `nonce` with the price fields, and increments `nonce` when it accepts a signature. A signature verifies once, on one oracle on one chain; the second submission of the same `v`, `r`, `s` recovers a different address and reverts with `signer`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superform-xyz/v2-periphery/commit/46d3988f36acf59711391e4a8fc887b17525ef61",
+    "note": "Spearbit (finding 5.2.4) recommended appending nonces++ to the signed payload and signing over _domainSeparatorV4() for block.chainid and address(this). Superform shipped both: commit 6f736c8 moved ECDSAPPSOracle to an EIP-712 digest (domain = chain id + oracle address) and commit 46d3988 added a nonce to the struct hash and incremented it after validation (later refined to a per-strategy nonce). The PoC's oracle uses an eth_sign digest with a single validator, so the patch puts the same three values (chain id, oracle address, nonce) into its packed hash instead of importing OpenZeppelin's EIP712; the nonce is a new state variable appended after uses, so the layout of existing slots is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol",
+      "patched": "patch/src/test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol"
+    }
+  ],
+  "test": "test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "signer",
+    "label": "Reverts with signer: the PPS stays at the fair 1 ether and the redeemer is paid nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 57,
+    "title": "Fix: the digest includes chain id, oracle and nonce",
+    "text": "The message hash now covers block.chainid, the oracle's address and its current nonce as well as the price fields. The PoC's precomputed signature was made over the price fields alone, so it no longer matches this digest."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Same run: the vault is funded with 200 ASSET",
+      "text": "run() starts exactly as before. The vault gets 200 ASSET, enough to pay a 100-share redeem at the stale PPS of 2 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "100 shares are minted to the redeemer",
+      "text": "The redeemer holds 100 shares. Payout is shares times PPS, divided by 1 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The precomputed signature is submitted",
+      "text": "The same v, r and s as in the vulnerable run, signed offline over strategy 0xbeeF, PPS 2 ether, stdev 0, the validator, 1 validator and timestamp 1700000000. Nothing else is in the signed bytes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "Fix: the digest includes chain id, oracle and nonce",
+      "text": "The patched oracle hashes block.chainid, its own address and its current nonce (0) together with the price fields. The precomputed signature covers only the price fields, so it is a signature over a different message."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "The recovered address is not the validator",
+      "text": "ecrecover returns some other address, so require(recovered == signer) reverts with signer. The revert unwinds the whole run: PPS stays at the fair 1 ether, no nonce is consumed, and the redeemer is paid nothing. A signature made for nonce 0 would be accepted once and its replay would revert here the same way."
+    }
+  ]
+}

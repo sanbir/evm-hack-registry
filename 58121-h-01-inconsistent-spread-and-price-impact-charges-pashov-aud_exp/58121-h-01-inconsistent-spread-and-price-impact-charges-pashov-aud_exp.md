@@ -94,6 +94,67 @@ forge test -vv
 
 `test_exploit_trader_pays_half_then_nothing_on_close` asserts `paidWrong` is 250e18, `closeFee` is 0, and `paidFair` is 500e18.
 
+## Fix
+
+**Charge the full spread and price impact when a pre-v9.2 trade is increased.** `increasePosition`
+no longer hardcodes `true` as the half-spread and half-impact flags; it passes
+`existingTrade.maxLiqSpreadP != 0`, the same pre-v9.2 marker the close path already checks. A
+v9.2+ trade still pays half on the increase and the other side on close. A pre-v9.2 trade, whose
+close charges nothing, pays the full spread and impact on the increase. Storage layout, interface
+and the close path are unchanged.
+
+```diff
+     function increasePosition(Trade memory existingTrade, uint256 notional) external returns (uint256 fee) {
+-        uint256 market = getMarketExecutionPrice(10_000, SPREAD_BPS, existingTrade.long, true);
++        uint256 market = getMarketExecutionPrice(10_000, SPREAD_BPS, existingTrade.long, existingTrade.maxLiqSpreadP != 0);
+         uint256 oracle = 10_000;
+ 
+-        // @> VULN: the hardcoded true charges half the spread and half the impact for every trade, including pre-v9.2
++        // FIX: half rates only for v9.2+ trades; a pre-v9.2 trade (maxLiqSpreadP == 0) pays nothing on close, so it pays in full here
+         uint256 spreadCharged = notional * (market - oracle) / oracle;
+-        uint256 impactCharged = impactFee(notional, true);
++        uint256 impactCharged = impactFee(notional, existingTrade.maxLiqSpreadP != 0);
+         fee = spreadCharged + impactCharged;
+         dai.transferFrom(msg.sender, address(this), fee);
+         feesCollected += fee;
+```
+
+**Why it stops the exploit.** The underpayment comes from the 100,000 DAI increase of the
+pre-v9.2 long being charged at half rates (100 DAI spread + 150 DAI impact) when its close will
+charge nothing. With the fix the increase moves the price from 10,000 to 10,020 and charges
+200 DAI of spread and 300 DAI of impact, 500 DAI, the same as the full-rate control. The run
+mints only 750 DAI (the 250 DAI half charge plus the 500 DAI control charge), so the control's
+`transferFrom` underflows and the whole run reverts with nothing booked. Replaying the same
+increase on its own pulls 500 DAI, and the pre-v9.2 close still returns a fee of 0.
+
+**Provenance.** Pashov's recommendation is to charge 100% of the spread and price impact when a
+pre-v9.2 trade is increased. Gains Network shipped this in v9.2.1
+([changelog](https://docs.gains.trade/developer/technical-reference/contracts/changelogs/v9.2.1-update)):
+`getMarketExecutionPrice` gained a `_contractsVersion` argument and halves the spread only for
+v9.2+ trades, and trades opened before v9.2 are charged the full opening price impact. The
+gTrade-contracts repository is private, so the fix commit itself (the report's fixes-review commit
+is `60cd9dd`) could not be read. The PoC has no contracts-version field and marks pre-v9.2 trades
+with `maxLiqSpreadP == 0`, so the patch derives both flags from that at the call site.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol](patch/src/test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol);
+[test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_patch.sol](test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_trader_pays_half_then_nothing_on_close` (control, original code) | PASS: increase pays 250 DAI, close fee 0, control pays 500 DAI |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts (arithmetic underflow), no fee booked; the same pre-v9.2 increase on its own pays 500 DAI, close fee 0 |
+| `test_patched_v92TradeStillPaysHalfOnIncrease` (functionality) | PASS: a v9.2+ increase pays 250 DAI and its close charges a fee; a pre-v9.2 increase pays 500 DAI, equal to the full-rate control |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the execution price that now uses the
+full spread for the pre-v9.2 trade.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.md

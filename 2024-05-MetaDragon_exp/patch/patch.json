@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the caller to own the NFT before redeeming it for MetaToken",
+  "summary": "`_erc721ToErc20()` now requires the NFT's current owner to be the caller (or the token contract itself, which holds it only after an authorized `transferFrom`/`safeTransferFrom`). `transfer(metaToken, id)` on someone else's NFT then reverts instead of burning it and minting 9,800 MetaToken to the caller.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Phalcon_xyz/status/1795746828064854497",
+    "note": "Phalcon's alert (DeFiHackLabs: 'Lack of Access Control') names the cause; no project post-mortem, fix commit or patched redeploy was found. The fix restores the ownership check that the deployed source has commented out at token.sol:267, widened to also accept address(this): the protocol's own transferFrom/safeTransferFrom redemption path moves the NFT into the token contract (after its isAuthorized check) before calling transform(), so the verbatim `ownerOf == msg.sender` would revert every honest redemption through that path."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f",
+      "chainId": 56,
+      "contractName": "P404Token",
+      "files": [
+        "token.sol"
+      ]
+    }
+  ],
+  "test": "test/MetaDragon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: no MetaToken minted, no NFT burned, the pool keeps its 411.76 WBNB"
+  },
+  "fix": {
+    "contract": "0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f",
+    "file": "token.sol",
+    "line": 269,
+    "title": "Fix: redeeming an NFT you do not own reverts",
+    "text": "`_erc721ToErc20()` now reads the NFT's owner and requires it to be the caller (or the token contract, during an authorized transferFrom/safeTransferFrom redemption). The exploit owns none of ids 0..39: each of the 37 live ids reverts with `P404: not owner` before `burn()` runs (ids 0, 1 and 21 no longer exist and revert in `ownerOf`, as before). No NFT is destroyed and nothing is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: transfer(metaToken, 0)",
+      "text": "run() starts the same loop over token ids 0..39, calling `transfer(metaToken, id)` and ignoring the result."
+    },
+    {
+      "contract": "0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f",
+      "file": "token.sol",
+      "line": 129,
+      "title": "_update() still dispatches to transform()",
+      "text": "The routing is unchanged: `to == address(this)` and a small `value`, so the call goes to transform() and _erc721ToErc20()."
+    },
+    {
+      "contract": "0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f",
+      "file": "token.sol",
+      "line": 269,
+      "title": "Fix: the ownership check reverts",
+      "text": "Token id 2 belongs to a real holder, not to the exploit, so `require(nftOwner == msg.sender || nftOwner == address(this))` fails with `P404: not owner`. burn() and _mint() never run; the same happens for every live id up to 39."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Nothing to dump",
+      "text": "After the loop the exploit holds 0 MetaToken. The swap of 0 MetaToken calls P404Token.transferFrom(exploit, pair, 0), which the token reads as moving NFT #0 and refuses (`P404: not authorized`); the router reverts with `TransferHelper: TRANSFER_FROM_FAILED`. The pool keeps all 411.76 WBNB."
+    }
+  ]
+}

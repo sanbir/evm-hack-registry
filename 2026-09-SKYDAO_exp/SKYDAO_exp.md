@@ -173,6 +173,76 @@ sequenceDiagram
 4. **Measure the K input from balance delta the pair observed**, which is what Uniswap V2 already does when nobody calls `sync` mid-transfer. A hook that rewrites reserves in the middle defeats that.
 5. **Cap `swap` output with a reserve check that uses the post-transfer balance**, or revert in `_transfer` if `balanceOf(pair)` and `getReserves` diverge at the end of the call.
 
+## Fix
+
+**Stop calling the pool controller in the middle of a sell.** On a sell, `_transfer` still
+sends the 35% tax to the pool controller (`results[8]`), but it no longer calls
+`sellToken(amount, _swapLock)` before the seller's net is credited to the pair. That is the only
+change: one line in `_transfer` becomes a comment, so no storage slot, function signature or
+line number moves, and the buy path is untouched.
+
+```diff
+             if(sort == 1){
+                 _basicTransfer(from, results[25], taxAmount);
+             }else{
+                 _basicTransfer(from, results[8], taxAmount);
+-                IPancakeFactory(results[8]).sellToken(amount,_swapLock);
++                // no sellToken() callout here: it burned the gross sell out of the pair and synced before the net was credited
+             }
+ 
+             amount -= taxAmount;
+```
+
+**Why it stops the exploit.** In the attack the callout sold the tax, called
+`controlburn(gross)` to move the seller's whole 3,901,459,711.19 SKY out of the pair, and then
+`pair.sync()`, all before `_basicTransfer(from, pair, net)` ran. The synced SKY reserve was the
+pre-sell reserve minus the net, 2,854 wei, and the pair then priced the net 2,535,948,812.27 SKY
+against it. With the callout gone, the sell credits the same net SKY to the pair and leaves the
+stored reserves at 618,850.32 USDT / 2,535,948,812.27 SKY. The attacker's
+`pair.swap(reserve0 - 1, 0, …)` now has to satisfy K against the real SKY reserve and reverts
+with `Pancake: K`; the whole flash-loan transaction reverts and the pair keeps its
+183,482.88 USDT. The most that net could buy at the constant-product price is about
+309,037.89 USDT, less than the 435,367.43 USDT the attack spent on the buy.
+
+**Provenance.** Derived. No post-mortem, protocol statement or redeployed SKYDAO could be found,
+and the [DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2026-09/SKYDAO_exp.sol)
+has the PoC only. The fix follows item 2 of the Remediation above: nothing may burn from or sync
+the pair while a transfer is still crediting it, so selling or burning the tax has to happen
+outside the transfer. Items 1 and 3 do not work as written against the controller this token
+calls. The trace shows the unverified controller sells 35% of whatever amount it is given and
+burns the whole amount from the pair. Passing `taxAmount` (item 3) was tried: the attack's final
+swap still reverted, but the callout still burned 1,365,510,898.92 SKY from the pair and synced
+before the net arrived, leaving a reserve 887,582,084 SKY below the pre-sell reserve. That is
+the same mechanism at a smaller size. Moving the net credit above `sellToken` (item 1) would let
+the controller's own swap fold the seller's net into the reserve before it burns the gross, so
+a router sell would see zero input. The cost of this fix: the tax SKY now stays with the
+controller instead of being sold, paid out and matched by a pair burn on every sell.
+
+**Verified with Foundry.** The patched source is [patch/src/SKYDAO.sol](patch/src/SKYDAO.sol)
+([patch/fix.diff](patch/fix.diff)). [patch/build-runtime.sh](patch/build-runtime.sh) compiles it
+with the on-chain settings (solc 0.8.20, optimizer off, default EVM version). Compiled the same
+way, the original source reproduces the deployed runtime byte for byte, apart from the metadata
+hash. The script writes
+[patch/runtime/0x7eba33c7a0e555d115277ba4af04dfbb4f4fa70c.hex](patch/runtime/0x7eba33c7a0e555d115277ba4af04dfbb4f4fa70c.hex),
+and [test/SKYDAO_patch.sol](test/SKYDAO_patch.sol) etches that runtime over SKYDAO and runs the
+PoC's own `SKYDAOAttack` against it. Like the PoC, the test forks BSC block 124,921,241 over the
+live RPC, because this folder has no `anvil_state.json`:
+
+```bash
+patch/build-runtime.sh
+forge test --match-path test/SKYDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: attacker nets 59,914.122896306033123040 USDT; pair USDT 183,482.883991401873856912 → 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Pancake: K`; pair keeps 183,482.883991401873856912 USDT and its SKY, Moolah untouched, attacker 0 USDT |
+| `test_patched_honestBuyAndSellStillWork` (functionality) | PASS: a 1,000 USDT router buy gets 30,008,349.69 SKY; selling them through the router returns 421.72 USDT, exactly the constant-product output for the net 65%; 10,502,922.39 SKY of sell tax reaches the controller, nothing is burned, and the pair's reserves equal its balances |
+
+The original `test/SKYDAO_exp.sol` still passes unchanged (59,914.122896306033123040 USDT profit).
+This page has no EVM Playground replay (the PoC has no Playground bundle), so there is no
+Patched mode; the patch is verified with Foundry only.
+
 ## How to reproduce
 
 **No `anvil_state.json`.** `_shared/run_poc.sh 2026-09-SKYDAO_exp -vvvvv` exits before Forge: the harness requires that file. The passing artifact is the **online** trace [output.txt](output.txt).

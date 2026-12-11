@@ -105,3 +105,98 @@ The remaining USDC / USDC.e / USD₮0 proceeds are drained into the attacker con
 - `basetest.sol`, `tokenhelper.sol`, `interface.sol` — harness
 - `foundry.toml`, `remappings.txt`, `lib/forge-std` (symlink) — build config
 - `output.txt` — passing `forge test` output
+
+## Fix
+
+**Check the Sodium network auth proof in validateUserOp, not only at execution.** For the
+`executeWithSodiumAuthSession` and `executeWithSodiumAuthRecover` branches, `_validateSignature`
+used to return 0 (valid) as soon as the `sessionKey` in the callData equalled the `signer` named
+in the signature. The UserOp submitter chooses both. The Sodium network auth proof that is meant
+to authorize that key was checked only later, in the execution phase. The patch also checks that
+proof inside validation, with the same expiry and recover-nonce rules as the execution path. The
+two helpers are `internal view` copies of `validateAddSessionProof` / `validateRecoverProof`. No
+storage layout change and no interface change.
+
+```diff
+             assembly {
+                 sessionKey := mload(add(addressBytes, 20))
+             }
+-            return sessionKey == signer ? 0 : 1;
++            (Recover memory recover, bytes memory authProof) = abi.decode(userOp.callData[4:], (Recover, bytes));
++            return sessionKey == signer && _isRecoverProofValid(recover, authProof) ? 0 : 1;
+         }
+ 
+         if (methodId == this.executeWithSodiumAuthSession.selector) {
+ ...
+                 // Allow session access if safe
+                 isSafe = validator.validateUserOp(userOp) < 2;
+             }
+-            return sessionKey == signer && isSafe ? 0 : 1;
++            (AddSession memory addSession, bytes memory authProof) = abi.decode(userOp.callData[4:], (AddSession, bytes));
++            return sessionKey == signer && isSafe && _isAddSessionProofValid(addSession, authProof) ? 0 : 1;
+         }
+```
+
+```diff
++    // The checks of validateAddSessionProof / validateRecoverProof as a bool, for the 4337 validation phase.
++    function _isAddSessionProofValid(AddSession memory _addSession, bytes memory _authProof) internal view returns (bool) {
++        if (_addSession.sessionExpires <= block.timestamp) return false;
++        bytes32 messageHash = _hashTypedData(keccak256(abi.encode(_ADD_SESSION_TYPEHASH, _addSession)));
++        return _readSodiumNetworkAuth().verifyProof(messageHash, _authProof);
++    }
++
++    function _isRecoverProofValid(Recover memory _recover, bytes memory _authProof) internal view returns (bool) {
++        if (_recover.recoverNonce < _readRecoverNonce()) return false;
++        bytes32 messageHash = _hashTypedData(keccak256(abi.encode(_RECOVER_TYPEHASH, _recover)));
++        return _readSodiumNetworkAuth().verifyProof(messageHash, _authProof);
++    }
+```
+
+**Why it stops the exploit.** A trace of tx1 shows what each malicious UserOp does. It calls
+`executeWithSodiumAuthSession` with `sessionKey` = the attack contract, an empty auth proof and
+no transactions. Its signature is `0x01` + the attack contract + one byte, and its
+`paymasterAndData` is the attack contract + `0x095ea7b3` + a token. The forged signature
+gets the op through `_validateSignature`. Then `validateUserOp` itself calls
+`_approvePaymasterToken`, which approves the "paymaster" (the attack contract) for
+`type(uint256).max` of the token. Execution ran out of gas and did nothing, but the approvals
+had already been made during validation. With the patch, validation also asks the network auth
+contract to verify the empty proof, and `verifyProof` reverts. `validateUserOp` reverts before
+`_approvePaymasterToken` runs, and EntryPoint aborts tx1 with
+`FailedOp(0, "AA23 reverted (or OOG)")`. On the original code tx1 leaves 117 allowances to the
+attack contract and tx2 moves 44,444.42 LUA and 61,512.09 LUAUSD to the attacker EOA. On the
+patched code no allowance exists, tx2 has nothing to pull, and the victims keep every token.
+
+**Provenance.** No official Lumi Finance / Sodium post-mortem, fix commit or patched
+implementation was found (the DeFiHackLabs index has no entry for this incident), so the fix is
+derived from the verified source and a trace of tx1. Signature-only authorization of a
+self-named key is not the whole problem: the `0x01` path is how a session key signs, and a
+`signer` taken from the blob is safe once something binds that key to the account. For these two
+methods the network auth proof is that binding, and it was missing from validation. Two
+corrections to the sections above: the victims' `approve()` calls are not executed from the
+UserOps' callData but made by `_approvePaymasterToken` during validation, and the
+`executeWithSodiumAuthSession` execution never runs. `validateAddSessionProof` still ignores the
+`bool` that `verifyProof` returns (`validateRecoverProof` requires it). That is left unchanged
+because validation now checks the result before execution runs.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/Sodium.sol](patch/src/contracts/Sodium.sol),
+[patch/src/contracts/base/SecurityManager.sol](patch/src/contracts/base/SecurityManager.sol))
+are compiled with the implementation's exact compiler settings (bytecode match, immutable
+`_entryPoint` carried over) and etched over the Sodium implementation at the fork block
+([patch/runtime/](patch/runtime/0xb5bc46df04dee31d219e7664122e29eed9506b8b.hex)). Every victim
+proxy delegatecalls it. [test/LumiFinance_patch.sol](test/LumiFinance_patch.sol) replays the two
+real attacker transactions against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-LumiFinance_exp --match-path test/LumiFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsSodiumAccounts` (control, original code) | PASS: tx1 leaves 117 allowances to the attack contract; the victims lose 44,444.42 LUA and 61,512.09 LUAUSD, all of it credited to the attacker EOA |
+| `test_patched_exploitBlocked` (same two txs, patched code) | PASS: tx1 reverts with `FailedOp(0, "AA23 reverted (or OOG)")`, 0 allowances; tx2 pulls nothing; the victims keep 44,444.42 LUA, 61,512.09 LUAUSD and every other token |
+| `test_patched_authorizedSessionStillWorks` (functionality) | PASS: with the network auth's `verifyProof` mocked to accept one proof and reject another, a session op carrying the accepted proof validates (0), executes, registers the session key and runs its transaction; the same op with the rejected proof fails validation (1) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay
+tx1 against the fixed implementation. "Go to the fix" jumps to the new proof check in
+`_validateSignature`, where the first victim's UserOp now fails and tx1 reverts.

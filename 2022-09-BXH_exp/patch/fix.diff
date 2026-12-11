@@ -1,0 +1,93 @@
+--- a/TokenStakingPoolDelegate.sol
++++ b/TokenStakingPoolDelegate.sol
+@@ -1573,6 +1573,7 @@
+         pool.enableBonus = _enableBonus;
+         pool.bonusToken = _bonusToken;
+         pool.swapPairAddress = _swapPairAddress;
++        delete bonusPrice[_pid]; // a new pair needs a fresh TWAP window
+ 
+         pool.lockSeconds = _lockSeconds;
+ 
+@@ -1600,17 +1601,11 @@
+ 
+ 
+     function getITokenBonusAmount( uint256 _pid, uint256 _amountInToken ) public view returns (uint256){
+-        PoolInfo storage pool = poolInfo[_pid];
+-
+-        (uint112 _reserve0, uint112 _reserve1, ) = IUniswapV2Pair(pool.swapPairAddress).getReserves();
+-        uint256 amountTokenOut = 0; 
+-        uint256 _fee = 0;
+-        if(IUniswapV2Pair(pool.swapPairAddress).token0() == address(iToken)){
+-            amountTokenOut = getAmountOut( _amountInToken , _reserve0, _reserve1, _fee);
+-        } else {
+-            amountTokenOut = getAmountOut( _amountInToken , _reserve1, _reserve0, _fee);
+-        }
+-        return amountTokenOut;
++        // Value iToken at the pair's time-weighted average price (kept by updatePool), not at its live reserves,
++        // which anyone can move inside one transaction.
++        uint256 _priceAverage = bonusPrice[_pid].priceAverage;
++        require(_priceAverage > 0, "bonus price not ready");
++        return _priceAverage.mul(_amountInToken) >> 112;
+     }
+ 
+     function getAmountOut(uint amountIn, uint reserveIn, uint reserveOut, uint256 feeFactor) private pure returns (uint ) {
+@@ -1776,6 +1771,7 @@
+     // Update reward variables of the given pool to be up-to-date.
+     function updatePool(uint256 _pid) public {
+         PoolInfo storage pool = poolInfo[_pid];
++        updateBonusPrice(_pid);
+         if (block.number <= pool.lastRewardBlock) {
+             return;
+         }
+@@ -2130,5 +2126,51 @@
+ 
+     function withdrawEmergencyNative(address to , uint256 amount) public onlyOwner{	
+         TransferHelper.safeTransferNative(to, amount);
++    }
++
++    // Time-weighted average price of iToken in bonusToken for each bonus pool, from the swap pair's
++    // cumulative price (Uniswap V2 oracle). Appended after the existing state: storage layout unchanged.
++    uint256 public constant BONUS_PRICE_PERIOD = 1 hours;
++
++    struct BonusPrice {
++        uint256 priceCumulativeLast; // pair's cumulative iToken price at timestampLast
++        uint256 timestampLast;       // 0 = no observation yet
++        uint256 priceAverage;        // UQ112x112 TWAP of iToken in bonusToken; 0 = not ready
++    }
++
++    mapping(uint256 => BonusPrice) public bonusPrice;
++
++    function updateBonusPrice(uint256 _pid) private {
++        PoolInfo storage pool = poolInfo[_pid];
++        if (pool.enableBonus == false) {
++            return;
++        }
++        BonusPrice storage obs = bonusPrice[_pid];
++        uint256 elapsed = block.timestamp.sub(obs.timestampLast);
++        if (obs.timestampLast != 0 && elapsed < BONUS_PRICE_PERIOD) {
++            return;
++        }
++        uint256 priceCumulative = currentITokenPriceCumulative(pool);
++        if (obs.timestampLast != 0) {
++            unchecked { obs.priceAverage = (priceCumulative - obs.priceCumulativeLast) / elapsed; }
++        }
++        obs.priceCumulativeLast = priceCumulative;
++        obs.timestampLast = block.timestamp;
+     }
++
++    // UniswapV2OracleLibrary.currentCumulativePrices, iToken side. Reserves set earlier in this block
++    // (e.g. by a flash-loan swap) are already accounted in the pair's cumulative and count for 0 seconds.
++    function currentITokenPriceCumulative(PoolInfo storage pool) private view returns (uint256 priceCumulative) {
++        IUniswapV2Pair pair = IUniswapV2Pair(pool.swapPairAddress);
++        bool iTokenIs0 = pair.token0() == address(iToken);
++        priceCumulative = iTokenIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast) = pair.getReserves();
++        uint32 blockTimestamp = uint32(block.timestamp % 2**32);
++        if (blockTimestampLast != blockTimestamp && reserve0 > 0 && reserve1 > 0) {
++            unchecked {
++                uint256 price = iTokenIs0 ? (uint256(reserve1) << 112) / reserve0 : (uint256(reserve0) << 112) / reserve1;
++                priceCumulative += price * (blockTimestamp - blockTimestampLast);
++            }
++        }
++    }
+ }

@@ -1,0 +1,30 @@
+--- a/test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol
++++ b/test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol
+@@ -108,7 +108,7 @@
+     }
+ 
+     function getReward(uint256 nfpTokenId) external {
+-        _getReward(nfpTokenId);
++        _getReward(nfpTokenId, stakerOf[nfpTokenId]); // FIX: pay the staker recorded at stake()
+     }
+ 
+     function _updateRewardForNfp(uint256, int24 tickLower, int24) internal {
+@@ -123,15 +123,15 @@
+         Kitten(token).transferFrom(from, to, amount);
+     }
+ 
+-    function _getReward(uint256 nfpTokenId) internal {
++    function _getReward(uint256 nfpTokenId, address owner) internal {
+         (, , , , , int24 _tickLower, int24 _tickUpper, , , , , ) = nfp
+             .positions(nfpTokenId);
+ 
+         _updateRewardForNfp(nfpTokenId, _tickLower, _tickUpper);
+ 
+         uint256 reward = rewards[nfpTokenId];
+-        // @> VULN: after stake, ownerOf is this gauge, so the staker is not paid
+-        address owner = nfp.ownerOf(nfpTokenId);
++        // FIX: owner is the staker passed in by getReward, not nfp.ownerOf(nfpTokenId),
++        // which is this gauge for as long as the NFP is staked
+         lastPaidTo = owner;
+ 
+         if (reward > 0) {

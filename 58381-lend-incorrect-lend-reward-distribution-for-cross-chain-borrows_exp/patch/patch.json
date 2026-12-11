@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size LEND borrow rewards from the borrows executed on this chain",
+  "summary": "`distributeBorrowerLend` now adds `borrowWithInterestExecutedHere()` (the borrower's `crossChainCollaterals` entries whose `destEid` is this chain) to the same-chain balance, instead of `borrowWithInterest()` (`crossChainBorrows`, debt executed elsewhere). The real borrower Alice accrues her 10,000 LEND and Bob, who only originated a borrow here, accrues 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/669",
+    "note": "Sherlock H-12 (jokr): add a function that aggregates crossChainCollaterals for this chain and use only borrows executed here in distributeBorrowerLend, excluding crossChainBorrows. The sponsor marked the issue Will Fix and Sherlock links fix commit tenfinance/Lend-V2@c01cbec, but that repository is not public (404), so the shipped code could not be checked. The patch implements the recommendation: a new view borrowWithInterestExecutedHere() and one changed argument in distributeBorrowerLend. borrowWithInterest() itself is unchanged because the protocol also uses it for debt and liquidity."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows.sol",
+      "patched": "patch/src/test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows.sol"
+    }
+  ],
+  "test": "test/58381-lend-incorrect-lend-reward-distribution-for-cross-chain-borrows_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "real borrower unexpectedly rewarded",
+    "label": "Reverts with real borrower unexpectedly rewarded: Alice accrues 10,000 LEND, Bob 0, and the pool keeps all 20,000 LEND"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 287,
+    "title": "Fix: the reward is sized from borrows executed here",
+    "text": "distributeBorrowerLend now calls borrowWithInterestExecutedHere(), which sums the borrower's crossChainCollaterals entries whose destEid is this chain. Alice's 10,000 borrow (srcEid 2, destEid 1) counts; Bob's crossChainBorrows entry (debt executed on chain 2) is no longer read."
+  },
+  "story": []
+}

@@ -70,6 +70,63 @@ flowchart TD
 
 A user who backed the winning option loses the entire stake and any share of the pot. Here that is Alice's 1000 USDC, taken by the later joiner.
 
+## Fix
+
+**Reuse the option token already stored for the option instead of deploying a new one.**
+`joinDuel` first reads `optionIndexToOptionToken[_duelId][_optionsIndex]`. Only when nothing is
+stored yet does it deploy an `OptionToken` and store it; every join then mints the token it found.
+The storage layout and the external interface are unchanged, and the PoC's `joinDuelFixed` is
+left as it is.
+
+```diff
+     function joinDuel(string memory _duelId, uint256 _optionsIndex, string memory _option, uint256 amount) external {
+-        OptionToken newOptionToken = new OptionToken(_option, _option); // @> VULN: a second join deploys a new option token; the next store overwrites the old one
+-        optionIndexToOptionToken[_duelId][_optionsIndex] = address(newOptionToken);
+-        // FIX: if a token is already stored for this index, mint that token instead
++        address optionToken = optionIndexToOptionToken[_duelId][_optionsIndex]; // FIX: reuse the token already stored for this option
++        if (optionToken == address(0)) {
++            optionToken = address(new OptionToken(_option, _option)); // FIX: only the option's first joiner deploys its token
++            optionIndexToOptionToken[_duelId][_optionsIndex] = optionToken;
++        }
+         require(usdc.transferFrom(msg.sender, address(this), amount), "pay");
+-        newOptionToken.mint(msg.sender, amount);
++        OptionToken(optionToken).mint(msg.sender, amount);
+         pot += amount;
+     }
+```
+
+**Why it stops the exploit.** The theft depends on Bob's join replacing Alice's token in the
+mapping, so that settlement reads a token in which Alice holds nothing. With the fix, Bob's join
+finds Alice's token already stored, skips the deploy, and mints his 1000 on that same token (supply
+2000). `distribute` then computes a share of 5e17 for each of them and pays 1000 USDC to Alice and
+1000 to Bob. The run's check that Alice's share is 0 reverts with `alice share is 0`, and the whole
+run is rolled back: Bob keeps only his own 1000 USDC and Alice's 1000 stays in the duel.
+
+**Provenance.** Zokyo's recommendation in the
+[Filament report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-11-21-Filament.md):
+if the option token is already deployed for an option, do not redeploy it or overwrite the
+mapping. The finding is marked Resolved, but the report gives no fix commit and no Filament source
+containing the fix could be found, so the patch implements that recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol](patch/src/test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol);
+[test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th_patch.sol](test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_winner_share_is_zero` (control, original code) | PASS: Alice's share 0, Bob's 1e18; Alice paid 0, Bob holds the 2000 USDC pot |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice share is 0`; replaying Bob's join and `distribute` gives shares 5e17 / 5e17 and pays 1000 USDC to each |
+| `test_patched_sameOptionSharesOneToken` (functionality) | PASS: 1000 and 3000 on option 0 share one token (supply 4000, shares 1/4 and 3/4, paid 1125 and 3375 of a 4500 pot); option 1 gets its own token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed duel. "Go to the fix" stops on the check that finds Alice's token
+already stored, so no new token is deployed.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the Reality module disabled unless governance has an active proposal",
+  "summary": "RealityModule gets an `enabled` switch that only its avatar (the Safe, i.e. governance) can flip, and `executeProposalWithIndex` requires it. With no active governance proposal the module is off, so an unopposed \"yes\" can still finalize but can no longer make the Safe upgrade a ZKP-holding proxy.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/DefimonAlerts/status/2085673531409400047",
+    "note": "Panther's statement (relayed by DefimonAlerts) and the DeFiHackLabs write-up of the incident (https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1205) name the cause: the Base Safe's Reality module lacked the safeguard, present on Panther's other deployments, that disables the module when there is no active governance proposal. The incident response was operational (proxies restored); no code fix was published. The code form of that safeguard (an avatar-only `enabled` switch checked before the oracle gate) is ours; on a real Safe the same effect comes from the owners calling disableModule/enableModule."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-08-ZKPantherGovernanceUpgrade.sol",
+      "patched": "patch/src/test/2026-08-ZKPantherGovernanceUpgrade.sol"
+    }
+  ],
+  "test": "test/2026-08-ZKPantherGovernanceUpgrade_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "module disabled",
+    "label": "Reverts with \"module disabled\": the proxy keeps its implementation and all 5,124,773.626 ZKP, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x8dfe1943224d276a5e2218b2d685262e49421f73",
+    "line": 177,
+    "title": "Fix: the idle module refuses to execute",
+    "text": "executeProposalWithIndex now checks `enabled` before the Reality gate. Governance switches the module on only while it has an active proposal, and nobody did here, so the attacker's unopposed \"yes\" reverts with \"module disabled\" before execTransactionFromModule. The revert unwinds the whole run(): the proxy is not upgraded and no ZKP moves."
+  },
+  "story": [
+    {
+      "contract": "0x8dfe1943224d276a5e2218b2d685262e49421f73",
+      "line": 158,
+      "title": "Same attack: a permissionless proposal",
+      "text": "run() starts exactly as before: addProposal opens the Reality question for \"zkp-reexploit\". Proposing is still open to anyone; the fix does not touch it."
+    },
+    {
+      "contract": "exploit",
+      "line": 318,
+      "title": "The attacker answers \"yes\" with a 0.5 ETH bond",
+      "text": "submitAnswer records the unopposed \"yes\", unchanged. The answer is final; what changes is what a final answer can do."
+    },
+    {
+      "contract": "exploit",
+      "line": 321,
+      "title": "The attacker tries to execute",
+      "text": "run() calls executeProposalWithIndex to make the Safe upgradeToAndCall the ZKP-holding proxy to the drainer."
+    },
+    {
+      "contract": "0x8dfe1943224d276a5e2218b2d685262e49421f73",
+      "line": 176,
+      "title": "The proposal checks still pass",
+      "text": "The question id exists and the transaction hash matches the proposal, as before."
+    },
+    {
+      "contract": "0x8dfe1943224d276a5e2218b2d685262e49421f73",
+      "line": 177,
+      "title": "Fix: the module is disabled",
+      "text": "require(enabled) fails: governance has no active proposal, so the module is off. The call reverts with \"module disabled\" before the Safe is called; the proxy keeps all 5,124,773.626 ZKP and the attacker gets nothing."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the farm start time separate and accrue nothing before it",
+  "summary": "setupFarm() now writes the start time to a new `farmStartTime` instead of `lastFundUpdateTime`, and `_getRewardAccrualTimeElapsed()` returns 0 while `farmStartTime > block.timestamp` or before the first update. A deposit made before the start no longer underflows the elapsed time, so it accrues nothing and the reward pool stays in the Farm.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Sperax/Demeter-Protocol/commit/edb854e128420bb1723ef517f79c06b08bfbb6d7",
+    "note": "Quantstamp recommended returning 0 from _getRewardAccrualTimeElapsed() when lastFundUpdateTime is in the future. Sperax shipped a fuller fix (Demeter-Protocol commit edb854e, 'Audit Fixes: QS-1'): a separate farmStartTime storage variable written by _setupFarm, and an early `return 0` when farmStartTime > block.timestamp or lastFundUpdateTime == 0. The patch applies those two Farm.sol changes to the PoC's Farm double; the commit's other changes (updateFarmStartTime, UniV3ActiveLiquidityFarm, ExpirableFarm) touch code this double does not have. The double's _updateFarmRewardData already updates lastFundUpdateTime unconditionally, which the commit also introduced."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol",
+      "patched": "patch/src/test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol"
+    }
+  ],
+  "test": "test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Attack completes but claims 0: the Farm keeps all 1,000,000 reward tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 88,
+    "title": "Fix: no elapsed time before the farm starts",
+    "text": "The start time now lives in farmStartTime, not lastFundUpdateTime. During the attacker's deposit farmStartTime is still 2 seconds in the future (and lastFundUpdateTime is still 0), so _getRewardAccrualTimeElapsed() returns 0 before it ever reaches the unchecked subtraction. No ~2**256 elapsed time, no clamp to the full reward balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "Same attack: farm starts 2 seconds in the future",
+      "text": "run() deploys the tokens and the Farm, funds the pool with 1,000,000 reward tokens and calls setupFarm(block.timestamp + 2, 1), exactly as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "The start time goes to its own variable",
+      "text": "setupFarm() writes the future start to farmStartTime. lastFundUpdateTime stays 0 instead of holding a time that has not happened yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "The attacker deposits before the start",
+      "text": "deposit(100e18) runs while block.timestamp is still before farmStartTime and calls _updateFarmRewardData()."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "Fix: elapsed time is 0, not ~2**256",
+      "text": "farmStartTime > block.timestamp, so _getRewardAccrualTimeElapsed() returns 0. The unchecked subtraction is never reached."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 110,
+      "title": "Nothing is added to accRewardPerShare",
+      "text": "_getAccRewards(0) is 0, so accRewardPerShare stays 0. lastFundUpdateTime is set to the current block time."
+    },
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "The claim pays 0",
+      "text": "claim() finds 0 elapsed time again and pays 0 reward tokens. The Farm keeps all 1,000,000; ATTACKER receives nothing."
+    }
+  ]
+}

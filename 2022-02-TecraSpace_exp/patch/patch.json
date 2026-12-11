@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check and spend the allowance that `from` granted to the caller in burnFrom",
+  "summary": "`burnFrom` now reads and decrements `_allowances[from][msg.sender]` instead of the reversed `_allowances[msg.sender][from]`, the same key order the token's own `_allowanceTransfer` uses. The caller's own `approve(pool, max)` no longer counts, so nobody can burn the pool's TCR without the pool's approval.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official Tecra post-mortem, fix commit or fixed redeploy was found (web searches for the incident and the project's statements returned nothing), and the on-chain token was never switched to an upgraded contract (deprecated() and upgradedAddress() are still false/0). The fix is item 1 of the write-up's Remediation: swap the allowance keys on the two burnFrom lines to match the token's own transferFrom path (_allowanceTransfer). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe38b72d6595fd3885d1d2f770aa23e94757f91a1",
+      "chainId": 1,
+      "contractName": "TcrToken",
+      "files": ["TcrToken.sol"]
+    }
+  ],
+  "test": "test/TecraSpace_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Allowance too low",
+    "label": "Reverts with Allowance too low: the pool never approved the attacker, its TCR is not burned and its USDT stays put"
+  },
+  "fix": {
+    "contract": "0xe38b72d6595fd3885d1d2f770aa23e94757f91a1",
+    "file": "TcrToken.sol",
+    "line": 155,
+    "title": "Fix: burnFrom checks the pool's approval of the caller",
+    "text": "burnFrom now requires `_allowances[from][msg.sender] >= amount`: the allowance the pool (`from`) gave to the caller. The pool never approved the attacker, so that allowance is 0 and the call reverts with Allowance too low. The attacker's own `approve(pool, max)` sets `_allowances[attacker][pool]`, which burnFrom no longer reads."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: approve the pool",
+      "text": "run() approves USDT and TCR to the router and calls `TCR.approve(pool, max)`, exactly as in the vulnerable run. This sets `_allowances[attacker][pool] = max`, the key the old burnFrom read."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Buy a TCR position (unchanged)",
+      "text": "The 0.04 ETH seed is swapped WETH → USDT → TCR through the Uniswap router. The patch does not touch transfers, so this swap works as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Try to burn the pool's TCR",
+      "text": "The attacker calls `burnFrom(pool, poolBalance − 1e8)`, hoping to destroy the pair's TCR reserve."
+    },
+    {
+      "contract": "0xe38b72d6595fd3885d1d2f770aa23e94757f91a1",
+      "file": "TcrToken.sol",
+      "line": 155,
+      "title": "Fix: the pool never approved the attacker",
+      "text": "burnFrom checks `_allowances[pool][attacker]`, which is 0. The call reverts with Allowance too low, the whole run() unwinds, and the pool keeps its TCR and USDT reserves."
+    }
+  ]
+}

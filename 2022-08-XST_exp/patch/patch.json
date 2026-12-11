@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Treat a pool transfer as a buy only when it draws on the pool's XST reserve",
+  "summary": "`_getTxType()` now classifies a transfer out of a supported pool as a buy (expansion mint) only if it takes the pool below its stored XST reserve, i.e. if it is a swap output. `UniswapV2Pair.skim()` only hands out the surplus above the reserve, so it becomes a plain move: no mint, no rebase, and the skim loop has nothing to pump.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://threadreaderapp.com/thread/1557195012042936320.html",
+    "note": "BlockSec's incident analysis (10 Aug 2022) names the cause: XST treats any transfer whose sender is a supported pool as a purchase, and does not account for skim(), where the pair itself is the sender. XSTABLE did not ship a fix: the XST proxy still points at this XStable2 implementation and the project went offline after the attack. The code change is ours: _getTxType() additionally requires that the transfer draws on the pool's stored reserve (Uniswap V2 getReserves), so skim() and other surplus pay-outs no longer count as buys. Storage layout, constructor and external interface are unchanged; a minimal getReserves interface is added at the end of the file."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "chainId": 1,
+      "contractName": "XStable2",
+      "files": ["/C/Crypto/Projects/xstable/contracts/XST2.sol"]
+    }
+  ],
+  "test": "test/XST_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2: K",
+    "label": "Reverts with UniswapV2: K: skim() mints nothing, so the final dump cannot pay for 90% of the WETH; the pool keeps its 38.9966 WETH"
+  },
+  "fix": {
+    "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+    "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+    "line": 211,
+    "occurrence": 4,
+    "title": "Fix: skim() is no longer a buy",
+    "text": "The first skim(pair) reaches _getTxType() with the pair as sender, as before. The new check asks whether the transfer draws on the pool's stored XST reserve. skim() transfers exactly balance − reserve0, so it does not: the transfer is classified as a plain move (txType 3) instead of a buy, and no expansion mint runs. Real swaps, which pay out of the reserve, are still buys."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Same attack: flash-swap ~78 WETH",
+      "text": "run() borrows twice the XST/WETH pair's WETH from the WETH/USDT pair, exactly as in the vulnerable run, and forwards it into the XST/WETH pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Swap XST out of the pair",
+      "text": "The attacker swaps XST out against the WETH it sent in. This is a real trade that pays out of the pool's reserve."
+    },
+    {
+      "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+      "line": 214,
+      "title": "A real swap is still a buy",
+      "text": "The swap output takes the pair below its stored reserve, so _getTxType() still returns txType 1 and the expansion mint runs, as XSTABLE designed it."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "skim(pair) ×15",
+      "text": "After seeding a surplus with a sell, the attacker calls skim(pair) fifteen times. Each call makes the pair transfer balance − reserve0 of XST to itself."
+    },
+    {
+      "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+      "line": 228,
+      "occurrence": 2,
+      "title": "The reserve check",
+      "text": "_drawsFromReserve() compares the transfer with the pair's balance above its stored reserve. The skimmed amount is exactly that surplus, so the check is false."
+    },
+    {
+      "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+      "line": 212,
+      "title": "Plain move: no mint",
+      "text": "The skim is classified as txType 3, a plain balance move. Total supply and the rebase factor do not change, so the pair's balance does not grow and the next skim has the same surplus. All fifteen skims end the same way."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The dump cannot pay for the WETH",
+      "text": "The attacker skims the unchanged surplus back, sends all its XST into the pair and asks for 90% of the WETH. Without the free mints its XST is far too little, and the pair reverts with UniswapV2: K. The whole transaction unwinds; the pool keeps its 38.9966 WETH."
+    }
+  ]
+}

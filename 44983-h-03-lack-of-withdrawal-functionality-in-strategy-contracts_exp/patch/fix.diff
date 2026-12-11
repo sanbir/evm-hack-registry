@@ -1,0 +1,16 @@
+--- a/test/44983-h-03-lack-of-withdrawal-functionality-in-strategy-contracts.sol
++++ b/test/44983-h-03-lack-of-withdrawal-functionality-in-strategy-contracts.sol
+@@ -52,6 +52,13 @@
+         Token(ethToken).burn(address(this), bal);
+         Token(steth).mint(address(this), bal);
+     }
++
++    // FIX: the vault can unwind the position. Delegatecalled like stake, so it burns the
++    // vault's stETH and returns the same amount of the ETH token to the vault.
++    function withdraw(address ethToken, address steth, uint256 amount) external {
++        Token(steth).burn(address(this), amount);
++        Token(ethToken).mint(address(this), amount);
++    }
+ }
+ 
+ contract LidoStrategyFixed {

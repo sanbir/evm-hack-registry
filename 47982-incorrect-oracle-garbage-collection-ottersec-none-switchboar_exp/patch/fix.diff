@@ -1,0 +1,24 @@
+--- a/test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol
++++ b/test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol
+@@ -36,7 +36,7 @@
+     }
+ 
+     function setNumRows(address id, uint256 n) internal {
+-        // @> VULN: heartbeat passes the live oracleId, so this store drops the fresh oracle
++        // heartbeat now passes the expired gcOracleId, so this store clears the removed oracle
+         layout().oracles[id].numRows = n;
+     }
+ }
+@@ -145,9 +145,9 @@
+             // log the garbage collection
+             emit OracleGC(gcOracleId, oracle.queueId);
+             // swap remove queue.oracles[gcIdx]
+-            // zeroes the live caller; the inlined store is the line marked @> VULN
+-            OracleLib.setNumRows(oracleId, 0);
+-            // FIX: OracleLib.setNumRows(gcOracleId, 0);
++            // zero the expired oracle being removed, not the live caller
++            OracleLib.setNumRows(gcOracleId, 0);
++            // the live caller keeps numRows == 1 and stays eligible for price reads
+             OracleQueueLib.swapRemove(oracle.queueId, gcIdx);
+         }
+     }

@@ -243,6 +243,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Set poolKey once: reject every later pool initialize.** `_beforeInitialize` now reverts with
+the existing `PoolNotSupported` error when `poolInitialized` is already true, so the first
+ETH/HEIST pool stays the only pool this hook serves. That is the only change: no storage layout,
+interface, immutable or constructor change, and `processFees` / `processBurn` are untouched.
+
+```diff
+         // Currency0 must be native ETH; currency1 must be $HEIST.
+         if (Currency.unwrap(key.currency0) != address(0)) revert PoolNotSupported();
+         if (Currency.unwrap(key.currency1) != address(HEIST)) revert PoolNotSupported();
++        // FIX: poolKey is set once. A second ETH/HEIST pool cannot rebind fee processing to itself.
++        if (poolInitialized) revert PoolNotSupported();
+         poolKey = key;
+         poolInitialized = true;
+         emit PoolKeySet(key.toId());
+```
+
+**Why it stops the exploit.** The attack needs `poolKey` to point at a thin pool the attacker
+owns before it calls `processFees` / `processBurn`. The real fee=3000 / tickSpacing=60 pool was
+initialized long before the attack, so when the attacker initializes its fee=0 / tickSpacing=1
+sibling pool, the hook now reverts and PoolManager's `initialize` reverts with it. The revert
+unwinds the Morpho flash-loan callback and the attack contract's constructor: the attacker gains
+0 ETH (instead of 0.425919592403168892 ETH), and the hook keeps its 5,261.49 HEIST of pending
+fees and 0.158 ETH of pending burn ETH. Fee processing keeps routing through the real pool: there,
+`processFees` sells the 5,261.49 HEIST for enough ETH to add 0.1368 ETH to the treasury (its 50%
+share), and `processBurn` burns 3,685.13 HEIST.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of HeisenbergHook was found; the
+only public analysis is the [ExVul alert](https://x.com/exvulsec/status/2053184363182047697). The
+patch is item 1 of the Remediation above (one-shot `poolKey`), which is also what the contract's
+own NatSpec promised but never enforced (`poolKey` is "Set on first beforeInitialize"). Slippage
+bounds on `processFees` / `processBurn` (item 3) would be separate hardening against sandwiching
+the conversion on the real pool; they are not needed to stop this attack and are not part of
+this minimal patch.
+
+**Verified with Foundry.** The patched source ([patch/src/src/HeisenbergHook.sol](patch/src/src/HeisenbergHook.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.30, via-IR, the bytecode
+match is reproduced), immutables carried over, and etched over the live hook at the fork block
+([patch/runtime/](patch/runtime/0xbea90eed6b2d07e8d66894969ed6d0a5ba242ac8.hex)).
+[test/HeisenbergHook_patch.sol](test/HeisenbergHook_patch.sol) replays the historical attack
+initcode against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-HeisenbergHook_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_feeInventoryDrained` (control, original code) | PASS: attacker gains 0.425919592403168892 ETH; `pendingFeeHEIST` 5,261.49 → 108.32 HEIST (the fee on the attacker's own final sell); `poolKey` ends on a fee=0 / tickSpacing=10 pool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack CREATE returns `address(0)`; attacker gains 0 ETH; `pendingFeeHEIST`, `pendingBurnETH`, the hook's HEIST and ETH balances and `poolKey` are unchanged |
+| `test_patched_secondPoolInitializeReverts` | PASS: initializing a fee=0 / tickSpacing=1 ETH/HEIST pool with the hook reverts; `poolKey` unchanged |
+| `test_patched_processFeesAndBurnStillWork` (fee processing still works) | PASS: `processFees` on the real pool adds 0.1368 ETH to the treasury; `processBurn` spends 0.1854 ETH and burns 3,685.13 HEIST |
+
+At the fork block `pendingFeeHEIST` is about 0.016 HEIST larger than the hook's HEIST balance (a
+small mismatch in the original fee bookkeeping, unrelated to this bug and untouched by the patch),
+so a plain `processFees()` reverts with `ERC20InsufficientBalance`. The attacker sent the hook
+10 HEIST before calling it; the functionality test tops up the shortfall the same way.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the new check in `_beforeInitialize`
+that rejects the attacker's sibling pool.
+
+---
+
 ## How to reproduce
 
 ```bash

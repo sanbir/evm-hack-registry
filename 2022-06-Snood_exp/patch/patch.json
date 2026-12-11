@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the allowance against the amount actually transferred",
+  "summary": "`_spendAllowance` now passes the caller's standard `amount` to the OpenZeppelin base unchanged instead of dividing it by the reflect rate a second time. The base compares it with `allowance()`, which is already in standard units, so a `transferFrom` without approval reverts with `ERC777: insufficient allowance`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://kalzak.github.io/2022/08/20/Post-Exploit-Analysis-Schoodle.html",
+    "note": "Schnoodle never shipped a fix: the SNOOD proxy still points at the SchnoodleV9 implementation 0xeac2a2… installed at block 14,982,558, the last Upgraded event. Post-mortems (kalzak, vishvesh-rao) name the cause as the extra `_getStandardAmount` conversion in the allowance check but propose no code. The code fix is ours: it restores the invariant SchnoodleV8 had (its transferFrom compared the raw reflected allowance with the reflected amount) by keeping the OZ base's spend check in one unit, standard."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeac2a259f3ebb8fd1097aeccaa62e73b6e43d5bf",
+      "chainId": 1,
+      "contractName": "SchnoodleV9",
+      "files": ["/contracts/imports/SchnoodleV9Base.sol"]
+    }
+  ],
+  "test": "test/Snood_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC777: insufficient allowance",
+    "label": "Reverts with ERC777: insufficient allowance: no SNOOD leaves the pair and its ~104.047 WETH stays"
+  },
+  "fix": {
+    "contract": "0xeac2a259f3ebb8fd1097aeccaa62e73b6e43d5bf",
+    "file": "/contracts/imports/SchnoodleV9Base.sol",
+    "line": 58,
+    "title": "Fix: the full requested amount is checked against the allowance",
+    "text": "`_spendAllowance` hands the requested standard `amount` (~3.23e28 SNOOD) to the OpenZeppelin base as it is. The base reads `allowance(pair, attacker)`, which is 0 because the pair never approved anyone, and `require(0 >= 32308960759206669952686933217)` fails with `ERC777: insufficient allowance`. Before the fix the amount was divided by the reflect rate again and truncated to 0, so the same check read `0 >= 0`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Same attack: read the pair's SNOOD balance",
+      "text": "run() reads the SNOOD/WETH pair's balance, ~3.23e28 SNOOD, exactly as in the vulnerable run. The attacker has no SNOOD, no WETH and no approval from the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 48,
+      "title": "transferFrom the pair's SNOOD without approval",
+      "text": "The attacker calls SNOOD.transferFrom(pair, this, balance - 1). transferFrom first calls _spendAllowance with that amount."
+    },
+    {
+      "contract": "0xeac2a259f3ebb8fd1097aeccaa62e73b6e43d5bf",
+      "file": "/contracts/imports/SchnoodleV9Base.sol",
+      "line": 58,
+      "title": "Fix: the amount is no longer divided by the reflect rate",
+      "text": "The override now passes the requested amount to the OpenZeppelin base unchanged. It is in the same standard units as allowance(), so nothing truncates it to 0."
+    },
+    {
+      "contract": "0xeac2a259f3ebb8fd1097aeccaa62e73b6e43d5bf",
+      "file": "@schnoodle/contracts-upgradeable/token/ERC777/ERC777Upgradeable.sol",
+      "line": 539,
+      "title": "The allowance check fails: the attack reverts",
+      "text": "allowance(pair, attacker) is 0 and the amount is ~3.23e28, so require(currentAllowance >= amount) reverts with ERC777: insufficient allowance. No SNOOD moves, sync() and swap() never run, and the pair keeps its ~104.047 WETH."
+    }
+  ]
+}

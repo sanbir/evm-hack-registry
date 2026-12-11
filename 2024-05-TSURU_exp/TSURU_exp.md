@@ -340,6 +340,66 @@ extracting as much WETH as the pool will give for 167.2M TSURU (≈ the pool's f
 
 ---
 
+## Fix
+
+**Let only the ERC-1155 contract call the mint hook.** `onERC1155Received` now requires
+`msg.sender == address(erc1155Contract)`, replacing the inverted `if` that returned early (no mint)
+for the real token contract and minted for every other caller. This is remediation item 1 above
+and the same check the contract's own `onERC721Received` already makes. The three lines are
+replaced in place; storage layout, interface, constructor and immutables are unchanged.
+
+```diff
+     ) external override nonReentrant returns (bytes4) {
+         require(id == tokenID, "Token ID does not match");
+         
+-        if (msg.sender == address(erc1155Contract)) {
+-            return this.onERC1155Received.selector;
+-        }
++        // Only the ERC-1155 contract may call this hook (during a real safeTransferFrom
++        // into this wrapper), so `from` and `amount` describe tokens actually received.
++        require(msg.sender == address(erc1155Contract), "Unauthorized token");
+ 
+         _safeMint(from, amount * ERC1155_RATIO); // Adjust minting based on the ERC1155_RATIO
+         return this.onERC1155Received.selector;
+```
+
+**Why it stops the exploit.** The attack calls the hook directly from its own contract with
+`amount = 418`, so `msg.sender` is the attacker, not the ERC-1155 contract. The new `require`
+reverts with "Unauthorized token" before `_safeMint` runs: no TSURU is minted, the swap is never
+reached, and the pool keeps all 196.129 WETH it held at the fork block (on the original code the
+same attack mints 167,200,000 TSURU and takes 137.904 WETH, leaving 58.225). When the real ERC-1155
+contract calls the hook during a `safeTransferFrom` into the wrapper, `from` and `amount` describe
+tokens the wrapper actually received, and the mint goes ahead as a wrapper should.
+
+**Provenance.** Derived. The TSURU incident report linked below no longer resolves and no fixed
+redeploy of `TSURUWrapper` could be found, so the team's own fix is unknown. The patch is
+remediation item 1 of this write-up, copied from the contract's existing ERC-721 hook. It does
+not add the balance-delta accounting of item 2: once only the token contract can call the hook,
+`amount` is the amount that contract just transferred in.
+
+**Verified with Foundry.** The patched source ([patch/src/TSURUWrapper.sol](patch/src/TSURUWrapper.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.25, optimizer off; the original
+source reproduces the deployed bytecode) and is etched over the live `TSURUWrapper` at the fork
+block, immutables carried over ([patch/runtime/](patch/runtime/0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da.hex)).
+[test/TSURU_patch.sol](test/TSURU_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-TSURU_exp --match-path test/TSURU_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintDrainsPool` (control, original code) | PASS: 167,200,000 TSURU minted for free; attacker gets 137.904209005799603676 WETH; pool WETH 196.129 → 58.225 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "Unauthorized token"; `totalSupply` stays 264,074,000 TSURU; attacker 0 WETH; pool keeps 196.129 WETH |
+| `test_patched_realErc1155DepositMints` (functionality) | PASS: the ERC-1155 contract's callback for 2 tokens mints 800,000 TSURU to the depositor; a wrong token id still reverts |
+| `test_patched_transferStillWorks` (functionality) | PASS: TSURU minted by a real deposit transfers normally |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" jumps to the new `require` in
+`onERC1155Received`, where the replay reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

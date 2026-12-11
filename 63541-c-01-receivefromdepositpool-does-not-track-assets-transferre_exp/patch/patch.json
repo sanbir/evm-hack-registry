@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the amount the deposit pool reports instead of a same-call balance diff",
+  "summary": "`receiveFromDepositPool` now takes an `amount` argument and adds it to `claimableAssets[asset]`. The deposit pool transfers the assets before the call, so the old `balanceAfter - balanceBefore` read inside the call was always 0; the explicit amount credits what was actually sent. Storage layout is unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group (C-01) recommends that receiveFromDepositPool take an explicit amount from the deposit pool and add it to claimableAssets. The report marks the finding Resolved and names a fixes-review commit (0722d6f) in ElytraProtocol/contracts, but that repository is not public, so the shipped code could not be checked. The vault's sibling receiveFromStrategy(asset, amount) in the same report already credits an explicit amount the same way. The patch follows the recommendation and keeps the AssetsReceivedFromDepositPool event (the recommendation's sample drops it). The signature change means the one-argument function no longer exists: the PoC's deposit pool still sends the old calldata, through IElytraUnstakingVaultV1Old appended to the file (a type-only change; the selector and argument are the same), and the call reverts with empty data."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol",
+      "patched": "patch/src/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol"
+    }
+  ],
+  "test": "test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the old one-argument receiveFromDepositPool call: the 10 WHYPE transfer is rolled back, nothing is stranded and the sink gets 0 LOCKED-WHYPE"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 181,
+    "title": "Fix: the zero-credit call no longer exists",
+    "text": "The deposit pool sends the same `receiveFromDepositPool(asset)` call as in the vulnerable run. The patched vault only has `receiveFromDepositPool(asset, amount)`, which credits the amount the pool reports. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it: the 10 WHYPE is never left in the vault with `claimableAssets` at 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Same run: run() is called",
+      "text": "The deposit pool (the Exploit contract) starts the withdrawal flow exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "10 WHYPE goes into the vault",
+      "text": "The pool moves the withdrawers' 10 WHYPE into the unstaking vault, as `transferAssetToUnstakingVault` does."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The pool asks the vault to track it",
+      "text": "It calls `receiveFromDepositPool(asset)` with the same selector and argument as before. In the vulnerable run this call credited 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Fix: the call reverts",
+      "text": "The patched vault takes the transferred `amount` as an argument, so the one-argument function is gone and the call reverts. The whole run is rolled back: the vault holds 0 WHYPE, `claimableAssets` is 0 and the sink holds 0 LOCKED-WHYPE. A pool that passes the amount gets the full 10e18 credited and paid out (see the patch test)."
+    }
+  ]
+}

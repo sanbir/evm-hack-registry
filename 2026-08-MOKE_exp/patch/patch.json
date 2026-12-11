@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay dividends only on LP deposited into the dividend contract",
+  "summary": "Dividends now accrue on LP held by `MokeLPDividend` itself (`depositLP` / `withdrawLP`, `userStakedLP`, `totalStakedLP`) instead of on a `userLPRecord` copied from `lpToken.balanceOf`, and `distributeDividend()` divides by the deposited total. A Pancake LP transfer never notifies the contract, so a wallet balance can be recorded at many addresses; LP in custody cannot, and the stale clone records earn nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/2084102947500368164",
+    "note": "No post-mortem, fix commit or fixed redeploy of MokeLPDividend was found (the TenArmor alert is the only public source we could reach; the alert page returns 402 to fetchers and our web search budget was used up). The cause is the one the alert and the write-up name: eligibility is read from an LP token that gives no transfer hook, so one LP position can be recorded at many addresses. Accruing on min(record, balance) alone would stop this exact transaction but not the same attack with the LP walked through the clones again at claim time, so the fix moves eligibility into custody (write-up Remediation items 1-2): LP must be deposited to earn. Existing functions and storage are unchanged; two state variables and two functions are appended at the end of the contract; no constructor change, no immutables."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377", "chainId": 56, "contractName": "MokeLPDividend",
+      "files": ["project/contracts/MokeLPDividend.sol"] }
+  ],
+  "test": "test/MOKE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "No dividend",
+    "label": "Every clone's claimDividend reverts with \"No dividend\": nothing is paid and the 1,664.6 BNB pot stays in MokeLPDividend as unprocessedBNB"
+  },
+  "fix": {
+    "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+    "file": "project/contracts/MokeLPDividend.sol",
+    "line": 168,
+    "title": "Fix: the dividend is shared by deposited LP only",
+    "text": "distributeDividend() divides by totalStakedLP, the LP held in the contract, instead of lpToken.totalSupply(). Nobody has deposited LP at this block, so totalLP is 0: totalDividendPerLP stays 0 and the 1,664.6 BNB is kept as unprocessedBNB for the next distribution to depositors. Claims accrue on userStakedLP, so the clones' stale userLPRecord copies of the attacker's 1,334 LP no longer count."
+  },
+  "story": [
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 153,
+      "title": "Same attack: distributeDividend() after the pot is seeded",
+      "text": "As in the vulnerable run, 1,664.6 BNB has been sent to the contract (the stand-in for the flash-loan tax volume) and the attacker calls distributeDividend()."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 160,
+      "title": "The pot is counted",
+      "text": "bnbAmount = unprocessedBNB + msg.value = 1,664.616 BNB, unchanged by the fix."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 168,
+      "title": "Fix: divide by deposited LP",
+      "text": "totalLP = totalStakedLP, which is 0: the clones and the attacker hold LP in wallets or not at all, and only LP deposited with depositLP earns."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 170,
+      "title": "The pot is kept, not handed out",
+      "text": "With no deposited LP the existing branch parks the BNB in unprocessedBNB. totalDividendPerLP stays 0."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 132,
+      "title": "Clone #0 claims: its stake is 0",
+      "text": "_syncUserLP reads userStakedLP[clone] = 0. The stale userLPRecord of ~1,334 LP is still in storage, but it is no longer what dividends are paid on."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 135,
+      "title": "Nothing accrues",
+      "text": "currentLP is 0, so no pending dividend is credited (in the vulnerable run this line credited ~25.32 BNB from the stale record)."
+    },
+    {
+      "contract": "0x5ae569d8a0539a6a603e96a26ac8caea7ceba377",
+      "file": "project/contracts/MokeLPDividend.sol",
+      "line": 184,
+      "title": "The claim reverts",
+      "text": "require(pending > 0, \"No dividend\") fails. Every clone's claim reverts the same way, the BNB forwards have nothing to send, and the whole pot stays in MokeLPDividend."
+    }
+  ]
+}

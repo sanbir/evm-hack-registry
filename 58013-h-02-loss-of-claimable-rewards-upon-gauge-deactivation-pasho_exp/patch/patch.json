@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return a killed gauge's claimable rewards to the minter instead of deleting them",
+  "summary": "`killGauge` now reads the gauge's `claimable` and transfers it to the `minter` before clearing it, and `updateFor` sends a dead gauge's share to the `minter` too. The 1,000 KITTEN that had accrued no longer stays stranded in the Voter with no claim path; it goes back to the distributor to be emitted again.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov's recommendation for H-02 was to make claimable recoverable on revive. KittenSwap's fix commit (bb528db in Kittenswap/contracts) is not public, but the Voter Pashov reviewed next (commit 65c8bdd, report 2025-06-12, quoted in M-02 and L-08) shows what shipped: killGauge transfers the cached claimable to the minter before zeroing it, and _updateFor sends a dead gauge's share to the minter (the Velodrome v2 behaviour). The patch applies that to the PoC's Voter; the PoC has no minter, so the deployer that notifies rewards (the Exploit) is the minter, stored in a new state variable appended after the last one."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58013-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol",
+      "patched": "patch/src/test/58013-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol"
+    }
+  ],
+  "test": "test/58013-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "rewards left the voter",
+    "label": "Reverts with rewards left the voter: killGauge returned the 1,000 KITTEN to the minter, nothing is stranded in the Voter"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 110,
+    "occurrence": 2,
+    "title": "Fix: the accrued 1,000 is returned to the minter",
+    "text": "killGauge caches claimable (1,000 KITTEN), clears it, and transfers the cached amount to the minter. The gauge is still deactivated and its claim still pays 0, but the tokens leave the Voter instead of being stranded there with no record."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same run: 1,000 rewards are notified to the voter",
+      "text": "run() starts as before. The distribution is pulled into the Voter and the index moves by amount / totalWeight."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "The live gauge accrues 1,000 claimable (unchanged)",
+      "text": "updateFor adds the share because the gauge is alive. claimable is 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Emergency council deactivates the gauge",
+      "text": "killGauge passes the council check and sets isAlive to false, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 108,
+      "title": "The accrued amount is read before it is cleared",
+      "text": "_claimable holds the 1,000. claimable is then set to 0 as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 110,
+      "occurrence": 2,
+      "title": "Fix: the 1,000 goes back to the minter",
+      "text": "The Voter transfers the 1,000 KITTEN to the minter (here the distributor, the Exploit). Nothing is left behind without a record."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Nothing is stuck in the voter",
+      "text": "After the claim (0) and the revive, the Voter's balance is 0, not 1,000. require(stuck == REWARD) reverts with rewards left the voter and the run is rolled back."
+    }
+  ]
+}

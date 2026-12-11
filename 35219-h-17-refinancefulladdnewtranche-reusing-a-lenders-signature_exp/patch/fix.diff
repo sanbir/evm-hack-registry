@@ -1,0 +1,24 @@
+--- a/test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol
++++ b/test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol
+@@ -71,7 +71,7 @@
+     // keccak256("RenegotiationOffer(uint256 renegotiationId,uint256 loanId,address lender,uint256 fee,uint256[] trancheIndex,uint256 principalAmount,uint256 aprBps,uint256 expirationTime,uint256 duration)")
+     bytes32 internal constant RENEGOTIATION_TYPEHASH =
+         0x986a160abc209a64a5b0786817ff0aa7a5f5737a4ee6a95197f86290598cd03d;
+-
++    bytes32 internal constant ADD_NEW_TRANCHE_TYPEHASH = keccak256("AddNewTranche(RenegotiationOffer offer)RenegotiationOffer(uint256 renegotiationId,uint256 loanId,address lender,uint256 fee,uint256[] trancheIndex,uint256 principalAmount,uint256 aprBps,uint256 expirationTime,uint256 duration)");
+     struct Tranche {
+         uint256 loanId;
+         uint256 floor;
+@@ -313,9 +313,9 @@
+         uint256 loanId = offer.loanId;
+         _baseLoanChecks(loanId, loan);
+         _baseRenegotiationChecks(offer, loan);
+-        // @> VULN: refinanceFull verifies this same offer hash. No function type, and renegotiationId is not consumed.
+-        this.checkSignature(offer.lender, hashOffer(offer), signature);
+-        // FIX: bind a type tag into the hash and set isRenegotiationOfferCancelled[lender][renegotiationId] = true.
++        // FIX: addNewTranche verifies its own EIP-712 type, so a signature made for refinanceFull does not recover here.
++        this.checkSignature(offer.lender, keccak256(abi.encode(ADD_NEW_TRANCHE_TYPEHASH, hashOffer(offer))), signature);
++        // refinanceFull keeps the plain RenegotiationOffer digest, so neither signature works in the other function.
+         require(loan.tranche.length != getMaxTranches, "max");
+ 
+         uint256 newLoanId = ++getTotalLoansIssued;

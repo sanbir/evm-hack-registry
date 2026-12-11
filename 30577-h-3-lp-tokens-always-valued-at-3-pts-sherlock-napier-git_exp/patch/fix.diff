@@ -1,0 +1,62 @@
+--- a/test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol
++++ b/test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol
+@@ -44,6 +44,7 @@
+ struct PoolState {
+     uint256 totalBaseLptTimesN;
+     uint256 totalUnderlying18;
++    uint256 virtualPrice; // FIX: Tricrypto LP token virtual price, read live on every load
+     uint256 scalarRoot;
+     uint256 maturity;
+     uint256 lnFeeRateRoot;
+@@ -186,18 +187,18 @@
+     using SignedMath for uint256;
+     using SignedMath for int256;
+ 
+-    // @> VULN: frozen at 3 PT. Curve virtual price has grown, so 1 LP is worth more than 3 PT.
++    // FIX: still 3 coins, but one LP is now N_COINS * virtualPrice / 1e18 PT, not a flat 3 PT.
+     int256 internal constant N_COINS = 3;
+ 
+-    /// Audited scale. `N_COINS` is an argument so viaIR cannot fold the multiply.
+-    function frozenScale(uint256 exactBaseLptOut, int256 N_COINS) public pure returns (int256 netBaseLptToAccount) {
++    /// Live scale. `N_COINS` is an argument so viaIR cannot fold the multiply.
++    function liveScale(uint256 exactBaseLptOut, int256 N_COINS, uint256 virtualPrice) public pure returns (int256 netBaseLptToAccount) {
+         // Note: sign is defined from the perspective of the swapper.
+         // positive because the swapper is buying pt
+-        // Note: Here we are multiplying by N_COINS because the swap formula is defined in terms of the amount of PT being swapped.
+-        // BaseLpt is equivalent to 3 times the amount of PT due to the initial deposit of 1:1:1:1=pt1:pt2:pt3:Lp share in Curve pool.
+-        // The constant above is the executed 3. This multiply is that scale: 10 LP becomes 30 PT-units.
+-        netBaseLptToAccount = exactBaseLptOut.toInt256() * N_COINS;
+-        // FIX: netBaseLptToAccount = exactBaseLptOut.toInt256() * N_COINS * virtualPrice / 1e18
++        // Note: Here we are multiplying by virtualPrice * N_COINS because the swap formula is defined in terms of the amount of PT being swapped.
++        // Basically BaseLpt is equivalent to more than 3 times the amount of PT due to the initial deposit of 1:1:1:1=pt1:pt2:pt3:Lp share in Curve pool.
++        // The LP token accrues trade fees on the Tricrypto pool and the virtual price's value would increase over time.
++        // FIX: mulWadUp(exactBaseLptOut, virtualPrice * N_COINS), rounded up so the buyer pays more underlying
++        netBaseLptToAccount = ((exactBaseLptOut * (virtualPrice * N_COINS.toUint256()) + 1e18 - 1) / 1e18).toInt256();
+     }
+ 
+     /// Buy exact base LP. Body matches PoolMath.swapUnderlyingForExactBaseLpToken.
+@@ -206,7 +207,7 @@
+         view
+         returns (uint256 underlyingIn18, uint256 swapFee18, uint256 protocolFee18)
+     {
+-        int256 netBaseLptToAccount = this.frozenScale(exactBaseLptOut, N_COINS);
++        int256 netBaseLptToAccount = this.liveScale(exactBaseLptOut, N_COINS, pool.virtualPrice);
+         (int256 _netUnderlyingToAccount18, int256 _netUnderlyingFee18, int256 _netUnderlyingToProtocol18) =
+             executeSwap(pool, netBaseLptToAccount);
+ 
+@@ -258,11 +259,13 @@
+         external
+         returns (uint256 underlyingIn)
+     {
+-        // NapierPool._loadState: totalBaseLptTimesN: totalBaseLpt * N_COINS
+-        uint256 totalBaseLptTimesN = totalBaseLpt * N_COINS;
++        // NapierPool._loadState: totalBaseLptTimesN: totalBaseLpt * N_COINS * virtualPrice / WAD
++        uint256 virtualPrice = tricrypto.get_virtual_price(); // FIX: read the live LP price
++        uint256 totalBaseLptTimesN = totalBaseLpt * N_COINS * virtualPrice / 1e18;
+         PoolState memory state = PoolState({
+             totalBaseLptTimesN: totalBaseLptTimesN,
+             totalUnderlying18: totalUnderlying,
++            virtualPrice: virtualPrice,
+             scalarRoot: 0,
+             maturity: 0,
+             lnFeeRateRoot: 0,

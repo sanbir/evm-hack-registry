@@ -413,6 +413,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Burn in reflection units and shrink `_rTotal` with `_tTotal`.** `_burn()` converts the burned
+amount to reflection units at the current rate (`rValue = _value * _getRate()`), takes that off the
+burner's `_rOwned` and off `_rTotal`, and takes `_value` off `_tTotal` as before (and off `_tOwned`
+when the burner is an excluded account). This is remediation item 1 above; `burn()` stays public,
+and there is no storage layout, interface or constructor change.
+
+```diff
+ 	function _burn(address _who, uint256 _value) internal {
+-		require(_value <= _rOwned[_who]);
+-		_rOwned[_who] = _rOwned[_who].sub(_value);
++		uint256 rValue = _value.mul(_getRate());
++		require(rValue <= _rOwned[_who]);
++		_rOwned[_who] = _rOwned[_who].sub(rValue);
++		if (_isExcluded[_who]) _tOwned[_who] = _tOwned[_who].sub(_value);
++		_rTotal = _rTotal.sub(rValue);
+ 		_tTotal = _tTotal.sub(_value);
+ 		emit Transfer(_who, address(0), _value);
+ 	}
+```
+
+**Why it stops the exploit.** The attack relies on each burn shrinking `_tTotal` while leaving
+`_rTotal` (and the burner's `_rOwned`) almost untouched, so `currentRate = _rTotal / _tTotal`
+climbs and the pair's `balanceOf` sinks without any SHEEP leaving it. With the fix both supplies
+shrink in proportion: the first `burn(25.909852936496774794 SHEEP)` empties the attacker's balance
+and the pair still reports its ~2.797 SHEEP. The loop `while (SHEEP.balanceOf(pair) > 2)` never
+exits; it keeps calling `burn(0)` (about 4,760 times under the 60M gas limit) until the call runs
+out of gas. `sync()` and the sell are never reached, the flash loan reverts, and the pair keeps its
+38.47 WBNB and 30.01 SHEEP reserves.
+
+**Provenance.** No SHEEP team post-mortem, fix commit or fixed redeploy was found: SHEEP is a
+token-generator `CoinToken`, and the incident references are the BlockSec alerts cited by the PoC
+([1](https://twitter.com/BlockSecTeam/status/1623999717482045440),
+[2](https://twitter.com/BlockSecTeam/status/1624077078852210691)) and the DeFiHackLabs entry, which
+name the unit mismatch in `_burn()` but publish no code. The code fix is ours. It follows the
+token's own reflection arithmetic (`deliver()` and `_reflectFee()` take `tAmount * currentRate` off
+`_rOwned` and `_rTotal`), and adds the `_tOwned` debit that remediation item 1 leaves out, so an
+excluded burner's `balanceOf` also drops. The trace shows 93 `burn` calls in the original attack,
+not ~280 as the walkthrough above says.
+
+**Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.2, 200 runs) and etched over
+the live SHEEP token at the fork block
+([patch/runtime/](patch/runtime/0x0025b42bfc22cbba6c02d23d4ec2abfcf6e014d4.hex)).
+[test/Sheep_patch.sol](test/Sheep_patch.sol) runs the same attack against both versions with the
+Playground's 60M gas limit:
+
+```bash
+_shared/run_poc.sh 2023-02-Sheep_exp --match-path test/Sheep_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnLoopDrainsPair` (control, original code) | PASS: attacker keeps 16.393908411541380869 WBNB; pair WBNB reserve 38.471 → 22.077, SHEEP reserve 19 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the call reverts (out of gas); attacker 0 WBNB; pair reserves unchanged at 30.014 SHEEP / 38.471 WBNB; DODO untouched |
+| `test_patched_burnDoesNotMovePairBalance` (the key step, no gas cap) | PASS: burning 25.91 SHEEP zeroes the burner, cuts `totalSupply` by exactly that, and leaves the pair's `balanceOf` at 2.797524497609081132 |
+| `test_patched_buyBurnTransferSellStillWork` (token still works) | PASS: buy 5.824 SHEEP for 10 WBNB, burn a quarter (balance and supply drop by it), transfer, sell the rest for 5.051 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_burn()`. "Go to the fix" stops on the first burn, where the amount
+is converted to reflection units; the walkthrough follows the loop until it runs out of gas.
+
+---
+
 ## How to reproduce
 
 The PoC is a self-contained Foundry project under [this folder](.). It runs **fully offline** via the shared harness,

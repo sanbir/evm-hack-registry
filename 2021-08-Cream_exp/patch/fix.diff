@@ -1,0 +1,26 @@
+--- a/contracts/CToken.sol
++++ b/contracts/CToken.sol
+@@ -502,6 +502,11 @@
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write the previously calculated values into storage */
++        accountBorrows[borrower].principal = vars.accountBorrowsNew;
++        accountBorrows[borrower].interestIndex = borrowIndex;
++        totalBorrows = vars.totalBorrowsNew;
+ 
+         /*
+          * We invoke doTransferOut for the borrower and the borrowAmount.
+@@ -511,11 +516,6 @@
+          */
+         doTransferOut(borrower, borrowAmount, isNative);
+ 
+-        /* We write the previously calculated values into storage */
+-        accountBorrows[borrower].principal = vars.accountBorrowsNew;
+-        accountBorrows[borrower].interestIndex = borrowIndex;
+-        totalBorrows = vars.totalBorrowsNew;
+-
+         /* We emit a Borrow event */
+         emit Borrow(borrower, borrowAmount, vars.accountBorrowsNew, vars.totalBorrowsNew);
+ 

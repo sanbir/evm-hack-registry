@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Fill buy orders at or below the target and sell orders at or above it",
+  "summary": "`isFillPriceValid` now reads `(isBuyOrder && targetPrice >= fillPriceX18) || (!isBuyOrder && targetPrice <= fillPriceX18)`, the two comparisons the vulnerable code had backwards. A take-profit sell at 130 is valid once the market reports 140, so it fills instead of being skipped.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cyfrin/2025-01-zaros-part-2/blob/35deb3e92b2a32cd304bf61d27e6071ef36e446d/src/perpetuals/branches/SettlementBranch.sol#L299-L300",
+    "note": "The finding recommends swapping both comparison operators. Zaros's later codebase (the Codehawks 2025-01 Zaros part 2 contest, SettlementBranch.fillOffchainOrders) ships exactly that condition: targetPrice >= fillPrice for buy orders, targetPrice <= fillPrice for sell orders. The 2024-07 contest repo has the backwards version. The Zaros source repo is private, so no fix commit is linked; the patch applies the shipped condition to the PoC's reduced fillOffchainOrders. Line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol",
+      "patched": "patch/src/test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol"
+    }
+  ],
+  "test": "test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected take-profit to be wrongly skipped (bug)",
+    "label": "Reverts: the take-profit sell at 130 fills at 140, locking in the +40,000 profit, so the run's check that it was skipped fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 81,
+    "title": "Fix: a sell order is valid once the price reaches its target",
+    "text": "isFillPriceValid is now (isBuyOrder && targetPrice >= fillPriceX18) || (!isBuyOrder && targetPrice <= fillPriceX18). For the take-profit sell, targetPrice(130) <= fillPriceX18(140) is true, so the order is not skipped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same run: a 1000-unit long at entry price 100",
+      "text": "run() starts exactly as before. The trader opens a long position of 1000 units at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Take-profit sell order, target price 130",
+      "text": "The trader places the same take-profit: sell once the market reaches 130 or more."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The market reports 140",
+      "text": "The keeper calls fillOffchainOrders with a fill price of 140, past the 130 target."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 81,
+      "title": "Fix: the corrected check accepts the fill",
+      "text": "For a sell order the condition is now targetPrice(130) <= fillPriceX18(140), which is true. The vulnerable code tested targetPrice >= fillPriceX18 and skipped the order here."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "title": "The take-profit is filled",
+      "text": "The order is marked filled at 140, where the long shows +40,000 of profit. It is no longer stuck while the market can turn."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The stuck order never appears",
+      "text": "The run requires the take-profit to have been skipped. It was filled, so the require reverts with \"expected take-profit to be wrongly skipped (bug)\" and the whole run is rolled back."
+    }
+  ]
+}

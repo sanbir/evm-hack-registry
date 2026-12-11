@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse the deposit that would push the pool past its cap",
+  "summary": "`depositRequest` now reverts with `DepositCapReached` before the transfer when `liquidity[id] + amount > capAmount[id]`, instead of trusting a `depositCapReached` flag that is only set after an over-cap deposit has been kept. The 5,000,000 deposit on top of 990,000 reverts, so the branch never holds more than its 1,000,000 cap.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md",
+    "note": "Zokyo marks the finding Resolved but publishes no fix commit, and Cedro's Branch.sol source is not public, so the patch implements the report's recommendation: revert when the current deposit would exceed the cap for that pool id. The check is on liquidity + amount (the cap is on the pool's total, as in the report's example). Because liquidity can no longer exceed the cap, the old `liquidity > capAmount` flag write could never fire; it is changed to `>=` so `depositCapReached` still reports a full pool. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37518-method-depositrequest-allows-the-last-deposit-to-be-more-tha.sol",
+      "patched": "patch/src/test/37518-method-depositrequest-allows-the-last-deposit-to-be-more-tha.sol"
+    }
+  ],
+  "test": "test/37518-method-depositrequest-allows-the-last-deposit-to-be-more-tha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DepositCapReached(\"BRANCH\", 0)",
+    "label": "Reverts with DepositCapReached: the 5,000,000 deposit is refused and the branch never holds more than the 1,000,000 cap"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "occurrence": 18,
+    "title": "Fix: the deposit that would cross the cap reverts before the transfer",
+    "text": "depositRequest now compares liquidity[0] + amount with capAmount[0] first. 990,000 + 5,000,000 is greater than 1,000,000, so the call reverts with DepositCapReached before any MATIC moves. The revert unwinds the whole run(), Alice's deposit included, and the branch ends with no MATIC above the cap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: the cap for pool 0 is 1,000,000 MATIC",
+      "text": "run() starts exactly as before. setCap stores capAmount[0] = 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Alice deposits 990,000, just under the cap",
+      "text": "This is the deposit the cap is meant to allow."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 1,
+      "title": "The new check lets Alice's deposit through",
+      "text": "0 + 990,000 is not greater than 1,000,000, so the check passes and the transfer runs as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Alice's 990,000 is added to liquidity",
+      "text": "liquidity[0] is 990,000. The pool is not full, so depositCapReached stays false."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The next call deposits 5,000,000 more",
+      "text": "On the original code this deposit was kept because the flag was still false."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 18,
+      "title": "Fix: 990,000 + 5,000,000 is over the cap, so it reverts",
+      "text": "depositRequest reverts with DepositCapReached before transferFrom. No MATIC moves, and the revert rolls back the whole run()."
+    }
+  ]
+}

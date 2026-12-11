@@ -96,6 +96,74 @@ flowchart TD
 
 The next depositor pays 378,000 asset units and receives 2,700 shares. At the fair post-withdraw price they would receive 2,800 shares. The 100-share gap is the report's 3.7% price error (140 versus 135, which is 35/3 versus 11.25 before scaling). Existing shareholders keep the value that the cheap withdrawal left behind, and the new depositor buys in at the inflated accounted price.
 
+## Fix
+
+**Re-price last.sharePrice from assets and supply after every withdraw.** After the payout,
+`withdraw` sets `last.sharePrice` to `totalAssets / totalSupply`, guarded against an emptied vault.
+The worst-price rule itself is unchanged, and so are the storage layout (the now-unused
+`fairUpdate` flag stays in place) and the interface.
+
+```diff
+         uint256 claimable = maxRedemptionClaim(msg.sender);
+         last.sharePrice = sharePrice();
+ 
+-        // @> VULN: worst of last.sharePrice and the stale request price. Assets leave cheaper than sharePrice, and last.sharePrice is not rewritten.
++        // Worst of last.sharePrice and the request price (unchanged). The payout can be cheaper than sharePrice; the FIX below re-prices last.sharePrice after it.
+         uint256 worst = AsMaths.min(last.sharePrice, request.sharePrice);
+         uint256 price = claimable >= shares ? worst : last.sharePrice;
+ 
+         ...
+         asset.transfer(msg.sender, assetsOut);
+ 
+-        if (fairUpdate) {
+-            last.sharePrice = totalAssets().mulDiv(weiPerShare ** 2, totalSupply * weiPerAsset);
+-        }
++        // FIX: re-price last.sharePrice from the assets and supply left after the payout, so the value a
++        // worst-price withdraw leaves behind is not priced at the stale pre-payout sharePrice by totalAccountedAssets().
++        if (totalSupply != 0) last.sharePrice = totalAssets().mulDiv(weiPerShare ** 2, totalSupply * weiPerAsset);
+     }
+```
+
+**Why it stops the exploit.** Alice is still paid 2,000 × 60 = 120,000 units. Right after that
+payout, `last.sharePrice` becomes 1,080,000 / 8,000 = 135 instead of staying at the pre-payout 120.
+`totalAccountedAssets()` now values Bob's 2,000 open shares at 135, so `sharePrice()` reads
+(1,080,000 − 270,000) / 6,000 = 135, not 140, and the next 378,000-unit deposit mints the fair
+2,800 shares instead of 2,700. The run's check that it saw the distorted price
+(`require(distortedPrice == 140)`) reverts with `distorted price`, and the whole run is rolled back.
+
+**Provenance.** Pashov's recommendation for H-04 is to update `last.sharePrice` after
+`deposit()`/`withdraw()`. Astrolab shipped commit
+[ff0cb21](https://github.com/AstrolabDAO/strats/commit/ff0cb218869dfbcc44572a1d01217e68ae5342ba),
+which recomputes `last.sharePrice` at the same place as
+`(last.sharePrice * (newSupply + _shares) - _shares * price) / newSupply`, with
+`newSupply = totalAccountedSupply()`. That formula divides a value that still includes the open
+claims by a supply that leaves them out. On this PoC's numbers it would set `last.sharePrice` to 140
+and `sharePrice()` to 133, so the next deposit would be minted 2,842 shares instead of 2,800 (a hand
+calculation, not a run). The patch keeps the shipped fix's intent and placement: recompute after the
+transfer, and skip the recompute when the vault is empty. It uses assets/supply, the PoC's own
+fair-price formula. With claims valued at assets/supply, `sharePrice()` returns that same price
+however many shares are claimable.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol](patch/src/test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol);
+[test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud_patch.sol](test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_next_depositor_minted_wrong_shares` (control, original code) | PASS: distorted price 140, fair price 135, 2,700 shares minted versus 2,800 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `distorted price`, no short mint; rebuilt by hand, `last.sharePrice` and `sharePrice()` are 135 and 378,000 units mint 2,800 shares |
+| `test_patched_withdrawalsStillWork` (functionality) | PASS: Bob is paid 120,000 at his request price, a withdraw with no request is paid at the current 160 and leaves the price at 160, and the last holder empties the vault |
+| `test_patched_depositThenWithdrawRoundTrip` (functionality) | PASS: 378,000 units mint 2,800 shares and withdraw back to 378,000, price stays 135 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that re-prices
+`last.sharePrice` to 135 after Alice's payout.
+
 ## PoC
 
 ```bash

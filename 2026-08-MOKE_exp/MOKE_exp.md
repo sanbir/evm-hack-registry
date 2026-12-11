@@ -216,6 +216,104 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay dividends only on LP deposited into the dividend contract.** `MokeLPDividend` now pays on
+LP it holds itself: holders call `depositLP` / `withdrawLP`, `_syncUserLP` accrues on
+`userStakedLP[user]` instead of a record copied from `lpToken.balanceOf`, and
+`distributeDividend()` divides by `totalStakedLP` instead of `lpToken.totalSupply()`. All existing
+functions keep their signatures and the existing storage is untouched; the two new state
+variables and two new functions are appended at the end of the contract.
+
+```diff
+     function _syncUserLP(address user) internal {
+-        uint256 currentLP = lpToken.balanceOf(user);
++        uint256 currentLP = userStakedLP[user]; // FIX: only LP held by this contract counts, never lpToken.balanceOf
+         uint256 recordedLP = userLPRecord[user];
+ 
+-        if (recordedLP > 0) {
+-            uint256 accumulated = recordedLP * totalDividendPerLP / 1e18;
++        if (currentLP > 0) {
++            uint256 accumulated = currentLP * totalDividendPerLP / 1e18; // FIX: accrue on the custodied LP
+             uint256 debt = userDividendDebt[user];
+             if (accumulated > debt) {
+                 userPendingDividend[user] += accumulated - debt;
+@@
+-        uint256 totalLP = lpToken.totalSupply();
++        uint256 totalLP = totalStakedLP; // FIX: the dividend is shared by deposited LP only
+         if (totalLP == 0) {
+             unprocessedBNB = bnbAmount;
+             return;
+@@
+     function getPendingDividend(address user) external view override returns (uint256) {
+-        uint256 currentLP = lpToken.balanceOf(user);
++        uint256 currentLP = userStakedLP[user]; // FIX
+@@
++    uint256 public totalStakedLP;
++    mapping(address => uint256) public userStakedLP;
++
++    function depositLP(uint256 amount) external nonReentrant whenNotPaused {
++        require(amount > 0, "Zero amount");
++        _syncUserLP(msg.sender); // settle dividends earned by the current stake
++        lpToken.safeTransferFrom(msg.sender, address(this), amount);
++        userStakedLP[msg.sender] += amount;
++        totalStakedLP += amount;
++        userLPRecord[msg.sender] = userStakedLP[msg.sender];
++        userDividendDebt[msg.sender] = userStakedLP[msg.sender] * totalDividendPerLP / 1e18;
++    }
++
++    function withdrawLP(uint256 amount) external nonReentrant {
++        require(amount > 0 && amount <= userStakedLP[msg.sender], "Bad amount");
++        _syncUserLP(msg.sender); // settle dividends earned by the current stake
++        userStakedLP[msg.sender] -= amount;
++        totalStakedLP -= amount;
++        userLPRecord[msg.sender] = userStakedLP[msg.sender];
++        userDividendDebt[msg.sender] = userStakedLP[msg.sender] * totalDividendPerLP / 1e18;
++        lpToken.safeTransfer(msg.sender, amount);
++    }
+```
+
+**Why it stops the exploit.** The attack pays each clone on a `userLPRecord` of ~1,334 LP that
+the clone stopped holding long ago; a Pancake LP transfer never tells `MokeLPDividend` that the
+LP moved, so the same position was recorded at ~100 addresses. LP held by the contract can only
+leave through `withdrawLP`, which updates the stake and the debt first, so one position can be
+counted only once. On the fork block no LP is deposited: `distributeDividend()` sees
+`totalLP = 0`, keeps the 1,664.6 BNB as `unprocessedBNB`, and every clone's `claimDividend()`
+finds a stake of 0 and reverts with `No dividend`. Nothing is paid; the pot stays in the contract.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `MokeLPDividend` was found; the
+[TenArmor alert](https://x.com/TenArmorAlert/status/2084102947500368164) is the only public
+source, and the fix is ours. It implements Remediation items 1-2 above (custody / a vault that
+updates the debt on every balance change). Accruing on `min(recordedLP, currentLP)` alone would
+stop this transaction, but not the same clones paid again by walking the LP through them at
+claim time, so it does not remove the cause. Trade-offs: holders must deposit their LP to earn
+(wallet-held LP no longer does), and `MokeToken`'s automatic `syncUserLP` calls now only settle
+deposited stakes. A real deployment would start from fresh state; etched over the live contract,
+old `userLPRecord` values are simply ignored.
+
+**Verified with Foundry.** The patched source
+([patch/src/project/contracts/MokeLPDividend.sol](patch/src/project/contracts/MokeLPDividend.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`MokeLPDividend` at the fork block
+([patch/runtime/](patch/runtime/0x5ae569d8a0539a6a603e96a26ac8caea7ceba377.hex)).
+[test/MOKE_patch.sol](test/MOKE_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-MOKE_exp --match-path test/MOKE_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_staleClonesDrainPot` (control, original code) | PASS: 1,639.29 BNB claimed via clones, attacker +1,665.62 BNB, 49,339 wei left in the contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 0 BNB claimed, attacker gets back only the 1 BNB left in its own exploit contract, `totalDividendPerLP` stays 0 and all 1,664.616 BNB stays in `MokeLPDividend` |
+| `test_patched_depositorsPaidProRata` (deposits still earn) | PASS: 300 and 100 LP deposited split 100 BNB as 75 / 25 BNB; a wallet-only holder gets `No dividend`; after `withdrawLP` the LP comes back and the next 10 BNB go to the remaining depositor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the division by deposited LP,
+where the pot is kept instead of distributed.
+
+---
+
 ## How to reproduce
 
 ```bash

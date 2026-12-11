@@ -147,6 +147,92 @@ The browser Playground (opcode-level replay + the marked source lines above) rep
 - **Prefer a fee-only custody vault.** The post-incident `LaunchpadFactorySafe` locks each launch's LP in a vault that can only *collect fees*, so a burn/transfer primitive is not reachable at all.
 - **Defense in depth:** validate the decoded action selectors against an allowlist before any forwarded call, and separate custody (NFT owner) from the entry point that accepts external calldata.
 
+## Fix
+
+**Only forward initializePool and a mint-and-settle plan to the PositionManager.** `launch()` no
+longer hands the caller's two blobs to `PositionManager.multicall` as-is. `initCalldata` must be an
+`initializePool` call, and `modifyCalldata` must be a `modifyLiquidities` call whose action plan is
+exactly `MINT_POSITION` + `SETTLE_PAIR` (`0x020d`); the factory re-encodes that call with its own
+action bytes, so only the mint/settle parameters come from the caller. Nothing else changes: same
+`launch()` signature, same storage layout (the two additions are constants), `harvest()` untouched.
+
+```diff
+         positionIdOf[token] = IPositionManager(POSITION_MANAGER).nextTokenId();
+         bytes[] memory calls = new bytes[](2);
+-        calls[0] = initCalldata;
+-        calls[1] = modifyCalldata;
++        calls[0] = _checkedInit(initCalldata);
++        calls[1] = _checkedMint(modifyCalldata);
+         IPositionManager(POSITION_MANAGER).multicall(calls);
+```
+
+```diff
++    // The factory owns every launch's LP NFT, so it must never run caller-chosen PositionManager
++    // calls as itself. launch() only needs initializePool and a MINT_POSITION + SETTLE_PAIR plan.
++    bytes4 private constant INITIALIZE_POOL = 0xf7020405; // initializePool(PoolKey,uint160)
++    bytes private constant MINT_AND_SETTLE = hex"020d";   // MINT_POSITION, SETTLE_PAIR
++
++    function _checkedInit(bytes calldata data) internal pure returns (bytes memory) {
++        require(data.length >= 4 && bytes4(data[:4]) == INITIALIZE_POOL, "init: not initializePool");
++        return data;
++    }
++
++    function _checkedMint(bytes calldata data) internal pure returns (bytes memory) {
++        require(data.length >= 4 && bytes4(data[:4]) == IPositionManager.modifyLiquidities.selector, "modify: not modifyLiquidities");
++        (bytes memory unlockData, uint256 deadline) = abi.decode(data[4:], (bytes, uint256));
++        (bytes memory actions, bytes[] memory params) = abi.decode(unlockData, (bytes, bytes[]));
++        require(keccak256(actions) == keccak256(MINT_AND_SETTLE), "modify: not mint+settle");
++        // Re-encode with the factory's own action plan; only the mint/settle params come from the caller.
++        return abi.encodeCall(IPositionManager.modifyLiquidities, (abi.encode(MINT_AND_SETTLE, params), deadline));
++    }
+```
+
+**Why it stops the exploit.** tx#1's exploit passes `initializePool` as `initCalldata` (accepted) and
+`setApprovalForAll(exploit, true)` as `modifyCalldata`. That is not `modifyLiquidities`, so `launch()`
+reverts with `modify: not modifyLiquidities` before `multicall` runs: the factory never executes the
+attacker's bytes, `isApprovedForAll[factory][exploit]` stays false, and nothing can pass
+`onlyIfApproved` for the factory's positions. The revert unwinds the exploit's constructor, CREATE
+returns `address(0)` and the attack stops with `create failed`. The factory keeps all 15 LP positions
+and the exploit receives 0 USDC (vulnerable run: 7 positions burned, 17,743.907229 USDC). Wrapping the
+same intent in a `modifyLiquidities` call does not help either: a `BURN_POSITION` + `TAKE_PAIR` plan
+(`0x0311`) is rejected with `modify: not mint+settle`.
+
+**Provenance.** After the drain the Unistreets deployer (`0xff7fb7dd…a0f4`) redeployed the launchpad as
+the verified [`LaunchpadFactorySafe`](https://etherscan.io/address/0xead905a07042948f240575482b2ab4ee703dbe98#code)
+(block 25693578). Its `launch()` takes no calldata blobs: it calls `initializePool` itself and builds
+`modifyLiquidities(abi.encode(hex"020d", params))` — the same `MINT_POSITION` + `SETTLE_PAIR` plan —
+from typed parameters, and additionally moves each LP into a fee-only `LiquidityLockVault`, adds a pair
+allowlist, pause switch, reentrancy guard and metadata checks. This patch applies only the part that
+removes this bug, keeping `LaunchpadFactoryAuto`'s interface: the factory accepts nothing but
+`initializePool` and that `0x020d` plan, which it re-encodes itself. All 15 honest `launch()` calls to
+this factory before the attack (decoded from Etherscan) used exactly `initializePool` +
+`modifyLiquidities(0x020d)`, so honest launches are unaffected. The second custodian drained in tx#2
+(`0xd5799fd8…7ad8`) is a separate, unverified contract with the same `launch()` selector; it is not
+covered by this patch.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/LaunchpadFactoryAuto.sol](patch/src/contracts/LaunchpadFactoryAuto.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.8.24, via-IR, `paris`), the
+`implementation` immutable carried over, and etched over the live factory at the fork block
+([patch/runtime/](patch/runtime/0xfb60cd0b36ad4bd839b91767a6ad9055ab6ad825.hex)).
+[test/UnistreetsLaunchpadFactory_patch.sol](test/UnistreetsLaunchpadFactory_patch.sol) runs tx#1's
+exploit (the Playground's `UnistreetsLaunchpadFactoryExploit`) against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-UnistreetsLaunchpadFactory_exp --match-path test/UnistreetsLaunchpadFactory_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitBurnsFactoryPositions` (control, original code) | PASS: factory positions 15 → 8, exploit receives 17,743.907229 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `create failed`; factory keeps 15 positions, exploit gets 0 USDC, PoolManager USDC unchanged |
+| `test_patched_honestLaunchStillWorks` (functionality) | PASS: a launch in the honest calldata shape mints its LP NFT to the factory with the requested liquidity, and `harvest()` still runs |
+| `test_patched_rejectsNonMintPlans` (other payloads) | PASS: `setApprovalForAll` blob, a `BURN_POSITION` + `TAKE_PAIR` plan, and a grant passed as `initCalldata` all revert; no operator approval is set |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `launch()`. "Go to the fix" jumps to the selector check in
+`_checkedMint()` where the injected `setApprovalForAll` is rejected.
+
 ## References
 
 - https://x.com/exvulsec/status/2105148638297206862 (@exvulsec secondary analysis)

@@ -1,0 +1,89 @@
+--- a/RedKeysGame.sol
++++ b/RedKeysGame.sol
+@@ -126,6 +126,8 @@
+     mapping(address => uint256) public earnings;
+     mapping(address => uint256) public usersLastGameId;
+     mapping(uint16 => uint16) public ratios;
++    // FIX: block of each unsettled bet; settleGame() rolls from that block's hash
++    mapping(uint256 => uint256) public betBlocks;
+ 
+     constructor(address marketingWallet_, address redKeysToken_) {
+         redKeysToken = IERC20(redKeysToken_);
+@@ -179,7 +181,7 @@
+         counter++;
+         marketingFeeTotal += (amount * marketingFeeRatio) / DIVIDER;
+ 
+-        uint16 _betResult = uint16(randomNumber()) % ratio;
++        betBlocks[counter] = block.number; // FIX: commit only, no roll and no payout here
+ 
+         bets[counter] = Bet(
+             counter,
+@@ -187,43 +189,42 @@
+             block.timestamp,
+             msg.sender,
+             choice,
+-            _betResult,
++            0, // FIX: result is set by settleGame()
+             ratio,
+             benefit
+         );
+ 
+-        if (choice == _betResult) {
+-            uint256 earned = amount * benefit;
+-            redKeysToken.transfer(msg.sender, earned);
++        usersLastGameId[msg.sender] = counter;
++        emit Game(counter);
++    }
+ 
++    // FIX: a bet is resolved in a later block, from the hash of the bet's block
++    function settleGame(uint256 id) external nonReentrant {
++        uint256 betBlock = betBlocks[id];
++        require(betBlock != 0, "No pending bet");
++        require(block.number > betBlock, "Settle from the next block");
++        delete betBlocks[id];
++
++        Bet storage bet = bets[id];
++        bytes32 hash = blockhash(betBlock); // zero after 256 blocks: the bet is lost
++        uint16 _betResult = uint16(randomNumber(hash, id)) % bet.ratio;
++        bet.result = _betResult;
++
++        if (hash != bytes32(0) && bet.choice == _betResult) {
++            uint256 earned = bet.amount * bet.benefit;
++            redKeysToken.transfer(bet.player, earned);
++
+             // update states
+-            earnings[msg.sender] += earned;
++            earnings[bet.player] += earned;
+             totalEarnings += earned;
+         } else {
+-            redKeysToken.burn(amount / ratio);
++            redKeysToken.burn(bet.amount / bet.ratio);
+         }
+-
+-        usersLastGameId[msg.sender] = counter;
+-        emit Game(counter);
+     }
+ 
+-    function randomNumber() internal view returns (uint256) {
+-        uint256 seed = uint256(
+-            keccak256(
+-                abi.encodePacked(
+-                    counter +
+-                        block.timestamp +
+-                        block.prevrandao +
+-                        ((
+-                            uint256(keccak256(abi.encodePacked(block.coinbase)))
+-                        ) / (block.timestamp)) +
+-                        block.gaslimit +
+-                        ((uint256(keccak256(abi.encodePacked(msg.sender)))) /
+-                            (block.timestamp)) +
+-                        block.number
+-                )
+-            )
+-        );
++    function randomNumber(bytes32 hash, uint256 id) internal pure returns (uint256) {
++        // FIX: seeded by the hash of the bet's block, which no caller can read while the bet runs
++        uint256 seed = uint256(keccak256(abi.encodePacked(hash, id)));
+ 
+         return (seed - ((seed / 1000) * 1000));
+     }

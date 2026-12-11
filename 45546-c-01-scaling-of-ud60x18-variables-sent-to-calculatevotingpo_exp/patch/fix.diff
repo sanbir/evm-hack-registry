@@ -1,0 +1,13 @@
+--- a/test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol
++++ b/test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol
+@@ -96,8 +96,8 @@
+     function getVotingPowerOf(uint256 tokenId) public view returns (uint256 scalingFactor, uint256 votingPower) {
+         LockedPosition memory locked = positions[tokenId];
+         uint256 remaining = _remaining(tokenId);
+-        // @> VULN: raw seconds and stake are passed into UD60x18 math, so the lock multiplier underflows to zero
+-        return _calculateVotingPower(votingPowerCurveAFactor, remaining, locked.stake);
++        // FIX: scale the curve factor, the remaining seconds and the stake to UD60x18 (value * 1e18)
++        return _calculateVotingPower(votingPowerCurveAFactor * UNIT, remaining * UNIT, locked.stake * UNIT);
+     }
+ 
+     function getVotingPowerScaled(uint256 tokenId) public view returns (uint256 scalingFactor, uint256 votingPower) {

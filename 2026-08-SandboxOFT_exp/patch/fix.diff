@@ -1,0 +1,47 @@
+--- a/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol
++++ b/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol
+@@ -21,7 +21,7 @@
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
+-
++        _checkCallTarget(target);
+         _approveFor(_msgSender(), target, amount);
+ 
+         // solhint-disable-next-line avoid-low-level-calls
+@@ -42,7 +42,7 @@
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
+-
++        _checkCallTarget(target);
+         if (amount > 0) {
+             _addAllowanceIfNeeded(_msgSender(), target, amount);
+         }
+@@ -55,4 +55,9 @@
+ 
+         return returnData;
+     }
++
++    /// @dev Hook run before approveAndCall/paidCall call `target` as this token (msg.sender == this contract).
++    /// Revert for targets that grant this contract privileges (e.g. a LayerZero endpoint, if the token is an OApp).
++    /// @param target The destination of the call.
++    function _checkCallTarget(address target) internal view virtual {}
+ }
+--- a/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol
++++ b/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol
+@@ -116,6 +116,14 @@
+         return _amountLD;
+     }
+ 
++    /// @dev approveAndCall/paidCall call `target` with this token as msg.sender, and this token is the
++    /// LayerZero OApp: a call into the endpoint would act as the OApp (setDelegate, setConfig, ...).
++    function _checkCallTarget(address target) internal view override {
++        if (target == address(endpoint)) {
++            revert InvalidEndpointCall();
++        }
++    }
++
+     function _msgSender() internal view override(ERC2771Handler, Context) returns (address sender) {
+         return ERC2771Handler._msgSender();
+     }

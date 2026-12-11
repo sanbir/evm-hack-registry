@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the borrow signature to the chain by hashing block.chainid",
+  "summary": "`_draw()`, used by both `borrowAsset()` and `swapToBorrow()`, now appends `block.chainid` to the borrow hash. A signature is then valid on one chain only, so the chain-less signature the attacker replays no longer recovers the borrower and the draw reverts with `signer`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Kann-Audits/Kann-Audits/blob/main/reports/md-format/RWA.md",
+    "note": "Kann Audits' recommendation for H-01: add block.chainid after the nonce in the borrow hash. Neither the Kann report (GitHub md/pdf) nor the Solodit copy has a fix log or a link to the protocol's code, so no shipped fix could be checked. The patch applies the recommendation to the PoC's shared _draw(), which both borrowAsset and swapToBorrow call."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol",
+      "patched": "patch/src/test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol"
+    }
+  ],
+  "test": "test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "signer",
+    "label": "Reverts with signer on chain A: nothing borrowed, both pools keep their 1,000 USD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 96,
+    "title": "Fix: the chain-less signature no longer recovers the borrower",
+    "text": "The borrow hash now ends with block.chainid. The attacker's signature was made over the old six-field hash, so ecrecover on the new digest returns some other address and require(... == borrower, \"signer\") reverts. Chain A sends nothing, and the attack never reaches chain B."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same attack: chain A borrowAsset with the signature",
+      "text": "run() passes the same signed terms as before: collateral id 1, borrow id 1, 1,500 collateral, 1,000 borrow tokens, nonce 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "The hash now includes the chain id",
+      "text": "_draw() encodes block.chainid after the nonce. The digest differs from the one the borrower signed, which had no chain id."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 96,
+      "title": "Fix: ecrecover does not return the borrower",
+      "text": "require(ecrecover(digest, v, r, s) == borrower, \"signer\") reverts. No nonce is consumed, no collateral is escrowed, and chain A keeps its 1,000 USD. The replay on chain B is never reached; the borrower ends with 0."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+--- a/test/50051-h-01-the-calculation-of-totalassets-could-be-wrong-if-operat.sol
++++ b/test/50051-h-01-the-calculation-of-totalassets-could-be-wrong-if-operat.sol
+@@ -26,11 +26,11 @@
+ 
+     receive() external payable {}
+ 
+-    /// @dev Vulnerable totalAssets — does NOT subtract operatorFeeAmount.
++    /// @dev Patched totalAssets — subtracts operatorFeeAmount (Liquid Ron mitigation c30c35b).
+     function totalAssets() public view returns (uint256) {
+-        // @> VULN: operator fee is included in the asset base used for share pricing
+-        return address(this).balance + totalStaked + totalRewards;
+-        // FIX: return address(this).balance + totalStaked + totalRewards - operatorFeeAmount;
++        // FIX: the booked operator fee is owed to the operator, not part of the depositors' asset base
++        return address(this).balance + totalStaked + totalRewards - operatorFeeAmount;
++        // (was: address(this).balance + totalStaked + totalRewards, which priced shares against the fee)
+     }
+ 
+     function deposit() external payable returns (uint256 shares) {

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the arbitrary-call envelope() and keep only the balance-loss check",
+  "summary": "The guard no longer executes caller-supplied `{target, callData}` interactions: `envelope()` is replaced by Barter's `makeCheckpoint()` / `ensureCheckpoint()` pair, which only read balances. GPv2Settlement's DAI allowance to the guard can then no longer be spent by anyone, so the attack's `envelope()` call reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://forum.cow.fi/t/cip-22-slashing-of-the-barter-solver-responsible-for-a-hack-causing-cow-dao-a-loss-of-1-week-fee-accrual/1440",
+    "note": "CIP-22 (CoW DAO) states the Barter solver had already replaced this contract with one that 'has no arbitrary execution code functionality built in' (SwapGuardV2, verified at https://etherscan.io/address/0xCce534eE5eba0bC94ddBB2B831D264AD86a5FFf4#code) but had not revoked the settlement contract's approvals to the old one. The patch applies SwapGuardV2's change to this contract: envelope() and its interaction loop are removed, the balance check is split into makeCheckpoint()/ensureCheckpoint() with a `checkpoint` mapping (new storage; the original had none). Kept the contract name and file; left out SwapGuardV2's unrelated ContractOnlyEthRecipient base (a receive() that rejects EOA ETH) and its unused BadVault error. CoW's operational response (revoking the approvals, denylisting the solver) is not a code change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcd07a7695e3372acd2b2077557de93e667b92bd8",
+      "chainId": 1,
+      "contractName": "SwapGuard",
+      "files": [
+        "contracts/SwapGuard.sol"
+      ]
+    }
+  ],
+  "test": "test/CowSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the guard has no envelope() to run the transferFrom, GPv2Settlement keeps its 114,824.89 DAI"
+  },
+  "fix": {
+    "contract": "0xcd07a7695e3372acd2b2077557de93e667b92bd8",
+    "file": "contracts/SwapGuard.sol",
+    "line": 11,
+    "title": "Fix: the guard no longer executes caller-supplied calls",
+    "text": "The patched SwapGuard has no envelope(): it keeps only makeCheckpoint() and ensureCheckpoint(), which read token balances and never call out with caller-chosen calldata. The exploit's envelope() selector matches no function, so the guard's dispatcher reverts with empty data. DAI.transferFrom(GPv2Settlement, ...) is never sent and the unlimited allowance stays unused."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: read the victim's balance and allowance",
+      "text": "run() reads GPv2Settlement's 114,824.89 DAI balance and its unlimited DAI allowance to the guard, exactly as in the vulnerable run. The fix does not touch the allowance itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "The malicious interaction is built as before",
+      "text": "The exploit encodes DAI.transferFrom(GPv2Settlement, exploit, 114,824.89 DAI) as an interaction for the guard to execute in its own name."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "vault = self, loss parameters zeroed",
+      "text": "vault, tokenPrices, balanceChanges and allowedLoss are set so that no loss check could ever fire. None of this matters any more: the patched guard has nothing that would run the interaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Call SwapGuard.envelope(), as before",
+      "text": "The exploit sends the same envelope() call to the guard. On the original code this is where SwapGuard ran the transferFrom in its own name."
+    },
+    {
+      "contract": "0xcd07a7695e3372acd2b2077557de93e667b92bd8",
+      "file": "contracts/SwapGuard.sol",
+      "line": 11,
+      "title": "Fix: there is no envelope() to run it",
+      "text": "The patched guard only offers makeCheckpoint() and ensureCheckpoint(). The envelope() selector matches nothing, the call reverts with empty data and the whole transaction rolls back. GPv2Settlement keeps all 114,824.89 DAI."
+    }
+  ]
+}

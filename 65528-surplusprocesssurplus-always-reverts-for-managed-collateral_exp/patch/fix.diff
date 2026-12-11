@@ -1,0 +1,11 @@
+--- a/test/65528-surplusprocesssurplus-always-reverts-for-managed-collateral.sol
++++ b/test/65528-surplusprocesssurplus-always-reverts-for-managed-collateral.sol
+@@ -111,7 +111,7 @@
+         uint256 collateralSurplus = getCollateralSurplus();
+         require(collateralSurplus > 0, "no surplus");
+ 
+-        // FIX: if (isManaged) manager.release(address(this), collateralSurplus);
++        if (isManaged) manager.release(address(this), collateralSurplus); // FIX: bring the surplus to the diamond first
+ 
+         collateral.approve(address(this), collateralSurplus);
+         // self-call: msg.sender inside _swap is the diamond

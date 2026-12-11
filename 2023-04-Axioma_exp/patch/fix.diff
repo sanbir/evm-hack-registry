@@ -1,0 +1,27 @@
+--- a/AxiomaPresale.sol
++++ b/AxiomaPresale.sol
+@@ -404,6 +404,10 @@
+         uint256 bnbAmountToBuy = msg.value;
+ 
+         uint256 tokenAmount = bnbAmountToBuy.mul(rate).div(10**9);
++        // FIX: never sell AXT cheaper than the AXT/WBNB pool price (tokens per BNB <= pool AXT reserve / WBNB reserve)
++        (uint112 reserve0, uint112 reserve1,) = IPancakePairReserves(AXT_WBNB_PAIR).getReserves();
++        (uint256 tokenReserve, uint256 bnbReserve) = IPancakePairReserves(AXT_WBNB_PAIR).token0() == address(token) ? (uint256(reserve0), uint256(reserve1)) : (uint256(reserve1), uint256(reserve0));
++        require(tokenAmount.mul(bnbReserve) <= bnbAmountToBuy.mul(tokenReserve), "PRICE_BELOW_MARKET");
+ 
+         require(token.balanceOf(address(this)) >= tokenAmount, "INSUFFICIENT_BALANCE_IN_CONTRACT");
+ 
+@@ -416,5 +420,13 @@
+         require(sent, "FAILED_TO_TRANSFER_TOKENS_TO_BUYER");
+         
+     }
++
++}
++
++// FIX: the live AXT/WBNB PancakeSwap pair, used as the market price reference in buyToken()
++address constant AXT_WBNB_PAIR = 0x6a3Fa7D2C71fd7D44BF3a2890aA257F34083c90f;
+ 
++interface IPancakePairReserves {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

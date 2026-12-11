@@ -1,0 +1,17 @@
+--- a/test/63177-h-11-takers-pay-significantly-higher-fees-than-expected-due.sol
++++ b/test/63177-h-11-takers-pay-significantly-higher-fees-than-expected-due.sol
+@@ -35,10 +35,10 @@
+         pure
+         returns (uint256 borrowX, uint256 borrowY)
+     {
+-        // The tick of the geometric mean.
+-        int24 gmTick = lowTick + (highTick - lowTick) / 2; // @> VULN: per-segment GM — sum of segment borrows ≫ full-range borrow when range is tree-split
+-        // FIX: compute once on full original range, then split amounts by width
+-        return amountsAtTick(gmTick, liq);
++        // FIX: no geometric-mean tick. Borrow the token amounts of the whole [lowTick, highTick] interval
++        (uint256 xLow, uint256 yLow) = amountsAtTick(lowTick, liq); // L/sqrtP and L*sqrtP at the low end
++        (uint256 xHigh, uint256 yHigh) = amountsAtTick(highTick, liq); // ... and at the high end
++        return (xLow - xHigh, yHigh - yLow); // amount0Delta / amount1Delta: segments add up to the full range
+     }
+ }
+ 

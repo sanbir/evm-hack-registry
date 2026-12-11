@@ -471,6 +471,187 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price EFI from a stored TWAP instead of the pair's live reserves.** `getPriceUSD()` returns a
+stored `_twapPriceUSD`. `rebase()`, which `stakeEFI()` and every claim call first, refreshes it from
+the DAI/EFI pair's cumulative price, only once a full averaging period has passed since the last
+observation, and ignores a new average that moved more than a max percentage. The admin seeds it with
+the new `setTwap(seedPriceUSD, period, maxChangeBps)`. The five TWAP variables are appended after the
+last existing state variable (`v4FinalInitialized`), so no existing slot moves; apart from
+the new `setTwap`, the interface is unchanged. This is the fix ElevateFi shipped in the staking implementation it upgraded
+to after the attack ([`0x2dd17235…`](https://polygonscan.com/address/0x2dd17235017c3aafa0e212787aabd295a30ade19#code)).
+
+```diff
+     bool public v4FinalInitialized;
+ 
++    // ===== V4 TWAP PRICE STORAGE =====
++    // Stored EFI price in DAI/USD, scaled by 1e18.
++    // Example: $3.5 = 3.5e18.
++    uint256 private _twapPriceUSD;
++    // Last Uniswap V2 cumulative price observation for DAI per EFI.
++    uint256 private _twapCumulativeLast;
++    // Last TWAP observation timestamp.
++    uint32 private _twapLastTime;
++    // TWAP window in seconds. Use 600 for 10 minutes.
++    uint32 private _twapPeriod;
++    // Max accepted price movement per TWAP update.
++    // 500 = 5%, 1000 = 10%. 0 disables clamp.
++    uint16 private _twapMaxChangeBps;
+ 
+     function rebase() public {
++        _updateTwap();
+         if (block.number < epochEnd) return;
+ 
+-    /// @notice Get the current DAI-per-EFI price from Uniswap (×1e18)
+-    /// @return      Price in DAI per EFI
++    /// @notice Returns stored TWAP EFI price in DAI/USD, scaled by 1e18.
++    /// @dev This intentionally does not read live reserves.
+     function getPriceUSD() public view returns (uint256) {
+-        (uint112 r0, uint112 r1,) = pricePair.getReserves();
+-        (uint256 resE, uint256 resD) = pricePair.token0()==address(efi)
+-            ? (r0, r1) : (r1, r0);
+-        if(resE == 0 || resD == 0){
+-            return 0;
+-        } 
+-        return resD * 1e18 / resE;
++        return _twapPriceUSD;
++    }
++
++    function _currentEfiDaiCumulative()
++        internal
++        view
++        returns (uint256 cumulative, uint32 blockTime)
++    {
++        bool efiIsToken0 = pricePair.token0() == address(efi);
++        blockTime = uint32(block.timestamp);
++        cumulative = efiIsToken0
++            ? pricePair.price0CumulativeLast()
++            : pricePair.price1CumulativeLast();
++        (uint112 r0, uint112 r1, uint32 lastTime) = pricePair.getReserves();
++        if (lastTime != blockTime && r0 != 0 && r1 != 0) {
++            unchecked {
++                uint32 elapsed = blockTime - lastTime;
++                uint256 currentPriceQ112 = efiIsToken0
++                    ? ((uint256(r1) << 112) / r0)
++                    : ((uint256(r0) << 112) / r1);
++                cumulative += currentPriceQ112 * elapsed;
++            }
++        }
++    }
++
++    function _updateTwap() internal {
++        uint32 period = _twapPeriod;
++        if (period == 0) return;
++
++        (uint256 cumulative, uint32 blockTime) = _currentEfiDaiCumulative();
++
++        uint32 elapsed;
++        unchecked {
++            elapsed = blockTime - _twapLastTime;
++        }
++
++        if (elapsed < period) return;
++
++        uint256 avgQ112;
++        unchecked {
++            avgQ112 = (cumulative - _twapCumulativeLast) / elapsed;
++        }
++
++        uint256 newPriceUSD = (avgQ112 * 1e18) / (1 << 112);
++        if (newPriceUSD == 0) return;
++
++        uint256 oldPriceUSD = _twapPriceUSD;
++        uint256 maxChangeBps = _twapMaxChangeBps;
++
++        if (oldPriceUSD != 0 && maxChangeBps != 0) {
++            uint256 minPrice = (oldPriceUSD * (10000 - maxChangeBps)) / 10000;
++            uint256 maxPrice = (oldPriceUSD * (10000 + maxChangeBps)) / 10000;
++
++            // Do not accept manipulated/outlier TWAP.
++            // Keep old price and old observation, so the bad interval is not finalized.
++            if (newPriceUSD < minPrice || newPriceUSD > maxPrice) return;
++        }
++
++        _twapPriceUSD = newPriceUSD;
++        _twapCumulativeLast = cumulative;
++        _twapLastTime = blockTime;
+     }
+ 
+         unclaimedMLMUsd[user] = value;
++    }
++
++    function setTwap(
++        uint256 seedPriceUSD,
++        uint32 period,
++        uint16 maxChangeBps
++    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
++        require(seedPriceUSD > 0, "bad seed");
++        require(period > 0, "bad period");
++        require(maxChangeBps <= 10000, "bad bps");
++        (uint256 c, uint32 t) = _currentEfiDaiCumulative();
++        _twapPriceUSD = seedPriceUSD;
++        _twapCumulativeLast = c;
++        _twapLastTime = t;
++        _twapPeriod = period;
++        _twapMaxChangeBps = maxChangeBps;
+     }
+```
+
+(NatSpec comments of the new functions are left out here; the full patch is
+[patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack opens $25,000 packages while a 1,360,000 DAI buy has pushed
+the pair's spot price to 3,545 DAI/EFI, so each package costs only 7.05 EFI. With the fix the pump
+still moves the pair, but not `getPriceUSD()`: in the patch test, with the TWAP seeded the way
+ElevateFi seeded it ($2.75, 600 s, 25%), the price stays 2.75 after the pump and the first package
+costs 9,090.91 EFI. The attacker's 12,715.52 EFI pays for one package; the second `stakeEFI(7)`
+reverts. Finishing the attack with that one package earns a $250 reward, 90.91 EFI at the TWAP price,
+not the 6,264.86 EFI the vulnerable vault pays. A pump held for a whole period does not get through
+either: a 601-second average at the pumped price is far outside the 25% max change, so
+`_updateTwap()` keeps the old price.
+
+**Provenance.** About 6.7 hours after the attack, ElevateFi upgraded the staking proxy from the
+vulnerable implementation `0xcddc83…` to `0x2dd17235…` (tx
+[`0x95bb6046…`](https://polygonscan.com/tx/0x95bb6046aa4ec83e9f9a5ead2a50d54cc692991897ada1ef68e4b747bd4181cf))
+and 43 blocks later called `setTwap(2.75e18, 600, 2500)` (tx
+[`0x380c92c9…`](https://polygonscan.com/tx/0x380c92c910f897491d9edbfc5d6344fe5976ae8f51d1bc8eb8a2e8e4026be551)).
+No public post-mortem was found; the fix above is the diff between the two verified sources, taken
+verbatim. The same upgrade also added `require(msg.sender.code.length == 0, "no delegated EOA")` to
+`stakeEFI()` and the three claim functions, against the EIP-7702 delegated-EOA execution the real
+attacker used. That check is not part of this patch: it does not address the spot-price root cause.
+The patch also places the new helpers next to `getPriceUSD()` and `setTwap()` next to the other
+admin setters instead of in the upgrade's blank-line blocks, and drops the blank lines inside the new
+storage block, `_currentEfiDaiCumulative()` and `setTwap()`, so the diff shows only code. It is
+remediation item 1 above (a TWAP instead of spot reserves), with a variant of item 4's deviation
+guard applied as a clamp on each TWAP update.
+
+**Verified with Foundry.** The patched source ([patch/src/Staking_Implementation.sol](patch/src/Staking_Implementation.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the vulnerable
+implementation at the fork block ([patch/runtime/](patch/runtime/0xcddc83a34fc9a7b9e6b1df7c14b585cf73283174.hex)).
+[test/ElevateFi_patch.sol](test/ElevateFi_patch.sol) runs the PoC's attack against both versions.
+The fork snapshot does not hold the admin's role slot, so the test writes it back before the admin
+calls `setTwap`.
+
+```bash
+_shared/run_poc.sh 2026-05-ElevateFi_exp --match-path test/ElevateFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: price after pump 3,545.50 DAI/EFI, $2,500,000 staked, $25,000 reward, vault pays the attacker 6,264.86 EFI |
+| `test_patched_exploitBlocked` (same attack, patched code, TWAP seeded) | PASS: pair spot 3,545.50 but `getPriceUSD()` 2.75; one package costs 9,090.91 EFI, the second `stakeEFI(7)` reverts; the claim pays 90.91 EFI ($250) and the vault ends with more EFI than it started with |
+| `test_patched_unseededTwapRefusesToPrice` (patched code before `setTwap`) | PASS: `getPriceUSD()` is 0 and `stakeEFI(7)` reverts with `bad price`; nothing staked, vault untouched |
+| `test_patched_stakeTwapUpdateAndClaim` (honest user) | PASS: a $25,000 package costs 9,090.91 EFI at the seed; after 660 s `rebase()` moves the TWAP to the pair's 3.2165 DAI/EFI; the $250 epoch reward pays 77.72 EFI |
+| `test_patched_sustainedPumpRejectedByClamp` | PASS: after a pump held for 601 s, `getPriceUSD()` is still 2.75 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `getPriceUSD()`. The replay starts from the fork state, where nobody has
+called `setTwap` yet, so the stored price is 0: all 100 `stakeEFI(7)` calls revert with `bad price`
+and the claim reverts with `no stake cap`. The forge test above shows the seeded case.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project and runs **offline** against a local fork served

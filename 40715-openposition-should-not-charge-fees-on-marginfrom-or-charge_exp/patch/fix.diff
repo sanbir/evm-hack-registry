@@ -1,0 +1,13 @@
+--- a/test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol
++++ b/test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol
+@@ -63,8 +63,8 @@
+         cache.feeFactor = feeFactor;
+         cache.amountFromBorrowed = 0;
+         if (cache.feeFactor > 0) {
+-            // @> VULN: marginFrom is the user's own collateral, but it is added into the fee base.
+-            cache.feeAmount = ((params.marginFrom + cache.amountFromBorrowed) * cache.feeFactor) / Base.BASIS_POINT;
++            // FIX: marginFrom is the user's own collateral, so only the borrowed amount is fee-charged.
++            cache.feeAmount = (cache.amountFromBorrowed * cache.feeFactor) / Base.BASIS_POINT;
+         }
+         // FIX: cache.feeAmount = (cache.amountFromBorrowed * cache.feeFactor) / Base.BASIS_POINT;
+         feeAmount = cache.feeAmount;

@@ -94,6 +94,71 @@ sequenceDiagram
 
 Critical roles (including default admin) can be "revoked" while retaining full privileges. Ownership transfers and emergency revocations fail silently from an access-control perspective; the old principal can continue privileged operations including fund extraction.
 
+## Fix
+
+**Clear the removed member's index in AsSequentialSet.remove.** `remove()` now sets
+`index[o] = 0` before it removes the element, the line Astrolab added after the audit
+([fixes-review commit f34c311](https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/libs/AsSequentialSet.sol#L141-L146)).
+`removeAt()` also writes the new index of the member that swap-and-pop moves into the freed
+slot, so the members that stay keep their role. Storage layout and the interface are unchanged.
+
+```diff
+     function remove(Set storage q, bytes32 o) internal {
+         uint32 i = q.index[o];
+-        // FIX: q.index[o] = 0;
++        q.index[o] = 0; // FIX: clear the removed member's index, so has() is false after revoke
+         require(i > 0, "Element not found");
+-        removeAt(q, i - 1); // @> VULN: index[o] never cleared — has() still true after remove of non-last member
++        removeAt(q, i - 1);
+     }
+ 
+     function removeAt(Set storage q, uint256 i) internal {
+         require(i < q.data.length, "Index out of bounds");
+         if (i < q.data.length - 1) {
+             delete q.data[i];
+             q.data[i] = q.data[q.data.length - 1];
++            q.index[q.data[i]] = uint32(i + 1); // FIX: the member moved into slot i keeps a valid index
+         }
+         q.data.pop();
+     }
+```
+
+**Why it stops the exploit.** The drain works only because `hasRole(DEFAULT_ADMIN, OldAdmin)` is
+still true after `revokeSelf`: its stale index 1 is within `data.length` (1) once NEW_ADMIN has
+been swapped into its slot. With the fix that index is 0, `has()` returns false, and the PoC's
+`require(stillHasRole, "role should still stick (bug)")` reverts, rolling back the whole run:
+OldAdmin gets 0 AST. Replaying the same steps by hand, `adminWithdraw` from the revoked admin
+reverts with `not admin` and the vault keeps its 1000 AST, while NEW_ADMIN still holds the role.
+
+**Provenance.** Pashov's recommendation is the single `q.index[o] = 0;` line in `remove()`, and
+that is the only change Astrolab's fixes-review commit f34c311 makes to `AsSequentialSet.sol`
+(compared with the audited commit afe24b3). On its own it leaves `removeAt()` as it was, so the
+member moved into the freed slot keeps its old index, which now exceeds `data.length`: in this
+PoC NEW_ADMIN would fail `hasRole` and the vault would be left with no admin. The patch therefore
+adds the moved member's index update in `removeAt()` as well (the PoC's own `FixedSet` control
+does the same).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking.sol](patch/src/test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking.sol);
+[test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking_patch.sol](test/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_revokedAdminKeepsRoleAndDrains` (control, original code) | PASS: the revoked admin still has the role and drains 1000 AST; the vault is empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `role should still stick (bug)`; replayed by hand, the drain reverts `not admin` and the vault keeps 1000 AST |
+| `test_patched_handoffKeepsNewAdmin` (functionality) | PASS: after the handoff the new admin keeps the role, withdraws 400 AST, and can re-grant and revoke the old admin |
+| `test_patched_membershipConsistentAfterRemovals` (functionality) | PASS: removing the middle, first and last of four members removes exactly that member; a removed member can be added back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed set. "Go to the fix" stops on the line in `remove()` that clears
+the revoked admin's index.
+
 ## Sources
 
 - [AuditVault finding #58098](https://github.com/Auditware/AuditVault/blob/main/findings/58098-h-01-accounts-not-properly-removed-from-roles-upon-revoking.md)

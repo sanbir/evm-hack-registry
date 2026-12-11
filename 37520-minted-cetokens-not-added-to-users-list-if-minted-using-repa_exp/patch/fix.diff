@@ -1,0 +1,11 @@
+--- a/test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol
++++ b/test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol
+@@ -84,7 +84,7 @@
+         debt[msg.sender] = owed - pay;
+         uint256 excess = payment - pay;
+         if (excess != 0) {
+-            // @> VULN: ceTokens minted by repay are not pushed onto users[user]
++            _addToken(msg.sender, CE_ID); // FIX: list the ceToken id so healthFactor counts it
+             balance[msg.sender][CE_ID] += excess;
+         }
+     }

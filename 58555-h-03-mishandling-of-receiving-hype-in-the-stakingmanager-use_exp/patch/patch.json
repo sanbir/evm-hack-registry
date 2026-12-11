@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop receive() from staking: keep the HYPE Core sends back",
+  "summary": "`receive()` no longer calls `stake()`. HYPE returned by Core for a queued withdrawal stays on the manager, so `confirmWithdrawal` can pay it out, and no kHYPE is minted to the system address. Deposits still go through `stake()`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://hyperevmscan.io/address/0x23fda3b9f944dbeaf2dcd5e7b9f8207b102c933f#code",
+    "note": "Code4rena recommended `if (msg.sender != systemAddress) { stake(); }` in receive() (the audited StakingManager has no systemAddress variable; Core's HYPE sender is L1_HYPE_CONTRACT 0x2222…2222). The finding is marked 'Kinetiq acknowledged' with no fix PR in the report. Kinetiq's live StakingManager on HyperEVM (proxy 0x393D0B87Ed38fc779FD9611144aE649BA6082109, which reads tokenAddress() = kHYPE; implementation 0x23fda3b9…933f, StakingManagerRouter) has `receive() external payable {}`: native HYPE is accepted and never auto-staked. The patch adopts only that receive() change; the rest of that redeploy (a facet router) is out of scope. The receive-only `receiveHits` counter of the PoC is kept so the run stays observable; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58555-h-03-mishandling-of-receiving-hype-in-the-stakingmanager-use.sol",
+      "patched": "patch/src/test/58555-h-03-mishandling-of-receiving-hype-in-the-stakingmanager-use.sol"
+    }
+  ],
+  "test": "test/58555-h-03-mishandling-of-receiving-hype-in-the-stakingmanager-use_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HYPE should have been re-staked",
+    "label": "Reverts with HYPE should have been re-staked: Core's 1 HYPE stays on the manager, no kHYPE goes to the system address"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 83,
+    "title": "Fix: receive() keeps the HYPE instead of staking it",
+    "text": "receive() only counts the credit. There is no stake() call any more, so the 1 HYPE Core sends back for the queued withdrawal stays on the manager: nothing is forwarded back to Core and no kHYPE is minted to the system address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: user stakes 1 HYPE",
+      "text": "run() starts as before. stake() is unchanged: the user gets 1e18 kHYPE and the 1 HYPE is forwarded to Core, so the manager holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "User queues the full withdrawal",
+      "text": "The user burns 1e18 kHYPE and pendingWithdraw becomes 1e18, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Core returns the undelegated HYPE",
+      "text": "SystemCore pushes 1 HYPE to the manager. This native transfer runs the manager's receive()."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 83,
+      "title": "Fix: receive() keeps the HYPE",
+      "text": "receive() counts the credit and returns. No stake(): the 1 HYPE is not forwarded back to Core and the system address gets no kHYPE."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The manager now holds 1 HYPE",
+      "text": "managerBalAfterCoreReturn reads 1e18, the amount the user's confirmWithdrawal needs, instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "The re-stake never happened",
+      "text": "The run requires the manager balance to be 0 after Core's return. It is 1e18, so require reverts with HYPE should have been re-staked and the whole run is rolled back: no spurious kHYPE, totalStaked not inflated."
+    }
+  ]
+}

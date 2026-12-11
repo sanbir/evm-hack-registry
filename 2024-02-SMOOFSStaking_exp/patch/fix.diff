@@ -1,0 +1,34 @@
+--- a/contracts/MOOVEStaking.sol
++++ b/contracts/MOOVEStaking.sol
+@@ -17,7 +17,8 @@
+     OwnableUpgradeable,
+     AccessControlUpgradeable,
+     PausableUpgradeable,
+-    UUPSUpgradeable
++    UUPSUpgradeable,
++    ReentrancyGuardUpgradeable
+ {
+     uint256 public constant AVERAGE_BLOCK_TIME = 2;
+ 
+@@ -139,7 +140,7 @@
+     function Withdraw(
+         uint256 _tokenId,
+         bool forceWithTax
+-    ) external whenNotPaused {
++    ) external whenNotPaused nonReentrant {
+         require(stakes[_tokenId].owner == msg.sender, "Not owner");
+         if (block.timestamp < stakingEndTime) {
+             if (block.timestamp < stakes[_tokenId].unbondingAt) {
+@@ -157,11 +158,11 @@
+                 stakes[_tokenId].state = NFTState.Free;
+             }
+         }
++        _removeStake(_tokenId);
+         //transfer nft to owner
+         nftCollection.safeTransferFrom(address(this), msg.sender, _tokenId);
+         //transfer tokens to owner
+         rewardToken.transfer(msg.sender, nftStakeCarryAmount);
+-        _removeStake(_tokenId);
+     }
+ 
+     function StakeList(address owner) public view returns (uint256[] memory) {

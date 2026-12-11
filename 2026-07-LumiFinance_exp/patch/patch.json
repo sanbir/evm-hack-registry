@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the Sodium network auth proof in validateUserOp, not only at execution",
+  "summary": "For `executeWithSodiumAuthSession` / `executeWithSodiumAuthRecover`, `_validateSignature` now also verifies the UserOp's Sodium network auth proof (same expiry / recover-nonce rules as execution) before returning 0. A self-chosen `signer` equal to a self-chosen `sessionKey` no longer passes validation, so the paymaster-token approvals that `validateUserOp` makes are never kept for an unauthorized UserOp.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official Lumi Finance / Sodium post-mortem, fix commit or patched implementation was found: the DeFiHackLabs README (fetched 2026-12-10) has no entry for the incident, and this run's web-search budget ran out before a post-mortem was found. The fix is derived from the verified source and a trace of tx1: every malicious UserOp calls executeWithSodiumAuthSession with sessionKey = signer = the attack contract (whose ERC-1271 isValidSignature returns the magic value), an empty auth proof, no transactions, and paymasterAndData = attack contract + approve selector + token. _validateSignature returned 0 because the network auth proof is only checked in the execution phase, and validateUserOp's _approvePaymasterToken then approved the attack contract for type(uint256).max during validation. Execution ran out of gas, but the approvals were already made. The patch moves the existing proof check (validateAddSessionProof / validateRecoverProof, as view helpers) into validation; storage layout and external interface are unchanged. Not changed: validateAddSessionProof still ignores verifyProof's bool (validateRecoverProof requires it); after this patch, validation checks that result before execution runs."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "chainId": 42161,
+      "contractName": "Sodium",
+      "files": ["contracts/Sodium.sol", "contracts/base/SecurityManager.sol"]
+    }
+  ],
+  "test": "test/LumiFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AA23 reverted (or OOG)",
+    "label": "tx1 reverts with EntryPoint FailedOp(0, \"AA23 reverted (or OOG)\"): the empty auth proof is rejected in validation and no allowance is granted (117 in the vulnerable run). The victims keep their 44,444.42 LUA and 61,512.09 LUAUSD"
+  },
+  "fix": {
+    "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+    "file": "contracts/Sodium.sol",
+    "line": 183,
+    "title": "Fix: validation now checks the network auth proof",
+    "text": "`sessionKey == signer` still holds, because the attacker chose both. The patched branch now also calls `_isAddSessionProofValid(addSession, authProof)`, which asks the Sodium network auth contract to verify the proof for this account's `AddSession`. The attacker's UserOp carries an empty proof, and `verifyProof` reverts on it. `validateUserOp` reverts before `_approvePaymasterToken` runs, and EntryPoint aborts the whole `handleOps` with `FailedOp(0, \"AA23 reverted (or OOG)\")`. No victim approves the attack contract."
+  },
+  "story": [
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 117,
+      "title": "Same attack: EntryPoint validates the first victim's UserOp",
+      "text": "tx1 hands EntryPoint v0.6 the same bundle as before. For the first victim account, EntryPoint calls `validateUserOp`, which runs in the patched Sodium implementation through the account proxy."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 352,
+      "title": "The signer is still taken from the signature blob",
+      "text": "`checkValidSodiumSignature` still loads `signer` from bytes 1-20 of `userOp.signature`. Here that is the attack contract. The patch leaves this unchanged: a self-named signer is fine as long as something else proves it may act for the account."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol",
+      "line": 35,
+      "title": "The attack contract still approves its own signature",
+      "text": "`ECDSA.tryRecover` fails on the 1-byte signature, so `SignatureChecker` asks the attack contract's `isValidSignature`, and it returns `0x1626ba7e`. `valid` is true, as in the vulnerable run."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 182,
+      "title": "The UserOp's auth proof is decoded",
+      "text": "For `executeWithSodiumAuthSession`, the patched branch decodes the `AddSession` (sessionKey = the attack contract, uniqueId `0x11111111`) and the `authProof` from the UserOp's callData. The attacker sent an empty proof."
+    },
+    {
+      "contract": "0xb5bc46df04dee31d219e7664122e29eed9506b8b",
+      "file": "contracts/Sodium.sol",
+      "line": 183,
+      "title": "Fix: the empty proof fails, so validation fails",
+      "text": "`_isAddSessionProofValid` calls the network auth's `verifyProof`, which reverts on the empty proof. `validateUserOp` reverts before `_approvePaymasterToken` can approve the attack contract, and EntryPoint reverts tx1 with `FailedOp(0, \"AA23 reverted (or OOG)\")`. No allowance is granted, so tx2 has nothing to pull."
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the leaf count at 2^LEVELS in both insert() and insertMany()",
+  "summary": "insert() now requires the leaf count after the insert to be at most `2**LEVELS` (instead of `newIndex != 2**LEVELS`), and insertMany() checks that the whole batch fits before inserting anything. `m_index` can no longer pass the last leaf slot, so no leaf lands below the leaf level and its parent can never overwrite a stored commitment.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Hinkal-Protocol/Hinkal-Contracts-Circuits/blob/e3a8f672caff1621aaf46f2a35864c9ad6bd7789/contracts/Merkle.sol",
+    "note": "Quantstamp recommended `<=` in insert() plus a capacity check in insertMany(); Hinkal marked the issue fixed (commits d3a45d4, b93443b, not public) and its published Merkle.sol has `require(m_index <= uint256(2) ** LEVELS, \"Tree is full.\")` after advancing m_index in both insert() and insertMany(). The PoC's MerkleBase keeps m_index at the next free slot, so the same bound is written as `newIndex + 1 <= 2**LEVELS` and `m_index + leaves.length <= 2**LEVELS`. A literal `newIndex <= 2**LEVELS` would still accept one leaf past capacity in this indexing."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60150-commitments-can-be-overwritten-by-overflowing-the-tree-qua.sol",
+      "patched": "patch/src/test/60150-commitments-can-be-overwritten-by-overflowing-the-tree-qua.sol"
+    }
+  ],
+  "test": "test/60150-commitments-can-be-overwritten-by-overflowing-the-tree-qua_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Tree is full.",
+    "label": "Reverts with \"Tree is full.\": the 4-leaf overflow batch is rejected, the first commitment is never overwritten, nothing reaches the probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 65,
+    "occurrence": 3,
+    "title": "Fix: the overflow batch does not fit and reverts",
+    "text": "insertMany() now checks `m_index + leaves.length <= 2**LEVELS` before inserting anything. The tree is already full (`m_index` = 32), so 32 + 4 = 36 > 32 and the call reverts with \"Tree is full.\". No leaf is written at index 32, so its parent (32 / 2 = 16) never overwrites the first commitment; the revert also unwinds the rest of run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Same attack: fill the tree with 16 commitments",
+      "text": "run() starts as before: the attacker deploys the tree and inserts 16 deposit commitments in one insertMany() call."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 65,
+      "occurrence": 1,
+      "title": "The legal fill passes the new check",
+      "text": "The new capacity check passes: `m_index + leaves.length` = 16 + 16 = 32 <= 2**5."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 43,
+      "title": "Commitments are stored in the leaf slots",
+      "text": "The leaves go to slots 16..31 exactly as in the vulnerable run; slot 16 holds the first depositor's commitment and the tree is now full."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The attacker pushes 4 more leaves",
+      "text": "The same overflow batch as before: on the original code its first leaf would land at index 32, whose parent is slot 16."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 65,
+      "occurrence": 3,
+      "title": "Fix: the overflow batch is rejected",
+      "text": "`m_index + leaves.length` = 32 + 4 = 36 > 32, so insertMany() reverts with \"Tree is full.\" before writing anything. The first commitment stays intact, and the revert unwinds run(): the probe receives nothing."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+--- a/test/58615-h-07-exchange-rate-implementation-not-used-in-token-operatio.sol
++++ b/test/58615-h-07-exchange-rate-implementation-not-used-in-token-operatio.sol
+@@ -74,7 +74,7 @@
+         uint256 totalSlashing = validatorManager.totalSlashing();
+         uint256 totalRewards = validatorManager.totalRewards();
+         uint256 kHYPESupply = kHYPE.totalSupply();
+-        require(kHYPESupply > 0, "No kHYPE supply");
++        if (kHYPESupply == 0) return 1e18; // FIX: 1:1 while no kHYPE exists, so the first stake can be priced
+         uint256 totalHYPE = totalStaked + totalRewards - totalClaimed - totalSlashing;
+         return (totalHYPE * 1e18) / kHYPESupply;
+     }
+@@ -90,18 +90,18 @@
+ 
+     function stake() external payable {
+         require(msg.value > 0, "zero");
++        uint256 kHYPEAmount = HYPEToKHYPE(msg.value); // FIX: convert at the ratio before this deposit is counted
+         totalStaked += msg.value;
+-        // Source: stake mints 1:1, ignoring HYPEToKHYPE / getExchangeRatio.
+-        kHYPE.mint(msg.sender, msg.value); // @> VULN: mint 1:1 — exchange rate not applied (should be HYPEToKHYPE(msg.value))
+-        // FIX: kHYPE.mint(msg.sender, HYPEToKHYPE(msg.value));
++        kHYPE.mint(msg.sender, kHYPEAmount); // FIX: mint at the exchange ratio, not 1:1
++        // (HYPEToKHYPE returns msg.value 1:1 only while the ratio is exactly 1e18.)
+     }
+ 
+-    /// @dev Instant withdraw for the PoC (models queue+confirm paying 1:1).
++    /// @dev Instant withdraw for the PoC (models queue+confirm).
+     function withdraw(uint256 kAmount) external {
+         require(kHYPE.balanceOf(msg.sender) >= kAmount, "bal");
+-        // Buggy: pays 1:1 HYPE per kHYPE instead of kHYPEToHYPE(kAmount).
+-        uint256 hypeOut = kAmount; // @> VULN-PAIR: 1:1 redeem ignores kHYPEToHYPE / getExchangeRatio
+-        // FIX: uint256 hypeOut = kHYPEToHYPE(kAmount);
++        // Pays what kAmount of kHYPE is worth at the current exchange ratio.
++        uint256 hypeOut = kHYPEToHYPE(kAmount); // FIX: redeem at the exchange ratio, not 1:1
++        // (Converted before the burn, while the supply still includes kAmount.)
+         kHYPE.burn(msg.sender, kAmount);
+         totalClaimed += hypeOut;
+         (bool ok,) = msg.sender.call{value: hypeOut}("");

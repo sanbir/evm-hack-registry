@@ -1,0 +1,29 @@
+--- a/IssuanceModuleV2.sol
++++ b/IssuanceModuleV2.sol
+@@ -3352,6 +3352,7 @@
+         address[] memory components = _ckToken.getComponents();
+         require(components.length == _weightings.length, "weightings mismatch");
+         require(components.length == _midTokens.length, "midTokens mismatch");
++        _validateWeightings(_weightings);
+         (uint256 maxCkTokenToIssue, uint256 returnedIssueToken) = _issueWithSpec(_ckToken, _issueToken, _issueTokenQuantity, _midTokens, _weightings, _returnDust);
+         require(maxCkTokenToIssue >= _minCkTokenRec, "_minCkTokenRec not met");
+ 
+@@ -3387,6 +3388,18 @@
+         return (maxCkTokenToIssue, issueTokenToReturn);
+     }
+ 
++    /**
++     * Weightings are percentages of the issue token in 18 decimals. Their sum must not exceed 100%,
++     * so the module never spends more of the issue token than the issuer deposited.
++     */
++    function _validateWeightings(uint256[] memory _weightings) internal pure {
++        uint256 totalWeighting = 0;
++        for (uint256 i = 0; i < _weightings.length; i++) {
++            totalWeighting = totalWeighting.add(_weightings[i]);
++        }
++        require(totalWeighting <= PreciseUnitMath.preciseUnit(), "weightings exceed 100%");
++    }
++
+     function _tradeAndWrapComponents(ICKToken _ckToken, address _issueToken, uint256 _issueTokenAmountToUse, address _midToken, address _component) internal returns(uint256) {
+         uint256 componentTokenReceived;
+         if (_issueToken == _component) {

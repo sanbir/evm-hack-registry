@@ -513,6 +513,77 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Credit each dividend pair with its own slice of the reward fee.** `_takeReward` now adds
+`usdtReward`, `zeedReward` and `hoReward` to `swapPair`, `swapPairZeed` and `swapPairHo`, the
+slices it already computes and already logs in its `Transfer` events, instead of the full
+`rewardFee` to each. Three variable names change; storage layout, constructor and interface are
+untouched (remediation item 1 above).
+
+```diff
+         uint256 hoReward = rewardFee.div(2).div(2);
+         uint256 usdtReward = rewardFee.sub(zeedReward).sub(hoReward);
+ 
+-        _balances[swapPair] = _balances[swapPair].add(rewardFee);
++        _balances[swapPair] = _balances[swapPair].add(usdtReward);
+         emit Transfer(sender, swapPair, usdtReward);
+ 
+-        _balances[swapPairZeed] = _balances[swapPairZeed].add(rewardFee);
++        _balances[swapPairZeed] = _balances[swapPairZeed].add(zeedReward);
+         emit Transfer(sender, swapPairZeed, zeedReward);
+ 
+-        _balances[swapPairHo] = _balances[swapPairHo].add(rewardFee);
++        _balances[swapPairHo] = _balances[swapPairHo].add(hoReward);
+         emit Transfer(sender, swapPairHo, hoReward);
+     }
+```
+
+**Why it stops the exploit.** The attack needs every sell into a pair to put more YEED into the
+three pairs than the seller paid. With the fix the three credits add up to exactly the 5% reward
+fee taken from the sender, and the other 5% is burned, so each skim into the next pair moves a
+*smaller* surplus instead of a larger one. On the patched token the same flash-borrow of
+662.42 YEED, seed transfer and 10-round skim loop leave only 146.26 YEED to harvest (2,518.84 YEED
+on the original code). The 664.41 YEED repayment then fails with
+`ERC20: _transferStandard amount exceeds balance`, the whole flash swap reverts, and no YEED is
+dumped through the router: the HO/USDT pair the router drains for the ~112,446.89 USDT keeps its
+USDT, and the three dividend pairs keep their YEED.
+
+**Provenance.** Incident analyses (BlockSec's alert, summarised in
+[Fairyproof's weekly report](https://fairyproof.substack.com/p/weekly-blockchain-security-report-by-fairyproof-apr-18-to-apr-24-3e303df8d0b2))
+name the cause: a logic error in `_takeReward` that credits the full `rewardFee` to each of the
+three pairs instead of splitting it. Zeed only announced that it would repair, audit and relaunch
+YEED; no fixed contract source or fix commit was found, so the code change is ours. It uses the
+split the contract itself defines (1/4 to YEED/USDT, 1/2 to YEED/ZEED, 1/4 to YEED/HO, as computed
+and emitted in its events). Remediation items 2–5 (no direct pair
+balance credits, no fee on pair-to-pair transfers, fee-aware pairs, monitoring) are design changes
+and not part of this minimal patch: with the fix, pair-to-pair skims still pay the fee, but they
+lose YEED instead of printing it.
+
+**Verified with Foundry.** The patched source ([patch/src/YEED.sol](patch/src/YEED.sol)) compiles
+with the on-chain compiler settings (solc 0.6.12, optimizer off) and is etched over the live YEED
+token at the fork block ([patch/runtime/](patch/runtime/0xe7748fce1d1e2f2fd2dddb5074bd074745dda8ea.hex)).
+[test/Zeed_patch.sol](test/Zeed_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-04-Zeed_exp --match-path test/Zeed_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPairs` (control, original code) | PASS: attacker profit 112,446.885258969301193152 USDT, taken from the HO/USDT cash-out pair |
+| `test_vulnerable_skimsPrintYeed` (control, original code) | PASS: 662.42 YEED borrowed, 2,518.84 YEED harvested by the skims |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: _transferStandard amount exceeds balance`; attacker USDT 0; the three dividend pairs, the YEED/HO and HO/USDT cash-out pairs unchanged |
+| `test_patched_skimsReturnLessThanBorrowed` | PASS: 662.42 YEED borrowed, 146.26 YEED harvested, 664.41 YEED owed |
+| `test_patched_sellSplitsRewardFee` (functionality) | PASS: a 100 YEED sell into YEED/USDT credits that pair 91.25, YEED/ZEED 2.5 and YEED/HO 1.25 YEED and burns 5 YEED; nothing is created |
+| `test_patched_routerSellStillWorks` (functionality) | PASS: a holder sells 10 YEED through the router and receives 2,783.90 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the first `_takeReward` credit; the
+walkthrough follows the shrinking skim loop to the failed flash repayment.
+
+---
+
 ## How to reproduce
 
 ```bash

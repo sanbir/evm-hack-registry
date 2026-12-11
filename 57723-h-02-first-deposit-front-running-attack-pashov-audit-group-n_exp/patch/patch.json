@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the first mint to be at least 100 dead shares held by the vault",
+  "summary": "The first `mint()` into an empty Burve must now be at least `MIN_DEAD_SHARES` (100) and go to the Burve contract itself, as Burve shipped for this finding. Nobody can hold the only share of an empty vault any more, so a donation can no longer round the next depositor down to 1 share; most of it accrues to the unburnable dead shares instead.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/Burve/commit/61419ff42e43ee945e22a9ac3e1b743248b306b3",
+    "note": "Pashov recommended dead shares or an OZ-style virtual offset. Burve shipped dead shares in commit 61419ff ([H-02] Add dead shares requirement to first mint, PR #42), the fixes-review commit of the Pashov report: MIN_DEAD_SHARES = 100, revert InsecureFirstMintAmount if the first mint is smaller, revert InsecureFirstMintRecipient if it is not minted to the contract. The patch applies the same two checks, constant and errors to the PoC's reduced Burve.mint()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57723-h-02-first-deposit-front-running-attack-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/57723-h-02-first-deposit-front-running-attack-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/57723-h-02-first-deposit-front-running-attack-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsecureFirstMintAmount(1)",
+    "label": "Reverts with InsecureFirstMintAmount(1): Alice gets no share, Charlie keeps his 10e18 of each token"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 82,
+    "title": "Fix: a 1-wei first mint is refused",
+    "text": "The vault is empty, so this is the first mint. Burve now requires it to be at least MIN_DEAD_SHARES (100) shares and minted to the Burve contract itself, where they can never be burned. Alice asks for 1 share for herself, so mint() reverts with InsecureFirstMintAmount(1) (the recipient check would refuse her next). Without that lone share the donation trick has nothing to inflate, and the whole run unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Same attack: run() opens with a 1-wei mint",
+      "text": "run() starts exactly as before. Its first step is alice.doMint(1): Alice wants to be the first depositor and own the vault's only share for 1 wei of liquidity."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "The vault is empty: first-mint branch",
+      "text": "totalShares is 0, so mint() takes the first-deposit branch, which sets the share price for everyone after."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Shares = 1 wei of liquidity",
+      "text": "As before, the first mint is 1:1, so Alice would get 1 share. In the vulnerable run that single share is what the 1e18 donation later inflates."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Fix: the first mint must be 100 dead shares",
+      "text": "1 < MIN_DEAD_SHARES, so mint() reverts with InsecureFirstMintAmount(1). The revert unwinds run(): no shares exist, nothing is donated, and Charlie never deposits into a rigged vault."
+    }
+  ]
+}

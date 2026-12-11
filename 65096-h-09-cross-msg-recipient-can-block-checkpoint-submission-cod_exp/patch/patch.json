@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call IPC recipients through ExcessivelySafeCall and copy at most 128 bytes of returndata",
+  "summary": "`functionCallWithValue` now calls the recipient with `ExcessivelySafeCall.excessivelySafeCall(target, gasleft(), value, MAX_MEMORY_SIZE, data)`, which copies at most 128 bytes of returndata into the executor's memory. A recipient that returns 48 KiB can no longer make the executor run out of gas copying it, so the message executes under the checkpoint's gas and the batch is not blocked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/commit/b9eaf9c25249ac51445a9b969fd15be0881c84c5",
+    "note": "Recall disputed H-09 in the Code4rena report, which records no fix. Recall's contracts are IPC's (consensus-shipyard/ipc); IPC shipped the auditor's recommendation in PR #1343 (commit b9eaf9c, 'fix: add ExcessivelySafeCall'): AssetHelper.functionCallWithValue and ierc20Transfer call through nomad-xyz/ExcessivelySafeCall with MAX_MEMORY_SIZE = 128, still forwarding gasleft(). The patch applies the functionCallWithValue part, the call this PoC models. The library function is copied verbatim to the end of the file (the synthetic has no dependencies) and MAX_MEMORY_SIZE is a file-level constant there, so only lines 58-59 of the executor change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65096-h-09-cross-msg-recipient-can-block-checkpoint-submission-cod.sol",
+      "patched": "patch/src/test/65096-h-09-cross-msg-recipient-can-block-checkpoint-submission-cod.sol"
+    }
+  ],
+  "test": "test/65096-h-09-cross-msg-recipient-can-block-checkpoint-submission-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "checkpoint must be blocked by gas bomb",
+    "label": "Reverts with checkpoint must be blocked by gas bomb: the bomb message executes under the 60k gas stipend, so the checkpoint is not blocked"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 59,
+    "occurrence": 4,
+    "title": "Fix: the recipient is called through ExcessivelySafeCall",
+    "text": "functionCallWithValue no longer uses target.call, which copies the whole returndata into memory. excessivelySafeCall makes the call in assembly with no output buffer and then copies at most MAX_MEMORY_SIZE (128) bytes. The gas bomb's 48 KiB return stays in the return buffer, so the executor does not run out of gas under the 60k checkpoint stipend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: honest recipient executes under the stipend",
+      "text": "run() starts as before. The honest recipient's message runs with a 60k gas stipend and returns its 1-byte result; executed becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Submit a checkpoint batch containing the gas bomb",
+      "text": "The malicious recipient, whose handleIpcMessage returns 48 KiB, is put in the batch with the same 60k stipend."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 59,
+      "occurrence": 4,
+      "title": "Fix: the call goes through ExcessivelySafeCall",
+      "text": "functionCallWithValue calls the bomb recipient with excessivelySafeCall instead of target.call. The recipient still gets all remaining gas and still returns its 48 KiB."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 174,
+      "title": "Only 128 bytes are copied",
+      "text": "returndatasize() is far above _maxCopy (128), so the copy is cut to 128 bytes. The executor's memory does not grow by 48 KiB and it keeps enough gas to finish.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 68,
+      "occurrence": 3,
+      "title": "The bomb message executes",
+      "text": "The call succeeded, so executed becomes 2 and submitCheckpointAndExecute returns normally: the checkpoint is not blocked."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The checkpoint is not blocked",
+      "text": "blocked is false, so require(blocked) reverts with checkpoint must be blocked by gas bomb and the run is rolled back. In the patched test the same batch goes through: executed is 2 and lastRetLength is 128."
+    }
+  ]
+}

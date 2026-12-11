@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop selling the contract's fee tokens inside user sells",
+  "summary": "`_transfer()` no longer calls `swapTokensForEth()` when a sell reaches the pair; the contract's fee tokens are sold only by the tax wallet through the existing `manualSwap()`. A trader can no longer make the token dump its own HOPPY into the HOPPY/WETH pair in the middle of a transaction the trader controls, so there is no price drop to sell ahead of and buy back after.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or redeployed Hoppy contract is known. The only incident reference is the ChainAegis alert (https://x.com/ChainAegis/status/1775351437410918420), and the contract's owner had already renounced (owner() is 0x0 at the fork block), so it could not be upgraded or reconfigured. The fix is remediation item 1 of the write-up: no automatic swap inside the user's sell. The contract already has manualSwap(), callable only by _taxWallet, which sells the whole fee balance and forwards the ETH, so the tax wallet keeps a way to cash out. The swap block in _transfer() is removed; storage layout, constructor and external interface are unchanged (sellCount, lastSellBlock, _taxSwapThreshold and _maxTaxSwap stay in storage, now unused by _transfer). Not addressed: swapTokensForEth() still passes amountOutMin = 0 (item 2), which now only matters when the tax wallet itself calls manualSwap()."
+  },
+  "targets": [
+    { "kind": "etch", "address": "0xe5c6f5fef89b64f36bfccb063962820136bac42f", "chainId": 1, "contractName": "Hoppy", "files": ["Hoppy.sol"] }
+  ],
+  "test": "test/HoppyFrogERC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+    "label": "Reverts with UniswapV2Router: EXCESSIVE_INPUT_AMOUNT: buying back the 7,560.09B HOPPY would cost 4.6985 WETH, the flash loan unwinds and the attacker gains 0 WETH"
+  },
+  "fix": {
+    "contract": "0xe5c6f5fef89b64f36bfccb063962820136bac42f",
+    "file": "Hoppy.sol",
+    "line": 249,
+    "occurrence": 4,
+    "title": "Fix: sell #2 no longer triggers a dump of the contract's HOPPY",
+    "text": "This is the router's transferFrom for the attacker's second sell. The contract's fee balance is above `_taxSwapThreshold`, exactly as the attacker arranged, but `_transfer()` no longer calls `swapTokensForEth()`: it goes straight on to booking the transfer. Only the attacker's own 4,206.9B HOPPY reaches the pair, and the contract keeps its 4,206.9B HOPPY of fees."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: flash-borrow the V3 pool's HOPPY",
+      "text": "run() reads the UniswapV3 pool's HOPPY balance and borrows all of it with flash(), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Sell #1: 3,071.4B HOPPY for 2.1630 WETH",
+      "text": "The first sell is unchanged. The contract's fee balance is still below the threshold, so no auto-swap ran here even on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Push the contract's fee balance over the threshold",
+      "text": "The attacker sends HOPPY to the token contract, taking its balance from 4,000B to just above `_taxSwapThreshold` (4,206.9B HOPPY). On the original code this arms the auto-swap for the next sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Sell #2: 4,206.9B HOPPY",
+      "text": "The attacker sells again, expecting the token to dump its own 4,206.9B HOPPY into the pair first."
+    },
+    {
+      "contract": "0xe5c6f5fef89b64f36bfccb063962820136bac42f",
+      "file": "Hoppy.sol",
+      "line": 249,
+      "occurrence": 4,
+      "title": "Fix: no dump inside the sell",
+      "text": "`_transfer()` has no swap block any more: the transfer is booked and nothing else happens. The price moves only by the attacker's own sale, which now pays 2.2802 WETH instead of 1.7443."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The buy-back no longer pays",
+      "text": "Without the dump the price never collapsed. Buying back the 7,560.09B HOPPY owed to the flash pool would cost 4.6985 WETH: more than the 3.9074 WETH cap, and more than the 4.4432 WETH the attacker received from both sells."
+    },
+    {
+      "contract": "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+      "file": "UniswapV2Router02.sol",
+      "line": 461,
+      "title": "Revert: EXCESSIVE_INPUT_AMOUNT",
+      "text": "The router rejects the buy-back. The revert unwinds both sells and the flash loan: the pair keeps its 19.31 WETH and the attacker ends with 0 WETH."
+    }
+  ]
+}

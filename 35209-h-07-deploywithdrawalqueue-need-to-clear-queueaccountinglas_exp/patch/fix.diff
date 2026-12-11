@@ -1,0 +1,21 @@
+--- a/test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol
++++ b/test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol
+@@ -242,7 +242,7 @@
+         /// Remainder goes to the pool.
+         for (uint256 i; i < totalQueues;) {
+             uint256 secondIdx = (_idx + i) % totalQueues;
+-            // @> VULN: stale _queueAccounting[lastQueueIndex] is still loaded after deploy skips the delete
++            // A recycled pending slot was cleared by deployWithdrawalQueue, so it reads thisQueueFraction 0
+             QueueAccounting memory queueAccounting = _queueAccounting[secondIdx];
+             if (queueAccounting.thisQueueFraction == 0) {
+                 unchecked {
+@@ -367,8 +367,8 @@
+         _queueOutstandingValues[pendingQueueIndex] = _outstandingValues;
+         /// @dev We clear values of the new pending queue.
+         delete _queueOutstandingValues[lastQueueIndex];
++        delete _queueAccounting[lastQueueIndex]; // FIX: the recycled slot starts with no queue accounting
+         delete _outstandingValues;
+-        // FIX: delete _queueAccounting[lastQueueIndex];
+ 
+         _updateLoanLastIds();
+ 

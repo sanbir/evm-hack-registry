@@ -100,6 +100,59 @@ A splitter gets **172801 ether** more voting power than a max lock created the n
 
 Round the split end the same way as `create_lock`: `((block.timestamp + MAXTIME) / WEEK) * WEEK`.
 
+## Fix
+
+**Round the split lock's end down to the week, as create_lock does.** In `split`, the
+children's end becomes `((block.timestamp + MAXTIME) / WEEK) * WEEK` instead of
+`block.timestamp + MAXTIME`. That is the only change: the storage layout, the interface and
+the checkpoint (`slopeAt`) are as before.
+
+```diff
+         _owner[_from] = address(0);
+         _slope[_from] = 0;
+ 
+-        rawEnd = block.timestamp + MAXTIME; // @> VULN: split does not round the new end down to the week
++        rawEnd = ((block.timestamp + MAXTIME) / WEEK) * WEEK; // FIX: round down to the week, as create_lock does
+         L.end = rawEnd;
+ 
+         L.amount = value - splitAmount;
+```
+
+**Why it stops the exploit.** The attack relies on the split child ending at **63072001**, off
+the week grid: its power is **63072000 ether** and its slope change is booked on a slot the
+checkpoint walk never reads. With the fix the child ends at **62899200**, the same week boundary
+as `create_lock`, so its power is the fair **62899199 ether** and its slope is removed when that
+week is reached (`slopeAt(105 weeks)` returns **0**). The run's check that the split end is the
+unrounded 63072001 (`require(ve.rawEnd() == 63_072_001)`) reverts with `raw end`, the whole run is
+rolled back, and the governor keeps all **63072000 REWARD**. Driving the same steps directly
+against the patched escrow, the claim on the split NFT pays **62899199 REWARD**, the same as the
+honest lock.
+
+**Provenance.** Pashov Audit Group's recommendation for H-07: set
+`_locked.end = ((block.timestamp + MAXTIME) / WEEK) * WEEK` in `split`. The report lists a
+fixes-review commit in `Kittenswap/contracts`, but that repository is not public, and the live
+veKITTEN implementation on HyperEVM is not source-verified, so the code KittenSwap shipped could
+not be checked. The patch applies the recommendation verbatim on the PoC's `split` line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol](patch/src/test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol);
+[test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol](test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unrounded_split_inflates_power_and_slope` (control, original code) | PASS: split power 63072000 ether vs 62899199 fair, residual slope 1 ether, 63072000 REWARD claimed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `raw end`; 0 REWARD claimed, governor keeps 63072000; the same steps give split power 62899199 ether, residual slope 0, claim pays 62899199 |
+| `test_patched_partialSplitStaysOnWeekGrid` (functionality) | PASS: a 50/50 split keeps the amount and the power of the parent, both children end at 62899200, slope is 1 ether before that week and 0 after |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed escrow. "Go to the fix" stops on the `split` line that now rounds the
+end down to the week.
+
 ## Sources
 
 - [AuditVault finding 58158](https://github.com/Auditware/AuditVault/blob/main/findings/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.md)

@@ -96,6 +96,84 @@ Investor funds remain locked far longer than their original lock schedule after 
 
 ---
 
+## Fix
+
+**Merge migrated locks into the new address's locks in lock-time order.** `_newAccountSameLocks`
+no longer appends the old address's locks after whatever `newAddress` already holds: it merges the
+two lists (each already ordered by `time`) from the back, so every lock ends up in time order.
+Storage layout, the external interface and the first-unexpired-lock short-circuit in
+`availableTokens` / `_unlockTokens` are unchanged.
+
+```diff
+     function _newAccountSameLocks(address oldAddress, address newAddress) internal {
+         UserData storage oldData = _userData[oldAddress];
+         UserData storage newData = _userData[newAddress];
+-        // @audit => locks from `oldAddress` are appended after the existing locks of the `newAddress`
++        // FIX: merge the locks of `oldAddress` into the locks of `newAddress` ordered by `time`
++        // (both lists are already time-ordered), filling from the back, so a fresh lock that was
++        // already on `newAddress` can never sit in front of an older, matured migrated lock
+         uint16 len = oldData.endInd - oldData.startInd;
+-        for (uint16 i = 0; i < len; ++i) {
+-            // FIX: merge-sort / insert by time so matured locks stay ahead of fresh ones
+-            newData.tokenLockUp[newData.endInd++] =
+-                oldData.tokenLockUp[oldData.startInd + i]; // @> VULN: append-only migration — no reorder by lock time
++        uint16 n = newData.endInd; // `newAddress` entries not yet placed: [startInd, n)
++        uint16 k = n + len; // write cursor, moving from the back
++        newData.endInd = k;
++        while (len > 0) {
++            LockupEntry memory oldEntry = oldData.tokenLockUp[oldData.startInd + len - 1];
++            --k;
++            if (n > newData.startInd && newData.tokenLockUp[n - 1].time > oldEntry.time) {
++                --n;
++                newData.tokenLockUp[k] = newData.tokenLockUp[n]; // FIX: the newer existing lock moves back
++            } else {
++                newData.tokenLockUp[k] = oldEntry; // FIX: the migrated lock lands in time order
++                --len;
++            }
+         }
+         newData.tokensLocked += oldData.tokensLocked;
+```
+
+**Why it stops the exploit.** The grief relies on the donated lock (time = now) sitting in front
+of the migrated locks. The merge sees that the donation is newer than every migrated lock, moves it
+from index 0 to index 4, and writes the four old locks in front of it, oldest first. After
+`resolveUser` the fully matured lock is first in line, so `availableTokens(newUser)` is 1 instead
+of 0 and the PoC's own harm check reverts with `grief failed: matured locks still available`.
+Replayed step by step, the migrated locks unlock one per quarter (1, 2, 3, 4 available) and the
+donation only at its own expiry (5).
+
+**Provenance.** Cyfrin's recommended mitigation: reorder the migrated locks by `time` instead of
+appending them. Remora's own fix ([commit 3d6d874](https://github.com/remora-projects/remora-dynamic-tokens/commit/3d6d87430bbabb16afce37e5cbfe968093fc2d24),
+not publicly viewable) took a different route: per Cyfrin's verification note, `resolveUser` now
+moves the old address's document signatures to `newAddress` instead of requiring `newAddress` to
+have signed first, so `newAddress` cannot receive tokens, and therefore cannot hold a lock, before
+the resolve. This reduced model has no signature gating (`mintLocked` and `transfer` are open), so
+that fix cannot be reproduced here, and a "`newAddress` must hold no locks" check would only turn
+the grief into a permanent block on `resolveUser`. The patch therefore implements the audit
+recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol](patch/src/test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol);
+[test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve_patch.sol](test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 63779-migrating-the-existing-locks-for-an-investor-when-is-resolve_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `availableTokens(newUser) == 0` with a matured lock trapped behind the donation; 5 locks |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `grief failed: matured locks still available`; replayed, the matured lock is first, 1 token available, then 2, 3, 4 per quarter and 5 after a year |
+| `test_patched_cleanResolveKeepsScheduleAndTransfers` (functionality) | PASS: clean resolve keeps lock order and amounts; the matured 2 tokens transfer out, 3 stay locked |
+| `test_patched_mergeInterleavesExistingLocks` (functionality) | PASS: existing locks at t=200, 400 interleave with migrated t=100, 300, 500; 13 of 36 available at t=350 + 1 year |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LockUpManager`. "Go to the fix" stops where the merge moves the
+donated lock behind the migrated ones.
+
+---
+
 ## Sources
 
 - [AuditVault finding #63779](https://github.com/Auditware/AuditVault/blob/main/findings/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.md)

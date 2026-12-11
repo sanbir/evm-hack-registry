@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the caller's stake to cover the withdrawal",
+  "summary": "`_withdraw()` now reads `_balances[user]` and requires it to be at least `amount` (\"withdraw amount to high\") before any subtraction. A caller can only withdraw what it staked, so the unchecked subtractions can no longer underflow and the pool never pays out LP it does not owe.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xa67cbdad80c34e50f5de96730f658910f52b2f8c#code",
+    "note": "Umbrella redeployed the Polar 2.0 StakingRewards from the same deployer (0xa6e4ffa1…) at block 14,615,575 after a CertiK re-audit (github.com/umbrella-network/audits, Staking/Polar v2, Apr 18 2022). Its verified source adds exactly this balance check to _withdraw(). Only the _withdraw() hunk is adopted; the redeploy's other changes (rescueToken() removed, totalSupply() made external, extra comments) are unrelated to this bug and left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb3fb1d01b07a706736ca175f827e4f56021b85de",
+      "chainId": 1,
+      "contractName": "StakingRewards",
+      "files": ["contracts/staking/StakingRewards.sol"]
+    }
+  ],
+  "test": "test/Umbrella_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw amount to high",
+    "label": "Reverts with \"withdraw amount to high\": the attacker's stake is 0, nothing is withdrawn, the pool keeps its 8,792.87 UniLP"
+  },
+  "fix": {
+    "contract": "0xb3fb1d01b07a706736ca175f827e4f56021b85de",
+    "file": "contracts/staking/StakingRewards.sol",
+    "line": 262,
+    "title": "Fix: the stake must cover the withdrawal",
+    "text": "`require(userBalance >= amount, \"withdraw amount to high\")` runs before any arithmetic. The attacker's `_balances` entry is 0 and it asks for 8,792.87 UniLP, so the call reverts here: `_totalSupply` and `_balances` are never touched and no LP leaves the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: withdraw with zero stake",
+      "text": "run() calls StakingRewards.withdraw(8,792.87 UniLP) exactly as in the vulnerable run. The attacker has staked nothing."
+    },
+    {
+      "contract": "0xb3fb1d01b07a706736ca175f827e4f56021b85de",
+      "file": "contracts/staking/StakingRewards.sol",
+      "line": 258,
+      "title": "Enter _withdraw",
+      "text": "withdraw() forwards to _withdraw(amount, msg.sender, msg.sender). `require(amount != 0)` still passes."
+    },
+    {
+      "contract": "0xb3fb1d01b07a706736ca175f827e4f56021b85de",
+      "file": "contracts/staking/StakingRewards.sol",
+      "line": 261,
+      "title": "Read the caller's stake",
+      "text": "The patched code first loads `_balances[user]` into `userBalance`. For the attacker it is 0."
+    },
+    {
+      "contract": "0xb3fb1d01b07a706736ca175f827e4f56021b85de",
+      "file": "contracts/staking/StakingRewards.sol",
+      "line": 262,
+      "title": "Fix: withdrawal larger than the stake reverts",
+      "text": "0 >= 8,792.87 UniLP is false, so the call reverts with \"withdraw amount to high\" before the subtractions that used to underflow. The pool keeps all of its 8,792.87 UniLP and the attacker gets nothing."
+    }
+  ]
+}

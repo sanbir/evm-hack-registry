@@ -1,0 +1,24 @@
+--- a/test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol
++++ b/test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol
+@@ -118,9 +118,10 @@
+         if (supplyBefore == 0 || assetsBefore == 0) {
+             sharesMinted = depositedAssetValue;
+         } else {
+-            // @> VULN: donated assets inflate assetsBefore, so this deposit rounds to zero shares and the first depositor can redeem it
+-            sharesMinted = (depositedAssetValue * supplyBefore) / assetsBefore;
++            // FIX: one virtual share and one virtual asset, so a donation also prices in a share nobody can redeem
++            sharesMinted = (depositedAssetValue * (supplyBefore + 1)) / (assetsBefore + 1);
+         }
++        if (sharesMinted == 0) revert ZeroShares(); // FIX: a deposit that mints no shares is rejected, not kept
+         vaultToken.mint(receiver, sharesMinted);
+     }
+ 
+@@ -131,7 +132,7 @@
+     function withdraw(uint256 shares) external returns (uint256 out) {
+         uint256 supply = vaultToken.totalSupply();
+         uint256 assets = totalAssets();
+-        out = assets * shares / supply;
++        out = (assets + 1) * shares / (supply + 1); // FIX: the same virtual share and asset on the way out
+         vaultToken.burn(msg.sender, shares);
+         adapter.send(msg.sender, out);
+     }

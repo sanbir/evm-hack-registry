@@ -74,6 +74,66 @@ The user loses 300 TOKEN on a 1,000 TOKEN redemption. The searcher receives that
 
 Pass the caller's minimum through `_redeemPT` into `SY.redeem` as `minTokenOut`. Keep the existing trade `limit` for the case where `TOKEN_OUT_SY` is not `BORROW_TOKEN`.
 
+## Fix
+
+**Check the caller's minimum against the redeemed amount.** In the `TOKEN_OUT_SY == BORROW_TOKEN`
+branch of instant redemption, the vault now requires `minPurchaseAmount <= netTokenOut` before it
+pays out. This is the fix Notional shipped
+([leveraged-vaults PR #99](https://github.com/notional-finance/leveraged-vaults/pull/99)). The
+other changed line is a comment in `_redeemPT`. No state variable, signature or other code
+changes.
+
+```diff
+         netTokenOut = SY.redeem(address(this), netSyOut, TOKEN_OUT_SY, 0, true);
+-        // FIX: pass the caller's minimum and revert when the SY pool pays less.
++        // FIX (Notional PR #99): the caller now checks its minimum against netTokenOut.
+     }
+ ...
+         if (TOKEN_OUT_SY != BORROW_TOKEN) {
+             borrowedCurrencyAmount = 0;
+         } else {
++            require(minPurchaseAmount <= netTokenOut, "Slippage"); // FIX: enforce the caller's minimum
+             ignoredMin = minPurchaseAmount;
+             borrowedCurrencyAmount = netTokenOut;
+             asset.transfer(account, borrowedCurrencyAmount);
+```
+
+**Why it stops the exploit.** The searcher can still move the SY pool to 0.7, and `SY.redeem`
+still returns 700 TOKEN for 1,000 SY. The vault now compares that 700 with the user's 1,000
+minimum and reverts with `Slippage`. The revert undoes the redemption, the 300 TOKEN minted to
+the searcher and the price change. The user is not paid a short fill, the searcher ends with 0
+TOKEN and the vault keeps its 1,000 PT. A caller who sets a minimum the fill meets still redeems.
+
+**Provenance.** The Sherlock recommendation only said to add slippage control, and the
+Remediation section above proposes passing the minimum into `SY.redeem`. Notional did it another
+way. `_redeemPT` still passes `minTokenOut = 0`, and `_executeInstantRedemption` checks
+`params.minPurchaseAmount` against `netTokenOut` in the branch with no second trade. The Lead
+Senior Watson signed off on that fix in
+[issue #70](https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/70). The
+same PR also adds an optional minimum to `_initiateWithdrawImpl`, the other caller of `_redeemPT`.
+This reduction has no withdraw-request path, so the patch adopts only the instant-redemption
+check.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol](patch/src/test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol).
+[test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock_patch.sol](test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sandwich_redeems_below_stated_minimum` (control, original code) | PASS: user receives 700 TOKEN against a 1,000 minimum, searcher keeps 300 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Slippage`; user 0, searcher 0, no TOKEN minted, vault keeps 1,000 PT, pool back at 1.0 |
+| `test_patched_fairRedemptionPaysMinimum` (functionality) | PASS: at the fair price the user redeems 1,000 shares for the full 1,000 TOKEN |
+| `test_patched_minimumIsHonouredAtBoundary` (functionality) | PASS: at 0.7 a minimum of 700 TOKEN + 1 wei reverts, a minimum of 700 TOKEN redeems and pays 700 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new minimum check, which
+compares 700 with 1,000 and reverts.
+
 ## How to reproduce
 
 ```bash

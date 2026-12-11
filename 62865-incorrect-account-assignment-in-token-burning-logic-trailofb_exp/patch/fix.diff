@@ -1,0 +1,13 @@
+--- a/test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol
++++ b/test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol
+@@ -35,8 +35,8 @@
+             balanceOf[to] += amount;
+         } else if (to == address(0)) {
+             // Burning
+-            // @> VULN: the burn account is `to` (address(0)), not the holder in `from`
+-            debitAccount = to;
++            // FIX: the burn account is the holder in `from`, not `to` (address(0))
++            debitAccount = from;
+             _burnGroupBalances(debitAccount, amount);
+             _pruneGroups(debitAccount);
+         } else {

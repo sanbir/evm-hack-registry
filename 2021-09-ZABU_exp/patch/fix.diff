@@ -1,0 +1,12 @@
+--- a/ZABUFarm.sol
++++ b/ZABUFarm.sol
+@@ -774,7 +774,9 @@
+             uint256 pending = user.amount.mul(pool.accRewardPerShare).div(1e12).sub(user.rewardDebt);
+             safeTokenTransfer(msg.sender, pending);
+         }
++        uint256 balanceBefore = pool.lpToken.balanceOf(address(this));
+         pool.lpToken.safeTransferFrom(address(msg.sender), address(this), _amount);
++        _amount = pool.lpToken.balanceOf(address(this)).sub(balanceBefore);
+         user.amount = user.amount.add(_amount);
+         user.rewardDebt = user.amount.mul(pool.accRewardPerShare).div(1e12);
+         emit Deposit(msg.sender, _pid, _amount);

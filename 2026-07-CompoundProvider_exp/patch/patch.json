@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the CompoundProvider's controller immutable so governance cannot hand the pool to another contract",
+  "summary": "`CompoundProvider.setController()` now always reverts with `PPC: controller is immutable`. A captured DAO can still pass and execute a proposal, but it can no longer repoint the pool, which holds users' standing USDC approvals, at a controller that the attacker controls.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/web3-security-barnbridge-defituna-exploits",
+    "note": "BlockSec's analysis gives the root cause as the deprecated BarnBridge DAO keeping authority over the CompoundProvider's Controller assignment, and recommends permanently disabling governance's power to change controllers (\"sets controllers to immutable, safe values\"). BarnBridge published no post-mortem or fix. The code change is ours: setController() reverts on every path (direct DAO call or yieldControllTo). Storage layout, interface and every other function are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdaa037f99d168b552c0c61b7fb64cf7819d78310",
+      "chainId": 1,
+      "contractName": "CompoundProvider",
+      "files": ["contracts/providers/CompoundProvider.sol"]
+    }
+  ],
+  "test": "test/CompoundProvider_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "PPC: controller is immutable",
+    "label": "execute(#14) reverts with PPC: controller is immutable: the pool keeps its legitimate controller and no USDC is drained"
+  },
+  "fix": {
+    "contract": "0xdaa037f99d168b552c0c61b7fb64cf7819d78310",
+    "file": "contracts/providers/CompoundProvider.sol",
+    "line": 113,
+    "title": "Fix: the pool's controller can no longer be changed",
+    "text": "yieldControllTo() calls setController(attacker proxy), and the patched setController() reverts with PPC: controller is immutable. The revert bubbles up through yieldControllTo and the Governance timelock, so execute(#14) fails as a whole. The captured vote is worth nothing: the provider still trusts only the old, legitimate controller."
+  },
+  "story": [
+    {
+      "contract": "0x4cae362d7f227e3d306f70ce4878e245563f3069",
+      "file": "contracts/Governance.sol",
+      "line": 430,
+      "title": "The captured vote still passes",
+      "text": "Nothing changes in Governance. state() compares the 63,824 lock-multiplied votes with a quorum of 58,404 computed on raw staked BOND, so proposal #14 is still in Grace and execute(#14) proceeds."
+    },
+    {
+      "contract": "0x41ab25709e0c3edf027f6099963fe9ad3ebab3a3",
+      "file": "contracts/IController.sol",
+      "line": 116,
+      "title": "yieldControllTo asks the pool to switch controllers",
+      "text": "The proposal's single action runs as before: the old controller, called by the DAO, calls provider.setController(attacker proxy)."
+    },
+    {
+      "contract": "0xdaa037f99d168b552c0c61b7fb64cf7819d78310",
+      "file": "contracts/providers/CompoundProvider.sol",
+      "line": 113,
+      "title": "Fix: setController refuses",
+      "text": "The patched provider reverts with PPC: controller is immutable. controller stays the old, legitimate controller, so the attacker proxy never gets _takeUnderlying rights over the 92 approvers' USDC."
+    }
+  ]
+}

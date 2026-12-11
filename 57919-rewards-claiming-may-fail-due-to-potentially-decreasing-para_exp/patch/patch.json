@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the reward straight from the formula instead of asserting it against the stored reward",
+  "summary": "`unstakePrincipal` no longer calls `updateReward`, which is removed together with `assert(reward >= currentStore.reward)`. It pays `getRewardForStakingStore`, computed on the principal before the decrease; the formula already counts only the days since the last payout because `stakingStartTime` is reset on every payout. A smaller principal can no longer make the next unstake revert.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/d151d961f34392c32817dff9f29b570a03b6116b",
+    "note": "MixBytes (DIA Lumina Staking, High-2) recommends removing the reward/paidOutReward accounting and the assert and paying from getRewardForStakingStore; DIA answered that it was fixed together with Critical-1, whose fix commit d151d961 deletes updateReward and its assert and computes rewardToSend from getRewardForStakingStore. That commit subtracts the cumulative paidOutReward and reads the reward after the principal decrease; with stakingStartTime reset on each payout that subtraction underflows whenever the reward accrued since the reset is below the total already paid, so the patch pays the formula value as the auditors recommended, computed before the decrease, and keeps paidOutReward as an accumulator. The reward field stays in the struct (layout) as a record of the last payout. DIA later replaced the whole payout logic with a reward accumulator (re-audit commit dfd0bb6d); that redesign is not ported."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol",
+      "patched": "patch/src/test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol"
+    }
+  ],
+  "test": "test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second unstake reverts",
+    "label": "Reverts with second unstake reverts: the second unstake paid the remaining 5000 WDIA, so the run's check for the lock fails and nothing stays locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 83,
+    "occurrence": 4,
+    "title": "Fix: the second unstake pays the formula value, no assert",
+    "text": "rewardToSend is getRewardForStakingStore: 0, because no full day has passed since the first payout reset stakingStartTime. There is no comparison with the 1,000 stored by the first unstake, so the call goes on and pays the remaining 5,000 principal."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: a 10-day-old stake of 10,000",
+      "text": "run() starts as before: 11,000 WDIA sits on the staking contract and the stake's stored interval is 10 days at 100 bps per day."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Unstake half the principal",
+      "text": "unstakePrincipal(5,000) is called while the principal is still 10,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The reward comes from the formula",
+      "text": "No updateReward and no assert. getRewardForStakingStore gives (100 * 10 * 10,000) / 10,000 = 1,000 WDIA, computed before the principal is reduced."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "Principal becomes 5,000",
+      "text": "The user is paid 5,000 plus the 1,000 reward. stakingStartTime is reset to this block, so the next accrual starts from zero."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The second unstake",
+      "text": "On the original code this call reverted in assert(0 >= 1,000)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "occurrence": 4,
+      "title": "Fix: 0 reward is paid, nothing reverts",
+      "text": "The formula gives 0 for the new day-less interval and the call pays it with the remaining 5,000. The staking contract is left with 0 WDIA."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "The second unstake succeeded",
+      "text": "ok is true, so secondReverted is false and the staking contract holds 0 WDIA. The run then requires secondReverted, that check reverts with second unstake reverts, and the whole run is rolled back."
+    }
+  ]
+}

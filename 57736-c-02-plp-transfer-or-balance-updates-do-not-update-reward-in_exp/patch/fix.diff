@@ -1,0 +1,87 @@
+--- a/test/57736-c-02-plp-transfer-or-balance-updates-do-not-update-reward-in.sol
++++ b/test/57736-c-02-plp-transfer-or-balance-updates-do-not-update-reward-in.sol
+@@ -59,6 +59,7 @@
+ struct Layout {
+     Ledger ledger;
+     SetUp setUp;
++    mapping(address => mapping(address => uint256)) usrRwdStored; // FIX: rewards banked at each PLP balance change
+ }
+ 
+ library PoolStorage {
+@@ -96,15 +97,21 @@
+     uint8 public constant decimals = 18;
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
++    address public pool; // FIX: the pool whose reward indexes must follow PLP balances
+ 
+     function mint(address to, uint256 amount) external {
+         balanceOf[to] += amount;
+         totalSupply += amount;
+     }
+ 
++    function setPool(address pool_) external {
++        require(pool == address(0), "pool set");
++        pool = pool_;
++    }
++
+     function transfer(address to, uint256 amount) external returns (bool) {
+         require(balanceOf[msg.sender] >= amount, "bal");
+-        // @> VULN: PLP balance moves and usrRwdIndexQ128 is not updated for either side
++        LiquidityFacet(pool).onPLPTransfer(msg.sender, to); // FIX: checkpoint both sides before the balance moves
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;
+         return true;
+@@ -128,13 +135,21 @@
+     constructor(address plp_, RewardToken reward_) {
+         PoolStorage.layout().setUp.base.plp = plp_;
+         reward = reward_;
++        PLP(plp_).setPool(address(this)); // FIX: PLP transfers call back into the pool
+     }
+ 
+     function deposit(address user, uint256 amount) external {
++        _checkpoint(address(reward), user); // FIX: bank rewards before the balance grows
+         PLP(PoolStorage.layout().setUp.base.plp).mint(user, amount);
+-        _updateLpRewardIndex(address(reward), user);
+     }
+ 
++    /// FIX: PLP hook, called before a transfer moves the balances.
++    function onPLPTransfer(address from, address to) external {
++        require(msg.sender == PoolStorage.layout().setUp.base.plp, "only plp");
++        _checkpoint(address(reward), from);
++        _checkpoint(address(reward), to);
++    }
++
+     function accrue(address token, uint256 indexQ128) external {
+         PoolStorage.layout().ledger.state.rewardsByToken[token].rewardsPerLPQ128 = indexQ128;
+     }
+@@ -152,6 +167,7 @@
+     function claim(address token) external returns (uint256 paid) {
+         paid = _getPendingRewards(token, msg.sender);
+         _updateLpRewardIndex(token, msg.sender);
++        PoolStorage.layout().usrRwdStored[token][msg.sender] = 0; // FIX: banked rewards are paid out
+         if (paid != 0) {
+             RewardToken(token).transfer(msg.sender, paid);
+         }
+@@ -166,6 +182,12 @@
+             PoolStorage.layout().ledger.state.rewardsByToken[token].rewardsPerLPQ128;
+     }
+ 
++    /// FIX: bank what the current balance has earned, then move the index to the global index.
++    function _checkpoint(address token, address user) internal {
++        PoolStorage.layout().usrRwdStored[token][user] = _getPendingRewards(token, user);
++        _updateLpRewardIndex(token, user);
++    }
++
+     function _getPendingRewards(address token, address user) internal view returns (uint256) {
+         RewardInfo storage rewards = PoolStorage.layout().ledger.state.rewardsByToken[token];
+         ILPToken plp_ = ILPToken(PoolStorage.layout().setUp.base.plp);
+@@ -176,7 +198,8 @@
+         uint256 rewardIndexQ128 = PoolStorage.layout().ledger.state.usrRwdIndexQ128[token][user];
+         rewardIndexQ128 = rewards.rewardsPerLPQ128 - rewardIndexQ128;
+ 
+-        return lpBalance.mulDiv(rewardIndexQ128, Q128).toDecimals(plpDecimals, tokenDecimals);
++        return PoolStorage.layout().usrRwdStored[token][user] // FIX: banked rewards + accrual on the current balance
++            + lpBalance.mulDiv(rewardIndexQ128, Q128).toDecimals(plpDecimals, tokenDecimals);
+     }
+ }
+ 

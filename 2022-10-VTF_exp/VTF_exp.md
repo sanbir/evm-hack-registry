@@ -378,6 +378,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restart the accrual clock on every balance update, not only when something is minted.**
+In `updateUserBalance()` the line `userBalanceTime[_user] = block.timestamp;` moves out of the
+`if(canMint > 0)` branch, so it runs for every user that already has a timer, including when
+`getUserCanMint()` returns 0. Nothing else changes: no storage layout change, no interface change,
+and the reward formula, the 100 VTF threshold and the `maxTotal` cap are untouched.
+
+```diff
+         if(userBalanceTime[_user] > 0){
+ 			uint256 canMint = getUserCanMint(_user);
++			userBalanceTime[_user] = block.timestamp; // FIX: restart the clock on every touch, even when nothing is minted
+ 			if(canMint > 0){
+-				userBalanceTime[_user] = block.timestamp;
+ 				_mint(_user, canMint);
+ 			}
+ 		}else{
+```
+
+**Why it stops the exploit.** Each helper's timer was started two days before the attack, while
+the helper held nothing. `VTF._transfer` calls `updateUserBalance(to)` *before* it moves the
+balance, so on the original code that call saw an empty helper, computed `canMint = 0` and left
+the two-day-old timer alone; the helper's next `updateUserBalance(self)` then paid 2% on VTF it
+had held for zero seconds. With the fix the same call resets the timer to the current block, so
+VTF arriving at a helper starts accruing only from the moment it arrives. All 400 hops mint
+nothing: the chain hands back exactly the 77,853 VTF that went in, selling it returns about
+80,998 USDT, and repaying the 100,000 USDT flash loan reverts with
+`BEP20: transfer amount exceeds balance`. The pool keeps its 59,084 USDT. Holders still earn
+1% per day on VTF they actually held.
+
+**Provenance.** SlowMist's analysis
+([An Analysis of the Attack on the VTF Token](https://slowmist.medium.com/slowmist-an-analysis-of-the-attack-on-the-vtf-token-a36a77ae01d2))
+describes the mechanism: the attacker created the 400 contracts two days in advance, and the
+reward check later passed because `userBalanceTime` was non-zero and far behind the current
+timestamp. No fix commit or fixed redeploy of VTF was found, so the code change is ours. It
+removes that cause and nothing more. Restricting `updateUserBalance()` to `msg.sender == _user`
+(remediation item 1 above) would not stop this PoC: every helper calls
+`updateUserBalance(address(this))` for itself.
+
+**Verified with Foundry.** The patched source ([patch/src/VTF.sol](patch/src/VTF.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer 200 runs; the
+original bytecode reproduces exactly) and etched over the live `VTF` at the fork block
+([patch/runtime/](patch/runtime/0xc6548caf18e20f88cc437a52b6d388b0d54d830d.hex)).
+[test/VTF_patch.sol](test/VTF_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-VTF_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 58,419.25 USDT; the pair loses 59,029.23 USDT; 214,381,670 VTF minted |
+| `test_vulnerable_freshBalanceEarnsPastTime` (control, original code) | PASS: an address whose timer was started while empty buys 2,057.53 VTF and can claim 41.15 VTF (2%) at once |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; pair keeps 59,084.24 USDT, attacker 0 USDT, VTF supply unchanged |
+| `test_patched_helperChainMintsNothing` (same chain with own 100,000 USDT, no flash loan) | PASS: 77,853.23 VTF in, 77,853.23 VTF out of the 400 helpers; selling returns 80,997.94 USDT; no VTF minted |
+| `test_patched_freshBalanceEarnsNothing` (root cause) | PASS: the same pre-seeded address has 0 VTF claimable after its 2,057.53 VTF buy |
+| `test_patched_holderStillEarnsDailyReward` (functionality) | PASS: a holder of 2,057.53 VTF earns 20.58 VTF (1%) after one day; transfers still work |
+
+The original `test/VTF_exp.sol` still passes (58,419.25 USDT).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `updateUserBalance()`. "Go to the fix" stops on the timer reset
+that runs while helper #0 is still empty, just before its VTF arrives.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

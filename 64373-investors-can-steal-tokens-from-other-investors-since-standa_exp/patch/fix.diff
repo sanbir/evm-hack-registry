@@ -1,0 +1,17 @@
+--- a/test/64373-investors-can-steal-tokens-from-other-investors-since-standa.sol
++++ b/test/64373-investors-can-steal-tokens-from-other-investors-since-standa.sol
+@@ -17,10 +17,11 @@
+         balanceOf[to] += value;
+     }
+ 
+-    // Faithful behavioral reduction: no allowance read/decrement occurs here.
++    // Patched as in Securitize commit aefb895: the spender's allowance is checked and decremented first.
+     function transferFrom(address _from, address _to, uint256 _value) external returns (bool) {
+-        // FIX: allowance[_from][msg.sender] -= _value;
+-        _transfer(_from, _to, _value); // @> VULN: transferFrom moves another investor's balance without checking spending approval.
++        require(_value <= allowance[_from][msg.sender], "Not enough allowance"); // FIX: enforce the spending approval
++        allowance[_from][msg.sender] -= _value; // FIX: consume it
++        _transfer(_from, _to, _value);
+         return true;
+     }
+ }

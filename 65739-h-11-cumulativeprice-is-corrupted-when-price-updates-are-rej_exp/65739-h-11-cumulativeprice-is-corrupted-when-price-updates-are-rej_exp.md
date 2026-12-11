@@ -48,6 +48,72 @@ lastAccepted = false;
 
 Every later TWAP is computed from a cumulative that includes the rejected interval. The worked example is 40,000 against the control's 30,000.
 
+## Fix
+
+**Compute the new cumulativePrice in a local and store it only after the slippage check passes.**
+`updatePrice` adds `averagePrice * elapsedTime` into a local `nextCumulative`, computes the
+average from it, and writes `cumulativePrice = nextCumulative` on the accepted path only. The
+average, the 10 percent check and the return values are as before; the storage layout and the
+interface do not change.
+
+```diff
+     function updatePrice(uint256 nowTime, uint256 currentPrice, uint256 maxSlippage) public returns (bool) {
+         uint256 elapsedTime = nowTime - lastUpdated;
+         lastElapsed = elapsedTime;
+-        cumulativePrice += averagePrice * elapsedTime; // @> VULN: a rejected update still keeps this add
+-        uint256 average = (cumulativePrice + (currentPrice * elapsedTime))
+-            / ((cumulativePrice / averagePrice) + elapsedTime);
++        uint256 nextCumulative = cumulativePrice + averagePrice * elapsedTime; // FIX: computed in memory, stored only if accepted
++        uint256 average = (nextCumulative + (currentPrice * elapsedTime))
++            / ((nextCumulative / averagePrice) + elapsedTime);
+         computedAverage = average;
+         if (
+             currentPrice < average - (average * maxSlippage / 100)
+@@
+             updates += 1;
+             return false;
+         }
++        cumulativePrice = nextCumulative; // FIX: commit-on-success, after the slippage check
+         averagePrice = average;
+         lastUpdated = nowTime;
+         lastAccepted = true;
+```
+
+**Why it stops the exploit.** The harm is the rejected update's add staying in storage. With the
+fix, the update at price 200 still computes 20,000 and an average of 133, and 200 is still
+rejected, but `cumulativePrice` stays 10,000. The run's check that the rejected update wrote
+20,000 reverts with `rejected update wrote 20000` and the whole run is rolled back: no 40,000 and
+no extra 10,000 marked to the probe. Replaying the same two updates on the patched oracle, the
+rejected one leaves 10,000 and the accepted one at price 105 stores the honest 30,000.
+
+**Provenance.** Olas fixed this in a rewrite of `BalancerPriceOracle`
+([autonolas-tokenomics commit 33468a4](https://github.com/valory-xyz/autonolas-tokenomics/commit/33468a4f72eff39c0ace5c2fb93cd07e575dbfee),
+"refactor: balancer oracle V2"). Its header lists "No state mutation on rejected updates
+(commit-on-success)", and its `updatePrice` builds the prospective cumulative in a local before
+storing it. The rewrite also replaces the averaging with a two-observation rolling TWAP and moves
+the slippage check out of `updatePrice`; that redesign is not adopted here. The patch keeps only
+the commit-on-success part, which is also the finding's second recommended mitigation: compute
+in a local variable and persist only after validation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol](patch/src/test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol);
+[test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej_patch.sol](test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_rejected_update_leaves_40000` (control, original code) | PASS: cumulativePrice 40,000, extra 10,000 marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `rejected update wrote 20000`; nothing marked; the same updates leave 10,000 after the reject and 30,000 after the accept |
+| `test_patched_updatesMatchCommitOnSuccess` (functionality) | PASS: in-band prices are accepted and update the TWAP state; over 6 mixed updates (2 of 5 later ones accepted) the patched oracle matches the commit-on-success reference `OracleFixed` step by step and ends at 60,400 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed oracle. "Go to the fix" stops on the line that now adds into the local
+`nextCumulative` instead of storage.
+
 ## How to reproduce
 
 ```bash

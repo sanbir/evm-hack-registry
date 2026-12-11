@@ -1,0 +1,11 @@
+--- a/contracts/protocol/ParticleExchange.sol
++++ b/contracts/protocol/ParticleExchange.sol
+@@ -979,7 +979,7 @@
+         /// where the NFT is matched with an existing lien already. If it proceeds (to supply), this NFT will be tied
+         /// with two liens, which creates divergence.
+         if (!isEntered()) {
+-            _pushBasedNftSupply(from, tokenId, data);
++            // _pushBasedNftSupply(from, tokenId, data);
+         }
+         return this.onERC721Received.selector;
+     }

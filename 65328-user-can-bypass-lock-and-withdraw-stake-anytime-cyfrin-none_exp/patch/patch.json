@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to migrate onto a vault that has left",
+  "summary": "`migrateToVault` now reverts with `InvalidMigrationTarget` when the target vault's `hasLeft` flag is set, as Status did in commit fb6c8ef. A vault that has left can no longer receive migration data, so an empty vault cannot overwrite its `lockUntil` with 0 and the stake stays locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/fb6c8ef112477f831067edaf3abd3aa82b0503d9",
+    "note": "Cyfrin recommended disallowing migration to a vault with hasLeft == true; Status shipped exactly that in fb6c8ef (StakeVault.migrateToVault reverts with StakeVault__InvalidMigrationTarget when StakeVault(migrateTo).hasLeft()), and Cyfrin verified it. In this reduced PoC the hasLeft flag lives in StakeManager's VaultData rather than on the vault, so the same check is placed in StakeManager.migrateToVault, on the line where the PoC had a FIX placeholder comment; no line numbers move."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65328-user-can-bypass-lock-and-withdraw-stake-anytime-cyfrin-none.sol",
+      "patched": "patch/src/test/65328-user-can-bypass-lock-and-withdraw-stake-anytime-cyfrin-none.sol"
+    }
+  ],
+  "test": "test/65328-user-can-bypass-lock-and-withdraw-stake-anytime-cyfrin-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidMigrationTarget",
+    "label": "Reverts with InvalidMigrationTarget: the 4-year lock is never cleared and no SNT is withdrawn"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 125,
+    "title": "Fix: a vault that has left is not a migration target",
+    "text": "migrateToVault() now checks the target's hasLeft flag first. leave() set it on the locked vault a moment ago, so the empty vault's migration reverts with InvalidMigrationTarget before migrateFromVault can copy lockUntil = 0 over the 4-year lock. The revert unwinds the whole run(), stake included."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "Same attack: stake with a 4-year lock",
+      "text": "run() starts exactly as before: 1000 SNT is staked on the locked vault with LOCK_PERIOD = 4 years."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "leave() on the locked vault",
+      "text": "The attacker leaves the locked vault, as in the vulnerable run. leave() is unchanged."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "The stake is unstaked and hasLeft is set",
+      "text": "_unstake zeros stakedBalance and returns the 1000 SNT to the vault; leave() then sets hasLeft = true. The lock on the vault is still 4 years."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "The empty vault tries to migrate onto it",
+      "text": "emptyVault.migrateToVault(lockedVault) is sent, the same call that cleared the lock in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 125,
+      "title": "Fix: the migration reverts",
+      "text": "The target has left, so migrateToVault reverts with InvalidMigrationTarget. migrateFromVault never runs, lockUntil is never overwritten, and the revert rolls back run(): nothing is withdrawn."
+    }
+  ]
+}

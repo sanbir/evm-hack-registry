@@ -109,6 +109,83 @@ Add `beneficiaryWithdraw` on `BandoFulfillmentManagerV1` that checks the caller 
 + }
 ```
 
+## Fix
+
+**Add the missing manager withdraw that releases a fulfilled balance to the beneficiary.**
+`BandoFulfillmentManagerV1` gets `beneficiaryWithdraw(serviceID, token)`. Only the service's
+fulfiller may call it; it forwards to the escrow, which pays the beneficiary recorded in the
+registry. The escrow's manager-only gate is unchanged. The only other change is that the
+escrow's `_registryContract` becomes `public` (same slot) so this model's manager can look the
+service up. No storage is added or reordered. This is the wrapper Bando shipped, with the gate of
+its upgraded manager
+([`BandoFulfillmentManagerV1_1.beneficiaryWithdrawERC20`](https://github.com/bandohq/evm-fulfillment-protocol/blob/4af6d5df411cb536265ec0f66339c7d4ab482b22/contracts/BandoFulfillmentManagerV1_1.sol#L239-L250)).
+
+```diff
+     address public _manager;
+-    FulfillableRegistry private _registryContract;
++    FulfillableRegistry public _registryContract; // FIX: readable, so the manager can look up the service
+     mapping(address => uint256) public _releaseablePools;
+@@
+-/// @title Audited manager — registerFulfillment exists, beneficiaryWithdraw does not.
++/// @title Patched manager — registerFulfillment plus the missing beneficiaryWithdraw.
+ contract BandoFulfillmentManagerV1 {
+@@
+         BandoERC20FulfillableV1(_escrow).registerFulfillment(serviceID, token, amount);
+     }
++
++    /// FIX: release a fulfilled balance through the manager. Only the service's fulfiller
++    ///      may trigger it, and the escrow pays the beneficiary recorded in the registry.
++    function beneficiaryWithdraw(uint256 serviceID, address token) external {
++        FulfillableRegistry registry = BandoERC20FulfillableV1(_escrow)._registryContract();
++        require(registry.getService(serviceID).fulfiller == msg.sender, "Only the fulfiller can withdraw");
++        BandoERC20FulfillableV1(_escrow).beneficiaryWithdraw(serviceID, token);
++    }
+ }
+```
+
+**Why it stops the exploit.** The balance was stuck because the escrow pays out only to calls
+from the manager and the manager had no function that makes that call. In the patched run the
+exploit, which registered service 1 and is therefore its fulfiller, calls
+`manager.beneficiaryWithdraw(1, BAND)`. The manager accepts it and calls the escrow. The
+`require(_manager == msg.sender)` gate now passes, and the escrow pays the 1,000 BAND to the
+beneficiary `0x2222…`, not to the caller. The run's own check
+`require(!mgrOk, "manager withdraw should not exist")` then fails, so the run reverts. A direct
+call to the escrow is still refused, and a stranger or an unregistered service id is refused by
+the manager.
+
+**Provenance.** Zokyo recommended adding a manager function that withdraws a beneficiary's
+balance. Bando added the wrappers in commit
+[acdbf7f](https://github.com/bandohq/evm-fulfillment-protocol/commit/acdbf7f9795eebee110ea563249b1154202c4a73),
+gated on the service's beneficiary. Its upgraded manager, `BandoFulfillmentManagerV1_1`, gates the
+same wrapper on the service's fulfiller and still pays the registered beneficiary. The patch uses
+that later gate. The Remediation above describes the beneficiary gate of the first wrapper.
+Two adaptations to the reduced model:
+- The function keeps the name the PoC and the Remediation use, `beneficiaryWithdraw(uint256,address)`.
+  Bando calls it `beneficiaryWithdrawERC20`, because its manager also has a native
+  `beneficiaryWithdraw(uint256)`.
+- Bando's manager stores the registry address itself. This model's manager is built with only the
+  escrow address, so it reads the registry from the escrow.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol](patch/src/test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol);
+[test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala_patch.sol](test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_beneficiary_balance_stuck` (control, original code) | PASS: escrow keeps 1,000 BAND, beneficiary 0, both withdraw calls revert |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `manager withdraw should not exist`; replaying the same calls leaves the escrow at 0 and pays the beneficiary 1,000 BAND |
+| `test_patched_onlyFulfillerReleasesToBeneficiary` (access) | PASS: a stranger and an unregistered service id are refused; the fulfiller's call pays the beneficiary; a second call finds no balance |
+| `test_patched_registerFulfillmentStillWorks` (functionality) | PASS: a second fulfillment of 250 BAND is credited and released; the beneficiary holds 1,250 BAND |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the escrow's manager-only gate,
+which now passes because the call comes through the manager.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.md

@@ -1,0 +1,11 @@
+--- a/OLPCToken.sol
++++ b/OLPCToken.sol
+@@ -1445,7 +1445,7 @@
+             to != swapPair &&
+             !isTaxExempt[to]
+         ) {
+-            super._update(from, BURN_ADDRESS, value * decimalsValue);
++            super._update(from, BURN_ADDRESS, value);
+             value = 0;
+         } else if (
+             from != address(0) &&

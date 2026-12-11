@@ -362,6 +362,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the reserve product in the K check by `10000**2`, the same scale as the adjusted
+balances.** One constant on one line of `NimbusPair.swap()` changes: the right-hand side of the
+`Nimbus: K` check multiplies the reserve product by `10000**2` instead of `1000**2`. The 0.15%
+fee, the referral cut, the storage layout and the external interface are unchanged. This is
+remediation item 1 above.
+
+```diff
+         { // scope for reserve{0,1}Adjusted, avoids stack too deep errors
+         uint balance0Adjusted = balance0.mul(10000).sub(amount0In.mul(15));
+         uint balance1Adjusted = balance1.mul(10000).sub(amount1In.mul(15));
+-        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(1000**2), 'Nimbus: K');
++        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(10000**2), 'Nimbus: K');
+         }
+```
+
+**Why it stops the exploit.** The attack takes 99% of the pair's NBU and repays a tenth of it in
+the flash callback, which leaves the pool's product at about 11% of its old value. On the
+original code that passes because the left side is scaled 100× more than the right. With both
+sides at the `10000²` scale the check requires the fee-adjusted product not to fall at all, so
+`swap()` reverts with `Nimbus: K`. The revert also undoes the optimistic NBU transfer, the
+repayment and the referral fee: on the USDT/NBU pair the Playground and the patch test attack,
+the pair keeps its 280.90 NBU and 82.60 USDT and the attacker gets nothing, where the original
+code hands it 250.28 NBU.
+
+**Provenance.** Halborn's [analysis of the NowSwap hack](https://halborn.com/explained-the-nowswap-protocol-hack-september-2021/)
+traces the loss to the K constant being updated in only two of its three places: the
+adjusted balances moved to the `10000` scale while the check on K kept the old `1000` per term,
+the same error as the Uranium Finance hack. No NowSwap/Nimbus post-mortem, fix commit or patched
+redeploy was found, so the code change is ours: the one-constant correction of that third place,
+applied to the verified `NimbusPair`. Both pairs named on this page run the same `swap()` K check;
+the patch is applied to the USDT/NBU pair `0xc0A6B8c5…EDDc1` (verified source, compiled to the
+exact on-chain bytecode with solc 0.8.0, 999,999 runs), the pair whose code and state the local
+fork snapshot holds.
+
+**Verified with Foundry.** The patched source ([patch/src/NimbusPair.sol](patch/src/NimbusPair.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+USDT/NBU pair at the fork block
+([patch/runtime/](patch/runtime/0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1.hex)).
+[test/NowSwap_patch.sol](test/NowSwap_patch.sol) runs the Playground's attack (99% out, a tenth
+repaid in the callback) against both versions:
+
+```bash
+_shared/run_poc.sh 2021-09-NowSwap_exp --match-path test/NowSwap_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker takes 250.283 NBU; the pair's NBU falls from 280.901 to 30.576 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Nimbus: K`; the pair keeps 280.901 NBU and 82.604959 USDT, reserves unchanged, attacker gets nothing |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: 10 USDT in returns the exact fee-adjusted quote of 30.252 NBU and `k` does not fall; asking 1% more reverts with `Nimbus: K` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the corrected K check, where the
+swap reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

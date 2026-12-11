@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is in OneRing's sub-strategy implementations, which are verified on FTMScan, but FTMScan is offline and Etherscan V2 does not serve Fantom (chain 250), so the Playground bundle has no source for them (contractSources is empty) and build-poc-patch.mjs cannot build an overlay. patch/src holds the verified sources as mirrored by tintinweb/smart-contract-sanctuary-fantom; patch/build-runtime.py shows that the unpatched sources recompile (solc 0.6.12, optimizer 200) to the exact runtime in anvil_state.json (metadata hash excluded) and writes the patched runtimes that the forge test etches.",
+  "title": "Value the strategies' stablecoin LP at 2·sqrt(reserve0·reserve1) instead of reserve0 + reserve1",
+  "summary": "Each sub-strategy's `getUSDBalanceFromUnderlyingBalance()` priced its Uniswap-V2 stablecoin LP as the sum of its share of both reserves at $1, which an 80M USDC swap into the pair inflates; the vault's `getSharePrice()` and `withdraw()` are built on that number. The fix returns `2 * sqrt(amount0 * amount1)` (fair LP pricing at $1 per token), which a swap cannot raise, so the flash deposit + withdraw gets back less than it put in.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://fairyproof.substack.com/p/fairyproofs-analysis-of-the-attack-on-onering-finance-94d25b66f63c",
+    "note": "Fairyproof's analysis names getUSDBalanceFromUnderlyingBalance's sum-of-reserves LP price as the bug and recommends Alpha Homora's fair LP token pricing; SlowMist's post-mortem (https://slowmist.medium.com/post-mortem-analysis-of-onering-incident-d6166354e46e) also says OneRing priced OShare from the pair's reserves. OneRing's own response was to pause the vaults; we found no published fix commit or fixed redeploy, so the code is ours: Alpha Homora's formula 2*sqrt(r0*r1*p0*p1) with p0 = p1 = $1, the same $1 assumption the original sum makes. Applied to the three funded sub-strategies (Spooky MAI/USDC, Spirit FRAX/USDC, Spirit MIM/USDC), whose MasterChefBaseStrategy code is identical; the two other sub-strategies hold no LP at the fork block."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc5400b93c1e79fc36a08b94d3ddc8071b7899785",
+      "chainId": 250,
+      "contractName": "SpookyFantomMaiUsdcStrategy",
+      "files": ["SpookyFantomMaiUsdcStrategy.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0x35897aee0cb4c09178826004db2b18af79e49c4c",
+      "chainId": 250,
+      "contractName": "SpiritFantomFraxUsdcStrategy",
+      "files": ["SpiritFantomFraxUsdcStrategy.sol"]
+    },
+    {
+      "kind": "etch",
+      "address": "0x511843eaff1550207950c728f3e8c989f5f50a2a",
+      "chainId": 250,
+      "contractName": "SpiritFantomMimUsdcStrategy",
+      "files": ["SpiritFantomMimUsdcStrategy.sol"]
+    }
+  ],
+  "test": "test/OneRing_patch.sol"
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the hook's repay pull at the position's actual debt shares",
+  "summary": "`handleRepay` now reads the position's remaining debt shares and pulls `debtShareToAmtCurrent(min(requested, actual))` instead of converting the caller-supplied shares. The hook never takes more than `InitCore.repay` forwards to the pool, so a front-running liquidation leaves nothing stranded in the hook.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://mantlescan.xyz/address/0x06cab8cbd9bb02db40eba963a8c38d4c5924da84#code",
+    "note": "INIT Capital's deployed, verified MoneyMarketHook (Mantle, 0x06cab8cb…) has _handleRepay read IPosManager(POS_MANAGER).getPosDebtShares(_initPosId, pool), set repayShares = min(_params[i].shares, posDebtShares) and pull debtShareToAmtCurrent(repayShares); it still encodes InitCore.repay with the caller's shares. This matches the Code4rena recommendation (check the provided shares against the actual debt shares). The patch ports those three lines into the PoC's reduced hook (MockLendingPool stands in for PosManager). The deployed code's WNATIVE/msg.value branch and its skip of a zero transferFrom are unrelated to this bug and are not ported. Layout and interface are unchanged; the line count is kept so the vulnerable line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol",
+      "patched": "patch/src/test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol"
+    }
+  ],
+  "test": "test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: tokens not stuck in hook",
+    "label": "Reverts with harm not demonstrated: the hook pulls 0 USDC after the liquidation, so nothing is stuck and the user keeps its 1,000 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 159,
+    "title": "Fix: the pull is capped at the position's actual debt",
+    "text": "repayShares = min(_params.shares, posDebtShares). The liquidator already zeroed the debt, so posDebtShares is 0 and repayShares is 0: the hook converts 0 shares, repayAmt is 0 and transferFrom takes nothing from the user, although the caller still asked to repay 1000e18 shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Same run: the position owes 1000e18 shares",
+      "text": "run() starts exactly as before. The position is marked as owing DEBT_SHARES = 1000e18, and the user mints and approves 1,000 USDC to repay it in full through the hook."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Liquidator front-runs and zeros the debt",
+      "text": "Before the user's repay lands, the liquidation wipes the position's debt. positionDebtShares is now 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "User's handleRepay still asks for 1000e18 shares",
+      "text": "The user calls handleRepay with the original full-debt shares, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "title": "The hook reads the position's actual debt",
+      "text": "posDebtShares = getPosDebtShares(_initPosId) returns 0: the liquidation already cleared the position."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 159,
+      "title": "Fix: repay shares capped at the actual debt",
+      "text": "repayShares = min(1000e18, 0) = 0, so repayAmt = debtShareToAmtCurrent(0) = 0 and the transferFrom moves nothing out of the user's wallet."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Nothing is stuck, so the harm check fails",
+      "text": "The hook's balance did not grow, so require(stuck == DEBT_SHARES) reverts with harm not demonstrated: tokens not stuck in hook. The user's 1,000 USDC were never taken."
+    }
+  ]
+}

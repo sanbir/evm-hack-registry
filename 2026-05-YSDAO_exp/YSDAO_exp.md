@@ -415,6 +415,109 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accept a liquidity add or removal only when the USDT leg matches the YSDAO amount.**
+`_isAddLiquidity()` and `_isRemoveLiquidity()` now take the transferred YSDAO `amount` and, on
+top of their existing balance-vs-reserve test, require the USDT that entered (add) or left
+(removal) the pair to match that amount at the pool's reserve ratio, with one unit of rounding
+slack for the router's `quote()`. The two call sites in `YSDAO._transfer` pass `amount`. Nothing
+else changes: no storage layout change, no external interface change, no immutable or
+constructor change.
+
+```diff
+-    function _isAddLiquidity() internal view returns (bool isAdd) {
++    function _isAddLiquidity(uint256 amount) internal view returns (bool isAdd) {
+         IUniswapV2Pair mainPair = IUniswapV2Pair(uniswapV2Pair);
+-        (uint256 r0,,) = mainPair.getReserves();
++        (uint256 r0, uint256 r1,) = mainPair.getReserves();
+         uint256 bal = IUniswapV2Pair(USDT).balanceOf(address(mainPair));
+-        isAdd = bal >= (r0 + 1 ether);
++        isAdd = bal >= (r0 + 1 ether) && (bal - r0 + 1) * r1 >= amount * r0; // FIX: the USDT added must match `amount` at the pool ratio
+     }
+ 
+-    function _isRemoveLiquidity() internal view returns (bool isRemove) {
++    function _isRemoveLiquidity(uint256 amount) internal view returns (bool isRemove) {
+         IUniswapV2Pair mainPair = IUniswapV2Pair(uniswapV2Pair);
+-        (uint256 r0,,) = mainPair.getReserves();
++        (uint256 r0, uint256 r1,) = mainPair.getReserves();
+         uint256 bal = IUniswapV2Pair(USDT).balanceOf(address(mainPair));
+-        isRemove = r0 > bal;
++        isRemove = r0 > bal && (r0 - bal + 1) * r1 >= amount * r0; // FIX: the USDT removed must match `amount` at the pool ratio
+     }
+```
+
+```diff
+         if (uniswapV2Pair == sender) {
+             require(presale, "pre");
+-            if (_isRemoveLiquidity()) {
++            if (_isRemoveLiquidity(amount)) {
+                 //remove liquidity
+                 super._transfer(sender, recipient, amount);
+             } else {
+@@
+         } else if (uniswapV2Pair == recipient) {
+             require(presale, "pre");
+-            if (_isAddLiquidity()) {
++            if (_isAddLiquidity(amount)) {
+                 unchecked {
+                     uint256 tFee = (amount * 300) / 10000;
+                     _takeFee(sender, tFee);
+```
+
+**Why it stops the exploit.** The attack's buy is `pair.swap(1, 611,320.33 YSDAO, …)`: the pair
+sends 1 wei of USDT first, so its USDT balance sits 1 wei under the reserve while the YSDAO leg
+runs. A real burn of 611,320 YSDAO from this pool (3,732,040 USDT / 897,219 YSDAO) would have paid
+out about 2.54 million USDT, not 1 wei, so the patched `_isRemoveLiquidity(amount)` returns false
+and the transfer takes the normal buy path. There a single buy may take at most a tenth of the
+YSDAO reserve (89,721.91 YSDAO); 611,320 YSDAO is far above that, so YSDAO reverts with
+`max cap buy`, the pair rethrows it as `Pancake: TRANSFER_FAILED`, and the swap, the flash loan and
+the whole attack unwind before `Staking.sync()` is ever called. The pair keeps its
+3,732,040.48 USDT, the staking contract its 164,833.57 USDT, and the attacker ends with 0 USDT.
+The sell-side trick is closed the same way: 1 USDT sent into the pair no longer makes a YSDAO sale
+count as an add, so the sale gets the cooldown and profit-tax checks.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of YSDAO was found (web search; the
+DeFiHackLabs entry links only the attack transaction). The fix is derived from remediation items 1
+and 2 above: the liquidity predicates trusted any gap between the pair's USDT balance and its
+reserve, and a real router add or burn moves USDT and YSDAO in the reserve ratio, which a 1 wei or
+1 USDT nudge does not. The check makes the cheap nudge useless; it does not make the
+classification unforgeable, since a swap that moves a full ratio-sized USDT leg through the pair
+can still look like a liquidity operation (at the cost of the pair's swap fee on that leg).
+Detecting a real `mint`/`burn` would need a redesign (e.g. exempting only a trusted router) that
+goes beyond a minimal patch. The permissionless `Staking.sync()` (remediation item 3) is in an
+unverified contract and is not patched here.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/abstract/dex/BaseUSDTWA.sol](patch/src/contracts/abstract/dex/BaseUSDTWA.sol),
+[patch/src/contracts/YSDAO.sol](patch/src/contracts/YSDAO.sol)) are compiled with the on-chain
+contract's exact compiler settings (solc 0.8.20, optimizer 200 runs; the unpatched source
+reproduces the on-chain bytecode), immutables carried over, and etched over the live `YSDAO` at
+the fork block ([patch/runtime/](patch/runtime/0xc036a13d7a6a84677dfccec483eed124654b7918.hex)).
+[test/YSDAO_patch.sol](test/YSDAO_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-YSDAO_exp --match-path test/YSDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker profit 19,490.907296 USDT; `Staking.sync()` pushes 164,833.57 USDT into the pair |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts (`max cap buy` inside YSDAO, rethrown as `Pancake: TRANSFER_FAILED`); pair reserves stay 3,732,040.48 USDT / 897,219.10 YSDAO, staking keeps 164,833.57 USDT, attacker gets 0 |
+| `test_patched_buyAddRemoveLiquidityStillWork` (honest flows) | PASS: a 1,000 USDT router buy yields 232.55 YSDAO and records cost basis and buy time; adding 967.83 USDT + 232.55 YSDAO (USDT first, at the router quote) pays only the 3% add fee; burning the LP returns 938.81 USDT + 225.58 YSDAO untaxed |
+| `test_patched_oneUsdtDonationNoLongerSkipsSellChecks` | PASS: after a buy, 1 USDT into the pair plus a YSDAO transfer to the pair now hits the sell path and reverts with `cold` |
+| `test_vulnerable_oneUsdtDonationSkipsSellChecks` (control) | PASS: on the original code the same transfer is booked as an add (3% fee only, no cooldown) |
+
+The honest add/remove test restores two pair storage slots the fork state does not record (the
+factory address and the LP `totalSupply`) and mocks the factory's `feeTo()`; YSDAO's checks read
+neither.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new removal check, where the
+1 wei USDT nudge no longer passes the buy off as a liquidity removal.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

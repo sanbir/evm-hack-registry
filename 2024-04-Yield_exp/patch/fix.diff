@@ -1,0 +1,11 @@
+--- a/@yield-protocol/strategy-v2/src/Strategy.sol
++++ b/@yield-protocol/strategy-v2/src/Strategy.sol
+@@ -360,7 +360,7 @@
+         uint256 burnt = _balanceOf[address(this)];
+         _burn(address(this), burnt);
+ 
+-        poolTokensObtained = pool.balanceOf(address(this)) * burnt / totalSupply_;
++        poolTokensObtained = poolCached_ * burnt / totalSupply_;
+         pool_.safeTransfer(address(to), poolTokensObtained);
+ 
+         // Update pool cache

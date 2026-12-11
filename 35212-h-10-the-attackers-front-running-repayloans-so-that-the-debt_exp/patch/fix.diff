@@ -1,0 +1,46 @@
+--- a/test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol
++++ b/test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol
+@@ -95,6 +95,8 @@
+     error InvalidLoanError(uint256 loanId);
+     error LoanExpiredError();
+     error RepayFailed();
++    error InvalidCallerError(); // FIX: caller of mergeTranches is not the tranche lender
++    error MismatchError(); // FIX: merged tranches belong to different lenders
+ 
+     constructor(MockERC20 _asset, MockNFT _nft) {
+         asset = _asset;
+@@ -155,19 +157,22 @@
+         }
+     }
+ 
+-    /// @notice Permissionless tranche merge — rotates loanId (production shape).
++    /// @notice Tranche merge — rotates loanId. FIX: only the lender of the merged tranches.
+     function mergeTranches(uint256 _loanId, Loan memory _loan, uint256 _minTranche, uint256 _maxTranche)
+         external
+         returns (uint256 newLoanId, Loan memory merged)
+     {
+         _baseLoanChecks(_loanId, _loan);
+         require(_maxTranche < _loan.tranche.length && _minTranche <= _maxTranche, "range");
++        // FIX (Gondi): only the tranche lender may merge, so nobody else can rotate the loanId.
++        if (msg.sender != _loan.tranche[_minTranche].lender) revert InvalidCallerError();
+ 
+         newLoanId = _nextLoanId++;
+         // Merge range into a single tranche (sum principals).
+         uint256 sumPrincipal;
+         address keepLender = _loan.tranche[_minTranche].lender;
+         for (uint256 i = _minTranche; i <= _maxTranche; i++) {
++            if (_loan.tranche[i].lender != keepLender) revert MismatchError(); // FIX: own tranches only
+             sumPrincipal += _loan.tranche[i].principalAmount;
+         }
+         // Build new tranche array: prefix + merged + suffix
+@@ -199,8 +204,8 @@
+         });
+ 
+         _loans[newLoanId] = loanHash(merged);
+-        // FIX: do not delete old loanId (or block id-changing calls near expiry).
+-        // @> VULN: deletes old loanId — front-run invalidates in-flight repayLoan
++        // The old id is still retired, but only the lender of the merged tranches
++        // can get here (checked above): a third party cannot front-run repayLoan.
+         delete _loans[_loanId];
+     }
+ 

@@ -412,6 +412,75 @@ deposit path and tightened the clearance configuration.)
 
 ---
 
+## Fix
+
+**Cap the deposit guard's price-change threshold at the intended 2%.** `Clearing.checkPriceChange()`
+clamps whatever threshold it is given to a new constant `MAX_PRICE_THRESHOLD = 102` (spot may be
+at most 2% away from the TWAP, in Clearing's `price × 100 / priceBefore` units). Nothing else
+changes: no storage slot, no constructor, no public function (the constant is internal), and the
+owner can still set tighter thresholds per vault.
+
+```diff
+   uint256 public constant PRECISION = 1e36;
++  uint256 constant MAX_PRICE_THRESHOLD = 102; /// FIX: hard bound on any configured threshold (2% move vs the TWAP)
+ 
+ ...
+     uint160 sqrtPriceBefore = getSqrtTwapX96(pos, _twapInterval);
+     uint256 priceBefore = FullMath.mulDiv(uint256(sqrtPriceBefore).mul(uint256(sqrtPriceBefore)), PRECISION, 2**(96 * 2));
++    if (_priceThreshold > MAX_PRICE_THRESHOLD) _priceThreshold = MAX_PRICE_THRESHOLD; /// FIX: a too-wide config cannot open the band
+     if (price.mul(100).div(priceBefore) > _priceThreshold || priceBefore.mul(100).div(price) > _priceThreshold)
+       revert("Price change Overflow");
+   }
+```
+
+**Why it stops the exploit.** The USDT/USDC.e vault's Clearing entry has `twapOverride` on, a
+1-day TWAP and `priceThreshold = 200`, so spot could sit anywhere between half and double the
+TWAP. The attacker's first swap moves the Algebra pool from tick 5 to tick -3112; against the
+1-day TWAP that gives `priceBefore × 100 / price` = 136, inside the 200 band. At that price the
+vault's positions hold no USDC.e (`total1 == 0`), so the "Improper ratio" check is skipped and
+the price-change check is the only gate on the 1 wei USDT + 300,000 USDC.e deposit. With the fix
+the 200 is clamped to 102, 136 > 102, and the first deposit reverts with
+`Price change Overflow`. The revert unwinds both flash loans: no shares are minted, the vault
+keeps its 391,455.70 USDT and 954,303.97 USDC.e, and the attacker ends with 0 ETH instead of
+211.93 ETH.
+
+**Provenance.** [Gamma's post-mortem](https://medium.com/gamma-strategies/post-mortem-remediation-plan-9a62f10d90f3)
+names the cause: an arithmetic error in Gamma's configuration scripts set the deposit proxy's
+price-change threshold to allow a -50% / +100% move instead of the intended 2%, and the vaults
+"would not have been susceptible" at 2%. Gamma's response was operational (deposits paused,
+configurations reset after an OpenZeppelin review); no code change to `Clearing` was published
+(the `GammaStrategies/hypervisor` repository has no `Clearing.sol` commit after the incident).
+The code fix is ours: it moves the intended 2% bound into the contract so a configuration error
+cannot widen it. This corrects two points above: the Remediation note that Gamma "moved the
+Hypervisor/UniProxy to enforce TWAP-based price checks" is not supported by the post-mortem, and
+in this transaction the binding protection was the TWAP threshold, not the ratio gate (which is
+skipped while `total1 == 0`). Spot-priced share minting (Remediation items 1 and 3) remains a
+design weakness; the 2% band is the protection Gamma relied on and intended.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Clearing.sol](patch/src/contracts/Clearing.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`Clearing` at the fork block ([patch/runtime/](patch/runtime/0x1f7792ed527a399159583730017cdb5003d57f4f.hex)).
+[test/Gamma_patch.sol](test/Gamma_patch.sol) runs the same attack against both versions. Like the
+Playground, it first restores the WETH balance of the WETH/USDC.e pool that `anvil_state.json`
+lacks (without it the original `testExploit` fails at the final swap with `TF`).
+
+```bash
+_shared/run_poc.sh 2024-01-Gamma_exp --match-path test/Gamma_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: stored threshold 200; vault USDT 391,455.70 → 151,136.78, USDC.e 954,303.97 → 459,810.10; attacker ends with 211.93 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Price change Overflow`; vault totals and share supply unchanged; attacker 0 ETH |
+| `test_patched_honestDepositAndWithdrawStillWork` (deposits still work) | PASS: 10,000 USDT + 24,378.39 USDC.e through `UniProxy` mints 34,343,117,041 shares, which redeem for 10,000.01 USDT + 24,378.37 USDC.e |
+| `test_patched_skewedDepositRejectedEvenForSmallSize` | PASS: after the same skew swap, a small 1,000 USDC.e deposit is also rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Clearing`. "Go to the fix" stops on the clamp inside
+`checkPriceChange()`, just before the first deposit reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,21 @@
+--- a/test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol
++++ b/test/57687-h-2-attacker-can-deposit-after-the-keeper-reports-a-loss-but.sol
+@@ -110,15 +110,15 @@
+         // NOTE: totalAssets NOT yet updated — only report() does that
+     }
+ 
+-    /// @dev harvestAndReport: only counts free BOLD, not unrealized collateral.
++    /// @dev harvestAndReport: free BOLD plus the BOLD value of collateral awaiting auction.
+     function harvestAndReport() public view returns (uint256) {
+-        return asset.balanceOf(address(this));
++        return asset.balanceOf(address(this)) + unrealizedCollateralValue; // FIX: mark pending coll to market
+     }
+ 
+     /// @dev Keeper report — books loss when BOLD dropped but coll not yet sold.
+     function report() external returns (uint256 profit, uint256 loss) {
+         // Health check would block large losses; management disabled it.
+-        uint256 newTotalAssets = harvestAndReport(); // @> VULN: ignores unrealized coll gains → temporary loss
++        uint256 newTotalAssets = harvestAndReport(); // FIX: includes unrealized coll gains -> no temporary loss
+         // FIX: include marked-to-market collateral OR delay loss until auction settles
+         uint256 oldTotalAssets = totalAssets;
+         if (newTotalAssets > oldTotalAssets) {

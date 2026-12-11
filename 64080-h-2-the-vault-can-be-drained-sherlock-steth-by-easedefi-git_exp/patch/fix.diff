@@ -1,0 +1,13 @@
+--- a/test/64080-h-2-the-vault-can-be-drained-sherlock-steth-by-easedefi-git.sol
++++ b/test/64080-h-2-the-vault-can-be-drained-sherlock-steth-by-easedefi-git.sol
+@@ -319,8 +319,8 @@
+         nxm.approve(nxmMaster.getLatestAddress("TC"), _amount);
+ 
+         IStakingPool pool = IStakingPool(_poolAddress);
+-        uint256 tokenId = pool.depositTo(_amount, _trancheId, _requestTokenId, address(this)); // @> no `require(stakingNFT.ownerOf(tokenId)==address(this))`: stake is credited to the attacker-owned requestTokenId, draining the vault
+-
++        uint256 tokenId = pool.depositTo(_amount, _trancheId, _requestTokenId, address(this));
++        require(stakingNFT.ownerOf(tokenId) == address(this), "Token is not owned by stNXM vault."); // FIX: the vault must own the staking NFT it staked into
+         // if new nft token is minted we need to keep track of
+         // tokenId and poolAddress in order to calculate assets
+         // under management

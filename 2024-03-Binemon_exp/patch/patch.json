@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the owner or the marketing wallet trigger the marketing sell",
+  "summary": "sweepTokenForMarketing() now requires the caller to be the owner or addressForMarketing, the wallet that receives the sale proceeds. A stranger can no longer fire the fixed 1,000,000 BIN market sells to crush the price before buying, so the attack reverts on its first sweep.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://app.blocksec.com/explorer/tx/bsc/0x1999bb5c11a8d8bfa7620fc5cc37f5bc59c1a99d7a9250a8d6076c93bbdbeb5f",
+    "note": "No post-mortem, fix commit or patched redeploy of Binemon was found (web search; the DeFiHackLabs entry only links the attack tx and labels it 'precision loss'). The fix gates the caller, remediation item 1 of the write-up. Plain onlyOwner was not used: ownership was renounced at the fork block (owner() == address(0) at block 36,864,394, checked against a BSC archive node), so onlyOwner would make the sweep uncallable and strand the fee pile. The marketing wallet (addressForMarketing, an EOA) is the beneficiary of the sale and can still trigger it. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe56842ed550ff2794f010738554db45e60730371",
+      "chainId": 56,
+      "contractName": "Binemon",
+      "files": [
+        "Binemon.sol"
+      ]
+    }
+  ],
+  "test": "test/Binemon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Binemon: caller cannot sweep",
+    "label": "Reverts with \"Binemon: caller cannot sweep\": no sweep fires, the pair and the 12.05M BIN fee pile are untouched, the attacker keeps its 1 WBNB seed"
+  },
+  "fix": {
+    "contract": "0xe56842ed550ff2794f010738554db45e60730371",
+    "file": "Binemon.sol",
+    "line": 1215,
+    "title": "Fix: a stranger cannot trigger the marketing sell",
+    "text": "sweepTokenForMarketing() now checks that the caller is the owner or addressForMarketing before selling anything. The attacker's contract is neither (the owner is address(0) after the renounce; the marketing wallet is 0x621f…b453), so the very first sweep reverts and the whole run() unwinds: no BIN is dumped into the pair and the price never drops."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Same attack: the fee pile is ready to fire",
+      "text": "run() approves the router and checks the BIN contract's own balance, exactly as in the vulnerable run: 12.05M BIN, enough for 12 sweeps of 1,000,000 BIN."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The attacker calls the sweep",
+      "text": "run() calls sweepTokenForMarketing() to dump the first 1,000,000 BIN of the fee pile into the BIN/WBNB pair."
+    },
+    {
+      "contract": "0xe56842ed550ff2794f010738554db45e60730371",
+      "file": "Binemon.sol",
+      "line": 1214,
+      "title": "The sweep is entered as before",
+      "text": "The call reaches sweepTokenForMarketing() and passes nonReentrant, as in the vulnerable run."
+    },
+    {
+      "contract": "0xe56842ed550ff2794f010738554db45e60730371",
+      "file": "Binemon.sol",
+      "line": 1215,
+      "title": "Fix: the caller check reverts",
+      "text": "The caller is neither the owner nor the marketing wallet, so the require reverts with \"Binemon: caller cannot sweep\". The whole transaction unwinds: the pair keeps its 70.40 WBNB / 29.65M BIN reserves and the attacker has nothing cheap to buy."
+    }
+  ]
+}

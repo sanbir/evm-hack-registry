@@ -80,6 +80,65 @@ flowchart TD
 
 The trader's close is filled 1,000 DAI worse than a version-aware close. The book collects that 1,000 DAI. The impact that should have been 0 is -1e8.
 
+## Fix
+
+**Make the skew impact depend on the trade's contract version.** The two version branches of
+`getTradeSkewPriceImpactP` drop the `useVersion &&` term, so every book reads `contractsVersion`:
+a close of a trade opened before version 10 pays 0 skew, increasing such a trade pays the full
+skew, and only v10+ trades use the divider of 2. Nothing else changes: `useVersion` stays as a
+(now unused) state variable, so the storage layout, constructor and interface are as before.
+
+```diff
+         int256 raw = _getTradePriceImpactP(0, int256(tradeOpenInterestUsd) * tradeSkewMultiplier, DEPTH);
+ 
+-        if (useVersion && contractsVersion < 10 && !open) {
++        if (contractsVersion < 10 && !open) { // FIX: a pre-v10 trade paid no skew on open, so its close pays 0
+             priceImpactP = 0;
+-        } else if (useVersion && contractsVersion < 10 && open) {
++        } else if (contractsVersion < 10 && open) { // FIX: increasing a pre-v10 trade pays the full skew
+             priceImpactP = raw;
+         } else {
+-            // @> VULN: divider is hardcoded to 2. The trade's contract version is never consulted.
++            // v10+ trades: half the skew on open, half on close.
+             int256 priceImpactDivider = int256(2);
+             priceImpactP = raw / priceImpactDivider;
+         }
+```
+
+**Why it stops the exploit.** The harm is the v9 long close of 100,000 USD being charged half the
+raw skew of -2e8, that is -1e8, and a 1,000 DAI fill. With the fix the close takes the pre-v10
+branch: impact is 0, the fill is 0 and `transferFrom` is never called. The run's check that half
+the skew was charged (`require(impactVuln == CHARGED)`) reverts with `half skew was not charged`,
+the run is rolled back and the book holds 0 DAI. The same close sent directly by a trader returns
+0 and leaves the trader's 1,000 DAI untouched.
+
+**Provenance.** Pashov Audit Group's recommendation for H-02
+([report](https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md)):
+charge no skew impact when closing trades opened before contract version 10, and the full skew
+impact when increasing them. The report lists a fixes-review commit in
+`GainsNetwork-org/gTrade-contracts`, but that repository is not public, so the shipped code could
+not be compared. The patch applies the recommendation to the model's version branches.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac.sol](patch/src/test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac.sol);
+[test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac_patch.sol](test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_legacy_close_pays_half_skew` (control, original code) | PASS: v9 close charged -1e8, control 0, extra fill 1,000e18 DAI |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `half skew was not charged`; book fill 0, book holds 0 DAI; a direct v9 close returns 0 and the trader keeps 1,000 DAI |
+| `test_patched_v10TradesStillPayHalfSkew` (functionality) | PASS: v10 close -1e8 and open +1e8, 1,000 DAI fill each |
+| `test_patched_legacyIncreasePaysFullSkew` (functionality) | PASS: increasing a v9 trade is charged the full 2e8, a 2,000 DAI fill |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the version check that now sends the v9
+close to the 0-impact branch.
+
 ## PoC
 
 ```bash

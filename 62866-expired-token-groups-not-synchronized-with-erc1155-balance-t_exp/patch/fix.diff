@@ -1,0 +1,12 @@
+--- a/test/62866-expired-token-groups-not-synchronized-with-erc1155-balance-t.sol
++++ b/test/62866-expired-token-groups-not-synchronized-with-erc1155-balance-t.sol
+@@ -154,7 +154,8 @@
+         }
+         // If any expired groups were removed, emit an event with the total amount of expired tokens
+         if (expiredAmount > 0) {
+-            emit ExpiredTokensBurned(account, id, expiredAmount); // @> removes expired records and emits "burned", but NEVER burns the underlying ERC1155 balance -> phantom balance stays transferable
++            _burn(account, id, expiredAmount); // FIX: burn the expired tokens from the ERC1155 balance as well
++            emit ExpiredTokensBurned(account, id, expiredAmount);
+         }
+     }
+ }

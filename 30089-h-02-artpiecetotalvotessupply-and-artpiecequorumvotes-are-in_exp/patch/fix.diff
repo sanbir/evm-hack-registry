@@ -1,0 +1,37 @@
+--- a/test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol
++++ b/test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol
+@@ -36,7 +36,12 @@
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
+     mapping(uint256 => address) public ownerOf;
++    address public minter; // FIX: as in VerbsToken, the minter is the AuctionHouse
+ 
++    function setMinter(address minter_) external {
++        minter = minter_;
++    }
++
+     function mintTo(address to) external returns (uint256 id) {
+         id = ++totalSupply;
+         ownerOf[id] = to;
+@@ -80,11 +85,11 @@
+         // FIX: subtract erc721VotingToken.balanceOf(auctionHouse) from totalSupply
+         newPiece.totalVotesSupply = _calculateVoteWeight(
+             erc20VotingToken.totalSupply(),
+-            erc721VotingToken.totalSupply() // @> VULN: includes ERC721 on auction — inaccessible voting power
++            erc721VotingToken.totalSupply() - erc721VotingToken.balanceOf(erc721VotingToken.minter()) // FIX: the minter's (AuctionHouse's) NFTs cannot vote
+         );
+ 
+         // FIX: recompute from corrected totalVotesSupply
+-        newPiece.quorumVotes = (quorumVotesBPS * newPiece.totalVotesSupply) / 10_000; // @> VULN: quorum inflated with inaccessible ERC721 power
++        newPiece.quorumVotes = (quorumVotesBPS * newPiece.totalVotesSupply) / 10_000; // FIX: quorum of the votes that can be cast
+     }
+ 
+     /// @dev Simplified vote: any holder of erc20 can cast their full balance weight
+@@ -123,6 +128,7 @@
+         erc721 = new MockERC721Votes();
+         index = new CultureIndex(erc20, erc721, WEIGHT, QUORUM_BPS);
+         auctionHouse = address(new AuctionHouse());
++        erc721.setMinter(auctionHouse); // protocol wiring: the AuctionHouse is the token minter
+ 
+         // Day-1 state from the report: 1000 erc20, 1 NFT sitting in AuctionHouse.
+         erc20.mint(address(this), ERC20_SUPPLY);

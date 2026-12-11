@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make deliver() owner-only",
+  "summary": "`deliver()` gets the token's own `onlyOwner()` modifier, which `excludeAccount()`, `setAsCharityAccount()` and the fee setters already carry. A stranger can no longer burn reflection units out of the global `_rTotal`, so it cannot collapse `currentRate` and inflate the OLIFE/WBNB pair's `balanceOf` far above its cached reserve.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1648520494516420608",
+    "note": "No OceanLife team post-mortem, fix commit or patched redeploy was found: the incident references are the Beosin alert linked here (cited by the PoC; X is not readable without a login) and news/third-party write-ups (crypto.news, a Coinmonks analysis), which report that the team had not issued a statement. The code change is ours: remediation item 2 of the registry write-up (do not expose a permissionless global-rate sink; gate deliver() to a trusted role), implemented with the contract's existing onlyOwner() modifier; nothing else changes (no storage layout, constructor or interface change). OLIFE's ownership is renounced (owner() is address(0) on BSC today and in the PoC's state), so on the live token the gate disables deliver() for everyone, the same effect as removing it. It matches the fix used for the same RFI-template incidents 2023-01-BEVO, 2023-01-TINU, 2023-01-SHOCO and 2023-02-FDP. Excluding the pair from reflections (write-up item 1) is an owner transaction on live state, not a code change, and is not part of this patch. With deliver() gated, buy-then-self-transfer alone (the attack minus deliver()) loses WBNB for every buy size and loop count we tried (10-5000 WBNB, 1-40 loops)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5a0ce3acd6ec557d39afdcbc93b07a1e1a9e3fa",
+      "chainId": 56,
+      "contractName": "OceanLife",
+      "files": [
+        "OceanLife.sol"
+      ]
+    }
+  ],
+  "test": "test/OLIFE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the flash loan unwinds and the OLIFE/WBNB pair keeps its 32.29 WBNB"
+  },
+  "fix": {
+    "contract": "0xb5a0ce3acd6ec557d39afdcbc93b07a1e1a9e3fa",
+    "file": "OceanLife.sol",
+    "line": 306,
+    "title": "Fix: deliver() is owner-only",
+    "text": "deliver() now runs the token's existing onlyOwner() check before touching _rOwned or _rTotal. The attacker's contract is not the owner, so the call reverts with \"Ownable: caller is not the owner\". _rTotal is never slashed, currentRate does not collapse, and the pair's balanceOf stays at its real value. The revert unwinds the whole flash-loan callback, including the OLIFE purchase and the 19 self-transfers."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same attack: flash-loan 969 WBNB from DODO",
+      "text": "run() borrows 969 WBNB from the DODO pool exactly as in the vulnerable run. The whole attack happens in the DPPFlashLoanCall callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Buy OLIFE with the flash-loaned WBNB",
+      "text": "The attacker swaps all 969 WBNB for OLIFE on PancakeSwap. Transfers and swaps are not touched by the fix; this step succeeds as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Self-transfer 19 times",
+      "text": "loopTransfer(19) still sends the attacker's whole OLIFE balance to itself 19 times, paying the burn, reflection and charity fees each time. This also still works; on its own it only costs the attacker its fees."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "occurrence": 2,
+      "title": "The attacker calls deliver()",
+      "text": "In the vulnerable run this permissionless call took ~66.86M OLIFE worth of reflection units out of _rTotal and made the pair's balanceOf jump from 5,583,143 OLIFE to ~2.18e20 OLIFE."
+    },
+    {
+      "contract": "0xb5a0ce3acd6ec557d39afdcbc93b07a1e1a9e3fa",
+      "file": "OceanLife.sol",
+      "line": 306,
+      "title": "Fix: deliver() reverts for a non-owner",
+      "text": "onlyOwner() rejects the attacker's contract with \"Ownable: caller is not the owner\". The revert unwinds the callback and the flash loan: no phantom OLIFE, no raw swap, and the pair keeps its 32.29 WBNB."
+    }
+  ]
+}

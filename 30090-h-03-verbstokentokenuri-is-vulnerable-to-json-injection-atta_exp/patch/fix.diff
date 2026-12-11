@@ -1,0 +1,61 @@
+--- a/test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol
++++ b/test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol
+@@ -191,20 +191,51 @@
+         return string(
+             abi.encodePacked(
+                 '{"name":"',
+-                name,
++                escape(name),
+                 '", "description":"',
+-                description,
++                escape(description),
+                 '", "image": "',
+-                image,
+-                // @> VULN: animation_url is attacker-controlled and concatenated with
+-                // NO escaping — a value containing `", "image": "..."` breaks out of
+-                // its own field and injects a brand-new "image" key. Descriptor.sol:L106.
++                escape(image),
++                // FIX: every field is passed through escape(), so a `"` in attacker
++                // input becomes `\"` and stays inside its own JSON string value
++                // (the fix Revolution shipped in Descriptor.constructTokenURI()).
+                 '", "animation_url": "',
+-                animation_url,
++                escape(animation_url),
+                 '"}'
+             )
+         );
+     }
++
++    /// @notice FIX (Revolution's shipped Descriptor.escape(), "altered from
++    ///         Uniswap V3"): backslash-escape every `"` and `\` so a field can
++    ///         never close its own JSON string. The counter is uint256 here
++    ///         (upstream uses uint8, which reverts on 256+ quotes).
++    function escape(string memory str) internal pure returns (string memory) {
++        bytes memory strBytes = bytes(str);
++        uint256 quotesCount = 0;
++        uint256 len = strBytes.length;
++        for (uint256 i = 0; i < len; i++) {
++            if (strBytes[i] == '"') {
++                quotesCount++;
++            } else if (strBytes[i] == "\\") {
++                quotesCount++;
++            }
++        }
++        if (quotesCount > 0) {
++            bytes memory escapedBytes = new bytes(len + (quotesCount));
++            uint256 index;
++            for (uint256 i = 0; i < len; i++) {
++                if (strBytes[i] == '"') {
++                    escapedBytes[index++] = "\\";
++                } else if (strBytes[i] == "\\") {
++                    escapedBytes[index++] = "\\";
++                }
++                escapedBytes[index++] = strBytes[i];
++            }
++            return string(escapedBytes);
++        }
++        return str;
++    }
+ }
+ 
+ /// @notice Reduced VerbsToken — mints the winning piece as an NFT and serves

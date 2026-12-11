@@ -367,6 +367,108 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Take the sUSDe median over the Curve EMA prices and the TWAP only.** `_getPrices()` stops
+putting the five Curve `get_p(0)` spot prices into the median set. The array now holds the five
+`price_oracle(0)` EMA prices and the Uniswap V3 TWAP (6 values), and `getPrice()` /
+`getMedianUsdePriceInUSD()` take the mean of the middle two (or the middle EMA when the TWAP
+call fails, mirroring the original `uniFail` handling). Nothing else changes: same storage
+layout, same external interface, the per-pool getters still return `(EMA, spot)`.
+
+```diff
+   function getPrice() external view override returns (uint256) {
+     (uint256[] memory prices, bool uniFail) = _getPrices(true);
+ 
+-    uint256 median = uniFail ? (prices[5] + prices[6]) / 2 : prices[5];
++    uint256 median = uniFail ? prices[3] : (prices[2] + prices[3]) / 2;
+ 
+     require(median > 0, 'Median is zero');
+@@
+   function getMedianUsdePriceInUSD() external view returns (uint256) {
+     (uint256[] memory prices, bool uniFail) = _getPrices(true);
+ 
+-    return uniFail ? (prices[5] + prices[6]) / 2 : prices[5];
++    return uniFail ? prices[3] : (prices[2] + prices[3]) / 2;
+   }
+@@
+   function _getPrices(bool sorted) internal view returns (uint256[] memory, bool uniFail) {
+-    uint256[] memory prices = new uint256[](11);
+-    (prices[0], prices[1]) = _getUSDeFraxEMAInUSD();
+-    (prices[2], prices[3]) = _getUSDeUsdcEMAInUSD();
+-    (prices[4], prices[5]) = _getUSDeDaiEMAInUSD();
+-    (prices[6], prices[7]) = _getCrvUsdUSDeEMAInUSD();
+-    (prices[8], prices[9]) = _getUSDeGhoEMAInUSD();
++    uint256[] memory prices = new uint256[](6); // EMA legs + TWAP only: no get_p spot prices
++    (prices[0], ) = _getUSDeFraxEMAInUSD();
++    (prices[1], ) = _getUSDeUsdcEMAInUSD();
++    (prices[2], ) = _getUSDeDaiEMAInUSD();
++    (prices[3], ) = _getCrvUsdUSDeEMAInUSD();
++    (prices[4], ) = _getUSDeGhoEMAInUSD();
+     try UNI_V3_TWAP_USDT_ORACLE.getPrice() returns (uint256 price) {
+-      prices[10] = price;
++      prices[5] = price;
+     } catch {
+       uniFail = true;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the sUSDe price to dip while it borrows and to
+jump back before it liquidates itself. Both moves come from swaps inside the attack
+transaction, and a swap only moves a Curve pool's `get_p` spot price: the `price_oracle` EMA
+updates with elapsed time, not within the block, and the Uniswap TWAP does not see the Curve
+swaps at all. Dumping the attack's ~89.7M USDe into the five pools moves the original feed from
+`103040982` to `98821237` (−4.1%); the patched feed stays at `103038763`. The self-owned
+position is therefore opened and trimmed at the real price and ends exactly at the liquidation
+threshold (LTV 90%, health factor 1.0), not under water. In the Playground's run the first
+`liquidationCall()` reverts with Aave error `42` (health factor not below threshold) and the
+whole attack reverts with `flashLoan failed`; in the Foundry PoC the attacker's own bad-debt
+arithmetic underflows one step earlier. Either way no collateral is seized and UwuLend keeps the
+481.30 WETH, 17.61 WBTC and 3.52M DAI the original attack took from its reserves.
+
+**Provenance.** The cause is the one the post-mortems name: QuillAudits'
+[analysis](https://www.quillaudits.com/blog/hack-analysis/uwu-lend-hack) points at the median of
+11 prices, 5 of which come from Curve `get_p`, the instantaneous spot price with no smoothing.
+UwU Lend's response was operational: it paused the market and re-pointed sUSDe to a different
+price getter (a hardcoded `CustomPriceGetter`, which the follow-up exploit, UwuLend #2, then
+abused); it published no code fix of this feed. The patch above is ours: the smallest change
+that removes the named cause (remediation item 1), keeping the protocol's own EMA and TWAP
+sources.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol](patch/src/contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.6, the original
+bytecode reproduces exactly), its `UNI_V3_TWAP_USDT_ORACLE` immutable carried over, and etched
+over the live feed at the fork block
+([patch/runtime/](patch/runtime/0xd252953818bdf8507643c237877020398fa4b2e8.hex)).
+[test/UwuLend_First_patch.sol](test/UwuLend_First_patch.sol) deploys a fresh copy of the PoC's
+attacker contract and runs its unchanged `testExploit()` against both versions:
+
+```bash
+_shared/run_poc.sh 2024-06-UwuLend_First_exp --match-path test/UwuLend_First_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfLiquidationDrainsReserves` (control, original code) | PASS: attacker nets 811.502535547655653417 WETH; reserves lose 481.30 WETH, 17.61 WBTC, 3,520,271.93 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attack reverts; attacker 0 WETH; WETH, WBTC and DAI reserves unchanged |
+| `test_patched_priceIgnoresCurveSpotSwaps` (the attack's USDe dump alone) | PASS: original feed 103040982 → 98821237; patched feed 103038763 → 103038763 |
+| `test_patched_priceMatchesUnmanipulatedMarket` | PASS: patched 103038763 vs original 103040982 before any swap (−0.002%) |
+| `test_patched_twapFailureUsesEmaMedian` | PASS: with the TWAP reverting, the price is the middle EMA × 1.030 (103035872) |
+| `test_patched_borrowAndRepaySUSDe` (honest user) | PASS: borrow 1,000 sUSDe against 10 WETH, debt valued at 1,030.39 USD, repaid in full |
+
+The PoC's own `testExploit()` in `test/UwuLend_First_exp.sol` currently fails with
+`CreateCollision`: `anvil_state.json` already holds code at the addresses its helper contracts
+are created at. The patch test sidesteps this by deploying the attacker at a fresh address, and
+pauses gas metering around the attack: called from the test as its own isolated transaction, the
+deeply nested flash-loan stack otherwise runs out of gas.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed feed. "Go to the fix" jumps to the first sUSDe price read after the
+USDe dump, where the patched `_getPrices()` builds its median from the EMA prices only.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

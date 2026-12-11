@@ -90,6 +90,65 @@ Use supplySource.transferFunds for genesis refunds (as preRelease does).
 
 ---
 
+## Fix
+
+**Refund the genesis balance from supplySource, not collateralSource.** On a pre-bootstrap
+`leave()`, the leaver's `genesisBalance` is paid back with `supplySource.transferFunds`, the
+ERC20 supply token it was locked in by `preFund()`, as `preRelease()` already does. Only that
+call (and its comment) changes: the storage layout, the interface and the collateral refund are
+as before. This is the change upstream IPC shipped in
+[consensus-shipyard/ipc#1336](https://github.com/consensus-shipyard/ipc/commit/475c9068d0bd6f253b8572d35087542713dc791c).
+
+```diff
+             if (genesisBal != 0) {
+                 delete genesisBalance[msg.sender];
+                 genesisCircSupply -= genesisBal;
+-                // ----> vulnerable line (should be supplySource)
+-                collateralSource.transferFunds(payable(msg.sender), genesisBal); // @> VULN: refunds genesis via collateralSource (ETH) not supplySource (ERC20)
++                // ----> fixed line: the genesis refund goes back in the supply asset
++                supplySource.transferFunds(payable(msg.sender), genesisBal); // FIX: refunds genesis via supplySource (ERC20), as preRelease does
+                 // FIX: supplySource.transferFunds(payable(msg.sender), genesisBal);
+             }
+```
+
+**Why it stops the exploit.** The attack pre-funds 10 SUP, stakes 1 wei of ETH and leaves before
+bootstrap. On the original code the 10e18 genesis balance is paid out of the native collateral,
+so the attacker walks away with 10 ETH of the other validators' 20 ETH while its 10 SUP stays
+locked. With the fix the attacker gets its 10 SUP and its 1 wei stake back and nothing else; the
+actor keeps all 20 ETH. The exploit's `require(ethAfter >= ethBefore + GENESIS, "stolen ETH")`
+reverts and the whole run is rolled back.
+
+**Provenance.** The Code4rena finding recommends replacing
+`s.collateralSource.transferFunds(payable(msg.sender), genesisBalance)` with
+`s.supplySource.transferFunds(payable(msg.sender), genesisBalance)` in `leave()`, and Recall
+confirmed it; the report links no fix PR. Upstream IPC, the codebase Recall's subnet actor comes
+from, made exactly that one-line change in `SubnetActorManagerFacet.leave()` in commit
+[475c906](https://github.com/consensus-shipyard/ipc/commit/475c9068d0bd6f253b8572d35087542713dc791c)
+("fix: leave subnet and relevant supply account correctly", #1336). The same commit also moved
+`preRelease()`'s transfer after its balance check; that is a separate change and is not part of
+this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol](patch/src/test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.sol);
+[test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can_patch.sol](test/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker ends with 10 ETH more, the actor is down to 10 ETH, 10 SUP stuck in the actor |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stolen ETH`; replaying the same steps without the final check, the attacker gets 10 SUP and its 1 wei back and the actor keeps 20 ETH |
+| `test_patched_leaveRefundsGenesisAndCollateral` (functionality) | PASS: a validator with 5 SUP genesis and 2 ETH stake leaves with 5 SUP and 2 ETH; another's 3 ETH stays until it leaves with exactly 3 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `supplySource.transferFunds`
+call that now returns the genesis balance in SUP.
+
+---
+
 ## Sources
 
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/65092-h-05-incorrect-supply-fund-transferral-in-function-leave-can.md)

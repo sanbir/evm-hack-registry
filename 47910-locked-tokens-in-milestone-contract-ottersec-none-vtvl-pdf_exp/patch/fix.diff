@@ -1,0 +1,15 @@
+--- a/test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol
++++ b/test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol
+@@ -59,9 +59,9 @@
+ 
+     modifier onlyDeposited() {
+         uint256 balance = tokenAddress.balanceOf(address(this));
+-        // @> VULN: live balance is compared to the original full allocation, which ignores withdrawals
+-        require(balance >= allocation * recipients.length, "NOT_DEPOSITED");
+-        // FIX: require(balance + totalWithdrawnAmount >= allocation * recipients.length, "NOT_DEPOSITED");
++        // FIX: tokens already withdrawn still count as deposited (VTVL's totalWithdrawnAmount fix)
++        require(totalWithdrawnAmount + balance >= allocation * recipients.length, "NOT_DEPOSITED");
++        // was: require(balance >= allocation * recipients.length), which ignored withdrawals
+         _;
+     }
+ 

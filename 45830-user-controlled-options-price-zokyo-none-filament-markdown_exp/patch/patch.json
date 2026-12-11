@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Enforce a fixed 1 USDC floor on the option price in joinDuel",
+  "summary": "`joinDuel` now always requires `_optionPrice >= MIN_OPTION_PRICE` (1 USDC, a protocol constant) before taking the wager; the deployer's `minOptionPrice` can only raise that floor. A caller can no longer shrink the divisor of their own mint, so 1 USDC mints at most 1e18 option tokens and the 1 wei price reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-11-21-Filament.md",
+    "note": "Zokyo recommends a minimum cap on the option price or an admin-set value; the report marks the finding Resolved but links no fix commit, and no public Filament FlashDuels source was found. The admin-setter variant does not hold in this PoC, where the Exploit deploys FlashDuels and would be its admin, so the patch uses the minimum cap as a protocol constant (1 USDC, the floor the PoC's own control test uses). The optional, deployer-set minOptionPrice stays as an extra floor; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol",
+      "patched": "patch/src/test/45830-user-controlled-options-price-zokyo-none-filament-markdown.sol"
+    }
+  ],
+  "test": "test/45830-user-controlled-options-price-zokyo-none-filament-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "min price",
+    "label": "Reverts with min price: the 1 wei price is below the 1 USDC floor, no option tokens are minted and both joiners keep their USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 86,
+    "occurrence": 4,
+    "title": "Fix: the 1 wei price is below the 1 USDC floor",
+    "text": "joinDuel now checks _optionPrice >= MIN_OPTION_PRICE (1,000,000 base units, 1 USDC) before it takes the wager. The honest joiner's price of 1000000 passed this line; the attacker's price of 1 fails it, so the join reverts with min price before any USDC moves or any option token is minted. The revert unwinds run(), the honest join included."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same attack: the honest joiner wagers 1,000 USDC at price 1 USDC",
+      "text": "run() starts as before. The price 1000000 is exactly the new 1 USDC floor, so the honest join is accepted."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 90,
+      "title": "The honest mint is 1,000e18 option tokens (unchanged)",
+      "text": "amountTokenToMint is 1000000000 * 1e18 / 1000000. With the floor, no joiner can get more than 1e18 option tokens per USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The attacker wagers 1 USDC at a price of 1 wei",
+      "text": "Same call as in the vulnerable run: price 1, amount 1000000. It still passes the amount >= price check."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 86,
+      "occurrence": 4,
+      "title": "Fix: the price is below the floor and the join reverts",
+      "text": "require(_optionPrice >= MIN_OPTION_PRICE) fails for a price of 1. The 1e24 mint never happens, settlement never runs, and the revert rolls back the whole run: the attacker keeps its 1 USDC and gains nothing, the honest joiner keeps its 1,000 USDC."
+    }
+  ]
+}

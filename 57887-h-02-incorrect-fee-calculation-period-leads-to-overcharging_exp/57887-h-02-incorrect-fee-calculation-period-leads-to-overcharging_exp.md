@@ -66,6 +66,61 @@ flowchart TD
 
 The fee receiver takes 84931528320000000000 from a position that was deposited for 1 day. The fair charge is 2739726720000000000. The depositor overpays by 82191801600000000000. A longer gap between setup and the first deposit scales the same way.
 
+## Fix
+
+**Start the fee clocks at the first deposit, not at vault setup.** `deposit` gains one branch:
+when the fund is empty (`nav == 0`), it sets `lastHarvestManagementFeeTime` and
+`lastHarvestPerformanceFeeTime` to the deposit time. The fee formula in
+`_calculateManagementFeeAmount`, the storage layout and the interface are unchanged; the only
+other edit is the comment above the period line.
+
+```diff
+     function deposit(uint256 amount, uint256 whenDeposited) external {
++        // FIX: the fee clocks start when funds first arrive, not at vault setup
++        if (nav == 0) {
++            lastHarvestManagementFeeTime = whenDeposited;
++            lastHarvestPerformanceFeeTime = whenDeposited;
++        }
+         nav = amount;
+         depositTime = whenDeposited;
+         token.mint(address(this), amount);
+```
+
+**Why it stops the exploit.** The overcharge comes from the period: `timestamp - lastHarvestManagementFeeTime`
+ran from the setup timestamp, 31 days before the harvest. With the fix the first deposit moves the
+clock to the deposit time, so the same harvest bills 86400 seconds and pays 2739726720000000000, the
+fair 1 day fee, instead of 84931528320000000000. The run's check that the billed period is 31 days
+(`require(period == 31 days, ...)`) reverts with `period is not 31 days`, the whole run is rolled
+back and the fee receiver holds 0.
+
+**Provenance.** Shieldify's recommendation for H-02: initialize the harvest timestamps on the
+first deposit rather than at setup
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md)).
+The team marked it Fixed and the report lists fixes review commit `9fd411cb` of
+`harmonixfi/core-contracts`, but that repository is not public, so the shipped code could not be
+compared. The patch implements the recommendation in the PoC's `deposit`. `setupVaultSetting`
+still writes both clocks; that value is only used while the fund is empty (NAV 0, fee 0) and the
+first deposit overwrites it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol](patch/src/test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol);
+[test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging_patch.sol](test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_charges31DaysInsteadOf1` (control, original code) | PASS: period 31 days, charged 84931528320000000000, fair 2739726720000000000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `period is not 31 days`; fee receiver 0. Same steps by hand: period 1 day, fee 2739726720000000000 |
+| `test_patched_managementFeeStillAccrues` (functionality) | PASS: a deposit at setup is billed the full 31 days (84931528320000000000); a top-up does not move the clock; an empty fund pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed fund. "Go to the fix" stops in `deposit` where the first deposit sets
+the management fee clock.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,12 @@
+--- a/test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol
++++ b/test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol
+@@ -71,7 +71,8 @@
+ 
+     function initiateRollover(address loan, address priorLoan) external onlyPoolController {
+         uint256 assetsFromPriorToNextLoan;
+-        (assetsFromPriorToNextLoan) = calculateRollover(priorLoan); // @> VULN: priorLoan is not required to be the active loan
++        require(priorLoan == activeLoan, "Pool: invalid loan"); // FIX: only the pool's active loan can be rolled over
++        (assetsFromPriorToNextLoan) = calculateRollover(priorLoan);
+ 
+         liquidity.transfer(loan, assetsFromPriorToNextLoan);
+         assetsMoved = assetsFromPriorToNextLoan;

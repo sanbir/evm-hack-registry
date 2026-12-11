@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the vault's swap helper internal",
+  "summary": "`_swap(tokenForSwap, aggregatorData)` is declared `internal` instead of `public`. It is still used by deposit, redeem and reward claims, but it is no longer an external entry point, so nobody can make the vault approve its whole token balance to 1inch and forward their own calldata.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs entry only names the class (public internal function), the protocol's public contract repos (zapPilot/contract, david30907d/all-weather-scaffold) stop in December 2023, before the incident, and BscScan is not reachable with the free API key. The fix is item 1 of the write-up's Remediation: restore the visibility the leading underscore and every call site imply. One keyword on one line; no storage, constructor or other interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1eabb7b90fac3b4143c551a02b41e741f7457efa",
+      "chainId": 56,
+      "contractName": "StableCoinVault",
+      "files": [
+        "contracts/BasePortfolioV2.sol"
+      ]
+    }
+  ],
+  "test": "test/ALP_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the vault no longer exposes _swap(), so it keeps all 8,693.19 ALP and the attacker gets 0 USDT"
+  },
+  "fix": {
+    "contract": "0x1eabb7b90fac3b4143c551a02b41e741f7457efa",
+    "file": "contracts/StableCoinVault.sol",
+    "line": 8,
+    "title": "Fix: the vault has no external _swap() any more",
+    "text": "The proxy delegatecalls the attacker's `_swap(address,bytes)` call into the patched implementation. Because `_swap` is now `internal`, the function dispatcher of `StableCoinVault` finds no matching selector (and there is no fallback, only `receive()`), so it reverts with empty data. No approval to 1inch is granted and no calldata is forwarded; the whole transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: read the vault's full ALP balance",
+      "text": "run() reads the vault's ALP balance, 8,693.19 ALP, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The 1inch order aimed at the attacker is built as before",
+      "text": "The unoswapTo() calldata still names the attack contract as recipient and the vault's whole ALP balance as the amount. The fix does not depend on what this calldata contains."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Call the vault's _swap() directly",
+      "text": "The attack contract calls `_swap(ALP, calldata)` on the vault proxy, which forwards it to the implementation with delegatecall, as before."
+    },
+    {
+      "contract": "0x1eabb7b90fac3b4143c551a02b41e741f7457efa",
+      "file": "contracts/StableCoinVault.sol",
+      "line": 8,
+      "title": "Fix: no such function, the call reverts",
+      "text": "With `_swap` internal, the implementation's dispatcher has no entry for this selector and reverts with empty data, before any approval or aggregator call. The vault keeps all its ALP, there is nothing to redeem, and the attacker ends with 0 USDT."
+    }
+  ]
+}

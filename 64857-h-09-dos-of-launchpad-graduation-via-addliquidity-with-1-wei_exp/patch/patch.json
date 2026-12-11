@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bypass the router quote when the pair has an empty or one-sided reserve",
+  "summary": "`_graduate` now calls the router path (`addLiquidity` → `UniswapV2Library.quote`) only when both pair reserves are non-zero; with an empty or one-sided pair it seeds the pair directly (in GTE: transfer the tokens and call `pair.mint()`), as the H-09 recommendation asks. A 1-wei donation plus `sync()` can no longer make graduation revert.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena 2025-08 GTE H-09 recommends checking pair.getReserves() and, if either reserve is 0, bypassing the router and minting LP with pair.mint(). The published report lists no sponsor fix commit for this finding and the findings repo is not public, so the recommendation is used. The PoC's Launchpad models the router path only by its quote() call (no tokens move), so the patched model guards that call with the recommended condition; the direct-mint branch has no token movement to model either. Interface and storage layout are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64857-h-09-dos-of-launchpad-graduation-via-addliquidity-with-1-wei.sol",
+      "patched": "patch/src/test/64857-h-09-dos-of-launchpad-graduation-via-addliquidity-with-1-wei.sol"
+    }
+  ],
+  "test": "test/64857-h-09-dos-of-launchpad-graduation-via-addliquidity-with-1-wei_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: graduation should DOS",
+    "label": "Reverts with harm not demonstrated: graduation completes on the (0, 1 wei) pair, so there is no DOS to show"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 91,
+    "title": "Fix: one-sided reserves skip the router quote",
+    "text": "_graduate reads the pair's reserves as before: the launch-token side is 0 and the quote side holds the attacker's 1 wei. The patched line calls UniswapV2Library.quote() only when both reserves are greater than zero, so the INSUFFICIENT_LIQUIDITY require is never reached. Graduation takes the direct path instead (in GTE: transfer both amounts to the pair and call pair.mint(), whose first mint ignores the donated dust)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: donate 1 wei of quote to the empty pair",
+      "text": "run() starts exactly as before: the attacker sends 1 wei of the quote token to the pair before graduation."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "sync() makes the reserves one-sided",
+      "text": "pair.sync() records the balances as reserves: 0 of the launch token, 1 wei of quote. This step is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Graduation is triggered",
+      "text": "launchpad.graduate() runs _graduate with 1,000,000e18 launch tokens and 1,000,000e18 quote to lock, the same call that reverted on the vulnerable code."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 91,
+      "title": "Fix: the router quote is bypassed",
+      "text": "reserveA is 0, so the condition reserveA > 0 && reserveB > 0 is false and quote() is not called. The INSUFFICIENT_LIQUIDITY require that DOSed graduation never runs."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 92,
+      "title": "Graduation completes",
+      "text": "graduated is set to true: the token graduates despite the attacker's donation and sync()."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "No DOS: the attack's own check fails",
+      "text": "graduate() returned normally, so dosed is false and require(dosed) reverts with \"harm not demonstrated: graduation should DOS\". The attack achieved nothing."
+    }
+  ]
+}

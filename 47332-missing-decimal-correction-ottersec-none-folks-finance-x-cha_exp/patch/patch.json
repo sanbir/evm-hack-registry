@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide token values by 10**decimals and compare the borrow in USD",
+  "summary": "`valueOf` now returns `amount * PRICE * 1e18 / 10**decimals`, a USD value with 18 decimals, and `borrow` checks `valueOf(usdc, amount)` against the capacity instead of the raw USDC amount. 1 DAI is worth $1.00, the cap is $0.40, and a 4e17-unit USDC borrow ($4e11) fails the `cap` check.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/xchain-contracts/blob/main/contracts/hub/libraries/MathUtils.sol",
+    "note": "OtterSec (May 2024) reports the issue fixed in 333bcf7; that commit is not in the public repository, but the shipped code prices every collateral and borrow balance with MathUtils.calcAssetDollarValue = amount.mulDiv(price, 10 ** decimals), with per-pool decimals kept by OracleManager. The patch applies the same rule to this PoC's Pool: valueOf divides by the token's decimals, and borrow values the requested USDC the same way before comparing it to the capacity. With decimals <= 18 the scaling is exact; Folks additionally rounds the borrow side up."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47332-missing-decimal-correction-ottersec-none-folks-finance-x-cha.sol",
+      "patched": "patch/src/test/47332-missing-decimal-correction-ottersec-none-folks-finance-x-cha.sol"
+    }
+  ],
+  "test": "test/47332-missing-decimal-correction-ottersec-none-folks-finance-x-cha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap",
+    "label": "Reverts with cap: the 4e17-unit USDC borrow is worth $4e11 against a $0.40 cap; the pool keeps all 4e17 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 77,
+    "title": "Fix: the borrow is valued in USD before the cap check",
+    "text": "borrow now compares valueOf(usdc, amount) with the capacity. 4e17 atomic USDC is 4e11 USDC, worth 4e29 in 18-decimal USD; the capacity for 1 DAI is 4e17, i.e. $0.40. The check fails with cap and the whole run is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: lenders have 4e11 USDC in the pool",
+      "text": "run() starts as before. The pool holds 4e17 atomic USDC of lender cash."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Deposit 1 DAI as collateral",
+      "text": "1e18 atomic units, as before. Its notional value is 1 USD."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Borrow capacity is read",
+      "text": "borrowCapacity takes 40% of the collateral's value, now computed by the fixed valueOf."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: 1 DAI is valued at $1.00",
+      "text": "valueOf divides by 10**18 for DAI and returns 1e18, i.e. $1.00 with 18 decimals. 40% of it is 4e17: the same number the exploit expects, but it now means $0.40, not 4e17 atomic USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Borrow 4e17 atomic USDC",
+      "text": "The exploit asks for its cap as a raw USDC amount, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "Fix: the borrow is worth $4e11, the cap is $0.40",
+      "text": "valueOf(usdc, 4e17) divides by 10**6 and returns 4e29. That exceeds 4e17, so borrow reverts with cap. Nothing leaves the pool and the DAI deposit is rolled back."
+    }
+  ]
+}

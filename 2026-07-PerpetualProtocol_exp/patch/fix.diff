@@ -1,0 +1,42 @@
+--- a/contracts/OrderBook.sol
++++ b/contracts/OrderBook.sol
+@@ -234,6 +234,8 @@
+         address baseToken,
+         Funding.Growth memory fundingGrowthGlobal
+     ) external override returns (int256 liquidityCoefficientInFundingPayment) {
++        _requireOnlyExchange();
++
+         bytes32[] memory orderIds = _openOrderIdsMap[trader][baseToken];
+         mapping(int24 => Tick.GrowthInfo) storage tickMap = _growthOutsideTickMap[baseToken];
+         address pool = IMarketRegistry(_marketRegistry).getPool(baseToken);
+@@ -790,4 +792,9 @@
+ 
+         return (pendingFee, feeGrowthInsideX128);
+     }
++
++    function _requireOnlyExchange() internal view {
++        // OB_OEX: Only exchange
++        require(_msgSender() == _exchange, "OB_OEX");
++    }
+ }
+--- a/contracts/OrderBook.sol
++++ b/contracts/OrderBook.sol
+@@ -234,6 +234,8 @@
+         address baseToken,
+         Funding.Growth memory fundingGrowthGlobal
+     ) external override returns (int256 liquidityCoefficientInFundingPayment) {
++        _requireOnlyExchange();
++
+         bytes32[] memory orderIds = _openOrderIdsMap[trader][baseToken];
+         mapping(int24 => Tick.GrowthInfo) storage tickMap = _growthOutsideTickMap[baseToken];
+         address pool = IMarketRegistry(_marketRegistry).getPool(baseToken);
+@@ -790,4 +792,9 @@
+ 
+         return (pendingFee, feeGrowthInsideX128);
+     }
++
++    function _requireOnlyExchange() internal view {
++        // OB_OEX: Only exchange
++        require(_msgSender() == _exchange, "OB_OEX");
++    }
+ }

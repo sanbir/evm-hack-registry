@@ -380,6 +380,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reset `removePoolAmount` after the pool burn so it fires only once.** `autoBurnLiquidityPairTokens()`
+now sets `removePoolAmount = 0` right after burning it out of the pair. The penalty for an early LP
+removal is still burned, but once, instead of again on every later sell. This is remediation item 2
+above and nothing more: one added line, no storage layout change, no interface change.
+
+```diff
+     function autoBurnLiquidityPairTokens() internal returns (bool) {
+         if (removePoolAmount > 0) {
+             _basicTransfer(_uniswapV2Pair, address(0xdead), removePoolAmount);
++            removePoolAmount = 0;
+         }
+         //sync price since this is not in a swap transaction!
+         IUniswapV2Pair pair = IUniswapV2Pair(_uniswapV2Pair);
+```
+
+**Why it stops the exploit.** The drain needs the same 847.55 XSIJ to be burned out of the pair 251
+times. With the fix, the first `transfer(pair, 1)` burns the pending 847.55 XSIJ once and zeroes the
+accumulator; every later dust sell finds `removePoolAmount == 0` and burns nothing. The pair's XSIJ
+balance stays around 212,000, far above the attacker's loop exit of 1,800, so the loop never reaches
+the dump: the transaction runs out of gas (60M gas, the Playground's limit) and the whole flash loan
+reverts. The pool keeps its 61,782.43 USDT and its 522,488.63 XSIJ; the attacker ends with 0 USDT.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `GGGTOKEN` was found: the only
+public account is the CertiK alert cited below, and a web search for XSIJ / GGGTOKEN turned up no
+protocol response. The patch is derived from the root cause: the accumulator is consumed when it is
+used. Burning from the pool at all (remediation item 1) is a design choice of the token, and the
+dust-sell trigger (item 3) only matters because the burn repeats; with the accumulator consumed,
+each early LP removal can move the pool by at most the penalty it recorded.
+
+**Verified with Foundry.** The patched source ([patch/src/GGGTOKEN.sol](patch/src/GGGTOKEN.sol))
+is compiled with the on-chain contract's exact compiler settings (it reproduces the deployed
+bytecode before patching) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x31bfa137c76561ef848c2af9ca301b60451caac0.hex)).
+[test/XSIJ_patch.sol](test/XSIJ_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-XSIJ_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_dustSellsDrainPool` (control, original code) | PASS: attacker profit 51,722.57 USDT; pair USDT reserve 61,782.43 → 116.88 |
+| `test_patched_exploitBlocked` (same attack, patched code, 60M gas) | PASS: the attack reverts; attacker 0 USDT; both reserves unchanged (61,782.43 USDT, 522,488.63 XSIJ) |
+| `test_patched_dustSellsBurnOnlyOnce` (penalty still applied, once) | PASS: the first dust sell burns 847.55 XSIJ and zeroes `removePoolAmount`; 20 more dust sells burn nothing |
+| `test_patched_buyAndSellStillWork` (trading still works) | PASS: a 1,000 USDT buy gets 7,886.65 XSIJ; selling half returns 453.71 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the reset after the first burn; the
+walkthrough then shows the next dust sell skipping the burn. The patched run is long (~1,700 dust
+transfers before it runs out of gas).
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

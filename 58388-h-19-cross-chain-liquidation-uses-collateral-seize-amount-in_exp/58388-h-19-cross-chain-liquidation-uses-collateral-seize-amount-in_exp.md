@@ -70,6 +70,57 @@ flowchart TD
 
 Lenders' books drop by 50 more than the cash the liquidation brought in. The borrower owes 50 instead of 100. The liquidator's 135 collateral is the normal 10 percent protocol share taken out of a 150 seize, not the accounting gap. Repeat the liquidation and the gap scales with the difference between seize and repay.
 
+## Fix
+
+**Send the repay amount, not the seize amount, in the liquidation success message.**
+`_handleLiquidationExecute` now passes `repayAmount` to the `LIQUIDATION_SUCCESS` message instead
+of `amount`, which on the collateral leg is the seize. That is the only change: the execute message,
+the protocol seize share, the liquidator's collateral, the storage layout and the interface are as
+before.
+
+```diff
+         uint256 liquidatorShare = amount - protocolSeizeShare;
+         collateral.transfer(liquidator, liquidatorShare);
+         seizedForLiquidator = liquidatorShare;
+-        _send(amount, LIQUIDATION_SUCCESS, repayAmount); // @> VULN: success payload reuses the seize amount. FIX: send repayAmount.
++        _send(repayAmount, LIQUIDATION_SUCCESS, repayAmount); // FIX: the success payload carries the repay, not the seize
+     }
+```
+
+**Why it stops the exploit.** The harm is the debt chain booking the 150 seize as the repayment.
+With the fix the success message carries the 100 the router escrowed from the liquidator, so
+`repayCrossChainBorrowInternal` takes debt from 200 to 100 and `debtReducedBy` equals `cashIn`.
+The collateral leg still pays the liquidator 135 and keeps the 15 protocol share. The run's check
+that debt fell by the seize (`require(debtReducedBy == 150 ether)`) reverts with
+`reduced by seize`, and the whole liquidation is rolled back: the borrower still owes 200.
+
+**Provenance.** The Sherlock finding ([issue 836](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/836))
+recommends encoding the repay amount instead of `payload.amount` in the `LiquidationSuccess`
+message. The sponsor reports a fix in `tenfinance/Lend-V2` commit `8df0853`, but that repository
+is not public, so the shipped diff could not be checked. The recommendation's sample code uses
+`params.repayAmount`, which is not in scope in the real `_handleLiquidationExecute` (it only has
+the decoded payload). In this PoC the repay amount reaches the collateral leg as `repayAmount`,
+so the patch sends that.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol](patch/src/test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in.sol);
+[test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in_patch.sol](test/58388-h-19-cross-chain-liquidation-uses-collateral-seize-amount-in_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_debt_falls_by_the_seize_not_the_repay` (control, original code) | PASS: cash in 100, debt reduced by 150, debt left 50, gap 50 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reduced by seize`; debt stays 200. The same liquidation without the exploit's checks leaves debt at 100, gap 0 |
+| `test_patched_liquidationRepaysExactlyTheRepay` (functionality) | PASS: two 100 liquidations take debt 200 to 100 to 0, liquidator gets 135 collateral each time, router keeps the 15 share; a third reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the success message that now sends the
+100 repay.
+
 ## How to reproduce
 
 ```bash

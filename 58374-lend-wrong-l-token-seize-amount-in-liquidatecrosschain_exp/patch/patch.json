@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the seize with the Chain A collateral lToken that is actually seized",
+  "summary": "`_executeLiquidationCore` now resolves the Chain A collateral lToken (`crossChainLTokenMap(params.lTokenToSeize, params.srcEid)`) first and passes it to `liquidateCalculateSeizeTokens`, so `seizeTokens` uses Chain A's exchange rate. The borrower is seized 275e18 lCOL-A for the 100e18 repay, not 550e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/321",
+    "note": "Sherlock issue #321 (H-5) recommends computing the seize on Chain A, or using the Chain A lToken in the calculation instead of the Chain B one. The patch takes the second option. Sherlock links a sponsor fix commit (tenfinance/Lend-V2@8df0853), but that repository is not public (GitHub returns 404), so its change could not be checked. In this synthetic both chains share one EVM, so the Chain B router can read the Chain A lToken's rate directly; in the real cross-chain deployment the same calculation has to run in Chain A's liquidation handler, the recommendation's first option. Storage layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol",
+      "patched": "patch/src/test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain.sol"
+    }
+  ],
+  "test": "test/58374-lend-wrong-l-token-seize-amount-in-liquidatecrosschain_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "seize calc did not use Chain B rate",
+    "label": "Reverts with seize calc did not use Chain B rate: the seize is the correct 275e18, not 550e18, so no excess is taken from the borrower"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 325,
+    "title": "Fix: the seize is priced with the Chain A lToken",
+    "text": "liquidateCalculateSeizeTokens now gets destlToken, the Chain A collateral lToken (rate 0.4), instead of params.lTokenToSeize, its Chain B twin (rate 0.2). 100e18 repaid x 1.1 incentive / 0.4 = 275e18 lCOL-A, the amount the borrower owes."
+  },
+  "story": [
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 293,
+      "title": "Same liquidation as before",
+      "text": "The liquidator calls liquidateCrossChain with repayAmount 100e18 and the Chain B collateral lToken (lCOL-B) as lTokenToSeize, as in the vulnerable run."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 309,
+      "title": "Validation passes as before",
+      "text": "_validateAndPrepareLiquidation checks the liquidator is not the borrower and repayAmount > 0; both hold, so the liquidation reaches the seize calculation."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 325,
+      "title": "Fix: seize priced with Chain A's rate",
+      "text": "_executeLiquidationCore now maps lCOL-B to its Chain A twin lCOL-A first and prices the seize with it: liquidateCalculateSeizeTokens divides by lCOL-A's exchange rate 0.4, not lCOL-B's 0.2, so 110e18 / 0.4 = 275e18 lTokens."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 357,
+      "title": "Chain A seizes 275e18, then the run reverts",
+      "text": "The Chain A seize takes 275e18 lCOL-A from the borrower and credits the liquidator, the correct amount for the debt repaid. The exploit's check that 550e18 was seized then fails (seize calc did not use Chain B rate) and the whole run is rolled back."
+    }
+  ]
+}

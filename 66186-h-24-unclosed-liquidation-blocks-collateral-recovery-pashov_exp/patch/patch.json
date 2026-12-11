@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Enforce the grace deadline in closeLiquidation only while the position still owes debt",
+  "summary": "`closeLiquidation` now reverts `GracePeriodExpired` only when `rawDebtBalance > 0` and the deadline has passed. A borrower who repaid in time but closes late can clear `isUnderLiquidation` and withdraw the collateral; an unpaid position is still held to the deadline.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.md",
+    "note": "Pashov Audit Group, Regnum Aurum (May 2025), H-24 recommendation: check the debt before the grace-period expiry and skip the expiry check when the debt is 0. The report link in the finding (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) returns 404 and the file is not in that repo's history; the Regnum Aurum contracts repo is private, so no fix commit or fix log could be checked. The recommendation's diff uses `postionDebt` before it is declared (the debt is read later in the function); the patch reads `position.rawDebtBalance` directly in the condition, which is where this reduced pool stores the debt. One condition changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol",
+      "patched": "patch/src/test/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol"
+    }
+  ],
+  "test": "test/66186-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "closed",
+    "label": "Reverts with closed: the repaid position closes past the deadline, so the run's check that the close must fail reverts and no collateral is left stuck in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "title": "Fix: the deadline is checked only while debt is owed",
+    "text": "closeLiquidation now tests rawDebtBalance > 0 before the grace deadline. This position's debt is 0, so the condition is false even though block.timestamp is past 0 + 0, and GracePeriodExpired is not raised. The function goes on to the insured and debt checks and clears isUnderLiquidation."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Same run: 80 crvUSD is posted on an expired liquidation",
+      "text": "Debt is 0, the position is insured and isUnderLiquidation is true. liquidationStartTime is 0 and the grace length is 0, so the deadline is already behind this block, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 109,
+      "title": "Borrower calls closeLiquidation",
+      "text": "The borrower repaid but comes back after the deadline. On the original code this call reverted GracePeriodExpired."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "Fix: debt is 0, so the deadline does not apply",
+      "text": "rawDebtBalance > 0 is false, so the whole condition is false and the revert is skipped. A position that still owed debt would revert here exactly as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "The liquidation flag is cleared",
+      "text": "The insured check and the DebtNotZero check pass, and isUnderLiquidation is set to false. withdrawAsset would now release the 80 crvUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The run's 'close must fail' check reverts",
+      "text": "run() requires closeLiquidation to revert. It succeeded, so revert(\"closed\") fires and the whole run is rolled back: the pool holds 0 crvUSD and no position is left stuck under liquidation."
+    }
+  ]
+}

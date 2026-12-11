@@ -163,6 +163,101 @@ changes behind. Consumers should prefer `isValidERC6492SignatureNow` (which
 reverts side effects) and never validate authorization with the AllowSideEffects
 variant against untrusted signature bytes.
 
+## Fix
+
+**Hand the ERC-6492 factory call to Solady's verifier instead of making it from the caller.**
+This is the fix Solady shipped in [PR-1221](https://github.com/Vectorized/solady/pull/1221),
+applied verbatim to the PoC's copy of `isValidERC6492SignatureNowAllowSideEffects` (plus the
+PR's new doc comment). The library no longer runs `call(factory, factoryCalldata)` itself. If
+the signer already has code, it checks the inner signature first and accepts it if valid. In
+every other case it sends `(signer, hash, signature)` to the non-reverting verifier at
+`0x0000bc370E4DC924F427d84e2f4B9Ec81626ba7E`, which makes the factory call from its own
+address and returns data only if the signature is valid. `SimpleVault`, its storage and its
+interface are unchanged.
+
+```diff
+                 if iszero(eq(mload(add(signature, n)), mul(0x6492, div(not(isValid), 0xffff)))) {
+                     if iszero(noCode) { isValid := callIsValidSignature(signer, hash, signature) }
+                     break
+                 }
+-                let o := add(signature, 0x20) // Signature bytes.
+-                let d := add(o, mload(add(o, 0x20))) // Factory calldata.
+-                if noCode {
+-                    if iszero(call(gas(), mload(o), 0, add(d, 0x20), mload(d), codesize(), 0x00)) {
+-                        break
+-                    }
++                if iszero(noCode) {
++                    let o := add(signature, 0x20) // Signature bytes.
++                    isValid := callIsValidSignature(signer, hash, add(o, mload(add(o, 0x40))))
++                    if isValid { break }
+                 }
+-                let s := add(o, mload(add(o, 0x40))) // Inner signature.
+-                isValid := callIsValidSignature(signer, hash, s)
+-                if iszero(isValid) {
+-                    if call(gas(), mload(o), 0, add(d, 0x20), mload(d), codesize(), 0x00) {
+-                        noCode := iszero(extcodesize(signer))
+-                        if iszero(noCode) { isValid := callIsValidSignature(signer, hash, s) }
+-                    }
+-                }
++                let m := mload(0x40)
++                mstore(m, signer)
++                mstore(add(m, 0x20), hash)
++                pop(
++                    call(
++                        gas(), // Remaining gas.
++                        0x0000bc370E4DC924F427d84e2f4B9Ec81626ba7E, // Non-reverting verifier.
++                        0, // Send zero ETH.
++                        m, // Start of memory.
++                        add(returndatasize(), 0x40), // Length of calldata in memory.
++                        staticcall(gas(), 4, add(signature, 0x20), n, add(m, 0x40), n), // 1.
++                        0x00 // Length of returndata to write.
++                    )
++                )
++                isValid := returndatasize()
+                 break
+```
+
+**Why it stops the exploit.** The attack needs the vault itself to run
+`backing.transfer(drainer, 1000e18)` after the drainer's first ERC-1271 check fails. With the
+fix the vault never makes that call: the payload goes to the verifier, so any "factory call"
+comes from the verifier's address, which holds no BACKING. The transfer fails there, the
+drainer's re-check still fails, the verifier returns no data, and `transferWithSig` reverts
+with `invalid sig`. The drainer receives 0 BACKING and the vault keeps the deposit. In the
+Playground's local chain there is no code at the verifier address, so the call returns no data
+and the result is the same revert.
+
+**Provenance.** Solady PR-1221 (merged 2024-12-16, "Minimal ERC6492 non-reverting verifier"),
+which Spearbit verified for this finding; it follows the finding's recommendation to route the
+arbitrary call through a separate verifier contract. Correction to the Remediation section
+above: PR-1221 does not use a reverting verifier or roll back side effects. The new verifier is
+non-reverting, so a factory call's side effects stay, but they happen in the verifier's context
+instead of the caller's. That is what makes the AllowSideEffects variant safe for contracts
+that hold funds or permissions.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary.sol](patch/src/test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary.sol);
+[test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary_patch.sol](test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary_patch.sol)
+runs the same `Exploit` against it. It deploys the real verifier the way Solady's own test does
+(same initcode and salt through Nick's CREATE2 factory) and checks it lands on
+`0x0000bc37…ba7E`.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sideEffect` (control, original code) | PASS: drainer holds 1,000e18 BACKING, vault holds 0 |
+| `test_patched_exploitBlocked` (same attack, patched code, verifier deployed) | PASS: `run()` reverts with `invalid sig`; drainer 0 BACKING, verifier 0, nonce not consumed |
+| `test_patched_fundedVaultKeepsDeposit` (depositor funds first, attacker sends the payload) | PASS: reverts with `invalid sig`; vault keeps 1,000e18 BACKING |
+| `test_patched_exploitBlockedWithoutVerifier` (no verifier, as in the Playground) | PASS: same revert, drainer 0 BACKING |
+| `test_patched_counterfactualAccountSignatureWorks` (functionality) | PASS: verifier deploys an undeployed smart account through its factory; 150e18 shares move to bob |
+| `test_patched_deployedAccountAndEoaSignaturesWork` (functionality) | PASS: plain ERC-1271, 6492-wrapped and EOA signatures transfer 100 + 50 + 70 shares; a wrong key is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed library. "Go to the fix" stops on the call that now goes to the
+verifier instead of the backing token.
+
 ## How to reproduce
 
 ```bash

@@ -119,6 +119,80 @@ Use one unit in both contracts. The fix described in the report stores 1% as 100
 
 The stored percentage and the divisor have to move together. Changing only the constant, or only the divisor, pays a different wrong amount.
 
+## Fix
+
+**Use basis points for royalty percentages in both the bridge and the wrapper.** The bridge's 1%
+default becomes `100` instead of `0.001 ether` (in the undefined-royalty branch and in the `catch`
+branch), and `WERC721.royaltyInfo` divides by `10_000` instead of `1 ether`. Nothing else changes:
+the storage layout, the `RoyaltyData` struct and both interfaces are as before. This is the fix
+Sweep n' Flip shipped in `snf-bridge-contracts-v1` PR 11, as Cantina's fix review describes it
+([report](https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf), finding 3.2.2).
+
+```diff
+ contract Bridge {
+     function _getRoyaltyPercentage(address nftContract) public view returns (uint256) {
+         try IERC2981(nftContract).royaltyInfo(0, 10000) returns (address, uint256 royaltyAmount) {
+-            return royaltyAmount > 0 ? royaltyAmount : 0.001 ether; // 1% if undefined
++            return royaltyAmount > 0 ? royaltyAmount : 100; // 1% if undefined (FIX: basis points, 100 = 1%)
+         } catch {
+-            return 0.001 ether; // 1% default
++            return 100; // 1% default (FIX: basis points)
+         }
+     }
+ }
+ 
+ contract WERC721 is IRoyalty {
+     // ...
+     function royaltyInfo(uint256 tokenId_, uint256 salePrice_) public view returns (address receiver, uint256 royaltyAmount) {
+         tokenId_;
+         uint256 percentage = s_royaltyInfo.originalPercentage + s_royaltyInfo.wrapperPercentage;
+-        // @> VULN: / 1 ether treats the bridge's 1% (0.001 ether) as 0.1%
+-        royaltyAmount = salePrice_ * percentage / 1 ether;
++        // FIX: percentages are basis points, the unit the bridge writes (100 = 1%)
++        royaltyAmount = salePrice_ * percentage / 10_000;
+         // FIX: store 1% as 100 and return salePrice_ * percentage / 10_000
+         receiver = s_royaltyInfo.receiver;
+     }
+```
+
+**Why it stops the exploit.** The harm comes from one percentage word read in two units: the bridge
+writes `0.001 ether` as 1% and the wrapper divides it by `1 ether`, so a 1 ETH sale pays 0.001 ETH.
+With the fix the bridge's 1% is `100`, and `100 / 10_000` is 1%. The PoC's run checks that the
+bridge returned the mismatched `0.001 ether` unit (`require(onePercent == 0.001 ether)`). It now gets
+`100`, so it reverts with `bridge 1% unit` and the whole run is rolled back: no sale at 0.1%, the
+receiver and seller hold 0, and the 1 ETH returns to the caller. The same steps carried out on the
+patched contracts (bridge default, `setRoyalty`, a 1 ETH `buy`) pay the receiver 0.01 ETH and the
+seller 0.99 ETH.
+
+**Provenance.** Cantina's recommendation was to align the percentage representations of the two
+contracts. Sweep n' Flip fixed it in `snf-bridge-contracts-v1` PR 11, and Cantina verified that
+"the constant for 1% is now updated to be 100" and that `royaltyInfo` calculates as expected. That
+repository is not public, so the patch applies the fix as the report describes it; the `10_000`
+divisor is the one that makes `100` equal 1%. Basis points are also the unit the bridge's other
+branch already produces: `royaltyInfo(0, 10000)` of a collection with a 5% royalty returns 500. The
+Remediation section above shows `uint256 percentage = 100;` inside `royaltyInfo`. That is the
+shape of the PoC's control contract, not the shipped fix: hardcoding the percentage would ignore the
+collection's own royalty and the wrapper fee. The shipped fix keeps the stored percentages and
+changes the bridge's constant and the divisor.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio.sol](patch/src/test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio.sol);
+[test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio_patch.sol](test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_sale_pays_wrong_royalty` (control, original code) | PASS: paid 0.001 ETH, fair 0.01 ETH; receiver 0.001 ETH, seller 0.999 ETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bridge 1% unit`; receiver and seller hold 0. The same steps by hand: bridge 1% is 100, a 1 ETH sale pays the receiver 0.01 ETH and the seller 0.99 ETH |
+| `test_patched_royaltyPercentagesAreBasisPoints` (functionality) | PASS: a 5% collection reads as 500, the `catch` default is 100; 5% + 1% wrapper fee on 2 ETH is 0.12 ETH; the wrapper pays the collection's own 5% (0.15 ETH on 3 ETH); a 2 ETH sale pays the creator 0.1 ETH and the seller 1.9 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contracts. "Go to the fix" stops on the bridge's 1% default, now `100`.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio.md

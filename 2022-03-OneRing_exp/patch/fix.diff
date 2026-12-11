@@ -1,0 +1,93 @@
+--- a/SpookyFantomMaiUsdcStrategy.sol
++++ b/SpookyFantomMaiUsdcStrategy.sol
+@@ -450,9 +450,25 @@ contract MasterChefBaseStrategy is OwnableUpgradeable {
+             uint256 _token1Unit = uint256(10) **
+                 uint256(ERC20(_token1).decimals());
+ 
+-            _amount =
+-                _amount0.mul(_vaultUnit).div(_token0Unit) +
+-                _amount1.mul(_vaultUnit).div(_token1Unit);
++            // fair LP value at $1 per token: 2 * sqrt(x * y), not x + y (a swap cannot lower x * y)
++            _amount = _sqrt(
++                _amount0.mul(_vaultUnit).div(_token0Unit).mul(
++                    _amount1.mul(_vaultUnit).div(_token1Unit)
++                )
++            ).mul(2);
++        }
++    }
++
++    function _sqrt(uint256 y) internal pure returns (uint256 z) {
++        if (y > 3) {
++            z = y;
++            uint256 x = y / 2 + 1;
++            while (x < z) {
++                z = x;
++                x = (y / x + x) / 2;
++            }
++        } else if (y != 0) {
++            z = 1;
+         }
+     }
+ 
+--- a/SpiritFantomFraxUsdcStrategy.sol
++++ b/SpiritFantomFraxUsdcStrategy.sol
+@@ -457,9 +457,25 @@ contract MasterChefBaseStrategy is OwnableUpgradeable {
+             uint256 _token1Unit = uint256(10) **
+                 uint256(ERC20(_token1).decimals());
+ 
+-            _amount =
+-                _amount0.mul(_vaultUnit).div(_token0Unit) +
+-                _amount1.mul(_vaultUnit).div(_token1Unit);
++            // fair LP value at $1 per token: 2 * sqrt(x * y), not x + y (a swap cannot lower x * y)
++            _amount = _sqrt(
++                _amount0.mul(_vaultUnit).div(_token0Unit).mul(
++                    _amount1.mul(_vaultUnit).div(_token1Unit)
++                )
++            ).mul(2);
++        }
++    }
++
++    function _sqrt(uint256 y) internal pure returns (uint256 z) {
++        if (y > 3) {
++            z = y;
++            uint256 x = y / 2 + 1;
++            while (x < z) {
++                z = x;
++                x = (y / x + x) / 2;
++            }
++        } else if (y != 0) {
++            z = 1;
+         }
+     }
+ 
+--- a/SpiritFantomMimUsdcStrategy.sol
++++ b/SpiritFantomMimUsdcStrategy.sol
+@@ -457,9 +457,25 @@ contract MasterChefBaseStrategy is OwnableUpgradeable {
+             uint256 _token1Unit = uint256(10) **
+                 uint256(ERC20(_token1).decimals());
+ 
+-            _amount =
+-                _amount0.mul(_vaultUnit).div(_token0Unit) +
+-                _amount1.mul(_vaultUnit).div(_token1Unit);
++            // fair LP value at $1 per token: 2 * sqrt(x * y), not x + y (a swap cannot lower x * y)
++            _amount = _sqrt(
++                _amount0.mul(_vaultUnit).div(_token0Unit).mul(
++                    _amount1.mul(_vaultUnit).div(_token1Unit)
++                )
++            ).mul(2);
++        }
++    }
++
++    function _sqrt(uint256 y) internal pure returns (uint256 z) {
++        if (y > 3) {
++            z = y;
++            uint256 x = y / 2 + 1;
++            while (x < z) {
++                z = x;
++                x = (y / x + x) / 2;
++            }
++        } else if (y != 0) {
++            z = 1;
+         }
+     }
+ 

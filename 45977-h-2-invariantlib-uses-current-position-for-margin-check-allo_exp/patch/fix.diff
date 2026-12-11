@@ -1,0 +1,13 @@
+--- a/test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol
++++ b/test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol
+@@ -105,8 +105,8 @@
+             coll -= withdrawAmount;
+             require(dsu.transfer(msg.sender, withdrawAmount), "withdraw");
+         }
+-        require(margined(newSize, coll), "margin");
+-        // @> VULN: margin used the pending size, so the reduced position is stored and the settled size stays liquidatable
++        uint256 worst = p.latest > oldSize ? p.latest : oldSize; // FIX: worst case of settled, pending and new size
++        require(margined(newSize > worst ? newSize : worst, coll), "margin");
+         p.current = newSize;
+         p.collateral = coll;
+         p.pending = true;

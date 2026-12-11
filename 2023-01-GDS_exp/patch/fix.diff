@@ -1,0 +1,56 @@
+--- a/GDS.sol
++++ b/GDS.sol
+@@ -93,7 +93,7 @@
+     address public usdt = 0x55d398326f99059fF775485246999027B3197955;
+     address private otherReward;
+     address private _admin;
+-    
++    mapping(address => uint256) public stakedLp;
+ 
+     /**
+      * @dev Sets the values for {name} and {symbol}.
+@@ -414,7 +414,7 @@
+     }
+ 
+     function _settlementLpMining(address _from)internal {
+-        uint256 _lpTokenBalance = IERC20(gdsUsdtPair).balanceOf(_from);
++        uint256 _lpTokenBalance = stakedLp[_from];
+         uint256 _lpTokenTotalSupply = IERC20(gdsUsdtPair).totalSupply();
+         if(lastEpoch[_from] >0 && currentEpoch > lastEpoch[_from] && _lpTokenBalance>0){
+            uint256 _totalRewardAmount= 0;
+@@ -877,6 +877,35 @@
+         require(IDaoWallet(_wallet).withdraw(_contract,_to,_amount),"withdraw error");
+         return true;
+     }
++
++    // LP mining pays on LP staked in this contract, not on the pair balance read at
++    // settlement: staked LP cannot be flash-loaned in for one call, nor counted for
++    // several accounts at once.
++    function stakeLp(uint256 _amount) public virtual returns(bool){
++        _refreshEpoch();
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        require(IERC20(gdsUsdtPair).transferFrom(msg.sender,address(this),_amount),"stake error");
++        stakedLp[msg.sender] += _amount;
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        return true;
++    }
++
++    function unstakeLp(uint256 _amount) public virtual returns(bool){
++        _refreshEpoch();
++        if(isOpenLpMining){
++            _settlementLpMining(msg.sender);
++        }
++        stakedLp[msg.sender] -= _amount;
++        if(stakedLp[msg.sender] == 0){
++            lastEpoch[msg.sender] = 0;
++        }
++        require(IERC20(gdsUsdtPair).transfer(msg.sender,_amount),"unstake error");
++        return true;
++    }
+ }
+ 
+  interface IDaoWallet{

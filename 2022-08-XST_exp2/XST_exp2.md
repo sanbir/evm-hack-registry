@@ -370,6 +370,99 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Count only XST taken out of the pool's reserve as a buy.** A transfer out of a supported pool
+used to be a buy (expansion mint) whenever it was not an LP burn. Now `_getTxType()` also asks a
+new private helper, `_reserveDraw()`, how much of the transfer comes out of the pool's Uniswap
+reserve: if nothing does, the transfer is a plain one (`txType = 3`), and when it is a buy,
+`_implementBuy()` sizes the mint on the reserve-drawn amount only. The helper and a two-function
+`IUniswapV2Pair` interface are appended at the end of `XST2.sol`; nothing else changes (same storage
+layout, same external interface, no constructor change).
+
+```diff
+-            txType = _getTxType(sender, recipient, lpBurn);
++            txType = _getTxType(sender, recipient, lpBurn, amount);
+ ...
+     function _implementBuy(address sender, address recipient, uint256 amount, uint256 largeAmount, uint256 currentFactor) private {
+-        (uint256 stabilizerMint, uint256 treasuryMint, uint256 totalMint, uint256 incentive) = getMintValue(sender, amount);
++        (uint256 stabilizerMint, uint256 treasuryMint, uint256 totalMint, uint256 incentive) = getMintValue(sender, _reserveDraw(sender, amount));
+ ...
+-    function _getTxType(address sender, address recipient, bool lpBurn) private returns(uint256) {
++    function _getTxType(address sender, address recipient, bool lpBurn, uint256 amount) private returns(uint256) {
+         uint256 txType = 2;
+         if (isSupportedPool(sender)) {
+-            if (lpBurn) {
++            if (lpBurn || _reserveDraw(sender, amount) == 0) {
+                 txType = 3;
+             } else {
+                 txType = 1;
+ ...
++    // XST that a transfer out of a pool takes out of the pool's reserve. A swap pays the buyer
++    // out of the reserve; skim() only returns the surplus above it, which is not a purchase.
++    function _reserveDraw(address pool, uint256 amount) private view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2Pair(pool).getReserves();
++        uint256 reserve = IUniswapV2Pair(pool).token0() == address(this) ? reserve0 : reserve1;
++        uint256 balanceAfter = balanceOf(pool).sub(amount);
++        if (balanceAfter >= reserve) return 0;
++        uint256 drawn = reserve.sub(balanceAfter);
++        return drawn < amount ? drawn : amount;
++    }
++}
++
++interface IUniswapV2Pair {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** A real Uniswap swap pays the buyer out of the pool's reserve; `skim(to)`
+only sends `balance - reserve`, so after a skim the pool still holds its full reserve and
+`_reserveDraw()` returns 0. The 15 `skim(pair)` calls and the final `skim(attacker)` therefore mint
+nothing: `totalSupply`, the rebase factor and the pair's XST balance stay where they were, and the
+attacker only gets back the 93,822 XST it parked (minus the sell fees). The attacker's genuine buy of
+403,258 XST is still a buy and mints exactly as before, but when it dumps its 749,174 XST it gets
+77.39 WETH out, short of the 78.23 WETH it owes the flash-loan pair, so the repayment reverts and the
+whole transaction unwinds. The XST/WETH pool keeps its 38.99 WETH (vulnerable run: 27.13 WETH profit,
+pool left with 11.63 WETH, XST `totalSupply` 3.72M → 23.62M). Sizing the mint on the reserve-drawn
+amount also stops a swap that takes out a donated surplus plus a sliver of the reserve from being
+rewarded on the whole amount.
+
+**Provenance.** [BlockSec's incident analysis](https://twitter.com/BlockSecTeam/status/1557195012042936320)
+names the cause: XST treats any transfer whose sender is a supported pool as a purchase, and
+Uniswap's `skim()` also sends from the pool. XStable published no code fix (CertiK's August 2022
+report notes the contract was later self-destructed), so the code change is ours. It implements
+item 3 of the Remediation above (tell a `skim` apart from a buy by comparing the pool's balance with
+its cached reserve). A `sender != recipient` guard (item 2) alone would not be enough: a
+`skim(attacker)` would still be a minting "buy".
+
+**Verified with Foundry.** The patched source
+([patch/src/C/Crypto/Projects/xstable/contracts/XST2.sol](patch/src/C/Crypto/Projects/xstable/contracts/XST2.sol))
+compiles with the on-chain contract's exact settings (solc 0.6.12, optimizer 2000 runs, byzantium;
+the original source reproduces the deployed bytecode) and is etched over the `XStable2` logic
+contract that the XST proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xb276647e70cb3b81a1ca302cf8de280ff0ce5799.hex)).
+[test/XST_exp2_patch.sol](test/XST_exp2_patch.sol) runs the Playground's exploit contract
+(`XSTExploit2`) against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2022-08-XST_exp2 --match-path test/XST_exp2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimMintDrainsPool` (control, original code) | PASS: attacker profit 27.130181656842120567 WETH; pool WETH 38.99 → 11.63; XST `totalSupply` 3,717,566 → 23,618,645 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts (empty revert data from `WETH.transfer`); attacker profit 0; pool keeps 38.99 WETH and its XST; `totalSupply` unchanged |
+| `test_patched_skimMintsNothing` (functionality) | PASS: after a donation, 15 `skim(pair)` calls leave `totalSupply` and the pool balance unchanged; `skim(bob)` pays exactly the 7,435.2 XST surplus with no mint |
+| `test_patched_honestBuyUnchanged` (functionality) | PASS: a 1 WETH buy mints the same 609.81 XST and leaves the buyer (15,096.85 XST) and pool balances identical to the original code; selling it back returns 0.9796 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" jumps to the `_getTxType()` check during the
+first `skim(pair)`, where `_reserveDraw()` finds nothing taken out of the reserve and the transfer
+stays a plain one.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

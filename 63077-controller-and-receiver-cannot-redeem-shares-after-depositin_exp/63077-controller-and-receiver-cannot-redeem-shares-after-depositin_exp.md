@@ -62,3 +62,62 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **A depositor who sets receiver != controller can never redeem: shares mint to the receiver while the redeem cost-basis state is recorded unde**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Credit the deposit's cost-basis state to the share receiver.** `deposit` passes `receiver`
+instead of `msg.sender` as the controller to `strategy.handleOperation`, so the account that is
+minted the shares is also the one whose `accumulatorShares` / `accumulatorCostBasis` record the
+deposit. The caller only pays. Nothing else changes: the strategy, the storage layout and the
+interface are the same. This is the fix Superform shipped in v2-periphery commit
+[fadd7ac](https://github.com/superform-xyz/v2-periphery/commit/fadd7ac7fda1f2ffe92bde1e95f41b029cec6891).
+
+```diff
+         asset.transferFrom(msg.sender, address(this), assets);
+         shares = assets; // 1:1 price-per-share
+ 
+-        // ── VERBATIM audited call-site: cost-basis state credited to the
+-        //    controller (msg.sender), shares minted to `receiver`. ──────────────
+-        strategy.handleOperation(msg.sender, receiver, assets, shares, ISuperVaultStrategy.Operation.Deposit); // @> state keyed to controller(msg.sender), not the share receiver
++        // ── FIX (Superform fadd7ac): cost-basis state credited to the
++        //    `receiver`, the same account the shares are minted to. ───────────
++        strategy.handleOperation(receiver, receiver, assets, shares, ISuperVaultStrategy.Operation.Deposit); // FIX: state keyed to the share receiver
+         _mint(receiver, shares);
+     }
+```
+
+**Why it stops the exploit.** The lock comes from splitting one deposit across two accounts: the
+receiver gets the 100e6 shares but an empty strategy state (its redeem reverts
+`INSUFFICIENT_SHARES`), and the depositor gets the state but no shares (its redeem reverts
+`NoSharesToRedeem`). With the fix the 100e6 `accumulatorShares` and 100 USDC cost basis are
+recorded under the receiver, which holds the shares, so its redeem burns them and pays the
+100 USDC back; the vault is left holding 0. The depositor still cannot redeem, which is correct:
+it gave the shares away. In the PoC, `run()` requires the receiver's redeem to fail, so it now
+reverts with `receiver redeem unexpectedly succeeded` and no LOCKED-USDC is marked to the sink.
+
+**Provenance.** Spearbit's recommendation (MiloTruck): the controller only pays, and both the
+shares and the cost-basis state go to the receiver (`_handleDeposit(receiver, assets, shares)`).
+Superform implemented exactly that in commit fadd7ac, "fix(#10): attribute deposit accumulators
+to the minted receiver", changing `handleOperation(msg.sender, receiver, ...)` to
+`handleOperation(receiver, receiver, ...)` in both `deposit()` and `mint()`. This PoC's vault has
+no `mint()`, so the patch is that one-argument change in `deposit()`. It is the same change as the
+PoC's own `SuperVaultFixed` control contract, which is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol](patch/src/test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol);
+[test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin_patch.sol](test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_receiverDiffersFromController_lockedForever` (control, original code) | PASS: receiver holds 100e6 shares with empty state, controller holds the state; both redeems revert; 100 USDC locked, 100e6 LOCKED-USDC marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `receiver redeem unexpectedly succeeded`, nothing marked; replaying the same calls, the receiver holds shares and state, redeems 100 USDC and the vault holds 0 |
+| `test_patched_depositAndRedeemStillWork` (functionality) | PASS: own deposits and deposits for another account accumulate on the receiver; a half redeem leaves half the cost basis; all 180 USDC redeemed, vault empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the `handleOperation(receiver, receiver, ...)`
+call in `deposit`.

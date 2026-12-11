@@ -1,0 +1,45 @@
+--- a/contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol
++++ b/contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol
+@@ -109,10 +109,10 @@
+     }
+ 
+     function earnedByNonce(address account, uint256 nonce) public view returns (uint256) {
+-        uint256 amount = stakeNonceInfos[account][nonce].rewardsTokenAmount * 
++        uint256 amount = stakeNonceInfos[account][nonce].stakingTokenAmount * 
+             (block.timestamp - stakeNonceInfos[account][nonce].stakeTime) *
+              stakeNonceInfos[account][nonce].rewardRate / (100 * rewardDuration);
+-        return getTokenAmountForToken(address(rewardsToken), address(rewardsPaymentToken), amount);
++        return getTokenAmountForToken(address(stakingToken), address(rewardsPaymentToken), amount);
+     }
+ 
+     function earned(address account) public view override returns (uint256 totalEarned) {
+--- a/contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol
++++ b/contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol
+@@ -113,10 +113,10 @@
+     }
+ 
+ function earnedByNonce(address account, uint256 nonce) public view returns (uint256) {
+-        uint256 amount = stakeNonceInfos[account][nonce].rewardsTokenAmount * 
++        uint256 amount = stakeNonceInfos[account][nonce].stakingTokenAmount * 
+             (block.timestamp - stakeNonceInfos[account][nonce].stakeTime) *
+              stakeNonceInfos[account][nonce].rewardRate / (100 * rewardDuration);
+-        return getTokenAmountForToken(address(rewardsToken), address(rewardsPaymentToken), amount);
++        return getTokenAmountForToken(address(stakingToken), address(rewardsPaymentToken), amount);
+     }
+ 
+ 
+--- a/contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol
++++ b/contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol
+@@ -113,10 +113,10 @@
+     }
+ 
+ function earnedByNonce(address account, uint256 nonce) public view returns (uint256) {
+-        uint256 amount = stakeNonceInfos[account][nonce].rewardsTokenAmount * 
++        uint256 amount = stakeNonceInfos[account][nonce].stakingTokenAmount * 
+             (block.timestamp - stakeNonceInfos[account][nonce].stakeTime) *
+              stakeNonceInfos[account][nonce].rewardRate / (100 * rewardDuration);
+-        return getTokenAmountForToken(address(rewardsToken), address(rewardsPaymentToken), amount);
++        return getTokenAmountForToken(address(stakingToken), address(rewardsPaymentToken), amount);
+     }
+ 
+ 

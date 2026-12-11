@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Filter the source chain's cross-chain borrows by destEid, not srcEid",
+  "summary": "borrowWithInterest() now counts a crossChainBorrows record when `destEid == currentEid`, which is how the source chain stores it (`srcEid` is the other chain). The real 1,000-token debt is reported again, so the liquidator seizes it instead of skipping the account.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/299",
+    "note": "The main issue (#831) has no mitigation; its duplicate #299 recommends replacing `borrows[i].srcEid == currentEid` with `borrows[i].destEid == currentEid`. Sherlock records that the team fixed the issue in tenfinance/Lend-V2 commit 8df0853, but that repository is not public, so the shipped diff could not be checked. Only the borrows branch changes; the collaterals branch (a separate finding) is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock.sol",
+      "patched": "patch/src/test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock.sol"
+    }
+  ],
+  "test": "test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1000000000000000000000",
+    "label": "The liquidation fires: 1,000 DEBT is seized from the borrower, who keeps 0. The profit counter still reads 1,000 because the PoC seizes to the same sink address it uses for kept funds"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 103,
+    "title": "Fix: the record matches on destEid",
+    "text": "The record was stored on this chain with srcEid = ChainB and destEid = ChainA = currentEid. The patched filter checks destEid, so the condition is true and the 1,000-token borrow is added to the debt."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Same attack: a real cross-chain borrow is recorded",
+      "text": "run() stores the 1,000-token borrow exactly as before, with srcEid = ChainB and destEid = ChainA, the current chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The liquidator checks the account",
+      "text": "The underwater borrower holds the 1,000-token principal. tryLiquidate() asks LendStorage for the borrower's cross-chain debt."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "Load the borrower's cross-chain borrows",
+      "text": "borrowWithInterest() reads the one recorded borrow, unchanged by the patch."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Fix: the record matches on destEid",
+      "text": "The patched filter compares destEid (ChainA) with currentEid (ChainA). It matches, where the old srcEid check (ChainB) never did."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 104,
+      "title": "The debt is counted",
+      "text": "borrowedAmount grows by principle × borrowIndex / borrowIndex = 1,000 tokens. The liquidator sees a non-zero debt and seizes 1,000 from the borrower."
+    },
+    {
+      "contract": "exploit",
+      "line": 241,
+      "title": "Nothing left to keep",
+      "text": "The attacker's balance is now 0, so this transfer moves nothing. The 1,000 tokens at the sink arrived through the liquidation seizure (the PoC uses the sink as the seize address), not as kept funds."
+    }
+  ]
+}

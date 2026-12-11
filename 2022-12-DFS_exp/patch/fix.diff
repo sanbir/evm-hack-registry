@@ -1,0 +1,11 @@
+--- a/DFS.sol
++++ b/DFS.sol
+@@ -829,6 +829,8 @@
+                 _balance[from] = _balance[from].sub(amount).sub(fee);
+                 _balance[destroyAddress] = _balance[destroyAddress].add(fee);
+                 emit Transfer(from, destroyAddress, fee);
++            } else {
++                _balance[from] = _balance[from].sub(amount);
+             }
+         } else {
+             _balance[from] = _balance[from].sub(amount);

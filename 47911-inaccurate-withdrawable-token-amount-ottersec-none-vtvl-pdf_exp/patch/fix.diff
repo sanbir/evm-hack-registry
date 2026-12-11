@@ -1,0 +1,15 @@
+--- a/test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol
++++ b/test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol
+@@ -67,9 +67,9 @@
+ 
+     // BaseMilestone.withdrawAdmin — formula quoted by the report.
+     function withdrawAdmin() public onlyOwner returns (uint256 availableAmount) {
+-        // @> VULN: allocation * recipients.length ignores the real token balance, so surplus above that product stays locked
+-        availableAmount = allocation * recipients.length - numTokensReservedForVesting;
+-        // FIX: availableAmount = token.balanceOf(address(this)) - numTokensReservedForVesting
++        // FIX: withdrawable = the contract's real token balance minus the tokens reserved for vesting
++        availableAmount = token.balanceOf(address(this)) - numTokensReservedForVesting;
++        // was: allocation * recipients.length - numTokensReservedForVesting (surplus above that product stayed locked)
+         token.safeTransfer(msg.sender, availableAmount);
+         lastWithdrawn = availableAmount;
+         emit AdminWithdrawn(msg.sender, availableAmount);

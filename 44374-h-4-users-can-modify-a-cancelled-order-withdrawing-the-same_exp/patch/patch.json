@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to modify an order that is no longer pending",
+  "summary": "_modifyOrder() now requires the order id to still be in pendingOrderIds before it pays out or records anything. cancelOrder removes the id from that list, so a cancelled order can no longer be shrunk to collect its escrow a second time.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/99cc68e2d2597e10df3ff249514e5c7baff4fcc6",
+    "note": "Oku fixed Sherlock issue #542 in PR #1 (commit 99cc68e, \"pending order idx check for order modification\") with require(order.orderId == pendingOrderIds[pendingOrderIdx], \"order doesn't exist\"), where pendingOrderIdx is a new modifyOrder argument. The patch keeps that check and its revert message but finds the id by scanning pendingOrderIds (the loop _cancelOrder already uses) instead of taking the index from the caller, so modifyOrder's signature and the PoC's call stay unchanged. Only OracleLess is in this PoC; the same commit applies the check to Bracket and StopLimit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol",
+      "patched": "patch/src/test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same.sol"
+    }
+  ],
+  "test": "test/44374-h-4-users-can-modify-a-cancelled-order-withdrawing-the-same_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "order doesn't exist",
+    "label": "Reverts with \"order doesn't exist\": no second withdrawal, the honest depositor's 1e18 ORD stays in OracleLess"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 1850,
+    "occurrence": 3,
+    "title": "Fix: a cancelled order cannot be modified",
+    "text": "_modifyOrder() now starts with require(_isPending(orderId), \"order doesn't exist\") (the marked line just below). cancelOrder removed the id from pendingOrderIds a moment ago, so the check fails before any refund. The revert unwinds the whole run(), including the cancel, so the attacker ends with the 1e18 ORD it started with and the honest depositor's 1e18 ORD escrow is untouched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 2042,
+      "title": "Same attack: escrow 1e18 ORD, then cancel",
+      "text": "run() creates a 1e18 ORD order exactly as before (OracleLess now holds 2e18 ORD: the attacker's 1e18 and the honest depositor's 1e18) and calls cancelOrder on it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 1830,
+      "title": "Withdrawal #1: cancelOrder refunds the escrow (unchanged)",
+      "text": "_cancelOrder removes the id from pendingOrderIds and refunds order.amountIn. orders[id] is still not cleared; the fix does not need it to be, because modifyOrder now asks pendingOrderIds whether the order is live."
+    },
+    {
+      "contract": "exploit",
+      "line": 2047,
+      "title": "The attacker tries to shrink the cancelled order",
+      "text": "run() calls modifyOrder(id, ..., amountInDelta = 1e18 - 1, increasePosition = false), the call that paid out a second time on the vulnerable contract."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 1971,
+      "title": "_isPending scans pendingOrderIds",
+      "text": "The new helper loops over pendingOrderIds looking for the id. Only the honest depositor's order is left in it, so the loop ends without a match and returns false."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 1850,
+      "occurrence": 3,
+      "title": "Fix: the order is not pending, so modifyOrder reverts",
+      "text": "require(_isPending(orderId), \"order doesn't exist\") fails before the refund line is reached. The revert rolls back the whole run(): no second withdrawal, and OracleLess still holds the honest depositor's 1e18 ORD."
+    }
+  ]
+}

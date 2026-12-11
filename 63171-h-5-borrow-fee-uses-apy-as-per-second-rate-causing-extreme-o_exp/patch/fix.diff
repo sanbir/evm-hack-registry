@@ -1,0 +1,47 @@
+--- a/test/63171-h-5-borrow-fee-uses-apy-as-per-second-rate-causing-extreme-o.sol
++++ b/test/63171-h-5-borrow-fee-uses-apy-as-per-second-rate-causing-extreme-o.sol
+@@ -44,14 +44,14 @@
+     }
+ }
+ 
+-/// @dev Minimal rate curve: returns a fixed annual rate in Q64.64.
++/// @dev Minimal rate curve: a fixed annual rate, returned per second (SPR) in Q64.64.
+ /// PoC rate ~0.228 APY → maxRateX64-style value used here as annual.
+ contract RateConfig {
+     // ~0.228 * 2^64  (matches order of PoC takerRateX64 per-second before timeDiff)
+     uint256 public constant ANNUAL_RATE_X64 = 4216398645419327111;
+ 
+     function calculateRateX64(uint64 /*utilX64*/) external pure returns (uint256) {
+-        return ANNUAL_RATE_X64;
++        return ANNUAL_RATE_X64 / 365 days; // FIX: the curve returns a per-second rate (SPR = APR / 31_536_000)
+     }
+ }
+ 
+@@ -84,15 +84,15 @@
+         timestamp = block.timestamp > 0 ? block.timestamp - 1 : 0;
+     }
+ 
+-    /// @notice Inlined chargeTrueFeeRate — multiplies APY by seconds without / 365 days.
++    /// @notice Inlined chargeTrueFeeRate — multiplies the per-second rate by elapsed seconds.
+     function chargeTrueFeeRate() external returns (uint256 colXPaid) {
+         require(totalMLiq > 0, "no mLiq");
+         // Convert to 256 for next mult
+         uint256 timeDiff = uint128(block.timestamp) - timestamp; // Convert to 256 for next mult
+-        // FIX: takerRateX64 = FullMath.mulDiv(timeDiff, rateConfig.calculateRateX64(...), 365 days);
++        // calculateRateX64 now returns a per-second rate (SPR), so seconds * SPR is the accrued rate.
+         uint256 takerRateX64 = timeDiff * rateConfig.calculateRateX64(
+             uint64((totalTLiq << 64) / totalMLiq)
+-        ); // @> VULN: APY used as per-second rate — missing / 365 days; fees inflated ~31_536_000×
++        ); // FIX: rate is per-second now (see RateConfig), so timeDiff * rate is the correct accrual
+         lastTakerRateX64 = takerRateX64;
+ 
+         // fee = borrows * rate / 2^64  (ceil-style not needed for demo)
+@@ -106,7 +106,7 @@
+ 
+     /// @dev Intended fee if annualized correctly for the same timeDiff.
+     function correctFeeX(uint256 timeDiff) external view returns (uint256) {
+-        uint256 annual = rateConfig.calculateRateX64(0);
++        uint256 annual = rateConfig.ANNUAL_RATE_X64(); // the curve now returns SPR; read the annual rate itself
+         uint256 correctRate = (timeDiff * annual) / 365 days;
+         return (totalXBorrows * correctRate) >> 64;
+     }

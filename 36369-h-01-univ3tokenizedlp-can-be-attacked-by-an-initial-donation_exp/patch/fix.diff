@@ -1,0 +1,35 @@
+--- a/test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol
++++ b/test/36369-h-01-univ3tokenizedlp-can-be-attacked-by-an-initial-donation.sol
+@@ -43,6 +43,7 @@
+ 
+ contract Vault {
+     uint256 public constant PRECISION = 1e18;
++    uint256 public constant VIRTUAL_SHARES = 1e3; // FIX: virtual shares (decimals offset 3) for the share math
+     uint256 public oraclePrice = 1e18;
+     Weth public token0;
+     Weth public token1;
+@@ -59,11 +60,10 @@
+         uint256 pool0 = token0.balanceOf(address(this));
+         uint256 pool1 = token1.balanceOf(address(this));
+         shares = amount1;
+-        if (totalSupply != 0) {
+-            uint256 pool0PricedInToken1 = (pool0 * oraclePrice) / PRECISION;
+-            // @> VULN: share price has no virtual offset, so the donation rounds the next mint to 0
+-            shares = (shares * totalSupply) / (pool0PricedInToken1 + pool1);
+-        }
++        // FIX: no 1:1 branch for an empty vault; the offset below prices every deposit, the first one too
++        uint256 pool0PricedInToken1 = (pool0 * oraclePrice) / PRECISION;
++        // FIX: virtual shares and one virtual asset, so a donation cannot round the next mint to 0
++        shares = (shares * (totalSupply + VIRTUAL_SHARES)) / (pool0PricedInToken1 + pool1 + 1);
+         lastShares = shares;
+         balanceOf[receiver] += shares;
+         totalSupply += shares;
+@@ -71,7 +71,7 @@
+     }
+ 
+     function withdraw(uint256 shares, address receiver) external virtual returns (uint256 amount1) {
+-        amount1 = token1.balanceOf(address(this)) * shares / totalSupply;
++        amount1 = (token1.balanceOf(address(this)) + 1) * shares / (totalSupply + VIRTUAL_SHARES); // FIX: same offset on redeem
+         balanceOf[msg.sender] -= shares;
+         totalSupply -= shares;
+         token1.transfer(receiver, amount1);

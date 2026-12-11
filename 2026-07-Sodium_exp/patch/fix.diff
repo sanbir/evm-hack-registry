@@ -1,0 +1,41 @@
+--- a/contracts/Sodium.sol
++++ b/contracts/Sodium.sol
+@@ -169,6 +169,12 @@
+             bytes memory addressBytes = userOp.callData[16:36];
+             assembly {
+                 sessionKey := mload(add(addressBytes, 20))
++            }
++
++            // FIX: the Sodium network's proof for this session key is checked here, in
++            // validation, before EntryPoint can bill the wallet for the userOp.
++            if (!_hasValidAddSessionProof(userOp.callData)) {
++                return 1;
+             }
+ 
+             bool isSafe = _safeSession.owner == address(0);
+@@ -392,4 +398,25 @@
+             valid = false;
+         }
+     }
++
++    /// FIX: validation-time check of the session-add proof that validateAddSessionProof
++    /// only ran in execution. Returns false (no revert) so the account reports
++    /// SIG_VALIDATION_FAILED, as ERC-4337 expects for a bad authorization.
++    function _hasValidAddSessionProof(
++        bytes calldata _callData
++    ) private view returns (bool) {
++        // executeWithSodiumAuthSession(AddSession _addSession, bytes _authProof, Transaction[] _txs)
++        (AddSession memory addSession, bytes memory authProof) = abi.decode(
++            _callData[4:],
++            (AddSession, bytes)
++        );
++        bytes32 messageHash = _hashTypedData(
++            keccak256(abi.encode(_ADD_SESSION_TYPEHASH, addSession))
++        );
++        (bool ok, bytes memory result) = address(_readSodiumNetworkAuth())
++            .staticcall(
++                abi.encodeCall(ISodiumAuth.verifyProof, (messageHash, authProof))
++            );
++        return ok && result.length == 32 && abi.decode(result, (bool));
++    }
+ }

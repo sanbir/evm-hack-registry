@@ -294,6 +294,108 @@ BSC, isolating unbacked SAND from Ethereum reserves.
 
 ---
 
+## Fix
+
+**Never let approveAndCall or paidCall call the LayerZero endpoint as the OFT.** Both helpers now
+call a new `_isCallTargetAllowed(target)` hook before the low-level call. The hook allows every
+target by default, and `OFTSand` overrides it to reject its own `endpoint`. No storage, immutable,
+constructor or external-interface change: `approveAndCall` / `paidCall` keep working for ordinary
+spender contracts, and the first-parameter check is unchanged.
+
+In `ERC20BasicApproveExtension.sol` (`approveAndCall`, then `paidCall`, then the new hook):
+
+```diff
+     ) external payable returns (bytes memory) {
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
++        if (!_isCallTargetAllowed(target)) {
++            revert CallTargetNotAllowed();
++        }
+ 
+         _approveFor(_msgSender(), target, amount);
+ 
+ ...
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
++        if (!_isCallTargetAllowed(target)) {
++            revert CallTargetNotAllowed();
++        }
+ 
+         if (amount > 0) {
+             _addAllowanceIfNeeded(_msgSender(), target, amount);
+ ...
++
++    /// @notice Error for a call target that the token must never call as itself
++    error CallTargetNotAllowed();
++
++    /// @dev Whether approveAndCall / paidCall may call `target` with this contract as msg.sender.
++    /// Override to exclude contracts that authorize this token by msg.sender (e.g. a LayerZero endpoint).
++    function _isCallTargetAllowed(address /*target*/) internal view virtual returns (bool) {
++        return true;
++    }
+ }
+```
+
+In `OFTSand.sol` (end of the contract):
+
+```diff
+     }
++
++    /// @dev approveAndCall / paidCall must never call the LayerZero endpoint: the endpoint authorizes
++    /// this OApp by msg.sender (setDelegate, setConfig, send, ...), so a call from here acts as the OApp.
++    function _isCallTargetAllowed(address target) internal view override returns (bool) {
++        return target != address(endpoint);
++    }
+ }
+```
+
+**Why it stops the exploit.** The whole attack hangs on step 1: making the token itself call
+`EndpointV2.setDelegate(exploit)`, so that `delegates[OFTSand]` becomes the attacker. With the fix
+the first-parameter check still passes, but the target is the endpoint, so `approveAndCall`
+reverts with `CallTargetNotAllowed()` before any call is made. The delegate keeps its owner-set
+value, the attacker cannot `setConfig` the receive library to make itself the DVN, and no forged
+packet can be verified or delivered. In the patched run the attacker's SAND stays at 70,000,000
+and `totalSupply` stays at 893,654,146.470965 SAND (vulnerable run: +10,000,000 SAND).
+
+**Provenance.** Derived. The alert and this write-up name the cause; the incident response we
+know of was operational (bridging to and from Base and BSC disabled). No fix commit appears in
+the public `thesandboxgame/sandbox-smart-contracts` repo (the `packages/oft-sand` history ends in
+July 2024), and we found no fixed redeploy. The patch implements remediation item 2 above
+(block the endpoint as a call target) in its smallest form. Blocking the endpoint alone is enough
+for the LayerZero side: in LayerZero V2 every action that trusts `msg.sender` as the OApp
+(`setDelegate`, `setConfig`, send/receive library selection, `send`, `skip`/`clear`/`nilify`/`burn`,
+`sendCompose`) goes through the endpoint, and the message libraries accept config only from the
+endpoint. Removing `approveAndCall` / `paidCall` (item 1) would also work but drops a feature
+that ordinary integrations use.
+
+**Verified with Foundry.** The patched sources
+([ERC20BasicApproveExtension.sol](patch/src/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol),
+[OFTSand.sol](patch/src/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol)) compile with
+the on-chain contract's exact compiler settings (the unpatched source reproduces the on-chain
+bytecode), immutables carried over, and are etched over the live `OFTSand` at the fork block
+([patch/runtime/](patch/runtime/0xac531eb26ca1d21b85126de8fb87e80e09002dcf.hex)).
+[test/UnknownHack_patch.sol](test/UnknownHack_patch.sol) runs the unchanged `UnknownHackExploit`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-UnknownHack_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unbackedMint` (control, original code) | PASS: the exploit becomes the endpoint delegate and mints 10,000,000 unbacked SAND |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `CallTargetNotAllowed()`; delegate unchanged, attacker SAND stays 70,000,000, `totalSupply` unchanged |
+| `test_patched_paidCallToEndpointBlocked` (the other helper) | PASS: `paidCall(Endpoint, 0, setDelegate(eve))` reverts with `CallTargetNotAllowed()` |
+| `test_patched_approveAndCallStillWorks` (functionality) | PASS: `approveAndCall` and `paidCall` to an ordinary spender pull 100 and 50 SAND from the caller |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OFTSand`. "Go to the fix" stops on the new target check in
+`approveAndCall`, which reverts before the endpoint is ever called.
+
+---
+
 ## How to reproduce
 
 ```bash

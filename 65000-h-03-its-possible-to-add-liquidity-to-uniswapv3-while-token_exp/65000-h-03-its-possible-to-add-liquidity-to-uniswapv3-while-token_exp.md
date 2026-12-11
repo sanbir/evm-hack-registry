@@ -75,6 +75,38 @@ flowchart TD
 
 Reject `buy` when the recipient is the Uniswap V3 pool, the same way `transfer` already does before migration.
 
+## Fix
+
+**Reject buying sale tokens for the Uniswap V3 pool address.** `buy()` now reverts with `"buy to pool"` when `to` is the pool. Pre-migration buys can no longer credit the pool, the same restriction `transfer()` already enforces. Nothing else changes: same storage, same interface, and the pool's mint check and `transfer()` are untouched.
+
+```diff
+     function buy(address to, uint256 amount) external {
+-        // @> VULN: buy credits the Uniswap V3 pool even though transfer() to the pool is blocked
++        if (to == pool) revert("buy to pool"); // FIX: no buying for the pool address (it would bypass the transfer block)
+         balanceOf[INVENTORY] -= amount;
+         balanceOf[to] += amount;
+     }
+```
+
+**Why it stops the exploit.** The attack still calls `pool.mint` for 1,000,000 token0 with an empty balance, and the callback still calls `buy(pool, 1000000)`. `buy()` now reverts before it touches any balance, so the pool's token0 balance never rises and the whole `mint` (and `run()`) reverts with `"buy to pool"`. No LP is minted, the sale inventory keeps its 1,000,000 tokens and the attacker ends with 0. An LP that pays with its own tokens after migration still gets liquidity.
+
+**Provenance.** This is Pashov's recommendation for H-03: do not allow buying tokens for the pool's address ([report](https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md)). The report names a fixes-review commit (`7759b78`) in `g8keep/audit-v2`, but that repository is not public and the H-03 section carries no fix note, so the shipped code could not be checked. The guard replaces the comment line, so the vulnerable line numbers stay the same.
+
+**Verified with Foundry.** Patched source: [patch/src/test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol](patch/src/test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol). Test: [test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol](test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol).
+
+```bash
+cd 65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mints_lp_from_empty_balance` (control, original code) | PASS: 1,000,000 LP minted against a 0 balance; the attacker withdraws 1,000,000 tokens and the inventory is left at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"buy to pool"`; inventory still 1,000,000, pool balance 0, attacker 0, no LP |
+| `test_patched_buyAndMigratedMintStillWork` (functionality) | PASS: a buyer gets 400 tokens from the inventory; before migration both `buy(pool)` and `transfer(pool)` revert; after migration an LP paying 400 of its own tokens gets 400 LP and the inventory is untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the new guard on the first line of `buy()`, where the callback's `buy(pool)` reverts.
+
 ## How to reproduce
 
 ```bash

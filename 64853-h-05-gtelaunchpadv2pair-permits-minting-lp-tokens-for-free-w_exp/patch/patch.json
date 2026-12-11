@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Exclude accrued launchpad fees from the deposit that mint() measures",
+  "summary": "mint() now computes each deposit as `balance - reserve - accruedLaunchpadFee`. The reserves already leave the accrued fees out, so without this the fees counted as a deposit; with it a mint with no tokens sent in measures 0 and reverts with INSUFFICIENT_LIQUIDITY_MINTED.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena 2025-08 GTE H-05 (AvantGard) Recommended Mitigation: subtract accruedLaunchpadFee0/1 from balance - reserve in mint(). The published report carries no sponsor response or fix PR for this finding, so the recommendation is applied as written (to the PoC's plain-arithmetic version of the two lines; the original uses SafeMath .sub)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64853-h-05-gtelaunchpadv2pair-permits-minting-lp-tokens-for-free-w.sol",
+      "patched": "patch/src/test/64853-h-05-gtelaunchpadv2pair-permits-minting-lp-tokens-for-free-w.sol"
+    }
+  ],
+  "test": "test/64853-h-05-gtelaunchpadv2pair-permits-minting-lp-tokens-for-free-w_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_LIQUIDITY_MINTED",
+    "label": "Reverts with INSUFFICIENT_LIQUIDITY_MINTED: no free LP is minted and no BASE or QUOTE is taken (vulnerable run: 50,000 of each)"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 119,
+    "title": "Fix: the accrued fees are no longer counted as a deposit",
+    "text": "mint() subtracts accruedLaunchpadFee0 from balance0 - _reserve0. The pair holds 1,050,000 BASE, the reserve is 1,000,000 and 50,000 are accrued fees, so the attacker's deposit is measured as 1,050,000 - 1,000,000 - 50,000 = 0 instead of 50,000. The same happens on token1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Same attack: pool seeded with fees on both sides",
+      "text": "run() starts exactly as before: the pair gets 1,050,000 of each token, 50,000 of which are accrued launchpad fees, so the reserves are 1,000,000 each."
+    },
+    {
+      "contract": "exploit",
+      "line": 199,
+      "title": "mint() with no tokens sent in",
+      "text": "The attacker calls pair.mint() without transferring anything to the pair, hoping the fees are counted as its deposit again."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 119,
+      "title": "Fix: the measured deposit is 0",
+      "text": "amount0 = balance0 - _reserve0 - accruedLaunchpadFee0 = 1,050,000 - 1,000,000 - 50,000 = 0. Line 121 gives 0 for token1 as well."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 128,
+      "title": "No LP for no deposit: the mint reverts",
+      "text": "liquidity = min(0, 0) = 0, so require(liquidity > 0) fails with INSUFFICIENT_LIQUIDITY_MINTED. The whole run() is rolled back: no free LP is minted, there is nothing to burn, and no BASE or QUOTE leaves the pair."
+    }
+  ]
+}

@@ -182,6 +182,86 @@ if (debtAmtCurrent > extraInfo.lastDebtAmt) {
 The report additionally suggests updating `lastDebtAmt`/`totalInterest` on
 `_repay()` so the snapshot never goes stale across a partial repay.
 
+## Fix
+
+**Only add interest when debtAmtCurrent exceeds lastDebtAmt.** `updatePosDebtShares` no longer
+assumes the position's debt value only grows: it adds `debtAmtCurrent - lastDebtAmt` to
+`totalInterest` only when that difference is positive. Nothing else changes (storage layout,
+interface, the pool math and the rest of the function are untouched). This is the fix INIT
+Capital shipped ([PosManager.sol#L185-L192 in INIT's next Code4rena audit](https://github.com/code-423n4/2024-01-init-capital-invitational/blob/7b48cc7bea85ec963d60491969e917e8bfb58e8c/contracts/core/PosManager.sol#L185-L192)).
+
+```diff
+         uint debtAmtCurrent = MockLendingPool(_pool).debtShareToAmtCurrent(currDebtShares);
+         PosBorrExtraInfo storage extraInfo = borrExtraInfos[_posId][_pool];
+         // update interest accrued since last update
+-        // NOTE: debtAmtCurrent is always >= lastDebtAmt
+-        extraInfo.totalInterest += uint128(debtAmtCurrent - extraInfo.lastDebtAmt);
+-        // @> VULN: assumes debtAmtCurrent (this position's shares valued at the
+-        // pool's LIVE ratio) never drops below the lastDebtAmt snapshot taken in
+-        // a previous call. A prior partial repay/liquidation on this SAME
+-        // position moves the pool's totalDebt/totalDebtShares ratio (round-UP
+-        // repayment math), so the NEXT call's debtAmtCurrent for the (now
+-        // smaller) remaining shares can be 1 wei LESS than the snapshot ->
+-        // underflow -> revert. This blocks every future call to
+-        // updatePosDebtShares for the position (repay, borrow, AND liquidate),
+-        // letting the borrower dodge a real liquidation by front-running it
+-        // with a trivial 1-share self-liquidation.
+-        // FIX (INIT team's own mitigation): only add interest when
+-        // debtAmtCurrent > extraInfo.lastDebtAmt, i.e.
+-        //   if (debtAmtCurrent > extraInfo.lastDebtAmt) {
+-        //       extraInfo.totalInterest += (debtAmtCurrent - extraInfo.lastDebtAmt).toUint128();
+-        //   }
++        // FIX (INIT shipped this): a partial repay can leave debtAmtCurrent 1 wei below
++        // lastDebtAmt, so interest is only added when the debt actually grew.
++        if (debtAmtCurrent > extraInfo.lastDebtAmt) {
++            uint128 interest;
++            unchecked {
++                interest = uint128(debtAmtCurrent - extraInfo.lastDebtAmt);
++            }
++            extraInfo.totalInterest += interest;
++        }
+         uint newDebtShares = uint(int(currDebtShares) + _deltaShares);
+```
+
+**Why it stops the exploit.** The front-run still runs: the 1-share self-liquidation books
+100,000 of interest and re-snapshots `lastDebtAmt` at 1,099,999, and the pool's round-up repay
+leaves the remaining 999,999 shares worth 1,099,998. On the honest liquidation the new check
+`1,099,998 > 1,099,999` is false, so the subtraction that used to underflow is skipped, the
+call completes and the position's debt shares go to 0. `totalInterest` stays at 100,000: the
+1 wei drop is not booked as negative interest, and no interest is lost. In the PoC's `run()`
+the liquidation is no longer blocked, so its own check
+`require(honestLiquidationReverted, ...)` reverts with
+`harm not demonstrated: liquidation was NOT blocked`.
+
+**Provenance.** The judge's mitigation in the Code4rena issue (update `totalInterest` only when
+`debtAmtCurrent > lastDebtAmt`) is what INIT shipped; the `PosManager` audited in INIT's
+2024-01 Code4rena invitational contains it. The warden's recommendation (update the snapshot
+in `_repay()`) was not adopted, so neither is it here. The patch copies the shipped code with
+one change: `.toUint128()` becomes `uint128(...)`, the cast the PoC's inlined copy already
+uses. Like INIT, it drops the false `NOTE: debtAmtCurrent is always >= lastDebtAmt` comment.
+The Remediation section above shows a shorter form of the same guard; the shipped code also
+does the subtraction in an `unchecked` block, which is safe behind the guard.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol](patch/src/test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui.sol);
+[test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui_patch.sol](test/29589-h-01-liquidations-can-be-prevented-by-frontrunning-and-liqui_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_frontrunLiquidation_blocksHonestLiquidation` (control, original code) | PASS: the honest liquidation of 999,999 shares reverts; the position keeps 999,999 debt shares |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: liquidation was NOT blocked`; replaying the same steps, the honest liquidation succeeds, debt shares 0, `totalInterest` 100,000 |
+| `test_patched_interestAccountingStillWorks` (functionality) | PASS: 100,000 interest booked on a partial repay, another 66,000 after further accrual (166,000 total), full repay closes the position |
+| `test_patched_directFullLiquidation` (functionality) | PASS: a direct full liquidation repays 1,100,000 and books 100,000 interest |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PosManager`. "Go to the fix" stops on the new check during the
+honest liquidation, where it is false and the old underflow is skipped.
+
 ## How to reproduce
 
 ```bash

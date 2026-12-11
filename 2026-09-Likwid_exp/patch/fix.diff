@@ -1,0 +1,108 @@
+--- a/src/LikwidMarginPosition.sol
++++ b/src/LikwidMarginPosition.sol
+@@ -114,6 +114,11 @@
+         internal
+         returns (uint256 borrowAmount, uint256 swapFeeAmount)
+     {
++        // Collateral-only borrowing (leverage == 0) is not supported: every position must be opened
++        // through a real swap against the pair, so the pair price always reflects the exposure.
++        if (params.leverage == 0) {
++            InvalidLeverage.selector.revertWith();
++        }
+         if (params.leverage > MAX_LEVERAGE) {
+             ExceedMaxLeverage.selector.revertWith();
+         }
+@@ -132,15 +137,8 @@
+         if (params.marginAmount < marginReserve / MARGIN_MINIMUM_RATIO) {
+             MarginBelowMinimum.selector.revertWith();
+         }
+-        uint256 minLevel;
+-        if (params.leverage > 0) {
+-            minLevel = marginLevels.minMarginLevel();
+-            (borrowAmount, delta.marginFeeAmount, swapFeeAmount) =
+-                _executeAddLeverage(params, poolState, position, delta);
+-        } else {
+-            minLevel = marginLevels.minBorrowLevel();
+-            borrowAmount = _executeAddCollateralAndBorrow(params, poolState, position, delta, minLevel);
+-        }
++        uint256 minLevel = marginLevels.minMarginLevel();
++        (borrowAmount, delta.marginFeeAmount, swapFeeAmount) = _executeAddLeverage(params, poolState, position, delta);
+         if (params.borrowAmountMax > 0 && borrowAmount > params.borrowAmountMax) {
+             ExceedBorrowAmountMax.selector.revertWith();
+         }
+@@ -231,63 +229,6 @@
+         }
+     }
+ 
+-    function _executeAddCollateralAndBorrow(
+-        IMarginPositionManager.MarginParams memory params,
+-        PoolState memory poolState,
+-        MarginPosition.State storage position,
+-        MarginBalanceDelta memory delta,
+-        uint256 minBorrowLevel
+-    ) internal returns (uint256 borrowAmount) {
+-        (uint256 borrowMaxAmount,) = SwapMath.getAmountOut(
+-            poolState.pairReserves, poolState.lpFee, !position.marginForOne, params.marginAmount
+-        );
+-        if (minBorrowLevel > PerLibrary.ONE_MILLION) {
+-            borrowMaxAmount = Math.mulDiv(borrowMaxAmount, PerLibrary.ONE_MILLION, minBorrowLevel);
+-        }
+-        uint256 borrowRealReserves = poolState.realReserves.reserve01(!position.marginForOne);
+-        borrowMaxAmount = Math.min(borrowMaxAmount, borrowRealReserves * 20 / 100);
+-        if (params.borrowAmount == type(uint256).max) params.borrowAmount = borrowMaxAmount.toUint128();
+-        if (params.borrowAmount > borrowMaxAmount) BorrowTooMuch.selector.revertWith();
+-        borrowAmount = params.borrowAmount;
+-        uint256 borrowCumulativeLast;
+-        uint256 depositCumulativeLast;
+-        if (position.marginForOne) {
+-            borrowCumulativeLast = poolState.borrow0CumulativeLast;
+-            depositCumulativeLast = poolState.deposit1CumulativeLast;
+-        } else {
+-            borrowCumulativeLast = poolState.borrow1CumulativeLast;
+-            depositCumulativeLast = poolState.deposit0CumulativeLast;
+-        }
+-
+-        uint256 borrowMirrorReserves = poolState.mirrorReserves.reserve01(!position.marginForOne) + borrowAmount;
+-        borrowRealReserves -= borrowAmount;
+-        if (Math.mulDiv(borrowMirrorReserves, 100, borrowRealReserves + borrowMirrorReserves) > MAX_MIRROR_RATIO) {
+-            MirrorTooMuch.selector.revertWith();
+-        }
+-
+-        position.update(
+-            borrowCumulativeLast, depositCumulativeLast, params.marginAmount.toInt128(), 0, params.borrowAmount, 0
+-        );
+-
+-        int128 amount0Delta;
+-        int128 amount1Delta;
+-
+-        int128 amount = -params.marginAmount.toInt128();
+-
+-        if (position.marginForOne) {
+-            amount1Delta = amount;
+-            amount0Delta = borrowAmount.toInt128();
+-            delta.lendDelta = toBalanceDelta(0, amount);
+-            delta.mirrorDelta = toBalanceDelta(-borrowAmount.toInt128(), 0);
+-        } else {
+-            amount0Delta = amount;
+-            amount1Delta = borrowAmount.toInt128();
+-            delta.lendDelta = toBalanceDelta(amount, 0);
+-            delta.mirrorDelta = toBalanceDelta(0, -borrowAmount.toInt128());
+-        }
+-        delta.marginDelta = toBalanceDelta(amount0Delta, amount1Delta);
+-    }
+-
+     /// @inheritdoc IMarginPositionManager
+     function repay(uint256 tokenId, uint256 repayAmount, uint256 deadline) external payable ensure(deadline) {
+         _requireAuth(msg.sender, tokenId);
+--- a/src/interfaces/IMarginPositionManager.sol
++++ b/src/interfaces/IMarginPositionManager.sol
+@@ -45,6 +45,9 @@
+     /// @notice Thrown when the leverage exceeds the maximum allowed
+     error ExceedMaxLeverage();
+ 
++    /// @notice Thrown when the leverage is zero; collateral-only borrowing is not supported
++    error InvalidLeverage();
++
+     /// @notice Thrown when the borrow amount exceeds the maximum allowed
+     error ExceedBorrowAmountMax();
+ 

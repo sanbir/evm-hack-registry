@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Enforce the timelock in unlockToken() and close the lock on withdrawal",
+  "summary": "`unlockToken()` now requires `block.timestamp > lockedTime` instead of only checking it in an `if`, and always sets `locked = false` and `lockedAmount = 0` before paying out. A lock can then be withdrawn only after it expires and only once, so a depositor can no longer pull their `lockedAmount` again and again out of the LP balance shared with every other depositor of the pair.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/web3-security-dxsale-squidrouter-more",
+    "note": "BlockSec's analysis of the May 2026 DxSale incident names three defects in unlockToken() of the legacy locker 0xEb3a9C…e449: the unlock time is checked with an `if` instead of a `require`, the locked amount is never zeroed after the transfer, and the only balance check is the contract's pooled balance. It recommends a hard revert on the lock period and zeroing the caller's locked amount; it gives no code. DxSale shipped no fix for this contract (its statement says only that v2 and later lockers are unaffected), so the code is ours: the `if` becomes a `require`, and `locked = false` / `lockedAmount = 0` run unconditionally. With each lock paid exactly once, after expiry, the pooled-balance check only ever pays a depositor their own deposit, so the third defect needs no separate change. Three lines change in place; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+      "chainId": 56,
+      "contractName": "DxLockLPDep",
+      "files": [
+        "contracts/DxLock_LP.sol"
+      ]
+    }
+  ],
+  "test": "test/DxSale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "err: LockDep - tokens are still locked!",
+    "label": "Each of the five unlockToken(0) calls reverts with \"tokens are still locked!\": the lock runs to 2036, nothing is paid, the locker keeps its 22,225.61 Cake-LP"
+  },
+  "fix": {
+    "contract": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+    "file": "contracts/DxLock_LP.sol",
+    "line": 173,
+    "title": "Fix: the timelock is a require, not an if",
+    "text": "unlockToken() now requires block.timestamp > lockedTime. The attacker's lock #0 runs until 2036 (lockedTime 2095279047) and block.timestamp is 1779921464 (May 2026), so the call reverts with \"err: LockDep - tokens are still locked!\" before any transfer. After expiry the same function sets locked = false and lockedAmount = 0 before paying, so a lock can be withdrawn only once."
+  },
+  "story": [
+    {
+      "contract": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+      "file": "contracts/DxLock_LP.sol",
+      "line": 166,
+      "title": "Same attack: unlockToken(0)",
+      "text": "The attacker calls unlockToken(0) on its own lock, exactly as in the vulnerable run. The lock exists and is still marked locked, so the first two checks pass."
+    },
+    {
+      "contract": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+      "file": "contracts/DxLock_LP.sol",
+      "line": 169,
+      "title": "The payout would be 12.87 Cake-LP",
+      "text": "payoutAmount is read from the lock: 12.872812929106341247 Cake-LP, the amount the attacker deposited. It is non-zero, so the next check passes too."
+    },
+    {
+      "contract": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+      "file": "contracts/DxLock_LP.sol",
+      "line": 173,
+      "title": "Fix: the timelock now blocks the withdrawal",
+      "text": "The original code only skipped `locked = false` when the lock had not expired, and then paid out anyway. The patched line requires block.timestamp > lockedTime. lockedTime is in 2036, so the first call reverts here, before any transfer."
+    },
+    {
+      "contract": "0xeb3a9c56d963b971d320f889be2fb8b59853e449",
+      "file": "contracts/DxLock_LP.sol",
+      "line": 173,
+      "occurrence": 9,
+      "title": "Calls 2 to 5 stop at the same line",
+      "text": "The attack repeats unlockToken(0) four more times. Each call passes the same checks and reverts at the same require, so the attacker receives 0 Cake-LP instead of 64.36, and the locker's pooled 22,225.61 Cake-LP that backs every other depositor of the pair stays put."
+    }
+  ]
+}

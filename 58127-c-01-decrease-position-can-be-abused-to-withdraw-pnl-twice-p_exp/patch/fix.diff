@@ -1,0 +1,28 @@
+--- a/test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol
++++ b/test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol
+@@ -257,7 +257,7 @@
+         );
+ 
+         // 5. Calculate existing trade pnl
+-        values.existingPnlCollateral = // @> VULN: uses openPrice*collateralAmount but never subtracts _existingTrade.realizedPnlCollateral, so already-withdrawn PnL is counted (and paid) again
++        values.existingPnlCollateral = // FIX: mark-to-market PnL MINUS the PnL already realized/withdrawn on this position
+             (TradingCommonUtils.getPnlPercent(
+                 _existingTrade.openPrice,
+                 uint64(values.priceImpact.priceAfterImpact),
+@@ -265,7 +265,7 @@
+                 _existingTrade.leverage
+             ) * int256(uint256(_existingTrade.collateralAmount))) /
+             100 /
+-            int256(ConstantsUtils.P_10);
++            int256(ConstantsUtils.P_10) - _existingTrade.realizedPnlCollateral;
+ 
+         // 6. Calculate value sent to trader
+         int256 partialTradePnlCollateral = (values.existingPnlCollateral * int256(values.positionSizeCollateralDelta)) /
+@@ -421,6 +421,7 @@
+         }
+         existing.collateralAmount = uint120(values.newCollateralAmount);
+         existing.leverage = values.newLeverage;
++        existing.realizedPnlCollateral -= (existingMem.realizedPnlCollateral * int256(values.positionSizeCollateralDelta)) / int256(values.existingPositionSizeCollateral); // FIX: the closed slice's realized PnL is used up
+     }
+ }
+ 

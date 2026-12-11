@@ -375,6 +375,67 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make the LP burn internal so only the hourly sell path can run it.** `autoBurnLiquidityPairTokens()`
+changes from `public` to `internal`. `_transfer()` still calls it on a sell, at most once per
+`lpBurnFrequency` and only while `lpBurnEnabled` is on; no outside caller can reach it. That one
+word is the whole change: no storage layout change, no constructor change, and the rest of the
+interface is unchanged.
+
+```diff
+     uint256 public percentForLPBurn = 30;
+     bool public lpBurnEnabled = true;
+ 
+-    function autoBurnLiquidityPairTokens() public {
++    function autoBurnLiquidityPairTokens() internal {
+         lastLpBurnTime = block.timestamp;
+         uint256 liquidityPairBalance = balanceOf(_mainPair);
+         uint256 amountToBurn = (liquidityPairBalance * percentForLPBurn) /
+```
+
+**Why it stops the exploit.** The attack needs to call the burn thousands of times in one
+transaction, each call moving 0.3% of the pair's ARK to the dead address and `sync()`-ing the
+pair. In the patched token the function has no external selector and ARK has only a `receive()`,
+so the attacker's very first `autoBurnLiquidityPairTokens()` call reverts with empty data and the
+whole attack reverts with it. Not one burn happens: the pair keeps its 1,136.43 ARK and
+377.197 WBNB, and the attacker still holds only its 100 wei WBNB seed.
+
+**Provenance.** No post-mortem from the ARK team, fix commit or patched redeploy was found; the
+only public analysis is Phalcon's alert ([tweet](https://twitter.com/Phalcon_xyz/status/1771728823534375249),
+linked from the DeFiHackLabs entry, which classifies the bug as a business logic flaw). The patch
+is our own and follows remediation item 2 above: it gives the function the visibility the common
+"auto-nuke LP" token template uses (for example the Etherscan-verified tokens at
+`0x50d1c8e131dca8b9226c0a0f78947557497374b3` and `0x343cf59a43bd7ddd38b7236a478139a86a26222b`
+declare `function autoBurnLiquidityPairTokens() internal returns (bool)`). The token's design
+choice of burning 0.3% of the pair's ARK once an hour on sells is kept. Two corrections to the
+sections above, read from the fork state: `lpBurnEnabled` was **`false`** at block 37,221,235,
+not `true` (the public function never checked it, so the owner's switch did not help), and
+trading had been opened in that same block (`startTradeBlock` = 37,221,235). Before the first
+burn the pair held 1,136.434 ARK and 377.197129 WBNB; the 1,133.025 ARK in the walkthrough
+table is the reserve after the first burn of 3.409 ARK.
+
+**Verified with Foundry.** The patched source ([patch/src/AbsToken.sol](patch/src/AbsToken.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live ARK at
+the fork block ([patch/runtime/](patch/runtime/0xde698b5bbb4a12ddf2261bbdf8e034af34399999.hex)).
+[test/ARK_patch.sol](test/ARK_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-ARK_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnLoopDrainsPair` (control, original code) | PASS: attacker ends with 377.196968896706473370 WBNB; the pair is left with 0.000160 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; pair reserves (377.197 WBNB / 1,136.434 ARK), its balances and the dead address are unchanged; attacker keeps 100 wei WBNB |
+| `test_patched_sellRunsHourlyLpBurn` (scheduled burn still works) | PASS: with the burn switched on by the owner, a sell burns 3.409303 ARK (0.3% of the pair) and pays the seller 1.653 WBNB; a second sell in the same hour burns nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed ARK. "Go to the fix" stops on the attacker's first burn call, which
+now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

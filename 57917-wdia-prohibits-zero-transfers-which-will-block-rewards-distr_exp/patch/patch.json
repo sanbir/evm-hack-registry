@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip zero-amount payouts in unstake and let WDIA accept a zero transfer",
+  "summary": "`unstake` now transfers `requestedUnstakePrincipalAmount` and `requestedUnstakeRewardAmount` only when they are above 0, and WDIA's `transferFrom` no longer reverts with `ZeroTransferAmount` on a zero `wad`. A 100 percent principal share leaves a 0 beneficiary amount, which is now skipped, so the unstake completes and pays out the full 1,100 WDIA.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/67dfcff7826f20b8c3d660dc1e09c816b61443e5",
+    "note": "MixBytes recommended skipping the beneficiary and principal transfers when their amount is 0 and considering allowing zero transfers in WDIA. DIA did both: commit 67dfcff wraps both safeTransfer calls in unstake in `> 0` checks, and commit 08833b8 (https://github.com/diadata-org/lumina-staking/commit/08833b8e1407ac984799284c2334a10617879714) removes the ZeroTransferAmount check from WDIA.transfer and transferFrom. The patch applies both to this PoC's synthetic contracts. To keep line numbers stable the guards are written on the transfer lines, and the removed WDIA check is replaced by a comment line; the now-unused ZeroTransferAmount error declaration is left in place."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol",
+      "patched": "patch/src/test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol"
+    }
+  ],
+  "test": "test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero transfer reverts",
+    "label": "Reverts with zero transfer reverts: unstake succeeded, so the run's check that it was blocked fails and nothing stays locked in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 126,
+    "title": "Fix: the zero beneficiary transfer is skipped",
+    "text": "requestedUnstakeRewardAmount is 0 because the 100 percent principal share sent the whole 100 WDIA reward to the principal wallet. The new `> 0` check skips the beneficiary transfer instead of calling WDIA with a zero wad, so unstake returns normally after paying the principal wallet."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Same run: stake at a 100 percent principal share",
+      "text": "run() starts as before: 1,000 WDIA staked with principalWalletShareBps = 10000, so every reward on this stake goes to the principal wallet."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Request the full 1100",
+      "text": "After 100 WDIA of rewards are added, the request books 1,000 of principal and the 100 reward to the principal wallet. The beneficiary amount is 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 125,
+      "title": "The principal is paid out",
+      "text": "unstake has already sent the 100 WDIA principal-wallet reward. requestedUnstakePrincipalAmount is 1,000, above 0, so it is transferred to the principal wallet."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 126,
+      "title": "Fix: the zero beneficiary transfer is skipped",
+      "text": "requestedUnstakeRewardAmount is 0, so the guarded line skips the transfer. WDIA is never called with a zero wad and unstake returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "unstake returned true",
+      "text": "The low-level call to unstake succeeded, so unstakeReverted is false. The staker received all 1,100 WDIA: 1,000 of principal and the 100 reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The pool is empty, so the run reverts",
+      "text": "The pool holds 0 WDIA, not the locked 1,100. The run then requires the unstake to have reverted; it did not, so require(unstakeReverted) fails with zero transfer reverts and the whole run is rolled back."
+    }
+  ]
+}

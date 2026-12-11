@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning PLTD out of the liquidity pair and calling sync()",
+  "summary": "A plain transfer still clears the pending `_bron` counter, but no longer moves PLTD from `uniswapV2Pair` to the dead address or calls `pair.sync()`. Selling can no longer set up a burn that deletes the pool's PLTD reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BeosinAlert/status/1582181583343484928",
+    "note": "Beosin's analysis names the cause: the plain-transfer branch burns `_bron` PLTD from the Cake-LP pair and calls sync(). No fix commit or patched redeploy of PLTD was published. The code fix is ours: remove the burn-from-pair and the sync(), which is remediation item 1 of the write-up. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x29b2525e11bc0b0e9e59f705f318601ea6756645",
+      "chainId": 56,
+      "contractName": "PLTD",
+      "files": [
+        "PLTD.sol"
+      ]
+    }
+  ],
+  "test": "test/PLTD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the dump returns only 310,742.98 USDT, too little to repay the 440,000 USDT flash loan; the pool keeps its 24,497.86 USDT"
+  },
+  "fix": {
+    "contract": "0x29b2525e11bc0b0e9e59f705f318601ea6756645",
+    "file": "PLTD.sol",
+    "line": 449,
+    "title": "Fix: the pending burn is dropped, the pool is not touched",
+    "text": "The 1-PLTD plain transfer still finds `_bron` = 58,529.94 PLTD loaded by the sell-back. The patched `_tokenTransfer()` only clears the counter: it no longer moves that PLTD out of `uniswapV2Pair` to the dead address and no longer calls `pair.sync()`. The pool's PLTD reserve stays at 58,529.94 instead of dropping to 1 wei, so the constant product is intact."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Same attack: 660,000 USDT of flash loans buy PLTD",
+      "text": "Inside the stacked DODO loans the exploit buys PLTD with all 660,000 USDT, exactly as before. The pool moves to 58,529.94 PLTD / 684,497.86 USDT: a normal, very large swap."
+    },
+    {
+      "contract": "0x29b2525e11bc0b0e9e59f705f318601ea6756645",
+      "file": "PLTD.sol",
+      "line": 422,
+      "title": "The sell-back still loads _bron",
+      "text": "Selling 117,059.89 PLTD (2 x reserve - 1) to the pair still adds 50% to `_bron`, which becomes 58,529.94 PLTD, the whole PLTD reserve. The fix leaves this counter alone; it is harmless once nothing spends it on the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "skim() returns the extra PLTD",
+      "text": "skim() hands the 111,206.89 PLTD the pair holds above its reserve back to the exploit, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The 1-PLTD trigger transfer",
+      "text": "A plain transfer of 1 PLTD to tx.origin enters `_tokenTransfer()` with `_bron > 0`. On the original code this burned 58,529.94 PLTD from the pair and synced the reserve down to 1 wei."
+    },
+    {
+      "contract": "0x29b2525e11bc0b0e9e59f705f318601ea6756645",
+      "file": "PLTD.sol",
+      "line": 449,
+      "title": "Fix: _bron is cleared, nothing is burned from the pair",
+      "text": "The patched branch only resets `_bron` to 0. No PLTD leaves the pair and `sync()` is not called, so the reserves stay 58,529.94 PLTD / 684,497.86 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The dump hits a normal pool",
+      "text": "The exploit sells its 48,784.25 PLTD into a pool that still holds 58,529.94 PLTD. It gets 310,742.98 USDT back, not 684,497.86: buying PLTD with 660,000 USDT and selling it back is simply a loss."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Repaying the flash loan reverts",
+      "text": "Repaying 440,000 USDT to the DODO DPPOracle fails with `BEP20: transfer amount exceeds balance`. The revert unwinds the whole transaction: the pool keeps its 24,497.86 USDT and the attacker gets nothing."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Search the checkpoint hints up to the queue's last checkpoint index",
+  "summary": "`withdraw` passes `queue.getLastCheckpointIndex()` (562) as the last index of `findCheckpointHints` instead of `requestsToClaim.length + 1` (2). Checkpoint 555 is inside the searched range, the hint is 555 instead of 0, and `claimWithdrawalsTo` pays the request's 1 ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Balmy-protocol/earn-periphery/pull/113",
+    "note": "Cantina (Balmy, November 2024) recommended using getLastCheckpointIndex() as the last index; Balmy applied it in earn-periphery pull 113 (one-line change in LidoSTETHDelayedWithdrawalAdapter.withdraw plus a getLastCheckpointIndex() entry in its ILidoSTETHQueue interface) and Cantina confirmed the fix. The PoC's WithdrawalQueue model already exposes getLastCheckpointIndex(), so only the call changes. The report's first recommendation (sorted request ids) needed no code: Balmy notes the ids are always sorted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol",
+      "patched": "patch/src/test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol"
+    }
+  ],
+  "test": "test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw should revert",
+    "label": "Reverts with withdraw should revert: the claim now succeeds and pays the user 1 ETH, so the run's check that the ETH stays locked fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 94,
+    "title": "Fix: the hint search ends at the queue's last checkpoint",
+    "text": "findCheckpointHints is called with first index 1 and last index queue.getLastCheckpointIndex(), which is 562, not requestsToClaim.length + 1 = 2. Request 59498's checkpoint 555 is inside [1, 562], so the hint comes back as 555."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: the user claims the finalized Lido request",
+      "text": "run() calls the adapter's withdraw as before. Request 59498 is pending and the queue holds 1 ETH for it."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 91,
+      "title": "The delayed-withdrawal manager is the caller",
+      "text": "The adapter copies the one pending request id into requestsToClaim, unchanged."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 94,
+      "title": "Fix: the last hint index is getLastCheckpointIndex()",
+      "text": "The adapter asks the queue for its last checkpoint index, 562, and searches [1, 562] instead of [1, 2]."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 64,
+      "title": "The search finds checkpoint 555",
+      "text": "Last index 562 is allowed, and checkpoint 555 is inside [1, 562], so hints[0] is set to 555 instead of staying 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 74,
+      "title": "The claim pays 1 ETH to the user",
+      "text": "claimWithdrawalsTo accepts hint 555, marks the request claimed and transfers the 1 ETH to the withdrawing user."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "occurrence": 9,
+      "title": "withdraw returns without reverting",
+      "text": "The adapter call comes back with ok = true. The run requires withdraw to revert, so require(!ok) reverts with withdraw should revert and the run is rolled back. Called on its own, the same withdraw pays the user 1 ETH and empties the queue."
+    }
+  ]
+}

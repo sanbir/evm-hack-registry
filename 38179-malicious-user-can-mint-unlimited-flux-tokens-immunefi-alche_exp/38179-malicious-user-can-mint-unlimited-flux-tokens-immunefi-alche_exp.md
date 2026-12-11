@@ -185,6 +185,103 @@ Per the finding's implied fix, either:
 3. Track a per-tokenId "flux already claimed this epoch, including
    inherited claims" flag that `merge()` propagates and `reset()` respects.
 
+## Fix
+
+**Refuse to merge a token that already claimed its flux this epoch.** `merge()` gets one new
+check: it reverts when `tokenId1` already claimed its flux in the current epoch. For that check
+to have something to read, the PoC's reduced `reset()` gets the bookkeeping the real
+`Voter.reset()` has: it records the epoch of each claim (`lastResetEpoch`, appended after the
+existing state) and allows one claim per token per epoch. `createLock`, `claimableFlux`, the
+token's interface and the `Exploit` are unchanged.
+
+```diff
+     uint256 public nextTokenId = 1;
++    mapping(uint256 => uint256) public lastResetEpoch; // FIX: epoch of each token's last flux claim (Voter.lastVoted)
++    uint256 public constant EPOCH = 2 weeks; // FIX: epoch length (Voter.DURATION)
+ 
+     function merge(uint256 tokenId1, uint256 tokenId2) external {
+         require(owner[tokenId1] == msg.sender && owner[tokenId2] == msg.sender, "not owner");
+ 
+-        // @> VULN: tokenId1's locked value is folded into tokenId2 BEFORE
+-        //          tokenId2's flux is claimed again. Nothing marks tokenId2
+-        //          as "already reset this epoch" from tokenId1's merged-in
+-        //          value, so a subsequent reset(tokenId2) recomputes
+-        //          claimableFlux(tokenId2) off the INFLATED value and
+-        //          double-counts flux tokenId1 already claimed.
++        // FIX: a token whose flux was already claimed this epoch cannot be merged
++        //      away: reset(tokenId2) would count its value a second time.
++        require(lastResetEpoch[tokenId1] < currentEpoch(), "token already reset this epoch");
+         value[tokenId2] += value[tokenId1];
+         FLUX.transferUnclaimed(tokenId1, tokenId2);
+         value[tokenId1] = 0;
+         owner[tokenId1] = address(0);
+-        // FIX: block reset() on tokenId2 in the SAME epoch that value was
+-        //      merged into it from an already-reset tokenId1, or snapshot
+-        //      claimableFlux at merge time and permanently exclude the
+-        //      merged-in value from tokenId2's future claimableFlux base.
+     }
+ 
+     /// @notice src/Voter.sol::reset (reduced): adds the tokenId's CURRENT
+-    ///         claimableFlux to its unclaimed balance. No per-epoch guard
+-    ///         prevents calling this more than once for the same tokenId.
++    ///         claimableFlux to its unclaimed balance, at most once per epoch
++    ///         (FIX: the real Voter.reset()'s onlyNewEpoch guard).
+     function reset(uint256 tokenId) external {
+         require(owner[tokenId] == msg.sender, "not owner");
++        require(lastResetEpoch[tokenId] < currentEpoch(), "token already reset this epoch");
++        lastResetEpoch[tokenId] = currentEpoch();
+         FLUX.accrue(tokenId, claimableFlux(tokenId));
+     }
++
++    /// @dev FIX: 1-based epoch number, so lastResetEpoch == 0 means "never reset".
++    function currentEpoch() public view returns (uint256) { return block.timestamp / EPOCH + 1; }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the value of `tokenId1`, whose 100 flux was just
+claimed, to land in `tokenId2` before `tokenId2` claims. With the fix, `reset(tokenId1)` still
+credits the fair 100 flux and records the epoch, and the following `merge(tokenId1, tokenId2)`
+reverts with `token already reset this epoch`. `tokenId2` never reaches value 101, the second
+`reset()` never runs, and `run()` rolls back: 0 flux minted instead of 201. Done step by step,
+the user ends the epoch with the fair 100 + 1 = 101. A second `reset()` of the same token in one
+epoch is refused too, which closes the repeat-with-a-fresh-lock variant. Merging a token that
+has not claimed this epoch, and merging any token in a later epoch, still work.
+
+**Provenance.** Finding 38179 is Immunefi report
+[#31280](https://reports.immunefi.com/alchemix/31280-sc-critical-malicious-user-can-mint-unlimited-flux-tokens)
+from the Alchemix Boost (submitted 16 May 2024), which has no recommendation. The fix is the one
+recommended in the duplicate report
+[#31198](https://reports.immunefi.com/alchemix/31198-sc-critical-votingescrowmerge-does-not-check-whether-the-_f...):
+check `lastVoted(_from)` against the current epoch at the top of `VotingEscrow.merge()`. No
+Alchemix fix commit is public: the last push to
+[alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao) (29 April 2024) predates the
+Boost, and its `main` still has the vulnerable `merge()`. In the real code `Voter.reset()` already
+has an `onlyNewEpoch` guard and writes `lastVoted`; the PoC's reduced `reset()` had neither, so
+the patch adds that record and the once-per-epoch check (epochs of 2 weeks like `Voter.DURATION`,
+numbered from 1 so the guard also works before the first full epoch). Without it the `merge()`
+check would have nothing to read.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche.sol](patch/src/test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche.sol);
+[test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche_patch.sol](test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_resetMergeResetDoubleCountsFlux` (control, original code) | PASS: 201 flux for locks whose fair total is 101 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `token already reset this epoch`; no lock created, 0 flux on either token |
+| `test_patched_resetMergeResetRefusedStepByStep` (the finding's sequence) | PASS: first reset credits 100, the merge and a second reset revert, epoch total 101 |
+| `test_patched_resetAndMergeStillWork` (functionality) | PASS: one reset each gives 100 + 1; merging an unclaimed 100 lock into a 1 lock, then one reset, gives 101 |
+| `test_patched_nextEpochMergeAndResetWork` (functionality) | PASS: after one epoch the claimed token merges and the merged token claims 101 (100 + 101 over two epochs) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new check in `merge()`, which
+reverts because `tokenId1` already claimed this epoch.
+
 ## How to reproduce
 
 ```bash

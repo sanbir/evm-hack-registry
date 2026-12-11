@@ -1,0 +1,15 @@
+--- a/test/37518-method-depositrequest-allows-the-last-deposit-to-be-more-tha.sol
++++ b/test/37518-method-depositrequest-allows-the-last-deposit-to-be-more-tha.sol
+@@ -62,10 +62,10 @@
+     }
+ 
+     function depositRequest(uint256 id, uint256 amount) external {
+-        if (depositCapReached[id]) revert DepositCapReached(TAG, id);
++        if (liquidity[id] + amount > capAmount[id]) revert DepositCapReached(TAG, id); // FIX: refuse the deposit that would cross the cap
+         matic.transferFrom(msg.sender, address(this), amount);
+         liquidity[id] += amount;
+-        if (liquidity[id] > capAmount[id]) { // @> VULN: the over-cap deposit is kept; the flag only blocks the next one
++        if (liquidity[id] >= capAmount[id]) { // the pool is now exactly full; the flag reports it
+             depositCapReached[id] = true;
+         }
+     }

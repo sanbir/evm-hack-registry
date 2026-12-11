@@ -1,0 +1,20 @@
+--- a/contracts/Multicall.sol
++++ b/contracts/Multicall.sol
+@@ -19,7 +19,7 @@
+         owner = msg.sender;
+     }
+ 
+-    function multicall(Call[] memory calls) external payable {
++    function multicall(Call[] memory calls) external payable onlyOwner {
+         uint256 balBefore = address(this).balance;
+ 
+ 
+@@ -31,7 +31,7 @@
+         require(address(this).balance > balBefore, "No profits");
+     }
+ 
+-    function multicallWithoutCheck(Call[] memory calls) external payable {
++    function multicallWithoutCheck(Call[] memory calls) external payable onlyOwner {
+         for(uint256 i = 0; i < calls.length; i++) {
+             (bool success, ) = calls[i].target.call{value: calls[i].value}(calls[i].callData);
+             require(success, "Contract call failed");

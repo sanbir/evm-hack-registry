@@ -430,6 +430,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Remove the CREATE-based createProxy from the proxy factory.** The Gnosis Safe `ProxyFactory`
+1.1.1 loses `createProxy`, the one method that deployed proxies with plain `CREATE`. The
+remaining deploy paths, `createProxyWithNonce` and `createProxyWithCallback`, use `CREATE2` with
+a salt that hashes the initializer, so a proxy's address is bound to its setup data. Nothing else
+changes: the factory has no storage, and every other function and the `ProxyCreation` event stay
+as they were. This is the change Safe shipped in v1.4.0
+([changelog](https://github.com/safe-global/safe-smart-account/blob/main/CHANGELOG.md)).
+
+```diff
+     event ProxyCreation(Proxy proxy);
+ 
+-    /// @dev Allows to create new proxy contact and execute a message call to the new proxy within one transaction.
+-    /// @param masterCopy Address of master copy.
+-    /// @param data Payload for message call sent to new proxy contract.
+-    function createProxy(address masterCopy, bytes memory data)
+-        public
+-        returns (Proxy proxy)
+-    {
+-        proxy = new Proxy(masterCopy);
+-        if (data.length > 0)
+-            // solium-disable-next-line security/no-inline-assembly
+-            assembly {
+-                if eq(call(gas, proxy, 0, add(data, 0x20), mload(data), 0, 0), 0) { revert(0, 0) }
+-            }
+-        emit ProxyCreation(proxy);
+-    }
+-
+     /// @dev Allows to retrieve the runtime code of a deployed Proxy. This can be used to check that the expected Proxy was deployed.
+```
+
+**Why it stops the exploit.** With `CREATE`, the address of each new proxy depends only on the
+factory's address and nonce, not on who calls or how the proxy is set up. The loop walks the
+replayed factory's nonce from 8749 to 8884, and the 136th proxy lands on
+`0x4f3a120E72C76c22ae802D129F599BFDbc31cb81` with a `masterCopy` and setup of the caller's
+choosing. On the patched factory the first `createProxy` call matches no function and reverts with
+empty data: no proxy is created, the nonce stays at 8749 and Wintermute's address stays empty.
+A `CREATE2` deployment can only reach an address whose salt commits to the same initializer, so
+an outsider with a different setup gets a different address.
+
+**Provenance.** Safe v1.4.0 removed `createProxy` because, in its changelog's words, CREATE "is
+not counterfactual for a specific deployment" and it "caused user errors and lost/stuck funds".
+The patch applies only that removal to the factory used in the attack; v1.4.0 also added
+`createChainSpecificProxyWithNonce` (chain id in the salt), which this attack does not need.
+The incident analyses ([rekt.news](https://rekt.news/wintermute-rekt),
+[Wintermute's message](https://gov.optimism.io/t/message-to-optimism-community-from-wintermute/2595))
+describe a different starting point than the TL;DR and Root cause sections above: Wintermute's
+Safe existed only on Ethereum mainnet, where it had been created in 2020 with this
+`CREATE`-based factory. The 20M OP went to that address on Optimism, where no contract had
+been deployed yet; the PoC test itself notes the address is still empty at the fork block. The
+factory's deployment transaction was replayed on Optimism, which put the same factory at the
+same address, and the attacker then deployed proxies through it in batches until the nonce
+reached Wintermute's address, setting itself as owner. There was no deployed but uninitialised
+Wintermute proxy and no failed L1→L2 `setup()` message.
+
+**Verified with Foundry.** The patched source ([patch/src/ProxyFactory.sol](patch/src/ProxyFactory.sol))
+is compiled with the on-chain factory's exact compiler settings (v0.5.14, optimizer off) and
+etched over the factory at the fork block
+([patch/runtime/](patch/runtime/0x76e2cfc1f5fa8f6a5b3fc4c8f4788f0116861f9b.hex)).
+[test/Optimism_patch.sol](test/Optimism_patch.sol) runs the PoC's loop against both versions:
+
+```bash
+_shared/run_poc.sh 2022-06-Optimism_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimAddressTaken` (control, original code) | PASS: 136 `createProxy` calls, factory nonce 8749 → 8885, 170 bytes of proxy code at Wintermute's address |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the first call reverts with empty data, factory nonce stays 8749, 0 bytes of code at Wintermute's address |
+| `test_patched_createProxyWithNonceBindsInitializer` (functionality) | PASS: `createProxyWithNonce` deploys and initialises a proxy at the predicted CREATE2 address; the same salt with another owner gives a different address, and replaying the first deployment reverts with `Create2 call failed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops where the first `createProxy` call
+finds no matching function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness — the Optimism fork is served from a local

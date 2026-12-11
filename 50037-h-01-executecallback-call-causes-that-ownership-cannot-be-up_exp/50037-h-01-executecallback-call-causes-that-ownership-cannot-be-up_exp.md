@@ -65,6 +65,65 @@ flowchart TD
 
 The ownership update that should have removed the old owner does not stick. The old owner moves 1000. On the control path the update completes and the new owner receives 1000.
 
+## Fix
+
+**Call executeCallback only when the collection is not native to this chain.** `triggerOwnershipUpdate`
+now works out `isNative` (the current chain is the collection's base chain) and calls
+`_shadow.executeCallback(guid)` only when it is false. The owner write, the storage layout and the
+external interface are unchanged; the only addition is the file-level constant that names the
+collection's native chain.
+
+```diff
+-
++uint256 constant BASE_COLLECTION_CHAIN_ID = 1; // FIX: the collection's native chain (the NFT lives on Ethereum)
+ contract Beacon {
+     function triggerOwnershipUpdate(address shadowAddress, address newOwner, bytes32 guid) external {
+         NFT(shadowAddress).setOwner(newOwner);
+         INFTShadow _shadow = INFTShadow(shadowAddress);
+-        // @> VULN: on the native chain shadowAddress is the NFT, so executeCallback reverts and the owner write rolls back
+-        _shadow.executeCallback(guid);
++        bool isNative = block.chainid == BASE_COLLECTION_CHAIN_ID; // FIX: on the native chain shadowAddress is the NFT itself
++        if (!isNative) _shadow.executeCallback(guid); // FIX: only an NFTShadow on a remote chain gets the callback
+     }
+ }
+```
+
+**Why it stops the exploit.** The harm needs the native-chain update to roll back, so the old owner
+keeps `owner` and pulls the 1000. With the fix the run is on chain 1, the collection's native chain,
+so `isNative` is true, the NFT's reverting `executeCallback` is never called and the `setOwner` write
+stays. `run()` requires the update to have been blocked; it was not, so it reverts with
+`native update did not revert` and the old owner pulls nothing. Replaying the same update on the
+same state stores the new owner, the old owner's `pull` reverts with `owner`, and the new owner
+pulls the 1000. On a remote chain, where the target is an NFTShadow, the callback still runs.
+
+**Provenance.** Pashov H-01 recommends `if (!isNative) _shadow.executeCallback(guid);`. Guardian's
+review of Yuga Labs' NFT Shadows reports the same bug (H-01, `Beacon.sol:595`) with the same
+recommendation and records it as resolved in commit `cc3f87a`; the Pashov report lists a
+fixes-review commit `4929802`. The `yuga-labs/NFTMIrror` repository is not public, so the shipped
+code could not be read and the patch applies the recommendation. In the real `Beacon`, `isNative`
+comes from the collection's registered base chain id; this synthetic `Beacon` has no collection
+config, so the native chain is a constant (1, Ethereum, the chain the Playground runs on).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol](patch/src/test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up.sol);
+[test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up_patch.sol](test/50037-h-01-executecallback-call-causes-that-ownership-cannot-be-up_patch.sol)
+runs the same `Exploit` against it on chain id 1.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_oldOwnerStillMovesTheBalance` (control, original code) | PASS: native update rolled back, old owner pulls 1000; control beacon pays the new owner 1000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `native update did not revert`; old owner gets 0; replayed update stores the new owner, old owner's pull reverts, new owner pulls 1000 |
+| `test_patched_nativeUpdateMovesOwnership` (functionality) | PASS: honest native update moves ownership, new owner receives 1000, old owner's pull reverts |
+| `test_patched_shadowChainStillRunsCallback` (functionality) | PASS: on a remote chain the owner is written and `executeCallback` runs once with the message guid |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Beacon. "Go to the fix" stops on the line that skips `executeCallback`
+on the native chain.
+
 ## How to reproduce
 
 ```bash

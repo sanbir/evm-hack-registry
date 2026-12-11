@@ -1,0 +1,13 @@
+--- a/test/62850-h-03-users-escape-paying-tx-gas.sol
++++ b/test/62850-h-03-users-escape-paying-tx-gas.sol
+@@ -14,8 +14,8 @@
+     }
+ 
+     function withdraw(uint256 amount) external {
+-        require(balances[msg.sender] >= amount, "insufficient");
+-        // @> VULN: withdrawal ignores unpaid sponsored transactions.
++        uint256 available = balances[msg.sender] > unpaid[msg.sender] ? balances[msg.sender] - unpaid[msg.sender] : 0;
++        require(available >= amount, "insufficient"); // FIX: unpaid sponsored gas stays reserved
+         balances[msg.sender] -= amount;
+     }
+ }

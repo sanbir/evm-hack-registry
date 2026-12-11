@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward the full vault withdrawal to the RToken instead of skimming yield from it",
+  "summary": "`withdrawFromVault` now transfers all of `amount` to the RToken and no longer books share-price yield out of it. `ensureLiquidity` sizes the withdrawal as exactly the RToken's shortfall, so the RToken now receives that shortfall and the lender's 100 crvUSD withdrawal is paid; yield stays in the vault as surplus over principal.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov H-19 recommends grossing up requiredAmount in ensureLiquidity by the yield that withdrawFromVault will deduct. The 2025-05-06 report and Regnum Aurum's fix are no longer public (the report is gone from pashov/audits, the RegnumAurumAcquisitionCorp/contracts repo is private), so no fix commit could be checked. The gross-up is not enough on its own: it asks the vault for more than the shortfall, and when the vault position cannot supply it (here the vault holds 60 and the gross-up needs 72; in the real code the maxWithdrawable cap clamps it back) the RToken is still short. The patch removes the cause instead: no yield is taken out of the lender's withdrawal. This is the write-up's second remediation, and it matches Regnum Aurum's later design as quoted in the 2025-08-12 Pashov review, where withdrawFromVault records vault yield as pendingRewards and _harvestYield collects it separately."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66181-h-19-users-may-fail-to-withdraw-from-lending-pool-pashov-aud.sol",
+      "patched": "patch/src/test/66181-h-19-users-may-fail-to-withdraw-from-lending-pool-pashov-aud.sol"
+    }
+  ],
+  "test": "test/66181-h-19-users-may-fail-to-withdraw-from-lending-pool-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrawal paid",
+    "label": "Reverts with withdrawal paid: the RToken receives the full 60, holds 100 and pays the lender, so the run's check that the withdrawal failed fails"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 83,
+    "title": "Fix: the RToken receives the whole 60",
+    "text": "withdrawFromVault transfers all of amount to the RToken. Nothing is added to unclaimedRewards, so the 60 pulled from the curve vault arrives in full and the RToken holds 40 + 60 = 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same run: RToken holds 40",
+      "text": "run() starts as before. The buffer covers 40 of a 100 withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Curve vault holds 60",
+      "text": "The missing 60 sits in the curve vault. Share price is 1.2 against a stored lastSharePrice of 1.0, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "ensureLiquidity pulls 60",
+      "text": "The pool still withdraws exactly the shortfall, 100 - 40 = 60."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 82,
+      "title": "The vault pays out 60",
+      "text": "vault.withdraw burns 50 shares at 1.2 and sends 60 crvUSD to the pool. The patched code does not compute a yield skim from these shares."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 83,
+      "title": "Fix: all 60 go to the RToken",
+      "text": "transfer(rtoken, amount) forwards the full 60. unclaimedRewards stays 0 and the pool keeps nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "RToken pays 100",
+      "text": "It holds 40 + 60 = 100, so pay(LENDER, 100) succeeds and the lender receives 100 crvUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Nothing skimmed, and the run reverts",
+      "text": "The run reads unclaimedRewards: 0, and the lender holds 100. Its next check requires the withdrawal to have failed. It was paid, so require(withdrawFailed) reverts with withdrawal paid and the whole run is rolled back."
+    }
+  ]
+}

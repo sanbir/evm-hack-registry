@@ -1,0 +1,26 @@
+--- a/test/58371-h-2-protocol-rewards-tokens-permanently-stuck-sherlock-lend.sol
++++ b/test/58371-h-2-protocol-rewards-tokens-permanently-stuck-sherlock-lend.sol
+@@ -67,11 +67,13 @@
+     LendStorage public immutable lendStorage;
+     Lendtroller public immutable lendtroller;
+     Collateral public immutable collateral;
++    address public immutable protocolReserve; // FIX: the protocol's reserve receives its seize share
+ 
+     constructor(LendStorage lendStorage_, Lendtroller lendtroller_, Collateral collateral_) {
+         lendStorage = lendStorage_;
+         lendtroller = lendtroller_;
+         collateral = collateral_;
++        protocolReserve = msg.sender; // FIX: the deployer (governance) is the reserve
+     }
+ 
+     function liquidate(address borrower, address lTokenCollateral, address borrowedlToken, uint256 repayAmount) external {
+@@ -95,7 +97,8 @@
+             currentReward = 0;
+         }
+ 
+-        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // @> VULN: 2.8% of seized collateral is added to protocolReward, which no function ever pays out
++        lendStorage.updateProtocolReward(lTokenCollateral, lendStorage.protocolReward(lTokenCollateral) + currentReward); // FIX: now the running total of the share paid out below
++        collateral.transfer(protocolReserve, currentReward); // FIX: pay the 2.8% seize share to the protocol reserve instead of leaving it unowned in the router
+ 
+         lendStorage.distributeSupplierLend(lTokenCollateral, sender);
+         lendStorage.distributeSupplierLend(lTokenCollateral, borrower);

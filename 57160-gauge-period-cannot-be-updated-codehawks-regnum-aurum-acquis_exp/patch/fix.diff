@@ -1,0 +1,11 @@
+--- a/test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol
++++ b/test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol
+@@ -99,7 +99,7 @@
+     }
+ 
+     function distribute(uint256 amount) external {
+-        // @> VULN: GaugeController never calls updatePeriod, so an expired period still consumes the emission cap
++        gauge.updatePeriod(); // FIX: roll an ended period first, so its emission cap no longer applies
+         gauge.notifyRewardAmount(amount);
+     }
+ 

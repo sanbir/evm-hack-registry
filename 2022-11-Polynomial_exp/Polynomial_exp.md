@@ -342,6 +342,74 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only let the Zap call the approved swap router.** `swapAndDeposit()` now starts with
+`require(swapTarget == ONEINCH_ROUTER, "INVALID_SWAP_TARGET")`, where `ONEINCH_ROUTER` is a new
+constant holding the 1inch AggregationRouterV4 address. No storage, constructor or interface
+change; both vulnerable deployments are patched.
+
+```diff
+     address public constant ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
++    address internal constant ONEINCH_ROUTER = 0x1111111254760F7ab3F16433eea9304126DCd199; // FIX: the only approved swapTarget
+ 
+     function swapAndDeposit(
+         address user,
+@@
+         uint256 amount,
+         bytes memory swapData
+     ) external payable nonReentrant {
++        require(swapTarget == ONEINCH_ROUTER, "INVALID_SWAP_TARGET"); // FIX: no arbitrary call targets
+         uint256 msgValue;
+ 
+         if (token == ETH) {
+```
+
+**Why it stops the exploit.** The attack only works because the Zap calls whatever `swapTarget`
+it is given with whatever `swapData` it is given, so the attacker can make the Zap call
+`USDC.transferFrom(victim, attacker, amount)` against the allowances users granted to the Zap.
+With the fix, a call whose `swapTarget` is the USDC token reverts with `INVALID_SWAP_TARGET`
+before the low-level call is made. In the PoC the first call (victim #1 on the 0xDEEB Zap)
+reverts and takes the whole attack with it: the five victims keep all 1,128.382988 USDC they
+held at the fork block and the attacker gets 0 (instead of 209.167120 USDC).
+
+**Provenance.** Polynomial disclosed the bug, removed the Zap from its site and deployed a new
+contract "with proper restrictions" ([revoke.cash](https://revoke.cash/exploits/polynomial)).
+That redeployed `PolynomialZap`
+([0xef5f0c5d…f04a](https://optimistic.etherscan.io/address/0xef5f0c5d39Ad78b5Fd3bdb0E55704C399eE4f04a#code))
+starts `swapAndDeposit()` with `require(approved[swapTarget])`, an owner-managed whitelist of swap
+targets. This patch keeps that check but fixes the whitelist as a constant (a single entry, the
+1inch AggregationRouterV4; the redeploy's own approved set is managed by its owner), because an owner-managed mapping needs new storage and a
+constructor, which code etched over the deployed contracts cannot have; it also adds a revert
+reason. The redeploy's unrelated additions (a `require(depositAmount > 0)`) are left out. Both
+deployments are built from one patched file, the 0xB162 source, because the two verified sources
+share the file name `PolynomialZap.sol`. For 0xDEEB this also carries over 0xB162's verification
+header comment and its inbound transfer `safeTransferFrom(msg.sender, address(this), amount)` in
+place of 0xDEEB's `safeTransfer(msg.sender, amount)`, a separate bug Polynomial had already fixed
+in the 0xB162 deployment. Neither change affects this attack, which uses the ETH branch.
+
+**Verified with Foundry.** The patched source ([patch/src/PolynomialZap.sol](patch/src/PolynomialZap.sol))
+is compiled with the on-chain contracts' exact compiler settings and etched over both Zaps at the
+fork block ([patch/runtime/](patch/runtime/0xdeeb242e045e5827edf526399bd13e7ffeba4281.hex)).
+[test/Polynomial_patch.sol](test/Polynomial_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-Polynomial_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedUsdc` (control, original code) | PASS: attacker sweeps 209.167120 USDC, victims lose 209.167120 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `INVALID_SWAP_TARGET`; each victim attacked on its own also reverts; victims' USDC 1,128.382988 before and after, allowances unchanged, attacker 0 |
+| `test_patched_usdcZapThroughRouterDeposits` (functionality) | PASS: a USDC holder zaps 50 USDC through the router (a stand-in etched at the 1inch address) on the 0xB162 Zap; the vault credits 50 to the user, the Zap keeps nothing |
+| `test_patched_ethZapThroughRouterDeposits` (functionality) | PASS: a 1 ETH zap through the router on the 0xDEEB Zap is credited to the user in the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Zaps. "Go to the fix" jumps to the new `swapTarget` check, where the
+first malicious zap call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated

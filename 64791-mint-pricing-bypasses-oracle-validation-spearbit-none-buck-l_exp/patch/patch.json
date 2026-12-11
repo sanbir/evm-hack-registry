@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cross-check Redstone against Pyth before the view path returns a price",
+  "summary": "`_fetchPriceView` now reads both feeds and, when both are fresh, requires them to agree within `MAX_DEVIATION_BPS` (2%) before it returns Redstone. A depressed Redstone price of 1e18 against a fresh Pyth price of 2e18 makes `latestPrice` revert with `ORACLE_DIVERGENCE`, so the mint cannot be priced off the unvalidated feed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.md",
+    "note": "Spearbit (Buck Labs review, January 2026) recommended a view validation that compares Redstone and Pyth and returns a safe price without relying on a latched circuit breaker. Buck Labs fixed it in commit f40ce28, which is not public; per the fix review it replaced the V4 adapter with OracleAdapterV5 (public at github.com/buck-labs/buck-v2, src/oracle/OracleAdapterV5.sol), a single Redstone -> internal price -> lastGoodPrice path with no Pyth feed and no circuit breaker. That shipped fix removes the second feed instead of validating against it, so in this two-feed model it would still mint 100 CAP; the patch therefore follows the recommendation. The 2% tolerance is ours (the V4 divergence threshold is not public); any tolerance below 50% blocks this 2x gap. One cosmetic change: the VULN marker comment on _tryRedstone is dropped. Storage layout and interface are unchanged (one constant added)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol",
+      "patched": "patch/src/test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol"
+    }
+  ],
+  "test": "test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ORACLE_DIVERGENCE",
+    "label": "Reverts with ORACLE_DIVERGENCE: no CAP minted, no USDC reaches the window"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 87,
+    "title": "Fix: the fresh feeds must agree before a price is returned",
+    "text": "Redstone at 1e18 and Pyth at 2e18 are both fresh. The view path now compares them before returning Redstone: the gap is 1e18, 50% of the higher price, far above the 2% tolerance, so the require fails with ORACLE_DIVERGENCE. The revert unwinds latestPrice, the mint and the whole run: no CAP is minted and no USDC moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Same attack: 100 USDC is minted for the payer",
+      "text": "run() starts exactly as before. The payer holds 100 USDC and approves the window."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The window is asked to mint against 100 USDC",
+      "text": "mint reads latestPrice and divides the USDC by it, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "The window reads latestPrice",
+      "text": "The same view call as before. What changes is what the adapter does before it answers."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 72,
+      "title": "Redstone is read: 1e18, fresh",
+      "text": "_tryRedstone returns 1e18 and fresh, as before. The vulnerable path returned this price on the spot, without looking at Pyth."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 86,
+      "title": "Both feeds are fresh, so they are compared",
+      "text": "The patched path has read Pyth too: 2e18, also fresh. The two prices are ordered as lo = 1e18 and hi = 2e18 for the divergence check."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "Fix: the divergence check reverts",
+      "text": "(2e18 - 1e18) * 10000 is greater than 2e18 * 200, so the require fails with ORACLE_DIVERGENCE. The whole run is rolled back: 0 CAP minted, no USDC reaches the window."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/SATX.sol
++++ b/SATX.sol
+@@ -983,6 +983,7 @@
+             (bool ldxDel, bool bot, uint256 usdtAmount) = _isDelLiquidityV2();
+             if(bot){
+                 super._transfer(from, _tokenOwner, amount);
++                return;
+             }else if(ldxDel){
+                 require(startTime.add(300) < block.timestamp, "swap not start");
+                 (uint256 lpDelAmount,) = getLpBalanceByUsdt(usdtAmount);

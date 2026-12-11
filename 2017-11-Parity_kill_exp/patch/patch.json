@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove kill() and its suicide from the shared WalletLibrary",
+  "summary": "The library loses its `kill(address)` function, the only place it ran `suicide`. Taking over the library's own (never-initialized) storage with `initWallet` still works, but that owner can no longer delete the code every Parity wallet `delegatecall`s into: the `kill` call falls through to the fallback and does nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://eips.ethereum.org/EIPS/eip-999",
+    "note": "EIP-999 (Parity's proposal to restore the library's code) lists two source changes: 'Remove the selfdestruct()' (parity-contracts/0x863df6bfa4 PR #2) and 'Initialize the library owner to 0x0' (PR #3); the patched library is verified on Etherscan at 0x21C9E434c669c4d73f55215A6F2130A185E127AC. This patch adopts the first change verbatim (the same lines are gone in that verified source). The second change is a constructor that runs initWallet on the library itself, together with making initWallet/initMultiowned/initDaylimit internal and requiring _required > 0. It is not adopted: an etched runtime never runs a constructor, and an internal initWallet would stop new Wallet proxies from initializing (their constructor delegatecalls initWallet by selector). The patched file is compiled with the on-chain library's settings (0.4.10, optimizer 200 runs)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "chainId": 1,
+      "contractName": "WalletLibrary",
+      "files": [
+        "WalletLibrary.sol"
+      ]
+    }
+  ],
+  "test": "test/Parity_kill_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "kill() no longer exists: the call lands in the fallback, no SELFDESTRUCT runs and the library keeps its code (the attack never had a profit: 0 ETH in both runs)"
+  },
+  "fix": {
+    "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+    "file": "WalletLibrary.sol",
+    "line": 101,
+    "title": "Fix: there is no kill() to call",
+    "text": "The patched library has no kill function, so the attacker's kill(attacker) call matches no selector and runs the fallback. It sent no ETH, so the fallback does nothing: no suicide, and the code every Parity wallet delegatecalls into stays in place."
+  },
+  "story": [
+    {
+      "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "file": "WalletLibrary.sol",
+      "line": 219,
+      "title": "Same attack: initWallet on the library itself",
+      "text": "The attacker sends initWallet([attacker], 0, 0) straight to the library address, as in the vulnerable run. The patch does not touch this function."
+    },
+    {
+      "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "file": "WalletLibrary.sol",
+      "line": 215,
+      "title": "The guard is still open on the library",
+      "text": "only_uninitialized checks m_numOwners in the library's own storage, which is still 0, so initialization goes ahead."
+    },
+    {
+      "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "file": "WalletLibrary.sol",
+      "line": 108,
+      "title": "The attacker owns the library's storage",
+      "text": "initMultiowned sets m_numOwners = 2, makes the attacker owner #1 and sets m_required = 0. This storage belongs to the library contract only; every wallet keeps its own owners."
+    },
+    {
+      "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "file": "WalletLibrary.sol",
+      "line": 99,
+      "title": "kill() is gone: the call lands in the fallback",
+      "text": "The attacker's second call, kill(attacker), matches no function in the patched library, so execution enters the fallback instead of onlymanyowners and suicide."
+    },
+    {
+      "contract": "0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+      "file": "WalletLibrary.sol",
+      "line": 101,
+      "title": "Fix: nothing to run, the library keeps its code",
+      "text": "No ETH was sent, so the fallback emits nothing and returns. Owning the library's storage no longer leads to a SELFDESTRUCT: the code every Parity wallet delegatecalls into stays, the attacker gains 0 ETH and freezes nothing."
+    }
+  ]
+}

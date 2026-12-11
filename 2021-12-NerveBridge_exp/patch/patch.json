@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable math is in the MetaSwapUtils library 0x91d1dbe983fbcbbac198d5310f1d0c249bb54e65 that the MetaSwap logic 0xf642f2a626a8b732619606c493abfc2433dd2d35 (behind the EIP-1167 clone 0xd0fbf0a224563d5ffc8a57e4fda6ae080ebcf3d3) delegatecalls. The Playground bundle has no source view for the clone, the logic or the library, so build-poc-patch.mjs cannot build an overlay. The library's source is the verified MetaSwap source set on BscScan (sources/MetaSwap_d0fBF0/, solc 0.6.12, optimizer 10000 runs): patch/build-runtime.py checks that MetaSwapUtils compiled from it reproduces the deployed library runtime in anvil_state.json (all bytes except the CBOR metadata hash and the library's own call-protection address), then compiles the patched copy into patch/runtime/<library>.hex, which the Foundry test etches.",
+  "title": "Apply the base pool's virtual price to LP amounts in MetaSwapUtils._calculateSwap",
+  "summary": "`_calculateSwap` runs the StableSwap curve on balances where the base-pool LP token is valued at the base pool's virtual price, but it added the incoming LP amount and paid out the outgoing LP amount unscaled. It now multiplies `dx` by `baseVirtualPrice` when the LP token is sold and divides `dy` by it when the LP token is bought, as `swapUnderlying` already did, so `swap(fUSD -> nerve3LP)` no longer pays about 0.3% too many LP tokens and the swap / removeLiquidityOneToken / swapUnderlying round trip loses money instead of minting fUSD.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/saddle-finance/saddle-contract/commit/716d2de67e538fe590c8d1993ce1b08c172e1b5a",
+    "note": "Nerve's MetaSwap is a fork of Saddle's metapool code. BlockSec's analysis of the Nerve incident (https://blocksec.com/blog/the-analysis-of-nerve-bridge-security-incident) gives the cause as `swap` ignoring the base LP token's virtual price while `swapUnderlying` applies it, the same bug used against Synapse (another Saddle fork) nine days earlier. Saddle, the author of the library, fixed it in saddle-contract PR #469 (commit 716d2de, 'Fix incorrect fee math in MetaSwapUtils'); no Nerve fix was published. Adopted verbatim: the `_calculateSwap` hunk of that commit (scale dx up / dy down by baseVirtualPrice when the base LP token is the input / output), adapted only to this fork's local `getY`/`getAPrecise` calls. Left out: the commit's other hunks (admin-fee scaling in `_calculateWithdrawOneTokenDY` and `swapUnderlying`, and a fee estimate in `calculateSwapUnderlying`), which correct fee accounting and quotes but are not on this exploit's path. The write-up's 'stale baseVirtualPrice cache' explanation is not the cause: at the fork block the cached price (1.002986474004989400) and the base pool's live getVirtualPrice() (1.002986474005025420) differ by about 4e-14, and the patch leaves the 10-minute cache untouched yet blocks the attack; the bug is the missing scaling. Library storage, the external interface and the MetaSwap contracts are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x91d1dbe983fbcbbac198d5310f1d0c249bb54e65",
+      "chainId": 56,
+      "contractName": "MetaSwapUtils",
+      "files": ["contracts/meta/MetaSwapUtils.sol"],
+      "verifiedSource": "https://bscscan.com/address/0xd0fBF0A224563D5fFc8A57e4fdA6Ae080EbCf3D3#code",
+      "original": "sources/MetaSwap_d0fBF0/contracts_meta_MetaSwapUtils.sol",
+      "runtimeBuilder": "patch/build-runtime.py"
+    }
+  ],
+  "test": "test/NerveBridge_patch.sol"
+}

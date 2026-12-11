@@ -1,0 +1,14 @@
+--- a/test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol
++++ b/test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol
+@@ -73,9 +73,9 @@
+         pointsWeight[nominee].bias = 0;
+         uint256 newSum = oldSum - oldWeight;
+         pointsSum.bias = newSum;
+-        // @> VULN: bias was rewritten and this slope is not subtracted from pointsSum.slope
++        // FIX: the removed nominee's slope leaves pointsSum.slope too, and the nominee's slope is zeroed
+         lastPower = pointsWeight[nominee].slope;
+-        // FIX: pointsSum.slope -= pointsWeight[nominee].slope; pointsWeight[nominee].slope = 0;
++        pointsSum.slope -= pointsWeight[nominee].slope; pointsWeight[nominee].slope = 0;
+         removed[nominee] = true;
+     }
+ 

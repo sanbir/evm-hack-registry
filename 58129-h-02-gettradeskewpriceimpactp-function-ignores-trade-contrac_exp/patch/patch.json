@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the skew impact depend on the trade's contract version",
+  "summary": "`getTradeSkewPriceImpactP` now checks `contractsVersion` on every book, not only when `useVersion` is set: a pre-v10 close pays 0 skew, increasing a pre-v10 trade pays the full skew, and only v10+ trades use the divider of 2. The v9 close in the run is charged 0 instead of -1e8, so no 1,000 DAI fill is taken.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md",
+    "note": "Pashov Audit Group H-02 recommends applying no skew impact when closing trades opened before contract version 10 and the full skew impact when increasing such trades. The report lists a fixes-review commit (6af88607) in GainsNetwork-org/gTrade-contracts, but that repository is not public (404), so the shipped code could not be read. The patch implements the recommendation in place: the two version branches drop the `useVersion &&` term, so every book reads contractsVersion. `useVersion` stays as an (now unused) state variable, so layout and constructor are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac.sol",
+      "patched": "patch/src/test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac.sol"
+    }
+  ],
+  "test": "test/58129-h-02-gettradeskewpriceimpactp-function-ignores-trade-contrac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "half skew was not charged",
+    "label": "Reverts with half skew was not charged: the v9 close is charged impact 0, the book takes 0 DAI instead of 1,000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "occurrence": 3,
+    "title": "Fix: the close checks the trade's contract version",
+    "text": "The branch no longer requires useVersion. contractsVersion is 9 and open is false, so this book takes the legacy-close branch instead of the divider of 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: a v9 long is closed for 100,000 USD",
+      "text": "contractsVersion is 9 and open is false. The book is flat, so the only skew is this trade."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "Raw impact is still -2e8",
+      "text": "(0 + -100,000e18) * 1e10 / 5,000,000e18 = -2e8. The raw skew is unchanged by the fix."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 3,
+      "title": "Fix: the version check applies to every book",
+      "text": "contractsVersion < 10 and !open is true. The skew of this pre-v10 trade was never charged on open, so the close is not charged either."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "The close is charged 0",
+      "text": "priceImpactP is 0, so the fill is 0 and transferFrom is never called."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "No fill was taken",
+      "text": "book.fillTaken() is 0, not the 1,000e18 DAI of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The half-skew charge never happens",
+      "text": "The run requires the charged impact to be -1e8. It got 0, so it reverts with half skew was not charged and nothing moves: the book holds 0 DAI."
+    }
+  ]
+}

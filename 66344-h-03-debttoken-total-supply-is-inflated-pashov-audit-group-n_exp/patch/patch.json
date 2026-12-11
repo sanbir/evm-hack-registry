@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale only the borrowed principal in DebtToken.totalSupply",
+  "summary": "DebtToken keeps the scaled borrowed principal in its own counter, `_scaledPrincipalSupply`, and `totalSupply()` multiplies only that by the usage index. Interest minted into balances is no longer counted a second time, so the reported supply is the real 2100 and the 400 borrow that fits the 2500 cap is allowed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.md",
+    "note": "Pashov Audit Group's recommendation for H-03: track the DebtToken amount minted by borrowed amounts separately and normalize only that by the usage index in totalSupply(). The May 2025 report is no longer in pashov/audits and the protocol repository (RegnumAurumAcquisitionCorp/contracts) is private, so no fix commit could be checked. The patch adds the counter in a free line (no line shift), bumps it by amountScaled in mint and reads it in totalSupply. Per-user balances still fold in interest as before (out of scope for this finding); the synthetic DebtToken has no burn, which in the real contract would decrement the counter by the burned scaled principal."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reported supply",
+    "label": "Reverts with reported supply: totalSupply() reports the real 2100, not 4100, so the 400 borrow is no longer refused"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 56,
+    "occurrence": 12,
+    "title": "Fix: totalSupply scales only the principal",
+    "text": "totalSupply() now multiplies _scaledPrincipalSupply, the 1050 of scaled borrowed principal (1000 + 50), by the usage index 2. It returns 2100, the real debt. The 1000 of interest that mint() folded into the balance is not counted a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Same run: the usage index doubles",
+      "text": "The pool accrues the usage index from 1.0 to 2.0. Real debt on the existing 1000 principal becomes 2000."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Borrow another 100",
+      "text": "The pool checks the cap against totalSupply(), which now reads 1000 of scaled principal times 2 = 2000, the real debt, and calls mint."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 69,
+      "title": "Only the new principal joins the supply counter",
+      "text": "mint() still folds the 1000 of interest into the borrower's balance, but _scaledPrincipalSupply grows by amountScaled alone: 100 / 2 = 50, to 1050."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 56,
+      "occurrence": 12,
+      "title": "Fix: reported supply is 2100",
+      "text": "totalSupply() returns 1050 x 2 = 2100, equal to the real debt. Before the fix it multiplied the full 2050 and reported 4100."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The inflated 4100 never appears",
+      "text": "The run requires the reported supply to be the inflated 4100. It is 2100, so require(reported == 4100 ether) reverts with reported supply and the run is rolled back. With 2100 reported, 2100 + 400 fits the 2500 cap and the borrow is allowed."
+    }
+  ]
+}

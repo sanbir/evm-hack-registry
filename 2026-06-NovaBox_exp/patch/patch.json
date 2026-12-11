@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Start a new dividend-list member's checkpoints at the current totals",
+  "summary": "`addToList()` now sets the four `last*DivPoints` checkpoints of a newly listed address to the current `total*DivPoints`. A depositor who joins the list can no longer be paid the accumulator jump that its own deposit fee created while it was not yet part of the distribution base.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.cryptotimes.io/2026/06/10/novabox-loses-nearly-99-86-eth-reward-pool-in-flash-loan-exploit/",
+    "note": "Reports of the incident (citing F12's analysis) put the cause in how NovaBox computed dividends around deposits and withdrawals, plus a constructor bypass of its contract check; NovaBox is a 2018 contract and no fix or redeploy was published. The code fix is ours: remediation item 1 of the write-up, applied only on first listing so existing members keep their normal settlement. The extcodesize check is left as is: it is not what makes the payout wrong (an EOA with the same capital could join and withdraw the same way). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "chainId": 1,
+      "contractName": "NovaBox",
+      "files": [
+        "NovaBox.sol"
+      ]
+    }
+  ],
+  "test": "test/NovaBox_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: no stale dividend, the helper only gets 338.62 ETH back and cannot repay the 427.71 WETH flash loan; NovaBox keeps its ETH"
+  },
+  "fix": {
+    "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+    "file": "NovaBox.sol",
+    "line": 249,
+    "title": "Fix: the new member's checkpoints are set to the current totals",
+    "text": "addToList() runs after distributeEth() has already raised total4EthDivPoints with this deposit's fee. The new member's checkpoints are now set to those raised totals, so the jump its own 427.5 ETH deposit created is not owed to it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: deploy the flash-loan receiver",
+      "text": "run() deploys the receiver, which borrows 427.5 WETH from Aave V3, unwraps it and deploys the constructor helper with 427.5 ETH and the 0.001 NOVA seed, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 288,
+      "title": "The contract check still passes",
+      "text": "The helper deposits from inside its constructor, so extcodesize is 0 and `require(codeLength == 0)` passes as before. The patch does not touch this check: an EOA with the same ETH could make the same deposit."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 322,
+      "title": "The helper joins the dividend list",
+      "text": "distributeEth() has just raised total4EthDivPoints with this deposit's 17.1 ETH fee leg, divided over the ~44.62 ETH of existing members. The helper holds NOVA, so addToList() lists it."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 249,
+      "title": "Fix: checkpoints start at the current totals",
+      "text": "For a newly listed address, addToList() now copies the four total*DivPoints into its last*DivPoints. The jump its own deposit created is already behind its checkpoint."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 330,
+      "title": "withdrawEth() settles a zero dividend",
+      "text": "updateAccount() computes contribution x (total - checkpoint) = 0. In the vulnerable run this paid out 145.82 ETH; now it pays nothing."
+    },
+    {
+      "contract": "0xbc4191167d4b0251cab5201a527daa8a7d3846b0",
+      "file": "NovaBox.sol",
+      "line": 348,
+      "title": "Only 89% of the principal comes back",
+      "text": "The helper receives 338.62 ETH (89% of its 380.475 ETH credit). The receiver then needs 427.71375 ETH to repay Aave, the WETH deposit fails, and the whole transaction reverts: NovaBox keeps its 65.11 ETH."
+    }
+  ]
+}

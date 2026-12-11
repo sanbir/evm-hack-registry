@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the split withdraw value from redemption-token to borrow-token decimals",
+  "summary": "`_getValueOfSplitFinalizedWithdrawRequest` now multiplies by `10 ** decimals()` of the borrow token and divides by `10 ** decimals()` of the redemption token, as Notional shipped in leveraged-vaults PR #102. Half of a 100 RT split at 10 USDC per RT is valued at 500000000 (500 USDC), not 500000000000000000000, so the vault lends only the fair share.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/pull/102",
+    "note": "Sherlock issue #60 (H-5) is marked fixed by Notional PR #102 (\"Fix/audit #60\", merged 2024-08-09), and the Lead Senior Watson signed off. The PR reads both precisions with TokenUtils.getDecimals(borrowToken/redeemToken); the PoC's MiniToken has no TokenUtils, so the patch reads MiniToken(token).decimals(), the same value. This matches the audit recommendation (BORROW_PRECISION = 1e6, REDEMPTION_PRECISION = 1e18) without hardcoding the pair's decimals. The same-token branch, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol",
+      "patched": "patch/src/test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol"
+    }
+  ],
+  "test": "test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy value",
+    "label": "Reverts with buggy value: the split withdraw is valued at the fair 500000000, so the run rolls back and the vault keeps all its USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 92,
+    "title": "Fix: the share value is scaled into borrow-token decimals",
+    "text": "The product is multiplied by the borrow token's precision (1e6) and divided by the redemption token's precision (1e18) as well as by the shares and the 1e18 rate precision: (100e18 * 10e18 * 5e8 * 1e6) / (10e8 * 1e18 * 1e18) = 500000000, the fair 500 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same attack: build the split withdraw request",
+      "text": "run() starts as before. totalWithdraw is 100e18 RT and this request owns 5e8 of 10e8 vault shares, half of the redemption."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Quote the request",
+      "text": "quote calls _getValueOfSplitFinalizedWithdrawRequest with USDC as the borrow token and RT as the redemption token, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 90,
+      "title": "Read the borrow token's precision",
+      "text": "The patched branch reads the decimals of both tokens: USDC has 6, so borrowPrecision is 1e6; RT has 18, so redeemPrecision is 1e18. The 10e18 oracle rate is unchanged."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 92,
+      "title": "Fix: the value lands in USDC units",
+      "text": "(100e18 * 10e18 * 5e8 * 1e6) / (10e8 * 1e18 * 1e18) = 500000000. The quote is the fair 500 USDC, not 500000000000000000000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "The borrow pays only the fair share",
+      "text": "borrow values the request with the same patched formula and transfers 500000000 USDC units, 1e12 times less than the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The inflated value never appears",
+      "text": "The run requires the quote to be the inflated 500000000000000000000. It got 500000000, so require(buggy == BUGGY) reverts with buggy value and the whole run is rolled back: the vault keeps all its USDC."
+    }
+  ]
+}

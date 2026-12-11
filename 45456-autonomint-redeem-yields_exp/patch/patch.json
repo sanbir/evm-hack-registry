@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to be the user whose yields are redeemed",
+  "summary": "`redeemYields` now starts with `require(msg.sender == user, \"caller is not user\")`, the mitigation the finding recommends. The bond that is debited and the redemption that is booked belong to the same account, so a caller can no longer spend its own ABOND to redeem against another user's position.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/271",
+    "note": "The finding's mitigation is to enforce msg.sender == user in Borrowing::redeemYields. The issue is labelled Sponsor Confirmed / Will Fix and the Sherlock bot links Autonomint's fix PR (github.com/Autonomint/Blockchain/pull/15), but that repository is private (404), so the shipped code could not be checked. The patch implements the recommendation as one require at the start of the model's redeemYields, on the same line; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45456-autonomint-redeem-yields.sol",
+      "patched": "patch/src/test/45456-autonomint-redeem-yields.sol"
+    }
+  ],
+  "test": "test/45456-autonomint-redeem-yields_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "caller is not user",
+    "label": "Reverts with caller is not user: no redemption is booked for 0xBEEF and the caller's bond is not debited"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 5,
+    "title": "Fix: redeeming for another user reverts",
+    "text": "Inside redeemYields the new `require(msg.sender == user)` fails: the caller is the Exploit contract, the `user` is 0xBEEF. The call reverts with \"caller is not user\" and the revert bubbles out of attack(), so the Exploit's bond is never debited, nothing is booked for 0xBEEF and `success` stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 1,
+      "title": "Same attack starts",
+      "text": "attack() runs the same three steps as in the vulnerable run: seed the Exploit with bond, redeem 10 for 0xBEEF, check the balances."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "The caller holds 100 bond",
+      "text": "seed(address(this)) returns: the Exploit now holds 100 bond, the position it will spend from. This step is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Redeem for another user",
+      "text": "The Exploit calls redeemYields(0xBEEF, 10). On the original code this debited 10 from the Exploit and booked the redemption for 0xBEEF."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 5,
+      "title": "Fix: the cross-user redemption reverts",
+      "text": "The new check sees msg.sender (the Exploit) differ from user (0xBEEF) and reverts with \"caller is not user\". The whole attack is rolled back: no debit, no credit, success never set."
+    }
+  ]
+}

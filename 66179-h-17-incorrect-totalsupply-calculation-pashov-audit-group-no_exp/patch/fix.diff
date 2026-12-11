@@ -1,0 +1,24 @@
+--- a/test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol
++++ b/test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol
+@@ -73,18 +73,20 @@
+     mapping(address => uint256) public userIndex;
+     address public alice;
+     address public bob;
++    uint256 internal _scaledSupply; // FIX: sum of normalized shares (principal / entry index), appended after the last variable
+ 
+     constructor(ILendingPool pool) {
+         _lendingPool = pool;
+     }
+ 
+     function totalSupply() public view override(ERC20, IERC20) returns (uint256) {
+-        return super.totalSupply().rayMul(ILendingPool(_lendingPool).getNormalizedIncome()); // @> VULN: raw principal supply is scaled by the current index
++        return _scaledSupply.rayMul(ILendingPool(_lendingPool).getNormalizedIncome()); // FIX: scale normalized shares, not raw principal
+     }
+ 
+     function mintPrincipal(address to, uint256 amount, uint256 index) external {
+         _mint(to, amount);
+         userIndex[to] = index;
++        _scaledSupply += amount * WadRayMath.RAY / index; // FIX: normalize the principal at its entry index
+         if (alice == address(0)) alice = to;
+         else bob = to;
+     }

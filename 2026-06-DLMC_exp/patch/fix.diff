@@ -1,0 +1,17 @@
+--- a/contracts/DLMCToken.sol
++++ b/contracts/DLMCToken.sol
+@@ -940,10 +940,10 @@
+         uint256 circulatingSupply = total <= PRE_MINED_LP
+             ? 1
+             : total - PRE_MINED_LP;
+-        uint256 contractLPTBalance = balanceOf(address(this));
+-        if (circulatingSupply > contractLPTBalance) {
+-            circulatingSupply = circulatingSupply - contractLPTBalance;
+-        }
++        // FIX: do not also subtract balanceOf(address(this)). It already holds
++        // PRE_MINED_LP (subtracted above) and the LPT buy() parks for buyers, so the
++        // second subtraction collapsed the denominator once outside holdings passed
++        // PRE_MINED_LP. Every LPT minted for users stays in circulatingSupply.
+         if (circulatingSupply == 0) circulatingSupply = 1;
+ 
+         uint256 newPrice = (reserve18 * 1e18) / circulatingSupply;

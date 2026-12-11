@@ -1,0 +1,19 @@
+--- a/test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol
++++ b/test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol
+@@ -109,14 +109,14 @@
+         });
+     }
+ 
+-    /// @dev Unregister gateway. Audited body deletes the gateway and not stakes[].
++    /// @dev Unregister gateway. Deletes the gateway and its stakes[] (Subsquid fix 2649d5b).
+     function unregister(bytes calldata peerId) external {
+         (Gateway storage gateway, bytes32 peerIdHash) = _getGateway(peerId);
+         _requireOperator(gateway);
+         require(gateway.totalStaked == gateway.totalUnstaked, "Gateway has staked tokens");
+         delete gatewayByAddress[gateway.ownAddress];
+         delete gateways[peerIdHash];
+-        // FIX: delete stakes[peerIdHash];
++        delete stakes[peerIdHash]; // FIX: clear the stake rows so a re-registered peerId cannot unstake them again
+     }
+ 
+     function stake(bytes calldata peerId, uint256 amount, uint128 durationEpochs) public {

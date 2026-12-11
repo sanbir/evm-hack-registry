@@ -1,0 +1,26 @@
+--- a/test/59895-calling-withdrawforfeit-multiple-times-for-a-single-deposi.sol
++++ b/test/59895-calling-withdrawforfeit-multiple-times-for-a-single-deposi.sol
+@@ -88,14 +88,20 @@
+     // VERBATIM vulnerable path from Vepoch.sol::withdrawForfeit().
+     function withdrawForfeit(uint256 _depositId, uint256 percentage) external {
+         uint256 forfeitReward = ((earned[_depositId] + rewardTokensClaimed[_depositId]) * percentage) / 1e18; // @>
+-        rewardToken.transferFrom(msg.sender, address(this), forfeitReward);
++        if (forfeitReward > earned[_depositId]) {
++            // Pending rewards cover part of the forfeit; the rest is paid back from the wallet.
++            uint256 fromWallet = forfeitReward - earned[_depositId];
++            rewardTokensClaimed[_depositId] -= fromWallet; // FIX: the repaid amount leaves the reward base
++            earned[_depositId] = 0;
++            rewardToken.transferFrom(msg.sender, address(this), fromWallet);
++        } else {
++            earned[_depositId] -= forfeitReward; // FIX: forfeit taken from pending rewards
++        }
+         totalForfeitPaid += forfeitReward;
+ 
+         // Unlock `percentage` of the still-locked staked EPOCH.
+         uint256 unlocked = (staked[_depositId] * percentage) / 1e18;
+         staked[_depositId] -= unlocked;
+-        // BUG: rewardTokensClaimed[_depositId] is never scaled down here, so the
+-        // next partial forfeit re-charges against the full original base.
+     }
+ }
+ 

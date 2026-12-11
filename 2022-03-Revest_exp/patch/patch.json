@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put Revest's existing nonReentrant guard on every FNFT entry point",
+  "summary": "Revest already inherited OpenZeppelin's `ReentrancyGuard` but never used `nonReentrant`. The patch adds it to the mint, withdraw, unlock, split, extend and `depositAdditionalToFNFT` entry points, as Revest did in v1.3.1, so the ERC-1155 receiver hook fired mid-mint can no longer call back into `depositAdditionalToFNFT` and hijack the FNFT id being minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Revest-Finance/RevestContracts/commit/42f86b70ea91874354fa2dbccf061e8dd8014540",
+    "note": "Revest v1.3.1 (31 Mar 2022, four days after the exploit) redeployed the Revest entry contract with `nonReentrant` on all of these functions, and also disabled splitting and ERC-20 additional deposits, and in the repo moved `fnftsCreated += 1` before `_mint` in FNFTHandler. Only the reentrancy guard is adopted here: it is the part that removes this exploit's cause, needs no new storage (the guard's `_status` slot already exists) and keeps every external function. withdrawFNFT's per-id `revestNonReentrant(fnftId)` is replaced by `nonReentrant`, as in v1.3.1."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2320a28f52334d62622cc2eafa15de55f9987ed9",
+      "chainId": 1,
+      "contractName": "Revest",
+      "files": [
+        "contracts/Revest.sol"
+      ]
+    }
+  ],
+  "test": "test/Revest_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with ReentrancyGuard: reentrant call: no FNFT is minted and the TokenVault keeps all its RENA"
+  },
+  "fix": {
+    "contract": "0x2320a28f52334d62622cc2eafa15de55f9987ed9",
+    "file": "contracts/Revest.sol",
+    "line": 239,
+    "title": "Fix: the re-entrant deposit hits the guard",
+    "text": "depositAdditionalToFNFT is now nonReentrant. The attacker's onERC1155Received hook calls it while the outer mintAddressLock still holds Revest's reentrancy lock, so the guard reverts with \"ReentrancyGuard: reentrant call\" before the function reads the next FNFT id. The revert bubbles up through the ERC-1155 mint, mintAddressLock and the flash swap: no FNFT is hijacked and the TokenVault keeps its 364,710 RENA."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-borrow 5 RENA",
+      "text": "run() flash-borrows 5 RENA from the RENA/WETH pair exactly as in the vulnerable run; the pair calls back into uniswapV2Call."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "The bait FNFT still mints (quantity 2)",
+      "text": "The first mintAddressLock (quantity 2, zero deposit) takes Revest's lock, mints, and releases the lock on return. Nothing re-enters here, so the patched contract behaves like the original."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Mint the 360,000-unit FNFT",
+      "text": "The second mintAddressLock asks for 360,000 units with zero deposit, as before."
+    },
+    {
+      "contract": "0x2320a28f52334d62622cc2eafa15de55f9987ed9",
+      "file": "contracts/Revest.sol",
+      "line": 121,
+      "occurrence": 2,
+      "title": "mintAddressLock now holds the reentrancy lock",
+      "text": "The new nonReentrant modifier sets Revest's guard on entry. It stays set while doMint creates the FNFT and FNFTHandler fires the ERC-1155 receiver hook on the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The hook tries to re-enter",
+      "text": "onERC1155Received calls depositAdditionalToFNFT(fnftId, 1e18, 1) on the bait FNFT, the call that in the vulnerable run hijacked the in-flight FNFT id and booked 1e18 RENA per unit on it."
+    },
+    {
+      "contract": "0x2320a28f52334d62622cc2eafa15de55f9987ed9",
+      "file": "contracts/Revest.sol",
+      "line": 239,
+      "title": "Reverted: ReentrancyGuard: reentrant call",
+      "text": "The guard is still set, so depositAdditionalToFNFT reverts on entry. The whole transaction unwinds: the attacker ends with 0 RENA and the TokenVault keeps all 364,710 RENA."
+    }
+  ]
+}

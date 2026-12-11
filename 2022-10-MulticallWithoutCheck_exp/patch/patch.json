@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict both arbitrary-call batch functions to the owner",
+  "summary": "`multicallWithoutCheck()` and `multicall()` get the contract's own `onlyOwner` modifier, like `withdrawToken()` and `withdraw()`. A stranger can no longer make the contract run `USDT.transfer(stranger, balance)` from its own context, so the call reverts and the 619.748460 USDT stay put.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy was found: the contract is a private MEV/arbitrage helper, and the DeFiHackLabs entry (20221024, ~$600 lost) links no analysis. The fix is the cause the write-up names: add the contract's existing onlyOwner modifier to the two public arbitrary-call entry points. multicall() is gated too because its 'No profits' check only watches the native balance and does not stop an ERC20 drain. Same lines, no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x940ce652a51ebadb5df09d605dbeda95fdcf697b",
+      "chainId": 137,
+      "contractName": "Multicall",
+      "files": ["contracts/Multicall.sol"]
+    }
+  ],
+  "test": "test/MulticallWithoutCheck_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": no USDT moves, Multicall keeps its 619.748460 USDT"
+  },
+  "fix": {
+    "contract": "0x940ce652a51ebadb5df09d605dbeda95fdcf697b",
+    "file": "contracts/Multicall.sol",
+    "line": 73,
+    "title": "Fix: only the owner may batch arbitrary calls",
+    "text": "multicallWithoutCheck() now carries onlyOwner, so its first step is require(owner == msg.sender). The attacker is not the owner, so the call reverts with \"Ownable: caller is not the owner\" before the loop runs: USDT.transfer is never called and the contract keeps all 619.748460 USDT."
+  },
+  "story": [
+    {
+      "contract": "0x940ce652a51ebadb5df09d605dbeda95fdcf697b",
+      "file": "contracts/Multicall.sol",
+      "line": 34,
+      "title": "Same attack: one Call to USDT.transfer",
+      "text": "The attacker calls multicallWithoutCheck with the same single Call as before: target = USDT, callData = transfer(attacker, 619748460). The function now carries the onlyOwner modifier."
+    },
+    {
+      "contract": "0x940ce652a51ebadb5df09d605dbeda95fdcf697b",
+      "file": "contracts/Multicall.sol",
+      "line": 73,
+      "title": "Fix: the owner check runs first",
+      "text": "onlyOwner compares the stored owner with msg.sender. The attacker is not the owner, so the call reverts with \"Ownable: caller is not the owner\". The loop and its raw target.call never run, and Multicall keeps its 619.748460 USDT."
+    }
+  ]
+}

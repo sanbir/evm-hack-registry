@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject direct calls to executeComposableDelegateCall",
+  "summary": "executeComposableDelegateCall() now requires `THIS_ADDRESS != address(this)`, the check Biconomy shipped. It passes only when a smart account runs the module's code via delegatecall; a direct CALL to the module, where `address(this)` is the module itself, reverts before any composed execution runs.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bcnmy/composability/blob/c42ded55cf153ada71c4ab50edd7a963af79b8a6/contracts/ComposableExecutionModule.sol#L64-L67",
+    "note": "Pashov recommended `require(THIS_ADDRESS != address(this), NotAllowed())`; Biconomy shipped the same check as `require(THIS_ADDRESS != address(this), DelegateCallOnly())` in the fixes-review commit c42ded5 named in the Pashov report. The PoC's module already stores THIS_ADDRESS in its constructor, so the patch only adds the require. It uses the string reason \"DelegateCallOnly\" instead of a custom error so no new declaration shifts the file's line numbers (`require` with a custom error also needs solc >= 0.8.26)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol",
+      "patched": "patch/src/test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol"
+    }
+  ],
+  "test": "test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DelegateCallOnly",
+    "label": "Reverts with DelegateCallOnly: the composed writeStorage never runs and the account's slot stays 0"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 64,
+    "title": "Fix: a direct call to the module is rejected",
+    "text": "The attacker called the module directly, so `address(this)` is the module and equals the immutable `THIS_ADDRESS` recorded at deployment. The new require fails with DelegateCallOnly before `_executeComposable` runs, so the composed writeStorage is never sent. Only a smart account delegatecalling the module (where `address(this)` is the account) gets past this line."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same attack: the target slot is empty",
+      "text": "run() starts exactly as before: the account-namespace slot B reads 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The attacker builds a composed writeStorage",
+      "text": "One ComposableExecution targets StorageContract.writeStorage(slot B, 420, account), unchanged from the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "It calls executeComposableDelegateCall directly",
+      "text": "A plain external CALL to the module: no smart account and no delegatecall, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 64,
+      "title": "Fix: the delegatecall-only check reverts",
+      "text": "`THIS_ADDRESS == address(this)` because the code runs in the module's own context, so the require fails with DelegateCallOnly. The revert unwinds run(); the storage slot is never written and stays 0."
+    }
+  ]
+}

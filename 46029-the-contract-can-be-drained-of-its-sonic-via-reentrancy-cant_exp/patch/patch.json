@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock borrowMore against reentry and store the loan before sending sonic",
+  "summary": "borrowMore() gets a `nonReentrant` lock and writes `loans[msg.sender]` before `sendSonic`, as the deployed EGGS contract does after the fix. The callback's second `borrowMore` hits the lock, the value call fails and the whole borrow is rolled back, so the pool keeps all three slices.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_eggs_february2025.pdf",
+    "note": "Cantina recommended nonReentrant on borrow/borrowMore plus checks-effects-interactions; Eggs Finance answered 'Fixed in commit 2f02fb77' (the repository is not public). The verified EGGS contract on Sonic (0xf26ff70573ddc8a90bd7865af8d7d70b8ff019bc, sonicscan) shows the shipped fix: borrowMore is nonReentrant (OpenZeppelin ReentrancyGuard) and writes Loans[msg.sender] before sendSonic. The patch applies both parts to this reduction's borrowMore; the guard is an inline modifier over a bool appended after the last state variable instead of an OpenZeppelin import. The lock is load-bearing here: this reduction books missing collateral without transferring eggs, so the reorder alone would let the reentrant call borrow again."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol",
+      "patched": "patch/src/test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol"
+    }
+  ],
+  "test": "test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SONIC Transfer failed.",
+    "label": "Reverts with SONIC Transfer failed.: the nested borrow hits the lock, nothing is borrowed and the pool keeps its 0.297 sonic"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 44,
+    "occurrence": 3,
+    "title": "Fix: the nested borrowMore hits the reentrancy lock",
+    "text": "The outer borrowMore still holds the lock while its value call runs. When the callback calls borrowMore(0.099) again, require(!locked) fails with \"ReentrancyGuard: reentrant call\". The exploit's receive() reverts, so the value call returns false and the outer borrowMore reverts too: no slice leaves, no loan is booked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Same attack: the pool holds three slices",
+      "text": "run() starts exactly as before. Collateral of 0.1 ether gives a 0.099 ether excess, and the pool was funded with 0.297 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "borrowMore is called for 0.099",
+      "text": "No new eggs are required. The patched borrowMore now takes the reentrancy lock on entry."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 66,
+      "title": "The loan is stored before the transfer",
+      "text": "loans[msg.sender] becomes 0.099 before any sonic leaves, so any later read already sees the debt."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 38,
+      "title": "The value call still hands control to the borrower",
+      "text": "call{value} sends 0.099 sonic to the exploit, as before. The lock is held for this whole call."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The callback tries to borrow the same slice again",
+      "text": "rounds is under 2, so receive() calls borrowMore(0.099) a second time, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 44,
+      "occurrence": 3,
+      "title": "Fix: the lock rejects the nested call",
+      "text": "require(!locked) fails with \"ReentrancyGuard: reentrant call\". The exploit's receive() reverts, the value call returns false, and the outer borrowMore reverts with \"SONIC Transfer failed.\". The pool keeps all 0.297 sonic and no loan is booked."
+    }
+  ]
+}

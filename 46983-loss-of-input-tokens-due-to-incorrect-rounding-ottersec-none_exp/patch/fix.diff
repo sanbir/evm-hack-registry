@@ -1,0 +1,18 @@
+--- a/test/46983-loss-of-input-tokens-due-to-incorrect-rounding-ottersec-none.sol
++++ b/test/46983-loss-of-input-tokens-due-to-incorrect-rounding-ottersec-none.sol
+@@ -52,6 +52,7 @@
+     uint256 public totalSupply;
+     uint256 public lastShares;
+     mapping(address => uint256) public sharesOf;
++    uint256 public constant MIN_BIN_SHARE_FOR_DONATE = 1e18; // FIX: min bin share before a donation is accepted
+ 
+     constructor(Token x, Token y) {
+         tokenX = x;
+@@ -109,6 +110,7 @@
+     }
+ 
+     function donate(uint256 amountX, uint256 amountY) external {
++        require(totalSupply > MIN_BIN_SHARE_FOR_DONATE, "InsufficientBinShareForDonate"); // FIX: no donation into a dust-share bin
+         if (amountX > 0) require(tokenX.transferFrom(msg.sender, address(this), amountX), "dx");
+         if (amountY > 0) require(tokenY.transferFrom(msg.sender, address(this), amountY), "dy");
+         reserveX += amountX;

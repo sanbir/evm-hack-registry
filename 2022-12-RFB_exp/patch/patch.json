@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Draw the lucky-buyer lottery in a later block, from the buy block's hash",
+  "summary": "A buy from the pair now only records a ticket (`luckyTicketBlock`, `luckyTicketBNB`). The ticket is drawn on the buyer's next buy or `claimLucky()` in a later block, seeded with `blockhash` of the buy block, which nobody can know while that block is being built. The buyer can no longer compute the result, pick a winning buy size, or revert a losing one.",
+  "provenance": {
+    "type": "derived",
+    "note": "No RFB post-mortem, fix commit or patched redeploy was found; the only analysis linked by the PoC is BlockSec's X thread, which could not be fetched here. The patch implements the write-up's Remediation items 1-2 (commit to the draw before its seed is known; settle the reward in a later transaction) in the smallest form that needs no external oracle: buy-block hash as seed, settlement in a later block. Chainlink VRF would be stronger (a BSC validator can still bias its own block hash) but needs a coordinator, subscription and constructor wiring that an etched patch cannot add. Payout tiers, caps and the distributor calls are unchanged; two mappings are appended after the last state variable."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x26f1457f067bf26881f311833391b52ca871a4b5",
+      "chainId": 56,
+      "contractName": "RFB",
+      "files": [
+        "RFB.sol"
+      ]
+    }
+  ],
+  "test": "test/RFB_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: every round-trip loses its fees and is reverted, the 20 WBNB loan is repaid, the Plazz pool pays nothing"
+  },
+  "fix": {
+    "contract": "0x26f1457f067bf26881f311833391b52ca871a4b5",
+    "file": "RFB.sol",
+    "line": 420,
+    "title": "Fix: the buy only opens a ticket, nothing is paid in this block",
+    "text": "randMod() no longer hashes block.number, block.timestamp, the buyer and _balances[pair]. It records a ticket for the current block and returns. The ticket is drawn in a later block from blockhash(ticket block), a value no one can know while the buy is being executed, so the attacker's buy-and-sell round-trip gets no payout to keep and its check() reverts on the fee loss."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-loan 20 WBNB from DODO",
+      "text": "run() borrows 20 WBNB fee-free from DODO exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Unwrap and start the 50-size search",
+      "text": "The callback unwraps the loan to 20 BNB and tries 50 buy sizes, each a buy-then-sell round-trip inside try/catch that is kept only if it ends in profit."
+    },
+    {
+      "contract": "0x26f1457f067bf26881f311833391b52ca871a4b5",
+      "file": "RFB.sol",
+      "line": 430,
+      "title": "No ticket from an earlier block: nothing to draw",
+      "text": "The buy enters the lottery hook as before. drawLucky() only settles a ticket bought in an earlier block; the attacker has none, so nothing is drawn and nothing is paid."
+    },
+    {
+      "contract": "0x26f1457f067bf26881f311833391b52ca871a4b5",
+      "file": "RFB.sol",
+      "line": 420,
+      "title": "Fix: the buy only records a ticket",
+      "text": "The ticket's result will come from this block's hash, which does not exist yet. Changing the buy size changes nothing the attacker can test inside the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Every round-trip now loses",
+      "text": "With no 9 BNB jackpot mid-buy, selling back returns less than the buy cost (swap and token fees), so require(gain > 0) reverts in all 50 iterations and the catch discards them, tickets included."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Repay with nothing left over",
+      "text": "The exploit re-wraps its untouched 20 BNB and repays the flash loan. It ends with 0 WBNB; the DividendDistributor pool keeps its BNB."
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the trade reward only on real swap buys",
+  "summary": "The buy reward now also requires `_isSwapBuy()`: the transfer must take ANCH out of the pair's reserve while the USDT input already sits above its reserve, which only a swap does. A `skim()` sends only the balance above the reserve, so it earns nothing; transfers into the pair no longer pay a reward at all, because a plain transfer in cannot be told apart from a sell and can be skimmed straight back.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/AnciliaInc/status/1557846766682140672",
+    "note": "No ANCH post-mortem, fix commit or patched redeploy was found (AnciliaInc disclosure, SlowMist Hacked, weekly security roundups). The code fix is ours: it removes the cause the disclosure and the write-up name (the reward is keyed on which side of the transfer the pair is on, not on a real trade), in both directions. Only excluding pair-to-self transfers would leave a transfer-in + skim(attacker) loop paying 0.05% per round, so the sell-side reward is dropped. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa4f5d4afd6b9226b3004dd276a9f778eb75f2e9e",
+      "chainId": 56,
+      "contractName": "ANCHToken",
+      "files": ["ANCHToken.sol"]
+    }
+  ],
+  "test": "test/ANCH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the skims mint nothing, the round trip returns ~49,910 USDT, and the 50,000 USDT flash loan cannot be repaid"
+  },
+  "fix": {
+    "contract": "0xa4f5d4afd6b9226b3004dd276a9f778eb75f2e9e",
+    "file": "ANCHToken.sol",
+    "line": 800,
+    "occurrence": 4,
+    "title": "Fix: a skim() is not a buy, so no reward",
+    "text": "The first skim(pair) still enters _tokenBuyTransferReward, because the pair is the sender. The reward now also needs _isSwapBuy(): the pair's ANCH balance must end below its reserve while its USDT balance sits above its reserve. skim() only moves the balance above the reserve (here pair to pair, so nothing changes) and no USDT came in, so the check fails and no ANCH leaves the token's reward pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: flash-loan 50,000 USDT",
+      "text": "run() flash-borrows 50,000 USDT from the DODO DPP pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "A real buy still earns the reward",
+      "text": "The 50,000 USDT buys 247,867 ANCH through the router. This is a genuine swap (USDT in, ANCH out of the reserve), so the patched token still pays the 0.05% buy reward of about 124 ANCH."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Dumping into the pair pays nothing now",
+      "text": "The attacker transfers its 247,991 ANCH into the pair. On the original token this 'sell' paid the sender another ~124 ANCH; the patched token treats it as a plain transfer."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "skim(pair) x60, as before",
+      "text": "The loop calls skim(pair) sixty times. Each call still transfers the 247,991 ANCH surplus from the pair to the pair."
+    },
+    {
+      "contract": "0xa4f5d4afd6b9226b3004dd276a9f778eb75f2e9e",
+      "file": "ANCHToken.sol",
+      "line": 800,
+      "occurrence": 4,
+      "title": "Fix: the reward needs a real swap",
+      "text": "The reward condition now also calls _isSwapBuy(). For a skim it is false, so no reward is minted and the surplus stays at exactly 247,991 ANCH, skim after skim."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "skim(attacker) returns only what went in",
+      "text": "The final skim hands the attacker back the same 247,991 ANCH it deposited, with no reward: there is no inflated surplus to sweep."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The loan cannot be repaid: the whole attack reverts",
+      "text": "Selling the ANCH back returns only about 49,910 USDT (two pool fees, no free ANCH), so repaying 50,000 USDT fails with 'BEP20: transfer amount exceeds balance' and the transaction unwinds. The pair keeps its USDT."
+    }
+  ]
+}

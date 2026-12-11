@@ -105,6 +105,67 @@ The staker loses the whole reward. **1,000 KITTEN** stays in the gauge, and the 
 
 Pass the staker into `_getReward` (the address recorded at `stake`) and transfer KITTEN to that address. Do not use `nfp.ownerOf` after the gauge has taken custody of the NFT.
 
+## Fix
+
+**Pay the KITTEN reward to the recorded staker, not to nfp.ownerOf.** `_getReward` takes the
+payee as a parameter, and `getReward` passes `stakerOf[tokenId]`, the address `stake` recorded.
+The `nfp.ownerOf` read is gone. Nothing else changes: the storage layout, the external interface,
+the NFT custody in `stake` and the transfer helpers are as before.
+
+```diff
+     function getReward(uint256 nfpTokenId) external {
+-        _getReward(nfpTokenId);
++        _getReward(nfpTokenId, stakerOf[nfpTokenId]); // FIX: pay the staker recorded at stake()
+     }
+ 
+-    function _getReward(uint256 nfpTokenId) internal {
++    function _getReward(uint256 nfpTokenId, address owner) internal {
+         (, , , , , int24 _tickLower, int24 _tickUpper, , , , , ) = nfp
+             .positions(nfpTokenId);
+ 
+         _updateRewardForNfp(nfpTokenId, _tickLower, _tickUpper);
+ 
+         uint256 reward = rewards[nfpTokenId];
+-        // @> VULN: after stake, ownerOf is this gauge, so the staker is not paid
+-        address owner = nfp.ownerOf(nfpTokenId);
++        // FIX: owner is the staker passed in by getReward, not nfp.ownerOf(nfpTokenId),
++        // which is this gauge for as long as the NFP is staked
+         lastPaidTo = owner;
+```
+
+**Why it stops the exploit.** Staking still parks the NFP on the gauge, so `ownerOf` is still the
+gauge. The claim no longer reads it: the 1,000 KITTEN goes from the gauge to the staker. The run's
+check that the payee was the gauge (`require(gauge.lastPaidTo() == address(gauge))`) reverts with
+`payee was not the gauge` and the run is rolled back. Replaying the same steps on the patched gauge,
+the staker ends with 1,000 KITTEN, the gauge with 0, and `rewards[1]` is 0.
+
+**Provenance.** Pashov Audit Group's recommendation for C-02: pass the staker's address into
+`_getReward` instead of deriving it from NFP ownership. The report names a fixes-review commit in
+`Kittenswap/contracts` (`bb528db`), but that repository is not public, so the shipped code could not
+be checked. The patch takes the payee part of the recommendation and feeds it from this PoC's
+`stakerOf` mapping. The recommendation also replaces the gauge's approve-itself + `transferFrom`
+pair with a direct transfer. That pair already pays correctly once the payee is right, so it is
+left as is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol](patch/src/test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol);
+[test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol](test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reward_is_paid_to_the_gauge` (control, original code) | PASS: staker paid 0, gauge holds 1,000 KITTEN, payee is the gauge |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `payee was not the gauge`; the same steps replayed pay the staker 1,000 KITTEN and leave the gauge with 0 |
+| `test_patched_eachStakerGetsOwnReward` (functionality) | PASS: two stakers get 100 and 200 KITTEN, a third-party caller gets nothing, the NFPs stay staked, a second claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on `getReward` passing the recorded staker
+into `_getReward`.
+
 ## Sources
 
 - [AuditVault finding 58011](https://github.com/Auditware/AuditVault/blob/main/findings/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.md)

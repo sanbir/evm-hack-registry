@@ -83,6 +83,73 @@ The staker cannot withdraw the remaining **10,000 WDIA**. The report notes they 
 
 Pay `getRewardForStakingStore` minus what was already paid only when the new total is greater. When `reward` is zeroed, do not keep a `paidOutReward` that the next zero reward cannot cover.
 
+## Fix
+
+**Pay the current window's reward instead of subtracting the lifetime paidOutReward.**
+`unstake` and `unstakePrincipal` now pay `getRewardForStakingStore(i)` and only add it to
+`paidOutReward`. Every claim restarts the reward window (`stakingStartTime = block.timestamp`),
+so that value is exactly the unpaid reward. Two lines change; the struct, storage layout and
+interface do not (`reward` stays, as a cache that `updateReward` still writes but no payout reads).
+This is the line DIA shipped in [lumina-staking commit 55c624a](https://github.com/diadata-org/lumina-staking/commit/55c624ac83c6453faa62b4b01a07f17a3f104391).
+
+```diff
+     function unstake(uint256 stakingStoreIndex) external {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+         updateReward(stakingStoreIndex);
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex); // FIX: pay this window's reward, not reward - paidOutReward
+         currentStore.paidOutReward += rewardToSend;
+         currentStore.reward = 0;
+         currentStore.stakingStartTime = uint64(block.timestamp);
+ 
+     function unstakePrincipal(uint256 stakingStoreIndex) external virtual {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+         updateReward(stakingStoreIndex);
+-        // @> VULN: rewardToSend = currentStore.reward - currentStore.paidOutReward underflows
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
++        // FIX: the window restarts at every claim, so its reward is all unpaid; paidOutReward is only a running total
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex);
+         currentStore.paidOutReward += rewardToSend;
+         uint256 principalToSend = currentStore.principal;
+         currentStore.principal = 0;
+```
+
+**Why it stops the exploit.** The lock needed `unstakePrincipal` to subtract the 1,000 already
+paid from the new window's reward of 0. With the fix it pays that 0 and never subtracts the
+running total, so it does not revert: the 10,000 principal goes back and the staking contract is
+left with 0 WDIA. The PoC's `run()` requires the second call to revert, so on the patched code it
+fails with `unstakePrincipal reverts` and the whole run is rolled back.
+
+**Provenance.** MixBytes recommended computing `rewardToSend` from `getRewardForStakingStore` and
+keeping `paidOutReward` only as an accumulator. The commit the report cites,
+[d151d96](https://github.com/diadata-org/lumina-staking/commit/d151d961f34392c32817dff9f29b570a03b6116b),
+removed the stored `reward` field but still computed `getRewardForStakingStore(i) - paidOutReward`
+while resetting `stakingStartTime` on each claim, so by inspection it underflows the same way;
+[55c624a](https://github.com/diadata-org/lumina-staking/commit/55c624ac83c6453faa62b4b01a07f17a3f104391)
+then dropped the subtraction. The patch applies that line to both payout functions of this PoC's
+contract. It does not remove the `reward` field or `updateReward` (that would change the layout),
+and DIA's later rewrite to a global reward accumulator is not part of it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol](patch/src/test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol);
+[test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri_patch.sol](test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_unstake_underflows_and_locks_principal` (control, original code) | PASS: `paidOutReward` 1,000, second call reverts, 10,000 WDIA locked, user holds 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unstakePrincipal reverts`; replaying its steps, `unstakePrincipal` succeeds, the user holds 11,000 WDIA and the contract 0 |
+| `test_patched_rewardsPaidOncePerWindow` (rewards still correct) | PASS: claims of 1,000 (10 days), 0 (same block), 500 (5 days), then principal + 300 (3 days); `paidOutReward` 1,800, contract emptied exactly |
+| `test_patched_principalWithoutPriorClaim` | PASS: `unstakePrincipal` alone pays 10,000 + 1,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `rewardToSend` line in
+`unstakePrincipal`, which now computes 0 instead of reverting.
+
 ## Sources
 
 - [AuditVault finding 57913](https://github.com/Auditware/AuditVault/blob/main/findings/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.md)

@@ -78,6 +78,59 @@ The trader who is owed the live price receives 0 instead of 2000e18. The book re
 
 Change `OracleLib.setNumRows(oracleId, 0)` to `OracleLib.setNumRows(gcOracleId, 0)` so garbage collection clears the expired oracle and the live oracle stays eligible.
 
+## Fix
+
+**Clear the expired oracle's numRows during garbage collection, not the live caller's.** In
+`oracleHeartbeat` the garbage-collection branch passes `gcOracleId`, the expired oracle it is about
+to swap-remove, to `OracleLib.setNumRows` instead of `oracleId`, the live caller. That argument is
+the only code change; two adjacent comments are reworded. The storage layout and the interface are
+unchanged.
+
+```diff
+             // swap remove queue.oracles[gcIdx]
+-            // zeroes the live caller; the inlined store is the line marked @> VULN
+-            OracleLib.setNumRows(oracleId, 0);
+-            // FIX: OracleLib.setNumRows(gcOracleId, 0);
++            // zero the expired oracle being removed, not the live caller
++            OracleLib.setNumRows(gcOracleId, 0);
++            // the live caller keeps numRows == 1 and stays eligible for price reads
+             OracleQueueLib.swapRemove(oracle.queueId, gcIdx);
+```
+
+**Why it stops the exploit.** The harm comes from the heartbeat zeroing the live oracle's
+`numRows`, which makes `latestPrice` skip it and return 0. With the fix the store
+(`layout().oracles[id].numRows = n`) clears the expired oracle in slot 0, which `swapRemove` takes
+out of the queue. The live oracle keeps `numRows == 1`. The run's check that the live oracle was
+dropped (`require(book.numRows(LIVE) == 0, "live dropped")`) reverts with `live dropped`, and the
+whole run is rolled back: nothing is settled at a 0 price. Replaying the same steps against the
+patched book, `latestPrice` returns 2000e18 and `settle` pays the trader the full 2000e18, leaving
+the book with 0.
+
+**Provenance.** OtterSec's remediation for this finding (OS-SWB-ADV-02 in the Switchboard EVM
+review): change `setNumRows(oracleId, 0)` to `setNumRows(gcOracleId, 0)`. The report's Patch line
+says Switchboard fixed it in commit `e833e48`. That commit is in Switchboard's EVM repository, which
+is not public, so its exact diff could not be checked; the patch applies the one-argument change the
+report gives.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol](patch/src/test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar.sol);
+[test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar_patch.sol](test/47982-incorrect-oracle-garbage-collection-ottersec-none-switchboar_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_read_is_zero_and_payout_short` (control, original code) | PASS: live `numRows` 0, read 0, trader paid 0, book keeps 2000e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `live dropped`; the same steps replayed leave live `numRows` 1 and dead `numRows` 0, read 2000e18, trader paid 2000e18, book 0 |
+| `test_patched_heartbeatKeepsFreshOracles` (functionality) | PASS: when the GC target is fresh, nothing is removed, both oracles keep `numRows` 1, the read and settlement pay 1500e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `numRows` store, which now clears
+the expired oracle while the live one keeps `numRows == 1`.
+
 ## How to reproduce
 
 ```bash

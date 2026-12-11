@@ -1,0 +1,17 @@
+--- a/test/2026-06-JaredFromSubway.sol
++++ b/test/2026-06-JaredFromSubway.sol
+@@ -37,11 +37,12 @@
+ 
+ /// Mock victim MEV bot (jaredfromsubway.eth). Installed at the real victim address via
+ /// codeOverride. Models the bot's automated strategy: when it sees a bait it approves the
+-/// wrapper for its WETH and runs the "arb" hop — and never revokes the allowance afterward.
++/// wrapper for its WETH and runs the "arb" hop — then revokes whatever the hop did not spend.
+ contract MockMEVBot {
+     function runBaitedArb(address weth, address bait, uint256 approveAmt) external {
+         IWETH(weth).approve(bait, approveAmt); // bot approves the untrusted bait wrapper
+-        BaitWrapper(bait).hop(weth);           // baited "arb" hop — allowance left standing
++        BaitWrapper(bait).hop(weth);           // baited "arb" hop — may leave allowance unspent
++        IWETH(weth).approve(bait, 0);          // FIX: revoke the unspent allowance after the hop
+     }
+ }
+ 

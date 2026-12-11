@@ -1,0 +1,11 @@
+--- a/contracts/BasePortfolioV2.sol
++++ b/contracts/BasePortfolioV2.sol
+@@ -530,7 +530,7 @@
+   function _swap(
+     IERC20 tokenForSwap,
+     bytes memory aggregatorData
+-  ) public returns (uint256) {
++  ) internal returns (uint256) {
+     SafeERC20.forceApprove(
+       tokenForSwap,
+       oneInchAggregatorAddress,

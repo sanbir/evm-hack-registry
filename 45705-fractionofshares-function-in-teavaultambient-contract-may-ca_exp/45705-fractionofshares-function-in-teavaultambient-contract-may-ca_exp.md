@@ -74,6 +74,54 @@ flowchart TD
 
 The depositor gains 20 assets. Those 20 assets come out of the 200 that backed the existing 3 shares. The LP's share count does not change. The same inverted flag also rounds a withdrawal the wrong way whenever the quotient is not exact. This deposit was chosen because the withdrawal quotient is exact, so the 20 asset gain is entirely from the mint.
 
+## Fix
+
+**Round up only when _fractionOfShares is asked to round up.** The non-fixed branch of
+`_fractionOfShares` swaps its two helpers: `_isRoundingUp == true` now calls
+`_mulDivRoundingUp` and `false` floors with `_mulDiv`. Those two lines are the only change; the
+storage layout, the interface and the `fixedMode` branch are as before.
+
+```diff
+         } else if (_isRoundingUp) {
+-            amount = _mulDiv(_assetAmount, _shares, _totalShares);
++            amount = _mulDivRoundingUp(_assetAmount, _shares, _totalShares); // FIX: a round-up request rounds up
+         } else {
+-            amount = _mulDivRoundingUp(_assetAmount, _shares, _totalShares); // @> VULN: round-down request uses mulDivRoundingUp
++            amount = _mulDiv(_assetAmount, _shares, _totalShares); // FIX: a round-down request floors
+         }
+```
+
+**Why it stops the exploit.** The gain comes from the mint: `deposit` passes `false`, and the
+vulnerable code turned 3 * 100e18 / 200e18 = 1.5 shares into 2. With the fix the same deposit
+mints 1 share. The run's check that it was minted 2 (`require(minted == 2)`) reverts with
+`rounded up to 2 shares` and the whole run is rolled back: the vault keeps its 200 ASSET, the LP
+keeps 3 shares and the depositor keeps its 100. Made directly against the same state, the deposit
+mints 1 share and redeeming it returns 75, leaving 225 in the vault, so the rounding stays with the LPs.
+
+**Provenance.** Zokyo's recommendation: `amount = _isRoundingUp ? mulDivRoundingUp(...) : mulDiv(...)`.
+The report marks the finding Resolved but links no fix commit, and no public TeaVaultAmbient
+source with the fix was found. The patch applies the recommended mapping in place by swapping the
+two calls, which computes the same result as the recommended body without moving any line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol](patch/src/test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca.sol);
+[test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca_patch.sol](test/45705-fractionofshares-function-in-teavaultambient-contract-may-ca_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_round_up_mints_an_extra_share` (control, original code) | PASS: 2 shares minted, 120 withdrawn, vault left with 180 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `rounded up to 2 shares`; vault keeps 200, LP keeps 3 shares; a direct deposit mints 1 share and withdraws 75 |
+| `test_patched_depositWithdrawRoundAgainstUser` (functionality) | PASS: exact deposits and withdrawals unchanged (50 and 10 shares, 60 back); an inexact withdrawal of 3 of 7 shares floors |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops in `_mulDiv`, where the round-down request
+now floors 1.5 shares to 1.
+
 ## How to reproduce
 
 ```bash

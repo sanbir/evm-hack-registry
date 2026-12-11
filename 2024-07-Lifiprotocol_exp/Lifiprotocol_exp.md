@@ -337,6 +337,89 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Check the swap target, spender and selector against the allow-list before the swap.**
+`depositToGasZipERC20()` now runs the same `LibAllowList` check that `SwapperV2._executeSwaps()`
+applies on every other swap path, before it calls `LibSwap.swap()`: `approveTo` (for ERC20
+inputs) and `callTo` must be allow-listed contracts and the first four bytes of `callData` an
+allow-listed selector, otherwise the call reverts with `ContractCallNotAllowed`. Nothing else
+changes: no storage, no interface, no change to `LibSwap`; the only other edits are the two
+imports the check needs.
+
+```diff
+ import { LibAsset } from "../Libraries/LibAsset.sol";
++import { LibAllowList } from "../Libraries/LibAllowList.sol";
+ import { ReentrancyGuard } from "../Helpers/ReentrancyGuard.sol";
+ ...
+-import { NativeAssetTransferFailed, InvalidCallData } from "lifi/Errors/GenericErrors.sol";
++import { NativeAssetTransferFailed, InvalidCallData, ContractCallNotAllowed } from "lifi/Errors/GenericErrors.sol";
+ ...
+         uint256 _destinationChains,
+         address _recipient
+     ) public {
++        // only allow-listed DEXs and selectors may be called (same check as SwapperV2._executeSwaps)
++        if (
++            !((LibAsset.isNativeAsset(_swapData.sendingAssetId) ||
++                LibAllowList.contractIsAllowed(_swapData.approveTo)) &&
++                LibAllowList.contractIsAllowed(_swapData.callTo) &&
++                LibAllowList.selectorIsAllowed(bytes4(_swapData.callData[:4])))
++        ) revert ContractCallNotAllowed();
++
+         // get the current native balance
+         uint256 currentNativeBalance = address(this).balance;
+```
+
+**Why it stops the exploit.** The attack needs `LibSwap.swap()` to send an arbitrary call,
+`USDT.transferFrom(victim, attacker, 2,276,295.880553 USDT)`, from the Diamond. With the fix the
+facet first checks the allow-list: the spender `approveTo` is the attacker's own contract and
+`callTo` is USDT, neither of which LI.FI ever allow-listed, and `transferFrom` is not an approved
+selector. The call reverts with `ContractCallNotAllowed` before any external call, so the victim
+keeps all 2,276,295.880553 USDT and its approval to the Diamond is never used. Allow-listing USDT
+itself would not help the attacker either: the selector check still rejects `transferFrom`.
+
+**Provenance.** LI.FI's [incident report](https://li.fi/knowledge-hub/incident-report-16th-july)
+names the cause: the other facets validate `LibSwap` calls against a whitelist of approved
+contracts and functions, and the new facet was deployed without that check. LI.FI's response was
+operational (the facet was disabled on all chains); the in-place code fix here is ours and reuses
+the exact check from `SwapperV2._executeSwaps()`. LI.FI later rewrote the feature
+([GasZipFacet v2.0.0, lifinance/contracts#807](https://github.com/lifinance/contracts/pull/807)):
+`depositToGasZipERC20` moved out of the Diamond into a separate `GasZipPeriphery` contract
+(v1.0.0), which ignores `callTo` and only calls LI.FI's own DEX aggregator, set at deploy time.
+The current `GasZipPeriphery` (v1.0.2, [source](https://github.com/lifinance/contracts/blob/main/src/Periphery/GasZipPeriphery.sol))
+accepts any DEX again but first checks `callTo` + selector and `approveTo` against the Diamond's
+whitelist and reverts with `ContractCallNotAllowed`, the same idea as this patch. The Remediation section above says LI.FI's hotfix routed the function through
+`_depositAndSwap`/`_executeSwaps`; the incident report describes no such hotfix, only disabling
+the facet.
+
+**Verified with Foundry.** The patched source ([patch/src/src/Facets/GasZipFacet.sol](patch/src/src/Facets/GasZipFacet.sol))
+is compiled with the on-chain facet's exact compiler settings, immutables carried over, and etched
+over the live `GasZipFacet` that the Diamond delegatecalls
+([patch/runtime/](patch/runtime/0xf28a352377663ca134bd27b582b1a9a4dad7e534.hex)).
+[test/Lifiprotocol_patch.sol](test/Lifiprotocol_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-07-Lifiprotocol_exp --match-path test/Lifiprotocol_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedVictim` (control, original code) | PASS: attacker 0 → 2,276,295.880553 USDT, victim drained to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ContractCallNotAllowed`; attacker 0 USDT, victim keeps 2,276,295.880553 USDT and its max approval |
+| `test_patched_unlistedSelectorRejected` | PASS: even with USDT and the attacker allow-listed as contracts, `transferFrom` is not an allowed selector and the call reverts |
+| `test_patched_allowListedSwapDepositsToGasZip` (functionality) | PASS: 2,000 tokens held by the Diamond are swapped on an allow-listed DEX for 2 ETH, which is deposited to gas.zip for the recipient |
+
+The original `test/Lifiprotocol_exp.sol` fails offline with `CreateCollision` (the fork state has
+code at its first CREATE address), with or without the patch test; the patch test deploys its
+attacker with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed facet. "Go to the fix" stops on the allow-list check that reverts
+before `LibSwap.swap()` runs.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

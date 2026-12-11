@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "List the ceToken id when repay mints ceTokens from an overpayment",
+  "summary": "`repay` now calls `_addToken(msg.sender, CE_ID)` in the branch that mints ceTokens for the excess, as `deposit` does for collateral. `healthFactor` walks `users[user]`, so the 50 ceTokens count: the borrower shows 150 against 120 debt and cannot be liquidated.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-03-19-Cedro%20Finance.md",
+    "note": "Zokyo's recommendation for this finding: add the ceToken with _addToken(...) when repay(...) mints ceTokens. The report marks the finding Resolved but gives no fix commit, and no public Cedro source with the fix was found. The patch replaces the VULN comment line in Core.repay with the _addToken call, so no line number moves; storage layout and interface are unchanged. It is the same change as the PoC's own CoreFixed control (there the call follows the balance update; the order does not matter)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol",
+      "patched": "patch/src/test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa.sol"
+    }
+  ],
+  "test": "test/37520-minted-cetokens-not-added-to-users-list-if-minted-using-repa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ceToken id was listed",
+    "label": "Reverts with ceToken id was listed: the repay lists the 50 ceTokens, nothing is liquidated, the borrower keeps 100 COLL"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 87,
+    "title": "Fix: repay lists the ceToken id it mints",
+    "text": "The overpayment of 250 clears the 200 debt and the 50 excess becomes ceTokens. repay now calls _addToken(msg.sender, CE_ID) in that branch, so users[user] holds id 1 (COLL) and id 2 (ceTokens). Every later healthFactor read sums both."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same run: the borrower posts 100 COLL",
+      "text": "deposit pulls the collateral into the core and lists token id 1, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The borrower opens a debt of 200",
+      "text": "Unchanged. This is the debt the overpayment will clear."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "title": "repay is called with 250",
+      "text": "200 pays the debt. The extra 50 is minted as ceTokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 87,
+      "title": "Fix: the ceToken id goes onto the list",
+      "text": "_addToken(msg.sender, CE_ID) runs in the minting branch. The borrower's list now has two ids, so healthFactor will count the 100 COLL and the 50 ceTokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "The 50 ceTokens are credited",
+      "text": "balance of token id 2 increases by 50, exactly as in the vulnerable run. The difference is that this balance is now visible to the health check."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The run needs the id to stay unlisted, and reverts",
+      "text": "The exploit requires listed(borrower) == 1. It is 2, so require reverts with ceToken id was listed. The 120 borrow and the liquidation never happen; the whole run is rolled back and the borrower keeps 100 COLL. On the patched Core the same position reads 150 against 120 and liquidate reverts with Healthy."
+    }
+  ]
+}

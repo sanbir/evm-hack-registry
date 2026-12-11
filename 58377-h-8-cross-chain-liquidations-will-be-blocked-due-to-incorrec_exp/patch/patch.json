@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the cross-chain liquidation cap from the debt whose destination is this chain",
+  "summary": "The cross-chain arm of `getMaxLiquidationRepayAmount` now calls a new `borrowWithInterestDestination`, which sums every `crossChainCollaterals` row whose `destEid` is the current chain. An inbound 1000 borrow from chain 1 counts, so the cap is 500 instead of 0 and the router accepts the 500 repay.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/578",
+    "note": "The issue's Mitigation: introduce a function that aggregates the user's cross-chain collaterals of the token whose destination is the current chain, and use it instead of borrowWithInterest when computing maxLiquidationAmount for cross-chain liquidations. The sponsor confirmed and the judging thread links fix commit tenfinance/Lend-V2@81c6354, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. borrowWithInterest itself is left unchanged; the new function is added after getMaxLiquidationRepayAmount. No state or interface is removed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58377-h-8-cross-chain-liquidations-will-be-blocked-due-to-incorrec.sol",
+      "patched": "patch/src/test/58377-h-8-cross-chain-liquidations-will-be-blocked-due-to-incorrec.sol"
+    }
+  ],
+  "test": "test/58377-h-8-cross-chain-liquidations-will-be-blocked-due-to-incorrec_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap not zero",
+    "label": "Reverts with cap not zero: the cap is 500, so the router accepts the 500 repay of the 1000 destination-chain debt"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 99,
+    "title": "Fix: the cross-chain cap counts destination-chain debt",
+    "text": "isSameChain is false, so the cap now comes from borrowWithInterestDestination instead of borrowWithInterest. That helper keeps every collateral row whose destEid is this chain, whatever its srcEid, so the inbound 1000 borrow is counted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same run: record a 1000 borrow whose destination is this chain",
+      "text": "run() starts as before. The position originated on chain 1; this chain (2) is the destination, where a liquidator repays it."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 59,
+      "title": "The collateral ledger stores the inbound borrow (unchanged)",
+      "text": "crossChainCollaterals receives the 1000 principal with srcEid 1 and destEid 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Ask for the cross-chain liquidation cap",
+      "text": "isSameChain is false, so the cross-chain arm runs."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 113,
+      "title": "Fix: the row is kept because its destination is this chain",
+      "text": "borrowWithInterestDestination filters on destEid only. destEid 2 equals currentEid, so the 1000 principle is added at a borrow index of 1.0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 102,
+      "title": "Half of 1000 is 500",
+      "text": "The 50 percent close factor gives maxRepay 500, not 0."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 146,
+      "title": "The router accepts the 500 repay",
+      "text": "500 is less than or equal to the 500 cap, so validateLiquidation no longer reverts with Exceeds max liquidation."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "The zero cap never appears",
+      "text": "The run requires the cap to be 0. It is 500, so require(maxRepay == 0) reverts with cap not zero and the whole run is rolled back: the liquidation is not blocked."
+    }
+  ]
+}

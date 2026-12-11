@@ -416,6 +416,75 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Read the receiver's balance after debiting the sender in `_update`.** `_update()` no longer
+caches `_balances[to]` up front: it reads it right after writing `_balances[from]`. For a normal
+transfer nothing changes. For a self-transfer (`from == to`) the read returns the
+already-debited balance, so adding `value` back nets to zero. Two lines are edited in place:
+storage layout, external interface and line numbers stay the same.
+
+```diff
+     function _update(address from, address to, uint256 value, bool mint) internal virtual {
+         uint256 fromBalance = _balances[from];
+-        uint256 toBalance = _balances[to];
++        uint256 toBalance; // FIX: read below, after the sender's balance is written
+         if (fromBalance < value) {
+             revert ERC20InsufficientBalance(from, fromBalance, value);
+         }
+ 
+         unchecked {
+             // Overflow not possible: value <= fromBalance <= totalSupply.
+             _balances[from] = fromBalance - value;
+-
++            toBalance = _balances[to]; // FIX: fresh read, so a self-transfer (from == to) sees fromBalance - value
+             // Overflow not possible: balance + value is at most totalSupply, which we know fits into a uint256.
+             _balances[to] = toBalance + value;
+         }
+```
+
+**Why it stops the exploit.** The attack needs each `skim(pair)` to double the pair's MINER excess
+over the frozen `reserve0`. With the fix, the pair→pair transfer inside `skim` adds the 1e13
+excess back to a balance that was just lowered by 1e13, so the excess stays at 1e13 through all
+50 iterations. The final `swap(0, 3.5 WBNB)` then sees only 1e13 wei of MINER as input, fails
+PancakePair's constant-product check with `Pancake: K`, and the revert unwinds the whole flash
+loan. The pool keeps its 3.500779900515321108 WBNB; the attacker gets nothing. The NFT side stays
+consistent too: `toBalance` now holds the post-debit value, so a self-transfer that crosses a
+whole-token boundary burns and re-mints the same number of NFTs.
+
+**Provenance.** [Verichains' analysis](https://blog.verichains.io/p/miner-project-attacked-by-vulnerabilities)
+of the same `ERCX._update` bug in MINER's Ethereum deployment names the cause: `_balances[to]` is
+written from the stale `toBalance` instead of the current `_balances[to]`. The MINER team only
+announced a re-audit and redeploy; no fixed source was published. The code change is ours. It
+is Remediation item 2 above: re-read the slot after the debit, which is how OpenZeppelin's
+`ERC20._update` stays correct when `from == to`. An early `if (from == to) return;` (item 1)
+would also stop the attack, but it would also skip the `Transfer` event that ERC-20 expects for
+every transfer.
+
+**Verified with Foundry.** The patched source ([patch/src/ERC_X.sol](patch/src/ERC_X.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.24, 200 runs), immutables
+carried over, and etched over the live MINER token at the fork block
+([patch/runtime/](patch/runtime/0x7c0bfb9ff0af660d76fb2bd8865e9b49ff033045.hex)).
+[test/MINER_bsc_patch.sol](test/MINER_bsc_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-MINER_bsc_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 3.500751852984842483 WBNB; the pool's WBNB falls from 3.500779900515321108 to 0.000028047530478625 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Pancake: K`; the pool keeps 3.500779900515321108 WBNB and its MINER balance; attacker WBNB 0 |
+| `test_patched_skimIntoPairDoesNotInflate` (the mechanism) | PASS: after the 1e13 seed and 50 × `skim(pair)`, the pair's excess over `reserve0` is still 1e13 |
+| `test_patched_transfersStillWork` (honest users, live configuration) | PASS: buy 0.5 MINER via the router, send 0.2 to another user (exact debit and credit), a 0.1 self-transfer leaves the balance unchanged |
+| `test_patched_nftLedgerTracksBalances` (NFT ledger) | PASS: after the owner raises `maxWallet` (0 at this block), 5.5 MINER gives 5 NFTs, a 2.5 transfer leaves 3 and 2, a 1.5 self-transfer changes neither balance nor NFT count |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in `_update` on the first
+`skim(pair)` self-transfer, where the receiver's balance is now read after the debit.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

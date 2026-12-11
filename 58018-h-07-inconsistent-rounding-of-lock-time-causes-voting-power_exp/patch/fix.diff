@@ -1,0 +1,13 @@
+--- a/test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol
++++ b/test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol
+@@ -97,8 +97,8 @@
+         locked[_from] = LockedBalance(0, 0);
+         ownerOf[_from] = address(0);
+ 
+-        // FIX: _locked.end = ((block.timestamp + MAXTIME) / WEEK) * WEEK;
+-        _locked.end = block.timestamp + MAXTIME; // @> VULN: lock end is not rounded down to WEEK
++        // FIX: round the new lock end down to WEEK, as _create_lock and increase_unlock_time do
++        _locked.end = ((block.timestamp + MAXTIME) / WEEK) * WEEK;
+ 
+         int128 _splitAmount = int128(uint128(_amount));
+         _locked.amount = value - _splitAmount;

@@ -79,6 +79,72 @@ The attacker receives 1000000 token0 and 250000 token1 that were sitting on the 
 
 Require `pool` equals `factory.getPool(token0, token1, fee)` before `tstore`, and keep the `msg.sender == poolGuard` check.
 
+## Fix
+
+**Accept only pools the Uniswap V3 factory created in newMaker.** `newMaker()` now asks the
+factory for the pool at the given pool's `token0`/`token1` and reverts with `UnrecognizedPool`
+unless the answer is that same address. This is the check Ammplify shipped: Sherlock lists the
+fix as itos-finance/Ammplify PR 43, and the public release
+([AmmplifyPublic `src/Pool.sol`](https://github.com/itos-finance/AmmplifyPublic/blob/main/src/Pool.sol))
+has `newMaker()` call `pInfo.validate()`, which requires
+`IUniswapV3Factory(factory).getPool(token0, token1, fee) == poolAddr`. The callback, `mint()` and
+the rest of the contract are unchanged; the existing `attacker` storage slot stays where it was.
+
+```diff
+     bytes32 internal constant POOL_GUARD_SLOT = 0xA11F11F000000000000000000000000000000000000000000000000000000001;
+     address public attacker;
++    address public immutable factory; // FIX: the Uniswap V3 factory whose pools this deployment accepts
++    uint24 public constant FEE = 3000; // the model's single fee tier
+ 
+     constructor(address attacker_) {
+         attacker = attacker_;
++        factory = address(new UniswapV3FactoryMini()); // stands in for the canonical factory set at deployment
+     }
+ 
+     function newMaker(address pool, int24 tickLower, int24 tickUpper, uint128 liquidity) external {
+-        // No check that `pool` is a pool created by the Uniswap V3 factory.
++        require(IUniswapV3Factory(factory).getPool(IUniswapV3Pool(pool).token0(), IUniswapV3Pool(pool).token1(), FEE) == pool, "UnrecognizedPool"); // FIX: only factory-created pools
+         _mint(pool, tickLower, tickUpper, liquidity);
+     }
+```
+
+The patched file also appends a minimal `UniswapV3FactoryMini` and an honest `UniswapV3PoolMini`
+after the PoC's contracts, so the model has a factory to check against.
+
+**Why it stops the exploit.** The attack needs `mint()` to store the attacker's pool as the pool
+guard and call it, so that the callback pays whatever that pool asks for. The factory has never
+seen the attacker's pool and returns `address(0)` for its token pair, so `newMaker` reverts with
+`UnrecognizedPool` before the guard is set or `pool.mint` is called. `run()` reverts, the maker
+keeps its 1000000 token0 and 250000 token1, and the attacker and the fake pool get nothing.
+
+**Provenance.** The check is the protocol's shipped fix. Adaptations for the model: the reduction
+has no factory and the attacker's `Exploit` deploys the `Maker` (its constructor cannot change),
+so the patched `Maker` creates the factory in its constructor, standing in for the canonical
+factory Ammplify's diamond sets at deployment (`PoolValidation.initFactory`). The reduced pool
+interface has no `fee()`, so the model checks one fee tier (3000); the shipped code reads the fee
+from the pool, which gives the same result because a fake pool is never the factory's pool. The
+shipped `validate()` also requires enough oracle observations on the pool; that is unrelated to
+this bug and is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol](patch/src/test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol);
+[test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli_patch.sol](test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fake_pool_drains_both_tokens` (control, original code) | PASS: attacker ends with 1000000 token0 and 250000 token1, maker with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `UnrecognizedPool`; maker keeps 1000000 token0 and 250000 token1; the callback still rejects callers outside a mint |
+| `test_patched_newMakerOnFactoryPoolStillWorks` (functionality) | PASS: `newMaker` on a factory-created pool mints 1000 liquidity, pays the pool exactly 1000 of each token, leaves the 100 of fees per token on the maker and clears the guard |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the factory check in `newMaker`
+that now reverts.
+
 ## How to reproduce
 
 ```bash

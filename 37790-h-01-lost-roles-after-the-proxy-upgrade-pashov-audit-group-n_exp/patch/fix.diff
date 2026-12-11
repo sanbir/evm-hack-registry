@@ -1,0 +1,21 @@
+--- a/test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol
++++ b/test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol
+@@ -36,14 +36,14 @@
+     uint64 private _initialized;
+     bool private _initializing;
+     address public gns;
++    // FIX: accessControl keeps the storage slot StoreV1 gave it; the new addresses are appended after it.
++    mapping(address => mapping(uint8 => bool)) public accessControl;
+     address public gnsStaking;
+     address public linkErc677;
+-    // AddressStore.accessControl moves from slot 2 to slot 4 once Addresses holds three addresses.
+-    mapping(address => mapping(uint8 => bool)) public accessControl;
+ 
+     function hasRole(address account, uint8 role) external view returns (bool) {
+-        return accessControl[account][role]; // @> VULN: hasRole now hashes slot 4; the granted role is still stored at slot 2
+-        // FIX: append gnsStaking and linkErc677 after accessControl so the mapping stays at slot 2
++        return accessControl[account][role]; // FIX: hashes the StoreV1 slot, where the granted roles are still stored
++        // (gnsStaking and linkErc677 sit after the mapping, so they no longer shift it)
+     }
+ 
+     function setGnsStaking(address a) external {

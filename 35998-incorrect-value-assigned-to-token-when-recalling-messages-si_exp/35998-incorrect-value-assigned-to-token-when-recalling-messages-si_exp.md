@@ -75,6 +75,59 @@ The user loses the 1000 refund. The tokens remain in the vault. Assigning `token
 
 Decode `CanonicalERC20` and refund `ctoken.addr`, which is the fix in Taiko PR 15582.
 
+## Fix
+
+**Refund the token named in CanonicalERC20.addr, not the user word.** `onMessageRecalled` keeps
+the decoded `CanonicalERC20` struct and sets `token = ctoken.addr`. The refund branch, the
+storage layout and the interface are unchanged.
+
+```diff
+     function onMessageRecalled(bytes calldata messageData) external {
+-        address token;
++        CanonicalERC20 memory ctoken;
+         uint256 amount;
+-        (, token,, amount) = abi.decode(messageData[4:], (CanonicalERC20, address, address, uint256));
+-        // @> VULN: token is the user, so the real token amount is not refunded
++        (ctoken,,, amount) = abi.decode(messageData[4:], (CanonicalERC20, address, address, uint256));
++        address token = ctoken.addr; // FIX: the token is CanonicalERC20.addr, not the user word
+         decoded = token;
+         if (token == address(real)) {
+             require(real.transfer(srcOwner, amount), "pay");
+```
+
+**Why it stops the exploit.** The harm is the skipped refund: the recall read the user word as
+the token, so the real-token branch never ran and 1000 stayed in the vault. With the fix,
+`token` is the real token, the vault transfers the 1000 to the message owner, and `refunded` is
+1000 with `lost` 0. The run's check that the decoded token is the user
+(`require(decoded == address(this), "user")`) reverts with `user` and the run is rolled back.
+Repeating the same recall with the same 1000 in the vault on the patched code pays the user
+1000 and leaves the vault at 0.
+
+**Provenance.** This is the fix Taiko shipped for Sigma Prime's TKO-03 in
+[taiko-mono PR 15582](https://github.com/taikoxyz/taiko-mono/pull/15582) (merge commit
+`dc46b27`): `ERC20Vault.onMessageRecalled` decodes `(CanonicalERC20 memory ctoken,,, uint256 amount)`
+and uses `ctoken.addr` for the mint/transfer and the event. The patch applies the same decode
+change to this PoC's model of the vault.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol](patch/src/test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si.sol);
+[test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si_patch.sol](test/35998-incorrect-value-assigned-to-token-when-recalling-messages-si_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_recall_binds_token_to_the_user_and_1000_stays` (control, original code) | PASS: decoded is the user, lost 1000e18, 1000e18 stuck in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `user`; the same recall then refunds 1000e18 to the user and the vault holds 0 |
+| `test_patched_recallRefundsCanonicalToken` (functionality) | PASS: with unrelated user/to words the owner is refunded 300 of 750, same result as the fixed path; a recall for another token refunds none of the real token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the decode that now keeps the
+`CanonicalERC20` struct.
+
 ## How to reproduce
 
 ```bash

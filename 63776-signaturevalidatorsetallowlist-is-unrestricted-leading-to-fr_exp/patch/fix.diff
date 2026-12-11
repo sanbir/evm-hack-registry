@@ -1,0 +1,41 @@
+--- a/test/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr.sol
++++ b/test/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr.sol
+@@ -68,20 +68,33 @@
+     error InvalidAddress();
+     error InvalidSignature();
+     error InsufficientInventory();
++    error AccessManagedUnauthorized(address caller); // FIX: the revert of OZ AccessManaged's `restricted`
+ 
+     event AllowlistSet(address allowlist);
+ 
++    /// @dev FIX: the Remora admin, the only caller the AccessManager authorizes for setAllowlist.
++    address internal constant REMORA_ADMIN = 0x000000000000000000000000000000000000AD01;
++
++    /// @dev FIX: reduction of AccessManaged's `restricted` (the authority grants only REMORA_ADMIN).
++    modifier restricted() {
++        if (msg.sender != REMORA_ADMIN) revert AccessManagedUnauthorized(msg.sender);
++        _;
++    }
++
+     constructor(MockCentralToken central_) {
+         central = central_;
+     }
+ 
+-    /// @notice UNRESTRICTED — any caller may point TokenBank at a malicious allowlist.
+-    /// @dev Faithful reduction of SignatureValidator.setAllowlist (external, no modifier).
+-    function setAllowlist(address allowlist_) external {
+-        // FIX: make this internal (_setAllowlist) and expose an external restricted wrapper
++    /// @notice FIX: TokenBank's external setAllowlist is a `restricted` wrapper.
++    function setAllowlist(address allowlist_) external restricted {
++        _setAllowlist(allowlist_);
++    }
++
++    /// @dev FIX: SignatureValidator's setter is now internal (`_setAllowlist`).
++    function _setAllowlist(address allowlist_) internal {
+         if (allowlist_ == address(0)) revert InvalidAddress();
+         if (allowlist != allowlist_) {
+-            allowlist = allowlist_; // @> VULN: setAllowlist is unrestricted — attacker swaps in MaliciousAllowlist
++            allowlist = allowlist_;
+             emit AllowlistSet(allowlist_);
+         }
+     }

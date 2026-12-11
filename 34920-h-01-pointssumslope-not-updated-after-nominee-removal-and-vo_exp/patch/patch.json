@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the removed nominee's slope from the sum in removeNominee",
+  "summary": "`removeNominee` now also does `pointsSum.slope -= pointsWeight[nominee].slope` and zeroes the nominee's slope, as Olas does in its current `removeNominee`. The removed nominee's 100e18 leaves the sum at removal time, so the remaining power is the honest 40e18 and the removed nominee can no longer outrank anyone.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/valory-xyz/autonolas-governance/commit/a22490e6c6c6c5efbefd4db6e315421d82020052",
+    "note": "Olas first mitigated issue 36 in PR #146 by subtracting each revoking voter's slope in revokeRemovedNomineeVotingPower; a warden noted in the mitigation review that the sum stays wrong until every voter revokes. Commit a22490e moved the reconciliation into removeNominee (capture the nominee's slope, zero it, subtract it from pointsSum.slope, strip its scheduled changesSum entries) and reduced revoke to per-user cleanup. The patch adopts the slope part of that commit; the PoC's model has no changesSum and its revoke already only clears the user's record, so nothing else changes. Plain subtraction is used instead of Olas's _maxAndSub because in this model every vote adds the same slope to the nominee and to the sum."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol",
+      "patched": "patch/src/test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo.sol"
+    }
+  ],
+  "test": "test/34920-h-01-pointssumslope-not-updated-after-nominee-removal-and-vo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "slope was reduced",
+    "label": "Reverts with slope was reduced: the sum slope drops to 40e18 at removal, nothing is paid and the 140 OLAS pot stays in VoteWeighting"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 78,
+    "title": "Fix: the removed nominee's slope leaves the sum",
+    "text": "removeNominee subtracts the nominee's 100e18 slope from pointsSum.slope and sets the nominee's slope to 0, in the same call that clears its bias. The sum slope goes from 140e18 to the honest 40e18, and the removed nominee has no slope left to win a ranking with."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same run: 100e18 is voted for the nominee that will be removed",
+      "text": "run() starts exactly as before. The vote adds 100e18 to that nominee's slope and to pointsSum.slope."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The honest nominee receives 40e18",
+      "text": "The second vote brings pointsSum.slope to 140e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The owner removes the 100e18 nominee",
+      "text": "removeNominee is called as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "The sum bias drops (unchanged)",
+      "text": "newSum = 140e18 - 100e18 = 40e18 is written to pointsSum.bias and the nominee's bias is cleared, exactly as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 78,
+      "title": "Fix: the slope drops with it",
+      "text": "pointsSum.slope -= 100e18 gives 40e18, and the removed nominee's slope is set to 0. The bias and the slope of the sum now agree."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The stale 140e18 never appears",
+      "text": "After the revoke the run reads pointsSum.slope and requires it to still be 140e18. It is 40e18, so the require reverts with slope was reduced and the whole run is rolled back: no payout, the 140 OLAS pot stays in VoteWeighting."
+    }
+  ]
+}

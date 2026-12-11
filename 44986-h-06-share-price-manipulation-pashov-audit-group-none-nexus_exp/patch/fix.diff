@@ -1,0 +1,15 @@
+--- a/test/44986-h-06-share-price-manipulation-pashov-audit-group-none-nexus.sol
++++ b/test/44986-h-06-share-price-manipulation-pashov-audit-group-none-nexus.sol
+@@ -99,10 +99,10 @@
+     function _updateSharePrice(uint256 _rewardsEarned) internal {
+         rewardsClaimed += _rewardsEarned;
+         uint256 totalEthBalance = (ethDeposited - ethWithdrawn + rewardsClaimed);
+-        if (totalEthBalance == 0) {
++        if (totalEthBalance == 0 || nETHMinted == 0) { // FIX: no shares yet -> keep the 1:1 price
+             sharePrice = BASE_POINT;
+         } else {
+-            // @> VULN: nETHMinted is 0, so sharePrice becomes 0 and the next deposit mints no shares
++            // nETHMinted > 0 here, so a donation can only raise the assets per share, never zero the price
+             sharePrice = (nETHMinted) * BASE_POINT / (ethDeposited - ethWithdrawn + rewardsClaimed);
+         }
+         emit SharePriceUpdated(sharePrice);

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Recompute both pools' boosters in claim before splitting the pot",
+  "summary": "`claim` now calls `_reCalBooster` for both pools before it reads `booster`. A pool's booster is recomputed against the current `athBalance` at the moment it is used, so a stake that lifts the ath can no longer leave pool A paid on its old 1.5 booster.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf",
+    "note": "Cantina finding 3.1.5 (cccz) recommends wrapping _reCalBooster and _reCalEP2PDBalance in a public function so anyone can recompute a pool as athBalance grows; Goat answered 'correct. fixed' with an external reCalFs wrapper. No fix commit is public. The PoC's PowerBook already has that wrapper (reCalBooster, lines 53-56), and the run still pays on the stale booster because nothing calls it before the payout: an opt-in refresh relies on a keeper. The patch applies the recommendation's refresh where the cached value is consumed, calling the same _reCalBooster for both pools at the top of claim. stake, the wrapper, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40668-when-dp2pdtokenathbalance-is-increased-the-power-of-almost.sol",
+      "patched": "patch/src/test/40668-when-dp2pdtokenathbalance-is-increased-the-power-of-almost.sol"
+    }
+  ],
+  "test": "test/40668-when-dp2pdtokenathbalance-is-increased-the-power-of-almost_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid on stale power",
+    "label": "Reverts with paid on stale power: claim pays pool A its fair 4200 on booster 4/3, not 4500, so the run's check fails and no reward is minted"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 74,
+    "title": "Fix: claim recomputes pool A's booster first",
+    "text": "_reCalBooster(pool) reads the current athBalance (1500) and A's balance (500) and stores 3000 + 500 * 3000 / 1500 = 4000. The next line does the same for pool B, which stays 6000. The split then uses 4000 and 6000, not the stale 4500."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same run: pool A opens at balance 500 against ath 1000",
+      "text": "Booster A is 1 + 500/1000 = 1.5, stored as 4500 (scale 3000), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Pool B stakes 500 and lifts the ath",
+      "text": "B's balance becomes 1500, the new largest balance."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 70,
+      "title": "stake still recomputes only pool B (unchanged)",
+      "text": "athBalance is now 1500. stake refreshes B to 2 (6000) and leaves A's cached 4500. The fix does not change stake: it moves the refresh to the point where the booster is used."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "A's cached booster is still 4500 before the payout",
+      "text": "The run reads A's stored weight: 4500, the stale 1.5. The fair weight at ath 1500 is 4000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 74,
+      "title": "Fix: claim recomputes pool A's booster",
+      "text": "Before splitting the pot, claim calls _reCalBooster(pool): A becomes 3000 + 500 * 3000 / 1500 = 4000. B is recomputed on the next line and stays 6000."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "A is paid its fair 4200, so the run reverts",
+      "text": "claim paid 10500 * 4000 / 10000 = 4200, not 4500. require(staleShare == 4500) reverts with paid on stale power and the whole run is rolled back: no reward is minted."
+    }
+  ]
+}

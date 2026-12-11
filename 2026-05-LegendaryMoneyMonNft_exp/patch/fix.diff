@@ -1,0 +1,13 @@
+--- a/LegendaryMoneyMonNft.sol
++++ b/LegendaryMoneyMonNft.sol
+@@ -939,7 +939,9 @@
+     {
+         (bytes32 r, bytes32 s, uint8 v) = splitSignature(_signature);
+ 
+-        return ecrecover(_ethSignedMessageHash, v, r, s);
++        address signer = ecrecover(_ethSignedMessageHash, v, r, s);
++        require(signer != address(0), "invalid signature");
++        return signer;
+     }
+ 
+     function splitSignature(bytes memory sig)

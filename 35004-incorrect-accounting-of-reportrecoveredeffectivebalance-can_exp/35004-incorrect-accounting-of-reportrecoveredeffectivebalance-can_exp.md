@@ -70,6 +70,41 @@ The pool cannot finalize the report. New validators cannot be activated and the 
 
 Add `reportRecoveredEffectiveBalance` to rewards before the change is applied. Casimir did this in commit eb31b4349e69eb401615e0eca253e9ab8cc0999d.
 
+## Fix
+
+**Add the recovered effective balance to rewards in finalizeReport.** `finalizeReport` now sets `rewards` to `int256(rewardsBuggy) + int256(recovered)`, so the 0.2 ETH that operators cover for the slash is counted in the period's rewards. Nothing else changes: the storage layout, the external interface and the `Exploit` contract are the same as in the PoC.
+
+```diff
+     function finalizeReport() external {
+         uint256 recovered = reportRecoveredEffectiveBalance; // STORY: read recovery
+-        int256 rewards = int256(rewardsBuggy); // @> VULN: reportRecoveredEffectiveBalance is omitted from rewards
++        int256 rewards = int256(rewardsBuggy) + int256(recovered); // FIX: the recovered effective balance is part of rewards
+         recovered;
+         int256 change = rewards - int256(activeRewards); // STORY: change
+         uint256 bal = startBal + uint256(change); // STORY: reward adj
+```
+
+**Why it stops the exploit.** With the 0.2 ETH recovery, period 2's rewards are 64.2 ETH and the change is 64.1 ETH. The balance is 32.1 + 64.1 = 96.2 ETH, 32 ETH after the 64.2 ETH of swept rewards, and 0 after the 32 ETH withdrawal, instead of underflowing at 31.8 - 32. `finalizeReport` returns, `finalized` is true and `latestActiveBalanceAfterFee` is 0, the corrected column of Cyfrin's proof of concept. The run's `try` therefore succeeds, `bricked` stays false, and its `require(bricked, "finalized")` reverts.
+
+**Provenance.** Cyfrin's recommended mitigation in the Casimir v2.0 report of 2024-07-10 ([report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2024-07-10-cyfrin-casimir-v2.0.md)): add `reportRecoveredEffectiveBalance` to the `rewards` calculation. Casimir answered "Fixed in eb31b43" and Cyfrin marked it verified, but the `casimirlabs/casimir-contracts` repository is no longer public (the commit URL returns 404), so the shipped diff could not be checked. The Remediation section above repeats Casimir's claim. This patch implements the recommendation in the PoC's model, a one-line change at the rewards assignment.
+
+**Verified with Foundry.** Patched source: [patch/src/test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol](patch/src/test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol). Tests: [test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_patch.sol](test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_patch.sol). The control is the PoC's own test, [test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_exp.sol](test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_exp.sol).
+
+```bash
+cd 35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_report_finalization_underflows` (control, original code) | PASS: `finalizeReport` reverts, `bricked` is true, `finalized` is false |
+| `test_control_recovered_balance_finalizes` (PoC's corrected formula) | PASS: balance 0, `finalized` true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `finalized`; the same period-2 state finalizes with `latestActiveBalanceAfterFee` 0 |
+| `test_patched_finalizeMatchesCorrectedFormula` (functionality) | PASS: patched `finalizeReport` gives the same result as `finalizeReportFixed` (0) and sets `finalized` |
+| `test_patched_noRecoveryUnchanged` (functionality) | PASS: with no recovery, rewards stay 64 ETH and a 31.8 ETH withdrawal ends at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the rewards line, where 64 ETH becomes 64.2 ETH.
+
 ## How to reproduce
 
 ```bash

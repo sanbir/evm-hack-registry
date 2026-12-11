@@ -1,0 +1,27 @@
+--- a/test/64140-h-01-attacker-can-steal-jackpotticketnfts-from-jackpotbridge.sol
++++ b/test/64140-h-01-attacker-can-steal-jackpotticketnfts-from-jackpotbridge.sol
+@@ -87,6 +87,7 @@
+     error NotAllFundsBridged();
+     error InvalidClaimedAmount();
+     error NotTicketOwner();
++    error InvalidBridgeTarget();
+ 
+     MockUSDC public immutable usdc;
+     JackpotTicketNFT public immutable jackpotTicketNFT;
+@@ -137,6 +138,8 @@
+     //  Vulnerable _bridgeFunds — JackpotBridgeManager.sol L345-L362
+     // ============================================================
+     function _bridgeFunds(RelayTxData memory _bridgeDetails, uint256 _claimedAmount) private {
++        // Validate RelayTxData: the relay call may not use the bridge's authority over custody NFTs or USDC.
++        if (_bridgeDetails.to == address(jackpotTicketNFT) || _bridgeDetails.to == address(usdc)) revert InvalidBridgeTarget();
+         // Approval address is determined off-chain based on whether depository or approvalProxy is being used
+         // If the route requires a direct transfer to a solver the approval address will be 0 and we will
+         // skip approval.
+@@ -151,7 +154,6 @@
+         uint256 postUSDCBalance = usdc.balanceOf(address(this));
+ 
+         if (preUSDCBalance - postUSDCBalance != _claimedAmount) revert NotAllFundsBridged();
+-        // FIX: whitelist _bridgeDetails.to / validate RelayTxData before the call
+ 
+         emit FundsBridged(_bridgeDetails.to, _claimedAmount);
+     }

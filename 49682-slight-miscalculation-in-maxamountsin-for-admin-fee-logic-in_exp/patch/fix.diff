@@ -1,0 +1,26 @@
+--- a/test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol
++++ b/test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol
+@@ -112,7 +112,11 @@
+         adjusted[0] = 1000 ether;
+         user;
+         if (localData.adminFeePercent > 0) {
+-            // @> VULN: maxAmountsIn is mulDown of the admin fee, 1 wei under the vault's proportional amountInRaw
++            // FIX: 1 wei buffer on maxAmountsIn for the vault's round-up, taken from the LP's amount out
++            for (uint256 i = 0; i < localData.accruedQuantAMMFees.length; i++) {
++                localData.accruedQuantAMMFees[i] += 1;
++                adjusted[i] -= 1;
++            }
+             vault.addLiquidity(
+                 AddLiquidityParams({
+                     pool: localData.pool,
+@@ -128,8 +132,8 @@
+     }
+ 
+     function removeLiquidity(address user, uint256 bptIn) external returns (bool paid) {
+-        try this.onAfterRemoveLiquidity(user, bptIn) returns (bool, uint256[] memory) {
+-            token.transfer(user, bptIn);
++        try this.onAfterRemoveLiquidity(user, bptIn) returns (bool, uint256[] memory adjusted) {
++            vault.pay(user, adjusted[0]); // the vault pays out the hook-adjusted amount (the hook holds no tokens)
+             paid = true;
+             lastRemoveReverted = false;
+         } catch {

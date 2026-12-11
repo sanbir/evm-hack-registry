@@ -1,0 +1,54 @@
+--- a/RFB.sol
++++ b/RFB.sol
+@@ -288,7 +288,7 @@
+         emit Transfer(sender, recipient, amountReceived);
+ 
+         if(sender == pair){
+-            luckyNum[recipient].push(randMod(recipient,amount));
++            randMod(recipient,amount);
+         }
+         return true;
+     }
+@@ -410,10 +410,31 @@
+         }
+     }
+ 
+-    function randMod(address buyer,uint256 buyamount) internal  returns(uint){
++    mapping (address => uint256) public luckyTicketBlock;
++    mapping (address => uint256) public luckyTicketBNB;
+ 
+-        uint randnum = uint(keccak256(abi.encodePacked(block.number,block.timestamp,buyer,_balances[pair])));
+-        uint256 buyBNBamount = buyamount.div(10**_decimals).mul(getPrice());
++    // A buy only opens a ticket for its own block. The draw happens in a later block, seeded
++    // with that block's hash, which nobody knew when the buy was sent.
++    function randMod(address buyer,uint256 buyamount) internal {
++        drawLucky(buyer);
++        luckyTicketBlock[buyer] = block.number;
++        luckyTicketBNB[buyer] = luckyTicketBNB[buyer].add(buyamount.div(10**_decimals).mul(getPrice()));
++    }
++
++    function claimLucky() external {
++        drawLucky(msg.sender);
++    }
++
++    function drawLucky(address buyer) internal {
++        uint256 ticketBlock = luckyTicketBlock[buyer];
++        if(ticketBlock == 0 || ticketBlock >= block.number) return;
++        uint256 buyBNBamount = luckyTicketBNB[buyer];
++        delete luckyTicketBlock[buyer];
++        delete luckyTicketBNB[buyer];
++        bytes32 ticketHash = blockhash(ticketBlock);
++        if(ticketHash == bytes32(0)) return; // older than 256 blocks: the ticket expired
++        uint randnum = uint(keccak256(abi.encodePacked(ticketHash,buyer)));
++        luckyNum[buyer].push(randnum);
+         // increase nonce
+         if(randnum%(10000*luckyMultiplier) == 8888 && buyBNBamount > (0.1 ether)){
+             distributor.withdrawDistributor(buyer, 79);
+@@ -437,7 +458,6 @@
+             try distributor.withdrawPlazz(buyer, buyBNBamount.mul(90).div(100)){}catch {}
+             try distributor.withdrawPlazz(marketingFeeReceiver, buyBNBamount.mul(10).div(100)){}catch {}
+         }
+-        return randnum;
+     }
+ 
+     function setPair(address _routerAddr,address _token) public { 

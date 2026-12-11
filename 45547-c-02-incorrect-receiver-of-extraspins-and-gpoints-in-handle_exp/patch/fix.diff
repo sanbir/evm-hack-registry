@@ -1,0 +1,25 @@
+--- a/test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol
++++ b/test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol
+@@ -78,16 +78,16 @@
+     }
+ 
+     function _handleRewardPayout(address user, uint256 rewardId, RewardType rewardType) internal {
+-        user; // the spinning player is known here and then ignored
++        // user is the player stored on the spin request (requests[requestId].user)
+         if (rewardType == RewardType.ExtraSpins) {
+             uint256 extraSpins = $.extraSpinsOfRewardId[$.extraSpinsOfRewardId.length - 1].get(rewardId);
+-            $.extraSpinsOfUser[msg.sender] += extraSpins; // @> VULN: credits the VRF coordinator, not user
+-            // FIX: $.extraSpinsOfUser[user] += extraSpins;
+-            spinToken.mint(msg.sender, extraSpins * 1e18);
++            $.extraSpinsOfUser[user] += extraSpins; // FIX: credit the player, not msg.sender (the VRF coordinator)
++            // the extra spin, and its SPIN token, go to the stored player
++            spinToken.mint(user, extraSpins * 1e18);
+         } else if (rewardType == RewardType.GPoints) {
+             uint256 gPoints = $.gPointsOfRewardId[$.gPointsOfRewardId.length - 1].get(rewardId);
+-            $.gPointsOfUser[msg.sender] += gPoints; // @> VULN: gPoints follow msg.sender as well
+-            // FIX: $.gPointsOfUser[user] += gPoints;
++            $.gPointsOfUser[user] += gPoints; // FIX: gPoints go to the player as well
++            // (msg.sender is always the VRF coordinator inside the callback)
+             $.totalGPoints = uint128(uint256($.totalGPoints) + gPoints); // STORY5
+         }
+     }

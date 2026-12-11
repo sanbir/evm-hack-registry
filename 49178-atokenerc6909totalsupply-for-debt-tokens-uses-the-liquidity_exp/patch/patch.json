@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale debt ids by the variable borrow index in totalSupply",
+  "summary": "`totalSupply` now checks `isDebtToken(id)`: a debt id is rayMul'd by `getReserveNormalizedVariableDebt`, an aToken id still by `getReserveNormalizedIncome`. The debt id reports the real 200e18 instead of 100e18, so a withdraw that trusts `totalSupply` can no longer pay out collateral the debt does not allow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/f8cd1275b4764da728e040ed9dcfb0bcf314b332",
+    "note": "Cod3x Lend (now Astera) fixed the finding in commit f8cd1275 \"Fix of AToken6909.totalSupply()\", verified by Spearbit: an if/else on isDebtToken(id) that uses getReserveNormalizedVariableDebt for debt ids and getReserveNormalizedIncome otherwise. That is also Spearbit's recommendation. The real contract already had isDebtToken (id >= DEBT_TOKEN_ADDRESSABLE_ID); the synthetic model has one debt id and no such helper, so the patch adds isDebtToken as id == DEBT_ID. Layout and existing functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49178-atokenerc6909totalsupply-for-debt-tokens-uses-the-liquidity.sol",
+      "patched": "patch/src/test/49178-atokenerc6909totalsupply-for-debt-tokens-uses-the-liquidity.sol"
+    }
+  ],
+  "test": "test/49178-atokenerc6909totalsupply-for-debt-tokens-uses-the-liquidity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reported 100e18",
+    "label": "Reverts with reported 100e18: totalSupply reports the real 200e18 of debt, no withdraw happens and the market keeps its 150e18"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 62,
+    "title": "Fix: the debt id is scaled by the borrow index",
+    "text": "isDebtToken(1) is true, so totalSupply rayMuls the 100e18 of scaled debt by getReserveNormalizedVariableDebt, 2e27, and returns 200e18. The vulnerable code used the liquidity index, 1e27, and returned 100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same run: seat 150e18 of collateral",
+      "text": "run() starts as before. The market holds 150e18 against 100e18 of scaled debt."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 103,
+      "title": "The market balance is 150e18",
+      "text": "The collateral is minted to the market, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Read debt totalSupply",
+      "text": "The run reads totalSupply(1), the number the market's withdraw check trusts."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Id 1 is a debt id",
+      "text": "The new isDebtToken check returns true for the debt id, so totalSupply takes the debt branch."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "Fix: the borrow index scales the debt",
+      "text": "100e18 rayMul 2e27 is 200e18, the real debt. The liquidity index 1e27 is now used only for aToken ids."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The short debt figure never appears",
+      "text": "The run requires totalSupply to return 100e18. It got 200e18, so the require reverts with reported 100e18 and the run is rolled back before withdraw: the borrower gets 0 and the market keeps 150e18. With 200e18 reported, the market's own check (150e18 - 50e18 >= 200e18) would refuse the 50e18 too."
+    }
+  ]
+}

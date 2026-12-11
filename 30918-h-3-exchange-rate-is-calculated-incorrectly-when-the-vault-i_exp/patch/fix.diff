@@ -1,0 +1,32 @@
+--- a/test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol
++++ b/test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol
+@@ -151,10 +151,10 @@
+ 
+         uint256 sharesToMint = pendingDeposit * (totalSupply + 1) / (newSavedBalance + 1);
+ 
+-        // @> VULN: these stored snapshots ALREADY include a `+1` offset —
+-        // _convertToShares (below) adds ANOTHER `+1` on top of them.
+-        totalAssetsSnapshotForDeposit[epochId] = newSavedBalance + 1;
+-        totalSupplySnapshotForDeposit[epochId] = totalSupply + 1;
++        // FIX: store the raw snapshots; _convertToShares (below) adds the
++        // single `+1` offset, so a claim uses the same rate as sharesToMint.
++        totalAssetsSnapshotForDeposit[epochId] = newSavedBalance;
++        totalSupplySnapshotForDeposit[epochId] = totalSupply;
+ 
+         totalSupply += sharesToMint;
+         claimableSiloShares += sharesToMint;
+@@ -175,11 +175,11 @@
+     }
+ 
+     /// @dev Real contract: `AsyncSynthVault._convertToShares(...)` — verbatim.
+-    ///      Reads the ALREADY-`+1`'d stored snapshot and adds a SECOND `+1`.
++    ///      Adds the one `+1` offset to the raw stored snapshot.
+     function _convertToShares(uint256 assets, uint256 requestId) internal view returns (uint256) {
+         if (isCurrentEpoch(requestId)) return 0;
+-        uint256 totalAssetsSnap = totalAssetsSnapshotForDeposit[requestId] + 1; // @> VULN: double +1
+-        uint256 totalSupplySnap = totalSupplySnapshotForDeposit[requestId] + 1; // @> VULN: double +1
++        uint256 totalAssetsSnap = totalAssetsSnapshotForDeposit[requestId] + 1; // single +1 (snapshot is raw)
++        uint256 totalSupplySnap = totalSupplySnapshotForDeposit[requestId] + 1; // single +1 (snapshot is raw)
+         return assets * totalSupplySnap / totalAssetsSnap;
+     }
+ 

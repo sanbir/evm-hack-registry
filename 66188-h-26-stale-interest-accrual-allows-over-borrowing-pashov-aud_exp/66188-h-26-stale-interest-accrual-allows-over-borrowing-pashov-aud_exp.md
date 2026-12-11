@@ -71,3 +71,53 @@ flowchart TD
     D --> E["1 rTKN is transferred"]
     E --> F["Position debt is above the 100 rTKN cap"]
 ```
+
+## Fix
+
+**Accrue interest before the borrow's collateral check.** `_borrow` now calls
+`updateReserveState()` before `_validateBorrow()`, so the debt the check reads is priced on the
+current `usageIndex`. Only the order of the two calls changes; storage layout and the external
+interface are unchanged, and the PoC's own `_borrowFixed` control function is left as it was.
+
+```diff
+     function _borrow(uint256 amount) external {
+-        // @> VULN: collateral is checked on the stale usage index, then interest accrues
+-        _validateBorrow(amount);
++        // FIX: accrue interest first, then check collateral on the updated usage index
+         updateReserveState();
++        _validateBorrow(amount);
+         scaledDebt[msg.sender] += amount * 1e18 / usageIndex;
+         borrowed = amount;
+         asset.transfer(msg.sender, amount);
+```
+
+**Why it stops the exploit.** The attack needs the check to see the stale 99 ether of debt. With
+the fix, the elapsed second is accrued first: `usageIndex` becomes 1060606060606060606 and the
+same 99 ether of scaled debt is worth 104999999999999999994 wei. `100 ether < 104.99... ether + 1 ether`
+is true, so `_borrow` reverts with `NotEnoughCollateralToBorrow`: the borrower receives 0 rTKN,
+no scaled debt is added and the pool keeps its 10 rTKN. Borrowers with room under the cap still
+borrow, now limited by their accrued debt.
+
+**Provenance.** This is the recommendation of Pashov Audit Group's H-26 (update the reserve state
+first, then validate). No fix commit could be checked: the Regnum Aurum contracts repository is
+private and the 2025-05-06 report is no longer at its original URL; the finding text is kept by
+[AuditVault #66188](https://github.com/Auditware/AuditVault/blob/main/findings/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.md).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol](patch/src/test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud.sol);
+[test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud_patch.sol](test/66188-h-26-stale-interest-accrual-allows-over-borrowing-pashov-aud_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrows_against_stale_debt` (control, original code) | PASS: 1 rTKN borrowed, position debt above the 100 rTKN cap |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotEnoughCollateralToBorrow`; accrued debt 104999999999999999994 wei, borrower gets 0, pool keeps 10 rTKN, scaled debt stays 99 ether |
+| `test_patched_borrowWithinAccruedCapWorks` (functionality) | PASS: a borrower at 50 ether of scaled debt borrows 1 rTKN (debt 54030303030303030299 wei); borrowing exactly up to the cap works, 1 wei more reverts, and after another second a further borrow is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops in `updateReserveState`, which now runs
+before the collateral check.

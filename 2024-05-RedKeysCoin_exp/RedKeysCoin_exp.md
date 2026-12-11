@@ -333,6 +333,145 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Commit the bet now, roll it in a later block from the bet block's hash.** `playGame()` still
+checks the bet and takes the stake, but it now only records the bet and its block number in a new
+`betBlocks` mapping. The roll and the payout (or burn) move to a new `settleGame(id)`, which anyone
+can call from the next block on and which pays the recorded player. The seed is
+`keccak256(blockhash(betBlock), id)` instead of `counter`, block fields and `msg.sender`. The
+storage layout is unchanged (one mapping appended after `ratios`); the interface only gains
+`settleGame(uint256)` and the `betBlocks` getter.
+
+```diff
+         counter++;
+         marketingFeeTotal += (amount * marketingFeeRatio) / DIVIDER;
+ 
+-        uint16 _betResult = uint16(randomNumber()) % ratio;
++        betBlocks[counter] = block.number; // FIX: commit only, no roll and no payout here
+ 
+         bets[counter] = Bet(
+             counter,
+             amount,
+             block.timestamp,
+             msg.sender,
+             choice,
+-            _betResult,
++            0, // FIX: result is set by settleGame()
+             ratio,
+             benefit
+         );
+ 
+-        if (choice == _betResult) {
+-            uint256 earned = amount * benefit;
+-            redKeysToken.transfer(msg.sender, earned);
++        usersLastGameId[msg.sender] = counter;
++        emit Game(counter);
++    }
+ 
++    // FIX: a bet is resolved in a later block, from the hash of the bet's block
++    function settleGame(uint256 id) external nonReentrant {
++        uint256 betBlock = betBlocks[id];
++        require(betBlock != 0, "No pending bet");
++        require(block.number > betBlock, "Settle from the next block");
++        delete betBlocks[id];
++
++        Bet storage bet = bets[id];
++        bytes32 hash = blockhash(betBlock); // zero after 256 blocks: the bet is lost
++        uint16 _betResult = uint16(randomNumber(hash, id)) % bet.ratio;
++        bet.result = _betResult;
++
++        if (hash != bytes32(0) && bet.choice == _betResult) {
++            uint256 earned = bet.amount * bet.benefit;
++            redKeysToken.transfer(bet.player, earned);
++
+             // update states
+-            earnings[msg.sender] += earned;
++            earnings[bet.player] += earned;
+             totalEarnings += earned;
+         } else {
+-            redKeysToken.burn(amount / ratio);
++            redKeysToken.burn(bet.amount / bet.ratio);
+         }
+-
+-        usersLastGameId[msg.sender] = counter;
+-        emit Game(counter);
+     }
+ 
+-    function randomNumber() internal view returns (uint256) {
+-        uint256 seed = uint256(
+-            keccak256(
+-                abi.encodePacked(
+-                    counter +
+-                        block.timestamp +
+-                        block.prevrandao +
+-                        ((
+-                            uint256(keccak256(abi.encodePacked(block.coinbase)))
+-                        ) / (block.timestamp)) +
+-                        block.gaslimit +
+-                        ((uint256(keccak256(abi.encodePacked(msg.sender)))) /
+-                            (block.timestamp)) +
+-                        block.number
+-                )
+-            )
+-        );
++    function randomNumber(bytes32 hash, uint256 id) internal pure returns (uint256) {
++        // FIX: seeded by the hash of the bet's block, which no caller can read while the bet runs
++        uint256 seed = uint256(keccak256(abi.encodePacked(hash, id)));
+ 
+         return (seed - ((seed / 1000) * 1000));
+     }
+```
+
+**Why it stops the exploit.** The attack works because `playGame()` draws `_betResult` and pays
+3× in the same call, from inputs the calling contract can read first. With the fix nothing is paid
+in the betting transaction, and the result depends on the hash of the block that contains the bet,
+which does not exist while the bet executes (`blockhash(block.number)` is zero). Run with the PoC's
+bankroll, the first bet takes the attacker's 1e9 (100,000 REDKEYS) and pays nothing; the second
+bet cannot be funded and the whole run reverts with `ERC20: transfer amount exceeds balance`. The
+house keeps its 4,999,111,754.6009 REDKEYS. Given 50 stakes up front, all 50 bets are accepted and
+none pays in that transaction; settled in the next block (with a fixed stand-in block hash set by
+the test), the predicted `choice` wins 25 of the 50 (instead of 50 of 50), the same as any
+coin-flip pick.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `RedKeysGame` was found: the
+DeFiHackLabs entry ("RedKeysCoin - Weak RNG") links only SlowMist's alert
+(https://x.com/SlowMist_Team/status/1794975336192438494), which names the predictable random
+number. The patch is Remediation items 3 and 4 above in their smallest form: a commit-reveal
+against the hash of the bet's block. Chainlink VRF (item 2) would need a coordinator, a
+subscription and constructor wiring. A bet left unsettled for more than 256 blocks is settled as a
+loss: `blockhash` then returns zero, and refunding it instead would let a player skip a losing
+settlement. Residual risk: the validator that builds the bet's block can still bias its hash. The
+fix does not touch the pay table. Note that the Background section's "house edge" reading does not
+hold: 3× on a fair 1-in-2 flip (and 5× on 1-in-3, …) favours the player on average even with fair
+randomness, as the 25-of-50 test run shows (5,000,000 REDKEYS staked, 7,500,000 paid back). That
+is a separate economic design issue, not the bug this patch fixes.
+
+**Verified with Foundry.** The patched source ([patch/src/RedKeysGame.sol](patch/src/RedKeysGame.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `RedKeysGame` at the fork block
+([patch/runtime/](patch/runtime/0x71e3056aa4985de9f5441f079e6c74454a3c95f0.hex)).
+[test/RedKeysCoin_patch.sol](test/RedKeysCoin_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-05-RedKeysCoin_exp --match-path test/RedKeysCoin_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsHouse` (control, original code) | PASS: 50 of 50 bets win, attacker 100,000 → 10,100,000 REDKEYS, the house loses 10,000,000 REDKEYS |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker keeps its own 100,000 REDKEYS, house balance unchanged, no bet recorded |
+| `test_patched_predictionGivesNoEdge` (prediction vs. the new roll) | PASS: with 50 stakes funded, nothing is paid in the betting transaction; settled next block, 25 of 50 predicted bets win and each winner is paid exactly 3× |
+| `test_patched_honestBetSettlesNextBlock` (game still works) | PASS: stake taken, settling in the same block reverts, settling next block pays 3× (or burns `amount / ratio`), a second settle reverts `No pending bet` |
+| `test_patched_expiredBetIsLost` (no free option) | PASS: a bet settled after 300 blocks pays nothing and burns `amount / ratio` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `playGame()`. "Go to the fix" jumps to the line that now only records
+the bet's block; the walkthrough follows the attack until its second bet cannot be funded.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

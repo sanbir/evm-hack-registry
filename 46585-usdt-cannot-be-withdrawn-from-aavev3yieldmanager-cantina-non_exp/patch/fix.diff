@@ -1,0 +1,36 @@
+--- a/test/46585-usdt-cannot-be-withdrawn-from-aavev3yieldmanager-cantina-non.sol
++++ b/test/46585-usdt-cannot-be-withdrawn-from-aavev3yieldmanager-cantina-non.sol
+@@ -43,7 +43,7 @@
+         seenWrapper = uint256(uint160(wrapper)); // S3
+         uint256 bal = NonReturningUSDT(token).balanceOf(address(this)); // S4
+         require(bal >= amount, "bal"); // S5
+-        IERC20(token).transfer(msg.sender, amount); // @> VULN: USDT.transfer returns no bool, so this ABI-decode reverts
++        IERC20(token).safeTransfer(msg.sender, amount); // FIX: SafeERC20 accepts USDT's empty return (Level PR 26)
+         // FIX: SafeERC20.safeTransfer, which accepts an empty return
+     }
+ 
+@@ -75,3 +75,24 @@
+         require(usdt.balanceOf(address(this)) == 0, "user received nothing");
+     }
+ }
++
++// FIX: OpenZeppelin's SafeERC20 (v5 semantics), which BaseYieldManager already imports with
++// `using SafeERC20 for IERC20`. Appended here so the lines above keep their numbers.
++using SafeERC20 for IERC20;
++
++library SafeERC20 {
++    error SafeERC20FailedOperation(address token);
++
++    function safeTransfer(IERC20 token, address to, uint256 value) internal {
++        (bool success, bytes memory returndata) = address(token).call(abi.encodeCall(token.transfer, (to, value)));
++        if (!success) {
++            assembly {
++                revert(add(returndata, 0x20), mload(returndata))
++            }
++        }
++        // An empty return is accepted (USDT); a returned value must decode to true.
++        if (returndata.length == 0 ? address(token).code.length == 0 : !abi.decode(returndata, (bool))) {
++            revert SafeERC20FailedOperation(address(token));
++        }
++    }
++}

@@ -1,0 +1,25 @@
+--- a/test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol
++++ b/test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol
+@@ -165,16 +165,16 @@
+         position.feeGrowthInside1LastX128 = feeGrowthInside1LastX128;
+ 
+         // real amount collected from uintswap pool
+-        // @> VULN: collects the ENTIRE available fee balance for the shared tick
+-        // range at once, not just this position's own computed share `amount0/1` --
+-        // draining fees still owed to every OTHER not-yet-claimed position.
++        // FIX: request only this position's own share, so other positions' fees stay in the pool.
+         (uint128 amountCollected0, uint128 amountCollected1) =
+-            pool.collect(address(this), TICK_LOWER, TICK_UPPER, type(uint128).max, type(uint128).max);
+-
++            pool.collect(address(this), TICK_LOWER, TICK_UPPER, uint128(amount0), uint128(amount1));
++        // Uniswap may round collect() down by a wei: never pay out more than was collected.
++        amount0 = amount0 > amountCollected0 ? amountCollected0 : amount0;
++        amount1 = amount1 > amountCollected1 ? amountCollected1 : amount1;
+         TransferHelper.safeTransfer(address(token0), ownerOf[tokenId], amount0);
+         TransferHelper.safeTransfer(address(token1), ownerOf[tokenId], amount1);
+ 
+-        // transfer fee to fee taker -- this is the OTHER positions' still-unclaimed share
++        // transfer fee to fee taker -- only the excess over this position's own share (0 after the fix)
+         TransferHelper.safeTransfer(address(token0), feeTaker, amountCollected0 - amount0);
+         TransferHelper.safeTransfer(address(token1), feeTaker, amountCollected1 - amount1);
+     }

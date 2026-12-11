@@ -83,6 +83,69 @@ Anyone who stakes after rewards have accrued is paid those historical rewards. H
 
 On stake creation set both `rewardAccumulator` and `initialRewardAccumulator` to the current global index, and compute rewards from the difference.
 
+## Fix
+
+**Start each new stake at the current global reward index.** `stake()` first calls
+`_updateRewardAccumulator()`, then writes the up-to-date `rewardAccumulator` into the new store.
+That is the whole change: the storage layout, the interface, `claim` and `unstakePrincipal` are
+as before. This is the fix DIA shipped in
+[lumina-staking a29131c](https://github.com/diadata-org/lumina-staking/blob/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26/contracts/DIAStakingCommons.sol).
+
+```diff
+-    /// @dev `_internalStakeForAddress` never writes `newStore.rewardAccumulator`.
++    /// @dev FIX: bring the global index up to date and start the new store at it.
+     function stake(uint256 amount) external virtual returns (uint256 index) {
++        _updateRewardAccumulator(); // FIX: accrue up to now before the snapshot
+         STAKING_TOKEN.transferFrom(msg.sender, address(this), amount);
+         stakingIndex++;
+         StakingStore storage newStore = stakingStores[stakingIndex];
+         newStore.principal = amount;
+         newStore.principalUnstaker = msg.sender;
++        newStore.rewardAccumulator = rewardAccumulator; // FIX: the user index starts at the global index
+         return stakingIndex;
+     }
+```
+
+**Why it stops the exploit.** The theft needs the new store's index to be 0, so that
+`stakerDelta = rewardAccumulator - currentStore.rewardAccumulator` is the whole historical 1,000.
+With the fix the store starts at 1,000, the delta is 0 and the claim pays 0 WDIA. The principal
+still comes back, so the staker ends where it started. The run's check that it claimed 1,000
+(`require(claimed == STOLEN)`) reverts with `claimed 1000 historical`, the run is rolled back and
+the pool keeps its 1,000 WDIA. The `_updateRewardAccumulator()` call matters when the index is
+stale: a staker who joins two days after the last update starts at the accrued index (1,200),
+not at the stale 1,000, and is not paid for those two days.
+
+**Provenance.** MixBytes marks the finding fixed in
+[a29131c](https://github.com/diadata-org/lumina-staking/commit/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26).
+That commit itself only removes a test; the fix is in the code at that commit. Compared with the
+audited
+[dfd0bb6](https://github.com/diadata-org/lumina-staking/blob/dfd0bb6dc60735ed6983ee2aa4b10c7fac875ff6/contracts/DIAWhitelistedStaking.sol),
+`stake()` and `stakeForAddress()` call `_updateRewardAccumulator()` and pass `rewardAccumulator` to
+`_internalStakeForAddress`, which sets `newStore.rewardAccumulator` and
+`newStore.initialRewardAccumulator` to it. The patch applies those two steps to the PoC's
+`stake()`. `initialRewardAccumulator` only feeds the `getTotalRewards` views, which this model
+does not have, so it is not added. The same code also changes `claim` and
+`_updateRewardAccumulator` for other findings; those changes are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol](patch/src/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol);
+[test/57915-missing-reward-accumulator-initialization-in-stake-creation_patch.sol](test/57915-missing-reward-accumulator-initialization-in-stake-creation_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_new_stake_claims_the_historical_index` (control, original code) | PASS: the new stake claims 1,000 WDIA, net profit 1,000, pool emptied |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claimed 1000 historical`; pool keeps 1,000 WDIA; the same calls made directly store index 1,000 and claim 0 |
+| `test_patched_stakersEarnOnlyWhileStaked` (functionality) | PASS: at 100 per day, an early staker earns 300 WDIA over 3 days, a staker joining after 2 days starts at index 1,200 and earns 100; a second claim pays 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed staking contract. "Go to the fix" stops on the line in `stake()` that
+writes the global index into the new store.
+
 ## Sources
 
 - [AuditVault finding 57915](https://github.com/Auditware/AuditVault/blob/main/findings/57915-missing-reward-accumulator-initialization-in-stake-creation.md)

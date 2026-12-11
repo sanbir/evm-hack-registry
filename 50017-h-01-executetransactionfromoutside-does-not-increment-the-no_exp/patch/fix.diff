@@ -1,0 +1,11 @@
+--- a/test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol
++++ b/test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol
+@@ -41,7 +41,7 @@
+     function executeTransactionFromOutside(address to, uint256 amount, bytes calldata signature) external {
+         bytes32 signedHash = keccak256(abi.encode(domain, nonce, to, amount));
+         require(_recover(signedHash, signature) == SIGNER, "sig");
+-        // @> VULN: nonce stays unchanged, so this signed transfer can run again
++        nonce += 1; // FIX: consume the nonce before executing, so the signed digest cannot match again
+         token.transfer(to, amount);
+     }
+ 

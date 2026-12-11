@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the full spread on a position increase for trades opened before v9.2",
+  "summary": "`prepareCallbackValues` now passes `useHalfSpread = maxLiqSpreadP != 0` instead of a hard-coded `true`: only a trade opened after v9.2, whose close pays the other half, is charged half on an increase. A pre-v9.2 trade, whose close charges nothing, pays the full 1% (100e18) on the increase, so increase-then-close no longer skips half the charge.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://docs.gains.trade/developer/technical-reference/contracts/changelogs/v9.2.1-update",
+    "note": "Pashov's recommendation (H-01): charge 100% spread and price impact on a position increase when the trade was opened before v9.2. Gains Network shipped exactly that rule in v9.2.1: getMarketExecutionPrice gained _open/_contractsVersion arguments, halves the spread only when contractsVersion >= v9.2, and the changelog states pre-v9.2 trades 'keep paying 100% spread when partial adding'. The gTrade-contracts repository (fix-review commit 60cd9dd) is private, so the change is taken from the published changelog. This PoC has no contractsVersion field; it marks a pre-v9.2 trade with maxLiqSpreadP == 0, the same test the audited getTradeClosingPriceImpact uses, so the patch derives useHalfSpread from that flag at the vulnerable call. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol",
+      "patched": "patch/src/test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol"
+    }
+  ],
+  "test": "test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "increase must charge only HALF (bug)",
+    "label": "Reverts with increase must charge only HALF (bug): the pre-v9.2 increase is charged the full 100e18, so no uncollected spread is marked to the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 252,
+    "title": "Fix: half spread only for trades opened after v9.2",
+    "text": "The useHalfSpread flag is now maxLiqSpreadP != 0. This trade was opened before v9.2 (maxLiqSpreadP == 0), so the flag is false and the full 1% applies: the execution price is 1010e10 instead of 1005e10."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 203,
+      "title": "Same run: the trade is marked pre-v9.2",
+      "text": "run() starts as before. setLiquidationParams stores maxLiqSpreadP = 0 for trade 0, the flag for a trade opened before v9.2."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 252,
+      "title": "Fix: the increase uses the full spread",
+      "text": "prepareCallbackValues reads the trade's maxLiqSpreadP. It is 0, so useHalfSpread is false and the 1% spread + price impact is not halved."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 303,
+      "title": "The increase now charges 100e18",
+      "text": "On the 10,000e18 position the 10e10 price difference costs 100e18, the full charge, instead of the 50e18 the vulnerable code took."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 272,
+      "title": "The close still charges 0 (unchanged)",
+      "text": "getTradeClosingPriceImpact runs on close and, for a pre-v9.2 trade, returns the market price for a pre-v9.2 trade, as before. That is now correct: the whole charge was paid on the increase."
+    },
+    {
+      "contract": "exploit",
+      "line": 399,
+      "title": "The half-charge check fails",
+      "text": "The run requires the increase to have charged only 50e18. It charged 100e18, so the require reverts and the whole run is rolled back: no uncollected spread is minted to the sink."
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+--- a/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol
++++ b/test/59357-malicious-user-can-drain-rewards-through-reentrancy-in-sta.sol
+@@ -91,7 +91,7 @@
+         return ((currentTime - staker.lastUpdatedTimestamp) * REWARDS_PER_SEC * staker.amountStaked) / 1e18; // @> uses STALE lastUpdatedTimestamp — re-credited on every reentry
+     }
+ 
+-    function stake(uint256 amount) external {
++    function stake(uint256 amount) external nonReentrant {
+         Staker storage staker = stakers[msg.sender];
+ 
+         staker.owedRewards += _checkRewards(staker); // @> accrue against the not-yet-updated timestamp
+@@ -112,6 +112,19 @@
+         rewardToken.transfer(msg.sender, amount);
+     }
+ 
++    // FIX: OpenZeppelin ReentrancyGuard (v5) on stake(), as Zero shipped in zModules 0a9a94b.
++    error ReentrancyGuardReentrantCall();
++    uint256 private constant NOT_ENTERED = 1;
++    uint256 private constant ENTERED = 2;
++    uint256 private _status; // new slot appended after `stakers`: existing layout unchanged
++
++    modifier nonReentrant() {
++        if (_status == ENTERED) revert ReentrancyGuardReentrantCall(); // FIX: a re-entered stake() reverts
++        _status = ENTERED;
++        _;
++        _status = NOT_ENTERED;
++    }
++
+     // ERC721-receipt mint: notifies a contract receiver, enabling reentrancy.
+     function _safeMint(address to, uint256 tokenId) internal {
+         if (to.code.length > 0) {

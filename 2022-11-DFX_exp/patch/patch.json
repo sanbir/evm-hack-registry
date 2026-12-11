@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is the DFX Curve pool 0x46161158b1947d9149e066d6d31af1283b2d377c. It is verified on Etherscan, but Etherscan flags the address as a proxy (pointing at its linked Curves library 0x17af88...), and the Playground bundle has no contractSources entry for it, so there is no source view to overlay. patch/build-runtime.py recompiles the verified source (solc 0.8.13, optimizer 200, the verified linked-library addresses; the executable code reproduces the deployed runtime byte for byte, only the CBOR metadata hash differs), swaps in the fixed Curve.sol, carries the two immutables over from the deployed code and writes the runtime the Foundry test etches.",
+  "title": "Take the pool's reentrancy lock in flash()",
+  "summary": "`flash()` now carries the pool's own `nonReentrant` modifier, like `deposit`, `withdraw`, the swaps and the transfers already did. While a flash loan is out the lock is held, so a `deposit()` from inside `flashCallback` reverts with `Curve/re-entered` and can no longer mint LP shares against reserves that the loan has temporarily removed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/dfx-finance/protocol-v2/commit/f8fdc14ced228e5a3f96ae22a838ea9fda920fa9",
+    "note": "DFX fixed Curve.flash() six days after the exploit in dfx-finance/protocol-v2 PR #74 \"Add/reentrancy replication\" (commit f8fdc14, 2022-11-16): the modifier list becomes `external nonReentrant noDelegateCall transactable isNotEmergency`, and the PR adds a test (testFail_Reentrancy) in which a flash callback that re-enters deposit() must fail. The patch adopts that modifier line verbatim; the commit's whitespace-only edits in the same function and its test/interface changes are left out. DFX's own post-mortem (https://medium.com/@dfxfinance/v2-vulnerability-post-mortem-b05232bc6550) could not be fetched (HTTP 403); the commit is the shipped fix. Later commits added a per-pool flash switch, a global freeze and deposit caps; those are hardening, not part of this fix."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x46161158b1947d9149e066d6d31af1283b2d377c",
+      "chainId": 1,
+      "contractName": "Curve",
+      "files": ["contracts/Curve.sol"],
+      "buildScript": "patch/build-runtime.py",
+      "runtime": "patch/runtime/0x46161158b1947d9149e066d6d31af1283b2d377c.hex"
+    }
+  ],
+  "test": "test/DFX_patch.sol"
+}

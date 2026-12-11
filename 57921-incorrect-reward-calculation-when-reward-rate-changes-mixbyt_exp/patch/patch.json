@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price each staking day at the rate in force that day with a reward accumulator",
+  "summary": "The staking contract keeps `rewardAccumulator`, the sum of the daily rates in force, and brings it up to date at the outgoing rate before `rewardRatePerDay` changes. Each stake snapshots the accumulator when it starts and is paid `(accumulator growth * principal) / 10000`, so the 10 days that ran at 100 are paid 1,000, not repriced at the live 1,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/a29131c47dbe17dfd3a04f1b9bc5b6ad8e65ed26",
+    "note": "MixBytes (DIA Lumina Staking, High 4) recommended a Compound-style global index updated before every rate change. DIA shipped a rewardAccumulator (sum of daily rates) with rewardLastUpdateTime, to which updateRewardRatePerDay adds the outgoing rate's elapsed days when the rate is switched, a per-stake rewardAccumulator snapshot, and reward = (rewardAccumulator - store.rewardAccumulator) * principal / 10000 (commit a29131c, which also fixed Critical 3, the missing per-stake snapshot). The PoC has no clock and its constructor stands for the history (old rate for the stored window, then the change), so the patched constructor plays that history through DIA's rate-change step with the change time passed in, and openStake snapshots the accumulator at the model's start time 1 (0). DIA's later claim/requestUnstake bookkeeping and partial-day handling (High 1/6) are not part of this PoC and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57921-incorrect-reward-calculation-when-reward-rate-changes-mixbyt.sol",
+      "patched": "patch/src/test/57921-incorrect-reward-calculation-when-reward-rate-changes-mixbyt.sol"
+    }
+  ],
+  "test": "test/57921-incorrect-reward-calculation-when-reward-rate-changes-mixbyt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "live rate quotes 10000",
+    "label": "Reverts with live rate quotes 10000: the window is quoted and paid 1,000 at the rate in force, so the run is rolled back and the pool keeps its 10,000 WDIA"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 83,
+    "title": "Fix: the window is priced from the accumulator",
+    "text": "getRewardForStakingStore now pays (stakerDelta * principal) / 10000, where stakerDelta is the accumulator's growth over the stake's window. The accumulator holds 10 days at 100 = 1000, folded in before the rate moved to 1000, so the quote is (1000 * 10000 ether) / 10000 = 1000 ether, not 10000 ether."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same attack: open the 10-day stake",
+      "text": "run() starts as before. Principal is 10,000, the stored window is 10 days, and the live rewardRatePerDay is already 1000. In the patched contract the rate change first added the old rate's 10 days at 100 to rewardAccumulator (1000)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "The stake snapshots the accumulator",
+      "text": "The new stake is stored with its accumulator snapshot rewardAccumulator: 0, the value at its start time 1, before any day accrued."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Quote the reward",
+      "text": "The exploit asks for the reward of the stored window, expecting the live rate to price all 10 days."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Growth of the accumulator over the window",
+      "text": "stakerDelta = accumulator at the unstake request (1000, no day has run at the new rate yet) minus the snapshot (0) = 1000: 10 days at 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "Fix: quote is 1000, not 10000",
+      "text": "(1000 * 10000 ether) / 10000 = 1000 ether. The live rate of 1000 is not applied to days that ran at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "The 10000 quote never appears",
+      "text": "unstake pays the same 1000, then run() requires the live-rate quote of 10000. It got 1000, so the require reverts with live rate quotes 10000 and the whole run is rolled back: the pool keeps all 10,000 WDIA."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear only the pending-request fields on cancel instead of deleting the controller's state",
+  "summary": "`cancelRedeem` no longer runs `delete superVaultState[controller]`; it resets only `pendingRedeemRequest` and `averageRequestPPS`. The deposit's `accumulatorShares` and `accumulatorCostBasis` survive the cancel, so a later request is fulfilled and pays out the 100e18 backing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superform-xyz/v2-periphery/commit/3eaca3306572873f38fd25dfab5ab5c9e4580076",
+    "note": "Spearbit (MiloTruck) recommended storing the pre-request accumulator values in a separate pending struct and restoring them on cancel. Superform instead replaced the `delete` in `_handleCancelRedeem` with targeted resets of the two pending-request fields (commit 3eaca330, \"fix(#45): safe cancel\"), since a redeem request does not touch the accumulators until it is fulfilled. The patch applies that shipped change verbatim (including its comment line), so the lines after the cancel shift down by 2."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63081-cancelled-redeem-requests-make-shares-permanently-unredeemab.sol",
+      "patched": "patch/src/test/63081-cancelled-redeem-requests-make-shares-permanently-unredeemab.sol"
+    }
+  ],
+  "test": "test/63081-cancelled-redeem-requests-make-shares-permanently-unredeemab_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not reproduced: fulfill did not revert",
+    "label": "Reverts with harm not reproduced: the re-requested redeem is fulfilled, so no LOCKED-SHARES are marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 142,
+    "title": "Fix: cancel clears only the pending request",
+    "text": "Instead of `delete superVaultState[controller]`, cancel sets `pendingRedeemRequest` and `averageRequestPPS` to 0. `accumulatorShares` and `accumulatorCostBasis` keep the 100e18 shares and 100e18 cost basis from the deposit."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 111,
+      "title": "Same run: the deposit sets the accumulators",
+      "text": "run() starts as before. The 100e18-asset deposit records 100e18 `accumulatorShares` and 100e18 `accumulatorCostBasis` for the user."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 129,
+      "title": "The user requests a redeem (unchanged)",
+      "text": "`requestRedeem` stores the 100e18 shares in `pendingRedeemRequest`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 142,
+      "title": "Fix: cancel clears only the pending request",
+      "text": "The cancel resets `pendingRedeemRequest` and `averageRequestPPS`. The accumulators are not touched, so the cost basis behind the 100e18 shares is still there."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 157,
+      "title": "The fulfill guard now passes",
+      "text": "After the re-request, `fulfillRedeem` checks `requestedShares > state.accumulatorShares`: 100e18 is not more than 100e18, so there is no `INSUFFICIENT_SHARES` revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 163,
+      "title": "The backing is paid out",
+      "text": "The strategy transfers the 100e18 cost basis to the user. Nothing stays frozen."
+    },
+    {
+      "contract": "exploit",
+      "line": 287,
+      "title": "The freeze never happens",
+      "text": "The run requires the fulfill to have reverted. It succeeded, so `require(fulfillReverted)` reverts with harm not reproduced and the whole run is rolled back: the sink holds 0 LOCKED-SHARES."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+--- a/test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol
++++ b/test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol
+@@ -77,24 +77,24 @@
+ contract ILOManager {
+     mapping(address => uint160) public cachedInitialPoolPriceX96;
+     mapping(address => uint256) public launchTime;
++    mapping(address => address) public launchedPool; // FIX: the pool launch() creates (appended state)
+ 
+     function initProject(address pool, uint160 initialPrice, uint256 _launchTime) external {
+         cachedInitialPoolPriceX96[pool] = initialPrice;
+         launchTime[pool] = _launchTime;
+     }
+ 
+-    /// @dev Verbatim from `ILOManager.launch`, code-423n4/2024-06-vultisig
+-    ///      commit befb1b1, src/ILOManager.sol L187-L190 (the loop launching
+-    ///      each ILOPool that follows is dropped as irrelevant to this bug --
+-    ///      it never runs because this require reverts first).
++    /// @dev Patched as in Krystal's post-audit ILO redesign (KrystalDeFi/ilo-contracts
++    ///      PR #35): launch() no longer reads the price of a pool that anyone could
++    ///      trade in before launch. The address passed in is now only the project's
++    ///      key (the loop launching each ILOPool is still omitted).
+     function launch(address uniV3PoolAddress) external {
+         require(block.timestamp > launchTime[uniV3PoolAddress], "LT");
+-        (uint160 sqrtPriceX96,,,,,,) = MockUniV3Pool(uniV3PoolAddress).slot0();
+-        // @> VULN: requires the pool's CURRENT price to exactly equal the price
+-        // cached at project-init time. Anyone can move the current price for
+-        // free (empty pool) and permanently block it from being moved back
+-        // (single-sided liquidity) -- launch can never succeed again.
+-        require(cachedInitialPoolPriceX96[uniV3PoolAddress] == sqrtPriceX96, "UV3P");
++        // FIX: create the launch pool here, initialized at the cached price, in the
++        // launch transaction itself (the real fix: createPool + initialize, for a
++        // sale token that is only named at launch). No outside swap or
++        // single-sided mint can have moved its price before this line.
++        launchedPool[uniV3PoolAddress] = address(new MockUniV3Pool(cachedInitialPoolPriceX96[uniV3PoolAddress]));
+     }
+ }
+ 

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read, zero and pay the caller's own pendingRewards in claim()",
+  "summary": "`claim()` now uses `pendingRewards[msg.sender]` where it used `pendingRewards[_owner]`, which was read while `_owner` was still `address(0)`. The caller's accrued balance is added to the payout before it is zeroed, so the 1,000 pending rewards are paid instead of wiped.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Intent-X/intentx-SmartContracts/commit/31182abb586743450bcfb4359b26b5eee34b7f4d",
+    "note": "Quantstamp recommends setting _owner to the caller's address; IntentX marked the finding Fixed in commit 31182ab (\"Now, _msgSender is used for pendingRewards[]\"). That commit changes three lines of claim(): the initial read pendingRewards[_owner] -> pendingRewards[_msgSender()], the reset pendingRewards[_owner] = 0 -> pendingRewards[_msgSender()] = 0, and the payout rewardToken.transfer(_owner, ...) -> transfer(_msgSender(), ...). The PoC's double has no _msgSender(), so the patch uses msg.sender on the same three lines (the line-90 comment is also corrected); line numbers, storage layout and interface are unchanged. The Exploit and the StakedINTXFixed control contract are untouched."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte.sol",
+      "patched": "patch/src/test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte.sol"
+    }
+  ],
+  "test": "test/59427-user-pending-rewards-can-never-be-paid-out-quantstamp-inte_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1000000000000000000000",
+    "label": "Completes: the staker receives all 1,000 pending INTX and the staking contract keeps 0. The LOST-REWARDS marker still reads 1,000 because run() mints pendingBefore - pendingAfter, which is the same whether the zeroed balance was paid or lost"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 89,
+    "title": "Fix: claim() reads the caller's own pending balance",
+    "text": "_amountOut starts from pendingRewards[msg.sender] = 1,000 instead of pendingRewards[address(0)] = 0, so the accrued rewards are part of the payout before the balance is zeroed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Same run: the staker has 1,000 pending rewards",
+      "text": "run() deploys the reward token and StakedINTX, funds the contract with 1,000 INTX and records 1,000 pending rewards for the staker, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The staker claims",
+      "text": "claim(7) is called by the staker, who owns token 7; the token itself has no extra per-token rewards."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "Fix: the caller's pending balance is read",
+      "text": "_amountOut = pendingRewards[msg.sender] = 1,000. The vulnerable line read pendingRewards[address(0)] = 0 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 94,
+      "title": "The staker is paid 1,000",
+      "text": "pendingRewards[msg.sender] has been zeroed, but the 1,000 was already counted in _amountOut: rewardToken.transfer sends the full 1,000 INTX to the caller and the staking contract keeps 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Nothing was lost",
+      "text": "received is 1,000, equal to the pending balance before the claim. The LOST-REWARDS marker run() mints next still reads 1,000, because it counts pendingBefore - pendingAfter whether or not the balance was paid."
+    }
+  ]
+}

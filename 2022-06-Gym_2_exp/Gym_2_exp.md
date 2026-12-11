@@ -405,6 +405,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restrict `depositFromOtherContract()` to the bank contract with `onlyBank`.** The function gets
+the contract's existing (and until then unused) `onlyBank` modifier, which requires
+`msg.sender == vaultContractAddress`. Only the trusted vault contract can book a deposit through
+`_autoDeposit()`. Nothing else changes: same storage layout, same interface, `_autoDeposit()` and
+`_withdraw()` untouched. This is the fix Gym Network shipped in its post-incident redeploy of the
+`GymSinglePool` logic,
+[`0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b`](https://bscscan.com/address/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b#code)
+(described in [CertiK's analysis](https://www.certik.com/blog/gym-network-exploit-analysis)).
+
+```diff
+     function depositFromOtherContract(
+         uint256 _depositAmount,
+         uint8 _periodId,
+         bool isUnlocked,
+         address _from
+-    ) external  {
++    ) external onlyBank {
+         require(isPoolActive,'Contract is not running yet');
+         _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+     }
+```
+
+**Why it stops the exploit.** The attack needs an arbitrary caller to reach `_autoDeposit()`, which
+books an 8,000,000-GYMNET stake and self-approves the pool without pulling any tokens in. With the
+fix, the attacker's `depositFromOtherContract(8,000,000e18+666, 0, true, attacker)` reverts in the
+modifier with `GymFarming:: Only bank`: no self-approval, no stake, no deposit record. The following
+`withdraw(0)` has no deposit to pay out, so the pool keeps all 40,181,847.53 GYMNET and the
+attacker gets 0. (At the fork block `vaultContractAddress` was still unset, so with the fix nobody
+can call the function until the owner registers the vault.)
+
+**Provenance.** The verified source of the redeploy differs from the exploited
+`0x0288fba0…` source on exactly one line (line 291, `external` → `external onlyBank`); the patched
+file here is byte-identical to it. Gym Network did not change `_autoDeposit()` itself: it still has
+no inbound transfer and still self-approves, and relies on the trusted bank contract to fund
+each deposit. Remediation items 1, 3 and 4 above would harden that further; they are not part
+of the shipped fix.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/GymSinglePool.sol](patch/src/contracts/GymSinglePool.sol)) is compiled with
+the on-chain contract's exact compiler settings and etched over the `GymSinglePool` logic contract
+at the fork block ([patch/runtime/](patch/runtime/0x0288fba0bf19072d30490a0f3c81cd9b0634258a.hex));
+the proxy delegatecalls into it. [test/Gym_2_patch.sol](test/Gym_2_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2022-06-Gym_2_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeDepositDrainsPool` (control, original code) | PASS: attacker receives 8,000,000.000000000000000666 GYMNET, the pool loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: deposit reverts with `GymFarming:: Only bank`, no stake booked, `withdraw(0)` reverts; attacker 0 GYMNET, pool keeps 40,181,847.53 GYMNET |
+| `test_patched_bankAutoDepositStillWorks` (functionality) | PASS: after the owner registers a bank, the bank funds and auto-deposits 1,000 GYMNET for a user, who withdraws exactly 1,000 GYMNET; a non-bank caller is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" jumps to the `onlyBank` check that rejects the
+exploit contract.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

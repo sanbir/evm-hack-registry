@@ -1,0 +1,13 @@
+--- a/test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol
++++ b/test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol
+@@ -83,10 +83,6 @@
+     }
+ 
+     function allocateOrder(Order calldata order, bytes32[] calldata campaignIds, uint256 quantity) external {
+-        for (uint256 i; i < order.tokenRatesRequested.length; ++i) {
+-            tokenToRate[order.tokensRequested[i]] = order.tokenRatesRequested[i]; // @> VULN: cache starts at the requested rate, so the check below cannot fail
+-            // FIX: delete this loop so every tokenToRate entry starts at 0
+-        }
+         for (uint256 i = 0; i < campaignIds.length; ++i) {
+             uint256 rate = IVault(order.targetVault).previewRateAfterDeposit(campaignIds[i], quantity);
+             tokenToRate[order.tokensRequested[i]] += rate;

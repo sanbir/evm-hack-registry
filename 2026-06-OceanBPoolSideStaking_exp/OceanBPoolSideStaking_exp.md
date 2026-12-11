@@ -269,6 +269,74 @@ flowchart TD
 5. **Reconcile SideStaking mirror accounting.** The SideStaking `Stake`/`UnStake` should verify that the datatoken amount it stakes matches the base-token economic value of the join (e.g., enforce a tight ratio between `ssAmountIn` and `tokenAmountIn`), and the pool should adjust `_records[base].balance` to reflect the full economic inflow — not just the user's `tokenAmountIn`.
 6. **Audit all public mutators that write `_records`.** `gulp`, `rebind`, `setSwapFee`, and any finalize path should be re-checked against the "can this be used to re-price the pool in an attacker's favor?" property. `gulp` failed this test.
 
+## Fix
+
+**Let `gulp()` only lower a reserve record, never credit surplus tokens to LPs.** `gulp()` now
+sets `_records[token].balance` to the pool's real balance only when that balance is lower
+(tokens really left the pool); it no longer raises the record to `balanceOf(pool)`. Nothing else
+changes: no storage layout change, no interface change, the join/exit math is untouched.
+
+```diff
+-    // Absorb any tokens that have been sent to this contract into the pool
++    // Sync a record down to the real balance (tokens lost from the pool). Tokens held
++    // above the record (OPC and market fees, stray transfers) are not LP liquidity:
++    // never credit them to whoever holds BPT at the moment of the call
+     function gulp(address token)
+         external
+         _lock_
+     {
+         require(_records[token].bound, "ERR_NOT_BOUND");
+         uint256 oldBalance = _records[token].balance;
+-        _records[token].balance = IERC20(token).balanceOf(address(this));
++        uint256 realBalance = IERC20(token).balanceOf(address(this));
++        if (realBalance < oldBalance) _records[token].balance = realBalance;
+         emit Gulped(token,oldBalance, _records[token].balance);
+     }
+```
+
+**Why it stops the exploit.** The profit does not come from the joins: each pool already held far
+more mOCEAN than its record before the attack (pool 1: 3,001.13 real against a 74.53 record;
+180,364.71 mOCEAN across the 8 pools, most of it unrecorded). Ocean's BPool keeps the OPC and
+publish-market fees in the pool outside `_records` by design, so the real balance normally exceeds
+the record. The attacker first mints most of the BPT at the low record with single-sided joins
+(pool 1's record goes 74.53 → 1,336.12, booked correctly), then calls `gulp()`, which raised the
+record to the real 4,262.73 and turned the ~2,926.6 mOCEAN surplus into LP liquidity that the exits
+redeemed (4,024.94 out for 1,261.59 in). With the fix `gulp()` leaves the record at 1,336.12, the
+exits pay back only the 1,261.59 deposited, and after all 8 pools the contract cannot repay the
+1,265.39 mOCEAN flash loan: the transaction reverts with `ERC20: transfer amount exceeds balance`
+and the pools keep all their mOCEAN.
+
+**Provenance.** No Ocean Protocol post-mortem or patched `BPool` was found (the V4 pools had been
+deprecated, and `oceanprotocol/contracts` still ships the same `gulp()`); public coverage only
+names single-sided join/exit accounting. The fix is derived from the trace and is Remediation item
+1(b) above. Contrary to the TL;DR and Root cause sections, the joins and the SideStaking mirror do
+not create the record/balance gap: the joins move the mOCEAN record by exactly the amount deposited,
+and the gap that `gulp()` absorbs (e.g. 1,336.12 → 4,262.73 in pool 1) equals the surplus the pool
+already held before the attack.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/pools/balancer/BPool.sol](patch/src/contracts/pools/balancer/BPool.sol)) is
+compiled with the on-chain implementation's exact compiler settings (the bytecode match is exact) and
+etched over the `BPool` implementation at the fork block
+([patch/runtime/](patch/runtime/0xbb3051df2d3e408dae6e6daa2296bc6215f0dcfd.hex)); the 8 pools are
+EIP-1167 clones of it. Tests: [test/OceanBPoolSideStaking_patch.sol](test/OceanBPoolSideStaking_patch.sol).
+
+```bash
+_shared/run_poc.sh 2026-06-OceanBPoolSideStaking_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker profit 127,861.01 mOCEAN; the 8 pools lose 127,864.81 |
+| `test_vulnerable_gulpSurplusCaptured` (control, own 1,261.59 mOCEAN, no flash loan) | PASS: 4,024.94 after pool 1, 129,126.40 after all 8 pools |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; the pools keep 180,364.71 mOCEAN |
+| `test_patched_gulpSurplusNotCapturable` (same cycles, own funds) | PASS: 1,261.59 mOCEAN back after all 8 pools (7,792 wei less than deposited) |
+| `test_patched_joinExitAndGulpStillWork` (functionality) | PASS: an LP joins 10 mOCEAN and exits with 10 (+17 wei rounding); `gulp()` leaves the record alone while the pool holds a surplus and syncs it down when the real balance drops below it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" lands on pool 1's `gulp()`, where the record now
+stays at 1,336.12 mOCEAN instead of jumping to 4,262.73.
+
 ## How to reproduce
 
 The PoC runs **fully offline** via the shared anvil harness from the committed [anvil_state.json](anvil_state.json) — no RPC needed. From the registry root:

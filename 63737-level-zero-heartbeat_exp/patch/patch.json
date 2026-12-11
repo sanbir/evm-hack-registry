@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass a non-zero oracle heartbeat instead of a hard-coded 0",
+  "summary": "`heartbeat` (the model of the tolerance `StrategyLib.getAssets()` passes to `OracleLib.getPriceAndDecimals()`) is now a configured 1 hour instead of 0. A price that is not from the current block is no longer treated as stale, so reward claims stop reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Level-Money/contracts/blob/5065d156f72b878db301907509eadb49760275d2/src/v2/common/libraries/StrategyLib.sol#L70-L71",
+    "note": "Pashov's H-01 (https://github.com/pashov/audits/blob/master/team/md/Level-security-review_2025-04-09.md) recommends calling getPriceAndDecimals() in getAssets() with a non-zero heartbeat of at least 3600 seconds. In the fixes-review commit 5065d15 Level added a `uint256 heartbeat` field to StrategyConfig and getAssets() now passes `config.heartbeat` instead of 0 (review commit 08ffd7e passed a literal 0); OracleLib's `block.timestamp > updatedAt + heartBeat` check is unchanged. The reduced model has no strategy config, oracle or setter (the Exploit deploys the victim), so the patch gives the model's heartbeat the configured value the recommendation names, 1 hours. The guard `require(heartbeat != 0)` and everything else stay unchanged; one declaration on line 7 changes, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63737-level-zero-heartbeat.sol",
+      "patched": "patch/src/test/63737-level-zero-heartbeat.sol"
+    }
+  ],
+  "test": "test/63737-level-zero-heartbeat_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: with a 1-hour heartbeat claim() succeeds, so success stays false and the reward is claimed (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: the claim goes through with a 1-hour heartbeat",
+    "text": "The exploit calls `claim()` exactly as before. The patched contract's heartbeat is 3600 seconds instead of 0, so the freshness check passes, `claimed` is set to true and the low-level call returns `ok = true`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs exactly as in the vulnerable run. The stand-in reward contract was deployed with the patched configuration: `heartbeat` is 3600 seconds."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "A reward claim is attempted",
+      "text": "It encodes a `claim()` call, the model of `RewardsManager.reward()`, which values the vault through `StrategyLib.getAssets()` and the oracle's freshness check."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the freshness check accepts the price",
+      "text": "With a non-zero heartbeat the check passes and `claim()` records the claim. On the original code the heartbeat was 0 and the same call reverted with \"zero heartbeat\"."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "No denial of service",
+      "text": "The call came back with `ok = true`, so `success = !ok` stores false: reward claims are no longer blocked."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/SesameCloudToken.sol
++++ b/SesameCloudToken.sol
+@@ -411,6 +411,7 @@
+     }
+ 
+     function update(address pair,uint256 amount) public onlyMinter {
++        require(pair == _msgSender(), "update: can only burn the caller's own tokens");
+         super._transfer(pair, 0x000000000000000000000000000000000000dEaD, amount);
+     }
+ 

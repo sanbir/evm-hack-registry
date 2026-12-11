@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Encode the staking vault's own deposit function in the stake message",
+  "summary": "`stakingAccountDeposit` now encodes `stakingAccountDeposit(address,(address,uint8,bool),uint256)`, the function the staking vault implements, instead of `marginAccountDeposit`, and approves the staking vault to pull the stake. The relay reaches a real function, so the 100 moves to the staking vault and the user is credited 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2023-09-01-Tradable.md",
+    "note": "Zokyo recommends encoding the correct destination method on the staking vault; the finding is marked Resolved but the report links no fix commit and Tradable's source is not public. The patch swaps the selector in place. In this PoC's model the staking vault pulls the stake from the side vault with transferFrom, so the side vault also approves it (the PoC's own SideVaultFixed control does the same); without that the correctly encoded call would still revert. The control's extra require(ok) is not adopted: it is hardening, not the selector bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44921-methods-related-to-staking-on-sidevault-contract-encode-inco.sol",
+      "patched": "patch/src/test/44921-methods-related-to-staking-on-sidevault-contract-encode-inco.sol"
+    }
+  ],
+  "test": "test/44921-methods-related-to-staking-on-sidevault-contract-encode-inco_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "relayed",
+    "label": "Reverts with relayed: the stake reached the staking vault, so the run's check that it failed does not hold and nothing is stranded in the side vault"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 96,
+    "title": "Fix: the payload names stakingAccountDeposit",
+    "text": "The inner calldata is now encoded for stakingAccountDeposit(address,(address,uint8,bool),uint256), the function the staking vault implements. The messenger's call reaches it instead of a missing selector.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same run: stake 100 through the side vault",
+      "text": "run() starts as before. The staker approves the side vault and calls stakingAccountDeposit(100)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 92,
+      "title": "The side vault approves the staking vault",
+      "text": "After pulling the 100, the side vault lets the staking vault take exactly that amount."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 96,
+      "title": "Fix: the payload names stakingAccountDeposit",
+      "text": "The inner signature is now stakingAccountDeposit(address,(address,uint8,bool),uint256), which the staking vault implements.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 70,
+      "title": "The messenger calls the staking vault",
+      "text": "This time the selector exists. The call succeeds, so require(ok, \"relay\") passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The staking vault credits 100",
+      "text": "The staking vault pulls the 100 from the side vault and records staked[user] = 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The side vault holds 0",
+      "text": "The relay forwarded the stake, so the side vault's balance is 0, not the stranded 100 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The staking vault credited 100, so the run reverts",
+      "text": "staked for the staker is 100. The run then requires relayed == false; relayed is true, so it reverts with relayed and the whole run is rolled back."
+    }
+  ]
+}

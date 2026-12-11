@@ -1,0 +1,11 @@
+--- a/contracts/SushiMaker.sol
++++ b/contracts/SushiMaker.sol
+@@ -52,7 +52,7 @@
+     function bridgeFor(address token) public view returns (address bridge) {
+         bridge = _bridges[token];
+         if (bridge == address(0)) {
+-            bridge = weth;
++            revert("SushiMaker: No bridge set");
+         }
+     }
+ 

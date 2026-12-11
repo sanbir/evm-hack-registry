@@ -1,0 +1,25 @@
+--- a/test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol
++++ b/test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol
+@@ -115,14 +115,14 @@
+ 
+         Proposal memory claimProposal = proposals[redeemer][claimIndex];
+ 
+-        // ============ VULNERABLE CHECK (verbatim, RedemptionFacet.sol#L361) ============
+-        if (claimProposal.shorter != msg.sender && claimProposal.shortId != id) revert CanOnlyClaimYourShort();
+-        // @> VULN: `&&` instead of `||`. `id` is supposed to be cross-checked against
+-        //          claimProposal.shortId, but the `&&` short-circuits to `false`
+-        //          (no revert) whenever msg.sender == claimProposal.shorter — so `id`
+-        //          can name a COMPLETELY DIFFERENT Short Record than the one this
+-        //          redeemer's proposal is actually about.
+-        // FIX: if (claimProposal.shorter != msg.sender || claimProposal.shortId != id) revert ...;
++        // ============ FIXED CHECK (DittoETH ClaimRedemptionFacet, `||`) ============
++        if (claimProposal.shorter != msg.sender || claimProposal.shortId != id) revert CanOnlyClaimYourShort();
++        // FIX: `||` instead of `&&`. The claim now reverts unless BOTH the caller is the
++        //      shorter of this proposal AND `id` is that proposal's shortId, so `id` can
++        //      only name the Short Record whose redeemer's dispute window has elapsed.
++        //      A Short Record from another redeemer's still-open proposal can no longer
++        //      be closed early, so a later honest dispute never credits the asset totals
++        //      for a Short Record that is already Closed.
+         // ================================================================================
+ 
+         _claimRemainingCollateral(msg.sender, id);

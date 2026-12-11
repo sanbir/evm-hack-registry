@@ -93,6 +93,72 @@ The depositor is paid 100 ETH for shares backed by 150 ETH. The 50 ETH of yield 
 
 Recompute `sharePrice` from `nETHMinted` and the current asset balance at the start of every deposit, withdrawal, and fee quote. That is the change the report asks for. Do not burn shares against a price that has not seen the yield.
 
+## Fix
+
+**Refresh sharePrice from the current backing before every deposit and withdrawal.**
+`_depositETH` and `messageReceivedL2` call the vault's existing `updateSharePrice()` before they
+convert anything, and that function (now `public` instead of `external`, same selector) rounds the
+index up. The storage layout and the other functions are unchanged.
+
+```diff
+-    /// @dev The missing update. Not called from run().
+-    function updateSharePrice() external {
++    /// @dev Re-derives the index from the current backing. FIX: now run before every share conversion.
++    function updateSharePrice() public {
+         uint256 assets = asset.balanceOf(address(this));
+         if (nETHMinted == 0 || assets == 0) return;
+-        sharePrice = nETHMinted * BASE_POINT / assets;
++        sharePrice = (nETHMinted * BASE_POINT + assets - 1) / assets; // FIX: round up so payouts never exceed the backing
+     }
+ 
+     function _depositETH(address receiver, uint256 _value) internal {
++        updateSharePrice(); // FIX: price the deposit with the yield already counted
+         uint256 nETHShares = (sharePrice * _value) / BASE_POINT; // @> VULN: deposit mints shares from the stale sharePrice
+ 
+     function messageReceivedL2(uint256 _id, address _receiver, uint256 _value) external {
+         if (_id == 3) {
++            updateSharePrice(); // FIX: price the withdrawal with the yield already counted
+             uint256 _valueUSDCWithdraw = _value * BASE_POINT / sharePrice; // @> VULN: withdrawal pays the stale share price
+```
+
+**Why it stops the exploit.** The harm comes from the withdrawal converting 100 shares with the
+stale `1e18` after 50 ETH of yield has arrived. With the fix the withdrawal first sets `sharePrice`
+to `ceil(100e18 * 1e18 / 150e18) = 666666666666666667`, so the 100 shares pay
+149999999999999999925 wei (150 ETH less 75 wei), not 100 ETH. Only 75 wei of rounding dust stays
+in the vault. The run's check that the price was never refreshed (`require(vault.sharePrice() == 1e18)`)
+then reverts with `price never refreshed`, and the whole run is rolled back.
+
+**Provenance.** Pashov's recommendation for H-04: recalculate and update the share price during
+deposits, withdrawals and LayerZero fee quotes. The report lists a fixes-review commit
+(`df7a1d6`) in `Nexus-2023/NativeYield`, but that repository is not public, so the change Nexus
+shipped could not be checked. The PoC has no fee quote, so the patch covers the deposit and the
+withdrawal. One deviation: the refreshed index rounds up. With plain floor division (the
+formula in the diff under "The vulnerable code" above, and in the control test) the full
+withdrawal computes 150 ETH + 150 wei against a 150 ETH balance and reverts on underflow. The
+control test mints 1 extra ETH into the vault to cover that, but without it the last depositor
+could never exit. Rounding the shares-per-asset index up keeps every payout at or below the
+backing. The cost is that a deposit made after yield can mint up to about 1 wei of shares per ETH
+more than the exact amount.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol](patch/src/test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair.sol);
+[test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair_patch.sol](test/44984-h-04-stale-share-price-usage-leading-to-fund-loss-and-unfair_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdrawal_leaves_50_ether_stuck` (control, original code) | PASS: price still 1e18, 100 ETH paid, 50 ETH stuck with 0 shares left |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `price never refreshed`; vault empty, depositor keeps 150 ETH. The same sequence on a fresh patched vault pays 149999999999999999925 wei, 75 wei left |
+| `test_patched_depositAfterYieldIsFairAndEveryoneExits` (functionality) | PASS: a 150 ETH deposit after the yield gets about 100 shares; both depositors exit, with 149999999999999999925 wei and 150 ETH, and the last withdrawal does not revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the refreshed `sharePrice` inside the
+withdrawal.
+
 ## How to reproduce
 
 ```bash

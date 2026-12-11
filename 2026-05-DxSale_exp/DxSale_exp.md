@@ -355,6 +355,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Enforce the timelock in unlockToken() and close the lock on withdrawal.** In `unlockToken()`,
+the `if (block.timestamp > lockedTime)` check becomes a `require`, and `locked = false` and
+`lockedAmount = 0` now run on every successful unlock, before the payout. Three lines change in
+place. Storage layout, constructor and external interface stay the same.
+
+```diff
+         require(payoutAmount > 0, "err: LockDep - must have atleast 1 payout vested!");
+ 
+-        if(block.timestamp > DXLOCKERLP[msg.sender][userLockerNumber].lockedTime){
++        require(block.timestamp > DXLOCKERLP[msg.sender][userLockerNumber].lockedTime, "err: LockDep - tokens are still locked!");
+         DXLOCKERLP[msg.sender][userLockerNumber].locked = false;
+-        }
++        DXLOCKERLP[msg.sender][userLockerNumber].lockedAmount = 0;
+ 
+       require(IERC20(DXLOCKERLP[msg.sender][userLockerNumber].lpAddress).balanceOf(address(this)) >= payoutAmount, "err: Locker - no more tokens left to refund");
+```
+
+**Why it stops the exploit.** In the original code an unexpired lock skips only the
+`locked = false` write and is then paid anyway. The record still reads `locked = true` with the
+same `lockedAmount`, so the attacker calls `unlockToken(0)` five times and receives
+64.364 Cake-LP from the locker's pooled balance: their own 12.873 Cake-LP deposit, plus
+51.491 Cake-LP that belongs to other depositors of the pair. With the fix, an unexpired lock
+cannot be withdrawn at all. The attacker's lock #0 runs until 2036 (`lockedTime` 2095279047,
+`block.timestamp` 1779921464), so each of the five calls reverts with
+`err: LockDep - tokens are still locked!`. The attacker receives 0 Cake-LP and the locker keeps
+all 22,225.61 Cake-LP. After expiry a lock pays out once and is then closed, so the pooled-balance
+check only ever releases a depositor's own deposit.
+
+**Provenance.** [BlockSec's analysis of the incident](https://blocksec.com/blog/web3-security-dxsale-squidrouter-more)
+names three defects in `unlockToken()` of this locker (`0xEb3a9C…e449`). The unlock time is
+checked with an `if` instead of a `require`. The locked amount is never zeroed after the
+transfer. The only balance check is against the contract's pooled balance. BlockSec also notes
+that the owner-key compromise was not a prerequisite for the drain. Its recommendations are to
+revert on the lock period and to zero the caller's locked amount, but it gives no code. DxSale
+shipped no fix for this contract: its statement says only that v2 and later lockers are
+unaffected. The code change is therefore ours, implementing the first two recommendations. Once
+each lock pays exactly its own deposit, exactly once, the third defect needs no separate change.
+This also settles the question left open in the sections above: the ~$7.3M drain ran through
+this verified 0.6.12 locker, as the correction note at the top says, not through an unverified
+0.8.33 sibling. And the timelock was never enforced at all, not only on repeat calls.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/DxLock_LP.sol](patch/src/contracts/DxLock_LP.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer 200
+runs) and etched over the live locker at the fork block
+([patch/runtime/](patch/runtime/0xeb3a9c56d963b971d320f889be2fb8b59853e449.hex)).
+[test/DxSale_patch.sol](test/DxSale_patch.sol) runs the same five calls against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-DxSale_exp --match-path test/DxSale_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_repeatedUnlockDrainsPool` (control, original code) | PASS: the attacker receives 64.364 Cake-LP, 51.491 Cake-LP more than their own deposit, all of it from the shared pool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all 5 calls revert with `tokens are still locked!`. The attacker receives 0 Cake-LP; the locker keeps 22,225.61 Cake-LP; the lock record is unchanged |
+| `test_patched_unlockAfterExpiryPaysOnce` (functionality) | PASS: after `lockedTime` the attacker's lock returns exactly 12.873 Cake-LP once, then reads `locked = false`, `lockedAmount = 0`. A second call reverts with `not locked!` |
+| `test_patched_newLockLifecycle` (functionality) | PASS: a new 100 Cake-LP lock is created, an early unlock reverts, and the unlock after 30 days returns the 100 Cake-LP exactly once |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same five `unlockToken(0)` calls against the fixed locker. "Go to the fix" jumps to the new
+`require` on line 173, where every call now stops.
+
+---
+
 ## How to reproduce
 
 ```bash

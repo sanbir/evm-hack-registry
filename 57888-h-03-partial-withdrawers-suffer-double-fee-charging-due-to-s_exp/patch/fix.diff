@@ -1,0 +1,27 @@
+--- a/test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol
++++ b/test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol
+@@ -56,7 +56,7 @@
+     function redeem(uint256 sharesOut) external returns (uint256 fee) {
+         WithdrawData memory userWithdraw = withdrawals[msg.sender];
+         uint256 gross = (userWithdraw.withdrawAmount * sharesOut) / userWithdraw.shares;
+-        // @> VULN: managementFee is still the original full fee, so the next partial charges it again
++        // managementFee is the fee still owed by the remaining shares (FIX: reduced in _updateUserWithdrawal)
+         lastFee = (sharesOut * userWithdraw.managementFee) / userWithdraw.shares;
+         fee = lastFee;
+         _updateUserWithdrawal(msg.sender, userWithdraw, sharesOut, gross);
+@@ -71,7 +71,6 @@
+         token.transfer(msg.sender, gross - fee);
+     }
+ 
+-    // Quoted _updateUserWithdrawal. managementFee is not reduced.
+     function _updateUserWithdrawal(
+         address user,
+         WithdrawData memory userWithdraw,
+@@ -79,6 +78,7 @@
+         uint256 withdrawAmount
+     ) internal {
+         userWithdraw.withdrawAmount -= withdrawAmount;
++        userWithdraw.managementFee -= (_shares * userWithdraw.managementFee) / userWithdraw.shares; // FIX: drop the fee just charged
+         userWithdraw.shares -= _shares;
+         withdrawals[user].withdrawAmount = userWithdraw.withdrawAmount;
+         withdrawals[user].shares = userWithdraw.shares;

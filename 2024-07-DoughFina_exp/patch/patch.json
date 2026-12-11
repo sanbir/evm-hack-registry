@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only a registered Dough DSA may call flashloanReq",
+  "summary": "`flashloanReq()` now reverts unless `msg.sender` is a DSA in DoughIndex's `getOwnerOfDoughDsa` registry, the registry check Dough's `AaveActions` already runs for DSA-initiated actions. An outside contract can no longer start the flash loan whose callback runs its `swapData` as arbitrary calls with the connector's authority over every DSA.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/dough-finance-incident-analysis",
+    "note": "CertiK and Verichains (https://blog.verichains.io/p/dough-finance-lack-of-input-data) name the cause: attacker calldata reaching the unvalidated `paraSwapContract.call()` in the connector's deloop chain, entered through the public `flashloanReq()`. Dough's response was operational: connector 22 was deregistered in DoughIndex (getDoughConnector(22) = 0 by block 20,300,000) and we found no fixed connector or fix commit. The code fix is ours: it closes the public entry point with the registry check Dough already uses in AaveActions.executeAaveAction (`getOwnerOfDoughDsa(address(this)) == address(0) -> \"DSA not found\"`), so only the intended path (deleverage automation -> DSA.doughCall(22) -> delegateDoughCall -> flashloanReq, msg.sender = the DSA) can supply swapData. Allowlisting the swap router would be a second layer, but the verified source does not pin which ParaSwap router Dough used."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9f54e8eaa9658316bb8006e03fff1cb191aafbe6",
+      "chainId": 1,
+      "contractName": "ConnectorDeleverageParaswap",
+      "files": ["contracts/connectors/ConnectorDeleverageParaswap.sol"]
+    }
+  ],
+  "test": "test/DoughFina_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DSA not found",
+    "label": "Reverts with CustomError(\"DSA not found\"): the victim DSA keeps its 596.74 WETH collateral and its USDC debt"
+  },
+  "fix": {
+    "contract": "0x9f54e8eaa9658316bb8006e03fff1cb191aafbe6",
+    "file": "contracts/connectors/ConnectorDeleverageParaswap.sol",
+    "line": 112,
+    "title": "Fix: flashloanReq only serves registered DSAs",
+    "text": "Before taking the flash loan, `flashloanReq()` asks DoughIndex who owns `msg.sender` as a DSA. The exploit contract is not a DSA, so `getOwnerOfDoughDsa` returns `address(0)` and the call reverts with `DSA not found`. The callback that would have run the attacker's `swapData` (the call into the victim DSA's `executeAction` and the `WETH.transferFrom`) never starts, and the revert also undoes the attacker's debt repayment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: repay the victim's Aave debt",
+      "text": "`run()` starts as before: it repays 938,566.83 USDC of the victim DoughDsa's Aave debt, which would unlock its 596.74 WETH collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Pre-fund the flash-loan premium",
+      "text": "6 USDC is sent to the connector to cover the premium of the 5 USDC flash loan, unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Call flashloanReq with the malicious swapData",
+      "text": "The exploit calls `flashloanReq()` directly, with `swapData` whose \"ParaSwap\" targets are the victim DSA's `executeAction` and `WETH.transferFrom`."
+    },
+    {
+      "contract": "0x9f54e8eaa9658316bb8006e03fff1cb191aafbe6",
+      "file": "contracts/connectors/ConnectorDeleverageParaswap.sol",
+      "line": 112,
+      "title": "Fix: the caller is not a DSA",
+      "text": "`getOwnerOfDoughDsa(msg.sender)` returns `address(0)` for the exploit contract, so `flashloanReq()` reverts with `DSA not found` before any flash loan. No arbitrary call runs, the whole `run()` is rolled back, and the victim DSA keeps its 596.74 WETH."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/test/63501-replay-attack-via-balance-based-nonce-mixbytes-none-barter-d.sol
++++ b/test/63501-replay-attack-via-balance-based-nonce-mixbytes-none-barter-d.sol
+@@ -141,10 +141,10 @@
+             revert InvalidSignature();
+         }
+ 
+-        // ── Balance-based nonce replay guard (verbatim, SuperpositionVault.sol L115-L118).
+-        //    A recovered maker balance re-enables the SAME signed order → replay. ──
++        if (usedOrders[orderHash]) revert OrderAlreadyUsed(orderHash); // FIX: a signed order fills at most once
++        usedOrders[orderHash] = true; // FIX: consumed now, so a recovered balance cannot re-enable it
+         uint256 currentMakerBalance = order.makerToken.balanceOf(order.maker);
+-        if (currentMakerBalance < order.nonceBalance) { // @> balance used as a nonce: recovers -> order replayable
++        if (currentMakerBalance < order.nonceBalance) { // balance check kept; it is no longer the replay guard
+             revert ReplayAttackDetected(currentMakerBalance, order.nonceBalance);
+         }
+ 
+@@ -152,6 +152,10 @@
+         order.makerToken.transferFrom(order.maker, msg.sender, order.makerAmount);
+         order.takerToken.transferFrom(msg.sender, order.maker, order.takerAmount);
+     }
++
++    // FIX: single-use order nonces (the intent of OpenZeppelin `Nonces`), declared after swap() so its lines stay put.
++    error OrderAlreadyUsed(bytes32 orderHash);
++    mapping(bytes32 => bool) public usedOrders;
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

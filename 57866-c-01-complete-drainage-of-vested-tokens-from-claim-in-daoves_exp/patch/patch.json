@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay each DAO's claims only out of the tokens that DAO locked in the vesting contract",
+  "summary": "`DaosVesting` now records, per DAO, the token and the amount that DAO itself locked (`lock`), and `claim` pays that recorded token and reverts with `ExceedsLocked` when a payout would exceed what the DAO still has locked. A fake DAO that never locked anything can report any token and any contribution, but it can no longer be paid out of the tokens other DAOs keep in the shared vesting contract.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
+    "note": "Shieldify C-01 recommends letting claims go only through the DaosLive contract and validating that the DAO is legitimate; the team marked it Fixed in commit f65c39d, but the ED3N-Ventures/daoslive-sc repository now returns 404 and no verified DaosVesting source was found, so the shipped code could not be read. The recommendation's legitimacy check presumes a factory registry; in this synthetic model the vesting contract has no factory and is deployed by the exploit contract, so any registry or owner role would belong to the attacker. The patch implements the same intent with per-DAO custody: a DAO can only be paid what it locked. The stand-in DaoToken gets standard approve/transferFrom so lock() can pull tokens; nothing else in it changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol",
+      "patched": "patch/src/test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves.sol"
+    }
+  ],
+  "test": "test/57866-c-01-complete-drainage-of-vested-tokens-from-claim-in-daoves_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExceedsLocked()",
+    "label": "Reverts with ExceedsLocked(): the fake DAO locked nothing, so the vesting contract keeps all 1,000 DAO and the attacker gets 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 114,
+    "title": "Fix: the payout is capped by what this DAO locked",
+    "text": "The fake DAO still reports a 1,000 DAO contribution and a 100% schedule, so `amount` is 1,000. But `lockedAmounts[fake] - totalClaimeds[fake]` is 0: the fake never locked a token. `claim` reverts with `ExceedsLocked()` before any transfer, and the whole attack transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same attack: the vesting contract holds 1,000 DAO",
+      "text": "run() starts as before. The 1,000 DAO in the vesting contract is the contributors' pot; the contributor's own balance is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "The fake DAO arms a 100 percent schedule",
+      "text": "setSchedules is unchanged and still keys the schedule by msg.sender, so the fake registers a full unlock for itself."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 154,
+      "title": "The fake schedule is written",
+      "text": "Unlock percent 10,000 at date 0: getClaimablePercent will return 100 percent for the fake address."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "claim is called with the fake DAO",
+      "text": "The attacker calls claim(fake, attacker, 0) with the same arguments as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 99,
+      "title": "The token now comes from the lock record",
+      "text": "claim no longer asks the dao for token(). It reads lockedToken[fake], which is unset because the fake never locked anything."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 147,
+      "occurrence": 11,
+      "title": "The fake still reports the whole pot",
+      "text": "getContributionTokenAmount returns the vesting contract's balance, 1,000 DAO, so the computed amount is 1,000 as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Fix: ExceedsLocked",
+      "text": "1,000 is more than the 0 the fake has locked, so claim reverts. Nothing is transferred: the vesting contract keeps 1,000 DAO and the attacker holds 0."
+    }
+  ]
+}

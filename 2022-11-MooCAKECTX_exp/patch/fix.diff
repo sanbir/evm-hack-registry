@@ -1,0 +1,23 @@
+--- a/StrategySyrup.sol
++++ b/StrategySyrup.sol
+@@ -954,7 +954,9 @@
+ 
+         if (cake_bal < _amount) {   
+             uint256 syrup_bal = IERC20(syrup).balanceOf(address(this));
+-            ISmartChef(smartchef).withdraw(_amount.sub(cake_bal).sub(syrup_bal));
++            uint256 _need = _amount.sub(cake_bal).sub(syrup_bal);
++            uint256 _staked = balanceOfPool().sub(syrup_bal); // SYRUP still in the SmartChef; leaveStaking() also pays the pending CAKE
++            ISmartChef(smartchef).withdraw(_need > _staked ? _staked : _need);
+             
+             syrup_bal = IERC20(syrup).balanceOf(address(this));
+             if (syrup_bal > _amount) {
+@@ -1018,7 +1020,8 @@
+      */
+     function balanceOf() public view returns (uint256) {
+         return balanceOfCake()
+-               .add(balanceOfPool());
++               .add(balanceOfPool())
++               .add(IMasterChef(masterchef).pendingCake(0, address(this))); // count accrued, unclaimed CAKE
+     }
+ 
+     /**

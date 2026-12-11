@@ -1,0 +1,13 @@
+--- a/test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol
++++ b/test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol
+@@ -70,8 +70,8 @@
+         if (_tokenAddress == address(0)) {
+             return;
+         } else {
+-            _safe_transfer_from(_tokenAddress, pool, msg.sender, claimAbleAmount); // @> VULN: ERC20 withdraw skips the allowance check and capitalPool.approve // S5
+-            // FIX: if (IERC20(token).allowance(capitalPoolAddr, address(this)) == 0) ICapitalPool(capitalPoolAddr).approve(token);
++            if (ERC20Mini(_tokenAddress).allowance(pool, address(this)) == 0) CapitalPool(pool).approve(_tokenAddress); // FIX: get the pool's approval first
++            _safe_transfer_from(_tokenAddress, pool, msg.sender, claimAbleAmount); // S5
+         }
+         userTokenBalanceMap[msg.sender][_tokenAddress][_tokenBalanceType] = 0;
+     }

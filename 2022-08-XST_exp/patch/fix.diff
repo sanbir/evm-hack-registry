@@ -1,0 +1,49 @@
+--- a//C/Crypto/Projects/xstable/contracts/XST2.sol
++++ b//C/Crypto/Projects/xstable/contracts/XST2.sol
+@@ -146,7 +146,7 @@
+             } else {
+                 silentSyncPair(_mainPool);
+             }
+-            txType = _getTxType(sender, recipient, lpBurn);
++            txType = _getTxType(sender, recipient, amount, lpBurn);
+         }
+         // Buy Transaction from supported pools - requires mint, no utility fee
+         if (txType == 1) {
+@@ -205,10 +205,10 @@
+         emit Transfer(sender, _liquidityReserve, sell.utilityFee);
+     }
+ 
+-    function _getTxType(address sender, address recipient, bool lpBurn) private returns(uint256) {
++    function _getTxType(address sender, address recipient, uint256 amount, bool lpBurn) private returns(uint256) {
+         uint256 txType = 2;
+         if (isSupportedPool(sender)) {
+-            if (lpBurn) {
++            if (lpBurn || !_drawsFromReserve(sender, amount)) {
+                 txType = 3;
+             } else {
+                 txType = 1;
+@@ -219,6 +219,15 @@
+         return txType;
+     }
+ 
++    // A transfer out of a pool is a buy only if it takes the pool below its stored XST reserve
++    // (a swap output). skim() only hands out the surplus above the reserve: no buy, no mint.
++    function _drawsFromReserve(address pool, uint256 amount) private view returns (bool) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2PairReserves(pool).getReserves();
++        uint256 reserve = address(this) < _poolCounters[pool].pairToken ? reserve0 : reserve1;
++        uint256 poolBalance = balanceOf(pool);
++        return poolBalance <= reserve || amount > poolBalance.sub(reserve);
++    }
++
+     function unlockTranche(uint256 tranche) external {
+         require(hasLockedBalance(_msgSender()),"Caller has no locked balance");
+         (address beneficiary, uint256 balance, uint256 unlockTime, bool locked) = getLockBoxes(tranche);
+@@ -374,4 +383,8 @@
+         return (netBurn, netBurn.mul(currentFactor), potAmount, potAmount.mul(currentFactor));
+     }
+ 
++}
++
++interface IUniswapV2PairReserves {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

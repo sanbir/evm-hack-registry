@@ -90,6 +90,64 @@ The borrower keeps **800 credits** of collateral that a landing liquidation woul
 
 Remove the hardcoded fee from `split` and require the same fee commitment other transactions use, so the price rises with congestion and validators are not filled with underpriced splits.
 
+## Fix
+
+**Charge a split the congestion-priced fee instead of a fixed 10 credits.** `submitSplit` now
+charges `CONGESTION_FEE`, the fee the liquidation (any other transaction) pays for a block slot,
+instead of the hardcoded `SPLIT_FEE`. That is the only change: `SPLIT_FEE` stays declared, and the
+storage layout, the interface, the block cap and the other contracts are as before.
+
+```diff
+     function submitSplit(address payer) external returns (uint256 fee) {
+         require(txCount < MAX_TRANSACTIONS, "full");
+-        fee = SPLIT_FEE;
+-        // @> VULN: split's fee is hardcoded to 10 credits and ignores CONGESTION_FEE
++        fee = CONGESTION_FEE;
++        // FIX: no fixed split fee; a split pays the same congestion-priced fee as any other transaction
+         require(credits.transferFrom(payer, address(this), fee), "fee");
+         splitFeesPaid += fee;
+         txCount += 1;
+```
+
+**Why it stops the exploit.** The attack buys all 8 block slots with splits so the liquidation
+finds the block full. The borrower holds 80 credits, 8 times the old fixed fee. With the fix the
+first split already costs 200 credits, so the fee token's `transferFrom` underflows with
+`Panic(0x11)` and `run()` is rolled back: no slot is taken, nothing is reclaimed, and the market
+keeps its 800 credits of collateral. A liquidation sent afterwards lands, seizes the 800 credits and
+leaves only the 200-credit shortfall as bad debt. Filling the block with splits now costs 1,600
+credits, twice the collateral the stuffing could protect.
+
+**Provenance.** The recommendation in the
+[Sherlock finding](https://github.com/sherlock-audit/2024-05-aleo-judging/issues/35): remove the
+fixed fee from `credits.aleo` `split` and require the same fee commitment as other transactions, so
+its price follows congestion. The judging thread links no fix, and snarkVM's current `staging`
+branch still subtracts a fixed fee in `split` and still waives the consensus fee for a transaction
+that is a single `split` transition (`synthesizer/src/vm/verify.rs`), so there is no shipped fix to
+adopt. In this reduction the congestion-priced fee is `CONGESTION_FEE`, so the patch makes
+`submitSplit` charge it. One correction to the finding's figure: the audited `split` subtracts
+`10_000u64` microcredits, which is 0.01 credits, not 10 credits; this PoC keeps the finding's
+10-credit figure, and the point (a fixed fee that does not rise with congestion) is the same.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol](patch/src/test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol);
+[test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do_patch.sol](test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stuff_keeps_collateral_and_underpays` (control, original code) | PASS: 8 splits pay 80 credits against a congestion price of 1,600; the liquidation does not land, bad debt is 1,000, the borrower keeps 800 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; 0 slots taken, 0 collateral reclaimed, the market keeps 800; a later liquidation seizes 800 and leaves 200 of bad debt |
+| `test_patched_splitPaysCongestionFee` (functionality) | PASS: an honest split takes one slot and pays 200 credits |
+| `test_patched_stuffingPaysCongestionPrice` (functionality) | PASS: filling the 8 slots with splits costs 1,600 credits; a ninth split reverts with `full` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed queue. "Go to the fix" stops on the `transferFrom` in `submitSplit`
+that now pulls the 200-credit congestion fee.
+
 ## Sources
 
 - [AuditVault finding 35023](https://github.com/Auditware/AuditVault/blob/main/findings/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.md)

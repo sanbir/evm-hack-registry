@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume one spin in spin() before the prize is paid",
+  "summary": "spin() now writes `extraSpins[msg.sender] = available - 1` after the `available > 0` check and before the prize transfer. Each allocated spin pays at most one prize, so a single grant can no longer be spent five times.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Guanciale-Stake-Security-Review.md",
+    "note": "Shieldify C-03 recommends implementing a decrease of the available spin count; the team answered 'Fixed' against fixes-review commit f39543b of GuancialeAI/guan-staking-contracts, but that repository is not public, so the shipped code could not be checked. The patch implements the recommendation in the PoC's model: decrement the counter that getAvailableSpinsOf() reads, inside spin(), before the payout. The PoC's model has no separate fulfillment path, so nothing else changes; the existing WheelOfGuantuneFixed control is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol",
+      "patched": "patch/src/test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol"
+    }
+  ],
+  "test": "test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not decreased",
+    "label": "Reverts with \"not decreased\": the first spin consumes the only allocation, nothing is kept, the wheel keeps its 50 PRIZE"
+  },
+  "fix": {
+    "contract": "0xb9e59f7b0e2b4d0760f9a3d92e97352a2207df9c",
+    "line": 49,
+    "title": "Fix: the spin is already consumed when the prize is paid",
+    "text": "Line 48 now writes extraSpins[msg.sender] = available - 1 right after the check, so by the time this transfer pays the 10 PRIZE the user's single allocation has gone from 1 to 0. The via-IR build gives that storage write no step of its own, so the Playground lands on this transfer. Any further spin() now fails the `available > 0` check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: the user is given one extra spin",
+      "text": "giveExtraSpins writes 1, as before. That is the whole allocation this run is allowed to spend."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "The first spin is taken against that one allocation",
+      "text": "The wheel holds 50 PRIZE, five prizes of 10."
+    },
+    {
+      "contract": "0xb9e59f7b0e2b4d0760f9a3d92e97352a2207df9c",
+      "line": 47,
+      "title": "The check passes: one spin is available",
+      "text": "getAvailableSpinsOf returned 1, so `available > 0` holds. This first spin is legitimate."
+    },
+    {
+      "contract": "0xb9e59f7b0e2b4d0760f9a3d92e97352a2207df9c",
+      "line": 49,
+      "title": "Fix: the spin is consumed, then one prize is paid",
+      "text": "The patched line 48 has already written extraSpins[user] = 0 before this transfer of 10 PRIZE. The allocation is spent by this spin."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The allocation now reads 0",
+      "text": "getAvailableSpinsOf returns 0 instead of 1. Any further spin() would fail with \"no spins\"."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The attack stops: \"not decreased\"",
+      "text": "The exploit's own `still == ALLOCATION` check reverts before the four extra spins. The revert undoes the run, so the wheel keeps all 50 PRIZE and the attacker keeps nothing."
+    }
+  ]
+}

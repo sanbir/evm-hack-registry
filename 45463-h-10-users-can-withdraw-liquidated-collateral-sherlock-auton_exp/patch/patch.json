@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark a Type-2 liquidated position as liquidated and store it in the Treasury",
+  "summary": "`liquidationType2` now sets `depositDetail.liquidated = true` and writes it back with `treasury.updateDepositDetails`, the same two steps `liquidationType1` performs. The borrower's later `withDraw` then hits `BorrowLib.withdraw`'s `Borrow_AlreadyLiquidated` guard instead of taking collateral that was already used for the Synthetix hedge.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/696",
+    "note": "The finding's mitigation is to perform the liquidation state changes in liquidationType2; its root cause is that depositDetail.liquidated is never set. Autonomint confirmed it (Will Fix) and Sherlock records the fix in Autonomint/Blockchain PR 15, but that repository is private, so the shipped code could not be read. The patch applies the part that removes the stated root cause, copied from liquidationType1 (set the flag, store the deposit). The other totals liquidationType1 updates (omnichain and collateral volumes, CDS amounts) are not changed: the report does not say which of them a Synthetix-hedged liquidation should move. The patched files re-point their relative imports at the original sources so the copies compile from patch/src; those lines change no code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/Core_logic/borrowLiquidation.sol",
+      "patched": "patch/src/src/Core_logic/borrowLiquidation.sol",
+      "exploitContractName": "BorrowLiquidation"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol",
+      "patched": "patch/src/test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton.sol"
+    }
+  ],
+  "test": "test/45463-h-10-users-can-withdraw-liquidated-collateral-sherlock-auton_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "type2 unexpectedly marked liquidated",
+    "label": "Reverts with type2 unexpectedly marked liquidated: the Type-2 liquidation is now recorded, so the run's check fails and the 0.505 ETH withdrawal never happens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 273,
+    "title": "Fix: the Type-2 liquidation now records the position as liquidated",
+    "text": "Inside this call, the patched liquidationType2 sets depositDetail.liquidated = true and stores it with treasury.updateDepositDetails before opening the Synthetix short, as liquidationType1 does. BorrowLiquidation is created by the exploit and has no source view here; the change is in the View the fix dialog."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Same run: seed CDS liquidity",
+      "text": "run() starts as before: 6,000 USDT goes into the CDS so a borrow can be opened."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The borrower opens a 1 ETH position",
+      "text": "A separate actor deposits 1 ETH at a price of 1000 and borrows against it, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 273,
+      "title": "Fix: the Type-2 liquidation is recorded",
+      "text": "The admin liquidates via LiquidationType.TWO. The Synthetix short is opened as before, but the patched liquidationType2 first sets liquidated = true and writes the deposit back to the Treasury."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "The position now reads as liquidated",
+      "text": "getBorrowing returns liquidated == true. On the original code this was false, which is what let the borrower withdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "The run's check fails: no withdrawal",
+      "text": "The PoC needs the bug (require(!liquidatedFlag)), so it reverts with type2 unexpectedly marked liquidated. The 0.505 ETH withdrawal to the payout address never runs; a direct withDraw by the borrower reverts with Borrow_AlreadyLiquidated."
+    }
+  ]
+}

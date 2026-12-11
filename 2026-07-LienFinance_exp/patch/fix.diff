@@ -1,0 +1,25 @@
+--- a/test/2026-07-LienFinance.sol
++++ b/test/2026-07-LienFinance.sol
+@@ -70,15 +70,17 @@
+     mapping(uint256 => Bond) public bonds;
+     mapping(uint256 => mapping(address => uint256)) public bondBalance;
+     uint256 public nextId;
+-
+-    // @> VULN: permissionless — anyone registers a bond whose payoff (and hence the
+-    // price the pricer will assign it) they fully control, with ~no real collateral.
++    uint256 internal constant PAYOFF_TO_WEI = 1e12; // FIX: payoff units (6-dp ETH, as the pricer reads them) -> wei
++    // FIX: registration stays permissionless, but a bond's payoff must be fully covered
++    // by its ETH collateral, and mintBond locks that collateral for every bond minted.
+     function registerNewBond(uint256 pricerValuePerBond, uint256 realCollateralPerBond) external returns (uint256 id) {
++        require(pricerValuePerBond * PAYOFF_TO_WEI <= realCollateralPerBond, "payoff exceeds collateral"); // FIX
+         id = ++nextId;
+         bonds[id] = Bond({ issuer: msg.sender, pricerValuePerBond: pricerValuePerBond, realCollateralPerBond: realCollateralPerBond });
+     }
+-    // Minting requires only the (near-zero) real collateral, paid to nobody here.
+-    function mintBond(uint256 id, uint256 amount) external {
++    // FIX: no bond supply without backing: the full ETH collateral is deposited on mint.
++    function mintBond(uint256 id, uint256 amount) external payable {
++        require(msg.value == amount * bonds[id].realCollateralPerBond, "collateral not deposited"); // FIX
+         bondBalance[id][msg.sender] += amount;
+     }
+     function transferBond(uint256 id, address to, uint256 amount) external {

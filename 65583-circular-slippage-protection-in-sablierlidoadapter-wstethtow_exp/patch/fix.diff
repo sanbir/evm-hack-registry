@@ -1,0 +1,146 @@
+--- a/test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol
++++ b/test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol
+@@ -153,6 +153,7 @@
+     mapping(uint256 => uint128) internal _wethReceivedAfterUnstaking;
+ 
+     address public sablierBob;
++    address public stETHETHOracle; // FIX: Chainlink stETH/ETH feed (Sablier's STETH_ETH_ORACLE)
+ 
+     constructor(MockWstETH wsteth_, MockWETH weth_, MockWETH steth_, MockCurvePool curve_) {
+         WSTETH = wsteth_;
+@@ -166,6 +167,13 @@
+         sablierBob = bob_;
+     }
+ 
++    /// @dev FIX wiring. In Sablier the feed is the immutable `STETH_ETH_ORACLE` constructor
++    ///      argument; this reduction sets it once, the same way it sets `sablierBob`.
++    function setStETHETHOracle(address oracle_) external {
++        require(stETHETHOracle == address(0), "set");
++        stETHETHOracle = oracle_;
++    }
++
+     modifier onlyBob() {
+         require(msg.sender == sablierBob, "only bob");
+         _;
+@@ -196,23 +204,29 @@
+         WETH.transfer(sablierBob, amountReceivedFromUnstaking);
+     }
+ 
+-    /// @dev VERBATIM reduction of SablierLidoAdapter::_wstETHToWeth.
+-    ///      minEthOut is derived from get_dy (current reserves) — circular.
++    /// @dev Reduction of SablierLidoAdapter::_wstETHToWeth after Sablier's fix (2e0abaf, 7fae842):
++    ///      minEthOut is derived from the Chainlink stETH/ETH oracle, not from Curve's get_dy.
+     function _wstETHToWeth(uint128 wstETHAmount) private returns (uint128 wethReceived) {
+         // Interaction: Unwrap wstETH to get stETH.
+         uint256 stETHAmount = WSTETH.unwrap(wstETHAmount);
+ 
+-        // Get expected amount of ETH to receive from swapping stETH for ETH via Curve.
+-        // @> VULN: minEthOut is derived from get_dy, which reads the same
+-        //    current (attacker-manipulable) reserves that exchange reads.
+-        //    Slippage only guards price movement BETWEEN get_dy and exchange
+-        //    in the same tx (always zero). Sandwich front-run depresses both.
+-        //    FIX: use Chainlink stETH/ETH oracle (or caller-supplied minOut).
+-        uint256 expectedEthOut = CURVE_POOL.get_dy(1, 0, stETHAmount);
++        // Get the stETH/ETH price from the Chainlink oracle in its native 18 decimals.
++        // FIX: the reference price no longer comes from get_dy on the Curve pool the swap
++        //    trades against, so a front-run that skews the pool's reserves cannot pull
++        //    minEthOut down with the swap.
++        uint128 oraclePrice = _safeOraclePrice(stETHETHOracle);
+ 
++        // Check: the oracle price is not zero.
++        if (oraclePrice == 0) {
++            revert("oracle price zero");
++        }
++
++        // Calculate the fair ETH output using the oracle price as a manipulation-resistant reference.
++        uint256 fairEthOut = (stETHAmount * oraclePrice) / 1e18;
++
+         // Calculate minimum acceptable output with slippage tolerance.
+-        // ud(expectedEthOut).mul(UNIT.sub(slippageTolerance)).unwrap() → plain math
+-        uint256 minEthOut = (expectedEthOut * (UNIT - slippageTolerance)) / UNIT;
++        // ud(fairEthOut).mul(UNIT.sub(slippageTolerance)).unwrap() → plain math
++        uint256 minEthOut = (fairEthOut * (UNIT - slippageTolerance)) / UNIT;
+ 
+         // Interaction: Swap stETH for ETH via Curve.
+         STETH.approve(address(CURVE_POOL), stETHAmount);
+@@ -225,6 +239,27 @@
+ 
+         // (In prod: wrap ETH → WETH; our mock exchange already pays WETH.)
+         return uint128(ethReceived);
++    }
++
++    /// @dev Reduction of Sablier's SafeOracle.safeOraclePrice(oracle, normalize: false): returns 0
++    ///      if the oracle is unset, a call fails, decimals are 0 or above 36, the price is not
++    ///      positive or exceeds uint128, or updatedAt is in the future.
++    function _safeOraclePrice(address oracle) private view returns (uint128 price) {
++        if (oracle == address(0)) return 0;
++        try AggregatorV3Interface(oracle).decimals() returns (uint8 oracleDecimals) {
++            if (oracleDecimals > 36 || oracleDecimals == 0) return 0;
++        } catch {
++            return 0;
++        }
++        try AggregatorV3Interface(oracle).latestRoundData() returns (
++            uint80, int256 answer, uint256, uint256 updatedAt, uint80
++        ) {
++            if (answer <= 0 || block.timestamp < updatedAt) return 0;
++            if (uint256(answer) > type(uint128).max) return 0;
++            price = uint128(uint256(answer));
++        } catch {
++            return 0;
++        }
+     }
+ }
+ 
+@@ -249,7 +284,7 @@
+ 
+ /// @dev Orchestrator. CREATE order (nonces start at 1):
+ ///      1 STETH, 2 WETH, 3 MockCurvePool, 4 MockWstETH, 5 SablierLidoAdapter,
+-///      6 SablierBob.
++///      6 SablierBob, 7 MockStETHETHFeed (patch).
+ contract Exploit {
+     MockWETH public steth; // CREATE 1
+     MockWETH public weth; // CREATE 2
+@@ -269,6 +304,9 @@
+         adapter = new SablierLidoAdapter(wsteth, weth, steth, curve);
+         bob = new SablierBob(adapter);
+         adapter.setSablierBob(address(bob));
++        // FIX wiring: the deployment also passes Chainlink's stETH/ETH feed (1 stETH = 1 ETH,
++        // like the unskewed pool). Deployed after Bob (CREATE 7), so CREATE 1-6 are unchanged.
++        adapter.setStETHETHOracle(address(new MockStETHETHFeed(1e18)));
+ 
+         // Sandwich profit accrues to this Exploit contract.
+         curve.setSandwichRecipient(address(this));
+@@ -318,3 +356,33 @@
+         require(sandwichWethReceived > 0, "unstake succeeded under manipulation");
+     }
+ }
++
++/// @dev Chainlink-style stETH/ETH feed (18 decimals), added for the patch. Its answer is fixed at
++///      deployment and it never reads the Curve pool, so skewing the pool's reserves cannot move it.
++contract MockStETHETHFeed {
++    int256 public immutable answer;
++    uint256 public immutable updatedAt;
++
++    constructor(int256 answer_) {
++        answer = answer_;
++        updatedAt = block.timestamp;
++    }
++
++    function decimals() external pure returns (uint8) {
++        return 18;
++    }
++
++    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
++        return (1, answer, updatedAt, updatedAt, 1);
++    }
++}
++
++/// @dev Chainlink AggregatorV3Interface (the two functions SafeOracle calls).
++interface AggregatorV3Interface {
++    function decimals() external view returns (uint8);
++
++    function latestRoundData()
++        external
++        view
++        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound);
++}

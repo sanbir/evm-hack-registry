@@ -109,6 +109,62 @@ The attacker-created gauge is the pool's real gauge: the factory lists it, the p
 
 Require `msg.sender == voter` at the start of `createGauge`, before the gauge is deployed and before `setGaugeAndPositionManager`.
 
+## Fix
+
+**Let only the voter create CL gauges.** `CLGaugeFactory.createGauge` now begins with
+`require(msg.sender == voter, "Only voter can create gauge")`, the check the Pashov review
+recommends for H-06. Nothing else in the function changes, and the storage layout and the
+external interface are the same. The patched copy also drops the `FIX:` comment that described
+this check and rewords the `@> VULN` marker, so the lines from the gauge deployment on keep their
+numbers.
+
+```diff
+     /// @dev Finding body, reduced only by replacing ERC1967Proxy with `new CLGauge`.
+-    ///      FIX: require(msg.sender == voter, "Only voter can create gauge");
+     function createGauge(address _pool, address _internal_bribe, address _kitten, bool _isPool)
+         external
+         returns (address)
+     {
++        require(msg.sender == voter, "Only voter can create gauge"); // FIX: only the voter may create gauges
+         CLGauge newGauge = new CLGauge();
+         newGauge.initialize(_pool, _internal_bribe, _kitten, voter, voter, nfp, _isPool);
+-        CLPool(_pool).setGaugeAndPositionManager(address(newGauge), nfp); // @> VULN: anyone pins the pool's one-shot gauge
++        CLPool(_pool).setGaugeAndPositionManager(address(newGauge), nfp); // only the voter reaches this one-shot pin
+         gaugeFor[_pool] = address(newGauge);
+         isGauge[address(newGauge)] = true;
+         return address(newGauge);
+```
+
+**Why it stops the exploit.** The attack depends on an outside caller reaching
+`setGaugeAndPositionManager` first and choosing the internal bribe. With the fix, the
+attacker's `createGauge` call reverts with `Only voter can create gauge` before a gauge is
+deployed. `run()` reverts with it: the pool's gauge slot stays empty and the 5,000 FEE stay on the
+pool. The voter can still create the gauge, and the same 5,000 FEE then go to the protocol bribe.
+
+**Provenance.** The check is the report's recommendation, adopted verbatim. The report names a
+fixes-review commit in `Kittenswap/contracts`, but that repository is not public and the report
+gives no per-finding fix status, so the code KittenSwap shipped could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol](patch/src/test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol);
+[test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut_patch.sol](test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attacker_gauge_receives_fees` (control, original code) | PASS: the attacker gauge is pinned, the voter create reverts, the attacker receives 5,000 FEE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Only voter can create gauge`; the pool keeps 5,000 FEE, the attacker gets 0, `pool.gauge()` is still empty |
+| `test_patched_nonVoterCannotPinGauge` | PASS: a direct `createGauge` call from an EOA reverts; the slot stays empty |
+| `test_patched_voterCreatesGaugeAndFeesGoToProtocolBribe` | PASS: `Voter.createCLGauge` pins and lists the gauge; `claimFees` pays 5,000 FEE to the protocol bribe; a second create reverts with `gauge set` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops on the voter check in
+`createGauge`, which now reverts.
+
 ## Sources
 
 - [AuditVault finding 58017](https://github.com/Auditware/AuditVault/blob/main/findings/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.md)

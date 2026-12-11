@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse donations into a bin whose share supply is at or below a minimum",
+  "summary": "`donate()` now requires the bin's `totalSupply` to exceed `MIN_BIN_SHARE_FOR_DONATE`, as Pancake did in infinity-core. A 1-share bin can no longer be inflated by a donation, so a later deposit is not divided by donated reserves against a dust supply.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pancakeswap/infinity-core/commit/adf9b042e37be8b0d544e64c3e0d8f94ea2a402c",
+    "note": "Pancake's fix for this OtterSec finding (PR #148, commit adf9b04) adds a MIN_BIN_SHARE_FOR_DONATE check to BinPoolManager.donate: revert InsufficientBinShareForDonate when the active bin's share is <= the minimum (default 2**128, i.e. 1 wei of liquidity in the 128.128 share scale). The PoC's model mints plain wei-scale shares, so the patch uses 1e18 (one token of liquidity), the setter floor the commit introduced. The model's donate() is the manager-and-pool donate in one function, so the check sits there."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46983-loss-of-input-tokens-due-to-incorrect-rounding-ottersec-none.sol",
+      "patched": "patch/src/test/46983-loss-of-input-tokens-due-to-incorrect-rounding-ottersec-none.sol"
+    }
+  ],
+  "test": "test/46983-loss-of-input-tokens-due-to-incorrect-rounding-ottersec-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InsufficientBinShareForDonate",
+    "label": "Reverts with InsufficientBinShareForDonate: the 1000 X donation into the 1-share bin is refused"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 113,
+    "title": "Fix: the donation into a 1-share bin is refused",
+    "text": "donate() requires totalSupply > MIN_BIN_SHARE_FOR_DONATE. The bin holds 1 share, so the 1000 X and 1000 Y donation reverts and the share price cannot be inflated."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "The donation is checked against the bin's share supply",
+      "text": "The first LP holds the only share. totalSupply is 1, below the 1e18 minimum."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "Fix: the donation reverts",
+      "text": "InsufficientBinShareForDonate. No donated reserves, so no later deposit is rounded to zero shares."
+    }
+  ]
+}

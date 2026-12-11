@@ -1,0 +1,13 @@
+--- a/test/48952-h-13-when-opening-a-position-the-collateral-of-the-previous.sol
++++ b/test/48952-h-13-when-opening-a-position-the-collateral-of-the-previous.sol
+@@ -119,8 +119,8 @@
+         // Room from THIS margin alone
+         uint256 thisRoom = wmul(initMargin, CF);
+ 
+-        // @> VULN: use protocol maxBorrow which includes residual capacity from prior positions
+-        uint256 maxB = bath.maxBorrow(address(this)); // @> VULN: prior residual included
++        // FIX: size the borrow from this open's own margin; prior positions' residual room stays unused
++        uint256 maxB = thisRoom; // FIX: was bath.maxBorrow(address(this)), which adds prior residual
+         // FIX: cap borrow budget to thisRoom only (do not consume prior residual for a new open).
+ 
+         uint256 toBorrow = desiredExtra < maxB ? desiredExtra : maxB;

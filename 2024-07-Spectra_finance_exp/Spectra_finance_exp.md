@@ -354,6 +354,108 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the KYBER_SWAP command from the Router.** The `KYBER_SWAP` (`0x12`) branch of
+`Dispatcher._dispatch()` and its counterpart in `_previewRate()` are deleted, so command `0x12`
+falls through to the existing `revert InvalidCommandType(command)`. Nothing else changes: the
+`KYBER_SWAP` constant stays in `Commands.sol`, and the storage layout, the external interface and
+every other command are untouched. This is the fix Spectra shipped: the Router implementation it
+redeployed on the day of the attack
+([`0x7dcdea73…`](https://etherscan.io/address/0x7dcdea738c2765398baf66e4dbbcd2769f4c00dc#code)).
+
+```diff
+             ICurvePool(pool).remove_liquidity_one_coin(lps, i, min_amount, false, recipient);
+-        } else if (command == Commands.KYBER_SWAP) {
+-            (
+-                address kyberRouter,
+-                address tokenIn,
+-                uint256 amountIn,
+-                address tokenOut,
+-                ,
+-                bytes memory targetData
+-            ) = abi.decode(_inputs, (address, address, uint256, address, uint256, bytes));
+-            if (tokenOut == Constants.ETH) {
+-                revert AddressError();
+-            }
+-            if (tokenIn == Constants.ETH) {
+-                if (msg.value != amountIn) {
+-                    revert AmountError();
+-                }
+-                (bool success, ) = kyberRouter.call{value: msg.value}(targetData);
+-                if (!success) {
+-                    revert CallFailed();
+-                }
+-            } else {
+-                amountIn = _resolveTokenValue(tokenIn, amountIn);
+-                IERC20(tokenIn).forceApprove(kyberRouter, amountIn);
+-                (bool success, ) = kyberRouter.call(targetData);
+-                if (!success) {
+-                    revert CallFailed();
+-                }
+-                IERC20(tokenIn).forceApprove(kyberRouter, 0);
+-            }
+         } else if (command == Commands.ASSERT_MIN_BALANCE) {
+...
+             return _expectedIBTs.mulDiv(RayMath.RAY_UNIT, shares);
+-        } else if (command == Commands.KYBER_SWAP) {
+-            (, address tokenIn, uint256 amountIn, address tokenOut, uint256 expectedAmountOut) = abi
+-                .decode(_inputs, (address, address, uint256, address, uint256));
+-            if (tokenOut == Constants.ETH) {
+-                revert AddressError();
+-            }
+-            if (tokenIn != Constants.ETH) {
+-                amountIn = _decreasePreviewTokenValue(amountIn, tokenIn, _balances);
+-            }
+-            _increasePreviewTokenValue(expectedAmountOut, tokenOut, _balances);
+-            // rate : expectedAmountOut * rayUnit / amountIn
+-            return expectedAmountOut.mulDiv(RayMath.RAY_UNIT, amountIn);
+         } else if (command == Commands.ASSERT_MIN_BALANCE) {
+```
+
+**Why it stops the exploit.** The attack needs one thing from the Router: a call to a target and
+calldata of the caller's choosing, made with the Router's own identity. Only the `KYBER_SWAP`
+branch provided that. Without it, the attacker's `execute(0x12, …)` reverts with
+`InvalidCommandType(18)` before its input is decoded. The Router never calls asdCRV, so the
+victim keeps all 188,013.365 asdCRV and the approval to the Router is not consumed. The approvals
+users give the Router can now only be spent through the typed commands, and `TRANSFER_FROM`
+only pulls from the caller (`msgSender`).
+
+**Provenance.** After the attack (block 20,369,956) Spectra upgraded the Router proxy
+`0x3d20601a` twice on 23 July 2024: at block 20,370,894 to `0x82f8385d`, an older Router build
+without the 4626-wrapper and Kyber commands, and at block 20,372,012 to `0x7dcdea73`. The
+verified sources of `0x7dcdea73` match the vulnerable `0x51BdbfCd` byte for byte except
+`src/router/Dispatcher.sol`, which only drops the two `KYBER_SWAP` branches. The patched file
+here is that file, and its compiled runtime matches the code deployed at `0x7dcdea73` except
+for the metadata hash. The Remediation section above and the closing note say Spectra patched
+the handler to validate the call target; the redeployed Router does not validate a target, it
+removes the command.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/router/Dispatcher.sol](patch/src/src/router/Dispatcher.sol)) is compiled with the
+on-chain contract's exact compiler settings, immutables carried over, and etched over the Router
+implementation at the fork block
+([patch/runtime/](patch/runtime/0x51bdbfcd7656e2c25ad1bc8037f70572b7142ecc.hex)).
+[test/Spectra_finance_patch.sol](test/Spectra_finance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-07-Spectra_finance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_kyberSwapDrainsApprovedWallet` (control, original code) | PASS: attacker takes 188,013.365080870249823427 asdCRV, victim left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InvalidCommandType(18)`; victim keeps 188,013.365080870249823427 asdCRV, attacker 0, approval unchanged |
+| `test_patched_previewRejectsKyberSwap` (preview path) | PASS: `previewRate(0x12, …)` reverts with `InvalidCommandType(18)` |
+| `test_patched_transferCommandsStillWork` (functionality) | PASS: the owner's `TRANSFER_FROM` + `TRANSFER` moves exactly 1,000 asdCRV to a recipient, allowance spent once, Router keeps nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Router. "Go to the fix" stops at the `InvalidCommandType` revert in
+`_dispatch()`, where command `0x12` now ends.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

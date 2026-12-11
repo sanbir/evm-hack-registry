@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Re-read the pool after updatePool() before settling the deposit",
+  "summary": "`deposit()` now reloads `pool = pools[_lpToken]` right after `updatePool()`, the way `withdraw()` and `claimRewards()` already read the pool. The new `rewardWriteoff` is then computed from the same `accRewardsPerToken` a later claim reads, so a fresh deposit has nothing pending and `claimRewards()` mints no gap.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://coverprotocol.medium.com/12-28-post-mortem-34c5f9f718d4",
+    "note": "Cover's 12/28 post-mortem names the pre-update `Pool memory pool = pools[_lpToken];` snapshot in Blacksmith.deposit() as the cause. The response was operational: Cover removed Blacksmith's COVER minting rights, stopped shield mining and relaunched the token. No fixed Blacksmith was published (CoverProtocol/cover-token-mining has no commit after the 2020-12-09 audit report). The code fix is ours: reload the pool from storage after updatePool(), mirroring withdraw()/claimRewards(). It replaces the blank line after updatePool(), so no other line moves; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "chainId": 1,
+      "contractName": "Blacksmith",
+      "files": [
+        "contracts/Blacksmith.sol"
+      ]
+    }
+  ],
+  "test": "test/Cover_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "2642721455708858",
+    "label": "0.00264 COVER instead of ~4.03e19: only the pool's honest emission since its last update, earned by the attacker's existing 1-wei stake"
+  },
+  "fix": {
+    "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+    "file": "contracts/Blacksmith.sol",
+    "line": 122,
+    "title": "Fix: the pool is re-read after updatePool()",
+    "text": "`deposit()` reloads `pools[_lpToken]` right after `updatePool()`. The memory `pool` now holds the accumulator that `updatePool()` just raised (~2.64e27, because only 1 wei of BPT was staked), not the old ~3.37e9. The reward settlement on line 125 and the new `rewardWriteoff` on line 130 both use this fresh value, so the deposit leaves nothing pending."
+  },
+  "story": [
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 118,
+      "occurrence": 1,
+      "title": "Same attack: deposit 15,255 BPT",
+      "text": "The attacker calls `deposit(BPT, 15,255.55e18)` exactly as before. `deposit()` still copies the pool into memory first, with the old `accRewardsPerToken` (~3.37e9); it needs it for the `lastUpdatedAt > 0` existence check."
+    },
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 84,
+      "occurrence": 1,
+      "title": "updatePool() still inflates the accumulator",
+      "text": "Only 1 wei of BPT is staked, so `coverRewards.div(lpTotal)` adds the pool's whole emission since the last update to `accRewardsPerToken` in storage: ~3.37e9 becomes ~2.64e27. That part is unchanged, and it is correct: the single staked wei did earn all of it."
+    },
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 122,
+      "title": "Fix: the pool is re-read",
+      "text": "The patched line reloads `pool = pools[_lpToken]`, so the memory copy now holds the fresh ~2.64e27 accumulator instead of the stale ~3.37e9."
+    },
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 318,
+      "occurrence": 1,
+      "title": "The old 1-wei stake is paid what it earned",
+      "text": "The attacker already had 1 wei of BPT staked, and that wei was the pool's only stake. Settling it against the fresh accumulator mints 1 x 2.64e27 / 1e12 = 0.00264 COVER: the pool's emission for the period since the last update. The vulnerable code paid this stake 0 here."
+    },
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 130,
+      "occurrence": 4,
+      "title": "The writeoff matches the fresh accumulator",
+      "text": "`rewardWriteoff = amount x accRewardsPerToken / 1e12` now uses ~2.64e27, so the writeoff is ~4.03e19 COVER, exactly what the new 15,255.55 BPT stake would compute as earned. Nothing is pending."
+    },
+    {
+      "contract": "0xe0b94a7bb45dd905c79bb1992c9879f40f1caed5",
+      "file": "contracts/Blacksmith.sol",
+      "line": 316,
+      "occurrence": 4,
+      "title": "claimRewards() finds nothing to mint",
+      "text": "In the same block `updatePool()` returns early and the claim computes `amount x acc / 1e12 - rewardWriteoff` = 0. No COVER is minted; the ~4.03e19 COVER gap mint is gone and the attacker ends with 0.00264 COVER of honest rewards."
+    }
+  ]
+}

@@ -65,6 +65,70 @@ flowchart TD
 
 Unclaimed rewards are stolen by the next period's claimants. In this run the stolen amount is Alice's full 1000 GS. Bob's personal take is 300 instead of 100, which is the profit the Playground records.
 
+## Fix
+
+**Book only tokens nobody is owed yet to the current period.** `FundingVault` keeps a running
+`totalUnclaimed`: tokens booked to some period and not yet paid out. `disburseClaims()` adds only
+`balance - totalUnclaimed` to `totalClaimable[period]`, and `claim()` releases what it pays. The
+new `uint256` is appended after the last state variable; the existing layout, the external
+interface and `claim()`'s payout formula are unchanged.
+
+```diff
+     mapping(address => uint256) public paid;
++    uint256 public totalUnclaimed; // FIX: tokens booked to some period and not yet paid out
+ ...
+     function disburseClaims() external isManager {
+         uint256 _period = currentPeriod;
+-        totalClaimable[_period] = GammaSwapLibrary.balanceOf(claimToken, address(this)); // @> VULN: prior periods' unclaimed balance is assigned to this period
+-        // FIX: totalClaimable[_period] = newClaimable; // pass only this period's fresh rewards
++        uint256 _newClaimable = GammaSwapLibrary.balanceOf(claimToken, address(this)) - totalUnclaimed; // FIX: only tokens nobody is owed yet
++        totalClaimable[_period] += _newClaimable; // FIX: earlier periods' unclaimed balance stays with them
++        totalUnclaimed += _newClaimable;
+     }
+ ...
+         paid[_to] += _claimable;
++        totalUnclaimed -= GSMath.min(totalUnclaimed, _claimable); // FIX: a payout releases its reservation
+     }
+```
+
+**Why it stops the exploit.** The attack relies on period 3 being booked at the whole 1500 GS
+balance. After the period-2 disbursement `totalUnclaimed` is 1000 (Alice's share), so the
+period-3 `disburseClaims()` books `1500 - 1000 = 500`. Bob's 100 of 500 weight is then worth 100,
+not 300. `run()` requires the 1500 booking and reverts with `period 3 booked the old funds`:
+nobody is paid, the vault keeps all 1500 GS, and Alice can still claim her 1000. Disbursing the
+same period again adds only tokens that arrived since (`+=`), so repeated calls do not
+double-book.
+
+**Provenance.** Pashov's recommendation is to book only the period's new rewards, passed in as
+`disburseClaims(uint256 newClaimable)`. GammaSwap's `v1-vaults` repository (the fix-review commit
+`dbfbc9c` named in the [report](https://github.com/pashov/audits/blob/master/team/md/GammaSwap-security-review_2024-12-30.md))
+is private, and the report has no per-finding fix status, so the shipped fix could not be
+checked. The patch keeps the recommendation's intent but computes the new amount on-chain instead
+of trusting a caller-supplied number. That keeps the no-argument interface (the PoC's `Exploit`
+and the protocol's `VaultRebalancer` call `disburseClaims()`), and it holds in this PoC's model,
+where the manager is the attacker's own contract and could pass 1500 to the parameter version.
+The report's sample `disburseClaimsFixed` is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol](patch/src/test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a.sol);
+[test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a_patch.sol](test/45529-c-01-disburseclaims-allows-theft-of-unclaimed-funds-pashov-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_period3_takes_alices_unclaimed` (control, original code) | PASS: period 3 booked at 1500; Bob 300, Carol 1200, Alice 0, vault empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `period 3 booked the old funds`; vault keeps 1500, Bob and Carol 0; Alice then claims 1000 |
+| `test_patched_disburseBooksOnlyNewRewards` | PASS: the same scenario disbursed honestly: period 3 booked at 500; Bob 100, Carol 400, Alice 1000; vault and `totalUnclaimed` end at 0 |
+| `test_patched_repeatDisburseAndNextPeriod` | PASS: a second disburse with no new tokens keeps 1000; 200 late rewards make it 1200 (600 each); the next period gets exactly its new 300 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the line that subtracts the 1000
+still owed to period 2, leaving 500 to book to period 3.
+
 ## How to reproduce
 
 ```bash

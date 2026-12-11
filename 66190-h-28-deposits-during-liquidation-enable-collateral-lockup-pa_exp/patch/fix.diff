@@ -1,0 +1,18 @@
+--- a/test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol
++++ b/test/66190-h-28-deposits-during-liquidation-enable-collateral-lockup-pa.sol
+@@ -136,6 +136,7 @@
+     mapping(address => bool) public underLiquidation;
+ 
+     error VaultPositionNotOpened();
++    error DepositsDisabledDuringLiquidation();
+ 
+     constructor(ERC20AssetAdapter _adapter) {
+         adapter = _adapter;
+@@ -147,6 +148,7 @@
+ 
+     function depositAsset(address adapter_, bytes calldata data) external {
+         if (!vaultOpened[msg.sender]) revert VaultPositionNotOpened();
++        if (underLiquidation[msg.sender]) revert DepositsDisabledDuringLiquidation(); // FIX: no balance changes once liquidation has begun
+         require(adapter_ == address(adapter), "adapter");
+         IAssetAdapter(adapter_).deposit(msg.sender, data);
+     }

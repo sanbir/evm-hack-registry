@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a liquidation that would push stable debt into a bucket with an outstanding variable balance",
+  "summary": "`liquidate()` now reverts with `BorrowTypeMismatch()` while the receiving `variableBorrow` bucket still has an outstanding balance, the model of Folks Finance's fix that checks the liquidator's borrow `balance` instead of its principal `amount`. The 40 of stable debt can no longer be folded into the 60 of variable debt.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/folks-finance-xchain-contracts/commit/5ca1ef4142f7c92f78ef661c602669e7c9a38e16",
+    "note": "Folks Finance fixed Immunefi report 34190 in commit 5ca1ef4 (\"fix: cannot mix borrows when liquidating (#223)\"): LiquidationLogic.prepareLiquidation reverts with BorrowTypeMismatch when liquidatorLoanBorrow.balance > 0 (was .amount > 0) and the borrow types differ. The reduced model has no principal/balance split and the debt types always differ (stable into variable), so the fix becomes: revert BorrowTypeMismatch() when the receiving bucket's outstanding balance is non-zero. One line changes; storage layout and the liquidate() signature are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61091-folks-liquidation-mixing.sol",
+      "patched": "patch/src/test/61091-folks-liquidation-mixing.sol"
+    }
+  ],
+  "test": "test/61091-folks-liquidation-mixing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BorrowTypeMismatch()",
+    "label": "Reverts with BorrowTypeMismatch(): the debt stays split, 40 stable and 60 variable"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: the liquidation call reverts with BorrowTypeMismatch()",
+    "text": "bug.liquidate() now first checks the receiving bucket: variableBorrow still has an outstanding balance of 60, and the debt being moved in is the 40 of stable debt, so it reverts with BorrowTypeMismatch() before anything is written. The revert unwinds attack() as well, so success is never set."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: attack() starts",
+      "text": "The Exploit deployed the victim exactly as before: 40 of stable debt and 60 of variable debt, each in its own bucket."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Fix: liquidate() refuses to mix the debt",
+      "text": "The liquidation would fold the 40 of stable debt into the variable bucket. The patched liquidate() sees an outstanding variable balance of 60 and reverts with BorrowTypeMismatch(), the check Folks Finance moved from the principal amount to the outstanding balance. The whole attack is rolled back: stableBorrow stays 40 and variableBorrow stays 60."
+    }
+  ]
+}

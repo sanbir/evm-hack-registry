@@ -80,6 +80,80 @@ The owner cannot withdraw. 1000 tokens are stuck. Recovery that depends on a reg
 
 Reject wallet init code inside `deployContract`, or set `walletTs` when `createAccount` finds the wallet already deployed.
 
+## Fix
+
+**Reject this factory's wallet init code in deployContract.** `deployContract` now calls a new
+`_preventCreationBytecode` check before CREATE2. It reads the `factory_` constructor argument out
+of the submitted bytecode and reverts when it is this factory. `createAccount`, the storage layout
+and the external interface are unchanged. This is the check Kinto shipped
+([kinto-core commit 296b98d](https://github.com/KintoXYZ/kinto-core/commit/296b98d13b5e3fbb6d2e4c6883c0fab174b5fc22)),
+adapted to this PoC's wallet layout.
+
+```diff
+     function deployContract(uint256 amount, bytes memory bytecode, bytes32 salt) external returns (address deployed) {
+         require(isKYC(msg.sender), "KYC required");
+         require(amount == 0, "amount");
+-        // @> VULN: CREATE2 may be a KintoWallet and walletTs is never written
++        _preventCreationBytecode(bytecode); // FIX: wallets of this factory only come from createAccount
+         deployed = _create2(salt, bytecode);
+     }
+@@
++
++    function _preventCreationBytecode(bytes memory bytecode) internal view {
++        // Prevent direct deployment of Wallet contracts bound to this factory
++        bytes memory walletCode = type(Wallet).creationCode;
++        if (bytecode.length >= walletCode.length + 96) {
++            // Third constructor argument of Wallet: the factory the wallet trusts
++            uint256 factoryArg;
++            uint256 offset = 0x20 + walletCode.length + 64;
++            assembly {
++                factoryArg := mload(add(bytecode, offset))
++            }
++            require(address(uint160(factoryArg)) != address(this), "Direct KintoWallet deployment not allowed");
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The front-run only works because `deployContract` can CREATE2 the
+exact init code that `getAddress` hashes for the owner's wallet. That init code ends with
+`abi.encode(owner, token, factory)`, and its third word is this factory, so the check reverts
+with `Direct KintoWallet deployment not allowed` before CREATE2 runs. The whole `run()` unwinds:
+salt 7 stays free, no wallet sits at the owner's address with `walletTs` 0, and no tokens get
+stuck. The owner's own `createAccount` then deploys the wallet, sets `walletTs`, and the withdraw
+pays the owner 1000. Other bytecode, including a `Wallet` bound to a different factory (which can
+never land on this factory's `getAddress`), still deploys.
+
+**Provenance.** MixBytes recommended not allowing `KintoWallet` accounts to be created through
+`deployContract`, and marks the finding fixed in kinto-core commit `296b98d`. There,
+`deployContract` goes through `_preventCreationBytecode`, which extracts the beacon address from
+the `SafeBeaconProxy` init code and reverts with the same message if it is the factory's beacon.
+The PoC's `Wallet` is a plain contract with no beacon. The argument that binds it to this factory
+is `factory_`, so the patch checks that word instead. An earlier attempt in commit `11d2848`
+compared the first 4 bytes of the bytecode with a hash of the creation code, which does not match
+real init code. The patch does not use that version.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol](patch/src/test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol);
+[test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow_patch.sol](test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_frontrun_leaves_1000_stuck` (control, original code) | PASS: `walletTs` 0, withdraw fails, 1000 stuck in the wallet |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Direct KintoWallet deployment not allowed`; no code at the owner's wallet address, 0 tokens there; the owner's `createAccount` then sets `walletTs` and the withdraw pays 1000 |
+| `test_patched_createAccountThenWithdraw` (functionality) | PASS: `createAccount` registers the wallet, withdraw pays the owner 1000 |
+| `test_patched_deployContractStillDeploysOtherContracts` (functionality) | PASS: a token contract deploys at its CREATE2 address and works |
+| `test_patched_foreignWalletStillDeployable` (functionality) | PASS: a `Wallet` bound to another factory still deploys |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops on the require in
+`_preventCreationBytecode` that rejects the wallet's init code.
+
 ## How to reproduce
 
 ```bash

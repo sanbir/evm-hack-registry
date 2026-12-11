@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap a stake that lasts at most one epoch at the units it was granted",
+  "summary": "computationUnitsAvailable now adds a stake's total `computationUnits` when `lockEnd - lockStart <= epochLength`, and keeps `computationUnits * epochLength / duration` only for stakes spanning more than one epoch. A 1-block stake can no longer report more units than it ever paid for, so the 10-unit stake shows 10 available instead of 50.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/commit/b4e0dabcbae01dfd7625983566622a9df676c01b",
+    "note": "Pashov recommended a minimum staking duration of one epoch. Subsquid instead capped the view in commit b4e0dab (\"Limit CUs per epoch by total amount\"): `if (_stake.duration <= epochLength) return _stake.computationUnits;`. Inside the multi-stake loop that early `return` would drop every other active stake of the peer, so the patch adds the short stake's units to `total` instead (same cap, correct sum). This PoC's Stake has no `duration` field, so it uses `lockEnd - lockStart`, as the vulnerable line does. The ternary keeps the three vulnerable lines in place."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol",
+      "patched": "patch/src/test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol"
+    }
+  ],
+  "test": "test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "available mismatch",
+    "label": "Reverts with \"available mismatch\": the 1-block stake reports its 10 granted units, not 50, and nothing is recorded at the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 156,
+    "title": "Fix: a stake of at most one epoch reports only its granted units",
+    "text": "The stake lasts 1 block, which is not longer than the 5-block epoch, so computationUnitsAvailable adds the stake's total `computationUnits` (10) instead of `10 * 5 / 1 = 50`. The peer can use at most what it paid for."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 136,
+      "title": "Same attack: a 1-block stake is granted 10 units",
+      "text": "run() starts exactly as before: the peer stakes 10 SQD with a 1-block lock, shorter than the 5-block epoch. stake() still has no minimum duration and records 10 total compute units."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 155,
+      "title": "The new duration check",
+      "text": "The patched loop compares each active stake's duration (`lockEnd - lockStart`, here 1 block) with `epochLength` (5). This stake fits inside one epoch."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 156,
+      "title": "Fix: only the 10 granted units count",
+      "text": "A stake of at most one epoch contributes its total `computationUnits`, 10, instead of the scaled-up `10 * 5 / 1 = 50`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 160,
+      "title": "computationUnitsAvailable reports 10, not 50",
+      "text": "The view returns 10, the units the peer paid for. The exploit's own check `available == 50` then reverts with \"available mismatch\", the run rolls back and nothing reaches the sink."
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+--- a/test/57686-h-1-a-malicious-attacker-can-steal-25-of-the-funds-of-the-fi.sol
++++ b/test/57686-h-1-a-malicious-attacker-can-steal-25-of-the-funds-of-the-fi.sol
+@@ -50,10 +50,11 @@
+     uint256 public totalAssets; // lastTotalAssets — updated by report()
+     mapping(address => uint256) public balanceOf;
+     uint256 public profitMaxUnlockTime; // 0 = instant unlock (admin can set)
++    uint256 public constant MIN_DEAD_SHARES = 1000; // FIX: shares locked by the first deposit
+ 
+     constructor(MockERC20 _asset) {
+         asset = _asset;
+-        // No initial deposit / dead shares — empty vault is inflatable
++        // No initial deposit here: the first deposit() locks MIN_DEAD_SHARES instead
+     }
+ 
+     function setProfitMaxUnlockTime(uint256 t) external {
+@@ -66,7 +67,7 @@
+         if (supply == 0) return assets;
+         uint256 ta = totalAssets;
+         if (ta == 0) return 0;
+-        // @> VULN: pure round-down conversion, no dead-share floor / min first deposit
++        // Round-down is safe now: the first deposit() locked MIN_DEAD_SHARES in the supply
+         return (assets * supply) / ta;
+         // FIX: on first deposit mint dead shares to address(0), or enforce min deposit > 1000 wei
+     }
+@@ -79,6 +80,13 @@
+ 
+     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
+         shares = convertToShares(assets);
++        if (totalSupply == 0) {
++            // FIX: the first deposit burns MIN_DEAD_SHARES (counted in totalSupply, held by no
++            // account), the burned seed deposit the audit asks for: the price cannot be inflated
++            require(shares > MIN_DEAD_SHARES, "MIN_FIRST_DEPOSIT");
++            shares -= MIN_DEAD_SHARES;
++            totalSupply = MIN_DEAD_SHARES;
++        }
+         require(shares != 0, "ZERO_SHARES");
+         asset.transferFrom(msg.sender, address(this), assets);
+         totalSupply += shares;

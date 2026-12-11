@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the single-token joins and exits that price a caller-chosen BPT amount in tokens",
+  "summary": "`joinswapPoolAmountOut` and `exitswapPoolAmountIn` are deleted from `BPool`. They are the two single-token entry points where the caller names the BPT amount and the pool computes the token amount, which rounds at the token's last unit; Balancer deleted them (with the other two single-token functions) from its maintained V1 `BPool` \"to avoid single-token math precision issues\". Without `joinswapPoolAmountOut` nobody can mint a named BPT amount for a deposit that rounds to 1 satoshi, so the attacker never gets any BPT; liquidity still enters and leaves through `joinPool` / `exitPool` and the remaining single-token functions.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/balancer/cow-amm/commit/d14017082fe90da9994fd65b605f0ba7fefdffd1",
+    "note": "Deployed Balancer V1 pools are immutable and no fixed redeploy of this pool exists. Balancer's maintained fork of the V1 BPool code (balancer/cow-amm, PR #177, commit d14017082f, July 2024, before this incident) deleted all four single-token join/exit functions from BPool, with the README note 'Deprecated joinswap and exitswap methods (avoid single-token math precision issues)'. This patch adopts the part of that commit that addresses this bug: it deletes the two functions whose output is a token amount computed from a caller-chosen BPT amount (joinswapPoolAmountOut, the attack's mint; exitswapPoolAmountIn, its symmetric exit). joinswapExternAmountIn and exitswapExternAmountOut are kept: they compute an 18-decimal BPT amount from a caller-chosen token amount, so their rounding is at the BPT's last wei, not at a whole satoshi. The commit's BMath.sol deletions (pure calc* helpers that move no funds) are not applied. No storage, constructor or other interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "chainId": 1,
+      "contractName": "BPool",
+      "files": [
+        "BPool.sol"
+      ]
+    }
+  ],
+  "test": "test/BalancerV1BPool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERR_MATH_APPROX",
+    "label": "Reverts with ERR_MATH_APPROX: no 1-satoshi join exists, the attacker mints no BPT, so its final exitPool(0) is rejected; the pool keeps all of its DPI, USDC, WETH and WBTC"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 119,
+    "title": "Fix: the pool no longer has joinswapPoolAmountOut",
+    "text": "The patched BPool has no joinswapPoolAmountOut, so this call reverts at the pool's function dispatcher. There is no longer a join where the caller names the BPT amount and the pool computes a deposit that can round down to 1 satoshi. The exploit's try/catch swallows the revert and shrinks the request, but every retry fails the same way."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same attack: compress WBTC with public swaps",
+      "text": "swapExactAmountIn(WETH → WBTC) still works on the patched pool, so the attacker drives the WBTC reserve down to a couple of satoshi exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Fix: the 1-satoshi join is gone",
+      "text": "joinswapPoolAmountOut(WBTC, supply/8, 1) reverts: the patched pool has no such function. This is the call that, on the original pool, minted an eighth of the BPT supply for one satoshi."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Shrinking the request does not help",
+      "text": "The exploit catches the revert and retries with 80% of the amount, up to 40 times. Each retry hits the same missing function; no BPT is minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The accumulation loop ends on its first pass",
+      "text": "minted is still false, so the join/exitswap loop breaks immediately. The attacker holds 0 BPT."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "exitPool with nothing to redeem",
+      "text": "The redemption step calls exitPool(0, ...) because the attacker owns no pool shares."
+    },
+    {
+      "contract": "0x2257aaac34bcb27900291f7b84ee2565a6cbac57",
+      "file": "BPool.sol",
+      "line": 403,
+      "title": "Revert: ERR_MATH_APPROX",
+      "text": "A zero BPT exit gives a zero ratio and exitPool reverts. The revert unwinds the whole run, including the compression swaps: the pool's DPI, USDC, WETH and WBTC reserves are untouched."
+    }
+  ]
+}

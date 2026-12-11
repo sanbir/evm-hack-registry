@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject swaps whose input and output token are the same",
+  "summary": "`swapIn()` and `swapOut()`, the internal cores behind every swap entry point, now start with `require(tokenIn != tokenOut, \"MonoX:SAME_SWAP_TOKEN\")`. A MONO→MONO swap reverts before any price is written, so the sell-leg and buy-leg price updates can no longer hit the same pool and ratchet MONO's price up.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0xaF536547C384B3562aAA89E066390072ED45EBE2#code",
+    "note": "The exploited Ethereum Monoswap implementation was never upgraded after the hack (the proxy's last Upgraded event is the 0x66e7… implementation, before the incident). MonoX's relaunched Monoswap (verified on Polygon, deployed June 2022) adds `require (tokenIn != tokenOut, \"MonoX:SAME_SWAP_TOKEN\");` as the first statement of swapIn() and swapOut(); those two lines are applied verbatim here. The relaunch also reworked removeLiquidity (it now burns the caller's own LP via a router), which this patch does not include: that bug only let the attacker thin the MONO pool, the self-swap is the root cause the MonoX post-mortem names (https://medium.com/monoswap/exploit-post-mortem-33921a779b43)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x66e7d7839333f502df355f5bd87aea24bac2ee63",
+      "chainId": 1,
+      "contractName": "Monoswap",
+      "files": [
+        "contracts/Monoswap.sol"
+      ]
+    }
+  ],
+  "test": "test/Mono_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MonoX:SAME_SWAP_TOKEN",
+    "label": "Reverts with MonoX:SAME_SWAP_TOKEN on the first MONO→MONO swap: MONO's price never moves and the 4,041,432 USDC stay in MonoXPool"
+  },
+  "fix": {
+    "contract": "0x66e7d7839333f502df355f5bd87aea24bac2ee63",
+    "file": "contracts/Monoswap.sol",
+    "line": 809,
+    "occurrence": 4,
+    "title": "Fix: a token cannot be swapped for itself",
+    "text": "swapIn() now rejects tokenIn == tokenOut before it prices anything. The first self-swap (MONO→MONO) reverts here with MonoX:SAME_SWAP_TOKEN, so the buy-leg price write on line 841 never overwrites the sell-leg write on the same pool, and MONO's price stays at its honest ~5.2 vCASH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: buy MONO with 0.1 ETH",
+      "text": "run() wraps the 0.1 ETH seed and swaps WETH for MONO, exactly as in the vulnerable run. WETH and MONO are different tokens, so the patched swapIn() accepts it."
+    },
+    {
+      "contract": "0x66e7d7839333f502df355f5bd87aea24bac2ee63",
+      "file": "contracts/Monoswap.sol",
+      "line": 809,
+      "occurrence": 1,
+      "title": "The new check passes for a normal swap",
+      "text": "tokenIn is WETH and tokenOut is MONO, so require(tokenIn != tokenOut) passes and the swap is priced and settled as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The pool is still thinned",
+      "text": "removeLiquidity unwinds the three LPs' MONO positions as before (this patch does not touch it); the tokens go back to the LPs themselves."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Re-seed with a tiny position",
+      "text": "addLiquidity(MONO, 196,875,656, this) still succeeds, leaving a thin MONO pool that a self-swap would have moved a lot."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "First self-swap: MONO for MONO",
+      "text": "The loop calls swapExactTokenForToken(MONO, MONO, …), the call that raised MONO's price on every iteration before."
+    },
+    {
+      "contract": "0x66e7d7839333f502df355f5bd87aea24bac2ee63",
+      "file": "contracts/Monoswap.sol",
+      "line": 809,
+      "occurrence": 4,
+      "title": "Fix: the self-swap reverts",
+      "text": "swapIn() reverts with MonoX:SAME_SWAP_TOKEN before any price write. The whole run() reverts: MONO's price is never inflated and no USDC leaves MonoXPool."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct accrued launchpad fees from the balances burn() pays out of",
+  "summary": "`burn()` now pro-rates LP redemptions against `balance0 - accruedLaunchpadFee0` and `balance1 - accruedLaunchpadFee1`, the same base (the reserves) that `mint()` prices against. A mint-then-burn round trip returns exactly the deposit, so the fees owed to the launchpad distributor can no longer be claimed by LPs.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena 2025-08 GTE H-03 (AvantGard) recommends subtracting accruedLaunchpadFee0/1 from balance0/1 in the two pro-rata lines of GTELaunchpadV2Pair.burn. The published report shows no sponsor fix commit or mitigation review for this finding. The patch applies the recommended two-line change in place (checked 0.8 arithmetic instead of SafeMath .mul); storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64851-h-03-gtelaunchpadv2pairburn-over-estimates-distribution-amou.sol",
+      "patched": "patch/src/test/64851-h-03-gtelaunchpadv2pairburn-over-estimates-distribution-amou.sol"
+    }
+  ],
+  "test": "test/64851-h-03-gtelaunchpadv2pairburn-over-estimates-distribution-amou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: burn did not over-pay token0",
+    "label": "Reverts: burn returns exactly the 100,000 token0 deposited, so no fee share is taken and the 100,000 token0 of accrued fees stay in the pair"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 168,
+    "title": "Fix: burn pays out of balance minus accrued fees",
+    "text": "amount0 is now liquidity * (balance0 - accruedLaunchpadFee0) / totalSupply. The pair holds 1,200,000 token0, of which 100,000 are launchpad fees owed to the distributor, so the attacker's 100,000 LP out of 1,100,000 redeem 100,000 token0, exactly what was deposited, instead of about 109,091."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "Same attack: pool seeded with 100,000 token0 of accrued fees",
+      "text": "run() starts as before. The pair holds 1,100,000 token0 and 1,000,000 token1; 100,000 token0 are accrued launchpad fees, so the reserves are 1,000,000 / 1,000,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 234,
+      "title": "Deposit 100,000 of each token",
+      "text": "The attacker transfers 100,000 token0 and 100,000 token1 into the pair, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Mint is priced against reserves (unchanged)",
+      "text": "mint() prices the deposit against the fee-free reserves and mints 100,000 LP; total supply is now 1,100,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "Burn the LP",
+      "text": "The attacker sends the 100,000 LP back to the pair and calls burn(), as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 168,
+      "title": "Fix: the accrued fees are left out of the payout",
+      "text": "amount0 = 100,000 * (1,200,000 - 100,000) / 1,100,000 = 100,000 token0. The vulnerable code used the full 1,200,000 balance and paid about 109,091."
+    },
+    {
+      "contract": "exploit",
+      "line": 248,
+      "title": "No over-payment: the run reverts",
+      "text": "out0 equals the 100,000 deposited, so require(out0 > dep0) fails and the run is rolled back. Nothing is taken from the distributor's 100,000 token0 of fees."
+    }
+  ]
+}

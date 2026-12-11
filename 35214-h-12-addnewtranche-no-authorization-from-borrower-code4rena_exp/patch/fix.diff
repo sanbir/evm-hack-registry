@@ -1,0 +1,17 @@
+--- a/test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol
++++ b/test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol
+@@ -229,12 +229,12 @@
+         external
+         returns (uint256, Loan memory)
+     {
++        require(msg.sender == loan.borrower, "caller"); // FIX: only the borrower may add a tranche to their loan
+         uint256 loanId = offer.loanId;
+         _baseLoanChecks(loanId, loan);
+         _baseRenegotiationChecks(offer);
+-        // @> VULN: only the lender signature is checked. The borrower does not authorize the tranche.
++        // The lender signature authorizes the lender; the caller check above authorizes the borrower.
+         this.checkSignature(offer.lender, hashOffer(offer), signature);
+-        // FIX: require(msg.sender == loan.borrower).
+         require(loan.tranche.length != getMaxTranches, "max");
+ 
+         Loan memory updated = _addNewTranche(loanId + 1, loan, offer);

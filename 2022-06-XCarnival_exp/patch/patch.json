@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to borrow against an order whose NFT has been withdrawn",
+  "summary": "`P2Controller.borrowAllowed` now reads the order's `isWithdraw` flag from `XNFT.allOrders` and reverts with `order has been withdrawn`. An order whose NFT has left the vault can no longer back a loan, whichever pledge path created it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://slowmist.medium.com/xcarnival-nft-lending-protocol-vulnerability-analysis-583474cede61",
+    "note": "SlowMist's analysis names the cause: P2Controller.borrowAllowed and orderAllowed never consider _order.isWithdraw, so a withdrawn order still backs a loan (PeckShield and BlockSec describe the same flaw). XCarnival's response was operational: it paused the contracts and negotiated the return of 1,467 ETH; the XNFT and P2Controller proxies still point at the exploited implementations, so no fixed code was shipped. The code change is ours: the missing isWithdraw check, added to borrowAllowed only (repay and liquidation paths unchanged). It needs the auto-generated allOrders getter in the IXNFT interface; no storage, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x34ca24ddcdaf00105a3bf10ba5aae67953178b85",
+      "chainId": 1,
+      "contractName": "P2Controller",
+      "files": ["contracts/P2Controller.sol", "contracts/interface/IXNFT.sol"]
+    }
+  ],
+  "test": "test/XCarnival_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "order has been withdrawn",
+    "label": "Reverts with \"order has been withdrawn\" on the first real borrow: no ETH leaves the pool"
+  },
+  "fix": {
+    "contract": "0x34ca24ddcdaf00105a3bf10ba5aae67953178b85",
+    "file": "contracts/P2Controller.sol",
+    "line": 65,
+    "occurrence": 1,
+    "title": "Fix: a withdrawn order cannot back a loan",
+    "text": "`borrowAllowed` now reads `isWithdraw` for the order from `XNFT.allOrders` and requires it to be false. The ghost order was withdrawn in `withdrawNFT()` (that is how BAYC #5110 got back to the attacker), so the flag is true and the 36 ETH borrow reverts before the LTV check and before `orderDebtStates` is written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same attack: seed a child with the recycled BAYC",
+      "text": "Phase 1 runs as before: deploy a `Payload` and transfer BAYC #5110 into it."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The fake pledge-and-borrow still creates a zero-debt order",
+      "text": "`pledgeAndBorrow(BAYC, 5110, 721, doNothing, 0)` still escrows the NFT and creates the order; the stub's `borrow()` still does nothing. The patch does not touch this step: the same order could be made with plain `pledge()`."
+    },
+    {
+      "contract": "0x39360ac1239a0b98cb8076d4135d0f72b7fd9909",
+      "file": "contracts/XNFT.sol",
+      "line": 259,
+      "title": "withdrawNFT returns the NFT and marks the order withdrawn",
+      "text": "Debt reads 0, so BAYC #5110 goes back to the child and `_order.isWithdraw` is set to true. All 33 ghost orders are created this way, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Phase 2: borrow 36 ETH against the first ghost order",
+      "text": "`dumpETH()` on the first child calls the real `XToken.borrow(orderId, child, 36 ether)`, which asks `P2Controller.borrowAllowed` for permission."
+    },
+    {
+      "contract": "0x34ca24ddcdaf00105a3bf10ba5aae67953178b85",
+      "file": "contracts/P2Controller.sol",
+      "line": 64,
+      "title": "The controller reads the order's isWithdraw flag",
+      "text": "After the pledger check, `borrowAllowed` reads the order from `XNFT.allOrders`. `isWithdraw` is true: the collateral already left the vault."
+    },
+    {
+      "contract": "0x34ca24ddcdaf00105a3bf10ba5aae67953178b85",
+      "file": "contracts/P2Controller.sol",
+      "line": 65,
+      "title": "Fix: the borrow reverts",
+      "text": "`require(!_isWithdraw, \"order has been withdrawn\")` fails. The revert unwinds the whole attack transaction: 0 ETH borrowed, the pool keeps its cash."
+    }
+  ]
+}

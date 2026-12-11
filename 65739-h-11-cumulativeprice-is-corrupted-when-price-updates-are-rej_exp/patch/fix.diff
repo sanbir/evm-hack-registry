@@ -1,0 +1,28 @@
+--- a/test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol
++++ b/test/65739-h-11-cumulativeprice-is-corrupted-when-price-updates-are-rej.sol
+@@ -22,13 +22,13 @@
+         averagePrice = 100;
+     }
+ 
+-    // Quoted updatePrice. The cumulative write happens before the slippage check.
++    // Quoted updatePrice, patched. The cumulative write happens after the slippage check.
+     function updatePrice(uint256 nowTime, uint256 currentPrice, uint256 maxSlippage) public returns (bool) {
+         uint256 elapsedTime = nowTime - lastUpdated;
+         lastElapsed = elapsedTime;
+-        cumulativePrice += averagePrice * elapsedTime; // @> VULN: a rejected update still keeps this add
+-        uint256 average = (cumulativePrice + (currentPrice * elapsedTime))
+-            / ((cumulativePrice / averagePrice) + elapsedTime);
++        uint256 nextCumulative = cumulativePrice + averagePrice * elapsedTime; // FIX: computed in memory, stored only if accepted
++        uint256 average = (nextCumulative + (currentPrice * elapsedTime))
++            / ((nextCumulative / averagePrice) + elapsedTime);
+         computedAverage = average;
+         if (
+             currentPrice < average - (average * maxSlippage / 100)
+@@ -38,6 +38,7 @@
+             updates += 1;
+             return false;
+         }
++        cumulativePrice = nextCumulative; // FIX: commit-on-success, after the slippage check
+         averagePrice = average;
+         lastUpdated = nowTime;
+         lastAccepted = true;

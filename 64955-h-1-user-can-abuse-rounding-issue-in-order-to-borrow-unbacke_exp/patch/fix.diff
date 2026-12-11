@@ -1,0 +1,23 @@
+--- a/test/64955-h-1-user-can-abuse-rounding-issue-in-order-to-borrow-unbacke.sol
++++ b/test/64955-h-1-user-can-abuse-rounding-issue-in-order-to-borrow-unbacke.sol
+@@ -107,8 +107,18 @@
+     function increaseDebt(address account, uint256 amount) internal {
+         if (isRedeemable[account]) {
+             // Handle free debt
+-            // FIX: if (totalFreeDebt == 0 && totalFreeDebtShares > 0) revert or reset shares
+-            uint256 shares = totalFreeDebt == 0 ? amount : amount.mulDivUp(totalFreeDebtShares, totalFreeDebt); // @> VULN: 1:1 mint when residual freeShares leave totalFreeDebt==0
++            uint256 shares;
++            if (totalFreeDebt == 0) {
++                if (totalFreeDebtShares == 0) {
++                    shares = amount;
++                } else {
++                    // FIX: residual shares with zero debt: price the pool as if it held 1 wei of debt, so the
++                    // new borrower gets almost all shares and the new debt is not spread over the residual holders
++                    shares = amount.mulDivUp(totalFreeDebtShares, 1);
++                }
++            } else {
++                shares = amount.mulDivUp(totalFreeDebtShares, totalFreeDebt);
++            }
+             freeDebtShares[account] += shares;
+             totalFreeDebtShares += shares;
+             totalFreeDebt += amount;

@@ -181,6 +181,103 @@ match call, so the leftover is folded into the fill and the Short Record becomes
                      }
 ```
 
+## Fix
+
+**Treat a dust remainder as filled so no Short Record is left PartialFill without a short order.**
+When the unmatched remainder of a partially matched short is below `MIN_ASK_ETH`, `createLimitShort`
+now marks the Short Record `FullyFilled` instead of leaving it `PartialFill` with no listed short
+order. A remainder above the threshold is listed exactly as before. The exit and liquidation
+paths check the linked short order only for `PartialFill` records, as `LibSRUtil` does. Storage
+layout and interface are unchanged.
+
+```diff
+         if (incomingAskErcAmount.mul(price) >= MIN_ASK_ETH) {
+             shortOrderId = nextOrderId++;
+             shorts[shortOrderId] = Order(msg.sender, shortId, shortOrderId, incomingAskErcAmount, price, true);
++        } else {
++            // FIX: a dust remainder is not listed, so it counts as filled (DittoETH's shipped
++            //      fix sets `incomingAsk.ercAmount = 0` here). The Short Record becomes
++            //      FullyFilled and is never left PartialFill without a linked short order.
++            sr.status = SR.FullyFilled;
+         }
+-        // @> VULN: when the leftover value is below MIN_ASK_ETH, NO short order is
+-        //          created — but `sr.status` was already set to PartialFill above.
+-        //          The Short Record now exists with no linked short order at all.
+-        // FIX: zero `incomingAsk.ercAmount` before calling matchIncomingSell (as
+-        //      DittoETH's own recommended mitigation does), so the remainder is
+-        //      folded into the match and the SR is marked FullyFilled instead of
+-        //      being left dangling with a sub-dust, order-less remainder.
++        // Above MIN_ASK_ETH the remainder is listed as before and the Short Record
++        // stays PartialFill with that short order linked to it.
+         // ======================================================================
+     }
+ 
+     function exitShort(uint8 shortId, uint16 shortOrderId) external {
+         Order storage shortOrder = shorts[shortOrderId];
+-        // ============ VERBATIM CHECK (LibSRUtil.sol#L57) ============
+-        if (shortOrder.shortRecordId != shortId || shortOrder.addr != msg.sender) {
++        // ============ VERBATIM CHECK (LibSRUtil.sol#L54 + #L57) ============
++        if (shortRecords[msg.sender][shortId].status == SR.PartialFill && (shortOrder.shortRecordId != shortId || shortOrder.addr != msg.sender)) {
+             revert InvalidShortOrder();
+         }
+ 
+     function liquidate(address shorter, uint8 shortId, uint16 shortOrderId) external {
+         Order storage shortOrder = shorts[shortOrderId];
+-        if (shortOrder.shortRecordId != shortId || shortOrder.addr != shorter) {
++        if (shortRecords[shorter][shortId].status == SR.PartialFill && (shortOrder.shortRecordId != shortId || shortOrder.addr != shorter)) {
+             revert InvalidShortOrder();
+         }
+```
+
+**Why it stops the exploit.** The attack opens a 5 ETH short against a 4 ETH bid at price 0.5 ETH:
+4 ETH matches and the 1 ETH remainder is worth 0.5 ETH, below the 1 ETH dust threshold, so it is
+not listed. On the original code the record stays `PartialFill` with no short order, and
+`exitShort(1, 0)` and `liquidate(shorter, 1, 0)` revert with `InvalidShortOrder()` forever. With the
+fix the record is `FullyFilled` with 4 ETH of debt and 4 ETH of collateral. The exploit's own check
+that the record was left `PartialFill` reverts with `expected PartialFill status`, and the same
+calls made directly show the owner can exit with `exitShort(1, 0)` and a liquidator can close the
+position with `liquidate(shorter, 1, 0)`.
+
+**Provenance.** The warden's recommendation was to set `incomingAsk.ercAmount = 0` before
+`matchIncomingSell`, so the Short Record ends `FullyFilled`. DittoETH shipped it in the code
+audited at Code4rena in July 2024
+([`LibOrders.sellMatchAlgo`](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/libraries/LibOrders.sol#L600-L612)):
+the remainder is listed if it clears `minAskEth`, otherwise `incomingAsk.ercAmount` is set to 0
+("relevant for short orders to set SR status"), and `matchIncomingSell` then records `FullyFilled`.
+The warden's sample zeroes the amount unconditionally, which taken literally would also mark records
+`FullyFilled` whose remainder was just listed; the shipped code (and this patch) zero it only in the
+dust branch. The Remediation section above calls this "DittoETH's own recommended fix" and its diff
+drops the listing branch altogether; the recommendation came from the warden, and DittoETH kept the
+listing for remainders above the threshold. The PoC's reduction sets the status before the dust
+check, so the patch sets `FullyFilled` in the dust branch. The reduced `exitShort`/`liquidate` also
+left out the `initialStatus == SR.PartialFill` condition that wraps the order check in
+`LibSRUtil.checkCancelShortOrder`
+([L54](https://github.com/code-423n4/2024-03-dittoeth/blob/91faf46078bb6fe8ce9f55bcb717e5d2d302d22e/contracts/libraries/LibSRUtil.sol#L54));
+the patch restores it, otherwise no `FullyFilled` record in the model could be exited. DittoETH's
+shipped code additionally reverts with `ShortRecordFullyFilledUnderMinSize` when the filled debt is
+below `minShortErc` (the finding's below-minimum-debt impact); the reduction has no `minShortErc`, so
+that check is not modelled.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34174-h-04-partially-filled-short-records-created-without-a-short.sol](patch/src/test/34174-h-04-partially-filled-short-records-created-without-a-short.sol);
+[test/34174-h-04-partially-filled-short-records-created-without-a-short_patch.sol](test/34174-h-04-partially-filled-short-records-created-without-a-short_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_partiallyFilledShortRecordIsPermanentlyStuck` (control, original code) | PASS: record left `PartialFill` with no short order; `exitShort` and `liquidate` revert with `InvalidShortOrder()` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `expected PartialFill status`; replayed, the record is `FullyFilled` (4 ETH debt, 4 ETH collateral) and `exitShort(1, 0)` closes it |
+| `test_patched_dustRemainderPositionIsLiquidatable` (functionality) | PASS: a liquidator closes the dust-remainder position with `liquidate(shorter, 1, 0)` |
+| `test_patched_aboveDustRemainderStillListedAndLinked` (functionality) | PASS: a 2 ETH remainder is listed as order 1 linked to the record, which stays `PartialFill`; order id 0 is rejected, the linked order lets the owner exit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed order book. "Go to the fix" stops on the line that marks the record
+`FullyFilled` instead of leaving it `PartialFill`.
+
 ## How to reproduce
 
 ```bash

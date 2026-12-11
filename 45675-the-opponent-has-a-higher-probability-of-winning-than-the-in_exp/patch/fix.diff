@@ -1,0 +1,18 @@
+--- a/test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol
++++ b/test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol
+@@ -103,9 +103,13 @@
+             : uint192(finalPrice) / 1e14 - g.opponentPrice;
+         if (diff1 < diff2) {
+             treasury.distribute(g.depositAmount * 2, g.initiator, g.depositAmount, g.fee);
+-        } else {
+-            // @> VULN: a tie (diff1 == diff2) pays the opponent instead of refunding both stakes
++        } else if (diff1 > diff2) {
++            // FIX: the opponent is paid only when strictly closer
+             treasury.distribute(g.depositAmount * 2, g.opponent, g.depositAmount, g.fee);
++        } else {
++            // FIX: a tie (diff1 == diff2) refunds each player's stake
++            treasury.distribute(g.depositAmount, g.initiator, g.depositAmount, 0);
++            treasury.distribute(g.depositAmount, g.opponent, g.depositAmount, 0);
+         }
+     }
+ }

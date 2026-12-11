@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track the holding fees the vault did not receive and send them on close",
+  "summary": "`realizeHoldingFeesOnOpenTrade` still records the full fee, but now also stores the part it could not send (`holdingFeesCollateral - amountSentToVaultCollateral`). `closeTrade` sends that part to the vault out of the collateral the diamond holds for the trade, so fees recorded as realized are always delivered once the collateral is there.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md",
+    "note": "Pashov Audit Group (H-01) recommends checking for unsent fees when the trade is closed and sending them to the vault when there is enough collateral. The report lists a fixes-review commit (6af8860) in the private GainsNetwork-org/gTrade-contracts repo; the verified sources of the live Arbitrum diamond's facets do not include the library that implements realizeHoldingFeesOnOpenTrade (it and its linked library are unverified), so the shipped code could not be read. The patch implements the recommendation: one appended mapping for the unsent amount, one line in realizeHoldingFeesOnOpenTrade, one call in closeTrade. The realized-fee recording and getTradeAvailableCollateralInDiamond are unchanged, so the trader's refund stays correct."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58128-h-01-holding-fees-accounting-discrepancy-when-collateral-is.sol",
+      "patched": "patch/src/test/58128-h-01-holding-fees-accounting-discrepancy-when-collateral-is.sol"
+    }
+  ],
+  "test": "test/58128-h-01-holding-fees-accounting-discrepancy-when-collateral-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck funds != vault shortfall",
+    "label": "Reverts with stuck funds != vault shortfall: the vault receives all 1.5 ETH of fees, nothing is stuck in the diamond, 0 GNS-LOSS marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 284,
+    "title": "Fix: close sends the unsent 0.5 ETH to the vault",
+    "text": "closeTrade hands the trade to _sendUnsentHoldingFeesToVault. 0.5 ETH of the realized fees was never sent. The diamond holds 1 ETH for the trade (2 ETH collateral minus the 1 ETH already sent), the trader's share is 0.5 ETH, so the other 0.5 ETH goes to the vault. The vault ends with the full 1.5 ETH and the diamond with nothing."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 173,
+      "title": "Same run: a 500x trade on 1 ETH",
+      "text": "run() starts exactly as before: openTrade locks 1 ETH of collateral at 500x, and 1.5 ETH of holding fees then accrue on the 500 ETH position."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 236,
+      "title": "Realization sends the 1 ETH available (unchanged)",
+      "text": "Only 1 ETH of collateral is in the diamond, so only 1 ETH of the 1.5 ETH fee is transferred to the vault. The full 1.5 ETH is still recorded as realized: the trader owes it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 242,
+      "title": "The unsent 0.5 ETH is remembered",
+      "text": "New line: unsentHoldingFeesCollateral records 1.5 - 1 = 0.5 ETH that the vault is owed but did not receive. The trader then adds 1 ETH of collateral, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 208,
+      "title": "Close settles the unsent fees first",
+      "text": "closeTrade computes the trader's share as before (2 - 1.5 = 0.5 ETH), then calls _sendUnsentHoldingFeesToVault before paying the trader."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 284,
+      "title": "Fix: the vault gets the missing 0.5 ETH",
+      "text": "The diamond holds 1 ETH for the trade (2 ETH collateral minus the 1 ETH already sent) and the trader's share is 0.5 ETH, so 0.5 ETH goes to the vault. The trader gets 0.5 ETH and nothing is left in the diamond, so the run's require(stuckInDiamond == shortfall) reverts and no loss is marked."
+    }
+  ]
+}

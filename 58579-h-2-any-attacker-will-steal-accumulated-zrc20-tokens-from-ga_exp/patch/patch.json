@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require msg.value to cover the amount on the native-token path",
+  "summary": "`withdrawToNativeChain` now requires `msg.value >= amount` when `zrc20 == ETH_ADDRESS`, and keeps the `transferFrom` pull for every other token. A caller can no longer claim a native input it did not pay, so the withdrawal can only spend what was actually deposited, not the gateway's accumulated ZRC20.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Skyewwww/omni-chain-contracts/commit/c12660f8da0bc21310127cadec5a224db4730f20",
+    "note": "Sherlock issue #219 lists the fix as omni-chain-contracts PR #32 ('fix validate ETH value', commit c12660f). The PR itself is shown closed, but its branch was merged into the deploy branch (8c0944b) and the check is in GatewayTransferNative.withdrawToNativeChain on master. The patch applies that commit verbatim in the PoC's reduced contract: the if/else on ETH_ADDRESS with require(msg.value >= amount, \"INSUFFICIENT AMOUNT: ETH NOT ENOUGH\"). The PoC's comments that described the missing check are updated; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol",
+      "patched": "patch/src/test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol"
+    }
+  ],
+  "test": "test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT AMOUNT: ETH NOT ENOUGH",
+    "label": "Reverts with INSUFFICIENT AMOUNT: ETH NOT ENOUGH: value 0 does not cover the claimed 100e18, the gateway keeps its 100 USDC.Z"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 70,
+    "title": "Fix: the native placeholder must be paid for",
+    "text": "With zrc20 == ETH_ADDRESS there is no transferFrom, so the gateway now checks that the call carried the claimed amount in native value. The attack sends value 0 and claims 100e18, so require(msg.value >= amount) fails with INSUFFICIENT AMOUNT: ETH NOT ENOUGH before any USDC.Z is withdrawn."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: the gateway holds 100 USDC.Z",
+      "text": "run() starts exactly as before. The gateway holds 100 USDC.Z of accumulated inventory that the attacker never deposited."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Call withdrawToNativeChain with value:0",
+      "text": "zrc20 = ETH_ADDRESS (no transferFrom), amount = 100e18, targetZRC20 = the real USDC.Z, receiver = the attacker's contract. No native value is attached."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "The native-placeholder branch is taken",
+      "text": "zrc20 is ETH_ADDRESS, so the gateway takes the native branch. In the vulnerable code this branch did nothing at all."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 70,
+      "title": "Fix: msg.value 0 < amount 100e18, revert",
+      "text": "require(msg.value >= amount) fails with INSUFFICIENT AMOUNT: ETH NOT ENOUGH. _withdraw never runs and the revert unwinds run(): the attacker receiver gets 0 and the gateway keeps all 100 USDC.Z."
+    }
+  ]
+}

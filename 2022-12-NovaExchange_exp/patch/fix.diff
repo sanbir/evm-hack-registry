@@ -1,0 +1,18 @@
+--- a/Nova.sol
++++ b/Nova.sol
+@@ -299,6 +299,7 @@
+     IPancakePair internal _pair;
+ 
+     uint8 internal constant _DECIMALS = 9;
++    uint256 internal constant _MAX_SUPPLY = (10 ** 8) * (10 ** _DECIMALS); // the constructor's fixed supply
+ 
+     address public master;
+     mapping(address => bool) public _marketersAndDevs;
+@@ -412,6 +413,7 @@
+     }
+ 
+     function rewardHolders(uint256 amount) external onlyOwner {
++        require(_totalSupply + amount <= _MAX_SUPPLY, "Nova: max supply exceeded");
+         _balances[owner()] += amount;
+         _totalSupply += amount;
+     }

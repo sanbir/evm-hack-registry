@@ -1,0 +1,14 @@
+--- a/TcrToken.sol
++++ b/TcrToken.sol
+@@ -152,9 +152,9 @@
+     }
+ 
+     function burnFrom(address from, uint256 amount) external {
+-        require(_allowances[msg.sender][from] >= amount, ERROR_ATL);
++        require(_allowances[from][msg.sender] >= amount, ERROR_ATL);
+         require(_balances[from] >= amount, ERROR_BTL);
+-        _approve(msg.sender, from, _allowances[msg.sender][from] - amount);
++        _approve(from, msg.sender, _allowances[from][msg.sender] - amount);
+         _burn(from, amount);
+     }
+ 

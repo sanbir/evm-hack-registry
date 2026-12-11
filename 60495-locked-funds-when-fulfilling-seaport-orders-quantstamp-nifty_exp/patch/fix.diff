@@ -1,0 +1,10 @@
+--- a/test/60495-locked-funds-when-fulfilling-seaport-orders-quantstamp-nifty.sol
++++ b/test/60495-locked-funds-when-fulfilling-seaport-orders-quantstamp-nifty.sol
+@@ -66,6 +66,7 @@
+         require(offer.length >= 1, "offer");
+         require(offer[0].token == address(weth), "weth");
+         require(offer[0].amount == wethOut && wethOut > 0, "weth amount");
++        require(offer.length == 1, "InvalidOfferLength"); // FIX: the WETH leg must be the only offer item
+     }
+ 
+     function fulfillOrder(OfferItem[] memory offer, uint256 wethOut) external {

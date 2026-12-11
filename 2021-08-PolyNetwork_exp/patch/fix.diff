@@ -1,0 +1,39 @@
+--- a/contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol
++++ b/contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol
+@@ -11,11 +11,25 @@ import "./../interface/IEthCrossChainData.sol";
+ contract EthCrossChainManager is IEthCrossChainManager, UpgradableECCM {
+     using SafeMath for uint256;
+ 
++    address public whiteLister;
++    mapping(address => mapping(bytes => bool)) public whiteListContractMethodMap;
++
+     event InitGenesisBlockEvent(uint256 height, bytes rawHeader);
+     event ChangeBookKeeperEvent(uint256 height, bytes rawHeader);
+     event CrossChainEvent(address indexed sender, bytes txId, address proxyOrAssetContract, uint64 toChainId, bytes toContract, bytes rawdata);
+     event VerifyHeaderAndExecuteTxEvent(uint64 fromChainID, bytes toContract, bytes crossChainTxHash, bytes fromChainTxHash);
+-    constructor(address _eccd) UpgradableECCM(_eccd) public {}
++    constructor(address _eccd) UpgradableECCM(_eccd) public {
++        whiteLister = msg.sender;
++    }
++
++    modifier onlyWhiteLister() {
++        require(msg.sender == whiteLister, "Not whiteLister");
++        _;
++    }
++
++    function setContractMethodWhiteList(address toContract, bytes memory method, bool allowed) public onlyWhiteLister {
++        whiteListContractMethodMap[toContract][method] = allowed;
++    }
+     
+     /* @notice              sync Poly chain genesis block header to smart contrat
+     *  @dev                 this function can only be called once, nextbookkeeper of rawHeader can't be empty
+@@ -163,6 +177,9 @@ contract EthCrossChainManager is IEthCrossChainManager, UpgradableECCM {
+         // Obtain the targeting contract, so that Ethereum cross chain manager contract can trigger the executation of cross chain tx on Ethereum side
+         address toContract = Utils.bytesToAddress(toMerkleValue.makeTxParam.toContract);
+         
++        // only invoke PreWhiteListed Contract and method For Now
++        require(whiteListContractMethodMap[toContract][toMerkleValue.makeTxParam.method],"Invalid to contract or method");
++
+         //TODO: check this part to make sure we commit the next line when doing local net UT test
+         require(_executeCrossChainTx(toContract, toMerkleValue.makeTxParam.method, toMerkleValue.makeTxParam.args, toMerkleValue.makeTxParam.fromContract, toMerkleValue.fromChainID), "Execute CrossChain Tx failed!");
+ 

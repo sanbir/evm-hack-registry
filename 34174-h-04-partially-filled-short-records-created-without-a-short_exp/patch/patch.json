@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat a dust remainder as filled so no Short Record is left PartialFill without a short order",
+  "summary": "When the unmatched remainder of a partially matched short is below `MIN_ASK_ETH`, `createLimitShort` now marks the Short Record `FullyFilled` instead of leaving it `PartialFill` with no listed short order, as DittoETH's fix does by zeroing `incomingAsk.ercAmount` before `matchIncomingSell`. Exit and liquidation then validate a linked short order only for `PartialFill` records (as `LibSRUtil` does), so the position stays closable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/libraries/LibOrders.sol#L600-L612",
+    "note": "The warden's recommendation (C4 2024-03 H-04): set incomingAsk.ercAmount = 0 before matchIncomingSell so the Short Record is FullyFilled. DittoETH's next audited code (C4 2024-07, LibOrders.sellMatchAlgo L600-L612) ships it as: list the remainder if it clears minAskEth, else set incomingAsk.ercAmount = 0 ('relevant for short orders to set SR status'), then call matchIncomingSell, which sets FullyFilled for a zero remainder. The reduction sets its status before the dust check, so the patch sets FullyFilled in the dust branch. The reduction's exitShort/liquidate also dropped the initialStatus == SR.PartialFill condition that wraps the order check in LibSRUtil.checkCancelShortOrder (L54); the patch restores it, or no FullyFilled record in the model could ever be exited. The same shipped code also reverts with ShortRecordFullyFilledUnderMinSize when the filled debt is below minShortErc; the reduction has no minShortErc, so that part is not modelled."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34174-h-04-partially-filled-short-records-created-without-a-short.sol",
+      "patched": "patch/src/test/34174-h-04-partially-filled-short-records-created-without-a-short.sol"
+    }
+  ],
+  "test": "test/34174-h-04-partially-filled-short-records-created-without-a-short_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected PartialFill status",
+    "label": "Reverts with expected PartialFill status: the Short Record is FullyFilled (4 ETH debt), so it can be exited and liquidated"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 145,
+    "title": "Fix: the dust remainder counts as filled",
+    "text": "The 1 ETH remainder is worth 0.5 ETH at the 0.5 price, below MIN_ASK_ETH (1 ETH), so it is not listed, as before. Instead of leaving the Short Record PartialFill with no short order, createLimitShort now sets it FullyFilled. A FullyFilled record needs no linked short order to be exited or liquidated."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Same attack: a 4 ETH bid rests on the book",
+      "text": "run() starts exactly as before: a single bid of 4 ETH at price 0.5 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "A 5 ETH short at the same price",
+      "text": "4 ETH matches the bid and 1 ETH is left over: 1 ETH * 0.5 = 0.5 ETH notional, below the 1 ETH dust threshold."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 125,
+      "title": "The record is provisionally PartialFill (unchanged)",
+      "text": "Part of the short is unmatched, so the status is set to PartialFill before the listing decision, as in the vulnerable code."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 138,
+      "title": "The dust check still skips listing the remainder",
+      "text": "0.5 ETH is below MIN_ASK_ETH, so no short order is created for the 1 ETH remainder."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 145,
+      "title": "Fix: the record becomes FullyFilled",
+      "text": "The unlisted dust counts as filled: the Short Record is FullyFilled with 4 ETH of debt and 4 ETH of collateral, not PartialFill without an order."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The stuck record never appears",
+      "text": "The exploit requires the record to be left PartialFill. It is FullyFilled, so require reverts with expected PartialFill status and the run is rolled back. Replayed directly, the same position can be exited with exitShort(1, 0) and liquidated with liquidate(shorter, 1, 0)."
+    }
+  ]
+}

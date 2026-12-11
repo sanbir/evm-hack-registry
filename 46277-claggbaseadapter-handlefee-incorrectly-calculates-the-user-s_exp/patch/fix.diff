@@ -1,0 +1,11 @@
+--- a/test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s.sol
++++ b/test/46277-claggbaseadapter-handlefee-incorrectly-calculates-the-user-s.sol
+@@ -71,7 +71,7 @@
+         uint48 fee = poolConfig.performanceFee + (_isClave(msg.sender) ? 0 : poolConfig.nonClaveFee);
+         uint256 perfFee;
+         if (fee > 0 && userInfo.withdrawn + amount > userInfo.deposited) {
+-            uint256 gain = amount - (userInfo.deposited - userInfo.withdrawn); // @> VULN: deposited - withdrawn underflows once withdrawn exceeds deposited, so the rest of the position cannot be withdrawn
++            uint256 gain = userInfo.deposited <= userInfo.withdrawn ? amount : userInfo.withdrawn + amount - userInfo.deposited; // FIX: once withdrawn reaches deposited the whole amount is gain; no deposited - withdrawn underflow
+             perfFee = (gain * fee) / 10000;
+         }
+         userInfo.withdrawn += amount;

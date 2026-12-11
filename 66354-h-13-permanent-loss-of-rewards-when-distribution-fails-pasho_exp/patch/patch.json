@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep each pool's pending rewards in storage, not a memory copy",
+  "summary": "`_processMintedRewards` now takes `poolInfo[pool]` as a storage pointer and `_depositPendingReward` takes the pool by storage. When Pool A's `deposit` reverts, its 400 stays in `poolInfo[poolA].pendingRewards`, so the tokens left in the minter are owed and `flush` can pay them.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.md",
+    "note": "Pashov Audit Group's Regnum Aurum review (6 May 2025), H-13 (the same finding as AuditVault 66175): store poolInfo in storage instead of memory. No fix commit was found: the 2025-05-06 report is no longer in pashov/audits (team/md lists only later Regnum Aurum reviews), and the public RAAC contest snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) does not contain this distribution code. The patch switches both the local variable and the _depositPendingReward parameter to storage, so the success path also clears the stored balance (a storage local passed to a memory parameter would be copied and the stored amount would never be cleared). excessTokens is still cleared up front, as in the report's code: with the share recorded per pool, nothing is lost."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol",
+      "patched": "patch/src/test/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol"
+    }
+  ],
+  "test": "test/66354-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no retry balance",
+    "label": "Reverts with no retry balance: Pool A's 400 is recorded in pendingRewards, so the RAAC left in the minter is owed and flush can pay it"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 104,
+    "title": "Fix: Pool A's 400 is added in storage",
+    "text": "poolData is now a storage pointer to poolInfo[poolA], so this add writes pendingRewards = 400 to storage. When the deposit reverts, only the receiver's call is rolled back; the 400 stays on the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Same run: 1000 RAAC is minted into the minter",
+      "text": "Pool A weight 2 and Pool B weight 3 split that 1000 into 400 and 600, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Distribution starts",
+      "text": "process() calls _processMintedRewards. Pool A is first and its receiver is still set to revert."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 104,
+      "title": "Fix: Pool A's 400 is added in storage",
+      "text": "rewardPerWeight is 200 and excessTokens is already 0, as before. The difference: poolData points at poolInfo[poolA], so pendingRewards = 400 is written to storage."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Pool A still rejects the deposit",
+      "text": "The receiver reverts and the catch emits DistributionFailed. The revert undoes only the receiver's call; the stored 400 stays. Pool B then receives its 600 and its stored pending is cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The 400 is owed on the books",
+      "text": "400 RAAC is still in the minter, but pendingOf(poolA) is 400, not 0. The run's check that no retry balance exists fails with no retry balance and the whole run is rolled back; flush(poolA) would pay the 400 once the receiver accepts."
+    }
+  ]
+}

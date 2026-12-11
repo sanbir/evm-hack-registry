@@ -1,0 +1,11 @@
+--- a/test/64973-redeem-nonce-mis-tracked-enables-replay-spearbit-none-tenbin.sol
++++ b/test/64973-redeem-nonce-mis-tracked-enables-replay-spearbit-none-tenbin.sol
+@@ -176,7 +176,7 @@
+     // ── verbatim vulnerable redeem (Controller.sol L306-307) ──────────────────
+     function redeem(Order calldata order, Signature calldata signature) external onlyRole(MINTER_ROLE) {
+         (address signer,) = verifyOrder(order, signature); // checks payer nonce
+-        nonces[signer][order.nonce] = true; // @> records SIGNER's nonce, not the payer's — the payer nonce checked above is never consumed, so a delegated order replays
++        nonces[order.payer][order.nonce] = true; // FIX: consume the PAYER's nonce, the same key verifyOrder checks, so the order cannot be replayed
+         IERC20(order.collateral_token).safeTransferFrom(manager, order.recipient, order.collateral_amount);
+         AssetToken(asset).burn(order.payer, order.asset_amount);
+     }

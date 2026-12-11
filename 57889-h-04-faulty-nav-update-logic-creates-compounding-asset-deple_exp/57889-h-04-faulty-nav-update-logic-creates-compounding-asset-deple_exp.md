@@ -64,6 +64,70 @@ flowchart TD
 
 One 1000 withdrawal removes 1100 from the fund. The vault is short 100 relative to the assets that should have remained. Every later withdrawal widens the same hole by its fee.
 
+## Fix
+
+**Lower NAV by the gross withdrawal only, not by the fee inside it.** `_updateVaultState` now
+does `nav = nav - withdrawAmount`, and `withdraw()` no longer transfers the management fee out on
+top of the gross. `navDrop` records the same single drop. The storage layout and the interface are
+unchanged; the unused `feeAmount` parameter is kept so the call site stays as it was. This is the
+change Harmonix shipped: the published
+[fundContract.sol](https://github.com/harmonixfi/core-smart-contract/blob/81e5710b0d0402e8e3f4c95de0626e162f3af34f/contracts/vaults/hyperliquid/fundContract.sol#L878-L889)
+subtracts only `withdrawAmount` from NAV.
+
+```diff
+         lastFee = managementFee;
+         _updateVaultState(withdrawAmount, managementFee);
+         token.transfer(msg.sender, withdrawAmount);
+-        token.transfer(feeReceiver, managementFee);
++        // FIX: the fee is inside withdrawAmount, so it is not transferred out a second time
+     }
+ 
+     // fundContract.sol _updateVaultState
+     function _updateVaultState(uint256 withdrawAmount, uint256 feeAmount) internal {
+         withdrawPoolAmount = withdrawAmount;
+-        // @> VULN: nav drops by withdrawAmount + feeAmount even though the fee is already inside withdrawAmount
+-        nav = nav - (withdrawAmount + feeAmount);
++        // FIX: the fee is already inside withdrawAmount, so NAV drops by withdrawAmount only
++        nav = nav - withdrawAmount;
+         // FIX: nav = nav - withdrawAmount
+-        navDrop = withdrawAmount + feeAmount;
++        navDrop = withdrawAmount;
+     }
+```
+
+**Why it stops the exploit.** The harm is the second removal of the 100 fee: NAV and assets fall
+by 1100 for a 1000 withdrawal. With the fix NAV goes from 10000 to 9000, the user is paid the
+gross 1000 once, and the fund still holds 9000. The run's check that the drop is 1100 reverts
+with `drop is not 1100`, the whole run is rolled back, and the fee receiver holds 0. Repeating
+the same steps outside the run, NAV and the asset balance both end at 9000.
+
+**Provenance.** Shieldify marks H-04 as Fixed (fix review commit `9fd411cb` in the private
+`harmonixfi/core-contracts` repo). The `fundContract.sol` Harmonix later published in
+`harmonixfi/core-smart-contract` has `_updateVaultState(vaultState, withdrawAmount)` doing
+`nav -= withdrawAmount`, with the fee term and the fee parameter gone, and its `_withdraw` sends no
+per-withdrawal management fee (the fee is minted as shares in `harvestManagementFee`). The patch
+makes the same change in the PoC's model: it drops the fee term from the NAV subtraction and
+removes the fee transfer that the model adds on top of the gross.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol](patch/src/test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol);
+[test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple_patch.sol](test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_navAndAssetsDropBy1100` (control, original code) | PASS: NAV and assets 8900, fair NAV 9000, short 100, fee receiver paid 100 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `drop is not 1100`; fee receiver 0; same steps leave NAV 9000 and assets 9000 |
+| `test_patched_repeatedWithdrawalsKeepNavEqualToAssets` (functionality) | PASS: five 1000 withdrawals leave NAV and assets at 5000, users receive 5000, a full exit empties both to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed fund. "Go to the fix" stops on the NAV update that now subtracts the
+gross only.
+
 ## How to reproduce
 
 ```bash

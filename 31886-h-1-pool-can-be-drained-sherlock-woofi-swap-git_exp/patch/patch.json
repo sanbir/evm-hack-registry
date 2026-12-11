@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the Chainlink price check mandatory in the Wooracle",
+  "summary": "`Wooracle.state()` now marks a price feasible only if it lies within `bound` (1%) of a Chainlink reference price, and a token with no Chainlink feed is never feasible. WOO has no feed, so the pool's existing `require(st.woFeasible)` rejects the first piece of the split dump and the price can never be walked down.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/woonetwork/WooPoolV2/pull/113",
+    "note": "In the Sherlock thread WOOFi answered that the extreme price deviation is handled by the Wooracle's Chainlink bound check and that tokens without a Chainlink feed would no longer be supported. The audited WooracleV2_2.price() skipped the bound when cloPrice_ == 0; PR #113 (commit 3b9f67f, 'Check price range and make CLO check mandatory') changed it to cloPrice_ != 0 && in-bound. The PoC's reduced Wooracle has no Chainlink leg, so the patch adds a reference price per token (cloPrices, set like the PoC's other oracle state) and the 1% bound, and applies WOOFi's condition in state(). The pool and the Exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol",
+      "patched": "patch/src/test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git.sol"
+    }
+  ],
+  "test": "test/31886-h-1-pool-can-be-drained-sherlock-woofi-swap-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "WooPool: !ORACLE_FEASIBLE",
+    "label": "Reverts with WooPool: !ORACLE_FEASIBLE on the first piece: the pool keeps its 200,000 WOO and the price stays at 1.0"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 167,
+    "title": "Fix: the WOO price is not feasible without a Chainlink feed",
+    "text": "The patched Wooracle.state() only reports woFeasible when the Wooracle price is within 1% of a Chainlink price. WOO has no Chainlink feed (cloPrice 0), so woFeasible comes back false and this existing guard reverts the first swap of the dump with WooPool: !ORACLE_FEASIBLE. With a feed, the price could not be pushed more than 1% away from Chainlink before swaps stop."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 281,
+      "title": "Same attack: dump the first 10,000 WOO piece",
+      "text": "run() starts exactly as before: the attacker holds 100,000 WOO and sells the first of ten 10,000 WOO pieces into the pool."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 166,
+      "title": "The pool asks the Wooracle for WOO's state",
+      "text": "The patched Wooracle compares the stored price (1.0) with WOO's Chainlink price. WOO has no feed, so the price is reported as not feasible."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 167,
+      "title": "Fix: the swap reverts before any price impact",
+      "text": "require(st.woFeasible) fails with WooPool: !ORACLE_FEASIBLE. No WOO is sold, no price is posted, and the reverse swap never happens: the pool keeps its 200,000 WOO and 1,000,000 USDC."
+    }
+  ]
+}

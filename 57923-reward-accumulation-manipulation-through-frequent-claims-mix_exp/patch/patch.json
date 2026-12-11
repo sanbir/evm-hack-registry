@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the reward clock only by the whole days that were paid",
+  "summary": "`_updateRewardAccumulator()` now moves `rewardLastUpdateTime` forward by `SECONDS_IN_A_DAY * daysElapsed` instead of setting it to `block.timestamp`, as DIA shipped. The fraction of a day the division drops stays in the gap and is paid once it completes, so frequent claims can no longer burn it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/blob/71d6ba3654acd85407c3f83bfeae88f73b38f0a7/contracts/DIAWhitelistedStaking.sol#L354-L363",
+    "note": "MixBytes first recommended 1e18-precision accrual; DIA kept full-day increments, and after MixBytes showed the remaining griefing it replaced `rewardLastUpdateTime = block.timestamp` with `rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed` (status: fixed in commit 71d6ba3). The patch applies that line to the PoC's `_updateRewardAccumulator()`, routed through the existing `commitClock`. DIA's version also wraps the update in `if (daysElapsed > 0)`; with a whole-day advance that guard changes nothing (a 0-day update rewrites the same clock), so it is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol",
+      "patched": "patch/src/test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol"
+    }
+  ],
+  "test": "test/57923-reward-accumulation-manipulation-through-frequent-claims-mix_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "100000000000000000000",
+    "label": "Pays 100 for the one completed day, as before, but the clock stops 12 hours behind the block: the half day (50) is kept for the next claim instead of being burned"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "occurrence": 1,
+    "title": "Fix: the clock advances by one whole day, not to now",
+    "text": "The 1.5 day gap still floors to 1 day and adds 100 to the accumulator. The clock is now set to the old clock plus 1 day, which is 12 hours before the block. The 12 hours the division dropped stay in the gap for the next claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: open a stake 1.5 days ago",
+      "text": "run() is unchanged. The position snapshot is 0 and the reward clock is block.timestamp minus 1 day and 12 hours."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "First claim",
+      "text": "The update divides the 1.5 day gap by 1 day and gets 1, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "occurrence": 1,
+      "title": "Fix: advance the clock by the paid day only",
+      "text": "commitClock receives the old clock plus 1 day instead of block.timestamp. rewardLastUpdateTime is now 12 hours behind the block, so the dropped half day is still owed."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "First claim paid 100",
+      "text": "One full day at 100 per day, on a principal of 10000. Rewards are still paid in whole days, which is DIA's design."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Claim again immediately",
+      "text": "The second claim runs at the same timestamp. The gap is now 12 hours, not 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "occurrence": 11,
+      "title": "The 12 hours are not erased",
+      "text": "12 hours floor to 0 days, so nothing is added and the clock is advanced by 0. Before the fix this call moved the clock to now; here it stays 12 hours behind, and the half day is paid together with the next full day."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Staker holds 100, the half day is pending",
+      "text": "The balance is 100 for the completed day, and 50 stays in the contract. The run's own burned counter still reads 50 because it compares with fairReward at this instant; the Foundry test warps 12 hours and the next claim pays 100, for 200 over 2 days."
+    }
+  ]
+}

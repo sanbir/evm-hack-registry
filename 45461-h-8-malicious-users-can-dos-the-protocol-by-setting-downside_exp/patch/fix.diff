@@ -1,0 +1,38 @@
+--- a/test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol
++++ b/test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol
+@@ -48,9 +48,9 @@
+         admin = a;
+     }
+ 
+-    function updateDownsideProtected(uint128 downsideProtectedAmount) external {
+-        downsideProtected += downsideProtectedAmount; // @> VULN: no access control; any caller can push this above totalCdsDepositedAmount
+-        // FIX: require(msg.sender == admin)
++    function updateDownsideProtected(uint128 downsideProtectedAmount) external onlyBorrowingContract {
++        downsideProtected += downsideProtectedAmount; // FIX: only the borrowing contract can reach this line now
++        // FIX: onlyBorrowingContract, the modifier the real CDS uses for its other borrowing-only entry points
+     }
+ 
+     function _updateCurrentTotalCdsDepositedAmount() private {
+@@ -74,6 +74,22 @@
+         deposits[msg.sender] = 0;
+         token.transfer(msg.sender, amount);
+     }
++
++    // FIX (appended after the last state variable, layout unchanged): the borrowing
++    // contract is the only legitimate caller of updateDownsideProtected. The admin
++    // wires it, as setBorrowingContract does in the real CDS.
++    address public borrowing;
++
++    modifier onlyBorrowingContract() {
++        require(msg.sender == borrowing, "CDS: only borrowing"); // FIX: any other caller reverts
++        _;
++    }
++
++    function setBorrowingContract(address _address) external {
++        require(msg.sender == admin, "CDS: only admin");
++        require(_address != address(0) && _address.code.length > 0, "CDS: EOA or zero address");
++        borrowing = _address;
++    }
+ }
+ 
+ contract Depositor {

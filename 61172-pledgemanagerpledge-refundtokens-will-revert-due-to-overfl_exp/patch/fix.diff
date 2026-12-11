@@ -1,0 +1,20 @@
+--- a/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol
++++ b/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol
+@@ -47,7 +47,7 @@
+ 
+     /// @notice A user pledges `numTokens` at `pricePerToken` (6-decimal USD).
+     function pledge(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 stablecoinAmount = pricePerToken * numTokens; // @> uint32*uint32 reverts when product > type(uint32).max
++        uint256 stablecoinAmount = uint256(pricePerToken) * numTokens; // FIX: widen to uint256 before multiplying
+         stablecoin.transferFrom(pledger, address(this), stablecoinAmount);
+         pledgedOf[pledger] += stablecoinAmount;
+         return stablecoinAmount;
+@@ -55,7 +55,7 @@
+ 
+     /// @notice Same latent bug on the refund path.
+     function refundTokens(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 refundAmount = numTokens * pricePerToken; //TOOD: overflow check
++        uint256 refundAmount = uint256(numTokens) * pricePerToken; // FIX: same widening on the refund path
+         pledgedOf[pledger] -= refundAmount;
+         stablecoin.transfer(pledger, refundAmount);
+         return refundAmount;

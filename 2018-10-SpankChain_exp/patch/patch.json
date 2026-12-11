@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Zero the channel's balances before refunding partyA",
+  "summary": "`LCOpenTimeout()` now copies partyA's ETH and token balances into locals, sets `ethBalances[0]` and `erc20Balances[0]` to 0, and only then makes the two refund transfers. A re-entrant call from the token's `transfer()` finds both balances already zero and refunds nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SpankChain/virtual-channels/commit/55d5e6dedd02addd3a75777c46dfb31f616414f4",
+    "note": "SpankChain's own 'reentrancy fixes' commit of 8 Oct 2018 (virtual-channels, branch reentrancy-fix, contracts/LedgerChannel.sol), written the day after the attack. Only its LCOpenTimeout() hunk is applied, verbatim, to the verified LedgerChannel source; the commit's other edits (createChannel/joinChannel reordering, numChannels move, TODO comments) do not touch this bug. The later reentrancy-protection branch went further (a status enum, a token whitelist, SafeMath), which changes the storage layout and is not needed to remove this root cause."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf91546835f756da0c10cfa0cda95b15577b84aa7",
+      "chainId": 1,
+      "contractName": "LedgerChannel",
+      "files": [
+        "LedgerChannel.sol"
+      ]
+    }
+  ],
+  "test": "test/SpankChain_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "5000000000000000000",
+    "label": "Only the attacker's own 5 ETH deposit comes back: one refund, not 32"
+  },
+  "fix": {
+    "contract": "0xf91546835f756da0c10cfa0cda95b15577b84aa7",
+    "file": "LedgerChannel.sol",
+    "line": 420,
+    "occurrence": 1,
+    "title": "Fix: partyA's balances are zeroed before any refund leaves",
+    "text": "LCOpenTimeout() copies ethBalances[0] (5 ETH) and erc20Balances[0] (1) into locals and writes 0 to both before calling transfer. The token's transfer() still re-enters, but the re-entrant call reads 0 and sends nothing. The delete at the end is unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Same attack: open a channel with 5 ETH and a fake token",
+      "text": "The helper calls createChannel{value: 5 ether} exactly as before, with itself as partyA and as the 'token', and a confirm time that overflows LCopenTimeout to 0. The patch does not touch createChannel."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "Call LCOpenTimeout once",
+      "text": "The helper asks for its deposit back right away. Both checks still pass: it is partyA, the channel is not open, and the timeout is 0."
+    },
+    {
+      "contract": "0xf91546835f756da0c10cfa0cda95b15577b84aa7",
+      "file": "LedgerChannel.sol",
+      "line": 420,
+      "occurrence": 1,
+      "title": "Fix: the balances are zeroed first",
+      "text": "The 5 ETH and the 1 token unit are copied into ethBalance and erc20Balance, and the stored balances are set to 0 before any external call. The refund of the 5 ETH deposit follows."
+    },
+    {
+      "contract": "0xf91546835f756da0c10cfa0cda95b15577b84aa7",
+      "file": "LedgerChannel.sol",
+      "line": 427,
+      "title": "The token transfer still hands control to the attacker",
+      "text": "token.transfer(partyA, 1) calls the helper, whose transfer() re-enters LCOpenTimeout as before. The fix does not stop re-entry; it makes it worthless."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The re-entrant call",
+      "text": "transfer() calls LCOpenTimeout(channelId) a second time, while the outer call has not yet reached its delete."
+    },
+    {
+      "contract": "0xf91546835f756da0c10cfa0cda95b15577b84aa7",
+      "file": "LedgerChannel.sol",
+      "line": 423,
+      "occurrence": 3,
+      "title": "Nothing left to refund",
+      "text": "The re-entrant call reads ethBalances[0] = 0 and erc20Balances[0] = 0, so it skips both transfers. Without a token transfer there is no further re-entry: the loop stops after one nested call instead of 32."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The attacker gets back only its own 5 ETH",
+      "text": "The helper forwards its balance to the attacker: 5 ETH, the deposit it paid in. The other channels' ETH stays in LedgerChannel."
+    }
+  ]
+}

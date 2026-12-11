@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to remove a token from the accounting while it still has a stake",
+  "summary": "Before the vault drops a token's stake from its accounting (the model of `stNXM.removeTokenIdAtIndex`), it now requires that the token has no stake left. The NFT's 100 of stake stays in `assets`, so totalAssets is never understated and no shares can be minted at a deflated price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/beea701e46d16e9b68bbe61bf75efba406191895",
+    "note": "The Sherlock issue (sherlock-audit/2025-11-stnxm-by-easedefi-judging #878) gives no mitigation; the sponsor's fix is commit beea701 ('Added token owner fix and stake check on remove'): removeTokenIdAtIndex now reads the token's deposit in the current and next 7 tranches from the staking pool and requires stakeShares == 0 ('Token still has a stake.') before it pops the token and deletes its pool mapping. The reduced model has no pool or tranches; the token's stake is the local `hidden`, so the patch applies the same check, require(hidden == 0, 'Token still has a stake.'), in front of the removal on the same line. The commit's other change (the oracle's 7-day start window) is unrelated to this finding and not adopted. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64083-h-5-owner-can-hide-a-staked-nft-via-removetokenidatindex-and.sol",
+      "patched": "patch/src/test/64083-h-5-owner-can-hide-a-staked-nft-via-removetokenidatindex-and.sol"
+    }
+  ],
+  "test": "test/64083-h-5-owner-can-hide-a-staked-nft-via-removetokenidatindex-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Token still has a stake.",
+    "label": "Reverts with Token still has a stake.: assets stay 200 (the NFT's 100 of stake still counted), no shares minted at the deflated price"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 7,
+    "title": "Fix: the removal is refused while the token still has a stake",
+    "text": "`require(hidden == 0, \"Token still has a stake.\")` runs before `assets -= hidden`. The token still carries 100 of stake, so the call reverts: `assets` never drops from 200 to 100, and the deposit that minted 100 shares instead of the fair 50 never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 5,
+      "title": "Same run: the owner removes a staked token",
+      "text": "`run()` starts as before. The vault holds 200 of assets, 100 of them staked through the NFT the owner is about to remove (`hidden = 100`), against 100 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Fix: the stake check fails",
+      "text": "The patched removal first checks that the token has no stake left. It still has 100, so `require(hidden == 0, \"Token still has a stake.\")` reverts. totalAssets is never understated, no shares are minted at the halved price, and the vault keeps 200 of assets against 100 shares."
+    }
+  ]
+}

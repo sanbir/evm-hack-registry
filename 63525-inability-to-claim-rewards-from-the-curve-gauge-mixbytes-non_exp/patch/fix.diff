@@ -1,0 +1,29 @@
+--- a/test/63525-inability-to-claim-rewards-from-the-curve-gauge-mixbytes-non.sol
++++ b/test/63525-inability-to-claim-rewards-from-the-curve-gauge-mixbytes-non.sol
+@@ -173,6 +173,7 @@
+     ///         both funnel through _unstakeLpTokens in the audited source).
+     function exit(uint256 poolClaim) external {
+         _unstakeLpTokens(poolClaim);
++        _executeClaim(); // FIX: the reward manager's update after the share burn claims the gauge rewards
+     }
+ 
+     // ---- VERBATIM from CurveConvex2Token.sol (audited commit) ----
+@@ -194,6 +195,18 @@
+         }
+     }
+     // ---- end verbatim ----
++
++    // FIX (notional-exponent PR #28): a reward manager for the pure Curve gauge.
++    /// @notice Claims accrued gauge rewards to the strategy at any time
++    ///         (AbstractRewardManager.claimRewardTokens).
++    function claimRewardTokens() external {
++        _executeClaim();
++    }
++
++    /// @dev CurveRewardManager._executeClaim: pull the accrued rewards out of the gauge.
++    function _executeClaim() internal {
++        ICurveGauge(CURVE_GAUGE).claim_rewards();
++    }
+ }
+ 
+ // Fixed interface variant knows the two-arg withdraw with the reward flag.

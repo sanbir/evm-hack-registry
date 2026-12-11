@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove an exiting operator's shares from sharesHeld when its cap is set to 0",
+  "summary": "When `setOperatorStrategyCap()` drops a cap to 0 and queues the operator's allocation for an EigenLayer exit, it now calls `assetRegistry.decreaseSharesHeldForAsset(allocation)` and zeroes the allocation. `requestWithdrawal()` reads `availableShares` from that ledger, so the 500e18 already leaving through the exit can no longer be promised to a user as well.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-02-rio-network-core-protocol-judging/issues/10",
+    "note": "The report recommends updating the shares held / withdrawal queue when the operator registry admin removes an operator's EigenLayer shares (cap to 0 or operator removal). Rio's fix PR for the linked duplicates (rio-org/rio-sherlock-audit#14, private; lead Watson: 'Sets allocation to 0') only zeroes the operator's allocation after queueing the exit; that line is in the patch too, as in Rio's public rio-monorepo OperatorRegistryV1Admin.setOperatorStrategyCap. Zeroing the allocation alone does not stop this PoC's double commitment, and in the #361 fix review the lead Watson recorded that not removing operator-exit shares from the available shares was 'considered acceptable for now'. The sharesHeld decrease is therefore our implementation of the report's recommendation. In the full protocol the deposit pool decreases sharesHeld when an exit completes; with this change that later decrease would have to be skipped for operator-exit withdrawals. The reduced model has no completion step."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol",
+      "patched": "patch/src/test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol"
+    }
+  ],
+  "test": "test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sharesHeld should remain inflated (the bug)",
+    "label": "Reverts with 'sharesHeld should remain inflated (the bug)': sharesHeld drops to 0 with the exit, so the 500e18 can no longer be promised to a user too"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 143,
+    "title": "Fix: the exiting allocation leaves sharesHeld",
+    "text": "Right after queueing the operator's 500e18 for an EigenLayer exit, setOperatorStrategyCap() calls assetRegistry.decreaseSharesHeldForAsset(500e18). sharesHeld goes from 500e18 to 0, so requestWithdrawal() no longer sees those shares as available."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "Same run: the admin zeroes the operator's strategy cap",
+      "text": "The operator holds a 500e18 allocation and sharesHeld is 500e18. The admin sets its cap to 0, as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 142,
+      "title": "The full 500e18 is queued for an EigenLayer exit (unchanged)",
+      "text": "The operator's delegator queues the whole allocation with the delegation manager, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 143,
+      "title": "Fix: the exiting shares leave sharesHeld",
+      "text": "assetRegistry.decreaseSharesHeldForAsset(500e18) runs in the same call: sharesHeld goes from 500e18 to 0."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 144,
+      "title": "The operator's allocation is zeroed",
+      "text": "The operator no longer holds the shares it is exiting, so its allocation goes to 0 (the part Rio shipped)."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The inflated ledger never appears",
+      "text": "The run requires sharesHeld to still read 500e18 after the exit. It reads 0, so the require reverts with 'sharesHeld should remain inflated (the bug)' and the whole run is rolled back. Replayed by hand (see the forge test), the user's requestWithdrawal(500e18) reverts with INSUFFICIENT_SHARES_FOR_WITHDRAWAL."
+    }
+  ]
+}

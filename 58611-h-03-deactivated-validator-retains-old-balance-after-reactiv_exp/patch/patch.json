@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Zero the validator's stored balance when it is deactivated",
+  "summary": "`deactivateValidator` now sets `validatorData.balance = 0` right after it hands that balance to the rebalance withdrawal request. A reactivated validator starts from 0, so the oracle's `totalBalance - oldBalance + balance` can no longer subtract a stale 100e18 from a 40e18 total and underflow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Kinetiq-security-review_2025-02-26.md",
+    "note": "Pashov Audit Group H-03 recommends zeroing the validator's balance on deactivation and subtracting it from totalBalance when the rebalance request is created. The fix-review commit (kinetiq-research/lst 48cfade) is not public; the later Code4rena codebase (code-423n4/2025-04-kinetiq) dropped both the deactivation-time rebalance request and the totalBalance running sum, a larger refactor not adopted here. In this reproduction the totalBalance reduction already happens when the withdrawal settles (settleRebalanceWithdrawal subtracts the pending amount), so the patch applies the zeroing half of the recommendation; subtracting at deactivation as well would count the withdrawal twice. With the patch, totalBalance always equals the stored validator balances plus pending withdrawals."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58611-h-03-deactivated-validator-retains-old-balance-after-reactiv.sol",
+      "patched": "patch/src/test/58611-h-03-deactivated-validator-retains-old-balance-after-reactiv.sol"
+    }
+  ],
+  "test": "test/58611-h-03-deactivated-validator-retains-old-balance-after-reactiv_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "balance should be stale after deactivation",
+    "label": "Reverts with balance should be stale after deactivation: valA's stored balance is 0 after deactivation, so there is no stale 100e18 to underflow the oracle update; the sink holds 0 HYPE"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 197,
+    "title": "Fix: deactivation zeroes the stored balance",
+    "text": "deactivateValidator first records a 100e18 rebalance withdrawal for valA, then sets validatorData.balance = 0. The withdrawal request now carries the stake, so the validator record no longer keeps a stale 100e18 that a later oracle update would subtract from totalBalance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 300,
+      "title": "Same run: two validators are staked",
+      "text": "run() starts as before: valA is staked with 100e18 and valB with 200e18, so totalBalance is 300e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 305,
+      "title": "valA is deactivated",
+      "text": "The run deactivates valA, exactly as in the vulnerable replay."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 191,
+      "title": "The withdrawal request is created (unchanged)",
+      "text": "deactivateValidator records a rebalance withdrawal for valA's 100e18, as before. totalBalance stays 300e18 until that withdrawal settles."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 197,
+      "title": "Fix: the stored balance is zeroed",
+      "text": "validatorData.balance = 0. The 100e18 now lives only in the pending withdrawal, so nothing stale is left for the oracle to subtract after a reactivation."
+    },
+    {
+      "contract": "exploit",
+      "line": 306,
+      "title": "The stale balance never appears",
+      "text": "The run requires valA to still report its old 100e18. It reads 0, so the require reverts with balance should be stale after deactivation and the whole run is rolled back: no underflow, nothing marked at the sink."
+    }
+  ]
+}

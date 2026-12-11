@@ -87,6 +87,73 @@ sequenceDiagram
 
 Any account can erase any user's unclaimed rewards. Tokens corresponding to wiped rewards cannot be recovered by users.
 
+## Fix
+
+**Make updateUserRewards internal and accrue rewards with +=.** Two changes in `ERC4626i.updateUserRewards`:
+the function becomes `internal`, so only the vault's own `claim` flow updates a user's rewards, and it
+adds the newly earned amount to `accumulated` instead of overwriting it. The storage layout and the rest
+of the interface are unchanged; the only removed entry point is the external `updateUserRewards`.
+
+```diff
+-    /// @notice PUBLIC — any account may call for any user. Overwrites accumulated.
+-    function updateUserRewards(uint256 campaignId, address user) public {
++    /// @notice INTERNAL — runs only inside the vault's own flows (claim). Adds to accumulated.
++    function updateUserRewards(uint256 campaignId, address user) internal { // FIX: no third-party pokes
+         UserData storage userData = userCampaign[campaignId][user];
+         require(userData.optedIn, "not opted in");
+         CampaignData storage _campaignData = campaigns[campaignId];
+         ...
+         // FIX: accumulate (+=) with proper index math; restrict to self / hooks only.
+-        // Two same-block calls: first sets rewards; second has elapsed=0 → accumulated=0.
+-        userData.accumulated = (balanceOf[user] * elapsed * _campaignData.rate) / WAD; // @> VULN: overwrites (not +=); permissionless
++        // Two same-block updates: the second has elapsed=0 and adds 0, so earned rewards stay.
++        userData.accumulated += (balanceOf[user] * elapsed * _campaignData.rate) / WAD; // FIX: accrues (+=) instead of overwriting
+         userData.lastUpdate = block.timestamp;
+     }
+```
+
+The patched copy of the `Exploit` changes only its type: it sends the same
+`updateUserRewards(campaignId, user)` calldata through a one-function interface
+(`IUpdateUserRewards`) declared at the end of the file.
+
+**Why it stops the exploit.** The attack needs a third party to run the reward update for the
+victim, so that the victim's own `claim` in the same block re-runs it with `elapsed = 0` and
+overwrites the earned rewards with 0. In the patched vault no external function matches the
+`updateUserRewards` selector, so the attacker's poke reverts with empty data and `run()` reverts with
+it: no reward state is written and the vault keeps the full 120,960,000-unit incentive. Even when an
+update does run twice in one block (anyone may still call `claim` for a user, which pays the user), the
+second update adds 0, so nothing earned is lost.
+
+**Provenance.** Cantina's report gives no code fix for this finding: Royco acknowledged it and
+rewrote `ERC4626i` entirely, shipping it as `WrappedVault`. In the rewrite the per-user update is the
+internal
+[`_updateUserRewards`](https://github.com/roycoprotocol/royco/blob/d55b71c27a7d3b290e7a8d66959f2c9fdb9e362b/src/WrappedVault.sol#L401-L419),
+run only from mint, burn, transfer and claim, and it accrues with `userRewards_.accumulated += ...`.
+The patch applies those two properties in place. The rewrite's reward-per-token index (Cantina's
+schematic in the separate finding "Reward distribution algorithm is flawed") fixes a different bug and
+is not part of this patch; in this reduced model the per-share rate still over-accrues for long
+elapsed times, which is why the functionality tests use hour-scale periods.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol](patch/src/test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol);
+[test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy_patch.sol](test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: non-zero rewards accrued by the poke, the victim's claim pays 0, the vault keeps all 120,960,000 units |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; nothing paid or erased; the victim then claims its 1,000 earned units in the same block |
+| `test_patched_claimPaysEarnedRewards` (functionality) | PASS: a claim after one hour pays 3,600,000 units, a claim an hour later pays another 3,600,000 |
+| `test_patched_sameBlockUpdatesKeepRewards` (functionality) | PASS: a stranger-triggered `claim` pays the user its hour of rewards; the user's same-block claim pays 0 more and the user keeps the full amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the attacker's `updateUserRewards`
+call, which now reverts.
+
 ## Sources
 
 - [AuditVault finding #46672](https://github.com/Auditware/AuditVault/blob/main/findings/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.md)

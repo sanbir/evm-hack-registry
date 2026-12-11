@@ -393,6 +393,77 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round the vTokens burned by redeemUnderlying up, not down.** In `redeemFresh()` the patch
+multiplies the truncated `redeemTokens` back by the exchange rate and, if the result is less than
+the underlying the caller asked for, burns one more vToken. Nothing else changes: no storage
+layout change, no interface change, and mint, borrow and the exchange-rate formula are untouched.
+
+```diff
+         (vars.mathErr, vars.redeemTokens) = divScalarByExpTruncate(redeemAmountIn, Exp({mantissa: vars.exchangeRateMantissa}));
+         if (vars.mathErr != MathError.NO_ERROR) {
+             return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+         }
+ 
++        /* Round redeemTokens up: never burn fewer vTokens than the underlying paid out is worth */
++        (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++        if (vars.mathErr != MathError.NO_ERROR) {
++            return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++        }
++        if (vars.redeemAmount < redeemAmountIn) vars.redeemTokens++; // round up
++
+         vars.redeemAmount = redeemAmountIn;
+```
+
+**Why it stops the exploit.** The donation still inflates the dLINK exchange rate to `5.75e39`,
+and the five borrows still go through: 11,500 LINK at a 40% collateral factor covers the ~$41.9K.
+Up to that point the attacker has only taken an over-collateralized loan. The theft was the last
+step, `redeemUnderlying(11,499.99… LINK)`, which burned `11,499.99e18 / 5.75e39 = 1` dLINK (truncated)
+and paid out the whole donation. With the fix, 1 dLINK is worth only 5,750 LINK, which is less than
+the amount asked, so the redeem costs both dLINK. Burning both would leave the borrows without
+collateral, so the comptroller rejects the redeem (error code 3, `COMPTROLLER_REJECTION`) and the
+11,500 LINK stay in dLINK. The attacker then cannot repay the 11,500 LINK it borrowed from Venus,
+`vLINK.repayBorrow` fails with `BEP20: transfer amount exceeds balance`, and the whole transaction
+reverts. No DualPools market loses anything. The empty-market rate inflation itself (Remediation
+items 1–2) is still possible, but it no longer pays: the inflated shares are fully backed by the
+attacker's own donation.
+
+**Provenance.** DualPools published no post-mortem, fix or fixed redeploy, and the Lunaray analysis
+gives no fix. DualPools is a Venus fork, and upstream Venus added this round-up to `_redeemFresh`
+in [isolated-pools commit aa96690](https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e)
+("Code4Rena Fixes", 2023-05-25). The patch ports that check into DualPools' `redeemFresh`
+(Solidity 0.5.16, `CarefulMath` style). One deviation: Venus skips the round-up when the truncated
+amount is 0 and then reverts on zero `redeemTokens`; this patch rounds that case up to 1 vToken
+instead, so a dust redeem can never burn 0 vTokens. This is root-cause point 4 above; the
+Remediation list above does not include it.
+
+**Verified with Foundry.** The patched source ([patch/src/VToken.sol](patch/src/VToken.sol)) is
+compiled with the implementation's exact on-chain compiler settings and etched over the dLINK
+implementation `0xfFFed596…` at the fork block
+([patch/runtime/](patch/runtime/0xfffed596edcc9c557f67222c9aff0fd1a27c5b66.hex)).
+[test/DualPools_patch.sol](test/DualPools_patch.sol) runs the PoC's attack (same calls, same
+amounts) against both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-DualPools_exp --match-path test/DualPools_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMarkets` (control, original code) | PASS: attacker keeps 50.0746 WBNB, 0.1716 BTCB, 3.9921 ETH, 6,378.81 ADA and 904.57 BUSD; the 11,500 LINK came back for 1 of its 2 dLINK |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; all six markets' cash unchanged |
+| `test_patched_redeemOfDonationRejected` (DualPools steps only, no flash loans) | PASS: the borrow still works, the redeem returns error 3, no dLINK burned, the 11,500 LINK stay as collateral |
+| `test_patched_honestMintAndRedeem` (functionality) | PASS: at rate 1.000333e18 `redeemUnderlying(123.45… LINK)` pays exactly that and burns 123,415,691,587,047,192,187 dLINK (the original code burned one less); the rest of the position withdraws to 1,000.333 LINK |
+
+The PoC's own `testAttack` also still passes (`_shared/run_poc.sh 2024-02-DualPools_exp -vv` runs all 5 tests: 5 passed).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the round-up line in `redeemFresh()`,
+where the redeem's cost goes from 1 to 2 dLINK.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

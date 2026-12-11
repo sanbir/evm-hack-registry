@@ -1,0 +1,21 @@
+--- a/contracts/providers/CompoundProvider.sol
++++ b/contracts/providers/CompoundProvider.sol
+@@ -107,14 +107,10 @@
+       external override
+       onlyControllerOrDao
+     {
+-      // remove allowance on old controller
+-      IERC20 rewardToken = IERC20(IComptroller(ICToken(cToken).comptroller()).getCompAddress());
+-      rewardToken.safeApprove(controller, 0);
+-
+-      controller = newController_;
+-
+-      // give allowance to new controler
+-      updateAllowances();
++      // The controller can pull any standing uToken approval (_takeUnderlying) and names
++      // the fees recipient (transferFees), so it is fixed for good: no DAO vote can
++      // repoint this pool, and the users' approvals to it, at another contract.
++      revert("PPC: controller is immutable");
+     }
+ 
+     function updateAllowances()

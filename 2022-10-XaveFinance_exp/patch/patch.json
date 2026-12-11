@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to execute on an unbonded answer or without a real veto window",
+  "summary": "`executeProposalWithIndex()` drops the `minBond == 0 ||` shortcut, so an answer must carry a configured, non-zero bond, and it refuses to run while `questionCooldown` is under one day, the window in which the Safe (the arbitrator and executor) can still mark a bad proposal invalid. A self-answered 1-wei `TRUE` that finalized one second ago no longer moves the Safe.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/xave-finance/post-mortem-safenap-dao-module-bug-505958e9c716",
+    "note": "Andrei Simion's analysis of the incident (https://gist.github.com/andreiashu/da5909a7230ff67a8c3b4018a9717276, linked from the PoC) attributes it to the module running with default values questionCooldown = 0 and minimumBond = 0, which let the attacker answer their own proposal and execute it before the multisig could react. Xave's post-mortem describes an operational response: the SafeSnap module was removed from the Safe and ownership of the affected contracts moved away from it; no fixed module was deployed. This patch is our code form of that cause: executeProposalWithIndex() requires a non-zero minimumBond and a questionCooldown of at least 1 day (a private constant; the deployment had 0). The 1-day floor is our choice. No storage, constructor, immutable or interface change; the setters are unchanged, so the Safe brings the module into service by calling setMinimumBond and setQuestionCooldown."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f",
+      "chainId": 1,
+      "contractName": "DaoModule",
+      "files": [
+        "contracts/DaoModule.sol"
+      ]
+    }
+  ],
+  "test": "test/XaveFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Bond on question not high enough",
+    "label": "Reverts with \"Bond on question not high enough\": nothing minted, the Safe keeps ownership of RNBW, LPOP and the PrimaryBridge"
+  },
+  "fix": {
+    "contract": "0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f",
+    "file": "contracts/DaoModule.sol",
+    "line": 263,
+    "title": "Fix: an unbonded answer no longer counts as approval",
+    "text": "The original check read `minBond == 0 || …`, so with minimumBond = 0 any bond passed, including the attacker's 1 wei. The patched check requires `minBond > 0`. The deployment never set a bond, so the module refuses to execute anything until the Safe configures one, and the mint of 100T RNBW reverts here before the module calls the Safe."
+  },
+  "story": [
+    {
+      "contract": "0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f",
+      "file": "contracts/DaoModule.sol",
+      "line": 250,
+      "title": "Same attack: execute the self-registered proposal",
+      "text": "The attacker contract calls executeProposalWithIndex for tx0 (mint 1e32 RNBW to the attacker), exactly as in the vulnerable run. The module rebuilds the question hash and finds the question id that the permissionless addProposal created."
+    },
+    {
+      "contract": "0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f",
+      "file": "contracts/DaoModule.sol",
+      "line": 261,
+      "title": "The self-answered TRUE still reads as approved",
+      "text": "Reality.eth still returns TRUE: the attacker answered their own question for 1 wei and the 1-second timeout has passed. The patch does not touch the oracle; it changes what the module accepts as a usable answer."
+    },
+    {
+      "contract": "0x8f9036732b9aa9b82d8f35e54b71faeb2f573e2f",
+      "file": "contracts/DaoModule.sol",
+      "line": 263,
+      "title": "Fix: no bond configured, no execution",
+      "text": "minimumBond is 0 on this deployment. The original `minBond == 0 ||` let that through; the patched `minBond > 0 &&` reverts with \"Bond on question not high enough\". execTransactionFromModule is never reached, so no RNBW is minted and the Safe stays the owner of RNBW, LPOP and the PrimaryBridge."
+    }
+  ]
+}

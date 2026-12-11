@@ -394,6 +394,67 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restore the constant-product (x*y=k) check in DemaxPair.swap().** `DemaxPair.swap()` gets one
+line after it has paid out and measured its new balances:
+`require(balance0 * balance1 >= reserve0 * reserve1, 'DEMAX PAIR : K')`. This is the check Uniswap
+V2's pair makes and BurgerSwap's fork left out. Nothing else changes: no storage layout change,
+no interface change, and `DemaxPlatform` (the router) is untouched.
+
+```diff
+         uint256 _amount0Out = amount0Out;
+         uint256 _amount1Out = amount1Out;
+         require(amount0In > 0 || amount1In > 0, 'DEMAX PAIR : INSUFFICIENT_INPUT_AMOUNT');
++        require(balance0.mul(balance1) >= uint256(_reserve0).mul(_reserve1), 'DEMAX PAIR : K'); // FIX: constant-product check
+         _update(balance0, balance1, _reserve0, _reserve1);
+         emit Swap(msg.sender, amount0In, amount1In, _amount0Out, _amount1Out, to);
+     }
+```
+
+**Why it stops the exploit.** The re-entrant `BURGER -> WBNB` swap inside `FAKE.transferFrom` is
+an ordinary, correctly priced swap, and it still goes through (pool 9,067 → ~4,607 WBNB). The
+damage comes next: the resumed cached hop sends 45,452 BURGER into the pool and asks for the
+~4,478 WBNB quoted before the re-entrancy. The unpatched pair pays it, because it checks only that
+*some* input arrived. Paying it would leave ~137,386 BURGER × ~128 WBNB, far below the reserves'
+product, so the patched pair reverts with `DEMAX PAIR : K`. The revert unwinds the whole
+flash-loan transaction: the pool keeps its 3,038.76 WBNB and the attacker gets nothing.
+
+**Provenance.** Post-incident analyses place the root cause in the pair. rekt.news
+([BurgerSwap - REKT](https://rekt.news/burgerswap-rekt/)) names the missing x*y=k check, and
+The Block quotes Uniswap's Hayden Adams saying a line had been removed from the Uniswap
+V2 code. BurgerSwap's response was operational: it paused swaps and announced a compensation plan.
+No fix commit or patched redeploy was found, so the code change is ours. It is the Uniswap V2 K line
+without the 0.3% fee adjustment, because `DemaxPlatform` quotes outputs with a fee-free
+`getAmountOut` and collects its swap fee separately through `swapFee()`. Honest swaps therefore
+always satisfy the check. The patch is etched over the victim BURGER/WBNB pair only; for the
+protocol it belongs in the factory's pair code. The Root cause section above says each pair's
+`swap()` enforces `x·y ≥ k`. The verified `DemaxPair` source has no such check, and that missing
+check is why the stale hop could drain the pool. The re-entrancy guard in Remediation item 1 would
+also stop this PoC, but it would leave the pair paying out whatever the platform asks.
+
+**Verified with Foundry.** The patched source ([patch/src/DemaxPair.sol](patch/src/DemaxPair.sol))
+is compiled with the on-chain pair's exact compiler settings (solc 0.6.6, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and etched over the pair at the fork block
+([patch/runtime/](patch/runtime/0x7ac55ac530f2c29659573bde0700c6758d69e677.hex)).
+[test/BurgerSwap_patch.sol](test/BurgerSwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-05-BurgerSwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: pool WBNB 3,038.76 → 622.44; attacker keeps 2,398.13 WBNB + 110,564.05 BURGER |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DEMAX PAIR : K`; pool keeps 3,038.76 WBNB, reserves unchanged, attacker 0 WBNB |
+| `test_patched_honestSwapsStillWork` (pool still works) | PASS: 10 WBNB → 455.83 BURGER → 9.94 WBNB, each leg pays the router's quote and k never falls |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" stops on the K check in the third swap, where
+the stale cached hop is refused.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

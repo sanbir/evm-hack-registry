@@ -511,6 +511,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Require the payload's delegate to be the caller.** `_processPayload()` now requires the
+`delegate` decoded from the payload to equal `_getDelegate()`, the subject the same-chain path
+already checks (`msg.sender`, or the delegate whose signed batch the `DelegateBundler` is
+running). This is remediation item 1 above. Nothing else changes: no storage, immutable,
+constructor or interface change; the only addition is the custom error `InvalidDelegate`.
+
+```diff
+         require(module == address(this), InvalidModuleAddress(module));
++        require(delegate == _getDelegate(), InvalidDelegate(delegate));
+ 
+         // Send all bridged tokens to the safe
+         bridgedToken.safeTransfer(safe, bridgedTokenAmount);
+@@
+         return _trySafeCall(safe, permit2, 0, permit2ApprovalData);
+     }
++
++    /// @notice Thrown when a payload names a delegate other than the caller (`_getDelegate()`).
++    error InvalidDelegate(address delegate);
+ }
+```
+
+**Why it stops the exploit.** The attack only works because the attack contract can name
+`0x352C6a9f…`, an address with wildcard permissions on the Safe, as the `delegate` in its
+payload. With the fix, `_getDelegate()` returns the attack contract, which is not the named
+delegate, so the first express call reverts with `InvalidDelegate(0x352C6a9f…)` before any
+`hasPermission` lookup or Safe call. The revert unwinds `attack()`: the Safe keeps its
+0.25361701 WBTC, 0.293599251 wTAO, 0.000000000000001215 WETH and 0.022100612795637319 ETH, and no
+`u` is bought. A caller can still use the express path, but only with its own permissions.
+
+**Provenance.** No fix commit, patched redeploy or official post-mortem from the module's
+deployer was found. Press and analysts attribute the module to New Market Trading, not to the
+Squid protocol, which said it neither built nor deployed it
+([The Block](https://www.theblock.co/post/402487/we-dont-know-who-deployed-this-squid-distances-itself-from-3-2-million-third-party-module-exploit));
+the Background section's "Squid/Axelar integration" should be read in that light.
+[rekt.news](https://rekt.news/newmarkettrading-rekt) reports no code change, only a bounty
+offer. [QuillAudits' analysis](https://quillaudits.com/blog/hack-analysis/new-market-trading-exploit)
+names the missing check as `require(msg.sender == delegate)`. The patch adds that check, written
+with the module's own `_getDelegate()` so a delegate acting through its signature-verified
+`DelegateBundler` batch keeps working, exactly as on the same-chain path. The code fix is ours.
+It does not change the caller-supplied `sourceAddress` check or the unauthenticated express entry
+(items 2 and 3 above); once the permission subject is bound to the caller, those only let a
+caller act with its own permissions.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/modules/SquidRouterModule.sol](patch/src/contracts/modules/SquidRouterModule.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live module at the fork block
+([patch/runtime/](patch/runtime/0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca.hex)).
+[test/SquidRouterModule_patch.sol](test/SquidRouterModule_patch.sol) runs the PoC's own
+`ExploitExecutor` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-SquidRouterModule_exp --match-path test/SquidRouterModule_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSafe` (control, original code) | PASS: Safe WBTC 0.25361701 → 0, wTAO, WETH and ETH → 0; Safe ends with 0.568933475584054988 `u` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `InvalidDelegate(0x352C6a9f…)`; Safe keeps 0.25361701 WBTC, 0.293599251 wTAO, 0.022100612795637319 ETH, no `u` |
+| `test_patched_delegateRunsOwnExpressActions` (express path) | PASS: the delegate itself sends a payload naming itself; 0.01 ETH is wrapped and a WETH→Permit2 approval is set on the Safe |
+| `test_patched_sameChainActionsStillWork` (same-chain path) | PASS: the delegate wraps 0.005 ETH via `executeSameChainActions` |
+
+The PoC's original `testExploit` currently fails in `setUp()` with `CreateCollision` (the
+snapshot already has code at the test contract's first CREATE address), with or without the
+patch; the patch test deploys `ExploitExecutor` with CREATE2 to avoid it.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" jumps to the new `require` in
+`_processPayload()`, where the first express call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project and runs **offline** against a

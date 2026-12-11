@@ -1,0 +1,72 @@
+--- a/test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol
++++ b/test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol
+@@ -86,7 +86,7 @@
+     }
+ 
+     struct Requests {
+-        mapping(address => Erc7540Request) byOperator;
++        mapping(address => Erc7540Request) byOwner; // FIX: requests are keyed by owner
+     }
+     Requests internal req;
+ 
+@@ -146,33 +146,33 @@
+         _nav = newSharePrice;
+     }
+ 
+-    /// @notice Faithful minimal double of the audited `requestRedeem`: it records
+-    ///         the request keyed by `operator` (the same mis-keying the finding
+-    ///         flags) and escrows the owner's shares.
++    /// @notice Minimal double of the fixed `requestRedeem`: keyed by owner, escrows the owner's shares.
+     function requestRedeem(uint256 shares, address operator, address owner) external nonReentrant {
++        if (operator != msg.sender || (owner != msg.sender && allowance[owner][operator] < shares))
++            revert Errors.Unauthorized(); // FIX: the caller is the operator; acting for another owner needs their allowance
+         if (shares == 0) revert Errors.AmountTooLow(0);
+         _transfer(owner, address(this), shares); // escrow owner's shares
+-        Erc7540Request storage request = req.byOperator[operator];
++        Erc7540Request storage request = req.byOwner[owner]; // FIX: record the request under the owner
+         request.shares = shares;
+         request.sharePrice = sharePrice();
+     }
+ 
+     // ─────────────────────────────────────────────────────────────────────────
+-    // VERBATIM audited `cancelRedeemRequest` (report embedded snippet). The
+-    // `req.byOperator[operator]` read is the @> vulnerable line; the missing
+-    // operator-allowance check compounds it.
++    // FIXED `cancelRedeemRequest` (Astrolab fix-review commit f34c311): the request
++    // is read from `req.byOwner[owner]`, the caller must be the operator, and an
++    // operator acting for another owner needs an allowance covering the shares.
+     // ─────────────────────────────────────────────────────────────────────────
+     function cancelRedeemRequest(
+         address operator,
+         address owner
+     ) external nonReentrant {
+ 
+-        if (owner != msg.sender && operator != msg.sender)
+-            revert Errors.Unauthorized();
+-
+-        Erc7540Request storage request = req.byOperator[operator]; // @> VULN: reads caller's own request (should be req.byOperator[owner]); no allowance check → burns victim's shares below
++        Erc7540Request storage request = req.byOwner[owner]; // FIX: the owner's own request, not the caller's
+         uint256 shares = request.shares;
+ 
++        if (operator != msg.sender || (owner != msg.sender && allowance[owner][operator] < shares))
++            revert Errors.Unauthorized(); // FIX: the caller is the operator; acting for another owner needs their allowance
++
+         if (shares == 0) revert Errors.AmountTooLow(0);
+ 
+         last.sharePrice = sharePrice();
+@@ -191,6 +191,15 @@
+         // consumed request so it cannot be re-cancelled.
+         request.shares = 0;
+     }
++
++    // FIX: the ERC20 share allowance read by the operator checks above (the real As4626
++    // is an ERC20 with `allowance`/`approve`). Appended last: the storage layout is unchanged.
++    mapping(address => mapping(address => uint256)) public allowance;
++
++    function approve(address spender, uint256 amount) external returns (bool) {
++        allowance[msg.sender][spender] = amount;
++        return true;
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

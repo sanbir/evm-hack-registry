@@ -1,0 +1,20 @@
+--- a/test/58153-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol
++++ b/test/58153-h-02-loss-of-claimable-rewards-upon-gauge-deactivation-pasho.sol
+@@ -165,7 +165,7 @@
+     function distribute(address _gauge) public {
+         _updateFor(_gauge); // should set claimable to 0 if killed
+         uint _claimable = claimable[_gauge];
+-        if (_claimable > 0) {
++        if (_claimable > 0 && isAlive[_gauge]) { // FIX: a killed gauge keeps its claimable but is not paid until revived
+             claimable[_gauge] = 0;
+             _safeTransfer(base, _gauge, _claimable);
+             emit DistributeReward(msg.sender, _gauge, _claimable);
+@@ -177,7 +177,7 @@
+         require(msg.sender == emergencyCouncil, "not emergency council");
+         require(isAlive[_gauge], "gauge already dead");
+         isAlive[_gauge] = false;
+-        claimable[_gauge] = 0; // @> VULN: accrued rewards permanently zeroed; unrecoverable even after reviveGauge (supplyIndex already advanced, so no re-accrual)
++        // FIX: claimable[_gauge] is no longer zeroed; the accrued rewards are paid out once reviveGauge re-enables the gauge
+         emit GaugeKilled(_gauge);
+     }
+ 

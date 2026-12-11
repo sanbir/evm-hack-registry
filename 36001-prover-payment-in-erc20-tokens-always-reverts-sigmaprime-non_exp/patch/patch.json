@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the ERC20 prover fee from the proposer, not from TaikoL1",
+  "summary": "`onProposedBlock` now calls `transferFrom(proposer, blk.assignedProver, proverFee)` instead of `transferFrom(msg.sender, …)`. The proposer holds the 100 FEE and approved the hook, so the pull succeeds, `proposeBlock` no longer reverts and the prover is paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15486",
+    "note": "Sigma Prime recommended replacing msg.sender with the proposer. Taiko's PR 15486 (merge commit a394abd) changed the ERC20 branch to safeTransferFrom(meta.coinbase, blk.assignedProver, proverFee); LibProposing sets meta.coinbase to the msg.sender of proposeBlock, i.e. the proposer. This synthetic passes the proposer to the hook as the `proposer` argument, so the patch uses that argument. The PR's other AssignmentHook changes (liveness-bond recipient, assignment hash fields, refund recipient) address other findings and are not part of this patch. Only the transferFrom source changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol",
+      "patched": "patch/src/test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol"
+    }
+  ],
+  "test": "test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payment should revert",
+    "label": "Reverts with payment should revert: proposeBlock succeeded and the prover was paid 100 FEE, so the run's check that the payment failed rolls everything back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 76,
+    "title": "Fix: the fee is pulled from the proposer",
+    "text": "transferFrom now names proposer as the source, not msg.sender (TaikoL1). The proposer holds the 100 FEE and approved the hook for 100, so the pull succeeds and proposeBlock completes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same run: 100 FEE minted to the proposer",
+      "text": "run() starts as before. The proposer gets 100 FEE and approves AssignmentHooks for 100. TaikoL1 holds no FEE."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "TaikoL1 proposes the block",
+      "text": "The same low-level call to proposeBlock with an ERC20 fee of 100 FEE and a tip of 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 125,
+      "title": "TaikoL1 calls onProposedBlock (unchanged)",
+      "text": "Inside the hook msg.sender is still TaikoL1. The patched hook no longer uses it as the token source."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "Fix: transferFrom pulls from the proposer",
+      "text": "The source argument is proposer. Its balance is 100 FEE and its allowance to the hook is 100 FEE, so both token checks pass."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 38,
+      "title": "The prover is credited 100 FEE",
+      "text": "The proposer's balance drops from 100 to 0 and the assigned prover's rises to 100 FEE. proposeBlock returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The prover was paid 100 FEE",
+      "text": "ok is true, so reverted is false, stuck is 0 and proverPaid is 100 FEE. The next check, require(reverted, \"payment should revert\"), fails and the whole run is rolled back: no fee is left stuck on the proposer."
+    }
+  ]
+}

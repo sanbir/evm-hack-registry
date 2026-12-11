@@ -1,0 +1,43 @@
+--- a/Bond.sol
++++ b/Bond.sol
+@@ -359,7 +359,7 @@
+ 
+ interface IUniswapV2Pair {
+     function token0() external pure returns (address);
+-
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+     function token1() external pure returns (address);
+ }
+ interface IDEXRouter {
+@@ -636,7 +636,7 @@
+         {
+             otherBep20Token = IUniswapV2Pair(_pair).token1();
+         }
+-        uint256 balanceOfotherBep20Token = IBEP20(otherBep20Token).balanceOf(_pair);
++        uint256 balanceOfotherBep20Token = _reserveOf(_pair, otherBep20Token); // FIX: synced reserve, not live balanceOf
+         uint256 totalLpTokenSupply = IBEP20(_pair).totalSupply();
+         return balanceOfotherBep20Token.mul(2).mul(lpAmount).div(totalLpTokenSupply);
+     }
+@@ -648,7 +648,7 @@
+             token0 = IUniswapV2Pair(_pair).token1();
+         }
+         uint256 totalLPToken = IBEP20(_pair).totalSupply();
+-        uint256 balanceOf1 = IBEP20(token0).balanceOf(_pair);
++        uint256 balanceOf1 = _reserveOf(_pair, token0); // FIX: synced reserve, not live balanceOf
+         return tokenAmount.mul(totalLPToken).div(2).div(balanceOf1);
+     }
+ 
+@@ -719,5 +719,13 @@
+     function withdrawEth(uint256 amount) public onlyOwner noReentrant{
+         require(amount <= address(this).balance, "Insufficient funds");
+         owner.transfer(amount);
++    }
++
++    // FIX: value LP from the pair's synced reserves. A token transferred straight into
++    // the pair raises balanceOf but not the reserves, and getAmountsIn/getAmountsOut
++    // price the conversion from the same reserves, so both legs now agree.
++    function _reserveOf(address _pair, address token) internal view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1, ) = IUniswapV2Pair(_pair).getReserves();
++        return token == IUniswapV2Pair(_pair).token0() ? reserve0 : reserve1;
+     }
+ }

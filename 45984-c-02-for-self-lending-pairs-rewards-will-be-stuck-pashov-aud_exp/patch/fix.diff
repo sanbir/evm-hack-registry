@@ -1,0 +1,28 @@
+--- a/test/45984-c-02-for-self-lending-pairs-rewards-will-be-stuck-pashov-aud.sol
++++ b/test/45984-c-02-for-self-lending-pairs-rewards-will-be-stuck-pashov-aud.sol
+@@ -119,13 +119,24 @@
+         }
+         if (address(token) != address(lpRewardsToken)) {
+             amountOut = _swap(token, swapOutput, amountIn);
+-            return amountOut; // @> VULN: self-lending path returns the underlying and never deposits it for fTokens
++            if (IS_PAIRED_LENDING_PAIR) {
++                amountOut = _depositIntoLendingPair(pairedLp, swapOutput, amountOut); // FIX: the underlying becomes fTokens
++            }
++            return amountOut;
+         }
+         amountOut = _swap(token, swapOutput, amountIn);
+         swapOutput.approve(address(pairedLp), amountOut);
+         amountOut = pairedLp.deposit(amountOut, address(this));
+     }
+ 
++    function _depositIntoLendingPair(LendingPair lendingPair, ERC20 pairAsset, uint256 depositAmt)
++        internal
++        returns (uint256 shares)
++    {
++        pairAsset.approve(address(lendingPair), depositAmt);
++        shares = lendingPair.deposit(depositAmt, address(this));
++    }
++
+     function _swapPairedToPod(uint256 fTokenAmount) external returns (uint256 podOut) {
+         require(msg.sender == address(this), "self");
+         ERC20 fToken = pairedLp.fToken();

@@ -1,0 +1,23 @@
+--- a/test/59251-reward-inflation-through-a-flash-loan-quantstamp-sperax-fa.sol
++++ b/test/59251-reward-inflation-through-a-flash-loan-quantstamp-sperax-fa.sol
+@@ -127,13 +127,13 @@
+     }
+ 
+     function withdraw(uint256 amount) external {
+-        if (sameBlockGuard) {
+-            // FIX: forbid withdrawing in the same block as the deposit.
+-            require(block.timestamp > depositTs[msg.sender], "same-block deposit+withdraw");
+-        }
+-        // Same-block withdraw is allowed and the reward `weight` is NOT
+-        // reconciled, so the inflated calibration snapshot persists.
+-        balanceOf[msg.sender] -= amount; // @> vulnerable: same-block withdraw, snapshot not reconciled
++        // FIX (Sperax e1359d8): no withdraw in the block of the last deposit, always
++        // (no longer behind the sameBlockGuard flag, which is now unused).
++        require(block.timestamp > depositTs[msg.sender], "same-block deposit+withdraw");
++        // A flash-loaned deposit cannot leave in its own block, so the loan cannot
++        // be repaid and the inflated `weight` snapshot is rolled back with it.
++        // Only a deposit made in an earlier block reaches this point.
++        balanceOf[msg.sender] -= amount;
+         farmToken.transfer(msg.sender, amount);
+     }
+ 

@@ -1,0 +1,12 @@
+--- a/test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol
++++ b/test/44982-h-02-lack-of-approval-before-depositing-dai-into-dsr-contrac.sol
+@@ -75,7 +75,8 @@
+     }
+ 
+     function deposit(uint256 _value) public returns (uint256) {
+-        sdai.deposit(_value, address(this)); // @> VULN: no DAI.approve(sDAI) before deposit, so the pull reverts
++        dai.approve(address(sdai), _value); // FIX: sDAI may now pull _value DAI from the strategy
++        sdai.deposit(_value, address(this));
+         return 100;
+     }
+ }

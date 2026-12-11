@@ -1,0 +1,38 @@
+--- a/test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol
++++ b/test/37160-anyone-can-upgrade-an-implementation-zokyo-none-curra-markdo.sol
+@@ -70,12 +70,12 @@
+         adminOfProxy = admin_;
+     }
+ 
+-    function upgrade(address proxy, address implementation) public payable {
++    function upgrade(address proxy, address implementation) internal {
+         upgradeAndCall(proxy, implementation, "");
+     }
+ 
+-    function upgradeAndCall(address proxy, address implementation, bytes memory data) public payable {
+-        // @> VULN: the proxy admin is not checked; anyone may replace the implementation
++    function upgradeAndCall(address proxy, address implementation, bytes memory data) internal {
++        // FIX: internal: only the caller's own access-checked code can replace the implementation
+         VaultProxy(payable(proxy)).upgradeTo(implementation);
+         if (data.length > 0) {
+             (bool ok,) = proxy.call(data);
+@@ -120,7 +120,7 @@
+     }
+ 
+     function run() external {
+-        factory.upgradeAndCall(address(proxy), address(evil), abi.encodeWithSelector(EvilLogic.drain.selector, address(this)));
++        IERC1967FactoryV1(address(factory)).upgradeAndCall(address(proxy), address(evil), abi.encodeWithSelector(EvilLogic.drain.selector, address(this)));
+         drained = token.balanceOf(address(this));
+         require(proxy.implementation() == address(evil), "impl");
+         require(drained == STOLEN, "drained");
+@@ -128,3 +128,10 @@
+         require(factory.adminOfProxy() != address(this), "not admin");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched ERC1967Factory no
++// longer exposes it.
++interface IERC1967FactoryV1 {
++    function upgradeAndCall(address proxy, address implementation, bytes memory data) external payable;
++}

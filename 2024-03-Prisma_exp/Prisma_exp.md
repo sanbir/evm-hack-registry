@@ -416,6 +416,72 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Accept the flash-loan callback only for loans the Zap itself started.** `onFlashLoan()` names its
+`initiator` argument and requires it to be the Zap. Nothing else changes: same storage, same
+interface, same `migrateTrove()`.
+
+```diff
+     function onFlashLoan(
++        address initiator,
+         address,
+-        address,
+         uint256 amount,
+         uint256 fee,
+         bytes calldata data
+     ) external returns (bytes32) {
+         require(msg.sender == address(debtToken), "!DebtToken");
++        require(initiator == address(this), "!Initiator");
+```
+
+**Why it stops the exploit.** `DebtToken.flashLoan()` passes its own caller to the callback as
+`initiator`. In the attack that caller is the attack contract, which calls
+`flashLoan(Zap, mkUSD, 1,442,100.64 mkUSD, data)` directly with the victim's address in `data`.
+The patched callback reverts with `!Initiator` before it decodes `data`, so
+`closeTrove(victim)` never runs: the victim's trove keeps all 1,745.08 wstETH of collateral and the
+attacker gets nothing (on the original code the trove drops to 463.18 wstETH and the attacker ends
+with 1,281.80 wstETH). `migrateTrove()` still works, because there the Zap calls `flashLoan()` itself
+and encodes `msg.sender` and that trove's own collateral. This check also removes the post-mortem's
+second cause, the collateral mismatch: an attacker can no longer supply `data`, so the re-deposited
+`coll` is always the amount `migrateTrove()` read from the caller's trove.
+
+**Provenance.** Prisma's post-mortem
+([hackmd.io/@PrismaRisk/PostMortem0328](https://hackmd.io/@PrismaRisk/PostMortem0328)) names two
+causes: anyone could call `flashLoan()` directly and act on other users' troves, and the callback let
+the new position's collateral differ from the old one. Prisma's response was operational: it paused
+the protocol and told users to revoke their zap approvals. We found no fixed `MigrateTroveZap` and no
+fix commit (`prisma-fi/prisma-contracts` and `prisma-fi/prisma-periphery` have no later zap change),
+so the code fix is ours. Item 5 of the Remediation above says Prisma redeployed the Zap with these
+checks; the post-mortem and the other sources we checked do not support that.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/zaps/MigrateTroveZap.sol](patch/src/contracts/zaps/MigrateTroveZap.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the live Zap at the fork block
+([patch/runtime/](patch/runtime/0xcc7218100da61441905e0c327749972e3cbee9ee.hex)).
+[test/Prisma_patch.sol](test/Prisma_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-Prisma_exp --match-path test/Prisma_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitStripsVictimCollateral` (control, original code) | PASS: victim collateral 1,745.08 → 463.18 wstETH; attacker ends with 1,281.80 wstETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!Initiator`; victim keeps 1,745.08 wstETH and its 1,442,100.56 mkUSD debt; attacker has 0 wstETH, nothing left in the Zap |
+| `test_patched_zapInitiatedMigrationStillWorks` (functionality) | PASS: a loan started by the Zap, encoded as `migrateTrove()` does, closes and reopens an honest 10 wstETH trove with the same collateral (debt 5,200.00 → 5,204.50 mkUSD for the fees); no wstETH sticks to the Zap |
+
+The fork state has only one wstETH TroveManager, so the functionality test replays the Zap's own
+`flashLoan()` call with `vm.prank` and the same TroveManager on both sides instead of calling
+`migrateTrove()`, which requires two.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Zap. "Go to the fix" jumps to the new `initiator` check, where the
+attack's first flash loan reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs against an Ethereum mainnet archive fork at the attack block:

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to merge a token that already claimed its flux this epoch",
+  "summary": "`reset()` now records the epoch of each token's flux claim and allows one claim per epoch (the real `Voter.reset()`'s `onlyNewEpoch` guard), and `merge()` reverts when `tokenId1` already claimed this epoch. Its value can no longer be moved into a token that has not claimed yet, so `reset(tokenId2)` cannot count it a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31198-sc-critical-votingescrowmerge-does-not-check-whether-the-_f...",
+    "note": "Finding 38179 is Immunefi report #31280 (Alchemix Boost, May 2024; MahdiKarimi), which has no recommendation. The duplicate report #31198 recommends adding `require((block.timestamp / DURATION) * DURATION > IVoter(voter).lastVoted(_from))` at the top of VotingEscrow.merge(). No Alchemix fix commit is public: alchemix-v2-dao's last push (2024-04-29) predates the Boost and its main branch still has the vulnerable merge(). The patch applies that check to the PoC's VotingEscrow. The PoC's reduced reset() has no epoch bookkeeping at all (the real Voter.reset() has onlyNewEpoch and writes lastVoted), so the patch adds that per-token record (1-based epoch numbers of 2 weeks, so the guard also works before the first full epoch) and the once-per-epoch check; without it the merge check would have nothing to read."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche.sol",
+      "patched": "patch/src/test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche.sol"
+    }
+  ],
+  "test": "test/38179-malicious-user-can-mint-unlimited-flux-tokens-immunefi-alche_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "token already reset this epoch",
+    "label": "Reverts at merge() with \"token already reset this epoch\": no 201 flux, the whole run rolls back"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 72,
+    "title": "Fix: merge() refuses a token that already claimed this epoch",
+    "text": "tokenId1 claimed its 100 flux in this epoch's reset(), so `lastResetEpoch[tokenId1]` equals `currentEpoch()` and the new require fails with \"token already reset this epoch\". Its value is never added to tokenId2, so there is nothing for a second reset() to count twice. The revert rolls back run() entirely, including the first claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Same attack: reset the large lock (value 100)",
+      "text": "run() creates the 100 and 1 locks and calls reset(tokenId1) exactly as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 85,
+      "title": "The claim is recorded for this epoch",
+      "text": "The first reset of tokenId1 this epoch passes the new once-per-epoch check. It writes `lastResetEpoch[tokenId1] = currentEpoch()` and credits the fair 100 flux."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The attacker tries to merge it into the small lock",
+      "text": "merge(tokenId1, tokenId2) would move the 100 of value whose flux was just claimed into tokenId2, which has not claimed yet."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 72,
+      "title": "Fix: the merge reverts",
+      "text": "tokenId1 already claimed in the current epoch, so merge() reverts with \"token already reset this epoch\". tokenId2 never reaches value 101, the second reset() never runs, and run() rolls back: no flux is minted at all instead of 201."
+    }
+  ]
+}

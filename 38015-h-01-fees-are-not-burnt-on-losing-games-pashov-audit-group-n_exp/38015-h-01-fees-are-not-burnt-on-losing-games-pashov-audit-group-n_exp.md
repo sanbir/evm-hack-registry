@@ -88,6 +88,65 @@ The burner does not receive the 80 USDT that should have bought and burned MONT.
 
 Transfer `burnAmount` to the burner before the winner check, and leave only the player payout inside the winner branch.
 
+## Fix
+
+**Send the burn fee to the burner before the winner check.** `transferPlayerRewards` now
+transfers `pendingBurn` to the burner on every settlement, ahead of `if (_isPlayerWinner)`,
+and the branch only pays the player. The transfer is moved, not duplicated; no state variable,
+signature or other line of the function changes. This is the fix Dumont shipped in its fixes
+review commit ([`Vault.sol` at 8bb7d87](https://github.com/matinkaboli/dumont-contract-v1/blob/8bb7d876d36267ab05604c0e3df71826573e83b9/src/Vault.sol#L165-L173)).
+
+```diff
+     function transferPlayerRewards(bool _isPlayerWinner, uint256 _totalAmount, address player) external {
+         pendingBurn = (1000e6 / 10) * 8 / 10; // S2 80 USDT, 80% of the 10% fee on a 1000 USDT bet
+         bet = 1000e6;
+-        if (_isPlayerWinner) { // @> VULN: the burner transfer is inside this branch, so a losing bet sends 0
+-            // FIX: usdt.transfer(address(burner), pendingBurn) before the winner check
++        usdt.transfer(address(burner), pendingBurn); // FIX: the burn fee is sent on every settlement, win or lose
++        if (_isPlayerWinner) {
+             winnerBranchTaken = true;
+             usdt.transfer(player, _totalAmount);
+-            usdt.transfer(address(burner), pendingBurn);
++            // FIX: the burner transfer moved out of this branch, above the winner check
+         }
+         mont.mint(player, 100 ether); // S4 MONT rewards are still paid on a loss
+     }
+```
+
+**Why it stops the exploit.** The losing settlement used to skip the only burner transfer. Now
+the 80 USDT leaves the vault before the winner check, so the burner holds 80 USDT, the vault
+920 USDT, and the losing player still gets no USDT and the same 100 MONT. The PoC's
+`run()` asserts the buggy state, so its `require(burnerBal == 0, "burner received nothing")`
+fails and the run reverts. A winning settlement pays the player and funds the burner once
+(80 USDT, not 160).
+
+**Provenance.** Pashov's H-01 recommendation is to move `usdt.safeTransfer(address(burner), burnAmount)`
+above the winner check. The report lists `8bb7d876` as the fixes review commit; its
+`dumontgg/dumont-contract-v1` link returns 404, but the same commit is public in the
+`matinkaboli/dumont-contract-v1` mirror, where `transferPlayerRewards` makes exactly that move
+(compared with the review commit `3165eff3`, which has the transfer inside the branch). The
+patch applies it to this PoC's simplified vault.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol](patch/src/test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol);
+[test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n_patch.sol](test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n_patch.sol)
+runs the same `Exploit` against it. The control is the PoC's own test.
+
+```bash
+cd 38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_losing_bet_pays_burner_zero_and_mints_mont` (control, original code) | PASS: burner 0 USDT, vault keeps 1000 USDT, 100 MONT minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `burner received nothing`; the same losing settlement then sends 80 USDT to the burner, vault 920 USDT, player 0 USDT and 100 MONT |
+| `test_patched_winningBetPaysPlayerAndBurnerOnce` (functionality) | PASS: winner gets 100 USDT, burner 80 USDT (once), vault 820 USDT, 100 MONT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the burner transfer that now runs
+before the winner check of the losing bet.
+
 ## How to reproduce
 
 ```bash

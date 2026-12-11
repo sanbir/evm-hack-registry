@@ -1,0 +1,14 @@
+--- a/test/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none.sol
++++ b/test/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none.sol
+@@ -181,8 +181,9 @@
+         if (remainingShares == 0) {
+             _delete(controller, requestId);
+         } else {
+-            _queue.requests[requestId].shares = remainingShares; // @> totalValue is NOT decremented here — it stays inflated after a partial fill
+-        } // @audit the totalValue is not updated here.
++            _queue.requests[requestId].totalValue -= shares.mulDiv(_queue.requests[requestId].sharePrice, _precision); // FIX: drop the filled value too
++            _queue.requests[requestId].shares = remainingShares;
++        }
+     }
+ 
+     function _delete(address controller, uint128 requestId) internal {

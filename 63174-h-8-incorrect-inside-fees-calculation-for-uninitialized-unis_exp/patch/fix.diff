@@ -1,0 +1,45 @@
+--- a/test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol
++++ b/test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol
+@@ -39,15 +39,27 @@
+ }
+ 
+ library PoolLib {
+-    /// @notice Source: Ammplify src/Pool.sol getInsideFees — no uninitialized guard.
++    /// @notice Source: Ammplify src/Pool.sol getInsideFees — uninitialized ticks handled (fix for issue 422).
+     function getInsideFees(
+         MockUniPool poolContract,
+         int24 lowerTick,
+         int24 upperTick
+     ) internal view returns (uint256 feeGrowthInside0X128, uint256 feeGrowthInside1X128) {
+-        (, , uint256 lowerFeeGrowthOutside0X128, uint256 lowerFeeGrowthOutside1X128) = _readTick(poolContract, lowerTick);
+-        (, , uint256 upperFeeGrowthOutside0X128, uint256 upperFeeGrowthOutside1X128) = _readTick(poolContract, upperTick);
++        (bool lowerInit, , uint256 lowerFeeGrowthOutside0X128, uint256 lowerFeeGrowthOutside1X128) = _readTick(poolContract, lowerTick);
++        (bool upperInit, , uint256 upperFeeGrowthOutside0X128, uint256 upperFeeGrowthOutside1X128) = _readTick(poolContract, upperTick);
+         int24 cur = poolContract.currentTick();
++        uint256 feeGrowthGlobal0X128 = poolContract.feeGrowthGlobal0X128();
++        uint256 feeGrowthGlobal1X128 = poolContract.feeGrowthGlobal1X128();
++        // FIX: an uninitialized tick reads as 0. Use the value Uniswap would give it on initialization:
++        // feeGrowthGlobal if the tick is at or below the current tick, else 0.
++        if (!lowerInit && cur >= lowerTick) {
++            lowerFeeGrowthOutside0X128 = feeGrowthGlobal0X128;
++            lowerFeeGrowthOutside1X128 = feeGrowthGlobal1X128;
++        }
++        if (!upperInit && cur >= upperTick) {
++            upperFeeGrowthOutside0X128 = feeGrowthGlobal0X128;
++            upperFeeGrowthOutside1X128 = feeGrowthGlobal1X128;
++        }
+         if (cur < lowerTick) {
+             feeGrowthInside0X128 = lowerFeeGrowthOutside0X128 - upperFeeGrowthOutside0X128;
+             feeGrowthInside1X128 = lowerFeeGrowthOutside1X128 - upperFeeGrowthOutside1X128;
+@@ -55,10 +67,7 @@
+             feeGrowthInside0X128 = upperFeeGrowthOutside0X128 - lowerFeeGrowthOutside0X128;
+             feeGrowthInside1X128 = upperFeeGrowthOutside1X128 - lowerFeeGrowthOutside1X128;
+         } else {
+-            uint256 feeGrowthGlobal0X128 = poolContract.feeGrowthGlobal0X128();
+-            uint256 feeGrowthGlobal1X128 = poolContract.feeGrowthGlobal1X128();
+-            // FIX: if either tick uninitialized, return 0
+-            feeGrowthInside0X128 = feeGrowthGlobal0X128 - lowerFeeGrowthOutside0X128 - upperFeeGrowthOutside0X128; // @> VULN: uninitialized ticks return outside=0 → inside = feeGrowthGlobal (inflated)
++            feeGrowthInside0X128 = feeGrowthGlobal0X128 - lowerFeeGrowthOutside0X128 - upperFeeGrowthOutside0X128; // FIX: empty range → global - global - 0 = 0
+             feeGrowthInside1X128 = feeGrowthGlobal1X128 - lowerFeeGrowthOutside1X128 - upperFeeGrowthOutside1X128;
+         }
+     }

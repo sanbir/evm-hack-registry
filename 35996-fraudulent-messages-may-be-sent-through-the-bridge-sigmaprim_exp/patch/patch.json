@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Never let the bridge invoke the signal service",
+  "summary": "`processMessage` treats a message whose `to` is SignalService as a special address: it is consumed without calling `message.to`, as Taiko did in PR 15577. The bridge can no longer become `msg.sender` of `sendSignal`, so the forged withdrawal has no signal and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15577",
+    "note": "Sigma Prime recommended restricting message.to (and the invoked selector). Taiko resolved it in PR 15577: processMessage handles message.to == signalService (with 0, the bridge itself and an owner-set addressBanned list) as a special address that is marked done without being invoked. The patch applies the signal-service part of that check to this PoC's Bridge. The ban list is a separate admin feature and is left out; the model has no message status or value refund, so the special branch just returns."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol",
+      "patched": "patch/src/test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim.sol"
+    }
+  ],
+  "test": "test/35996-fraudulent-messages-may-be-sent-through-the-bridge-sigmaprim_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "signal",
+    "label": "Reverts with signal: no hash was stored under the bridge, so the forged withdrawal pays nothing and the bridge keeps its 100"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 63,
+    "title": "Fix: the signal service is not invoked",
+    "text": "The spoof message still targets SignalService with `sendSignal(hash)` as its data. The patched `processMessage` returns from the special-address branch without calling `message.to`, so `sendSignal` never runs with the bridge as `msg.sender` and `signaled[bridge][hash]` stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same attack: the bridge holds 100",
+      "text": "run() starts exactly as before and funds the bridge with the 100 the forged message will try to withdraw."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Hash the withdrawal message",
+      "text": "The caller builds a message that pays 100 to itself and hashes it, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Process a message aimed at the signal service",
+      "text": "`message.to` is SignalService and `message.data` is `sendSignal` of that hash, the same calldata as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "Fix: the bridge does not call SignalService",
+      "text": "SignalService is a special address. The message is consumed without invoking it, so no signal is stored under the bridge."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Process the withdrawal",
+      "text": "The caller submits the message that would pay 100 to itself."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "title": "The signal check fails",
+      "text": "`signaled[bridge][hash]` is false, so `processMessage` reverts with `signal`. The whole run() is rolled back: nothing is transferred and the caller gets 0."
+    }
+  ]
+}

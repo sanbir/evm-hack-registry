@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the redeemed bond count to USDC base units before paying",
+  "summary": "`redeem` now computes `usdcAmount = amount * 10**6`, checks the reserve against `usdcAmount` and transfers `usdcAmount`. One bond pays 1 USDC, so redeeming 100 ZENO pays 100 USDC and no face value is stranded in the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2025-02-raac/s/290",
+    "note": "victortheoracle's recommendation (CodeHawks 2025-02-raac, AuditVault 57151): uint256 usdcAmount = amount * (10 ** 6) and transfer usdcAmount. Its sample code still compares the reserve to amount; the patch compares it to usdcAmount, as the write-up's Remediation also says. No RAAC fix commit for this finding was found (searched the CodeHawks submissions and the contest repository). The edit stays on lines 85-88 of Zeno.redeem; layout and interface are unchanged, and ZenoFixed/AuctionFixed are left as they were."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol",
+      "patched": "patch/src/test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol"
+    }
+  ],
+  "test": "test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dust",
+    "label": "Reverts with dust: redeem(100) pays the full 100 USDC, so the run's check for a 100-base-unit payout fails and nothing is stranded in ZENO"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 85,
+    "title": "Fix: the bond count is scaled to USDC base units",
+    "text": "redeem computes usdcAmount = amount * 10**6. For 100 bonds that is 100,000,000 base units, 100 USDC: one USDC of face value per bond. The reserve check and the transfer both use usdcAmount."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same run: the holder buys 100 ZENO",
+      "text": "Price is 99.998959 USDC per bond, so 100 bonds cost 9,999.8959 USDC, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "ZENO is funded with the 100 USDC face reserve",
+      "text": "100 * 10^6 base units are minted to ZENO. Maturity is already reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The holder redeems all 100 bonds",
+      "text": "redeem(100) is called as before. _burn takes the 100 bonds first, unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "Fix: 100 bonds become 100,000,000 base units",
+      "text": "usdcAmount = amount * 10**6. The bond count is no longer used as a USDC amount."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "The reserve is checked against the real payout",
+      "text": "ZENO holds 100,000,000 base units, exactly usdcAmount, so the check passes. The vulnerable code compared the reserve to 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "safeTransfer pays 100 USDC",
+      "text": "The holder receives the full face value and the ZENO reserve drops to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The dust payout never happens",
+      "text": "returned is 100,000,000, not 100. require(returned == 100) reverts with dust and the run is rolled back: no USDC is stranded in ZENO."
+    }
+  ]
+}

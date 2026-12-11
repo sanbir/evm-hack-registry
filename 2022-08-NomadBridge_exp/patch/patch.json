@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never treat the zero root as an acceptable root",
+  "summary": "`acceptableRoot()` now returns false for `LEGACY_STATUS_NONE` (0x00…0), the value `messages[leaf]` holds for every message that was never proven, and `initialize()` no longer writes `confirmAt[0x00…0] = 1` for a zero committed root. An unproven message then fails `process()`'s `!proven` check even though `confirmAt[0x00…0]` is still 1 in storage.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/nomad-xyz/monorepo/commit/0e02cc1f09d16f809f5d2d8f05abbeea6d1af04e",
+    "note": "Nomad's own fix, monorepo PR #441 \"fix: zero root is not acceptableRoot\" (4 Sep 2022), applied verbatim to the verified Replica logic source: the zero-root guard in acceptableRoot() and the conditional pre-approval in initialize(). In this replay the Replica is already initialized with confirmAt[0x00…0] = 1, so the acceptableRoot() change is the part that blocks the attack; the initialize() change prevents the bad state on a fresh deployment."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+      "chainId": 1,
+      "contractName": "Replica",
+      "files": [
+        "packages/contracts-core/contracts/Replica.sol"
+      ]
+    }
+  ],
+  "test": "test/NomadBridge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!proven",
+    "label": "Reverts with !proven: the forged message is rejected and the BridgeRouter keeps its WBTC"
+  },
+  "fix": {
+    "contract": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+    "file": "packages/contracts-core/contracts/Replica.sol",
+    "line": 260,
+    "title": "Fix: the zero root is never acceptable",
+    "text": "The forged message was never proven, so `messages[hash]` is still 0x00…0 (`LEGACY_STATUS_NONE`). `acceptableRoot()` now returns false for that value before it ever looks at `confirmAt`, so the `confirmAt[0x00…0] = 1` left by the bad initialization no longer matters."
+  },
+  "story": [
+    {
+      "contract": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+      "file": "packages/contracts-core/contracts/Replica.sol",
+      "line": 184,
+      "title": "Same attack: a forged message is hashed",
+      "text": "The attacker submits the same copied withdrawal message with the recipient swapped to their own address. `process()` hashes it; `messages[hash]` has never been written, so it is still 0x00…0."
+    },
+    {
+      "contract": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+      "file": "packages/contracts-core/contracts/Replica.sol",
+      "line": 255,
+      "title": "process() asks whether the zero root is acceptable",
+      "text": "The `!proven` check calls `acceptableRoot(0x00…0)`. In storage `confirmAt[0x00…0]` is still 1 from the bad re-initialization; the patch does not touch state."
+    },
+    {
+      "contract": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+      "file": "packages/contracts-core/contracts/Replica.sol",
+      "line": 260,
+      "title": "Fix: the zero root is rejected",
+      "text": "0x00…0 equals `LEGACY_STATUS_NONE`, the \"never proven\" sentinel, so the new check returns false without reading `confirmAt`."
+    },
+    {
+      "contract": "0xb92336759618f55bd0f8313bd843604592e27bd8",
+      "file": "packages/contracts-core/contracts/Replica.sol",
+      "line": 185,
+      "occurrence": 3,
+      "title": "process() reverts with !proven",
+      "text": "The `require` fails and the call reverts before the message is marked processed and before `BridgeRouter.handle()` is called. No WBTC leaves the bridge."
+    }
+  ]
+}

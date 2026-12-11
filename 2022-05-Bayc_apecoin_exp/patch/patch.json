@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let externally owned accounts claim the airdrop",
+  "summary": "`claimTokens()` now starts with `require(msg.sender == tx.origin)`. A flash-loaned NFT can only be held inside the borrower contract's callback, so the claimer can no longer be a contract that owns BAYC for the length of one call; claims still pay out on the caller's BAYC, but only to an account that holds them across transactions.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://research.checkpoint.com/2022/airdrop-process-of-apecoin-cryptocurrency-found-vulnerable-led-to-theft-of-millions-of-dollars-in-nfts/",
+    "note": "Check Point, BlockSec (https://blocksec.com/blog/the-short-analysis-of-the-flashloan-attack-to-the-ape-air-drop) and CertiK all name the same cause: claimTokens() pays on the caller's spot BAYC ownership, with no snapshot and no minimum holding time, so ownership obtained for one transaction through a flash loan is paid in full. No fixed AirdropGrapesToken was deployed and no code fix was published; the claim window simply ran out. The code fix is ours. A real snapshot (Merkle proofs of ownership at a past block) needs off-chain data the contract does not have and a new claim interface; the in-contract change that removes the one-transaction ownership path is to refuse contract callers, because an ERC-3156 borrower can only use the borrowed NFTs from inside its own onFlashLoan callback. Limits: BAYC held in a contract wallet (e.g. a Safe) must be moved to an EOA to claim, and on chains with EIP-7702 (Ethereum since May 2025) a delegated EOA can be its own flash borrower, so there only a snapshot fixes the cause. One line added; no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x025c6da5bd0e6a5dd1350fda9e3b6a614b205a1f",
+      "chainId": 1,
+      "contractName": "AirdropGrapesToken",
+      "files": ["/contracts/AirdropGrapesToken.sol"]
+    }
+  ],
+  "test": "test/Bayc_apecoin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Claimer must be an EOA",
+    "label": "Reverts with \"Claimer must be an EOA\": no APE claimed, the airdrop keeps its 60,564 APE and the vault's BAYC never leave"
+  },
+  "fix": {
+    "contract": "0x025c6da5bd0e6a5dd1350fda9e3b6a614b205a1f",
+    "file": "/contracts/AirdropGrapesToken.sol",
+    "line": 104,
+    "title": "Fix: a contract caller cannot claim",
+    "text": "claimTokens() now checks msg.sender == tx.origin before it looks at any balance. The caller here is the attacker's contract, called back by the NFTX vault in the middle of a flash loan, while tx.origin is the attacker's EOA. The check fails and the claim reverts with \"Claimer must be an EOA\"; the revert unwinds the redeem and the flash loan, so no APE moves and the 5 BAYC never leave the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-borrow 5.2 BAYC shares",
+      "text": "The attacker max-approves the vault's share token and calls NFTXVault.flashLoan(self, vault, 5.2e18, \"\"), exactly as in the vulnerable run. The NFTX vault is not patched; it mints the shares and calls onFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Redeem the shares for 5 real BAYC",
+      "text": "Inside the callback redeem(5, []) burns 5e18 shares and sends 5 BAYC to the attacker contract. With the seeded #1060 it owns 6 BAYC, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The contract calls claimTokens()",
+      "text": "In the vulnerable run this call paid 6 × 10,094 = 60,564 APE for the 6 BAYC the contract held for this one call."
+    },
+    {
+      "contract": "0x025c6da5bd0e6a5dd1350fda9e3b6a614b205a1f",
+      "file": "/contracts/AirdropGrapesToken.sol",
+      "line": 104,
+      "title": "Fix: claimTokens() reverts for a contract caller",
+      "text": "msg.sender is the attacker's contract, tx.origin is the attacker's EOA, so the require fails with \"Claimer must be an EOA\" before any balance is counted. The revert unwinds the claim, the redeem and the flash loan: the attacker gets 0 APE, the airdrop keeps the 60,564 APE and the vault keeps its BAYC."
+    }
+  ]
+}

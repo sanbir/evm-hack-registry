@@ -1,0 +1,35 @@
+--- a/EthVaultImpl.sol
++++ b/EthVaultImpl.sol
+@@ -511,6 +511,7 @@
+             token = unwrappedWithdraw[token];
+         }
+ 
++        _checkWithdrawLimit(token, uints[0]);
+         _transferToken(token, toAddr, uints[0]);
+ 
+         if(isContract(toAddr) && data.length != 0){
+@@ -624,4 +625,24 @@
+ 
+     function () payable external{
+     }
++
++    // Withdrawal rate limit: per token, withdraw() may release at most WITHDRAW_LIMIT_BPS of the
++    // vault's balance (taken when the window opens) per WITHDRAW_LIMIT_WINDOW, whoever signed.
++    uint constant WITHDRAW_LIMIT_BPS = 1000; // 10%
++    uint constant WITHDRAW_LIMIT_WINDOW = 1 days;
++    mapping(address => uint) private withdrawWindowStart;
++    mapping(address => uint) private withdrawWindowBase;
++    mapping(address => uint) private withdrawnInWindow;
++
++    function _checkWithdrawLimit(address token, uint amount) private {
++        if(now >= withdrawWindowStart[token].add(WITHDRAW_LIMIT_WINDOW)){
++            withdrawWindowStart[token] = now;
++            withdrawWindowBase[token] = token == address(0) ? address(this).balance : IERC20(token).balanceOf(address(this));
++            withdrawnInWindow[token] = 0;
++        }
++
++        uint withdrawn = withdrawnInWindow[token].add(amount);
++        require(withdrawn <= withdrawWindowBase[token].mul(WITHDRAW_LIMIT_BPS).div(10000), "withdraw limit exceeded");
++        withdrawnInWindow[token] = withdrawn;
++    }
+ }

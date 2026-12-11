@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay withdrawals out with SafeERC20.safeTransfer",
+  "summary": "`withdraw` now sends the underlying with `SafeERC20.safeTransfer` instead of `IERC20.transfer`. `safeTransfer` makes a low-level call and accepts an empty return, so USDT's `transfer`, which returns nothing, no longer fails the bool decode and the 1000 USDT reach the withdrawer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Level-Money/contracts/pull/26",
+    "note": "Level fixed this line in PR 26 (\"Mitigation Review Fix\", merged 2024-10-31): IERC20(token).transfer(msg.sender, amount) became IERC20(token).safeTransfer(msg.sender, amount) in AaveV3YieldManager.withdraw. PR 25 had already moved the other raw transfers to SafeERC20. The real contract gets safeTransfer from OpenZeppelin's SafeERC20 via BaseYieldManager's `using SafeERC20 for IERC20`; the self-contained synthetic file has no imports, so the patch appends a minimal SafeERC20 with OpenZeppelin v5 semantics (empty return accepted, false return or a call to an address without code rejected) and a file-level `using` at the end of the file, keeping every earlier line number."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46585-usdt-cannot-be-withdrawn-from-aavev3yieldmanager-cantina-non.sol",
+      "patched": "patch/src/test/46585-usdt-cannot-be-withdrawn-from-aavev3yieldmanager-cantina-non.sol"
+    }
+  ],
+  "test": "test/46585-usdt-cannot-be-withdrawn-from-aavev3yieldmanager-cantina-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw should revert",
+    "label": "Reverts with withdraw should revert: the patched withdraw pays the 1000 USDT out, so the run's check that it stays locked fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 46,
+    "title": "Fix: the payout uses safeTransfer",
+    "text": "withdraw now calls IERC20(token).safeTransfer(msg.sender, amount), the change Level made in PR 26. safeTransfer does a low-level call and only decodes a bool when the token returns data, so USDT's empty return counts as success and the 1000 USDT move to the withdrawer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same run: the caller withdraws 1000 USDT",
+      "text": "run() makes the same low-level withdraw(USDT, 1000e6) call as before. The manager holds the 1000 USDT."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 44,
+      "title": "The manager's USDT balance is 1000",
+      "text": "balanceOf returns 1000000000, the 6-decimal amount to pay out. The lookups and the balance read are unchanged."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 45,
+      "title": "The balance check passes",
+      "text": "The manager has the tokens. The next line is the payout, which the fix changes."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 46,
+      "title": "Fix: the payout uses safeTransfer",
+      "text": "IERC20(token).safeTransfer replaces IERC20(token).transfer. It calls USDT's transfer without requiring a bool in the return data."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 94,
+      "title": "USDT's empty return is accepted",
+      "text": "returndata is empty and USDT has code, so safeTransfer does not revert. The 1000 USDT have moved to the caller and withdraw returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The withdraw succeeded, so the run reverts",
+      "text": "The low-level call returns ok = true. The next statement, require(!ok, \"withdraw should revert\"), fails (the compiler maps that check back to the call line), so the run reverts. Outside this run the same call pays the withdrawer 1000 USDT and leaves the manager empty.",
+      "occurrence": 7
+    }
+  ]
+}

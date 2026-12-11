@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the sibling that receives liquidity borrowed from the parent",
+  "summary": "When `_solveLiq` borrows from the parent it now flags the node (`sibDirty`), and `settleRouteRight` visits the flagged sibling: `_settleSibling` applies its `preBorrow` to `borrowed` and mints its pool liquidity. The sibling's 50e18 share of the borrow is minted, so pool liquidity matches node accounting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/6b536bc962853301279085fd46bf0b3975d0c406",
+    "note": "Ammplify's fix for Sherlock issue 424, merged as PR #44 (branch 424-BorrowSiblingLiq, merge commit 6b536bc in itos-finance/AmmplifyPublic; the change itself is in commit 65bdcef 'Add sibling dirty bit and PoolWalk by taking first then making'): when solveLiq borrows or repays it marks the node with setDirtyWithSib(), and the PoolWalker then visits that node's sibling, applies its preBorrow to borrowed and clears it (LiqWalkerLite.solveSibLiq) and updates its pool liquidity. The audit's suggested mitigation (a second settlement pass over a route that includes all siblings) is the same idea. The patch applies the protocol's pattern to this reduction: a sibDirty bool appended to LiqNode (the protocol turned dirty into a uint8 bit field), set where the borrow is booked, and one sibling visit in the settle route. The PR's other changes (taking on the way down and making on the way up, dust payments, compound fee tracking) are not part of this bug and are left out; the reduction has no repay branch, so only the borrow branch sets the flag."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63175-h-9-liquidity-borrowed-from-or-repaid-to-parent-nodes-is-not.sol",
+      "patched": "patch/src/test/63175-h-9-liquidity-borrowed-from-or-repaid-to-parent-nodes-is-not.sol"
+    }
+  ],
+  "test": "test/63175-h-9-liquidity-borrowed-from-or-repaid-to-parent-nodes-is-not_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sibling never minted in pool",
+    "label": "Reverts with sibling never minted in pool: the sibling's 50e18 borrowed liquidity is minted, so pool and accounting agree"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 132,
+    "title": "Fix: the sibling's preBorrow is applied on the settle walk",
+    "text": "settleRouteRight now calls _settleSibling after the right node. The right node borrowed from the parent, so its sibDirty flag is set: the sibling's 50e18 preBorrow moves into borrowed and _settleNode mints that liquidity for the left range, instead of leaving it booked but never minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same run: seed makers on right and parent",
+      "text": "run() starts as before: 300e18 maker liquidity on the right node, 100e18 on the parent, then a first settle mints both in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Taker take forces a parent borrow",
+      "text": "The right maker is cut to 50e18 and a taker takes 100e18, so the right node's net is -50e18 and _solveLiq borrows 50e18 from the parent."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 92,
+      "title": "The borrow flags the sibling for settlement",
+      "text": "Besides booking the borrow, _solveLiq sets node.sibDirty. The sibling still gets preBorrow += 50e18 as before; the flag tells the settle walk it has to visit it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 132,
+      "title": "Fix: the sibling's preBorrow is applied",
+      "text": "The second settleRouteRight reaches _settleSibling with sibDirty set: the left node's borrowed becomes 50e18 and its preBorrow is cleared."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 114,
+      "occurrence": 9,
+      "title": "50e18 is minted for the left range",
+      "text": "_settleNode on the sibling sees want = 50e18 and have = 0, so it mints 50e18 in the pool. Pool and node accounting now agree for the sibling."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "The mismatch never appears",
+      "text": "The run requires the sibling's pool liquidity to still be 0. It is 50e18, so the require reverts with sibling never minted in pool and the whole run is rolled back."
+    }
+  ]
+}

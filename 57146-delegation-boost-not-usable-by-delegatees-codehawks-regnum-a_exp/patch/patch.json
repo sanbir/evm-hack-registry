@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the delegation on the delegatee and count it in the delegatee's boost",
+  "summary": "`delegateBoost` now stores the record at `userBoosts[to][msg.sender]` and credits `delegatedIn[to]`, and `_calculateBoost` adds `delegatedIn[user]` to the user's own ve balance. A delegatee's pool boost now includes what was delegated to them instead of falling back to `MIN_BOOST`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.md",
+    "note": "No public RAAC fix was found: the contest repo Cyfrin/2025-02-raac is no longer public and no post-audit BoostController or fix commit turned up. The finding's details say the record should be keyed userBoosts[to][msg.sender]; its recommendation (add the pool to supportedPools) does not make updateUserBoost read the delegation, so on its own it would not fix the bug. The patch adopts the re-keying and also credits the delegated amount to the delegatee inside _calculateBoost, as the write-up's Remediation and the PoC's own BoostControllerFixed control do. Delegator-side deduction and expiry handling belong to separate findings and are not modelled here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol",
+      "patched": "patch/src/test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol"
+    }
+  ],
+  "test": "test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "delegation record",
+    "label": "Reverts with delegation record: the delegation is no longer stored under the delegator, so the run is rolled back before the 1000-token pot is paid out"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 62,
+    "title": "Fix: the delegated ve is credited to the delegatee",
+    "text": "delegateBoost now adds the 1,000,000 ve to delegatedIn[delegatee], and _calculateBoost adds delegatedIn[user] to the user's own ve. A settle would give the delegatee a boost of 1,000,000 instead of MIN_BOOST (10000). The record itself is keyed userBoosts[delegatee][delegator], so the exploit's check that it sits under the delegator now fails."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Same run: the delegator gets 1,000,000 ve",
+      "text": "run() starts as before. The delegatee has no ve of their own."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The other staker gets the same 1,000,000 ve",
+      "text": "With a working delegation, the delegatee and this staker have equal boost and should split the pot."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "The full balance is delegated for 7 days",
+      "text": "delegateBoost runs its checks as before: the delegator's 1,000,000 ve covers the amount."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "Fix: the record is keyed delegatee => delegator",
+      "text": "The duplicate check now reads userBoosts[delegatee][delegator]. It is empty, so the delegation goes ahead. Nothing is written to userBoosts[delegator][delegatee]."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "The delegatee is credited 1,000,000",
+      "text": "delegatedIn[delegatee] += amount. _calculateBoost adds this to the delegatee's own ve, so their pool boost would be 1,000,000, not MIN_BOOST."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "Amount, expiry and delegatedTo are stored on the delegatee's record",
+      "text": "The same three writes as before, into the delegatee-keyed slot."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The record is not under the delegator: revert",
+      "text": "The run reads userBoosts[delegator][delegatee] and requires the buggy record there. It is empty, so require fails with delegation record and the whole run is rolled back: no pot is minted and nobody is paid. Run the same steps on the patched controller (the patch test does) and each staker gets 500."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol
++++ b/test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol
+@@ -68,6 +68,8 @@
+     mapping(address => uint256) public balanceOf;
+     uint256 public totalSupply;
+ 
++    error NoClaimAvailable(address owner);
++
+     constructor(address _asset) {
+         asset = MockAsset(_asset);
+         owner = msg.sender;
+@@ -148,11 +150,11 @@
+     //  AsyncSynthVault.sol:L742-756 (Amphor asynchronous-vault) — THE BUG
+     // ============================================================
+     function _claimDeposit(address owner_, address receiver) internal returns (uint256 shares) {
+-        // FIX (per report): uint256 lastRequestId = lastDepositRequestId[owner_];
+-        //                    if (isCurrentEpoch(lastRequestId)) revert();
+-        shares = previewClaimDeposit(owner_); // @> VULN: no check that the request's epoch has settled
+-
+         uint256 lastRequestId = lastDepositRequestId[owner_];
++        if (lastRequestId == epochId) revert NoClaimAvailable(owner_); // FIX: the request's epoch must be settled
++
++        shares = previewClaimDeposit(owner_);
++
+         uint256 assetsOwed = epochs[lastRequestId].depositRequestBalance[owner_];
+         epochs[lastRequestId].depositRequestBalance[owner_] = 0; // request wiped regardless of `shares == 0`
+         balanceOf[receiver] += shares; // _update(claimableSilo, receiver, shares) simplified

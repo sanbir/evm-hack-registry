@@ -1,0 +1,48 @@
+--- a/test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol
++++ b/test/29688-h-1-vaults-can-be-bricked-by-selfdestructing-implementations.sol
+@@ -37,6 +37,27 @@
+     function votingAdaptor() external view returns (address);
+ }
+ 
++/// @notice FIX (rio-org/rio-vesting-escrow#6, src/utils/OnlyDelegateCall.sol):
++///         allows a function to run only through a DELEGATECALL from a proxy.
++abstract contract OnlyDelegateCall {
++    /// @notice Throws when called directly.
++    error CALL_NOT_DELEGATE_CALL();
++
++    /// @dev The address of the original contract that was deployed.
++    address private immutable _ORIGINAL;
++
++    /// @dev Sets the original contract address.
++    constructor() {
++        _ORIGINAL = address(this);
++    }
++
++    /// @notice Only allows delegate calls.
++    modifier onlyDelegateCall() {
++        if (address(this) == _ORIGINAL) revert CALL_NOT_DELEGATE_CALL();
++        _;
++    }
++}
++
+ /// @notice Reduced VestingEscrow implementation shared by every escrow
+ ///         clone. `factory()`/`recipient()` are read from the LAST
+ ///         IMMUTABLE_ARGS_LEN bytes of calldata (Solady Clone.sol-style
+@@ -44,7 +65,7 @@
+ ///         dynamic 2-byte length suffix — the exploited property, trusting a
+ ///         caller-controlled calldata tail as "immutable" data, is
+ ///         unmodified by this simplification).
+-contract VestingEscrowVuln {
++contract VestingEscrowVuln is OnlyDelegateCall { // FIX: inherits the delegatecall-only guard
+     uint256 constant IMMUTABLE_ARGS_LEN = 60; // factory(20) + unused(20) + recipient(20)
+ 
+     function _getImmutableArgsOffset() internal pure returns (uint256 offset) {
+@@ -93,7 +114,7 @@
+     ///         signature takes a `bytes calldata params` argument that the
+     ///         attack's own Bomb contract never uses — dropped here to avoid
+     ///         an unrelated ABI-encoding detail; every other line is faithful.
+-    function vote() external onlyRecipient whenVotingAdaptorIsSet returns (bytes memory result) {
++    function vote() external onlyRecipient onlyDelegateCall whenVotingAdaptorIsSet returns (bytes memory result) {
+         // @> VULN: delegatecall to an address resolved from `factory()` — an
+         // "immutable" arg actually read from a CALLER-CONTROLLED calldata
+         // tail whenever this implementation is called DIRECTLY (bypassing

@@ -166,6 +166,65 @@ already closed:
                  ...
 ```
 
+## Fix
+
+**Send a closed Short Record's disputed collateral to the TAPP's open Short Record.**
+`disputeRedemption()` checks each proposed Short Record's status before restoring it. If it was
+closed before the dispute, the collateral and debt are credited to the protocol's own TAPP Short
+Record, which is always open, instead of the dead one. Open Short Records are restored exactly as
+before. This is the fix DittoETH shipped
+([DisputeRedemptionFacet.sol#L86-L101](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/DisputeRedemptionFacet.sol#L86-L101)).
+The PoC has no market-creation step, so the patched contract opens the TAPP Short Record in its
+constructor, as `OwnerFacet.createMarket` does in DittoETH. Storage layout and interface are unchanged.
+
+```diff
+             ShortRecord storage currentSR = shortRecords[p.shorter][p.shortId];
++            if (currentSR.status == SR.Closed) currentSR = shortRecords[address(this)][TAPP_SHORT_ID];
+             currentSR.collateral += p.colRedeemed;
+             currentSR.ercDebt += p.ercDebtRedeemed;
+ ...
++    // FIX: the protocol's own (TAPP) Short Record, created open when the market is
++    // created (OwnerFacet.createMarket: createShortRecord(asset, address(this), SR.FullyFilled, ...)).
++    uint8 internal constant TAPP_SHORT_ID = 2; // C.SHORT_STARTING_ID
++
++    constructor() {
++        shortRecords[address(this)][TAPP_SHORT_ID] = ShortRecord(0, 0, SR.FullyFilled);
++    }
+```
+
+**Why it stops the exploit.** The loss happens when the dispute restores 5 ETH of collateral
+onto SR#3 after an ordinary exit has closed it. With the fix, the loop sees that SR#3 is `Closed`
+and credits the TAPP's Short Record instead. SR#3 keeps its stale 15 ETH field (it is not bumped
+to 20 ETH). The TAPP's Short Record, which is open, now holds 5 ETH of collateral and 2000 of
+debt. The global `dethCollateral` grows by exactly that amount. The PoC's `run()` requires SR#3
+to be re-credited, so on the patched code it reverts at that check.
+
+**Provenance.** The C4 report's only suggestion was to reopen the closed Short Record. The
+reporter warned that this could be abused to dodge liquidation. DittoETH did not reopen it: in
+the next audited codebase ([code-423n4/2024-07-dittoeth](https://github.com/code-423n4/2024-07-dittoeth),
+README: "Disputing a `Closed` SR (exited) gives everything to the TAPP"), a closed Short Record's
+proposed amounts are merged into the TAPP Short Record. The real `merge()` also books yield and
+fees, which this reduced PoC does not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol](patch/src/test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t.sol);
+[test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t_patch.sol](test/34176-h-06-closing-a-sr-during-a-wrong-redemption-proposal-leads-t_patch.sol)
+runs the same `Exploit` and the same propose → exit → dispute sequence against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_disputingAClosedShortRecordPermanentlyLocksCollateral` (control, original code) | PASS: closed SR#3 re-credited from 15 to 20 ETH, any later exit reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at its harm check; SR#3 stays at 15 ETH / 6000 debt; TAPP Short Record (open) holds 5 ETH / 2000 debt; `dethCollateral` grows by exactly 5 ETH |
+| `test_patched_disputeRestoresOpenShortRecords` (dispute still works) | PASS: in a slate of one closed and one open SR, the open SR gets back 30 ETH / 9000 debt and can still exit; only the closed SR's 5 ETH goes to the TAPP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the status check that sends the
+credit to the TAPP's Short Record.
+
 ## How to reproduce
 
 ```bash

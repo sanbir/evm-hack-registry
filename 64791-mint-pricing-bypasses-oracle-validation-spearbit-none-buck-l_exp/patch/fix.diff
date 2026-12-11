@@ -1,0 +1,29 @@
+--- a/test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol
++++ b/test/64791-mint-pricing-bypasses-oracle-validation-spearbit-none-buck-l.sol
+@@ -69,17 +69,24 @@
+     }
+ 
+     function _tryRedstone() internal view returns (uint256 price, uint256 updatedAt, bool fresh) {
+-        return (redstonePrice, block.timestamp, true); // @> VULN: first fresh oracle, no Pyth cross-check
++        return (redstonePrice, block.timestamp, true);
+     }
+ 
+     function _tryPyth() internal view returns (uint256 price, uint256 updatedAt, bool fresh) {
+         return (pythPrice, block.timestamp, true);
+     }
+ 
++    /// @dev FIX: two fresh feeds must agree within this tolerance before either is used.
++    uint256 internal constant MAX_DEVIATION_BPS = 200;
++
+     function _fetchPriceView() internal view returns (uint256 price, uint256 updatedAt) {
+         (uint256 redstonePx, uint256 redstoneTime, bool redstoneFresh) = _tryRedstone();
+-        if (redstoneFresh) return (redstonePx, redstoneTime);
+         (uint256 pythPx, uint256 pythTime, bool pythFresh) = _tryPyth();
++        if (redstoneFresh && pythFresh) {
++            (uint256 lo, uint256 hi) = redstonePx < pythPx ? (redstonePx, pythPx) : (pythPx, redstonePx);
++            require((hi - lo) * 10_000 <= hi * MAX_DEVIATION_BPS, "ORACLE_DIVERGENCE"); // FIX: cross-check Pyth
++        }
++        if (redstoneFresh) return (redstonePx, redstoneTime);
+         if (pythFresh) return (pythPx, pythTime);
+         return (lastGoodPrice, lastGoodPriceTime);
+     }

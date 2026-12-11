@@ -1,0 +1,17 @@
+--- a/test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol
++++ b/test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol
+@@ -41,12 +41,12 @@
+     }
+ 
+     function leafFor(bytes memory args) public pure returns (bytes32) {
+-        // @> VULN: the leaf is the args only, so two hooks with the same args share a proof
++        // FIX: execute() passes abi.encode(hook, args), so each leaf is bound to one hook
+         return keccak256(bytes.concat(keccak256(args)));
+     }
+ 
+     function execute(address hook, uint256 amount, bytes32[] calldata proof) external {
+-        bytes32 leaf = leafFor(abi.encode(amount));
++        bytes32 leaf = leafFor(abi.encode(hook, abi.encode(amount))); // FIX: hash the hook address into the leaf
+         bytes32 computed = leaf;
+         for (uint256 i = 0; i < proof.length; i++) {
+             bytes32 sibling = proof[i];

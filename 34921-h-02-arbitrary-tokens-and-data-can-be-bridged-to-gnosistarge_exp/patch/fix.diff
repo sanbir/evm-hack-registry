@@ -1,0 +1,26 @@
+--- a/test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol
++++ b/test/34921-h-02-arbitrary-tokens-and-data-can-be-bridged-to-gnosistarge.sol
+@@ -376,19 +376,11 @@
+         address processor = IBridge(l2MessageRelayer).messageSender();
+         _receiveMessage(msg.sender, processor, data);
+     }
+-
+-    /// @dev Processes the data received together with the token transfer from L1.
+-    function onTokenBridged(address, uint256, bytes calldata data) external {
+-        // Check for the message to come from the L2 token relayer
+-        if (msg.sender != l2TokenRelayer) {
+-            revert TargetRelayerOnly(msg.sender, l2TokenRelayer);
+-        }
+ 
+-        // @> VULN: the L1 sender is never checked. `l1DepositProcessor` is hardcoded
+-        // as the trusted source, so ANY token bridge routed here (by anyone) is
+-        // processed as authentic L1 staking data.
+-        _receiveMessage(l2MessageRelayer, l1DepositProcessor, data);
+-    }
++    // FIX: `onTokenBridged` is removed. The Omnibridge mediator does not forward the L1 sender,
++    // so data that arrives with a token transfer cannot be authenticated. OLAS now arrives via a
++    // plain `relayTokens()` (no callback) and staking data only via the AMB `receiveMessage` above,
++    // whose L1 sender `_receiveMessage` checks against `l1DepositProcessor`.
+ }
+ 
+ // ============================ STAND-INS =====================================

@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pin the swap router to the 0x Exchange Proxy instead of reading it from swapData",
+  "summary": "`_swap()` no longer decodes the call target from the caller's `swapData`: it decodes only `(allowanceTarget, data)` and always calls the fixed `swapRouter` (the 0x Exchange Proxy). Callers can no longer make V3Utils call USDC (or any other token) with its users' allowances.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/revert-finance/v3utils/blob/32835ed36d02eec0e7a5ee3a791844d9914c3216/src/V3Utils.sol",
+    "note": "Revert's redeployed V3Utils (first commit of revert-finance/v3utils, 22 Feb 2023, days after the attack) stores the router as `address immutable public swapRouter`, a constructor argument documented as the 0x swap router (\"0x Exchange Proxy\" in later versions), and `_swap()` decodes `swapData` as `(address allowanceTarget, bytes data)`. A patch etched over the deployed runtime cannot add an immutable or change the constructor, so the router is a `constant` holding the 0x Exchange Proxy address (0xDef1C0ded9bec7F1a1670819833240f027b25EfF). The two swapData comments are updated to the new format, as Revert did in a later commit. Nothing else changes: no storage, same external functions (plus the public `swapRouter()` getter the fixed contract also has)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x531110418d8591c92e9cbbfc722db8ffb604fafd",
+      "chainId": 1,
+      "contractName": "V3Utils",
+      "files": [
+        "src/V3Utils.sol"
+      ]
+    }
+  ],
+  "test": "test/RevertFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in V3Utils._swap(): the attacker's swapData no longer decodes and no router call is made; both victims keep their 19,805.58 USDC"
+  },
+  "fix": {
+    "contract": "0x531110418d8591c92e9cbbfc722db8ffb604fafd",
+    "line": 540,
+    "title": "Fix: swapData no longer chooses the call target",
+    "text": "_swap() now decodes swapData as (allowanceTarget, data) only; the call further down always goes to the constant swapRouter, the 0x Exchange Proxy. The attacker's swapData still has the old (router, allowanceTarget, data) layout, so its second word (the exploit's own address) is read as the offset of `data`, which is far out of range, and abi.decode reverts with no data. Even a re-encoded swapData would only send the transferFrom calldata to the 0x Exchange Proxy, never to USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: read the first victim's USDC",
+      "text": "run() reads victim 1's USDC balance and its allowance to V3Utils, exactly as in the vulnerable run, and picks the smaller one."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The same malicious swapData",
+      "text": "It encodes USDC.transferFrom(victim, exploit, amount) as `data` and packs (USDC, exploit, data) into swapData, hoping V3Utils will call USDC with it."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Call V3Utils.swap()",
+      "text": "swap() is still public. It pulls the fake 1-unit deposit from the attacker's stub token, which passes the fee-on-transfer check as before."
+    },
+    {
+      "contract": "0x531110418d8591c92e9cbbfc722db8ffb604fafd",
+      "line": 540,
+      "title": "Fix: the router is not taken from swapData",
+      "text": "The patched _swap() decodes only (allowanceTarget, data) and will call the fixed 0x Exchange Proxy. The attacker's three-field payload puts its own address where the offset of `data` should be, so abi.decode reverts. No call to USDC is ever made and the whole swap() reverts."
+    }
+  ]
+}

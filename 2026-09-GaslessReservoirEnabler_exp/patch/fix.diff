@@ -1,0 +1,25 @@
+--- a/contracts/normal_deployment/GaslessReservoirEnabler.sol
++++ b/contracts/normal_deployment/GaslessReservoirEnabler.sol
+@@ -114,6 +114,14 @@
+             revert UnsuccessfulExecution();
+         }
+ 
++        // A module call may only spend the allowance of the caller (or of the meta-transaction signer)
++        if (executionInfo.data.length >= 4 && bytes4(executionInfo.data[:4]) == IERC20.transferFrom.selector) {
++            (address from, , ) = abi.decode(executionInfo.data[4:], (address, address, uint256));
++            if (from != _msgSender()) {
++                revert UnauthorizedTransferFrom();
++            }
++        }
++
+         (bool success, ) = module.call{ value: executionInfo.value }(executionInfo.data);
+         if (!success) {
+             revert UnsuccessfulExecution();
+@@ -125,4 +133,7 @@
+     function _msgSender() internal view override returns (address sender) {
+         sender = EIP712MetaTransaction.msgSender();
+     }
++
++    /// @dev Thrown when a module call would pull tokens from an address other than `_msgSender()`.
++    error UnauthorizedTransferFrom();
+ }

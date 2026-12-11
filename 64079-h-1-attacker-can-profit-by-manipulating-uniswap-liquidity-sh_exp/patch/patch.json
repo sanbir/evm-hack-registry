@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value the vault's Uniswap liquidity at a 30-minute TWAP instead of slot0()",
+  "summary": "`dexBalances()` now prices the vault's LP at the pool's 30-minute time-weighted average price instead of the `slot0()` spot price. A swap made in the same transaction has been in effect for 0 seconds, so it does not move `totalAssets()` and the queued withdrawal is paid at the fair rate.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/40630a0d88fdd663803afb73dfb9437ae01707ed",
+    "note": "EaseDeFi fixed Sherlock H-1 in commit 40630a0 (linked from the judging issue): dexBalances() replaces dex.slot0() with OracleLibrary.consult(address(dex), 1800), a 30-minute TWAP, as the finding recommended. The commit also changes tranche handling and mint slippage; only the TWAP change belongs to this bug. As committed, the line passes consult()'s (tick, liquidity) tuple straight to OracleLibrary.getSqrtRatioAtTick, which the library does not define; the repository's main branch now reads (int24 meanTick, ) = OracleLibrary.consult(address(dex), 1800) and TickMath.getSqrtRatioAtTick(meanTick). The patch adopts that intent. The PoC's pool is a mock with no oracle, so the patched copy gives it the price accumulator a real Uniswap V3 pool has (observe()), recording one observation per price change; before the first observation it assumes the seed price, as for an established pool. dexBalances() values the vault's full-range liquidity k = x*y at the TWAP price p (x = sqrt(k/p), y = sqrt(k*p)), the reduced PositionValue.total(). Storage layout of the vault, interfaces and the Exploit/Attacker contracts are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64079-h-1-attacker-can-profit-by-manipulating-uniswap-liquidity-sh.sol",
+      "patched": "patch/src/test/64079-h-1-attacker-can-profit-by-manipulating-uniswap-liquidity-sh.sol"
+    }
+  ],
+  "test": "test/64079-h-1-attacker-can-profit-by-manipulating-uniswap-liquidity-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the withdrawal pays the fair 7000 wNXM, less than the 10000 wNXM the attacker swapped in, so run()'s payout bookkeeping underflows and nothing is withdrawn"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 178,
+    "title": "Fix: dexBalances reads the 30-minute TWAP, not slot0()",
+    "text": "dexBalances() now averages the pool's price over the last 1800 seconds via observe(). The attacker's swap changed the spot price in this very block, so it has been in effect for 0 seconds and the TWAP is still 1.0. The LP is valued at 1000 wNXM, as before the swap, instead of the 11000 wNXM now sitting in the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "Same attack: queue 10000 shares at the fair rate",
+      "text": "run() starts as before. The attacker locks 10000 of the 30000 shares for withdrawal while the pool is 1000 : 1000. Fair value: 10000 * 21000 / 30000 = 7000 wNXM."
+    },
+    {
+      "contract": "exploit",
+      "line": 292,
+      "title": "Same tx: swap 10000 wNXM in, then finalize",
+      "text": "The attacker swaps 10000 wNXM into the pool, moving its spot reserves to about 90.9 : 11000, and calls withdrawFinalize in the same transaction."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 178,
+      "title": "Fix: the LP is priced at the 30-minute TWAP",
+      "text": "dexBalances() asks the pool for its time-weighted price over the last 1800 seconds. The manipulated price has 0 seconds of weight, so the TWAP is still 1.0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 184,
+      "title": "The LP is worth 1000 wNXM, not 11000",
+      "text": "At price 1.0 the vault's liquidity holds sqrt(k * 1.0) of wNXM, about 1000. totalAssets() stays about 21000 instead of jumping to 31000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 222,
+      "title": "The withdrawal pays the fair rate",
+      "text": "convertToAssets pays 10000 * ~21000 / 30000, about 7000 wNXM, instead of the 10333 wNXM of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 299,
+      "title": "The attack loses money and the run reverts",
+      "text": "The attacker put 10000 wNXM into the pool and got 7000 back, so balAfter - balBefore underflows (Panic 0x11). The whole run is rolled back: the vault keeps its 20000 wNXM of free liquidity."
+    }
+  ]
+}

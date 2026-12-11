@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Shrink the aggregator's __gap so its struct ends at slot 600",
+  "summary": "`PriceAggregatorStorage.__gap` goes from 49 to 47 words, so the struct counts `bytes32[2] jobIds` as the two slots it really takes and ends at slot 600. `GLOBAL_OTC_SLOT` stays 601, and no aggregator gap index can reach the OTC balance or owner any more: `gap[48]` is out of bounds and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0x846ed80edc8395c8b105af58702dc559b6ddf2fb#code",
+    "note": "Pashov recommended either shrinking __gap by 2 (41 to 39 in the audited code) or moving GLOBAL_OTC_SLOT to 603. The gTrade repo and the fix-review commits are private; the verified source of the live Gains diamond facets on Arbitrum (e.g. GNSFeeTiers at 0x846e…f2fb) keeps GLOBAL_OTC_SLOT = 601 and sizes PriceAggregatorStorage to exactly 50 slots with jobIds as 2 slots, i.e. Gains took the shrink-the-gap option. The patch applies that option to this PoC's 49-word gap (49 to 47); the PoC's DiamondFixed control already models the other option (OTC at 603)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40194-h-01-storage-slot-collision-pashov-audit-group-none-gainsnet.sol",
+      "patched": "patch/src/test/40194-h-01-storage-slot-collision-pashov-audit-group-none-gainsnet.sol"
+    }
+  ],
+  "test": "test/40194-h-01-storage-slot-collision-pashov-audit-group-none-gainsnet_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x32)",
+    "label": "Reverts with an index panic: gap[48] is outside the 47-word gap, the depositor keeps the 1000 and the OTC owner"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 202,
+    "title": "Fix: the gap[48] write reverts",
+    "text": "Diamond.writeTail now indexes a 47-word __gap (slots 554 to 600). Index 48 fails the array bounds check with Panic(0x32) instead of storing to slot 602, the OTC owner. The compiler maps that check to the Diamond's contract line, so the step shows on this call. The revert unwinds the whole run, including the deposit, so the 1000 never leaves the depositor."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same attack: the user deposits 1000",
+      "text": "run() starts exactly as before. The deposit goes to OtcStorage at slot 601; the fix did not move it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "The diamond pulls the 1000",
+      "text": "The user approved the diamond. The tokens move in before the OTC balance is written."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "OTC balance becomes 1000",
+      "text": "Slot 601 holds 1000 and slot 602, the owner, is set to the user. The patch shortened the aggregator struct in front of it, so it now ends at slot 600."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Fix: gap[48] is out of bounds",
+      "text": "The caller writes its own address to gap[48], the word that was slot 602 in the vulnerable layout. The gap now ends at index 46, so the write reverts with Panic(0x32). The owner stays the depositor, the withdraw never runs, and the depositor keeps the 1000."
+    }
+  ]
+}

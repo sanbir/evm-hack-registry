@@ -337,6 +337,75 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Tax a transfer at most once: make the sell-tax branch an else-if.** In `_transfer()` the
+sell-tax `if` becomes `else if`, so a transfer is taxed either as a buy (sender is the pair) or
+as a sell (recipient is the pair), never both. This is remediation item 2 above and nothing
+more: one keyword, no storage layout change, no interface change, and the tax destinations in
+`ConfigBRA` are left as they are.
+
+```diff
+         if(sender==uniswapV2Pair&&!recipientAllow){
+             taxAmount = amount.div(10000).mul(BuyPer);
+             BuyTaxTo_ = ConfigBRA(BRA).BuyTaxTo();
+         }
+ 
+-        if(recipient==uniswapV2Pair&&!senderAllowSell){
++        else if(recipient==uniswapV2Pair&&!senderAllowSell){
+             taxAmount = amount.div(10000).mul(SellPer);
+             SellTaxTo_ = ConfigBRA(BRA).SellTaxTo();
+         }
+```
+
+**Why it stops the exploit.** On the original code a pair-to-pair transfer (`skim(pair)`) ran
+both branches: the sell branch overwrote `taxAmount`, so the tax was subtracted from
+`finalAmount` once but credited to `BuyTaxTo_` and `SellTaxTo_` (both the pair) twice, and
+the pair's BRA balance grew by 3% of the skimmed surplus on every call. With `else if`, a
+`skim(pair)` takes only the buy branch: one 3% tax is subtracted and the same 3% is credited
+back to the pair, so the balance does not move. The attacker's seed transfer still leaves a
+10,539.35 BRA surplus (the pair holds 19,130.49 BRA against a cached reserve of 8,591.14), but
+101 `skim(pair)` calls no longer grow it: the pair still holds 19,130.49 BRA instead of
+217,219.60. Selling that surplus returns 262,967.92 USDT and then 963.18 BNB, so the exploit
+holds 1,363.18 BNB against the 1,400 WBNB flash loan. Its own
+`assert(address(this).balance >= baseAmount)` fails with `Panic(0x01)`, the whole transaction
+reverts, and the pair keeps its 206,163.67 USDT.
+
+BRA sent to the pair outside a swap can still be skimmed once, as with any token, but the
+surplus no longer compounds.
+
+**Provenance.** BlockSec's analysis (linked at the end of this page and quoted in the PoC
+header) names the cause: `_transfer()` charges a double tax to the LP pair without `sync()`,
+and `skim()` collects the imbalance. No fix commit or fixed BRA redeploy was found, so the code
+change is ours: it removes the double credit. The PoC header's suggested mitigation, calling
+`sync()` inside `_transfer()`, is not used: `skim()` and `swap()` transfer tokens while the
+pair holds its reentrancy lock, so a `sync()` from inside the token's transfer would revert
+them.
+
+**Verified with Foundry.** The patched source ([patch/src/BRAToken.sol](patch/src/BRAToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.17, optimizer off) and
+etched over the live `BRAToken` at the fork block
+([patch/runtime/](patch/runtime/0x449fea37d339a11efe1b181e5d5462464bba3752.hex)).
+[test/BRA_patch.sol](test/BRA_patch.sol) runs the PoC's own `Exploit` contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-01-BRA_exp --match-path test/BRA_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimLoopDrainsPair` (control, original code) | PASS: attacker gains 675.724517850647356854 WBNB; pair USDT 206,163.67 → 18,945.21 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x01)`; attacker gets 0 WBNB; pair BRA, USDT, both reserves and BRA total supply unchanged |
+| `test_patched_selfSkimDoesNotMint` (root cause) | PASS: one `skim(pair)` mints 7.25 BRA into the pair on the original code, 10 `skim(pair)` mint 0 on the patched code |
+| `test_patched_buySellAndTransferStillWork` (token still works) | PASS: a 10 BNB buy is taxed 3% once (241.79 BRA received), a wallet transfer is untaxed, a sell pays out 1,552.54 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer()`. "Go to the fix" jumps to the first `skim(pair)`,
+where only the buy branch runs and the sell branch is skipped.
+
+---
+
 ## How to reproduce
 
 ```bash

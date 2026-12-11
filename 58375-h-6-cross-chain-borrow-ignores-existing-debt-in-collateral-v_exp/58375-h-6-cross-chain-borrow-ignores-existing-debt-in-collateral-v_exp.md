@@ -68,6 +68,57 @@ The destination pool's 700 USDT is lent to a user who had 200 of room left. Lend
 
 Send `collateral - borrowed` from the source, and keep the destination check against that remaining capacity.
 
+## Fix
+
+**Send the remaining borrowing capacity, not the raw collateral.** `borrowCrossChain` now keeps
+the `borrowed` return value of `getHypotheticalAccountLiquidityCollateral` and sends
+`collateral - borrowed` (floored at 0) to the destination. Nothing else changes: no state
+variable, signature or destination check is touched.
+
+```diff
+     function borrowCrossChain(uint256 _amount, address _borrowToken, uint32 _destEid) external {
+         require(_amount != 0, "Zero borrow amount");
+-        (, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, lToken, 0, 0); // @> VULN: only collateral is kept; the borrowed return value is discarded
++        (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, lToken, 0, 0); // FIX: keep the existing debt too
++        collateral = collateral > borrowed ? collateral - borrowed : 0; // FIX: send remaining capacity, not raw collateral
+         sentCollateral = collateral; // STORY: payload
+         _handleBorrowCrossChainRequest(collateral, _amount, msg.sender, _borrowToken, _destEid);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the destination seeing 800 of collateral while
+600 is already borrowed on the source. With the fix the payload is 800 - 600 = 200, so the
+destination check `require(collateral >= destBorrowed)` compares 200 with the new 700 borrow and
+reverts with `Insufficient collateral`. The whole `run()` unwinds: the borrower receives 0 USDT
+and no new debt is created. A borrow of up to 200 still goes through.
+
+**Provenance.** This implements the mitigation in
+[Sherlock issue 341](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/341):
+send the net available borrowing capacity instead of the raw collateral value. The issue thread
+says the protocol fixed it in `tenfinance/Lend-V2` commit `573e9dd`, but that repository is not
+public, so the shipped code could not be checked. The floor at 0 is ours: when existing debt
+already exceeds the collateral, the subtraction would otherwise revert with an arithmetic error
+instead of the destination's `Insufficient collateral` refusal.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v.sol](patch/src/test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v.sol);
+[test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v_patch.sol](test/58375-h-6-cross-chain-borrow-ignores-existing-debt-in-collateral-v_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_cross_chain_borrow_exceeds_capacity` (control, original code) | PASS: payload 800, 700 USDT borrowed, debt 1300 against 800, pool emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Insufficient collateral`; borrower gets 0, a funded pool keeps its 700 |
+| `test_patched_borrowWithinRemainingCapacity` (functionality) | PASS: a 200 borrow goes through with payload 200, total debt stays at 800; 200 + 1 wei is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the line that turns 800 of
+collateral into 200 of remaining capacity.
+
 ## How to reproduce
 
 ```bash

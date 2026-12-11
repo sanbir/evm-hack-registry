@@ -1,0 +1,19 @@
+--- a/test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol
++++ b/test/58017-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol
+@@ -107,14 +107,14 @@
+     }
+ 
+     /// @dev Finding body, reduced only by replacing ERC1967Proxy with `new CLGauge`.
+-    ///      FIX: require(msg.sender == voter, "Only voter can create gauge");
+     function createGauge(address _pool, address _internal_bribe, address _kitten, bool _isPool)
+         external
+         returns (address)
+     {
++        require(msg.sender == voter, "Only voter can create gauge"); // FIX: only the voter may create gauges
+         CLGauge newGauge = new CLGauge();
+         newGauge.initialize(_pool, _internal_bribe, _kitten, voter, voter, nfp, _isPool);
+-        CLPool(_pool).setGaugeAndPositionManager(address(newGauge), nfp); // @> VULN: anyone pins the pool's one-shot gauge
++        CLPool(_pool).setGaugeAndPositionManager(address(newGauge), nfp); // only the voter reaches this one-shot pin
+         gaugeFor[_pool] = address(newGauge);
+         isGauge[address(newGauge)] = true;
+         return address(newGauge);

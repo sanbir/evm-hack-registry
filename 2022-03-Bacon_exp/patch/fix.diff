@@ -1,0 +1,38 @@
+--- a/contracts/PoolCore/Pool4.sol
++++ b/contracts/PoolCore/Pool4.sol
+@@ -187,6 +187,22 @@ contract Pool4 is Initializable, ERC777Upgradeable, IERC721ReceiverUpgradeable {
+         }
+     }
+ 
++    /*
++    *   @dev Function getProportionalPoolTokens calculates how many new hc_pool tokens to mint when value is added to the pool based on proportional value
++    *   @param recepient The address of the wallet receiving the newly minted hc_pool tokens
++    *   @param amount The amount to be minted
++    */
++    function getProportionalPoolTokens(uint256 amount) private view returns (uint256) {
++        //check if this is first deposit
++        if (poolLent == 0) {
++            return amount;
++        } else {
++            //Calculate proportional to total value
++            uint256 new_hc_pool = amount.mul(super.totalSupply()).div(poolLent);
++            return new_hc_pool;
++        }
++    }
++
+     /**  
+     *   @dev Function lend moves assets on the (probably usdc) contract to our own balance
+     *   - Before calling: an approve(address _spender (proxy), uint256 _value (0xffff)) function call must be made on remote contract
+@@ -198,9 +214,11 @@ contract Pool4 is Initializable, ERC777Upgradeable, IERC721ReceiverUpgradeable {
+     ) public returns (uint256) {
+         //USDC on Ropsten only right now
+         IERC20Upgradeable(ERCAddress).transferFrom(msg.sender, address(this), amount);
+-        uint256 newTokensMinted = mintProportionalPoolTokens(msg.sender, amount);
++        uint256 newTokensMinted = getProportionalPoolTokens(amount);
+         poolLent = poolLent.add(amount);
+ 
++        super._mint(msg.sender, newTokensMinted, "", "");
++
+         return newTokensMinted;
+     }
+ 

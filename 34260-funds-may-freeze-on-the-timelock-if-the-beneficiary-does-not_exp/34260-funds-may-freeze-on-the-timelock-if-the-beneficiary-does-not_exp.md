@@ -71,6 +71,59 @@ The sink is owed 100 tokens and cannot receive them. They sit in `DefaultTimeLoc
 
 Allow any account to call `claim`, and still send the tokens to the stored beneficiary.
 
+## Fix
+
+**Let any account call claim; the tokens still go to the stored beneficiary.** `claim` loses its
+`require(msg.sender == a.beneficiary)` check. The open check, the `a.open = false` write and the
+transfer to `a.beneficiary` are unchanged, as are the storage layout and the interface. The two
+changed lines are replaced in place, so no other line moves.
+
+```diff
+     function claim(uint256 id) external {
+         Agreement storage a = agreements[id];
+         require(a.open, "closed");
+-        // @> VULN: a beneficiary contract with no way to call claim can never receive the tokens
+-        require(msg.sender == a.beneficiary, "beneficiary");
++        // FIX: any account may call claim. The tokens still go to the stored beneficiary,
++        // so a beneficiary contract that cannot call claim itself still receives them.
+         a.open = false;
+         token.transfer(a.beneficiary, a.amount);
+     }
+```
+
+**Why it stops the exploit.** The harm is that nobody can release an agreement whose beneficiary
+cannot send a transaction. With the fix, the exploit's call to `claim` (it is not the beneficiary)
+succeeds and transfers the 100 tokens to the sink. The caller cannot redirect them: the recipient
+is still the stored `a.beneficiary`. In the PoC run `claimReverted` is false and `frozen` is 0, so
+the run's `require(claimReverted, "claimed")` reverts and the run is rolled back. Replaying the
+same two calls without the PoC's assertions leaves the sink with 100 tokens and the timelock with 0.
+
+**Provenance.** MixBytes' recommendation: allow any account to invoke `claim`
+([report, finding 3](https://github.com/mixbytes/audits_public/blob/master/dForce/Lending%20v2/README.md#3-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not-implement-claim)).
+The report marks the finding fixed in dforce-network/LendingContracts commit `8ad82e8`, but that
+repository is not public (GitHub returns 404), so the shipped code could not be compared. The
+patch applies the recommendation to this PoC's `DefaultTimeLock`. The file's `claimFixed`
+control function is left as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol](patch/src/test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol);
+[test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not_patch.sol](test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attack` (control, original code) | PASS: third-party `claim` reverts; the timelock holds 100 tokens, the sink 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claimed`; the depositor keeps its 100, the timelock holds 0; the same `execute` + third-party `claim` pays the sink 100 tokens |
+| `test_patched_claimPaysStoredBeneficiaryOnce` (functionality) | PASS: a stranger's `claim` pays the sink 100 and the stranger 0; a second `claim` reverts with `closed`; an EOA beneficiary still claims its own 200 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed timelock. "Go to the fix" stops on the transfer to the beneficiary
+that now runs for a caller who is not the beneficiary.
+
 ## How to reproduce
 
 ```bash

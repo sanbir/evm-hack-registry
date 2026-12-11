@@ -1,0 +1,33 @@
+--- a/test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol
++++ b/test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol
+@@ -89,19 +89,27 @@
+ ///         with no cap on how many times this chain can be invoked.
+ contract Voter {
+     FluxToken public flux;
++    uint256 internal constant DURATION = 2 weeks; // FIX: epoch length, as in the real Voter
++    mapping(uint256 => uint256) public lastVoted; // FIX: when the token last voted or was poked
+ 
+     constructor(FluxToken _flux) {
+         flux = _flux;
+     }
+ 
+-    function poke(uint256 _tokenId) public {
++    // FIX: the real Voter's once-per-epoch guard, already on vote() and reset()
++    modifier onlyNewEpoch(uint256 _tokenId) {
++        require((block.timestamp / DURATION) * DURATION > lastVoted[_tokenId], "TOKEN_ALREADY_VOTED_THIS_EPOCH");
++        _;
++    }
++
++    function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) {
+         _vote(_tokenId);
+     }
+ 
+-    // @> VULN: _vote unconditionally triggers accrual on every call — there is
+-    //          no per-epoch (or any) cap anywhere in this chain.
++    // FIX: _vote records the vote time, as the real Voter's _vote does
+     function _vote(uint256 _tokenId) internal {
+         flux.accrueFlux(_tokenId);
++        lastVoted[_tokenId] = block.timestamp;
+     }
+ }
+ 

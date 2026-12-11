@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only an Odos payload built for the caller's own position",
+  "summary": "`execute` now requires the payload's input amount to equal the caller's own `positionAmountToSwap` before recording the swap. A payload built for another withdrawal (here one swapping 999 wei instead of the position's 0.05 ether) is rejected, so the attacker can no longer swap only part of the remaining collateral.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/345",
+    "note": "The Sherlock finding recommends that `odosAssembledData` and its signature be valid only for one borrower's specific borrowing index. The sponsor confirmed it and Sherlock lists the fix as Autonomint/Blockchain PR #15, but that repository is private (GitHub returns 404), so the shipped diff could not be checked. The reduced model has no backend signature, only the payload's input amount and the caller, so the binding is modelled as: the payload must be the one built for the caller's position, i.e. its amount must equal that position's amount to swap. The constructor gives the deployer (the exploit, playing the borrower Alice) a position with 0.05 ether to swap, the figure from the finding's example."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45457-autonomint-odos-data.sol",
+      "patched": "patch/src/test/45457-autonomint-odos-data.sol"
+    }
+  ],
+  "test": "test/45457-autonomint-odos-data_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "execute: payload not built for this position",
+    "label": "Reverts with \"execute: payload not built for this position\": the 999-wei payload is refused and no partial swap is recorded"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: execute() refuses a payload built for another position",
+    "text": "The exploit calls `bug.execute(999)` with a payload for 999 wei, but its own position has 0.05 ether of collateral to swap. The patched `execute` checks `assembledAmount == positionAmountToSwap[msg.sender]`, so the call reverts with \"execute: payload not built for this position\" and `output` stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: withdraw with someone else's Odos payload",
+      "text": "`attack()` starts as before. The exploit is the borrower; its position has 0.05 ether of remaining collateral to swap, but it submits a payload that swaps only 999 wei."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Fix: the foreign payload is rejected",
+      "text": "`bug.execute(999)` now hits the position check: 999 is not the 0.05 ether this position must swap, so `execute` reverts with \"execute: payload not built for this position\". The whole `attack()` is rolled back: no partial swap is recorded and no collateral is left stranded."
+    }
+  ]
+}

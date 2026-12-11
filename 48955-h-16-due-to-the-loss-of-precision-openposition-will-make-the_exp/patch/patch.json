@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round the desired position size up in _borrowLimit",
+  "summary": "`_borrowLimit` now computes `desiredAmount` with a ceiling division instead of the flooring `wmul`. A leverage just above 1x can no longer collapse `desiredAmount` to `initMargin`, so `lastBorrow` is a small fraction instead of the 0 that `openPosition` reads as \"borrow 100%\", and the position is not opened at 1.7x.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-04-rubicon",
+    "note": "Code4rena 2023-04-rubicon H-16 (cccz) recommends rounding up when calculating _desiredAmount in _borrowLimit, or not borrowing when _lastBorrow = 0. The sponsor confirmed the issue (findings issue #281) and said leverage should be made less precise; no fix commit was published (RubiconDeFi/rubi-protocol-v2 has no later change to Position.sol). The patch applies the first recommendation in place, one line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+      "patched": "patch/src/test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol"
+    }
+  ],
+  "test": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lastBorrow should be 0",
+    "label": "Reverts with lastBorrow should be 0: lastBorrow is 3571428571, nothing is borrowed and the position stays at 1x instead of 1.7x"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+    "line": 108,
+    "title": "Fix: the desired amount is rounded up",
+    "text": "desiredAmount = ceil(4e8 * (1e18+1) / 1e18) = 4e8 + 1 instead of the floored 4e8. The requested leverage is above 1x, so the target is now strictly above initMargin and the loop has a non-zero amount left to borrow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "Same call: leverage 1e18+1 on a 4e8 margin",
+      "text": "run() opens the position exactly as before: initMargin = 4e8, leverage = 1e18+1, i.e. essentially no extra leverage."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+      "line": 108,
+      "title": "Fix: desiredAmount rounds up to 4e8 + 1",
+      "text": "The ceiling division keeps the 1-wei excess the user asked for instead of flooring it away."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+      "line": 123,
+      "title": "lastBorrow is a fraction, not 0",
+      "text": "One loop would borrow 2.8e8 and overshoot. borrowDelta is now 1, so lastBorrow = 1e18 / 2.8e8 = 3571428571 instead of 0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+      "line": 151,
+      "title": "Partial borrow branch: 0 to borrow",
+      "text": "With lastBorrow != 0 openPosition takes the partial branch: wmul(2.8e8, 3571428571) = 0. The 100% branch that borrowed 2.8e8 is not reached."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "file": "test/48955-h-16-due-to-the-loss-of-precision-openposition-will-make-the.sol",
+      "line": 164,
+      "title": "Leverage stays 1x",
+      "text": "Nothing was borrowed, so actualLeverage = (4e8 + 0) / 4e8 = 1e18, matching the request."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The PoC's bug check fails",
+      "text": "run() requires lastBorrow == 0. It is 3571428571, so the call reverts with lastBorrow should be 0 and the 1.7x position never appears."
+    }
+  ]
+}

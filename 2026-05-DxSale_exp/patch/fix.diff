@@ -1,0 +1,14 @@
+--- a/contracts/DxLock_LP.sol
++++ b/contracts/DxLock_LP.sol
+@@ -170,9 +170,9 @@
+ 
+         require(payoutAmount > 0, "err: LockDep - must have atleast 1 payout vested!");
+ 
+-        if(block.timestamp > DXLOCKERLP[msg.sender][userLockerNumber].lockedTime){
++        require(block.timestamp > DXLOCKERLP[msg.sender][userLockerNumber].lockedTime, "err: LockDep - tokens are still locked!");
+         DXLOCKERLP[msg.sender][userLockerNumber].locked = false;
+-        }
++        DXLOCKERLP[msg.sender][userLockerNumber].lockedAmount = 0;
+ 
+       require(IERC20(DXLOCKERLP[msg.sender][userLockerNumber].lpAddress).balanceOf(address(this)) >= payoutAmount, "err: Locker - no more tokens left to refund");
+ 

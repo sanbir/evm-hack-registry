@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the receiver's balance after the sender has been debited",
+  "summary": "`_internalTransferFrom` now reads `balances[_to]` only after writing `balances[_from]`, instead of caching both balances up front. For a self-transfer the credit then starts from the already-debited balance, so `transfer(self, x)` is a no-op instead of minting `x` iETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/OokiTrade/contractsV2/commit/862d44ae5782263f6d99e32bfc270d58e7c2dd56",
+    "note": "bZx's own 'bug fix' commit of 14 Sep 2020 (contractsV2, LoanTokenLogicStandard.sol), redeployed as the new iToken logic after the incident. It moves the `_balancesFrom` read below the `_to != 0` check and the `_balancesTo` read below the sender's debit; applied verbatim to the verified LoanTokenLogicWeth source. bZx did not add a `_from != _to` guard."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xde744d544a9d768e96c21b5f087fc54b776e9b25",
+      "chainId": 1,
+      "contractName": "LoanTokenLogicWeth",
+      "files": ["LoanTokenLogicWeth.sol"]
+    }
+  ],
+  "test": "test/bzx_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "200000000000000000000",
+    "label": "Only the 200 ETH seed comes back: the self-transfers no longer inflate iETH, so the burn redeems what was minted"
+  },
+  "fix": {
+    "contract": "0xde744d544a9d768e96c21b5f087fc54b776e9b25",
+    "file": "LoanTokenLogicWeth.sol",
+    "line": 1144,
+    "occurrence": 1,
+    "title": "Fix: the credit starts from the debited balance",
+    "text": "`_balancesTo` is now read after `balances[_from]` has been written. When `_from == _to` it returns the balance minus `_value`, so the credit adds `_value` back to that and the account ends where it started. The stale pre-debit snapshot that turned a self-transfer into a mint no longer exists."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: mint iETH with the 200 ETH seed",
+      "text": "`mintWithEther{value: 200 ether}` credits ~199.175 iETH at `tokenPrice` ~1.004, exactly as in the vulnerable run. Minting does not touch the patched function."
+    },
+    {
+      "contract": "exploit",
+      "line": 52,
+      "title": "Self-transfer the whole balance",
+      "text": "`transfer(address(this), bal)` with `bal` = the full balance, the call that doubled it before. It reaches `_internalTransferFrom(self, self, bal, uint256(-1))` in the patched logic."
+    },
+    {
+      "contract": "0xde744d544a9d768e96c21b5f087fc54b776e9b25",
+      "file": "LoanTokenLogicWeth.sol",
+      "line": 1142,
+      "title": "The sender is debited",
+      "text": "`balances[_from]` drops to `bal - bal = 0`. Unchanged from the vulnerable code."
+    },
+    {
+      "contract": "0xde744d544a9d768e96c21b5f087fc54b776e9b25",
+      "file": "LoanTokenLogicWeth.sol",
+      "line": 1144,
+      "title": "Fix: the receiver's balance is read now, not before",
+      "text": "`_balancesTo = balances[_to]` reads the debited slot (0), not the 199.175 iETH snapshot the old code cached before the debit."
+    },
+    {
+      "contract": "0xde744d544a9d768e96c21b5f087fc54b776e9b25",
+      "file": "LoanTokenLogicWeth.sol",
+      "line": 1147,
+      "title": "The credit restores the balance, no more",
+      "text": "`balances[_to] = 0 + bal`: the account is back at ~199.175 iETH. All four self-transfers end the same way, so the balance never grows to ~3,186 iETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "The burn redeems only what was minted",
+      "text": "`burnToEther` burns ~199.175 iETH at the same price and pays back ~200 ETH, the seed. The ~3,000 ETH of lender WETH stays in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Outcome: the seed back, no profit",
+      "text": "The exploit forwards its balance to the attacker: the 200 ETH it started with, nothing more."
+    }
+  ]
+}

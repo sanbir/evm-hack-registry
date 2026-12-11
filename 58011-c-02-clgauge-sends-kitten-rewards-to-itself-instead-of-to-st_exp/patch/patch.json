@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the KITTEN reward to the recorded staker, not to nfp.ownerOf",
+  "summary": "`getReward` now passes `stakerOf[tokenId]` into `_getReward(tokenId, owner)`, which pays that address instead of reading `nfp.ownerOf(tokenId)`. While a position is staked its NFP belongs to the gauge, so the old payee was the gauge itself; the 1000 KITTEN now goes to the staker.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group (C-02) recommends giving _getReward the staker's address as a parameter instead of deriving it from NFP ownership. The report names a fixes-review commit (Kittenswap/contracts bb528db) but that repository is not public (GitHub 404), so the shipped code could not be checked. The patch adopts the payee part of the recommendation: getReward passes the stakerOf entry this PoC's stake() records. The recommendation also swaps the self-approve + transferFrom for a direct transfer; that pair already works once the payee is right, so it is left unchanged. Line numbers are kept; layout and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol",
+      "patched": "patch/src/test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st.sol"
+    }
+  ],
+  "test": "test/58011-c-02-clgauge-sends-kitten-rewards-to-itself-instead-of-to-st_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payee was not the gauge",
+    "label": "Reverts with payee was not the gauge: the 1000 KITTEN went to the staker, so the gauge kept nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 111,
+    "title": "Fix: getReward pays the recorded staker",
+    "text": "getReward passes stakerOf[tokenId], the address stake() recorded, into _getReward. The payee is no longer nfp.ownerOf(tokenId), which is the gauge while the NFP is staked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "Same run: stake the NFP",
+      "text": "run() starts as before. stake records the caller in stakerOf and then moves the NFT to the gauge."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "The gauge still becomes the NFT owner",
+      "text": "The fix does not change custody: transferFrom moves the NFP to the gauge, so ownerOf is the gauge exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Staker calls getReward",
+      "text": "The position is owed 1000 KITTEN and the gauge holds 1000 KITTEN. The staker claims."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "Fix: the payee is stakerOf",
+      "text": "getReward hands _getReward the staker recorded at stake(), not the NFT owner."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 123,
+      "title": "1000 KITTEN goes to the staker",
+      "text": "_safeTransferFrom calls transferFrom from the gauge to owner, which is now the staker, for the 1000 KITTEN."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "occurrence": 2,
+      "title": "The gauge did not pay itself",
+      "text": "The run requires the payee to be the gauge. lastPaidTo is the staker, so require reverts with payee was not the gauge and the whole run is rolled back."
+    }
+  ]
+}

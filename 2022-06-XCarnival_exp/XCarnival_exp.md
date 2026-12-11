@@ -439,6 +439,90 @@ validates the `xToken` and rejects withdrawn orders on the borrow path.
 
 ---
 
+## Fix
+
+**Refuse to borrow against an order whose NFT has been withdrawn.** `P2Controller.borrowAllowed`
+now reads the order's `isWithdraw` flag from `XNFT.allOrders` (the public getter `XNFT` already
+has) and reverts with `order has been withdrawn`. The `IXNFT` interface gains that getter's
+declaration. Nothing else changes: no storage, constructor or external-interface change, and the
+repay and liquidation paths are untouched. `XNFT` itself is not modified.
+
+```diff
+         require(poolStates[xToken].isListed, "token not listed");
+ 
+         orderAllowed(orderId, borrower);
++        {
++            (, , , , bool _isWithdraw) = xNFT.allOrders(orderId);
++            require(!_isWithdraw, "order has been withdrawn");
++        }
+ 
+         (address _collection , , ) = xNFT.getOrderDetail(orderId);
+```
+
+```diff
+     function getOrderDetail(uint256 orderId) external view returns(address collection, uint256 tokenId, address pledger);
++    function allOrders(uint256 orderId) external view returns(address pledger, address collection, uint256 tokenId, uint256 nftType, bool isWithdraw);
+     function isOrderLiquidated(uint256 orderId) external view returns(bool);
+```
+
+(The block scope keeps `_isWithdraw` off the stack for the rest of `borrowAllowed`, which
+otherwise hits "Stack too deep" under the original compiler settings.)
+
+**Why it stops the exploit.** The attack still creates its 33 orders: the fake `xToken` still
+lets `pledgeAndBorrow` record a zero-debt order, and `withdrawNFT` still hands BAYC #5110 back
+and sets `isWithdraw = true`. The step that pays out is the later real `XToken.borrow(orderId, …,
+36 ether)`, and that now fails in `borrowAllowed` because the order's NFT has left the vault. All
+33 borrows revert with `order has been withdrawn`: the attacker gets 0 ETH and the pool keeps its
+3,014.42 ETH, against 1,188 ETH drained on the original code. Validating the `xToken` argument
+alone would not be enough: the patch test shows that on the original code a plain `pledge()` plus
+`withdrawNFT()` leaves the same borrowable order (36 ETH borrowed, NFT kept), and the patched
+controller blocks that path too.
+
+**Provenance.** SlowMist's
+[analysis](https://slowmist.medium.com/xcarnival-nft-lending-protocol-vulnerability-analysis-583474cede61)
+names the cause: `borrowAllowed` and `orderAllowed` never look at `_order.isWithdraw`, so a
+withdrawn order still backs a loan (PeckShield and BlockSec describe the same flaw). XCarnival's
+response was operational: it paused the contracts and negotiated the return of 1,467 ETH. No
+fixed code is published, and the `XNFT`, `XToken` and `P2Controller` proxies still point at the
+exploited implementations (EIP-1967 slots read on mainnet), so the statement in the Remediation
+section above that XCarnival "migrated to a corrected controller" is not borne out on-chain. The
+code change here is ours: the missing `isWithdraw` check, placed only in `borrowAllowed` (the one
+function that creates new debt) rather than in `orderAllowed`, which the repay and liquidation
+paths also use.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/P2Controller.sol](patch/src/contracts/P2Controller.sol),
+[patch/src/contracts/interface/IXNFT.sol](patch/src/contracts/interface/IXNFT.sol)) compile with
+the on-chain contract's exact settings (solc 0.8.2, optimizer 200 runs; the original source
+reproduces the deployed bytecode) and are etched over the `P2Controller` implementation
+`0x34ca…8b85` that the controller proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x34ca24ddcdaf00105a3bf10ba5aae67953178b85.hex)).
+[test/XCarnival_patch.sol](test/XCarnival_patch.sol) runs the attack against both versions at the
+PoC's fork block (each pledge and borrow is its own call, because one call holding all 33
+iterations runs out of the fork's 30M block gas):
+
+```bash
+_shared/run_poc.sh 2022-06-XCarnival_exp --match-path test/XCarnival_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_ghostOrdersDrainPool` (control, original code) | PASS: 33 ghost orders borrow 36 ETH each; attacker 1,188 ETH, pool loses 1,188 ETH, attacker keeps BAYC #5110 |
+| `test_vulnerable_plainPledgeGhostOrderBorrows` (control, original code) | PASS: `pledge()` + `withdrawNFT()` without the fake `xToken`, then 36 ETH borrowed against the withdrawn order |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all 33 borrows revert with `order has been withdrawn`; attacker 0 ETH; pool 3,014.42 ETH before and after; `totalBorrows` unchanged |
+| `test_patched_withdrawnPlainPledgeCannotBorrow` (patched code) | PASS: the plain-pledge ghost order is refused too |
+| `test_patched_pledgeBorrowRepayWithdrawStillWorks` (functionality) | PASS: `pledgeAndBorrow` with the real pool borrows 10 ETH, a top-up borrow of 1 ETH works, `withdrawNFT` is refused while in debt, repay clears the debt, the NFT is returned, the pool ends with its starting cash, and the withdrawn order cannot borrow again |
+
+The DeFiHackLabs test `test/XCarnival_exp.sol` currently fails on its own with a `CreateCollision`
+when it deploys its first `payloadContract` (the fork state already has code at that address);
+the patch test deploys its attack contract with CREATE2 to avoid it.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed controller. "Go to the fix" jumps to the new `require` in
+`borrowAllowed`, where the first 36 ETH borrow reverts and unwinds the whole attack.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a local Anvil snapshot pinned to the attack block (no public RPC needed):

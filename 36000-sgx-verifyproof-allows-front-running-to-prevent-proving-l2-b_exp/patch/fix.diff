@@ -1,0 +1,44 @@
+--- a/test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol
++++ b/test/36000-sgx-verifyproof-allows-front-running-to-prevent-proving-l2-b.sol
+@@ -32,16 +32,31 @@
+ 
+ contract SgxVerifier {
+     mapping(uint32 => address) public instances;
++    address public taiko; // FIX: the TaikoL1 allowed to call verifyProof
+ 
++    error RESOLVER_DENIED();
++
+     constructor(address instance) {
+         instances[1] = instance;
+     }
+ 
+-    function verifyProof(uint32 id, address newInstance, uint8 v, bytes32 r, bytes32 s) external {
++    // FIX: stands in for resolve("taiko"): TaikoL1 registers itself once, from its constructor
++    function bindTaiko() external {
++        require(taiko == address(0), "bound");
++        taiko = msg.sender;
++    }
++
++    // FIX (Taiko PR #15514): only TaikoL1 may verify a proof and so rotate the instance
++    modifier onlyTaiko() {
++        if (msg.sender != taiko) revert RESOLVER_DENIED();
++        _;
++    }
++
++    function verifyProof(uint32 id, address newInstance, uint8 v, bytes32 r, bytes32 s) external onlyTaiko {
+         address current = instances[id];
+         bytes32 digest = keccak256(abi.encode(id, current, newInstance));
+         address signer = ecrecover(digest, v, r, s);
+-        // @> VULN: any address that presents the signature passes; TaikoL1 is not required
++        // the signature still has to come from the current instance; the caller is now checked too
+         require(signer == current && signer != address(0), "instance");
+         instances[id] = newInstance;
+     }
+@@ -56,6 +71,7 @@
+     constructor(SgxVerifier verifier_, Reward reward_) {
+         verifier = verifier_;
+         reward = reward_;
++        verifier_.bindTaiko(); // FIX: register this TaikoL1 as the verifier's only caller
+     }
+ 
+     function fundReward() external {

@@ -84,6 +84,79 @@ The user's stake is priced above the reward the protocol actually earned. Unstak
 
 Do not clear `latestActiveRewards` by subtracting a swept balance that is still unclaimed. Leave `latestActiveRewards` equal to `rewards` until that balance is claimed, so a later report with the same sweep has a change of 0. Count the delayed balance in `rewardStakeRatioSum` once.
 
+## Fix
+
+**Count a swept balance only in the report that first sees it.** `finalizeReport` remembers the
+swept balance it has already counted in a new `accountedSweptBalance`, appended after the last
+state variable, and treats only `reportSweptBalance - accountedSweptBalance` as new. No other
+state variable moves and no existing function changes its signature; the only addition is the
+public getter of the new variable.
+
+```diff
+     uint256 public userShares;
++    uint256 public accountedSweptBalance; // FIX: swept balance an earlier report already counted, still unclaimed
+ 
+     function finalizeReport() external {
+-        uint256 rewards = reportSweptBalance + reportActiveBalance - PRINCIPAL;
++        uint256 newlySwept = reportSweptBalance - accountedSweptBalance; // FIX: an unclaimed earlier sweep is not new
++        uint256 rewards = newlySwept + reportActiveBalance - PRINCIPAL;
+         if (rewards > latestActiveRewards) {
+             uint256 change = rewards - latestActiveRewards;
+             uint256 gainAfterFee = change * 20 / 21;
+             uint256 bump = rewardStakeRatioSum * gainAfterFee / latestActiveBalanceAfterFee;
+-            // @> VULN: an unclaimed delayed balance is added into rewardStakeRatioSum again
++            // FIX: a delayed balance reaches rewardStakeRatioSum once, in the report that first sees it
+             rewardStakeRatioSum = rewardStakeRatioSum + bump;
+             latestActiveBalanceAfterFee += gainAfterFee;
+         }
+-        if (reportSweptBalance > 0) {
+-            uint256 sweptAfterFee = reportSweptBalance * 20 / 21;
++        if (newlySwept > 0) {
++            uint256 sweptAfterFee = newlySwept * 20 / 21;
+             latestActiveBalanceAfterFee -= sweptAfterFee;
+         }
+-        latestActiveRewards = rewards - reportSweptBalance;
++        latestActiveRewards = rewards - newlySwept;
++        accountedSweptBalance = reportSweptBalance; // FIX: counted now; claiming it would lower this
+     }
+```
+
+**Why it stops the exploit.** The overpay comes from the third report, which sees the same
+unclaimed 0.105 ETH in the EigenPod and treats it as a new reward. With the fix, the second report
+records `accountedSweptBalance = 0.105 ETH`, so on the third report `newlySwept` is 0, `rewards`
+is 0 and the ratio stays at `1003125000000000000`. `previewUnstake(32 ETH)` is the fair
+`32100000000000000000` wei, the PoC's `require(paid == PAID)` reverts with `paid`, and the
+unstake transfer is rolled back: the pool keeps its 33 ETH. Run outside the reverting check, the
+patched manager pays exactly 32.1 ETH.
+
+**Provenance.** Cyfrin recommended that the delayed effective balance and delayed rewards be
+accounted for only once across reports. Casimir answered "Fixed in eb31b43", but the
+`casimirlabs/casimir-contracts` repository and that commit are not public (GitHub returns 404),
+so the shipped code could not be read; this implementation is ours. The Remediation above and the
+PoC's `CasimirManagerFixed` control (`latestActiveRewards = rewards`) stop the ratio recount but
+still subtract the same sweep from `latestActiveBalanceAfterFee` on every report, which leaves it
+at 31.9 ETH after the third report of this run. The patch tracks the counted sweep instead, so
+both the ratio and the balance tracker see it once.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol](patch/src/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol);
+[test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay_patch.sol](test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_delayed_balance_overpays_unstake` (control, original code) | PASS: unstake pays `32200312500000000000` wei, `100312500000000000` above the fair 32.1 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `paid`; pool keeps 33 ETH; replayed reports leave the ratio at `1003125000000000000` and the tracker at 32 ETH; unstake pays `32100000000000000000` wei |
+| `test_patched_newRewardsStillCountedOnce` (functionality) | PASS: a new 0.042 ETH beacon reward during an unclaimed sweep is still counted, both sweeps leave the tracker once, unstake pays `32140125000000000000` wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the third report, where the
+unclaimed sweep counts as nothing new.
+
 ## How to reproduce
 
 ```bash

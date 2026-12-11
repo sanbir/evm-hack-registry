@@ -81,6 +81,53 @@ Add the WETH balance to the ETH-denominated sum:
 +     + address(this).balance + WETH.balanceOf(address(this));
 ```
 
+## Fix
+
+**Add the executor's WETH balance to totalFunds.** The sum in `totalFunds` gains one term,
+`weth.balanceOf(address(this))`. That is the only change: the storage layout, the interface and
+the other legs (`stakedOut`, `lpOut`, `ethOut`) are as before.
+
+```diff
+     function totalFunds() external returns (uint256, uint256) {
+         _getTotalBalancesInETH();
+-        uint256 amount = stakedOut + lpOut + ethOut; // @> VULN: ETH is included. WETH is not.
++        uint256 amount = stakedOut + lpOut + ethOut + weth.balanceOf(address(this)); // FIX: WETH is counted too
+         reported = amount;
+         s3 = s2 + reported;
+         return (amount, block.number);
+```
+
+**Why it stops the exploit.** The harm is the short total: 20e18 staked LP + 5e18 idle LP + 3 ETH
+reported as 28e18 while 10 WETH sits in the executor. With the fix `totalFunds` returns 38e18. The
+run's check that it got the short 28e18 (`require(got == BUGGY)`) reverts with `got`, the whole
+run is rolled back, the sink holds 0 OMIT and the executor keeps its 10 WETH. Re-running the same
+state after the revert, `totalFunds` returns 38e18.
+
+**Provenance.** ConsenSys Diligence's recommendation (finding 5.3): include the WETH balance in
+`totalFunds`. The report records no fix commit for this finding. Brahma's later Convex executors
+take the same approach: `ConvexPositionHandler._getTotalBalancesInWantToken` in
+[Brahma-fi/protected_moonshots](https://github.com/Brahma-fi/protected_moonshots/blob/master/contracts/ConvexExecutor/Frax/ConvexPositionHandler.sol)
+adds `wantToken.balanceOf(address(this))` to the LP legs. The patch adds the term at the sum,
+where the quoted code returns the total.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol](patch/src/test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad.sol);
+[test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad_patch.sol](test/13256-the-weth-tokens-are-not-taken-into-account-in-the-convextrad_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_total_funds_omits_weth` (control, original code) | PASS: reported 28e18, fair 38e18, 10e18 OMIT marked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `got`; 0 OMIT marked, executor keeps 10 WETH; `totalFunds` returns 38e18 |
+| `test_patched_totalFundsCountsEveryLeg` (functionality) | PASS: 28e18 with no WETH, 38e18 with 10 WETH, same total whether the 10 is held as ETH or WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed executor. "Go to the fix" stops on the sum that now adds the WETH balance.
+
 ## How to reproduce
 
 ```bash

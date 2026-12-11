@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use Pendle's PT rate after expiry instead of hardcoding 1.0",
+  "summary": "`latestAnswer()` drops the `expiry <= block.timestamp ? ptDecimals : _getPTRate()` shortcut and always calls `_getPTRate()`, as Notional did in leveraged-vaults PR #98. An expired PT-weETH is then priced at Pendle's 0.9598002817 PT-to-SY rate, so 1 PT supports 3445683011 USDC units, not 3590000000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/pull/98",
+    "note": "Sherlock's bot records that Notional fixed issue #69 in leveraged-vaults PR #98 and the Lead Senior Watson signed off. Its net change to PendlePTOracle replaces the ternary with `int256 ptRate = _getPTRate();` and deletes the 'hardcode the PT oracle price to 1' comment. The same PR also changes the divisor from ptDecimals to rateDecimals; that part fixes the separate decimals finding (Sherlock #66, AuditVault 35122) and is not adopted here. With an 18-decimal PT both divisors are 1e18, so it would not change this run. The patch keeps the line count by replacing the old three comment lines with three new ones."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol",
+      "patched": "patch/src/test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she.sol"
+    }
+  ],
+  "test": "test/35123-h-10-incorrect-assumption-that-pt-rate-is-10-post-expiry-she_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "hardcoded 1.0 price",
+    "label": "Reverts with hardcoded 1.0 price: the expired PT is priced at 3445683011303000000000, the run is rolled back and the vault keeps all 10000000000 USDC units"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 174,
+    "title": "Fix: the expired PT uses Pendle's rate",
+    "text": "With the post-expiry shortcut removed from latestAnswer (line 186 is now just ptRate = _getPTRate()), the expired market reaches Pendle's oracle: useSyOracleRate is true, so this is getPtToSyRate, 959800281700000000. The old branch never got here and used ptDecimals (1e18), pricing 1 PT as 1 weETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "Same attack: read Pendle's PT-to-SY rate",
+      "text": "run() starts as before. getPtToSyRate is 959800281700000000, about 0.9598002817. 1 PT-weETH redeems 1 eETH, not 1 weETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Deposit 1 PT and read the oracle",
+      "text": "The attacker has deposited 1 PT (1e18) as collateral and asks PendlePTOracle.latestAnswer for its USD price. The market expiry is still 0, so the PT is expired."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 174,
+      "title": "Fix: the expired PT reaches Pendle's rate",
+      "text": "latestAnswer now calls _getPTRate() whether or not the market has expired, so getPtToSyRate is read: 959800281700000000 instead of ptDecimals (1e18)."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 188,
+      "title": "The USD answer is 3445683011303000000000",
+      "text": "answer = (959800281700000000 * 3590e8 * 1e18) / (1e8 * 1e18). That is 0.9598002817 * 3590 USD, not the 3590000000000000000000 the vulnerable oracle returned."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 216,
+      "title": "The vault lends the fair amount",
+      "text": "borrowMax converts the patched price for 1 PT into 3445683011 USDC units, 144316989 less than the vulnerable 3590000000."
+    },
+    {
+      "contract": "exploit",
+      "line": 260,
+      "title": "The 1.0 price never appears",
+      "text": "The run requires the price to be the hardcoded 3590000000000000000000. It got 3445683011303000000000, so require reverts with hardcoded 1.0 price and the deposit and borrow are rolled back: the vault keeps all 10000000000 USDC units."
+    }
+  ]
+}

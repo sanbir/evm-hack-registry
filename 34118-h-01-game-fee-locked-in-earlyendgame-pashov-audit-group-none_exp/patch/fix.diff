@@ -1,0 +1,17 @@
+--- a/test/34118-h-01-game-fee-locked-in-earlyendgame-pashov-audit-group-none.sol
++++ b/test/34118-h-01-game-fee-locked-in-earlyendgame-pashov-audit-group-none.sol
+@@ -33,11 +33,13 @@
+         require(msg.sender == admin, "admin");
+         gameId;
+         uint256 gameFee = (playerPayout.payout * takeRate) / 100;
+-        playerPayout.payout -= gameFee; // @> VULN: gameFee is taken from the player and left in this contract
++        playerPayout.payout -= gameFee; // gameFee is forwarded to the treasury below
+         feeTaken = gameFee;
+         paidToPlayer = playerPayout.payout;
+         (bool sent,) = player.call{value: playerPayout.payout}("");
+         require(sent, "player");
++        (bool tsent,) = treasury.call{value: gameFee}(""); // FIX: deposit the game fee to the treasury
++        require(tsent, "treasury");
+     }
+ 
+     function earlyEndGameFixed(PlayerPayout memory playerPayout) external {

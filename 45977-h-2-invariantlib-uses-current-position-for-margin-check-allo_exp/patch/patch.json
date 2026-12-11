@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Margin the worst-case pending size, not just the new size",
+  "summary": "`update` now checks margin against the largest of the settled size, the pending size and the new size, as Perennial's `_worstCasePendingLocal` does. Cutting 10 to 5 and withdrawing 95 leaves 90 on a settled size of 10 (0.9%), so the update reverts and there is nothing to liquidate.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/565",
+    "note": "Perennial fixed Sherlock issue 30 in PR 565 (\"Consolidate Margin / Maintenance Checks\"): InvariantLib.validate margins `_worstCasePendingLocal`, i.e. latest + pending positive when an AMM order is pending, otherwise the maximum magnitude of the latest, every pending and the current position. This model has no oracle versions or invalidation, so the patch applies the max-magnitude branch to its one settled size and one pending size. The PR's other change (pending intent fees and price adjustments in the effective collateral) has no counterpart here: the model deducts the fee from collateral at once."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol",
+      "patched": "patch/src/test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo.sol"
+    }
+  ],
+  "test": "test/45977-h-2-invariantlib-uses-current-position-for-margin-check-allo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "actor",
+    "label": "Reverts with actor: the cut to 5 with a 95 withdrawal fails the margin check on the settled size of 10, so nothing is liquidated and the liquidator gets 0 DSU"
+  },
+  "fix": {
+    "contract": "0x6303e61dc87895551d30356cdfe843fdb7db476a",
+    "line": 109,
+    "title": "Fix: the margin check uses the settled size of 10",
+    "text": "The worst case of the settled size (10), the pending size (none yet, so 10) and the new size (5) is 10. After the 15 fee and the 95 withdrawal the user would keep 90, and 90 / 10,000 = 0.9% is under the 1.2% margin, so the update reverts with margin. The user's Actor turns that into actor and the whole run() unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same setup: the user is funded with 200 DSU",
+      "text": "run() starts exactly as before: size 10 at a price of 1,000, notional 10,000, collateral 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The position is opened and settled at size 10",
+      "text": "latest and current are both 10 and the market holds 200 DSU. The fix does not touch openSettled."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The user cuts to 5 and withdraws 95",
+      "text": "The same update as in the vulnerable run. The fee on the 5,000 notional cut is 15, so 90 would be left."
+    },
+    {
+      "contract": "0x6303e61dc87895551d30356cdfe843fdb7db476a",
+      "line": 108,
+      "title": "The worst-case size is the settled 10",
+      "text": "worst = max(latest, pending size) = 10. The new size of 5 is smaller, so the margin check will use 10."
+    },
+    {
+      "contract": "0x6303e61dc87895551d30356cdfe843fdb7db476a",
+      "line": 109,
+      "title": "Fix: 90 on size 10 fails the margin",
+      "text": "90 / 10,000 = 0.9% is under the 1.2% margin, so update reverts. The 95 withdrawal is rolled back, the pending cut is never stored and liquidate is never reached: the liquidator gets 0 DSU."
+    }
+  ]
+}

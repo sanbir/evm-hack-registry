@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept a flash loan callback only while the strategy's own flash loan is in progress",
+  "summary": "`_flashLoan` is now `nonReentrant`, and `receiveFlashLoan` requires that guard to be entered, so a callback is only processed when the strategy itself asked Balancer for the loan. `upgradeTo` goes through `_flashLoan`, and `_payDebtAndTransferCollateral` re-checks that `newStrategy` is an active vault strategy.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AffineLabs/contracts/commit/22076e4a59f16f8321b6a9874800832a6a6ab77e",
+    "note": "Affine's 'Fix the upgrade bug in lev strategy (#386)' of 7 Feb 2024 (src/strategies/LidoLevV3.sol): nonReentrant on _flashLoan, require(_reentrancyGuardEntered(), \"LLV3: Invalid FL origin\") in receiveFlashLoan, upgradeTo via _flashLoan, _checkIfStrategy(newStrategy) in _payDebtAndTransferCollateral. Affine made LidoLevV3 inherit a new src/utils/ReentrancyGuard.sol (OpenZeppelin v5); that inheritance would insert a storage slot before slippageBps/borrowBps, so the same guard (same names, same semantics) is inlined at the end of LidoLevV3 instead and the existing slots stay put. Its constructor line (_status = NOT_ENTERED) is not needed: the guard only tests _status == ENTERED, so the unset slot counts as not entered."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcd6ca2f0d0c182c5049d9a1f65cde51a706ae142",
+      "chainId": 1,
+      "contractName": "LidoLevEthStrategy",
+      "files": ["src/strategies/LidoLevV3.sol"]
+    }
+  ],
+  "test": "test/AffineDeFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LLV3: Invalid FL origin",
+    "label": "Reverts with LLV3: Invalid FL origin: the attacker gets no aEthwstETH, the strategy keeps its 340.79 aEthwstETH and its debt"
+  },
+  "fix": {
+    "contract": "0xcd6ca2f0d0c182c5049d9a1f65cde51a706ae142",
+    "file": "src/strategies/LidoLevV3.sol",
+    "line": 89,
+    "title": "Fix: the callback rejects a flash loan the strategy did not start",
+    "text": "`receiveFlashLoan` now requires the reentrancy guard that `_flashLoan` sets. The strategy's own invest, divest, rebalance and upgrade loans all go through `_flashLoan`, so the guard is entered for them. The attacker called Balancer directly, so the guard is not entered and the callback reverts with `LLV3: Invalid FL origin` before it decodes `userData`. Balancer bubbles the revert and the whole attack transaction fails."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash loan 1 aimed at the strategy",
+      "text": "run() calls Balancer.flashLoan directly with LidoLevV3 as the recipient, 318.97 WETH and userData = encode(LoanType.divest, attacker), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xcd6ca2f0d0c182c5049d9a1f65cde51a706ae142",
+      "file": "src/strategies/LidoLevV3.sol",
+      "line": 88,
+      "title": "The Balancer check still passes",
+      "text": "msg.sender is the Balancer Vault, so `onlyBalancerVault` does not fire. This check alone cannot tell the strategy's own loans from a loan someone else pointed at it."
+    },
+    {
+      "contract": "0xcd6ca2f0d0c182c5049d9a1f65cde51a706ae142",
+      "file": "src/strategies/LidoLevV3.sol",
+      "line": 89,
+      "title": "Fix: no flash loan of the strategy's own is in progress",
+      "text": "`_status` is not ENTERED, because `_flashLoan` never ran. The callback reverts with `LLV3: Invalid FL origin` before any debt is repaid or collateral moved; the divest and the upgrade that would follow never happen, and the strategy keeps all 340.79 aEthwstETH."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the minipool's totalSupply instead of its scaledTotalSupply in handleAction",
+  "summary": "The minipool branch of `handleAction` now reads `totalSupply(assetID)` (105e18), which is on the main-pool scale like `userBalance`, instead of `scaledTotalSupply(assetID)` (95.2e18, minipool scale). `diff` is 105e18 - 100e18 = 5e18, so the subtraction no longer underflows and the withdraw pays out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/92f8ffaf6ae37e95031de47edd1d73585d205c6a",
+    "note": "Spearbit (Cod3x Lend, December 2024) recommended totalSupply; Cod3x shipped exactly that one-line change in RewardsController.handleAction in commit 92f8ffaf (Cod3x Lend repository, now Astera-Finance/astera), and Spearbit verified it. The patch applies the same line to this PoC's controller; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol",
+      "patched": "patch/src/test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol"
+    }
+  ],
+  "test": "test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw reverted",
+    "label": "Reverts with withdraw reverted: the withdraw completed and paid 100e18, so the run's check that it was stuck fails and nothing is left in the market"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 54,
+    "title": "Fix: totalSupplyAsset is read on the main-pool scale",
+    "text": "handleAction now calls totalSupply(assetID), which returns 105e18 on the same main-pool scale as userBalance (100e18). The vulnerable code read scaledTotalSupply, 95.2e18 on the minipool index."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same run: the minipool token is flagged",
+      "text": "run() starts as before. isMini is set for the ERC6909 minipool, so handleAction will take the minipool branch."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Alice's 100e18 is minted into the market",
+      "text": "The market holds the 100e18 aWETH deposit. scaledTotalSupply is still 95.2e18 and totalSupply 105e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Alice withdraws",
+      "text": "withdraw calls handleAction(minipool, 100e18, 100e18) before the transfer, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "Fix: totalSupplyAsset is 105e18",
+      "text": "totalSupply(assetID) is on the main-pool scale, the same units as userBalance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "diff is 5e18, no underflow",
+      "text": "105e18 - 100e18 = 5e18. totalDiff and lastReportedDiff record 5e18 and handleAction returns."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "The withdraw pays 100e18",
+      "text": "The transfer that never ran on the vulnerable code now moves the 100e18 out of the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "The deposit is not stuck",
+      "text": "withdrew is true. The run requires the withdraw to have reverted, so require(withdrew == false) fails with withdraw reverted and the run is rolled back."
+    }
+  ]
+}

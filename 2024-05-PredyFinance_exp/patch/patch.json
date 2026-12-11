@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put trade() under the pool's reentrancy guard",
+  "summary": "`trade()` now carries the same `nonReentrant` modifier as `supply()` and `withdraw()`. While a trade's callback holds the lock, the locker can still `take()` and settle, but it can no longer `supply()` the taken tokens back as LP liquidity, so the take-then-redeposit netting that fooled `finalizeLock()` reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/predyprotocol/predyx/commit/648cd9f64b8e2ff8cf518a5077aea21e46f014eb",
+    "note": "Predy's post-incident commit 648cd9f (16 May 2024, PR #31 'add nonreentrant modifier', with the regression test 'test: attack using callback') adds `nonReentrant` to `trade()` and `onlyOperator` to `registerPair()`. The patch adopts only the `nonReentrant` line: it removes the root cause (re-depositing taken pool tokens inside the lock). Gating `registerPair()` alone would not stop the same take/supply/withdraw cycle through an existing pair, and adding it here would make the replay revert before the settlement bug is reached."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7b8b944ab2f24c829504a7a6d70fce5298f2147c",
+      "chainId": 42161,
+      "contractName": "PredyPool",
+      "files": ["src/PredyPool.sol"]
+    }
+  ],
+  "test": "test/PredyFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with 'ReentrancyGuard: reentrant call': no LP shares minted, PredyPool keeps its 83.91 WETH and 219,585.74 USDC"
+  },
+  "fix": {
+    "contract": "0x7b8b944ab2f24c829504a7a6d70fce5298f2147c",
+    "file": "lib/openzeppelin-contracts-upgradeable/contracts/security/ReentrancyGuardUpgradeable.sol",
+    "line": 63,
+    "occurrence": 2,
+    "title": "Fix: supply() inside the trade callback hits the guard",
+    "text": "trade() set the pool's reentrancy status to ENTERED on the way in. When the callback calls supply() to re-deposit the WETH it just took, supply()'s own nonReentrant check finds the guard taken and reverts. The revert unwinds the take(), the callback, the trade and the vault it created."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same attack: register a brand-new pair",
+      "text": "registerPair() still lets any caller create a WETH/USDC pair with itself as pool owner and price feed. The patch leaves this call alone."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Open an empty trade to become the locker",
+      "text": "trade() with zero amounts, exactly as before."
+    },
+    {
+      "contract": "0x7b8b944ab2f24c829504a7a6d70fce5298f2147c",
+      "file": "lib/openzeppelin-contracts-upgradeable/contracts/security/ReentrancyGuardUpgradeable.sol",
+      "line": 66,
+      "occurrence": 1,
+      "title": "Fix: trade() now takes the reentrancy guard",
+      "text": "The nonReentrant modifier added to trade() (PredyPool.sol line 253) sets the pool's status to ENTERED on the way in. It stays set for the whole trade, including the predyTradeAfterCallback it makes into the caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The callback still takes the pool's WETH",
+      "text": "take() is only locker-gated, so it still sends the pool's whole WETH balance to the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Re-supplying it as LP liquidity is refused",
+      "text": "supply() is nonReentrant and the guard is held by trade(), so the call that used to mint 83.91 WETH of LP shares reverts instead."
+    },
+    {
+      "contract": "0x7b8b944ab2f24c829504a7a6d70fce5298f2147c",
+      "file": "lib/openzeppelin-contracts-upgradeable/contracts/security/ReentrancyGuardUpgradeable.sol",
+      "line": 63,
+      "occurrence": 2,
+      "title": "Reverts: 'ReentrancyGuard: reentrant call'",
+      "text": "The whole transaction unwinds. The taken WETH goes back, no LP shares exist, and the pool keeps all of its WETH and USDC."
+    }
+  ]
+}

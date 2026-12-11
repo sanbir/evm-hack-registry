@@ -64,6 +64,60 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Restrict the downside-protection setter to the borrowing contract.** `setDownside`, this
+model's `CDS.updateDownsideProtected`, gets the `onlyBorrowingContract` check that `CDS.sol`
+already uses elsewhere, reverting with CDS's own `CDS_OnlyBorrowCancall()`. `settle`, the storage
+layout and the rest of the interface are unchanged; the only additions are the error, a
+constant and the modifier.
+
+```diff
+ contract Vulnerable {
+-    uint256 public downsideProtected; function setDownside(uint256 p) external { downsideProtected = p; } function settle(uint256 pnl) external view returns (uint256) { return pnl - downsideProtected; }
++    error CDS_OnlyBorrowCancall();
++    // FIX: downside protection is booked only by the protocol's borrowing contract (CDS onlyBorrowingContract).
++    address public constant BORROWING = address(0xB022);
++    modifier onlyBorrowingContract() { if (msg.sender != BORROWING) revert CDS_OnlyBorrowCancall(); _; }
++    uint256 public downsideProtected; function setDownside(uint256 p) external onlyBorrowingContract { downsideProtected = p; } function settle(uint256 pnl) external view returns (uint256) { return pnl - downsideProtected; }
+ }
+```
+
+**Why it stops the exploit.** The attack depends on any caller being able to set
+`downsideProtected` to `type(uint256).max`, after which every `settle` (the deposit/withdraw path
+in the real CDS) underflows. With the fix, the Exploit is not the borrowing contract, so its
+`setDownside` call reverts with `CDS_OnlyBorrowCancall()` and `attack()` reverts with it.
+`downsideProtected` stays 0 and `settle(1)` still returns 1.
+
+**Provenance.** The finding ([Sherlock issue #624](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/624))
+recommends access control on `updateDownsideProtected()`. Autonomint confirmed it, and Sherlock
+links the fix to Autonomint/Blockchain PR #15, which is not public, so the shipped diff could not
+be checked. In the audited `CDS.sol` the only caller of `updateDownsideProtected` is the borrowing
+contract (through `BorrowLib`), and CDS already defines `onlyBorrowingContract`, so the patch
+uses that modifier. In this reduced model the `Exploit` deploys the CDS stand-in itself, so an
+owner or admin set at deployment would be the attacker; the borrowing contract is therefore a
+fixed address (`BORROWING`), standing in for the borrowing contract the protocol wires in.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45461-autonomint-downside-dos.sol](patch/src/test/45461-autonomint-downside-dos.sol);
+[test/45461-autonomint-downside-dos_patch.sol](test/45461-autonomint-downside-dos_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `downsideProtected` set to `type(uint256).max`, `settle(1)` reverts, `success == true` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `CDS_OnlyBorrowCancall()`; `downsideProtected == 0`, `settle(1) == 1` |
+| `test_patched_untrustedCallerCannotSetDownside` | PASS: a direct call from an outside account reverts; value unchanged |
+| `test_patched_borrowingContractBooksDownside` | PASS: the borrowing contract books 40e18 of downside; `settle(100e18)` returns 60e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the attacker's `setDownside` call,
+which now reverts.
+
 ## How to reproduce
 
 ```bash

@@ -85,6 +85,70 @@ The up bettor loses 50 USDC on a round the price did not move. The down bettor r
 
 Add a third branch for `scaled == startingPrice` that refunds each player their deposit, which is the recommendation in the Zokyo report. Keep the strict greater-than branch for an up win and the less-than branch for a down win.
 
+## Fix
+
+**Settle an unchanged price as a refund, not a down win.** `finalizeGame` keeps the strict
+greater-than check for an up win, pays the down side only when the scaled price is strictly
+lower, and adds a third branch for an equal price that refunds every up and down player their
+own deposit. The storage layout and the interface are unchanged. This is the fix Xyro shipped
+([commit f742532, "UpDown: equal price case"](https://github.com/xyro-io/smart-contracts/commit/f742532c305a5ab96b07101a53812deebb577db5)).
+
+```diff
+             emit UpDownFinalized(finalPrice, true, currentGameId);
+-        } else {
++        } else if (uint192(finalPrice / 1e14) < _game.startingPrice) { // FIX: down wins only on a strictly lower price
+             uint256 finalRate = treasury.calculateUpDownRate(_game.totalDepositsUp, _game.totalDepositsDown, fee);
+             for (uint256 i = 0; i < downPlayers.length; i++) {
+                 treasury.distributeWithoutFee(finalRate, downPlayers[i], depositAmounts[downPlayers[i]]);
+             }
+             emit UpDownFinalized(finalPrice, false, currentGameId);
++        } else if (uint192(finalPrice / 1e14) == _game.startingPrice) { // FIX: an unchanged price refunds both sides
++            for (uint256 i = 0; i < upPlayers.length; i++) {
++                treasury.refund(upPlayers[i], depositAmounts[upPlayers[i]]);
++            }
++            for (uint256 i = 0; i < downPlayers.length; i++) {
++                treasury.refund(downPlayers[i], depositAmounts[downPlayers[i]]);
++            }
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm is the tie being paid as a down win. With the fix, a
+scaled close price equal to `startingPrice` fails both the `>` and the `<` checks and takes the
+refund branch: the up bettor gets its 50 USDC back and the down bettor gets 50, not 100. The run's
+check that the up bettor ended with 0 (`require(upGot == 0)`) reverts with `up paid`, so the whole
+run is rolled back and the treasury keeps the 100 USDC pot. Finalizing the same tied round
+directly refunds 50 USDC to each side and empties the treasury.
+
+**Provenance.** Zokyo recommended a third case that refunds users when the price is unchanged, and
+marks the finding Resolved. Xyro's commit f742532 is that change: the `else` becomes
+`else if (< startingPrice)` and a new `else if (== startingPrice)` refunds each player through the
+treasury. The patch applies those two branches with the model's `treasury.refund(user, amount)`.
+The protocol's branch also deletes the player arrays, resets the round data and emits
+`UpDownCancelled` (and a follow-up commit, cea2194, clears `isParticipating`); the model's win
+branches reset no round state and have no cancel event, so that bookkeeping is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol](patch/src/test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol);
+[test/45674-one-side-players-have-more-probability-of-winning-than-the-o_patch.sol](test/45674-one-side-players-have-more-probability-of-winning-than-the-o_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_tie_pays_down_the_whole_pot` (control, original code) | PASS: tie, down bettor receives 100 USDC, up bettor 0 |
+| `test_patched_exploitBlocked` (same round, patched code) | PASS: `run()` reverts with `up paid`; treasury keeps 100 USDC; finalizing the tie refunds 50 to each side |
+| `test_patched_upWinsOnHigherPrice` (functionality) | PASS: close at 1,001e18, up bettor receives 100, down 0 |
+| `test_patched_downWinsOnLowerPrice` (functionality) | PASS: close at 999e18, down bettor receives 100, up 0 |
+| `test_patched_subScaleMoveRefunds` (functionality) | PASS: a move below the 1e14 scale is a tie, 50 back to each side |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same round against the fixed game. "Go to the fix" stops on the equal-price branch that refunds
+both sides.
+
 ## How to reproduce
 
 ```bash

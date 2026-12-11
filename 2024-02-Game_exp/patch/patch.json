@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Record the new bid before refunding the previous bidder",
+  "summary": "makeBid() now caches the previous bidder and amount, writes bidAddress/bidEther first, and refunds last (Checks-Effects-Interactions). A re-entrant bid can then only reclaim the attacker's own last bid, never the stale high bid.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem or fixed redeploy of Game was found. The fix is the standard Checks-Effects-Interactions reorder of makeBid(); it changes no storage layout and no external interface."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x52d69c67536f55efefe02941868e5e762538dbd6",
+      "chainId": 1,
+      "contractName": "Game",
+      "files": [
+        "contracts/game/Game.sol"
+      ]
+    }
+  ],
+  "test": "test/Game_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "600000000000000000",
+    "label": "0.6 ETH seed back (minus 1 wei): no profit"
+  },
+  "fix": {
+    "contract": "0x52d69c67536f55efefe02941868e5e762538dbd6",
+    "file": "contracts/game/Game.sol",
+    "line": 237,
+    "title": "Fix: the new bid is recorded before any ETH leaves",
+    "text": "makeBid() caches the previous bidder and amount, then writes bidAddress and bidEther, and only then refunds. When the refund re-enters makeBid(), bidEther already holds the new, small bid, so the next minimum bid and the next refund are both based on it. The attacker can still re-enter, but every refund returns only the bid it just placed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: seed and place an honest bid",
+      "text": "run() bids 49% of its 0.6 ETH (0.294 ETH), exactly as in the vulnerable run. The patched Game accepts it like any normal bid."
+    },
+    {
+      "contract": "0x52d69c67536f55efefe02941868e5e762538dbd6",
+      "file": "contracts/game/Game.sol",
+      "line": 237,
+      "title": "Fix: the bid is recorded first",
+      "text": "bidAddress and bidEther are written before the refund call. From this point any re-entrant call sees the new bid, not the stale one."
+    },
+    {
+      "contract": "0x52d69c67536f55efefe02941868e5e762538dbd6",
+      "file": "contracts/game/Game.sol",
+      "line": 242,
+      "title": "The refund is the last thing makeBid() does",
+      "text": "_sendEther(prevBidder, prevBid) pays out the cached previous bid. Here it refunds the prior real bidder, as intended."
+    },
+    {
+      "contract": "exploit",
+      "line": 39,
+      "title": "The cheap 'bad bid' no longer pays",
+      "text": "makeBadBid() still bids newBidEtherMin() + 1 wei. But bidEther was already lowered to the attacker's new bid, so the refund it triggers is only the 0.294 ETH the attacker itself paid a moment ago."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Re-entry still happens, but on fresh state",
+      "text": "receive() re-enters makeBid() as before. Each nested bid is 5% of the previous one and each refund returns exactly the bid before it, so the loop moves the attacker's own ETH back and forth."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Unwind: the escrow is intact",
+      "text": "After the loop the attacker holds slightly less than its 0.6 ETH seed (its last tiny bid stays in escrow as the high bid). The ~20 ETH of other bidders' funds never leaves Game."
+    }
+  ]
+}

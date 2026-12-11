@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make ERC721BaseToken._burn internal",
+  "summary": "`_burn(address from, address owner, uint256 id)` changes from `public` to `internal`, so Land no longer exposes it. Burning is then only reachable through `burn(id)` (the caller's own token) and `burnFrom(from, id)` (owner, operator or approved caller), and an arbitrary caller's `_burn(victim, victim, id)` matches no function and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/thesandboxgame/sandbox-smart-contracts/commit/4239515728476cff55458b3ef53dfafc4a38fda0",
+    "note": "The Sandbox's commit 4239515 ('fix: restricted visibility of _burn method', 28 Dec 2021) changes exactly this line from public to internal. It shipped in the replacement LAND contract deployed 28 Jan 2022 (proxy 0x5CC5B05a8A13E3fBDB0BB9FcCd98D38e50F90c38, first implementation 0x1fc6479bdc7511c6803aff2f477e0fd3171606e0, verified: same solc 0.5.9 ERC721BaseToken with `_burn(...) internal`); holders migrated their LAND to it. The patch applies that one-word change verbatim to the deployed Land's source; nothing else changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a",
+      "chainId": 1,
+      "contractName": "Land",
+      "files": ["src/Land/erc721/ERC721BaseToken.sol"]
+    }
+  ],
+  "test": "test/Sandbox_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Each of the 100 _burn calls reverts (no such function, empty revert data): the victim keeps all 2,762 LAND, no Transfer to 0x0 is emitted and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a",
+    "file": "src/Land.sol",
+    "line": 7,
+    "occurrence": 2,
+    "title": "Fix: Land has no public _burn, the call reverts",
+    "text": "With `_burn` internal, the compiler no longer puts its selector in Land's function dispatcher. The attacker's `_burn(victim, victim, 3738)` matches no function, and Land has no fallback, so the dispatcher reverts with empty data before any storage is touched: `_owners[3738]` and the victim's `_numNFTPerAddress` stay as they were and no `Transfer` event is emitted."
+  },
+  "story": [
+    {
+      "contract": "0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a",
+      "file": "src/Land.sol",
+      "line": 7,
+      "occurrence": 1,
+      "title": "Same attack: an arbitrary caller sends _burn(victim, victim, 3738)",
+      "text": "The attacker, with no role or approval, sends the same call as in the vulnerable run straight to Land: `_burn(victim, victim, 3738)`."
+    },
+    {
+      "contract": "0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a",
+      "file": "src/Land.sol",
+      "line": 7,
+      "occurrence": 2,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "Land's dispatcher compares the selector with its external functions. `_burn` is internal now, so it is not among them, and Land has no fallback: the call reverts with empty data. `ERC721BaseToken._burn` never runs, so the victim's balance is not decremented and token 3738 is not marked burned."
+    },
+    {
+      "contract": "0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a",
+      "file": "src/Land.sol",
+      "line": 7,
+      "occurrence": 101,
+      "title": "All 100 calls end the same way",
+      "text": "The 100th call reverts in the dispatcher like the first. The victim still holds 2,762 LAND, nothing was burned and the attacker gained nothing. Burning stays possible only through `burn(id)` for the caller's own token and `burnFrom(from, id)` for the owner or an approved operator."
+    }
+  ]
+}

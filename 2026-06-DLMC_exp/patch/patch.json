@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop subtracting the contract's own LPT balance from circulating supply",
+  "summary": "`_updatePrice()` keeps `circulatingSupply = totalSupply - PRE_MINED_LP` and no longer also subtracts `balanceOf(address(this))`, which already contains the pre-mine and the LPT `buy()` parks for buyers. The denominator can no longer collapse from about 3.1M to 64K LPT once outside holdings pass 500K, so the 1,000,000 USDT buy lifts `livePrice` to 0.5115 instead of 24.98 and the attack cannot repay its flash swap.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/2069957542109958498",
+    "note": "No post-mortem, fix commit or patched redeploy of DLMCToken was found: the public coverage (the TenArmor alert, Cryip https://cryip.co/dlmc-token-flash-loan-exploit-bnb-chain/) reports no statement from the team. The patch removes the double subtraction in _updatePrice(): contractLPTBalance already includes PRE_MINED_LP, so subtracting it on top of PRE_MINED_LP made the denominator jump from totalSupply - 500K to (outside holdings - 500K) the moment outside holdings passed 500K. With the branch gone the denominator counts every LPT minted for users (including the LPT buy() parks for buyers), and at the fork block it gives exactly the price already stored on chain (0.4126). No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf2ca2a3572b26ae7c479dc7ae36d922113b1bdf2",
+      "chainId": 56,
+      "contractName": "DLMCToken",
+      "files": ["contracts/DLMCToken.sol"]
+    }
+  ],
+  "test": "test/DLMC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": the sell returns only 37,628 USDT, the 1,423,559 USDT flash repayment fails, and DLMCToken keeps its 226,119 USDT"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 121,
+    "title": "Fix: the 1,000,000 USDT buy no longer inflates the price",
+    "text": "Inside this buy, DLMCToken's `_updatePrice()` now divides the reserve by every LPT minted for users (3,135,932 LPT) instead of dropping to outside holdings minus the 500K pre-mine (64,227 LPT) once those holdings cross 500K. `livePrice` goes from 0.4622 to 0.5115 rather than to 24.9757. (The step marker stays on the exploit line: this page's DLMCToken source view maps steps to the wrong lines, see the write-up's Fix section.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: flash-borrow 1,420,000 USDT",
+      "text": "execute() flash-swaps 1,420,000 USDT out of the Pancake USDT/WBNB pair, exactly as in the vulnerable run. It must return 1,423,558.90 USDT (0.25% fee) by the end of `pancakeCall`."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Buy #1 (420,000 USDT) behaves as before",
+      "text": "The coordinator registers and buys 420,000 USDT of LPT. `livePrice` moves from 0.4126 to 0.4622, the same as on the original code: outside holdings (391,360 LPT) are still under the 500K pre-mine, so the original code had not taken the extra subtraction yet either."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Fix: buy #2 moves the price by 11%, not 54x",
+      "text": "The helper buys 1,000,000 USDT. Its referral bonus pushes outside holdings to 564,227 LPT, which on the original code flipped `_updatePrice()` into subtracting the contract's balance and cut the denominator to 64,227 LPT. The patched code keeps all 3,135,932 user LPT in the denominator, so `livePrice` only rises to 0.5115."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The sell returns a fraction of the deposit",
+      "text": "The coordinator holds the same 73,560.39 LPT referral bonus and sells all of it. At 0.5115 USDT/LPT that pays 37,628.25 USDT, against 1,646,119 USDT on the original code. DLMCToken still holds 1,608,491 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The flash swap cannot be repaid",
+      "text": "The exploit owes the pair 1,423,558.90 USDT but holds 37,628.25. USDT's `transfer` reverts with \"BEP20: transfer amount exceeds balance\", which unwinds the sell, both buys and the flash swap: DLMCToken keeps its 226,119 USDT and the attacker gets nothing."
+    }
+  ]
+}

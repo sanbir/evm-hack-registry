@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Consume the redeem nonce under the payer, the key verifyOrder checks",
+  "summary": "`redeem` now writes `nonces[order.payer][order.nonce] = true` instead of `nonces[signer][order.nonce]`. The slot it marks is the one `_verifyNonce(order.payer, …)` reads, so a delegated order is spent after its first redeem and every replay reverts with `nonce used`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Tenbin-Spearbit-Security-Review-January-2026.pdf",
+    "note": "Spearbit recommended consuming the nonce against the payer, mirroring mint. Tenbin fixed it in commit d04a30df and Spearbit verified that the commit changes redeem to mark nonces[order.payer][order.nonce] = true (report fix log). The commit itself is not public; the patch applies that one-line change to the PoC's verbatim redeem body. The now-unused `signer` binding on the line above is left as is to keep the change to one line."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64973-redeem-nonce-mis-tracked-enables-replay-spearbit-none-tenbin.sol",
+      "patched": "patch/src/test/64973-redeem-nonce-mis-tracked-enables-replay-spearbit-none-tenbin.sol"
+    }
+  ],
+  "test": "test/64973-redeem-nonce-mis-tracked-enables-replay-spearbit-none-tenbin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nonce used",
+    "label": "Reverts with nonce used on the first replay: the run is rolled back, the attacker gets 0 of the 3000e18 collateral"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 179,
+    "title": "Fix: the payer's nonce is consumed",
+    "text": "redeem now marks nonces[order.payer][42], the same slot _verifyNonce(order.payer, 42) checks. The first redeem still pays 1000e18 collateral to the recipient and burns 500e18 of the payer's assets, but the order is now spent.",
+    "occurrence": 1
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "occurrence": 28,
+      "title": "Same attack: the first redeem checks the payer's nonce",
+      "text": "run() sets up the same Controller and calls redeem with one order: payer is the victim, recipient is the attacker, nonce 42, signed by a delegate that is not the payer. verifyOrder checks nonces[payer][42]; it is unused, so the order is accepted."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 179,
+      "occurrence": 1,
+      "title": "Fix: the payer's nonce is consumed",
+      "text": "redeem marks nonces[order.payer][42], the slot verifyOrder just checked, instead of the delegate's slot nonces[signer][42]. The order is now spent."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 180,
+      "occurrence": 1,
+      "title": "Collateral is paid once",
+      "text": "The first redeem still pulls 1000e18 collateral from the manager to order.recipient, as an honest redeem should."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 181,
+      "occurrence": 1,
+      "title": "The payer's assets are burned once",
+      "text": "500e18 of the payer's assets are burned for that one order."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "occurrence": 29,
+      "title": "The relayer replays the same order",
+      "text": "The loop calls redeem again with the same order and signature. verifyOrder checks nonces[payer][42] once more, and this time the slot is set."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 177,
+      "occurrence": 2,
+      "title": "The replay reverts",
+      "text": "require(!nonces[payer][42]) fails with nonce used. The revert unwinds run(), so the attacker ends with 0 of the 3000e18 collateral and the payer keeps all 1500e18 of its assets."
+    }
+  ]
+}

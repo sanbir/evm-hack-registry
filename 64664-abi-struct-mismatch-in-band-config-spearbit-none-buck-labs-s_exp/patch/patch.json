@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the reserve floor through a dedicated PolicyManager getter",
+  "summary": "PolicyManager gets `getBandFloorBps(band)`, and LiquidityWindow uses it instead of ABI-decoding `getBandConfig` with its own mismatched `BandConfig` struct. The window now reads the real 100 bps `floorBps`, not `deviationThresholdBps` (25), so a refund can no longer take reserves below the 10,000 USDC floor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Strong-DAO-Spearbit-Security-Review-December-2025.pdf",
+    "note": "Spearbit (Strong-DAO / Buck Labs review, December 2025) recommended either sharing PolicyManager's BandConfig definition or adding a dedicated floor getter. Buck Labs fixed it in commit 5d79958, and Spearbit's fix review describes the change: PolicyManager adds getBandFloorBps and LiquidityWindow passes the returned uint16 into _calculateFloor, no longer decoding PolicyManager.BandConfig. The commit itself is not public in a repo we could locate, so the patch reproduces that described change on this PoC's contracts: a getBandFloorBps view in PolicyManager and its interface declaration, and LiquidityWindow's requestRefund, _calculateFloor and readFloorBps switched to it. The unused local struct is left in the interface; storage layout and existing functions are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64664-abi-struct-mismatch-in-band-config-spearbit-none-buck-labs-s.sol",
+      "patched": "patch/src/test/64664-abi-struct-mismatch-in-band-config-spearbit-none-buck-labs-s.sol"
+    }
+  ],
+  "test": "test/64664-abi-struct-mismatch-in-band-config-spearbit-none-buck-labs-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "below reserve floor",
+    "label": "Reverts with below reserve floor: the floor is 10,000 USDC, so the 7,500 USDC refund is refused and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 177,
+    "title": "Fix: the floor comes from a dedicated getter",
+    "text": "requestRefund now calls PolicyManager.getBandFloorBps(currentBand), which returns the uint16 floorBps itself. Nothing is decoded with LiquidityWindow's mismatched BandConfig layout, so the window gets 100 bps instead of the 25 bps deviationThresholdBps it used to read."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "Same attack: read the window's floor",
+      "text": "run() deploys the token, PolicyManager and the window exactly as before, funds the window with 10,000 USDC and asks it for its floorBps."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 172,
+      "title": "The window reads 100 bps",
+      "text": "readFloorBps now goes through getBandFloorBps and returns 100, the real floorBps, instead of the 25 bps deviationThresholdBps."
+    },
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "The same 7,500 USDC refund is requested",
+      "text": "The attacker asks for 7,500 USDC, which would leave 2,500 USDC: fine under a 25 bps floor, below a 100 bps one."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 177,
+      "title": "Fix: the floor comes from a dedicated getter",
+      "text": "requestRefund fetches floorBps with getBandFloorBps: 100 bps, with no struct decode in between."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 178,
+      "title": "Floor is 10,000 USDC",
+      "text": "_calculateFloor gives 1,000,000 USDC supply x 100 / 10,000 = 10,000 USDC, the whole reserve."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 179,
+      "title": "The refund reverts",
+      "text": "10,000 - 7,500 = 2,500 USDC is below the 10,000 USDC floor, so require fails with below reserve floor. The whole run reverts: the attacker receives 0 and the window keeps its 10,000 USDC."
+    }
+  ]
+}

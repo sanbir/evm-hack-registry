@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the onlyNewEpoch guard to poke()",
+  "summary": "`poke()` now carries the same `onlyNewEpoch(_tokenId)` modifier as `vote()` and `reset()`. It still re-casts the token's stored votes, but it can reach `_vote()` and `FluxToken.accrueFlux()` at most once per epoch, so repeated pokes cannot re-credit FLUX.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31196-sc-critical-voterpoke-does-not-check-lastvoted-resulting-in...",
+    "note": "No Alchemix fix was found: Voter.sol on alchemix-v2-dao main (last push 2024-04-29, before the May 2024 Boost) still has poke() without the guard. This finding's own report (Immunefi #31375, hulkvision) suggests a hasPoked flag that skips FLUX accrual during poke(); duplicate reports of the same bug (e.g. #31196) recommend adding the existing onlyNewEpoch modifier to poke(). The patch adopts the onlyNewEpoch form: it is the protocol's own once-per-epoch guard, already on vote() and reset(), needs no new state, and keeps poke() accruing the one legitimate epoch of FLUX. One-line change on the poke() signature; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38189-lack-of-access-control-in-poke-function-allows-in-unlimited.sol",
+      "patched": "patch/src/test/38189-lack-of-access-control-in-poke-function-allows-in-unlimited.sol"
+    }
+  ],
+  "test": "test/38189-lack-of-access-control-in-poke-function-allows-in-unlimited_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TOKEN_ALREADY_VOTED_THIS_EPOCH",
+    "label": "Reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH: no FLUX credited, 0 OVERMINT-FLUX at the attacker"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 138,
+    "occurrence": 3,
+    "title": "Fix: poke() runs the once-per-epoch check first",
+    "text": "onlyNewEpoch requires the start of the current epoch, (block.timestamp / DURATION) * DURATION, to be later than lastVoted[_tokenId]. poke() now has to pass it before it can reach _vote() and FluxToken.accrueFlux(), so a token can accrue FLUX through poke() at most once per epoch, the same rule vote() and reset() already follow."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "occurrence": 25,
+      "title": "Same attack: the first poke(1)",
+      "text": "run() deploys the same escrow, FluxToken, Voter and marker, gives token #1 a 2e18 veALCX balance and calls voter.poke(1), exactly as in the vulnerable run. The patched poke() enters the onlyNewEpoch modifier before any of its own code runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 151,
+      "title": "poke() now carries onlyNewEpoch",
+      "text": "The only change: poke(uint256 _tokenId) is declared with onlyNewEpoch(_tokenId), the modifier vote() and reset() already use. Its body (admin/owner check, copying the stored votes, _vote()) is unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 138,
+      "occurrence": 3,
+      "title": "Fix: the epoch check fails",
+      "text": "This replay runs at block.timestamp 1, inside epoch 0: the epoch start is (1 / 1209600) * 1209600 = 0, and 0 > lastVoted[1] = 0 is false. vote() would be refused the same way. Later in an epoch the first poke passes and accrues 1e18 FLUX, and the second poke fails here instead (see the forge test)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 151,
+      "occurrence": 8,
+      "title": "Reverts: no FLUX re-accrued",
+      "text": "poke() reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH before _vote() is reached, so accrueFlux() never runs. The revert unwinds run(): unclaimedFlux stays 0, no excess is computed, and the attacker holds 0 OVERMINT-FLUX instead of 2e18."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol
++++ b/test/57190-rtoken-is-not-interest-bearing-due-to-broken-liquidity-index.sol
+@@ -64,10 +64,10 @@
+         userIndex[from] = index;
+         _burn(from, amount);
+         if (receiverOfUnderlying != address(this)) {
+-            // @> VULN: the underlying paid is `amount`, not `amountScaled`, so accrued interest is not transferred
+-            asset.transfer(receiverOfUnderlying, amount);
++            // FIX: pay the index-scaled amount, so the depositor receives principal plus accrued interest
++            asset.transfer(receiverOfUnderlying, amountScaled);
+         }
+-        return (amount, totalSupply, amount);
++        return (amount, totalSupply, amountScaled);
+     }
+ 
+     function _burn(address from, uint256 amount) internal {

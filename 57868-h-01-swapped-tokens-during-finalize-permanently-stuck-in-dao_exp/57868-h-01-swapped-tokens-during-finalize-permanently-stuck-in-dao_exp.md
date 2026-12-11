@@ -91,6 +91,54 @@ flowchart TD
 
 Pass the DAO treasury as `recipient`, or add an authorized sweep that forwards any ERC-20 balance off `DaosLive`.
 
+## Fix
+
+**Send the sniped tokens to the DAO treasury instead of DaosLive.** In `finalize()` the swap
+`recipient` is now always `address(treasury)`. That is the only change: the `toTreasury` variable
+stays (unused) so the storage layout is unchanged, and the interface is the same.
+
+```diff
+     function finalize() external returns (uint256 amountOut) {
+-        address recipient = toTreasury ? address(treasury) : address(this);
+-        // @> VULN: recipient is address(this). Nothing in this contract can withdraw the tokens.
++        address recipient = address(treasury);
++        // FIX: the swapped tokens always go to the DAO treasury, never to this contract.
+         amountOut = router.exactInputSingle(
+             ExactInputSingleParams({
+                 tokenIn: address(0),
+```
+
+**Why it stops the exploit.** The harm is the router paying the 1000 ether of sniped tokens to
+`DaosLive`, which has no function that can move an ERC-20 balance. With the fix the router mints
+them to the treasury. The run's check that they sit on `DaosLive` (`require(stuck == N)`) reverts
+with `N tokens sit on DaosLive` and the run is rolled back. Calling `finalize` again on the patched
+contract returns 1000 ether, leaves 0 on `DaosLive` and 1000 ether on the treasury.
+
+**Provenance.** Shieldify's H-01 recommends either an authorized sweep or making the swap
+recipient a retrievable address. The team marked the finding Fixed at commit `f65c39d8` of
+`ED3N-Ventures/daoslive-sc`, but that repository is not public, so the shipped change could not be
+checked. The patch applies the second recommendation, with the treasury as the recipient, the
+same call the PoC's own control makes with `toTreasury` set.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol](patch/src/test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol);
+[test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao_patch.sol](test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sniped_tokens_stay_on_the_contract` (control, original code) | PASS: 1000 ether stuck on `DaosLive`, treasury holds 0, `sweep(address)` missing |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `N tokens sit on DaosLive`; `finalize` then leaves 0 on `DaosLive` and 1000 ether on the treasury |
+| `test_patched_finalizePaysTreasury` (functionality) | PASS: with the flag off (1000 ether) and on (250 ether) the swap returns the full amount, the treasury ends with 1250 ether and both contracts hold 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the line that sets the recipient to
+the treasury.
+
 ## Sources
 
 - [AuditVault finding 57868](https://github.com/Auditware/AuditVault/blob/main/findings/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.md)

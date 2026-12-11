@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Forward the service fee to the escrow and book it there for withdrawal",
+  "summary": "`requestService` now deposits the whole `msg.value` (weiAmount + feeAmount) into the escrow instead of only `request.weiAmount`. The escrow books the extra as `_accumulatedFees[serviceID]`, which the manager pays out with `withdrawAccumulatedFees`, so no fee is left in the router without a way out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bandohq/evm-fulfillment-protocol/commit/e6dbaf773448ee89f3fda410c2fdf5ab533fd913",
+    "note": "Zokyo recommended adding a function that withdraws the fees left in BandoRouterV1. Bando (finding marked Resolved) instead stopped keeping the fee in the router: commit e6dbaf7 ('calculate and withdraw fees') changed requestService to deposit{value: msg.value}(serviceID, request, feeAmount) and gave BandoFulfillableV1 an _accumulatedFees ledger plus a manager-only withdrawAccumulatedFees that pays the service beneficiary. The patch adopts only that part (not the basis-point fee model of the same commit). Deviations forced by the reduction: the escrow keeps its two-argument deposit (the file's BandoRouterFixed control still calls it) and books msg.value - weiAmount as the fee, which equals feeAmount because the router still requires msg.value == weiAmount + feeAmount; it has no registry, so the manager (the escrow's deployer) passes the beneficiary; and the fee is booked at deposit, as the reduction has no fulfillment step (the real escrow books it when a fulfillment succeeds). The audit's literal recommendation would not change this model's outcome: the router's owner is the Exploit, which cannot receive ETH."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol",
+      "patched": "patch/src/test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol"
+    }
+  ],
+  "test": "test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "escrow should hold only the principal",
+    "label": "Reverts with escrow should hold only the principal: the escrow got all 3 ETH and booked the 1 ETH fee, so nothing is stranded in the router"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 93,
+    "title": "Fix: the whole payment goes to the escrow",
+    "text": "requestService now calls deposit with value msg.value, the full 3 ETH, instead of request.weiAmount. The 1 ETH fee leaves the router together with the 2 ETH principal; the router keeps nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Same run: the service fee is 1 ETH",
+      "text": "run() starts as before: it deploys the escrow and the router and sets a 1 ETH fee on top of the 2 ETH principal."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Payer sends principal plus fee",
+      "text": "requestService is called with the full 3 ETH."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 89,
+      "title": "msg.value must still equal weiAmount + fee (unchanged)",
+      "text": "The payment check is as before: 3 ETH = 2 ETH + 1 ETH, so the call proceeds."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 93,
+      "title": "Fix: the whole payment goes to the escrow",
+      "text": "deposit is called with value msg.value, 3 ETH. The fee no longer stays behind in the router."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 49,
+      "title": "The escrow books the 1 ETH fee",
+      "text": "msg.value - weiAmount = 1 ETH is added to _accumulatedFees[1]. The manager can pay it out with withdrawAccumulatedFees."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The escrow holds 3 ETH, not just the principal",
+      "text": "The run requires the escrow to hold only the 2 ETH principal, the sign of the stranded fee. It holds 3 ETH, so it reverts with escrow should hold only the principal and the router never holds a stuck fee."
+    }
+  ]
+}

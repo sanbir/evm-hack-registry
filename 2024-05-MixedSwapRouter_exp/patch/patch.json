@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept only the callback data the router itself sent to the pool",
+  "summary": "Before each V3 `swap()` the router records `keccak256(abi.encode(data))` of the `SwapCallbackData` it passes to the pool, and `_processV3Callback` now requires the callback's `_data` to hash to that value (and consumes it). A pool can no longer hand back its own `payer`, so `pay()` only ever pulls from the swapper the router recorded.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/ChainAegis/status/1796484286738227579",
+    "note": "No protocol fix exists: the ERC1967 implementation slot of the router proxy 0xE3E98241… still points to the exploited implementation 0x58637aaa… (last Upgraded event at block 215,606,695, before the attack at 216,881,055), and no post-mortem with a code fix was found (the ChainAegis analysis linked from the PoC could not be retrieved). The fix is ours: it authenticates the callback payload against router-held state (the write-up's remediation items 2 and 4). Removing the `fee()` heuristic in `isV3()` alone would not be enough, because a fake pool on the V2 branch can call the public `algebraSwapCallback` the same way. One `bytes32` is appended after `__gap` (a free slot; nothing inherits the router), no interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+      "chainId": 42161,
+      "contractName": "MixedSwapRouter",
+      "files": ["contracts/swap/MixedSwapRouter.sol"]
+    }
+  ],
+  "test": "test/MixedSwapRouter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid callback data",
+    "label": "Reverts with \"Invalid callback data\": the victim keeps all 293,182.42 WINR"
+  },
+  "fix": {
+    "contract": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+    "file": "contracts/swap/MixedSwapRouter.sol",
+    "line": 195,
+    "title": "Fix: the callback must carry the router's own data",
+    "text": "The router hashed the `SwapCallbackData` it sent to the fake pool, with `payer` = the `Exploit` contract that called the swap. The fake pool calls back with its own data, `payer` = the victim. The hashes differ, so `_processV3Callback` reverts with \"Invalid callback data\" before `pay()` is reached. `msg.sender == data.pool` still passes, which is why that check alone never protected anything."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same attack: deploy Exploit, which calls the router from its constructor",
+      "text": "run() deploys `Exploit`; its constructor deploys the fake pool `Moneys` and calls `swapTokensForTokens` while its own code is still empty, so the router's `isContract` whitelist check is skipped, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+      "file": "contracts/swap/MixedSwapRouter.sol",
+      "line": 75,
+      "title": "The router accepts the same-token swap",
+      "text": "Path `WINR|000000|WINR` and pool `[Moneys]` are unchanged. The patch leaves `isV3()` and `_validatePoolTokens()` alone, so the fake pool is still treated as a V3 pool."
+    },
+    {
+      "contract": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+      "file": "contracts/swap/MixedSwapRouter.sol",
+      "line": 156,
+      "title": "New: the router records what it sends to the pool",
+      "text": "Before calling the pool, `_exactInputInternalV3` stores `keccak256(abi.encode(data))` of the callback data, whose `payer` is the swap's caller (the `Exploit` contract) and whose `pool` is `Moneys`."
+    },
+    {
+      "contract": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+      "file": "contracts/swap/MixedSwapRouter.sol",
+      "line": 157,
+      "title": "Control passes to the fake pool",
+      "text": "The router calls `Moneys.swap(...)`. As before, `Moneys` ignores the data it was given and calls `algebraSwapCallback` with its own payload: `payer` = victim, `pool` = itself, amount 293,182.42 WINR."
+    },
+    {
+      "contract": "0x58637aaac44e2a2f190d9e1976e236d86d691542",
+      "file": "contracts/swap/MixedSwapRouter.sol",
+      "line": 195,
+      "title": "Fix: forged callback data is rejected",
+      "text": "`msg.sender == data.pool` passes (the attacker is the pool), but `keccak256(_data)` does not match the recorded hash because `payer` was swapped for the victim. The callback reverts with \"Invalid callback data\", `pay()` never runs, and the whole attack transaction reverts: the victim keeps its 293,182.42 WINR."
+    }
+  ]
+}

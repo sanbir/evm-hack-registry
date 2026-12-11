@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the allowance in transferFrom and stop debiting fees from the token contract",
+  "summary": "`transferFrom` now requires `_allowances[sender][msg.sender] >= amount` before moving tokens, so the unchecked 0.7.6 subtraction can no longer wrap a zero allowance and let anyone spend anyone's balance. `_internalSwap` no longer runs `_balances[address(this)] -= swapAmount` (the fee was already debited from the seller), so the token contract's own balance stops underflowing to ~`2^256`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240708-lw---integer-underflow",
+    "note": "No post-mortem, fix commit or patched redeploy of LW was found; the DeFiHackLabs entry classifies the incident as 'Integer Underflow' with the reference link still 'Pending'. The patch removes the two unchecked underflows the attack relies on: the allowance subtraction in transferFrom (which wraps a zero allowance instead of reverting, so transferFrom never checked allowances) and the double debit of the fee from the token contract's own balance in _internalSwap (which seeded its ~2^256 phantom balance). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xabc6e5a63689b8542dbdc4b4f39a7e00d4ac30c8",
+      "chainId": 56,
+      "contractName": "DexToken",
+      "files": [
+        "contracts/LW.sol"
+      ]
+    }
+  ],
+  "test": "test/LW_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowanceNotEnough",
+    "label": "Reverts with allowanceNotEnough: the token contract never approved the attacker, so no free LW is pulled and the pool keeps its BUSDT"
+  },
+  "fix": {
+    "contract": "0xabc6e5a63689b8542dbdc4b4f39a7e00d4ac30c8",
+    "file": "contracts/LW.sol",
+    "line": 245,
+    "title": "Fix: transferFrom checks the allowance first",
+    "text": "`require(_allowances[sender][msg.sender] >= amount, \"allowanceNotEnough\")` runs before any balance moves. The token contract never approved the attacker, so `_allowances[LW][attacker]` is 0 and the 1e33 LW pull reverts. In the original code the same subtraction ran unchecked after the transfer and simply wrapped 0 - 1e33 around, so no allowance was ever enforced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: pull 1e33 LW out of the token contract",
+      "text": "`Lw.transferFrom(address(Lw), address(this), 1e33)`, exactly as in the vulnerable run. The token contract's own balance is still ~2^256 in this state (the underflow happened in earlier sells, and replacing the code does not rewrite storage), so the balance check alone would let it through."
+    },
+    {
+      "contract": "0xabc6e5a63689b8542dbdc4b4f39a7e00d4ac30c8",
+      "file": "contracts/LW.sol",
+      "line": 245,
+      "title": "Fix: no allowance, no transfer",
+      "text": "The patched `transferFrom` checks `_allowances[LW][attacker]` (0) against 1e33 and reverts with `allowanceNotEnough`. The attacker gets no LW, so none of the 300 sells happen and the LW/BUSDT pool keeps all its BUSDT."
+    }
+  ],
+  "_draft": "BLOCKED: scripts/lib/solidity-sourcemap.mjs makeLineLookup indexes the source as a JS (UTF-16) string but solc source-map offsets are UTF-8 bytes. contracts/LW.sol has Chinese comments, so the patched require at real line 245 is mapped to line 264 (`bool isSell;`) and the fix locator (line 245) cannot resolve. Locators here use the real patched-file lines; rebuild and re-verify once the shared mapper counts bytes."
+}

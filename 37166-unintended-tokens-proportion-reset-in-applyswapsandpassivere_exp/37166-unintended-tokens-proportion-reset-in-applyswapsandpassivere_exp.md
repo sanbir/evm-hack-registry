@@ -100,6 +100,60 @@ The counterparty receives **1000 token0** that the vault was holding as a 60 per
 
 Replace the stored proportions only when `strategy == 1`. For every other strategy, leave the existing array in place.
 
+## Fix
+
+**Replace the stored proportions only when the strategy is 1.** The gate in
+`applySwapsAndPassiveRebal` compares `strategy == 1` instead of `strategy >= 1`, and the comment
+above the assignment is updated. Nothing else changes: no storage, interface or other function is
+touched.
+
+```diff
+     function applySwapsAndPassiveRebal() external virtual returns (uint256) {
+         if (
+             typeOfProduct == 2 && isPassiveRebalEnabled && (block.timestamp - lastRebalTime >= rebalPeriod)
+-                && strategy >= 1
++                && strategy == 1
+         ) {
+-            // @> VULN: strategy other than 1 returns a zero array and replaces the stored proportions
++            // FIX: only strategy 1 fills the array, so only strategy 1 may replace the stored proportions
+             uTokenProportions = rebalContract.applyRebalForProportions(strategy);
+         }
+         return uTokenProportions[0];
+```
+
+**Why it stops the exploit.** The attack needs strategy 2 to reach the assignment, so that the
+zero array from `applyRebalForProportions` overwrites **6000 / 4000**. With the fix, strategy 2
+fails the gate and the stored proportions stay **6000 / 4000**. The swap then targets
+`2000 * 6000 / 10000 = 1200` token0, so the vault buys **200** token0 instead of dumping its
+**1000**. The counterparty in `run()` holds no token0 and approved only token1, so that
+`transferFrom` underflows (`Panic(0x11)`) and the whole run is rolled back. The vault keeps its
+**1000 token0** and the counterparty receives nothing. Strategy 1 still updates the proportions
+from the manager.
+
+**Provenance.** This is Zokyo's recommendation: update `uTokenProportions` only when the strategy
+number is 1. The [report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-aarna.md)
+marks the finding Resolved ("fixed as recommended") but links no fix commit, and no public Aarna
+fix commit was found, so the patch applies the recommendation to the PoC's vault.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol](patch/src/test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol);
+[test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere_patch.sol](test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_strategy2_zeroes_proportions_and_dumps` (control, original code) | PASS: proportion reset to 0, 1000 token0 dumped, vault left with 0 token0 (off by 1200) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with an arithmetic underflow; proportions stay 6000 / 4000, the vault keeps 1000 token0 and 1000 token1, the counterparty gets 0 token0 |
+| `test_patched_strategy2KeepsProportionsAndSwaps` (functionality) | PASS: strategy 2 keeps 6000 bps; with an honest counterparty the vault buys 200 and holds 1200 token0 |
+| `test_patched_strategy1StillUpdatesProportions` (functionality) | PASS: strategy 1 stores the manager's 8000 / 2000; the vault buys 600 and holds 1600 token0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the gate that now rejects strategy 2.
+
 ## Sources
 
 - [AuditVault finding 37166](https://github.com/Auditware/AuditVault/blob/main/findings/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.md)

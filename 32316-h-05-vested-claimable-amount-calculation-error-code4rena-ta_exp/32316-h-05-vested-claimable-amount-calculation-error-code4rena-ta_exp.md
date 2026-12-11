@@ -71,6 +71,61 @@ The user receives 549 TAP against a fair vested amount of 500. The extra 49 is t
 if (block.timestamp >= _start - __initialUnlockTimeOffset + _duration) return _totalAmount;
 ```
 
+## Fix
+
+**Subtract the initial unlock offset from the fully-vested bound.** The fully-vested check in
+`_vested` compares the timestamp with `_start - __initialUnlockTimeOffset + _duration`, the same
+shifted start the linear term already uses. That is the only change: the storage layout, the
+interface and the linear formula are as before. This is the fix Tapioca shipped
+([commit 4651c7d, "fix(C4#111): vested amount calculation"](https://github.com/hats-finance/Tapioca-0xe0b920d38a0900af3bab7ff0ca0af554129f54ad/commit/4651c7df6f262716b179bdc33a2c04955439391d)).
+
+```diff
+         if (_cliff > 0) {
+             _start = _start + _cliff;
+             if (block.timestamp < _start) return 0;
+         }
+ 
+-        // @> VULN: fully-vested check ignores __initialUnlockTimeOffset, so the product can exceed _totalAmount
+-        if (block.timestamp >= _start + _duration) return _totalAmount;
++        // FIX: the fully-vested bound includes __initialUnlockTimeOffset, so the product never exceeds _totalAmount
++        if (block.timestamp >= _start - __initialUnlockTimeOffset + _duration) return _totalAmount;
+ 
+         _start = _start - __initialUnlockTimeOffset;
+         return (_totalAmount * (block.timestamp - _start)) / _duration;
+```
+
+**Why it stops the exploit.** The linear term vests from `start - offset` = 900, so it reaches the
+500 total at 900 + 1000 = 1900. The fixed check caps the schedule at that same point: at timestamp
+1999, `1999 >= 1900` is true and `_vested` returns 500 instead of computing `500 * 1099 / 1000 = 549`.
+The claim pays 500, the run's check that it was paid 549 (`require(claimed == CLAIMED)`) reverts
+with `claimed`, and the whole run is rolled back: no TAP is minted and the claimant holds 0. On the
+same state built by hand (549 TAP in the vesting contract), the claim pays 500 and 49 TAP stays in
+the contract.
+
+**Provenance.** The warden's recommended mitigation, which Tapioca confirmed and fixed (the sponsor
+linked tap-token PR #175, which is not publicly reachable). The shipped change is commit 4651c7d in
+the tap-token snapshot Tapioca published for its later Hats audit; it changes only this check in
+`contracts/tokens/Vesting.sol`, exactly as above.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol](patch/src/test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol);
+[test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta_patch.sol](test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claimed_549_fair_500` (control, original code) | PASS: claimed 549, fair 500, overpay 49 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claimed`; claimant holds 0 TAP; on the same 549-TAP state the claim pays 500 and 49 stays in the contract |
+| `test_patched_scheduleVestsLinearlyUpToTotal` (functionality) | PASS: 0 at 900, 50 at 1000 (initial unlock), 250 at 1400, 499 at 1899, 500 from 1900 on; never above 500 and never decreasing from 900 to 2100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the fully-vested check, which now
+returns the 500 total at timestamp 1999.
+
 ## How to reproduce
 
 ```bash

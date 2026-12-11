@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark the registered id as existing under the same key the token is stored under",
+  "summary": "`register` now sets `exists[id]` instead of `exists[1]`, so the existence flag is written under the same key that `tokenMapping` uses and that `isMapped` reads. A registered id is then reported as mapped and the lookup can no longer disagree with the stored mapping.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48698.md",
+    "note": "OtterSec's report found Abacus's Vault writing tokenMapping with `id << 160 | nft` in includeNft/getHeldTokenExistence but `nft << 160 | id` in remove/closeNft. Its Patch note says Abacus switched to one encoding (`nft << 95 | id`) in all places, fixed in commit c48c3cb; the commit itself could not be inspected (no public repository link in the finding). The reduced model collapses the two encodings into `exists[1]` vs `exists[id]`, so the shipped fix reduces to using `id` as the key on the write path too. The report's second recommendation (update tokenMapping after Factory.updateNftInUse) has no counterpart in this model. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48698-abacus-token-mapping.sol",
+      "patched": "patch/src/test/48698-abacus-token-mapping.sol"
+    }
+  ],
+  "test": "test/48698-abacus-token-mapping_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: register(7) marks id 7 as mapped, isMapped(7) returns true, so success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: registering id 7 marks id 7 as existing",
+    "text": "`bug.register(7, 0xBEEF)` now stores the token in `tokenMapping[7]` and sets `exists[7] = true`, the same key. On the original code it set `exists[1]`, so the token was stored but id 7 still looked unregistered."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same steps as in the vulnerable run: register token `0xBEEF` under id 7, then ask whether id 7 is mapped."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the existence flag is written under id 7",
+      "text": "`register` writes `tokenMapping[7]` and `exists[7]` with the same key, so the stored token and the existence flag describe the same entry."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "The lookup reads the same key",
+      "text": "`bug.isMapped(7)` reads `exists[7]`, the flag `register` just set, and returns true: id 7 is registered and reported as such."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 6,
+      "title": "No inconsistency to record",
+      "text": "The exploit stores `success = !isMapped(7)`, which is now false: the existence lookup agrees with `tokenMapping`, so a registered entry can no longer look absent (in Abacus, a removed NFT could no longer still look held)."
+    }
+  ]
+}

@@ -366,6 +366,58 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Require the holder's allowance before `burn()` destroys someone else's tokens.** `burn(_From, _amount)`
+now spends `_From`'s allowance to the caller whenever the caller burns tokens it does not own, the
+same rule as OpenZeppelin's `ERC20Burnable.burnFrom`. A role holder can still burn its own balance,
+or tokens a holder approved to it. Nothing else changes: same storage layout, same interface, same
+role system, transfers and swaps untouched.
+
+```diff
+     function burn(address _From, uint256 _amount) external onlyOwner {
++        if (_From != _msgSender()) _spendAllowance(_From, _msgSender(), _amount); // FIX: burning someone else's tokens needs their approval
+         _burn(_From,_amount);
+     }
+```
+
+**Why it stops the exploit.** Every `sell()` cycle depends on `RWT.burn(pair, hugeAmount)` deleting
+the pair's RWT reserve before `sync()`. With the fix that call needs the pair's allowance to the
+sell contract, and a PancakeSwap pair never approves anyone. In the replay the first `sell()` swaps
+35,984,358.35 RWT for 235,902.72 USDT as before, then `burn(pair, 71,968,716.70 RWT)` reverts with
+`ERC20InsufficientAllowance(sellContract, 0, 71,968,716.70 RWT)` and the whole `sell()` is rolled
+back. The attack contract ignores the failed call, but it has already spent USDT on its buys, so
+repaying the 1,000,000 USDT flash loan fails (`transferFrom reverted`) and the transaction reverts.
+The attacker gains 0 USDT and the pair keeps 158,742.65 USDT and 110,156,199.03 RWT.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of RWT was found (the PoC header and
+this write-up name the cause; a search for an official response could not be completed). The patch is
+remediation item 1 above, implemented with OpenZeppelin's `_spendAllowance`, which RWT's own
+`transferFrom` already uses. It does not cap or time-lock the role (items 2 and 3): consent from the
+holder is enough to make the pair's reserve unburnable.
+
+**Verified with Foundry.** The patched source ([patch/src/RWT/RWT.sol](patch/src/RWT/RWT.sol)) is
+compiled with the on-chain contract's exact compiler settings (the original source reproduces the
+deployed bytecode) and etched over the live RWT token at the fork block
+([patch/runtime/](patch/runtime/0xf8a36777415c09feaff3dc78dcbb3ed00ce989cd.hex)).
+[test/RWT_patch.sol](test/RWT_patch.sol) replays the same attack calldata against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-RWT_exp --match-path test/RWT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker +118,069.28 USDT; pair USDT 158,742.65 → 126.18, pair RWT 110,156,199.03 → 3 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `transferFrom reverted`; attacker +0 USDT; pair keeps 158,742.65 USDT and 110,156,199.03 RWT; total supply unchanged |
+| `test_patched_burnOwnOrApprovedStillWorks` (burn still works) | PASS: a role holder burns its own tokens and an approved amount (allowance spent); `burn(pair, …)` and over-allowance burns revert with `ERC20InsufficientAllowance`; non-role callers still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the allowance check inside `burn()`
+that rejects the first burn of the pair's reserve.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness, which serves the fork from a local anvil snapshot

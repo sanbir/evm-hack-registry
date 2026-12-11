@@ -1,0 +1,34 @@
+--- a/test/63544-h-01-tvl-double-counts-assets-returned-from-strategy-to-vaul.sol
++++ b/test/63544-h-01-tvl-double-counts-assets-returned-from-strategy-to-vaul.sol
+@@ -105,7 +105,8 @@
+     /// @param asset Asset address
+     /// @param amount Amount received
+     function receiveFromStrategy(address asset, uint256 amount) external onlyStrategy {
+-        claimableAssets[asset] += amount; // @> increments vault claimable but never decrements ElytraDepositPoolV1.assetsAllocatedToStrategies -> TVL double-count
++        claimableAssets[asset] += amount;
++        IElytraDepositPoolDecrement(depositPool).decreaseStrategyAllocation(asset, amount); // FIX: settle the pool's strategy allocation, no double count
+         emit AssetsReceivedFromStrategy(asset, amount);
+     }
+ 
+@@ -113,6 +114,13 @@
+     function getClaimableAssets(address asset) external view returns (uint256) {
+         return claimableAssets[asset];
+     }
++
++    // FIX: the vault must know the deposit pool to settle its allocation (appended after the existing storage).
++    address public depositPool;
++
++    function setDepositPool(address _pool) external {
++        depositPool = _pool;
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -260,6 +268,7 @@
+ 
+         configB.setContract(ElytraConstants.ELYTRA_UNSTAKING_VAULT, address(vaultB));
+         vaultB.setStrategy(address(stratB));
++        vaultB.setDepositPool(address(poolB)); // deployment wiring the fixed vault needs
+ 
+         // pool starts holding 100e18; allocate all of it to the strategy.
+         assetB.mint(address(poolB), ALLOCATION);

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay rewards on the lock's live power, not on the stale checkpoint",
+  "summary": "`getNewUserRewards` now takes `userPower` from `balanceOf(user)`, which is 0 once `unlockTime` has passed, instead of `balanceOfAt(user, uData.lastUserBlock)`. An expired lock earns nothing, so `claim` pays 0 and the pool keeps its 1000 RWD.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.md",
+    "note": "Pashov's C-07 recommends an epoch-based reward calculation (a new epoch per notifyRewardAmount, user rewards computed against that epoch's lastDistributionBlock). The original report (pashov/audits RegnumAurum-security-review_2025-05-06.md) is no longer in the pashov/audits repository and no Regnum Aurum fix commit is public, so the protocol's shipped fix could not be checked. The PoC models no epochs, so the patch keeps the recommendation's intent (reward only power the lock still has) with the one-line change the PoC's own FIX comment and the write-up's Remediation name: read the live balanceOf, which the model sets to 0 at unlockTime. Layout and interface are unchanged; the old VULN comment on the return line is reworded."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol",
+      "patched": "patch/src/test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol"
+    }
+  ],
+  "test": "test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale rewards",
+    "label": "Reverts with stale rewards: the expired lock is paid 0, the reward pool keeps its 1000 RWD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "title": "Fix: power is the lock's live balance",
+    "text": "getNewUserRewards now reads balanceOf(user). The lock's unlockTime (0) is behind the block timestamp, so the live power is 0 and the reward is 0 x 1e18 = 0. The checkpoint at lastUserBlock still says 1000 ether, but it is no longer used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same attack: the user locks 1000 ether of power",
+      "text": "run() starts as before. The checkpoint at block 0 stores 1000 ether; unlockTime is 0, already behind the block timestamp."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Live balanceOf is 0",
+      "text": "The lock has expired, so current voting power is 0. This is the value the patched reward formula uses."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "A reward index of 1e18 is notified",
+      "text": "rewardPerTokenStored becomes 1e18, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "claim asks for the user's rewards",
+      "text": "claim calls getNewUserRewards for the expired lock."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Fix: power is the live balance, 0",
+      "text": "userPower = balanceOf(user) = 0 instead of the 1000 ether checkpoint, so the reward is 0. claim transfers 0 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The stale payout never happens",
+      "text": "The run requires the 1000 ether payout. It got 0, so require(paid == 1000 ether) reverts with stale rewards and the whole run is rolled back: the pool keeps all 1000 RWD."
+    }
+  ]
+}

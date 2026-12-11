@@ -1,0 +1,10 @@
+--- a/sDAO.sol
++++ b/sDAO.sol
+@@ -114,6 +114,7 @@
+     }
+ 
+     function withdrawTeam(address _token) external {
++        require(_token != address(LPInstance), "sDAO: staked LP cannot be withdrawn");
+         IERC20(_token).transfer(TEAM, IERC20(_token).balanceOf(address(this)));
+         payable(TEAM).transfer(address(this).balance);
+     }

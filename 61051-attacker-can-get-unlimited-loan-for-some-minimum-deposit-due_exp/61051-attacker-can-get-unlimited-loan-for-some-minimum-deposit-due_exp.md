@@ -65,3 +65,55 @@ flowchart TD
     D --> E["Collateral is priced at 8.25 ETH"]
     E --> F["8 ETH is borrowed and the net gain is 6.999999999999999990 ETH"]
 ```
+
+## Fix
+
+**Ignore collateral increases of zero fAmount.** `increaseCollateral` gains one guard,
+`if (fAmount == 0) return;`, before the `balance == 0` branch that appends the pool id. That is
+the only change: `getLoanLiquidity`, the storage layout and the interface are as before. This is
+the fix Folks Finance shipped
+([commit cb55809](https://github.com/Folks-Finance/folks-finance-xchain-contracts/commit/cb55809a6f2b30dccade1f295e11a57ac38cfacd),
+PR #204 "fix: handle zero deposits and zero borrows").
+
+```diff
+     function increaseCollateral(UserLoan storage loan, uint8 poolId, uint256 fAmount) internal {
++        // FIX: ignore increase by zero amount (Folks Finance cb55809)
++        if (fAmount == 0) return;
+         if (loan.collaterals[poolId].balance == 0) {
+             if (!(countOnce && loan.colPools.length != 0)) loan.colPools.push(poolId);
+         }
+```
+
+**Why it stops the exploit.** The duplicates come from deposits that add nothing: each 1 wei
+deposit converts to `1 * 1e18 / 2e18 = 0` fAmount but still pushed pool 1 because the balance
+stayed 0. With the guard the ten dust deposits return before the push, the 1 ETH deposit
+(0.5e18 fAmount) appends pool 1 once, and `colPools.length` is 1. The run's check that it built
+eleven entries (`require(... == 11, "dups")`) reverts with `dups` and the whole run is rolled
+back: nothing is borrowed and the pool keeps its 10 ETH. Making the same deposits without the
+run's checks, the collateral is priced once at 0.75 ETH, an 8 ETH borrow reverts with `health`
+and a 0.75 ETH borrow succeeds.
+
+**Provenance.** Folks Finance's own fix, commit cb55809 in folks-finance-xchain-contracts. It
+puts the guard in `UserLoanLogic.increaseCollateral`, where the report locates the push; the same
+commit also ignores zero-amount borrows and rejects a zero repaid balance in liquidation, which
+this PoC does not exercise, so only the collateral guard is applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol](patch/src/test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol);
+[test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due_patch.sol](test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrows_8_eth_against_1_eth` (control, original code) | PASS: 11 entries, collateral priced at 8.25 ETH, 8 ETH borrowed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `dups`; pool keeps 10 ETH; the same deposits leave 1 entry, priced at 0.75 ETH, 8 ETH borrow reverts with `health` |
+| `test_patched_depositsAndBorrowStillWork` (functionality) | PASS: a top-up keeps one entry, a second pool gets its own, 4 ETH of collateral allows exactly 3 ETH |
+| `test_patched_controlRunStillWorks` (functionality) | PASS: the PoC's one-entry control path still borrows 0.75 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the guard that returns for the first
+zero-fAmount dust deposit.

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Guard depositAsset() with the exchange's existing reentrancy mutex",
+  "summary": "`depositAsset()` gets the `nonReentrant` modifier that `swapThroughOrionPool()` and `withdraw()` already use. A deposit made from inside an in-flight swap now reverts, so it can no longer inflate the exchange's token balance between the swap's before/after `balanceOf` reads and be credited twice.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/orion-protocol-rekt",
+    "note": "Post-incident analyses (SlowMist as quoted by rekt.news; Numen Cyber https://www.numencyber.com/analysis-of-orionprotocol-reentrancy-attack-with-poc/) name the cause: the exchange's deposit path is not protected against reentrancy, so a malicious token's transfer() hook re-enters depositAsset() during swapThroughOrionPool(). Orion did not publish a fix commit (the public orion-exchange repo predates the hack) and the implementation the proxy points to today (0x7fbd6b0e…) is not verified, so the code change is ours: it adds the contract's own ReentrancyGuard modifier to depositAsset() and changes nothing else."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x98a877bb507f19eb43130b688f522a13885cf604",
+      "chainId": 1,
+      "contractName": "ExchangeWithAtomic",
+      "files": [
+        "contracts/Exchange.sol"
+      ]
+    }
+  ],
+  "test": "test/Orion_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "E1w1",
+    "label": "Reverts with E1w1: the re-entrant deposit is rejected, so the withdrawal of Orion's whole USDT balance exceeds the attacker's ledger balance; Orion keeps its 2.84M USDT"
+  },
+  "fix": {
+    "contract": "0x98a877bb507f19eb43130b688f522a13885cf604",
+    "file": "contracts/Exchange.sol",
+    "line": 117,
+    "occurrence": 4,
+    "title": "Fix: depositAsset() refuses to run inside a swap",
+    "text": "`depositAsset()` now carries `nonReentrant`. `swapThroughOrionPool()` already holds the same mutex, so the deposit fired from ATKToken's `transfer()` hook reverts with REENTRANCY_REENTRANT_CALL before any USDT moves. ATKToken swallows the failed call, the swap finishes, and the exchange's USDT balance delta is only the real swap output."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: mint ATK and seed two OrionPool pairs",
+      "text": "The exploit deploys ATKToken, whose `transfer()` calls back into the exploit's `deposit()`, and lists it against USDT and USDC on OrionPool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "An honest deposit still works",
+      "text": "`depositAsset(USDC, 500_000)` takes the exchange's mutex, books the deposit and releases the mutex again. The guard does not get in the way of a normal deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Flash-borrow Orion's USDT balance",
+      "text": "The exploit borrows 2,844,766.426325 USDT, Orion's whole USDT balance, from the WETH/USDT Uniswap V2 pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Swap through Orion via the malicious token",
+      "text": "`swapThroughOrionPool(10_000, 0, [USDC, ATK, USDT], true)` locks the exchange's `nonReentrant` mutex for the whole swap. OrionPool sends ATK out before the swap is finished, and ATKToken's `transfer()` hook fires."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The hook still tries to deposit mid-swap",
+      "text": "`deposit()` calls `depositAsset(USDT, ...)` with the flash-borrowed USDT, the call that double-credited the ledger before."
+    },
+    {
+      "contract": "0x98a877bb507f19eb43130b688f522a13885cf604",
+      "file": "contracts/Exchange.sol",
+      "line": 117,
+      "occurrence": 4,
+      "title": "Fix: the re-entrant deposit is rejected",
+      "text": "`depositAsset()` now checks the same mutex the swap holds and reverts with REENTRANCY_REENTRANT_CALL before any USDT moves. ATKToken ignores the failed call, so the swap completes and credits only its own tiny output."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The withdrawal of Orion's USDT reverts",
+      "text": "`withdraw(USDT, balance - 1)` asks for about 2.84M USDT, but the attacker's ledger holds only the swap's dust, so the balance check fails with E1w1. The whole transaction reverts and Orion keeps its 2,844,766.426325 USDT."
+    }
+  ]
+}

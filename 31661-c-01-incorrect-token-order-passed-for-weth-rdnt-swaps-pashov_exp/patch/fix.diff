@@ -1,0 +1,16 @@
+--- a/test/31661-c-01-incorrect-token-order-passed-for-weth-rdnt-swaps-pashov.sol
++++ b/test/31661-c-01-incorrect-token-order-passed-for-weth-rdnt-swaps-pashov.sol
+@@ -65,10 +65,10 @@
+         pool = _pool;
+     }
+ 
+-    /// Quoted bug: tokenIn is RDNT and tokenOut is WETH.
++    /// Fixed: tokenIn is WETH and tokenOut is RDNT, as the function name says.
+     function swapWethToRdnt(uint256 _wethAmount, uint256 _minAmountOut) external returns (uint256 amountOut) {
+-        // @> VULN: input and output tokens are reversed (RDNT -> WETH)
+-        amountOut = this._swap(RDNT_ADDRESS, REAL_WETH_ADDR, _wethAmount, _minAmountOut, WETH_RDNT_POOL_ID, msg.sender);
++        // FIX: WETH is the input and RDNT the output (WETH -> RDNT)
++        amountOut = this._swap(REAL_WETH_ADDR, RDNT_ADDRESS, _wethAmount, _minAmountOut, WETH_RDNT_POOL_ID, msg.sender);
+     }
+ 
+     function _swap(

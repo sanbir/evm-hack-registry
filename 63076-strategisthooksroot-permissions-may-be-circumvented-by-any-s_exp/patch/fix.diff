@@ -1,0 +1,13 @@
+--- a/test/63076-strategisthooksroot-permissions-may-be-circumvented-by-any-s.sol
++++ b/test/63076-strategisthooksroot-permissions-may-be-circumvented-by-any-s.sol
+@@ -177,8 +177,8 @@
+             return false;
+         }
+ 
+-        // First try to verify against the global root if provided
+-        if (lengthGlobalProof > 0 && !globalHooksVetoed) {
++        // Global proofs are accepted only while the strategy has no hooks root of its own
++        if (lengthGlobalProof > 0 && !globalHooksVetoed && _strategyData[strategy].managerHooksRoot == bytes32(0)) { // FIX: a strategy root sandboxes the strategist
+             // Only validate against global root if it exists
+             if (_globalHooksRoot != bytes32(0) && MerkleProof.verify(globalProof, _globalHooksRoot, leaf)) { // @> global proof short-circuits to `true` BEFORE any strategy-root enforcement — a sandboxed strategist escapes
+                 return true;

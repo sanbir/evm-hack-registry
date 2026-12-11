@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a withdrawal that does not fit in liquid cash instead of closing the position",
+  "summary": "`requestWithdrawal` now requires the asset value of the shares to be at most `liquid` and no longer closes the position to raise the difference. A request worth more than the cash on hand reverts with `liquidity`, so a withdrawal can never force the 200 position to be sold at a loss.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/PearProtocol-Vault-Security-Review.md",
+    "note": "Shieldify's H-01 describes the missing check (requestWithdrawal validates the share count but not whether the asset value of the shares fits the vault's liquid capital) and reports the issue Fixed at commit 5d154f0 of pear-protocol/pear-vault-smartcontracts, a repository that is not public, so the shipped code could not be read. Its recommendation ('only allow them to request withdrawal for their shares') targets repeated requests over the same shares, which this one-call synthetic does not model: here the caller owns the 400 shares. The patch enforces the check the description says is missing, which is also what the same report's M-01 recommends (a balance sufficiency check in requestWithdrawal) and the write-up's Remediation. Layout and interface are unchanged; `loss` stays, now never written."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol",
+      "patched": "patch/src/test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol"
+    }
+  ],
+  "test": "test/65287-h-01-forced-premature-position-liquidation-through-withdrawa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidity",
+    "label": "Reverts with liquidity: the position keeps its 200, loss stays 0 and nothing is paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 51,
+    "title": "Fix: a withdrawal larger than liquid cash reverts",
+    "text": "The 400 shares are worth 100 ASSET and the vault holds 50 liquid. require(assets <= liquid) fails with liquidity instead of selling the 200 position for 150. The revert unwinds the whole run: position 200, loss 0, the withdrawer is paid nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same run: fund 50 liquid ASSET",
+      "text": "run() starts as before. The position's 200 collateral is not cash; only 50 can be paid without a close."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Mint 400 shares",
+      "text": "That is 40 percent of 1,000 shares. Against total assets of 250 it is worth 100 ASSET."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Request withdrawal of all 400 shares",
+      "text": "The same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Assets owed are 100 (unchanged)",
+      "text": "shares times (liquid + position) divided by total shares is 100, more than the 50 liquid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "Fix: the request reverts, the position is not closed",
+      "text": "require(assets <= liquid) fails with liquidity. The branch that sold the position for 150 and booked a loss of 50 is gone, so the position stays 200 and loss stays 0."
+    }
+  ]
+}

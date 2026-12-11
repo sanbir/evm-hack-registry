@@ -1,0 +1,17 @@
+--- a/test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol
++++ b/test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol
+@@ -76,13 +76,9 @@
+     }
+ 
+     function afterUpdate(address _from, address _to, uint256 _tokenID) public {
+-        uint256 lpTokenDepositValueNow = NOW_VALUE;
+         FeeData memory row = feeOf[_from];
+         require(row.tokenID == _tokenID, "id");
+-        row.lpTokenDepositValue = lpTokenDepositValueNow;
+-        // @> VULN: the transfer resets the deposit record to the current pool value and discards the original deposit
+-        row.blockTimestampDeposit = uint32(block.number);
+-        row.upliftFeeBps = upliftFeeBps;
++        // FIX: a transfer is not a new deposit. The row keeps its original deposit value, deposit block and fee bps
+         feeOf[_to] = row;
+         delete feeOf[_from];
+     }

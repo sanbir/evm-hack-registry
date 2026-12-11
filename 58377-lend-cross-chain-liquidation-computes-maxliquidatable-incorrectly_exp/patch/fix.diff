@@ -1,0 +1,34 @@
+--- a/test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol
++++ b/test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol
+@@ -147,7 +147,7 @@
+         uint256 currentBorrow = 0;
+ 
+         // Calculate same-chain borrows with interest
+-        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterest(borrower, lToken); // @> VULN: cross-chain (dest-chain) borrows return 0 from borrowWithInterest, so maxRepay is 0 and valid liquidations revert
++        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterestDest(borrower, lToken); // FIX: size the cap from the cross-chain borrows whose destination is this chain
+ 
+         // Get close factor from lendtroller (typically 0.5 or 50%)
+         uint256 closeFactorMantissa = LendtrollerInterfaceV2(lendtroller).closeFactorMantissa();
+@@ -156,6 +156,22 @@
+         uint256 maxRepay = (currentBorrow * closeFactorMantissa) / 1e18;
+ 
+         return maxRepay;
++    }
++
++    // FIX: sum, with interest, every cross-chain collateral record whose destination is this chain,
++    // i.e. the cross-chain debt that is owed (and liquidated) here, wherever it originated.
++    function borrowWithInterestDest(address borrower, address _lToken) public view returns (uint256) {
++        address _token = lTokenToUnderlying[_lToken];
++        uint256 borrowedAmount;
++
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][_token];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == currentEid) {
++                borrowedAmount +=
++                    (collaterals[i].principle * LTokenInterface(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++        return borrowedAmount;
+     }
+ }
+ 

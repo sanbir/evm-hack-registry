@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint the newly minted xINTX id, not token id 0",
+  "summary": "`_stake` now assigns the new id (`++lastTokenId`) before using it and sets that id's `rewardDebt` to its stake times the current `accRewardPerToken`. A fresh xINTX is owed nothing for rewards notified before it existed, so the second mint cannot claim the early staker's 1,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://mantlescan.xyz/address/0xf8be5779bf58b0cbf6db21feb8d5d89e4f65e9b6#code",
+    "note": "Quantstamp recommended passing lastTokenId to _updateReward; IntentX marked it Fixed in commit 2a51fba4 (\"Fixed using lastTokenId instead of _tokenId\"). The deployed StakedINTX implementation on Mantle (verified, behind proxy 0x2554727881c5fb22965c6fcb7c6042b367845362) does lastTokenId++, _mint, then _updateReward(lastTokenId), which sets the new id's _rewardPerWeightPaid to the current rewardPerWeightStored before its balance is set. The PoC models the stake with a MasterChef-style rewardDebt = staked * accumulator, where settling an id with 0 stake would leave its debt at 0; the equivalent checkpoint in this model is rewardDebt[newId] = amount * accRewardPerToken after the stake is recorded. Same intent (the new id, checkpointed at the current accumulator), expressed in the PoC's accounting. Layout and interface are unchanged; line numbers outside _stake are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59428-incorrect-reward-updates-upon-xintx-minting-quantstamp-inten.sol",
+      "patched": "patch/src/test/59428-incorrect-reward-updates-upon-xintx-minting-quantstamp-inten.sol"
+    }
+  ],
+  "test": "test/59428-incorrect-reward-updates-upon-xintx-minting-quantstamp-inten_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt",
+    "label": "Reverts with debt: the second xINTX is checkpointed with a 1,000 reward debt, so it is owed nothing and the run (which expects debt 0) is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 87,
+    "occurrence": 5,
+    "title": "Fix: the new xINTX is checkpointed at the current accumulator",
+    "text": "_stake now assigns id 2 first and sets rewardDebt[2] = 100 INTX x 10e18 / 1e18 = 1,000e18. The new position's debt already covers the 1,000 reward notified before it existed, so a claim on it would pay 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same attack: the early staker mints the first xINTX",
+      "text": "run() starts as before. The early staker stakes 100 INTX and gets id 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "occurrence": 1,
+      "title": "Id 1 is checkpointed (accumulator still 0)",
+      "text": "_stake assigns the new id before using it and sets rewardDebt[1] = 100 x 0 = 0. Token id 0 is no longer touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "1,000 reward tokens are notified",
+      "text": "The rewards are indexed against the 100 INTX already staked. They belong to the early staker."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "accRewardPerToken advances to 10e18",
+      "text": "1,000e18 x 1e18 / 100e18 = 10e18 per staked token, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The attacker mints a second xINTX",
+      "text": "Another 100 INTX is staked and id 2 is minted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "occurrence": 5,
+      "title": "Fix: id 2 starts with a 1,000 reward debt",
+      "text": "rewardDebt[2] = 100 x 10e18 / 1e18 = 1,000e18. The new position is owed nothing for rewards notified before it existed."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "The claim never happens",
+      "text": "The run requires rewardDebt(2) == 0 to go on to claim the 1,000. It is 1,000e18, so require reverts with debt, the whole run is rolled back and the attacker receives no reward tokens."
+    }
+  ]
+}

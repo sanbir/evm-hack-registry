@@ -1,0 +1,11 @@
+--- a/test/58395-lend-cross-chain-debt-accrues-incorrectly.sol
++++ b/test/58395-lend-cross-chain-debt-accrues-incorrectly.sol
+@@ -112,7 +112,7 @@
+             for (uint256 i = 0; i < borrows.length; i++) {
+                 if (borrows[i].srcEid == currentEid) {
+                     borrowedAmount +=
+-                        (borrows[i].principle * LTokenInterface(_lToken).borrowIndex()) / borrows[i].borrowIndex; // @> VULN: scales a cross-chain (destination) debt by the SAME-CHAIN _lToken.borrowIndex(), not the destination chain's index
++                        (borrows[i].principle * LTokenInterface(borrows[i].borrowedlToken).borrowIndex()) / borrows[i].borrowIndex; // FIX: scale by the index of the destination lToken the debt was borrowed from (borrowedlToken), the index borrows[i].borrowIndex was recorded against
+                 }
+             }
+         } else {

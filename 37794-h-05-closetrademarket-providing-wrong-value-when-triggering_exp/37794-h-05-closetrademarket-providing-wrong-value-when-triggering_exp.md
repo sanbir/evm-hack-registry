@@ -76,6 +76,42 @@ The trader cannot finish the market close. 1000 USDC of margin stays in the trad
 
 Pass `(collateralAmount * leverage) / 1e3` into `getPrice`, which is the change recommended on H-05. Do not divide by `precisionDelta` or `PRECISION` again.
 
+## Fix
+
+**Pass the close's notional to getLinkFee in collateral precision.** `closeTradeMarket` now quotes the oracle fee on `(collateralAmount * leverage) / 1e3` and no longer divides by `PRECISION_DELTA` and `PRECISION` again. Only that expression (and the comment under it) changes; storage layout, `getLinkFee`, `settle` and the external interface are untouched.
+
+```diff
+     function closeTradeMarket() external {
+         require(open, "open");
+         require(trader == msg.sender, "trader");
+-        uint256 positionSize = (collateralAmount * leverage) / 1e3 / PRECISION_DELTA / PRECISION;
+-        // @> VULN: getPrice is given a notional already divided by precisionDelta and PRECISION, so the LINK fee is 0
++        uint256 positionSize = (collateralAmount * leverage) / 1e3;
++        // FIX (H-05): getLinkFee receives the notional in collateral precision, as getPrice expects
+         linkPaid = getLinkFee(positionSize);
+         if (linkPaid > 0) require(link.transfer(oracle, linkPaid), "link");
+         pending = true;
+```
+
+**Why it stops the exploit.** The position size for 1000 USDC at 10x is now 1e10 (the 10000 USDC notional in 6-decimal units) instead of 0. `getLinkFee` of that size is 1e11 wei of LINK, equal to `fairFee`, and the LINK goes to the oracle. `settle` sees `linkPaid > 0` and returns the full 1000 USDC. The PoC's own `require(paid == 0, "paid")` (its assertion that the fee was zero) then reverts with `paid`, and no USDC is left in the trading contract.
+
+**Provenance.** Pashov Audit Group's recommendation on H-05: provide `(_trade.collateralAmount * _trade.leverage) / 1e3` to keep collateral precision ([report](https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review-February.md)). The report names a fixes-review commit (`7de3969`) in `GainsNetwork-org/gTrade-contracts`, but that repository is not public, so the shipped diff could not be checked. The patch applies the recommendation to this PoC's model of `closeTradeMarket`.
+
+**Verified with Foundry.** Patched source: [patch/src/test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol](patch/src/test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol). Test: [test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering_patch.sol](test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering_patch.sol).
+
+```bash
+cd 37794-h-05-closetrademarket-providing-wrong-value-when-triggering_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zero_link_fee_locks_usdc_collateral` (control, original code) | PASS: fee 0 instead of 1e11, settle reverts, 1000 USDC locked in the trading contract |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `paid`; the trading contract holds 0 USDC, the trader keeps 1000 USDC, no close is left pending |
+| `test_patched_closePaysOracleAndReturnsUsdc` (functionality) | PASS: the close pays the oracle 1e11 wei of LINK (equal to `fairFee`), `settle` returns the 1000 USDC and closes the position |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the position-size line in `closeTradeMarket`, which now evaluates to 1e10 instead of 0.
+
 ## How to reproduce
 
 ```bash

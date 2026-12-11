@@ -1,0 +1,39 @@
+--- a/test/63419-h-1-users-with-pre-campaign-trades-will-drain-cashback-funds.sol
++++ b/test/63419-h-1-users-with-pre-campaign-trades-will-drain-cashback-funds.sol
+@@ -342,9 +342,9 @@
+     returns (uint256 completedEpochs, uint256 incompleteEpochTime)
+   {
+     uint256 currentTime = block.timestamp;
+-    if (currentTime <= trade.startTime) return (0, 0);
+-
+-    uint256 timeElapsed = currentTime - trade.startTime; // @> no clamp to cashbackClaim.startTime: counts pre-campaign time as completed epochs
++    uint256 effectiveStart = _effectiveStartTime(trade); // FIX: max(trade.startTime, cashbackClaim.startTime)
++    if (currentTime <= effectiveStart) return (0, 0);
++    uint256 timeElapsed = currentTime - effectiveStart; // FIX: pre-campaign time is never counted
+     completedEpochs = timeElapsed / cashbackClaim.duration;
+     incompleteEpochTime = timeElapsed % cashbackClaim.duration;
+   }
+@@ -382,7 +382,7 @@
+     // of epochs that fully elapsed before the end time. Any epoch that was
+     // still in progress at the moment of `endTime` is not eligible.
+     if (trade.endTime > 0) {
+-      uint256 tradeDuration = trade.endTime - trade.startTime;
++      uint256 tradeDuration = trade.endTime > _effectiveStartTime(trade) ? trade.endTime - _effectiveStartTime(trade) : 0; // FIX: same clamp for the end-time cap
+       // Integer division intentionally truncates any partial epoch.
+       // Only fully completed epochs before endTime are eligible for cashback.
+       uint256 epochsBeforeEnd = tradeDuration / cashbackClaim.duration;
+@@ -481,6 +481,14 @@
+       // For now, we'll revert to indicate the trade ownership couldn't be determined
+       revert NotAuthorized();
+     }
++  }
++
++  /// @notice FIX: cashback accrues from the later of the trade start and the campaign start
++  /// @param trade The trade data
++  /// @return start The time from which the trade earns cashback
++  function _effectiveStartTime(ISuperDCATrade.Trade memory trade) internal view returns (uint256 start) {
++    start = trade.startTime;
++    if (start < cashbackClaim.startTime) start = cashbackClaim.startTime;
+   }
+ }
+ 

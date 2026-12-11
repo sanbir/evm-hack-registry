@@ -72,6 +72,95 @@ flowchart TD
 
 The fast-withdraw user loses the amount they deposited. In this run that is 80 tokens, and the LP holds 180. Because the L2 message cannot be relayed again, later liquidity does not replay the failed compensation.
 
+## Fix
+
+**Lock the fast-withdraw escrow until L1 confirms or compensates.** `L2Pool` gets a `reserved`
+counter, appended after `totalShares`. `clientDepositL2` adds the deposit to it,
+`withdrawLiquidity` redeems shares against `balance - reserved`, and the lock is released either
+by the compensation (`clientPayL2Settlement`) or by a new confirmation message,
+`clientPayL1Confirmed`, that `L1Pool.clientPayL1` sends after it pays the user. The `Messenger`
+and the rest of the interface are unchanged.
+
+```diff
+     uint256 public totalShares;
++    uint256 public reserved; // FIX: fast-withdraw escrow locked until L1 confirms or compensates
+ 
+     function clientDepositL2(uint256 amount) external {
+         token.transferFrom(msg.sender, address(this), amount);
++        reserved += amount; // FIX: lock the funds the compensation may need
+         messenger.send(l1, abi.encodeWithSelector(L1Pool.clientPayL1.selector, msg.sender, amount));
+     }
+ 
+     function withdrawLiquidity(uint256 shareAmount) external {
+         require(shareAmount <= shares[msg.sender], "shares");
+-        uint256 bal = token.balanceOf(address(this));
+-        uint256 amount = shareAmount * bal / totalShares; // @> VULN: redemption uses the full balance, including the unreserved fast-withdraw escrow
++        uint256 bal = token.balanceOf(address(this)) - reserved; // FIX: LPs redeem only the unlocked balance
++        uint256 amount = shareAmount * bal / totalShares;
+         shares[msg.sender] -= shareAmount;
+         totalShares -= shareAmount;
+         token.transfer(msg.sender, amount);
+     }
+ 
+     function clientPayL2Settlement(address user, uint256 amount) external {
+         require(msg.sender == address(messenger), "messenger");
++        reserved -= amount; // FIX: undo releases the lock and refunds the user
+         token.transfer(user, amount);
+     }
++
++    function clientPayL1Confirmed(uint256 amount) external {
++        require(msg.sender == address(messenger), "messenger");
++        reserved -= amount; // FIX: L1 paid the user, so the escrow becomes pool liquidity
++    }
+ }
+
+     function clientPayL1(address user, uint256 amount) external {
+         require(msg.sender == address(messenger), "messenger");
+         if (token.balanceOf(address(this)) < amount) {
+             messenger.send(l2, abi.encodeWithSelector(L2Pool.clientPayL2Settlement.selector, user, amount));
+         } else {
+             token.transfer(user, amount);
++            messenger.send(l2, abi.encodeWithSelector(L2Pool.clientPayL1Confirmed.selector, amount)); // FIX: confirm so L2 unlocks
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm comes from the LP redeeming Alice's escrow before her
+compensation is relayed. With the fix her 80 is locked when she deposits, so the LP's 100 shares
+redeem `100 * (180 - 80) / 100 = 100`, and the pool still holds 80 when
+`clientPayL2Settlement(Alice, 80)` is relayed. The refund succeeds, Alice ends with 80 and the LP
+with its own 100. The run's check that Alice ends with 0 (`require(... == 0, "alice")`) reverts,
+the whole run is rolled back, and no LOST-BOBA is marked. The `Messenger` still consumes a message
+whose call fails, but the compensation no longer fails.
+
+**Provenance.** Quantstamp's recommendation for this finding: two-phase locking, where L2 locks
+the funds the undo needs, L1 sends a confirmation on success or the compensation on failure, and
+L2 unlocks or refunds. Boba marked the finding Acknowledged and shipped no code fix: it relied on
+UI checks that block bridging when the other side lacks liquidity. The patch implements the
+recommendation in the PoC's pools. Quantstamp's other option, a retry queue for failed L2
+messages, would leave Alice's refund stuck until new liquidity arrives; the lock removes the cause.
+The confirmation message is needed so a successful fast withdraw does not lock the 80 forever.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol](patch/src/test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol);
+[test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri_patch.sol](test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_lp_redeems_unreserved_deposit` (control, original code) | PASS: Alice 0, LP 180, 80 LOST-BOBA marked, compensation message used |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `alice`; replaying the steps, the LP receives 100, Alice is refunded 80, `reserved` returns to 0 |
+| `test_patched_fastWithdrawConfirmsAndUnlocks` (functionality) | PASS: L1 pays Alice 80 and confirms; before the confirmation 50 shares redeem 50, after it the remaining 50 shares redeem 130 (LP total 180) |
+| `test_patched_liquidityRoundTrip` (functionality) | PASS: add 100, withdraw 40 shares returns 40, nothing locked |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pools. "Go to the fix" stops on `withdrawLiquidity`, which now prices
+the LP's shares against the 100 that is not locked.
+
 ## How to reproduce
 
 ```bash

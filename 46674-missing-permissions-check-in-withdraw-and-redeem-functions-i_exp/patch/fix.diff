@@ -1,0 +1,56 @@
+--- a/test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol
++++ b/test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol
+@@ -51,13 +51,13 @@
+     }
+ }
+ 
+-/// @notice Reduced ERC4626i — 1:1 vault missing the solmate allowance check on redeem/withdraw.
++/// @notice Reduced ERC4626i — 1:1 vault; redeem/withdraw check the owner's allowance (patched).
+ contract ERC4626i {
+     MockERC20 public immutable asset;
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
+     mapping(address => mapping(address => uint256)) public allowance;
+-
++    error NotOwnerOfVaultOrApproved(); // FIX: Royco WrappedVault's error for an unapproved caller
+     constructor(MockERC20 asset_) {
+         asset = asset_;
+     }
+@@ -74,23 +74,28 @@
+         return true;
+     }
+ 
+-    /// @notice Redeem shares from `owner` to `receiver`. MISSING owner/allowance check.
++    /// @notice Redeem shares from `owner` to `receiver`. The caller must be the owner or approved.
+     function redeem(uint256 shares, address receiver, address owner) public returns (uint256 assets) {
+-        // FIX (solmate ERC4626):
+-        //   if (msg.sender != owner) {
+-        //       uint256 allowed = allowance[owner][msg.sender];
+-        //       if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
+-        //   }
+-        balanceOf[owner] -= shares; // @> VULN: no msg.sender==owner / allowance check — anyone burns owner shares
++        if (msg.sender != owner) { // FIX: check the caller is the owner or has been approved by the owner
++            uint256 allowed = allowance[owner][msg.sender];
++            if (shares > allowed) revert NotOwnerOfVaultOrApproved();
++            if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
++        }
++        balanceOf[owner] -= shares; // burns only shares the caller owns or was approved for
+         totalSupply -= shares;
+         assets = shares; // 1:1
+         asset.transfer(receiver, assets);
+     }
+ 
+-    /// @notice Withdraw assets from `owner` to `receiver`. Same missing check.
++    /// @notice Withdraw assets from `owner` to `receiver`. Same owner/allowance check as redeem.
+     function withdraw(uint256 assets, address receiver, address owner) public returns (uint256 shares) {
+         shares = assets;
+-        balanceOf[owner] -= shares; // @> VULN: same missing permissions check as redeem
++        if (msg.sender != owner) { // FIX: same check as redeem
++            uint256 allowed = allowance[owner][msg.sender];
++            if (shares > allowed) revert NotOwnerOfVaultOrApproved();
++            if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
++        }
++        balanceOf[owner] -= shares; // burns only shares the caller owns or was approved for
+         totalSupply -= shares;
+         asset.transfer(receiver, assets);
+     }

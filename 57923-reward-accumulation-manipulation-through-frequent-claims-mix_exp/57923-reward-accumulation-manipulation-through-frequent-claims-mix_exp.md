@@ -69,6 +69,75 @@ flowchart TD
 
 The staker receives 100 for 1.5 days of a 100-per-day rate. The other 50 never accrues, because the clock no longer covers it. Repeating the claim does not recover it. Every stake that shares this accumulator loses the same floored remainder.
 
+## Fix
+
+**Advance the reward clock only by the whole days that were paid.** `_updateRewardAccumulator()`
+now moves `rewardLastUpdateTime` forward by `SECONDS_IN_A_DAY * daysElapsed` instead of setting
+it to `block.timestamp`. The accrual is unchanged, and so are the storage layout and the interface.
+This is the fix DIA shipped ([`DIAWhitelistedStaking._updateRewardAccumulator` at commit 71d6ba3](https://github.com/diadata-org/lumina-staking/blob/71d6ba3654acd85407c3f83bfeae88f73b38f0a7/contracts/DIAWhitelistedStaking.sol#L354-L363)).
+
+```diff
+         uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
+         daysElapsedStored = daysElapsed;
+         rewardAccumulator += RATE * daysElapsed;
+-        // @> VULN: the clock jumps to now even when the division dropped a partial day
+-        this.commitClock(block.timestamp);
+-        // FIX: rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed
++        // FIX: advance the clock only by the whole days just paid; the partial day stays in the gap
++        this.commitClock(rewardLastUpdateTime + SECONDS_IN_A_DAY * daysElapsed);
++        // DIA's shipped fix: rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed
+     }
+ 
+     function commitClock(uint256 nextClock) external {
+         require(msg.sender == address(this), "self");
+-        // @> VULN: the clock jumps to now even when the division dropped a partial day
++        // stores the clock computed by _updateRewardAccumulator (last update + whole days paid)
+         rewardLastUpdateTime = nextClock;
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the clock moving to `now` after the division
+dropped 12 hours. With the fix, the first claim still pays 100 for the one completed day, but the
+clock stops at `lastUpdate + 1 day`, 12 hours behind the block. The immediate second claim still
+pays 0, and it leaves the clock where it is. The half day stays in the gap, and 50 of the funded
+150 stays in the contract. Twelve hours later the next claim pays 100, so two days of staking pay
+the fair 200. On the original code that claim pays 0 and the staker keeps 100. Claims every
+13 hours, the griefing in the finding, now pay every full day: 400 over 4 days and 8 hours. Before
+the fix they paid 0. `run()` itself completes on both versions. Its checks only look at the
+amounts paid at one timestamp, and its `burned` counter compares with `fairReward()` at that
+instant, so it still reads 50 although nothing is lost.
+
+**Provenance.** MixBytes first recommended 1e18-precision accrual, which is the PoC's
+`StakingFixed` control. DIA kept full-day increments and first skipped the update when less than a
+day had passed. MixBytes then showed that a claim every 1.999 days still loses up to half the
+rewards, and DIA replaced `rewardLastUpdateTime = block.timestamp` with
+`rewardLastUpdateTime += SECONDS_IN_A_DAY * daysElapsed`. The report marks the finding fixed in
+commit `71d6ba3`. The patch applies that line through the PoC's existing `commitClock`. DIA's
+function also wraps the update in `if (daysElapsed > 0)`. With a whole-day advance that guard
+changes nothing, because a 0-day update writes the same clock back, so the patch leaves it out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol](patch/src/test/57923-reward-accumulation-manipulation-through-frequent-claims-mix.sol).
+[test/57923-reward-accumulation-manipulation-through-frequent-claims-mix_patch.sol](test/57923-reward-accumulation-manipulation-through-frequent-claims-mix_patch.sol)
+runs the same `Exploit` against it, with the original contracts imported under aliases as the control.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_floorsTheHalfDayAndSecondClaimPaysZero` (the PoC's own test, original code) | PASS: first claim 100, second 0, fair 150, burned 50 |
+| `test_vulnerable_halfDayIsNeverPaid` (control, original code) | PASS: clock jumps to `now`; 12 hours later the claim pays 0, so the staker holds 100 of the fair 200 |
+| `test_vulnerable_frequentClaimsFreezeRewards` (control, original code) | PASS: 8 claims 13 hours apart pay 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: first claim 100, clock 12 hours behind the block, 50 left in the contract; 12 hours later the claim pays 100, 200 in total = `fairReward()` |
+| `test_patched_frequentClaimsStillPayEveryFullDay` (functionality) | PASS: 8 claims 13 hours apart pay 400 over 4 days and 8 hours; the fifth day pays 100 once it completes |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. The run looks the same at its one timestamp, with 100
+paid and 0 on the second claim. "Go to the fix" stops on the clock update, which now keeps the
+dropped 12 hours instead of erasing them.
+
 ## How to reproduce
 
 ```bash

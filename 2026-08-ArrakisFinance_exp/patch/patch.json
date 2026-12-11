@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to burn shares in the block they were minted",
+  "summary": "ArrakisVaultV1 now records the block in which an account receives freshly minted shares (also when it is handed such shares by transfer) and its `_beforeTokenTransfer` hook rejects a burn of those shares in that same block. `mint()` and `burn()` can no longer be sandwiched around a price move inside one flash-loan transaction, so the attacker's `burn()` reverts with `burn in mint block`.",
+  "provenance": {
+    "type": "derived",
+    "note": "The vault's manager and upgrade roles were renounced, so Arrakis could not patch it; its public response was to confirm that only this deprecated 2021 G-UNI vault was hit (no fix shipped). The fix is ours and implements remediation item 1 of the write-up (no burn of shares minted in the same transaction, enforced per block). Item 2 (apply the vault's own `_checkSlippage` TWAP guard to mint()) is also sound, but it cannot be replayed here: the offline fork state and the Playground bundle hold only 2 of the pool's 150 oracle observations, so `pool.observe(300)` runs out of gas instead of returning a TWAP. The patch adds one mapping after the last state variable and overrides the ERC-20 transfer hook; mint(), burn() and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "chainId": 1,
+      "contractName": "ArrakisVaultV1",
+      "files": [
+        "contracts/ArrakisVaultV1.sol"
+      ]
+    }
+  ],
+  "test": "test/ArrakisFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burn in mint block",
+    "label": "Reverts with burn in mint block: the sandwich unwinds, the vault keeps its 6.234 WETH and 924.33 ENS idle balances"
+  },
+  "fix": {
+    "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+    "file": "contracts/ArrakisVaultV1.sol",
+    "line": 831,
+    "title": "Fix: shares minted in this block cannot be burned",
+    "text": "burn() calls _burn(msg.sender), which runs the transfer hook with to == address(0). The hook finds that the exploit received its 4,486.62 shares in this very block and reverts with burn in mint block. The revert unwinds the burn, the restoring swap, the mint, the WETH dump and the Morpho flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same attack: flash-loan 1,800 WETH from Morpho",
+      "text": "The attacker flash-borrows 1,800 WETH from Morpho Blue at zero fee, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Dump WETH, push spot below the vault range",
+      "text": "145.42 WETH is sold into the ENS/WETH pool and spot falls to tick -138201, below the vault's 32000-60000 range. The vault's position is now 100% WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Mint shares at the skewed price",
+      "text": "mint() still prices the deposit off the live slot0 and issues the same 4,486.62 shares against 1,253.39 WETH + 13,159.59 ENS."
+    },
+    {
+      "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "file": "contracts/ArrakisVaultV1.sol",
+      "line": 833,
+      "title": "The patched vault remembers the mint block",
+      "text": "While minting, the new transfer hook records the current block number for the share receiver, the exploit contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Swap the leftover ENS back through the range",
+      "text": "The leftover 132.93 ENS is sold back and the price walks into the vault range, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Try to burn the shares in the same block",
+      "text": "The attacker calls burn() for the 4,486.62 shares to take the richer basket."
+    },
+    {
+      "contract": "0xd68b055fb444d136e3ac4df023f4c42334f06395",
+      "file": "contracts/ArrakisVaultV1.sol",
+      "line": 831,
+      "title": "Fix: the burn reverts",
+      "text": "The shares were minted in this block, so the hook reverts with burn in mint block. Everything rolls back: no shares, no swaps, no flash loan, and the vault keeps its idle 6.234 WETH and 924.33 ENS."
+    }
+  ]
+}

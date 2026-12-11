@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard lockTokens and withdrawTokens with nonReentrant and clear nftMinted before the transfer",
+  "summary": "`LockToken` gets a `nonReentrant` modifier (a `_notEntered` lock appended after the last state variable) on `lockTokens` and `withdrawTokens`, and `withdrawTokens` writes `nftMinted[id] = false` before `token.transfer` and `nft.burn`. The token callback can no longer re-enter `withdrawTokens` for the same id, so the deposit is paid out once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x48d118c9185e4dbafe7f3813f8f29ec8a6248359#code",
+    "note": "Zokyo (re-audit: Resolved) recommended OpenZeppelin's nonReentrant on withdrawTokens, migrate, lockNFTs and lockTokens. TrustSwap's Team Finance LockToken as verified on Etherscan (implementation 0x48d118c9..., in use at the October 2022 Team Finance exploit; the later 0x6dd27f2b... is the same here) has a _notEntered-based nonReentrant modifier on lockToken and withdrawTokens and sets nftMinted[_id] = false before the burn and the token transfer. The patch applies those two parts to this PoC's simplified LockToken; migrate and lockNFTs do not exist in the model. The lock is appended after nftMinted and set in the constructor (the real proxied contract sets it in initialize())."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57521-reentrancy-in-main-functions-zokyo-none-trustswap-markdown.sol",
+      "patched": "patch/src/test/57521-reentrancy-in-main-functions-zokyo-none-trustswap-markdown.sol"
+    }
+  ],
+  "test": "test/57521-reentrancy-in-main-functions-zokyo-none-trustswap-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stolen",
+    "label": "Reverts with stolen: the reentered withdraw is refused, the attacker gets back only its own 1,000 LOCK, so nothing reaches the sink and the victim lock stays"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 77,
+    "occurrence": 10,
+    "title": "Fix: the reentered withdrawTokens is refused",
+    "text": "withdrawTokens is now nonReentrant. The outer withdraw holds the lock while token.transfer runs, so when the callback calls withdrawTokens for the same id again, require(_notEntered) fails with \"ReentrancyGuard: reentrant call\". The exploit's try/catch swallows that revert; the outer withdraw goes on and pays the attacker its own 1,000 LOCK only."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Same attack: attacker locks 1,000 LOCK",
+      "text": "run() starts as before. lockTokens is now nonReentrant; the guard is free, so the attacker's lock is recorded with nftMinted set."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Victim locks another 1,000 LOCK",
+      "text": "A second locker deposits 1,000 LOCK. The contract holds 2,000 LOCK, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Call withdrawTokens with the callback armed",
+      "text": "The hook token will call back into the attacker once. withdrawTokens takes the reentrancy lock on entry."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: the flag is already cleared when the transfer runs",
+      "text": "withdrawTokens now writes nftMinted[id] = false on the line above, before token.transfer and nft.burn, so the lock is closed by the time control leaves the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The callback re-enters withdrawTokens",
+      "text": "token.transfer hands control to onTokensReceived, which calls withdrawTokens for the same id, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "occurrence": 10,
+      "title": "Fix: the reentered call is refused",
+      "text": "require(_notEntered) fails with \"ReentrancyGuard: reentrant call\": the outer withdraw still holds the lock. The exploit's try/catch swallows the revert and the outer withdraw pays out only the attacker's own 1,000 LOCK."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Nothing was stolen: the run reverts",
+      "text": "The attacker ends with 1,000 LOCK, its own principal, so stolen is 0 and require(stolen == PRINCIPAL) reverts with \"stolen\". The whole run is rolled back; the sink gets 0 LOCK."
+    }
+  ]
+}

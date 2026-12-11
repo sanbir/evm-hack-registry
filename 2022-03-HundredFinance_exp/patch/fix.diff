@@ -1,0 +1,48 @@
+--- a/CErc20Delegate.sol
++++ b/CErc20Delegate.sol
+@@ -1925,6 +1925,10 @@
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write previously calculated values into storage before the external transfer (avoids token-hook reentrancy) */
++        totalSupply = vars.totalSupplyNew;
++        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         /*
+          * We invoke doTransferOut for the redeemer and the redeemAmount.
+@@ -1934,10 +1938,6 @@
+          */
+         doTransferOut(redeemer, vars.redeemAmount);
+ 
+-        /* We write previously calculated values into storage */
+-        totalSupply = vars.totalSupplyNew;
+-        accountTokens[redeemer] = vars.accountTokensNew;
+-
+         /* We emit a Transfer event, and a Redeem event */
+         emit Transfer(redeemer, address(this), vars.redeemTokens);
+         emit Redeem(redeemer, vars.redeemAmount, vars.redeemTokens);
+@@ -2017,6 +2017,11 @@
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write the previously calculated values into storage before the external transfer (avoids token-hook reentrancy) */
++        accountBorrows[borrower].principal = vars.accountBorrowsNew;
++        accountBorrows[borrower].interestIndex = borrowIndex;
++        totalBorrows = vars.totalBorrowsNew;
+ 
+         /*
+          * We invoke doTransferOut for the borrower and the borrowAmount.
+@@ -2025,11 +2030,6 @@
+          *  doTransferOut reverts if anything goes wrong, since we can't be sure if side effects occurred.
+          */
+         doTransferOut(borrower, borrowAmount);
+-
+-        /* We write the previously calculated values into storage */
+-        accountBorrows[borrower].principal = vars.accountBorrowsNew;
+-        accountBorrows[borrower].interestIndex = borrowIndex;
+-        totalBorrows = vars.totalBorrowsNew;
+ 
+         /* We emit a Borrow event */
+         emit Borrow(borrower, borrowAmount, vars.accountBorrowsNew, vars.totalBorrowsNew);

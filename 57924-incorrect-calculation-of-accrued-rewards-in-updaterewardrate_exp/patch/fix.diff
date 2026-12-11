@@ -1,0 +1,15 @@
+--- a/test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol
++++ b/test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol
+@@ -53,10 +53,10 @@
+ 
+     function updateRewardRatePerDay(uint256 newRewardRate) external {
+         require(msg.sender == owner, "owner");
++        uint256 oldRewardRate = rewardRatePerDay;
+         rewardRatePerDay = newRewardRate;
+         uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
+-        // @> VULN: rewardsAccrued = (rewardRatePerDay * daysElapsed) / 10000 uses the new rate and divides twice
+-        uint256 rewardsAccrued = (rewardRatePerDay * daysElapsed) / 10000;
++        uint256 rewardsAccrued = (oldRewardRate * daysElapsed); // FIX: the rate in force over the elapsed days, no / 10000 (the claim divides once)
+         rewardAccumulator += rewardsAccrued;
+         rewardLastUpdateTime = block.timestamp;
+     }

@@ -1,0 +1,12 @@
+--- a/Vault.sol
++++ b/Vault.sol
+@@ -996,6 +996,9 @@
+         // Refresh the current timelime, if needed
+         _compute();
+ 
++        // FIX: _compute() advances at most 30 days per call; never mint at a price that is not caught up to today
++        require(currentPeriod == DateUtils.diffDays(_startOfYearTimestamp, block.timestamp), "Token price not up to date"); // solhint-disable-line not-rely-on-time
++
+         // Make sure the sender can cover the deposit (aka: has enough USDC/ERC20 on their wallet)
+         require(underlyingTokenInterface.balanceOf(msg.sender) >= depositAmount, "Insufficient funds");
+ 

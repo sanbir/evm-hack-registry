@@ -1,0 +1,34 @@
+--- a/contracts/prime/oracles/chainlink/DataStreamConsumer.sol
++++ b/contracts/prime/oracles/chainlink/DataStreamConsumer.sol
+@@ -50,6 +50,7 @@
+ 	error NotOwner(address caller);
+ 	error InvalidReportVersion(uint16 version);
+ 	error NotImplemented();
++	error StaleReport(bytes32 feedId, uint32 observationsTimestamp, uint32 expiresAt);
+     error OwnableUnauthorizedAccount(address account);
+     error OwnableInvalidOwner(address owner);
+ 
+@@ -223,6 +224,7 @@
+ 			ReportV2 memory report = abi.decode(verified, (ReportV2));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = int256(report.benchmarkPrice);
+ 			data.startedAt = report.validFromTimestamp;
+@@ -234,6 +236,7 @@
+ 			ReportV3 memory report = abi.decode(verified, (ReportV3));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = report.price;
+ 			data.startedAt = report.validFromTimestamp;
+@@ -245,6 +248,7 @@
+ 			ReportV4 memory report = abi.decode(verified, (ReportV4));
+ 			bytes32 feedId = report.feedId;
+ 			OracleData storage data = oracleData[feedId];
++			if (report.observationsTimestamp <= data.updatedAt || report.expiresAt < block.timestamp) revert StaleReport(feedId, report.observationsTimestamp, report.expiresAt);
+ 			data.roundId = uint80(block.timestamp);
+ 			data.answer = report.price;
+ 			data.startedAt = report.validFromTimestamp;

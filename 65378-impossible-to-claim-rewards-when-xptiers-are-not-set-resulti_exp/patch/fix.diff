@@ -1,0 +1,21 @@
+--- a/test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol
++++ b/test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol
+@@ -174,6 +174,7 @@
+     uint256 public nextGameId = 1;
+ 
+     error NoRewardAvailable(uint256 gameId);
++    error XpTiersNotSet(uint256 gameId);
+ 
+     function createGame(uint256 ticketPrice, address token, address sessionStrategy, address rewardStrategy)
+         external
+@@ -201,8 +202,8 @@
+     function startAndRevealGameQuestion(uint256 _gameId) external {
+         Game storage game = games[_gameId];
+         require(game.state == SessionState.Created, "created");
+-        // FIX: require(xpTiers configured on session strategy);
+-        game.state = SessionState.Ongoing; // @> VULN: starts without XP tiers set
++        require(DefaultSession(game.sessionStrategy).getXPTiers(_gameId).length != 0, XpTiersNotSet(_gameId)); // FIX
++        game.state = SessionState.Ongoing;
+     }
+ 
+     function endGame(uint256 _gameId) external {

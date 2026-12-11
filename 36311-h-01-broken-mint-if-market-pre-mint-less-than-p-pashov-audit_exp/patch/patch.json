@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compare the mint to the curve's free prefix p, not the stored premint",
+  "summary": "`mint` now decodes `p` from the market's curve parameters and fires the trade-size guard only when `totalSupply + amount > p`. A zero-price buy that is still inside the curve's free prefix is no longer mistaken for an out-of-range trade, so the 50 free tokens are minted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review-april.md",
+    "note": "Pashov Audit Group H-01 recommends decoding p from the curve parameters (decodeParameters) and comparing totalSupply + amount to p. The report's H-01 section records no status; its fixes-review commit is in the private moleculeprotocol/desci-ecosystem repository, so the shipped code could not be checked. The PoC's curve exposes decodeP(curveParameters), so the patch decodes p with it. The change is in place in mint (the comment line inside the condition makes room for the decode line, so line numbers are unchanged); storage layout and interface are unchanged, and checkParameters/spawn are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol",
+      "patched": "patch/src/test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol"
+    }
+  ],
+  "test": "test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "free mint should revert",
+    "label": "Reverts with free mint should revert: the 50-token mint inside p now succeeds, so the run's check that it reverted fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 81,
+    "title": "Fix: the guard compares to p = 100, not the stored premint 10",
+    "text": "totalSupply + amount is 50 and p, decoded from the curve parameters, is 100. 50 > 100 is false, so the zero-price buy is not treated as an out-of-range trade and TradeSizeOutOfRange does not fire."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same run: a 10-token premint is inside the free prefix",
+      "text": "run() starts as before. getBuyPrice from supply 0 for 10 tokens is 0, and the curve's p is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The market stores premint 10, p stays 100",
+      "text": "spawn is unchanged: it accepts the smaller premint because its buy price is 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 77,
+      "title": "mint asks the curve and gets a net of 0",
+      "text": "The buyer calls mint for 50 tokens and sends no ETH. 50 is below p = 100, so the price is 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 79,
+      "title": "Fix: mint decodes p from the curve parameters",
+      "text": "p = decodeP(curveParameters) is 100. The stored premint of 10 is no longer used as the end of the free region."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 81,
+      "title": "Fix: 50 is not above p, so the guard passes",
+      "text": "totalSupply + amount is 50 and p is 100. The zero-price buy is inside the free prefix, so TradeSizeOutOfRange does not fire."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 86,
+      "title": "The 50 free tokens are minted",
+      "text": "The buyer's balance and the supply grow by 50 tokens, for 0 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The buyer holds 50 tokens, so the run reverts",
+      "text": "The mint call returned true and minted reads 50 tokens. The run's next check, require(!mintOk), expected the vulnerable revert, so it reverts with free mint should revert and the run is rolled back. On its own, the same mint leaves the buyer with 50 tokens for 0 ETH."
+    }
+  ]
+}

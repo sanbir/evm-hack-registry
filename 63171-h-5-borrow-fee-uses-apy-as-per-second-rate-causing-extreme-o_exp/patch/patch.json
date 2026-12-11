@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the fee curve return a per-second rate (SPR) instead of an annual one",
+  "summary": "`RateConfig.calculateRateX64` now returns the annual rate divided by `365 days`, the per-second unit that `chargeTrueFeeRate`'s `timeDiff * rate` assumes. One second of borrowing then costs one second of interest (362397622669 wei on 50e18), not 22.86% of the principal.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/ed5a3ce5719a49c13dcc82057c8686c511151f61",
+    "note": "Ammplify fixed H-5 in PR #40 (branch 379-UseSPRDefaultFeeCurve, merge commit ed5a3ce, public mirror itos-finance/AmmplifyPublic): the default fee curve parameters in FeeLib.init are re-encoded as an SPR (\"Target 20% APR at 70% util ... Stored as SPR\"), and chargeTrueFeeRate keeps `timeDiff * calculateRateX64(...)` unchanged. The audit recommendation (divide by 365 days in the walker with FullMath.mulDiv) is equivalent but was not what shipped. In this reduction the curve is the RateConfig stub, so the fix divides its annual constant by 365 days; the PoC helper correctFeeX now reads ANNUAL_RATE_X64 directly so it still computes the annualized reference. The other changed lines are comments that would otherwise call the walker line vulnerable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63171-h-5-borrow-fee-uses-apy-as-per-second-rate-causing-extreme-o.sol",
+      "patched": "patch/src/test/63171-h-5-borrow-fee-uses-apy-as-per-second-rate-causing-extreme-o.sol"
+    }
+  ],
+  "test": "test/63171-h-5-borrow-fee-uses-apy-as-per-second-rate-causing-extreme-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "must overcharge vs annualized",
+    "label": "Reverts with must overcharge vs annualized: 1 second costs 362397622669 wei, the annualized amount, so there is no overcharge"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 95,
+    "title": "Fix: the rate is per second, so 1 second is 1 second of interest",
+    "text": "calculateRateX64 now returns ANNUAL_RATE_X64 / 365 days = 133701123966 (Q64.64), the per-second rate. timeDiff * rate with timeDiff = 1 gives takerRateX64 = 133701123966, about 7.2e-9, instead of the full annual 0.2286 the vulnerable run used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same run: open a 50e18 borrow at 50% util",
+      "text": "run() starts as before. The open timestamp is block.timestamp - 1, so exactly 1 second has elapsed when the fee is charged."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Charge the true fee rate",
+      "text": "The borrower calls chargeTrueFeeRate with an unlimited approval and 10,000e18 COL, as in the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 95,
+      "title": "Fix: timeDiff * per-second rate",
+      "text": "The walker formula is unchanged, but the curve now returns the SPR (annual / 365 days). takerRateX64 = 1 * 133701123966, one second of interest."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 99,
+      "title": "Fee is dust: 362397622669 wei",
+      "text": "colXPaid = 50e18 * takerRateX64 >> 64 = 362397622669 wei (3.6e-7 COL), instead of 11.43e18 (22.86% of the principal)."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The annualized reference fee",
+      "text": "correctFeeX(1) computes (1 * ANNUAL_RATE_X64) / 365 days on the same principal: 362397622669 wei, the same as what was charged."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "No overcharge: the run reverts",
+      "text": "require(feePaid > correctFee) fails because the two are equal, so run() reverts with must overcharge vs annualized and the whole charge is rolled back."
+    }
+  ]
+}

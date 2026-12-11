@@ -1,0 +1,71 @@
+--- a/contracts/SwapGuard.sol
++++ b/contracts/SwapGuard.sol
+@@ -21,50 +21,47 @@
+         bytes callData;
+     }
+ 
+-    /// @notice Performs a series of interactions and checks that vault received at least the expected amount of tokens
+-    /// @param interactions Array of interactions to perform
++    mapping(address => uint256) private checkpoint;
++
++    /// @notice creates a checkpoint of the balances of tokens
++    function makeCheckpoint(address vault, IERC20[] calldata tokens) external {
++        unchecked {
++            for (uint256 i = 0; i < tokens.length; i++) {
++                checkpoint[address(tokens[i])] = tokens[i].balanceOf(vault);
++            }
++        }
++    }
++
++    /// @notice ensures that the balances of tokens didn't change more than allowed
+     /// @param vault Address of the vault
+     /// @param tokens Array of tokens to check
+     /// @param tokenPrices Array of prices of tokens
+     /// @param balanceChanges Array of expected balance changes
+     /// @param allowedLoss Maximum amount of tokens that can be lost
+-    function envelope(
+-        Data[] calldata interactions,
++    function ensureCheckpoint(
+         address vault,
+         IERC20[] calldata tokens,
+         uint256[] calldata tokenPrices,
+         int256[] calldata balanceChanges,
+         uint256 allowedLoss
+-    ) public payable {
++    ) external {
+         unchecked {
+-            // save all current balances of tokens
+-            uint256[] memory balancesBeforeInteractions = new uint256[](tokens.length);
+-            for (uint256 i = 0; i < tokens.length; i++) {
+-                balancesBeforeInteractions[i] = tokens[i].balanceOf(vault);
+-            }
+-
+-            for (uint256 i = 0; i < interactions.length; i++) {
+-                Data memory interaction = interactions[i];
+-                // solhint-disable-next-line avoid-low-level-calls
+-                (bool success, bytes memory returnData) = interaction.target.call{value: interaction.value}(interaction.callData);
+-                if (!success) {
+-                    revert BadInteractionResponse(returnData);
+-                }
+-            }
+-
+             uint256 totalLoss = 0;
+             // check that we didn't loose more than allowedLoss
+             // it is okay if we got more than expected
+             for (uint256 i = 0; i < tokens.length; i++) {
++                IERC20 token = tokens[i];
++                uint256 balancesBeforeInteraction = checkpoint[address(token)];
+                 uint256 balanceAfterInteraction = tokens[i].balanceOf(vault);
+                 int256 expectedBalanceChange = balanceChanges[i];
+-                int256 actualBalanceChange = balanceAfterInteraction.toInt256() - balancesBeforeInteractions[i].toInt256();
++                int256 actualBalanceChange = balanceAfterInteraction.toInt256() - balancesBeforeInteraction.toInt256();
+                 if (actualBalanceChange < expectedBalanceChange) {
+                     totalLoss += (expectedBalanceChange - actualBalanceChange).toUint256() * tokenPrices[i];
+                 }
+                 if (totalLoss > allowedLoss) {
+                     revert LostMoreThanAllowed(totalLoss, allowedLoss);
+                 }
++                checkpoint[address(token)] = 0; // gas refund
+             }
+         }
+     }

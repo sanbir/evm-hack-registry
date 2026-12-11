@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cancel the order and create a new one instead of rewriting it in place",
+  "summary": "`updateOrder` now marks the old order Cancelled and stores the new terms under a new order id, the cancel-and-recreate logic INIT shipped as `cancelAndCreateNewOrder`. The price behind an order id can no longer change, so an executor's `fillOrder` on the order it quoted reverts instead of paying the creator's inflated `amtOut`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/init-capital/init-capital-contracts/blob/715c82e053b942b11f84a3c3b29076b2353d7f8b/contracts/hook/MarginTradingHook.sol#L514-L525",
+    "note": "The C4 report recommended a min/max limit-price bound passed to fillOrder. INIT answered that it would make updateOrder cancel and create a new order, and its published MarginTradingHook has no updateOrder: cancelAndCreateNewOrder calls cancelOrder (which also requires the order to belong to the caller's position) and then _createOrder. The patch applies that logic inside the PoC's updateOrder, keeping its name and parameters so the external interface and the Exploit stay unchanged; it adds a uint256 return value (the new order id), as INIT's function has."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30259-h-03-fillorder-executor-can-be-front-run-by-the-order-creato.sol",
+      "patched": "patch/src/test/30259-h-03-fillorder-executor-can-be-front-run-by-the-order-creato.sol"
+    }
+  ],
+  "test": "test/30259-h-03-fillorder-executor-can-be-front-run-by-the-order-creato_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_INPUT",
+    "label": "Reverts with INVALID_INPUT: the executor's fill hits the cancelled order, the creator receives 0 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 153,
+    "title": "Fix: the re-price cancels the order instead of rewriting it",
+    "text": "updateOrder no longer overwrites limitPrice_e36 on order 1. It sets order 1 to Cancelled (status 2) and stores the 15000e36 price as a new order 2. Order 1, the one the executor quoted at 1500 USDC, keeps its fair terms but can no longer be filled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 343,
+      "title": "Creator places order 1 at the fair limit",
+      "text": "createOrder stores limitPrice_e36 = 1500e36, as before. Filling it would pay the creator 1500e18 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 349,
+      "title": "Executor funds and approves USDC",
+      "text": "The executor holds 28500e18 USDC and gives the hook an unlimited allowance, expecting to pay 1500."
+    },
+    {
+      "contract": "exploit",
+      "line": 356,
+      "title": "Creator front-runs with updateOrder",
+      "text": "The creator sends the same updateOrder call with limitPrice_e36 = 15000e36 (10x)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 153,
+      "title": "Fix: order 1 is cancelled, the new price becomes order 2",
+      "text": "The patched updateOrder marks order 1 Cancelled and creates order 2 with the 10x price. Order 1's terms are never rewritten."
+    },
+    {
+      "contract": "exploit",
+      "line": 360,
+      "title": "Executor fills the order it quoted",
+      "text": "The executor's pending fillOrder still names order 1, the order it priced at 1500 USDC."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 211,
+      "title": "The fill reverts: order 1 is not active",
+      "text": "require(order.status == 1) fails with INVALID_INPUT, so _calculateFillOrderInfo never runs and no USDC moves. The revert unwinds run(): the creator receives 0 instead of 28500 USDC."
+    }
+  ]
+}

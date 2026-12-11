@@ -1,0 +1,11 @@
+--- a/test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol
++++ b/test/45548-c-03-number-of-available-spins-is-never-decreased-on-spin-or.sol
+@@ -45,7 +45,7 @@
+     function spin() external virtual returns (uint256 available) {
+         available = getAvailableSpinsOf(msg.sender);
+         require(available > 0, "no spins");
+-        // @> VULN: the prize is paid and extraSpins is left unchanged, so the same allocation can be spent again
++        extraSpins[msg.sender] = available - 1; // FIX: consume one spin before the prize is paid
+         require(prizeToken.transfer(msg.sender, PRIZE), "prize");
+     }
+ }

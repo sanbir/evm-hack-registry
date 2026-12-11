@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject withdraw from a caller with no share",
+  "summary": "`withdraw()` now starts with `require(share > 0, \"not staker\")`, so only an address that `stake()` counted can decrement `stakerCount`. A zero-share caller can no longer zero the counter, and the real staker's withdraw no longer underflows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-08-17-Magic%20Yearn.md",
+    "note": "Zokyo recommends validating that the user's share is greater than 0 before withdraw. The re-audit comment says Resolved, but the report links no fix commit and the Magic Yearn source is not public, so the patch implements the recommendation. The require replaces the VULN comment line and the share read/clear order is kept, so the line numbers of the PoC are unchanged; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57533-user-funds-lock-in-mystaking-due-to-stakercount-manipulation.sol",
+      "patched": "patch/src/test/57533-user-funds-lock-in-mystaking-due-to-stakercount-manipulation.sol"
+    }
+  ],
+  "test": "test/57533-user-funds-lock-in-mystaking-due-to-stakercount-manipulation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not staker",
+    "label": "Reverts with not staker: the zero-share withdraw is rejected, stakerCount is never zeroed and no STK is locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "title": "Fix: withdraw rejects a caller with no share",
+    "text": "The attacker's share is 0, so require(share > 0, \"not staker\") fails before stakerCount -= 1 can run. The counter stays at 1 for the victim's real stake. The revert propagates out of run(), so the whole transaction rolls back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: victim stakes 1,000 STK",
+      "text": "run() starts as before. stake() counts the victim as a new staker, so stakerCount becomes 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Attacker has no share",
+      "text": "shares(attacker) is 0: the exploit contract never staked."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Attacker calls withdraw",
+      "text": "The zero-share caller tries to decrement the counter, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "withdraw reads the caller's share",
+      "text": "share is 0 for the attacker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "Fix: not staker",
+      "text": "require(share > 0) fails, so stakerCount -= 1 never runs for a non-staker. The revert unwinds run(): the victim's 1,000 STK is never locked and MyStaking holds 0 STK at the end."
+    }
+  ]
+}

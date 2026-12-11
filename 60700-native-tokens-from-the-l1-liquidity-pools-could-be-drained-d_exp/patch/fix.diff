@@ -1,0 +1,18 @@
+--- a/test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol
++++ b/test/60700-native-tokens-from-the-l1-liquidity-pools-could-be-drained-d.sol
+@@ -27,11 +27,11 @@
+     function clientDepositL1Batch(uint256[] calldata amounts) external payable {
+         uint256 ethAmount;
+         for (uint256 i; i < amounts.length; i++) {
+-            unchecked {
+-                // @> VULN: pre-0.8 addition wraps, so a 1-wei call credits the pool
+-                ethAmount += amounts[i];
+-            }
++            // FIX: checked addition, as Boba shipped (pragma >=0.8.0, SafeMath add):
++            // a list of amounts that wraps now reverts instead of matching msg.value
++            ethAmount += amounts[i];
+         }
++
+         acceptedValue = ethAmount;
+         require(ethAmount == msg.value, "value");
+         for (uint256 i; i < amounts.length; i++) {

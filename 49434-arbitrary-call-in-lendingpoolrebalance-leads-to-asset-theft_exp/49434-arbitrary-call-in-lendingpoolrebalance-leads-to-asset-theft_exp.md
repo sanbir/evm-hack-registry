@@ -73,6 +73,84 @@ flowchart TD
 
 Suppliers lose 5 WETH. The attacker holds the full amount. A hard-coded `swap` call, with a minimum amount out, would not leave the tokens sitting in the integration.
 
+## Fix
+
+**Hard-code the swap() call in reBalance and check what comes back.** `reBalance` drops the
+caller-supplied `_swapData`, calls `uni.swap()` itself with the pool as the recipient, counts the
+tokens that actually arrived, and checks them against a new `minAmountOut` slippage floor. This
+is MixBytes' recommendation for the finding. Storage layout and the rest of the contracts are
+unchanged; `reBalance`'s last parameter changes from `bytes _swapData` to `uint256 minAmountOut`.
+
+```diff
+     function reBalance(
+         address tokenIn,
+-        address,
++        address tokenOut,
+         address,
+         uint256 amount,
+         bool,
+-        bytes calldata _swapData
++        uint256 minAmountOut // FIX: a slippage floor replaces the caller-supplied _swapData
+     ) external {
+         weth.transfer(address(uni), amount);
+-        (bool ok, bytes memory result) = address(uni).call(_swapData); // @> VULN: _swapData can call any UniswapIntegration function, not only swap()
+-        // FIX: (bool ok, bytes memory result) = address(uni).call(abi.encodeWithSelector(uni.swap.selector, tokenIn, address(this), amount));
+-        require(ok, "call");
+-        decodedOut = abi.decode(result, (uint256));
++        uint256 balanceBefore = Token(tokenOut).balanceOf(address(this));
++        uni.swap(tokenOut, address(this), amount); // FIX: hard-coded swap(); its output is paid to the pool
++        decodedOut = Token(tokenOut).balanceOf(address(this)) - balanceBefore; // FIX: count what arrived, not a decoded return word
++        require(decodedOut >= minAmountOut, "slippage");
+         tokenIn;
+     }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same `reBalance(..., bytes)` calldata. It
+goes through a one-function interface, because the patched pool no longer declares that function:
+
+```diff
+-        pool.reBalance(address(weth), address(weth), address(this), supplyAmount, false, data);
++        ILendingPoolV0(address(pool)).reBalance(address(weth), address(weth), address(this), supplyAmount, false, data);
+```
+
+**Why it stops the exploit.** The attack needs `reBalance` to send the pool's WETH to the
+integration and then run a call that returns a harmless-looking 0 without swapping anything back.
+With the fix the caller cannot pick the call: the old `quoteExactInput` calldata matches no
+function, so `reBalance` reverts before any WETH moves and `run()` reverts with it. The pool keeps
+its 5 WETH and the attacker gets nothing. Calling the new `reBalance` does not help either:
+`swap()` always pays the pool, so the integration holds nothing afterwards and a direct `swap()`
+call reverts with `bal`.
+
+**Provenance.** MixBytes recommended removing `_swapData` and hard-coding the call to `swap()`,
+validating the swap result, and adding a `minAmount` check
+([report, Critical 4](https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#4-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft)).
+The report marks the finding Fixed in Liquorice commit `6100e3f`, but the Liquorice-HQ/contracts
+repository is not public, so the shipped code could not be checked; the patch follows the
+recommendation. This PoC's `swap()` returns nothing, so the amount out is measured as the pool's
+balance change rather than a decoded return value. The `FIX:` comment in the original PoC file
+(re-encode a `swap` call and keep `abi.decode`) was not used: `swap()` returns no data, so that
+`abi.decode` would revert on every honest call.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol](patch/src/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol);
+[test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft_patch.sol](test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_quote_call_then_swap_steals_weth` (control, original code) | PASS: attacker ends with 5 WETH, pool and integration at 0, decoded amount out 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; pool keeps its 5 WETH, attacker and integration at 0 |
+| `test_patched_rebalanceLeavesNothingInIntegration` | PASS: an outside caller's `reBalance` of 5 WETH returns the 5 to the pool; a direct `swap()` then reverts with `bal` |
+| `test_patched_rebalanceSwapsWithSlippageFloor` | PASS: 5 WETH in, 5 DAI back to the pool, `decodedOut` 5e18; a 6e18 floor reverts with `slippage` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the `reBalance` call, which now
+reverts before any WETH leaves the pool.
+
 ## How to reproduce
 
 ```bash

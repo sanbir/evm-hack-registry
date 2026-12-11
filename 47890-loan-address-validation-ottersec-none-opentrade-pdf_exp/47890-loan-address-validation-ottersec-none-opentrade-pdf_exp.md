@@ -71,6 +71,56 @@ Lenders' 1000 USDC is pulled out in one call. A rollover that passes the real ac
 
 Require `priorLoan == activeLoan` (and the destination loan to be the requested loan) before `calculateRollover`, as in the OtterSec patch.
 
+## Fix
+
+**Require priorLoan to be the pool's active loan before rolling it over.** `initiateRollover()`
+now checks `priorLoan == activeLoan` before `calculateRollover()` reads `principal()` and
+`interest()` from it. Nothing else changes: same storage layout, same external interface.
+
+```diff
+     function initiateRollover(address loan, address priorLoan) external onlyPoolController {
+         uint256 assetsFromPriorToNextLoan;
+-        (assetsFromPriorToNextLoan) = calculateRollover(priorLoan); // @> VULN: priorLoan is not required to be the active loan
++        require(priorLoan == activeLoan, "Pool: invalid loan"); // FIX: only the pool's active loan can be rolled over
++        (assetsFromPriorToNextLoan) = calculateRollover(priorLoan);
+ 
+         liquidity.transfer(loan, assetsFromPriorToNextLoan);
+         assetsMoved = assetsFromPriorToNextLoan;
+```
+
+**Why it stops the exploit.** The attack needs `calculateRollover()` to read its numbers from the
+controller's `FakeLoan`, whose `principal()` returns the pool's whole balance. With the check,
+`initiateRollover(ADMIN_LOAN, fake)` reverts with `Pool: invalid loan` before that read, because
+`fake` is not the active `HonestLoan`. The revert unwinds `run()`: the pool keeps all 1000 USDC and
+the controller's loan receives 0. Rolling the real active loan still moves exactly 110.
+
+**Provenance.** OtterSec's recommendation is
+`require(loan == requestedLoan && priorLoan == activeLoan, "Pool: invalid loan")`. The finding
+says OpenTrade fixed it in commit `e20b41a`; that repository is not public, so the shipped diff
+could not be checked. The patch adopts the `priorLoan == activeLoan` half, which removes the
+root cause of this bug (the pool trusting an arbitrary contract for the transfer amount). The
+PoC's reduced `Pool` has no `requestedLoan` state, so the destination check is left out rather
+than adding new state.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol](patch/src/test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol);
+[test/47890-loan-address-validation-ottersec-none-opentrade-pdf_patch.sol](test/47890-loan-address-validation-ottersec-none-opentrade-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_fake_prior_loan_drains_the_pool` (control, original code) | PASS: 1000 USDC moved to the controller's loan, pool left at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Pool: invalid loan`; pool keeps 1000 USDC, controller's loan gets 0 |
+| `test_patched_directFakeRolloverReverts` (fake loan passed directly) | PASS: reverts with `Pool: invalid loan`, pool keeps 1000 USDC |
+| `test_patched_activeLoanRolloverStillWorks` (functionality) | PASS: rolling the active loan moves 110, 890 stays in the pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the active-loan check that now reverts.
+
 ## How to reproduce
 
 ```bash

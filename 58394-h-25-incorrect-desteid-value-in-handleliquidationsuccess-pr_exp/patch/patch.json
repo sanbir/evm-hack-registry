@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Match the collateral row on the fields the success handler knows instead of destEid 0",
+  "summary": "`handleLiquidationSuccess` no longer calls the exact-match `findCrossChainCollateral` with a placeholder `destEid` of 0. It loads the user's rows with `getCrossChainCollaterals` and matches `srcEid`, the borrowed lToken and the source token, so the row stored at destEid 2 is found and the escrowed 500 is paid to the liquidator instead of being stuck.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/328",
+    "note": "The lead issue (#979) has no mitigation section. Sherlock records that the LEND team fixed it in tenfinance/Lend-V2 commit 8df0853, but that repository is not public (GitHub returns 404), so its content could not be checked. Duplicate #328 recommends not calling findCrossChainCollateral with relaxed requirements and giving the handler its own loop, as _handleBorrowCrossChainRequest does; the patch does that. The model's LendStorage gains getCrossChainCollaterals, a getter the real LendStorage already has and the real handler already calls right after the lookup. The model's unused index is dropped. findCrossChainCollateral and the PoC's handleLiquidationSuccessFixed are unchanged; layout and the handler's interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol",
+      "patched": "patch/src/test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol"
+    }
+  ],
+  "test": "test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "first liquidation reverts",
+    "label": "Reverts with first liquidation reverts: the first success message finds the row and pays the liquidator 500, so nothing is stuck and the run's check that it failed rolls everything back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 105,
+    "title": "Fix: the row is matched without destEid",
+    "text": "The handler compares srcEid 101, the borrowed lToken and the source token against each stored row. The row stored at destEid 2 matches, so found is true and require(found) passes, where the vulnerable call with destEid 0 missed it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Same run: a collateral row is stored with destEid 2",
+      "text": "srcEid is 101, the borrowed lToken and source token are set, and the principal is 500."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 96,
+      "title": "500 is escrowed in the router",
+      "text": "The liquidator's repayment waits in the router for the liquidation-success message."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The first liquidation-success message is delivered",
+      "text": "The handler must find the collateral row before it can pay out the escrow."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "The handler loads the user's rows",
+      "text": "getCrossChainCollaterals returns the row list instead of asking the exact-match finder with destEid 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 105,
+      "title": "Fix: srcEid, lToken and source token match",
+      "text": "destEid is not compared, because the handler does not know it. The row stored at destEid 2 is found."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 109,
+      "title": "The liquidator is paid 500",
+      "text": "The escrow leaves the router on the first message. Nothing is stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The stuck-escrow outcome never happens",
+      "text": "The liquidator already held 500 from the first message before the control paid another 500. The run then requires the first success call to have failed; it succeeded, so require(first == false) reverts with first liquidation reverts and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+--- a/test/40684-beacon-chain-withdrawals-that-occur-at-lastwithdrawaltimesta.sol
++++ b/test/40684-beacon-chain-withdrawals-that-occur-at-lastwithdrawaltimesta.sol
+@@ -33,7 +33,7 @@
+     DelayedWithdrawalRouter public delayedWithdrawalRouter;
+ 
+     bool public hasRestaked;
+-    /// @notice Proofs only valid for timestamps STRICTLY after this (vulnerable).
++    /// @notice Proofs only valid for timestamps at or after this (fixed).
+     uint64 public mostRecentWithdrawalTimestamp;
+     uint256 public nonBeaconChainETHBalanceWei;
+ 
+@@ -58,13 +58,13 @@
+         _;
+     }
+ 
+-    /// @notice Checks that `timestamp` is greater than mostRecentWithdrawalTimestamp
+-    ///         (VULNERABLE form from the audit — fixed code uses `>=`).
++    /// @notice Checks that `timestamp` is greater than or equal to mostRecentWithdrawalTimestamp
++    ///         (fixed form, EigenLayer PR #479).
+     modifier proofIsForValidTimestamp(uint64 timestamp) {
+         require(
+             // FIX: use `>=` so same-timestamp beacon withdrawals remain claimable
+-            timestamp > mostRecentWithdrawalTimestamp, // @> VULN: strict `>` drops same-timestamp beacon withdrawals
+-            "EigenPod.proofIsForValidTimestamp: beacon chain proof must be for timestamp after mostRecentWithdrawalTimestamp"
++            timestamp >= mostRecentWithdrawalTimestamp, // FIX: a proof for mostRecentWithdrawalTimestamp itself is accepted
++            "EigenPod.proofIsForValidTimestamp: beacon chain proof must be at or after mostRecentWithdrawalTimestamp"
+         );
+         _;
+     }

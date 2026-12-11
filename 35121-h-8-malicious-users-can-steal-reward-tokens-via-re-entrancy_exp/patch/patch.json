@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard the reward claim with nonReentrant",
+  "summary": "`claim()` now takes a reentrancy lock before it calls the receiver and releases it after the reward is booked, as Notional did for its reward-claim functions. A second `claim()` from inside the receiver callback reverts, so the reward cannot be paid twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/commit/610b190a6f208403828d91c8ced8d7c4dad75c9f",
+    "note": "Sherlock issue #64 (2024-06 leveraged-vaults) recommended a reentrancy guard on claimAccountRewards. Notional shipped that in PR #96 (commit 610b190): VaultRewarderLib inherits OpenZeppelin's ReentrancyGuard and claimAccountRewards and claimRewardTokens become nonReentrant; the Lead Senior Watson signed off the fix. The reduction has a single claim() that is both the outer call and the re-entered call, so that function gets the guard. The folder has only forge-std, so the guard is an inline modifier with OpenZeppelin v4's revert message instead of an import; its lock is a bool appended after the last state variable (it packs into the slot of claimed)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol",
+      "patched": "patch/src/test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy.sol"
+    }
+  ],
+  "test": "test/35121-h-8-malicious-users-can-steal-reward-tokens-via-re-entrancy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "maxProfitWei": "0",
+    "label": "Reverts with ReentrancyGuard: reentrant call: the re-entrant claim is refused and no reward is paid, instead of 200 for a 100 entitlement"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 15,
+    "title": "Fix: the re-entrant claim reverts",
+    "text": "Inside the reward callback the exploit called `rewarder.claim()` a second time. The first claim still holds the new lock, so `nonReentrant` reverted with `ReentrancyGuard: reentrant call`, and that revert is what comes back to this line. It propagates through the callback and the outer claim, so `payouts` stays 0 instead of reaching 200.",
+    "occurrence": 4
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 14,
+      "title": "Same attack: run() claims the reward",
+      "text": "run() calls `rewarder.claim(address(this))` exactly as before. The patched claim takes the lock first, then calls back into the receiver before marking the claim as done, as the original did."
+    },
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "The callback tries to claim again",
+      "text": "onReward() runs while the first claim is still open (`claimed` is false, nothing paid yet) and calls `rewarder.claim()` again, the step that paid 100 a second time on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "Fix: the lock refuses the second claim",
+      "text": "The lock is still held, so the nested claim reverts with `ReentrancyGuard: reentrant call` before it reaches the callback or the payout. The revert comes back to onReward() and is re-thrown.",
+      "occurrence": 4
+    },
+    {
+      "contract": "exploit",
+      "line": 14,
+      "occurrence": 3,
+      "title": "The whole run is rolled back",
+      "text": "The revert unwinds the first claim and reaches run(), which reverts with it. `payouts` is 0, `claimed` is false and no double payout is recorded; on the original code `payouts` ended at 200 for a 100 entitlement."
+    }
+  ]
+}

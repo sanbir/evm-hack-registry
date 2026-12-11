@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start the fee clocks at the first deposit, not at vault setup",
+  "summary": "`deposit` now sets `lastHarvestManagementFeeTime` and `lastHarvestPerformanceFeeTime` to the deposit time when the fund is empty (`nav == 0`). The fee period then runs from the moment funds arrive, so a harvest 1 day after the deposit bills 1 day instead of the 31 days since setup.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
+    "note": "Shieldify H-02 recommends initializing the harvest timestamps on the first deposit rather than at setup. The team marked it Fixed, with fixes review commit 9fd411cbf63a6fdcbc255e6ab30ce41f26a73608 in harmonixfi/core-contracts, but that repository is not public (GitHub returns 404), so the shipped code could not be read. The patch implements the recommendation in the PoC's deposit: when the fund holds nothing, both fee clocks are set to the deposit time. setupVaultSetting still writes them (harmless: a harvest with no NAV charges 0, and the first deposit overwrites them). The fee formula, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol",
+      "patched": "patch/src/test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging.sol"
+    }
+  ],
+  "test": "test/57887-h-02-incorrect-fee-calculation-period-leads-to-overcharging_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "period is not 31 days",
+    "label": "Reverts with period is not 31 days: the harvest bills 1 day, and the rolled-back run leaves the fee receiver with 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 60,
+    "title": "Fix: the first deposit starts the management fee clock",
+    "text": "The fund is empty (nav is 0), so deposit sets lastHarvestManagementFeeTime to the deposit time, 1700000000 minus 1 day. The setup timestamp 30 days earlier is no longer the start of the fee period."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same run: setup stores the harvest clock",
+      "text": "run() starts as before. setupVaultSetting stores the setup timestamp, 1700000000 minus 31 days, in both harvest fields."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Deposit 1000 one day before harvest",
+      "text": "The fund mints 1000 and records the deposit time, 30 days after setup."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "Fix: the deposit restarts the fee clock",
+      "text": "nav is 0, so this is the first deposit. lastHarvestManagementFeeTime (and the performance clock) become the deposit time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "Period is 1 day",
+      "text": "chargedPeriod is the harvest time minus the deposit time: 86400 seconds. The fee is 2739726720000000000, the fair 1 day amount, not the 31 day 84931528320000000000."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The 31 day bill never appears",
+      "text": "The run requires the billed period to be 31 days. It is 1 day, so require reverts with period is not 31 days and the whole run is rolled back: the fee receiver holds 0."
+    }
+  ]
+}

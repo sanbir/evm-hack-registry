@@ -441,6 +441,78 @@ flowchart LR
 6. **Add a per-swap max-price-impact check**, independent of `k`: revert if the
    trade would move the posted price by more than X% in one step.
 
+## Fix
+
+**Move the posted price by the trade's own slippage (k), not twice it.** `_calcQuoteAmountSellBase`
+and `_calcBaseAmountSellQuote` now move the price that `swap()` posts to the Wooracle by
+`k * price * amount`, the same term the trader pays as slippage, instead of `2 * k * price * amount`.
+Nothing else changes: no storage, interface or other logic. This is the fix WooFi committed after the
+incident ([woonetwork/WooPoolV2 f5fe28acc7](https://github.com/woonetwork/WooPoolV2/commit/f5fe28acc7),
+"Make local price adjust in same ratio with swap slippage").
+
+```diff
+-        // newPrice = (1 - 2 * k * oracle.price * baseAmount) * oracle.price
++        // newPrice = (1 - k * oracle.price * baseAmount) * oracle.price
+         newPrice =
+-            ((uint256(1e18) - (uint256(2) * state.coeff * state.price * baseAmount) / decs.priceDec / decs.baseDec) *
++            ((uint256(1e18) - (uint256(state.coeff) * state.price * baseAmount) / decs.priceDec / decs.baseDec) *
+                 state.price) /
+             1e18;
+     }
+
+-        // oracle.postPrice(base, oracle.price * (1 + 2 * k * quoteAmount)
++        // oracle.postPrice(base, oracle.price * (1 + k * quoteAmount)
+         newPrice =
+-            ((uint256(1e18) * decs.quoteDec + uint256(2) * state.coeff * quoteAmount) * state.price) /
++            ((uint256(1e18) * decs.quoteDec + uint256(state.coeff) * quoteAmount) * state.price) /
+             decs.quoteDec /
+             1e18;
+```
+
+**Why it stops the exploit.** In the original run the 100,000 USDCe buy just before the dump
+pushes WOO to 57,853,248 raw ($0.5785), and the dump's doubled term `2 * k * price * amount` is
+0.99999983, so the posted price falls to 9 raw (~$0.00000009). In the patched run that buy moves the
+price half as far (57,230,714 raw), the dump's term `k * price * amount` is 0.4946 (49.5%), and the
+patched code subtracts it once and posts
+28,923,279 raw ($0.289, half of the $0.572 before the dump), the same ratio the trader was paid at.
+The dump still pays out ~2.25M USDCe, but the 926,342-wei (0.93 USDCe) buyback that took ~10.23M WOO
+from the pool now returns 3.18 WOO. The attacker holds ~0.11M WOO against a ~5.09M WOO Silo debt,
+`Silo.repay()` fails with `ERC20: transfer amount exceeds balance`, the LB pair rethrows it as
+`LBPair__FlashLoanCallbackFailed()` and the whole transaction reverts. WooPPV2 keeps its 1,387.47
+WETH, 1,949,168 USDCe and 2,552,287 WOO.
+
+**Provenance.** WooFi's [post-mortem](https://woox.io/blog/woofi-spmm-exploit-post-mortem) blames
+"a previously unidentified error" in the sPMM price adjustment that moved WOO's price far outside its
+expected range, plus a Chainlink fallback check that did not cover WOO. The commit above is the code
+fix for that error: the 2k → k change in both formulas, adopted verbatim except for an explicit
+`uint256(state.coeff)` cast that keeps the original's `uint256` arithmetic (the commit writes
+`state.coeff * state.price`, a `uint128` product). The same commit also adds a per-token `capBal`
+balance cap, and a later commit adds `maxGamma` / `maxNotionalSwap` limits; these are admin-set
+per-token values with nothing set in the fork state (unset, they would revert every swap), so they
+are left out. The Remediation list above is broader defence in depth; the shipped root-cause fix is
+the 2k → k change.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/WooPPV2.sol](patch/src/contracts/WooPPV2.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.14), immutables carried
+over, and etched over the live WooPPV2 at fork block 187,381,784
+([patch/runtime/](patch/runtime/0xeff23b4be1091b53205e35f3afcd9c7182bf3062.hex)).
+[test/Woofi_patch.sol](test/Woofi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-Woofi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: WOO price posted after the dump 9 raw; pool WOO reserve 2,552,287.69 → 2,563.80; attacker keeps 522.30 WETH, 141,603.54 USDCe, 2,549,710.37 WOO |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LBPair__FlashLoanCallbackFailed()`; pool WETH, USDCe, WOO, Silo WOO and the oracle price unchanged; attacker gets 0 WETH |
+| `test_patched_dumpNoLongerCollapsesPrice` (why it reverts) | PASS: price 57,230,714 → 28,923,279 raw, exactly `(1 - gamma) * price` with gamma 0.4946; the 0.926342 USDCe buyback returns 3.18 WOO |
+| `test_patched_roundTripSwapStillWorks` (functionality) | PASS: 1,000 USDCe buys 1,756.07 WOO, selling it back returns 988.31 USDCe; buy raises and sell lowers the price, each by its own slippage term |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed WooPPV2. "Go to the fix" jumps to the new-price line in
+`_calcQuoteAmountSellBase`, where the dump now posts a halved price instead of ~0.
+
 ---
 
 ## How to reproduce

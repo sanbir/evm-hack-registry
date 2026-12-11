@@ -88,6 +88,76 @@ The pool cannot take its first deposit through `addLiquidity`. After it has supp
 
 Pass the running supply, the fee-adjusted product and sum, and `_prevSupply == 0` into the first `_calculateSupply`. That is the call the report says is already correct on the second use.
 
+## Fix
+
+**Solve the minted supply from the running supply and the fee-adjusted balances.** The supply
+call in `addLiquidity` now starts from `prevSupply == 0 ? sum : prevSupply`, is given the balances
+after the 10 percent fee, and rounds up only when `prevSupply == 0`. Nothing else changes: the
+storage layout, the interface, `seed`, `previewFair`, `PoolFixed` and the `Exploit` are as before,
+and every line below the function keeps its number.
+
+```diff
+     function addLiquidity(uint256 a0, uint256 a1, address receiver) external virtual returns (uint256 minted) {
+         uint256 prevSupply = supply;
++        uint256 c0 = b0 + a0 - (a0 * FEE_BPS / 10_000); // FIX: fee-adjusted balances
++        uint256 c1 = b1 + a1 - (a1 * FEE_BPS / 10_000);
+         b0 += a0;
+         b1 += a1;
+-        uint256 sumFinal = b0 + b1;
+-        uint256 prodFinal = _prod(b0, b1, sumFinal);
+-        uint256 nextSupply;
+-        (nextSupply, prodFinal) = _calculateSupply(2, prevSupply, AMPLIFICATION, prodFinal, sumFinal, true);
++        uint256 sum = c0 + c1;
++        uint256 prod = _prod(c0, c1, sum);
++        (uint256 nextSupply,) = _calculateSupply(2, prevSupply == 0 ? sum : prevSupply, AMPLIFICATION, prod, sum, prevSupply == 0); // FIX
+         supply = nextSupply;
+         minted = nextSupply - prevSupply;
+-        // @> VULN: mint uses supply solved from prevSupply and the final balances
+         lp.mint(receiver, minted);
+     }
+```
+
+**Why it stops the exploit.** Both halves of the bug go away. On the empty pool the solve starts
+from the fee-adjusted sum 90 + 90 instead of a zero supply, so the first `addLiquidity(100, 100)`
+mints **180.000000000000018000 LP** instead of reverting. The run assumed that add fails and next
+calls `seed`, which now reverts with `seeded` because the pool already has supply; the whole run
+is rolled back and the depositor holds 0 LP. On the state the run would have built (seed 100 and
+100, supply 200.000000000000020000 LP), the fixed `addLiquidity(100, 100)` mints
+**179.999999999999942197 LP**, exactly `previewFair`, instead of 200.000000000000020218 LP. The
+20.000000000000078021 LP excess is gone and a full withdrawal quotes 94.736842105263136896 of
+token0, not 100.000000000000000054.
+
+**Provenance.** Pashov H-08 asks for the first `_calculateSupply` call to use `_supply`,
+`_virtualBalanceProd`, `_virtualBalanceSum` and `_prevSupply == 0`. Lucidly shipped it: the
+[first review](https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md)
+lists fixes commit `f36389e`, and the
+[follow-up review](https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review-June.md)
+quotes the later `addLiquidity` calling
+`_calculateSupply(_numTokens, _supply, amplification, _virtualBalanceProd, _virtualBalanceSum, _prevSupply == 0)`.
+The `lucidly-core-v1` repository is no longer public, so the shipped code is taken from that quote.
+In this model the fee-adjusted balances are the pool balances plus the deposit minus the fee, the
+empty-pool start value is the balance sum, and the separate fee mint to the staking address (the
+real pool's second call, with the final balances) is not modelled.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au.sol](patch/src/test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au.sol);
+[test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au_patch.sol](test/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mints_the_pre_fee_supply` (control, original code) | PASS: first add mints 0, buggy mint 200.000000000000020218 LP against a fair 179.999999999999942197 LP |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `seeded`, 0 LP minted; on the seeded state the add mints 179.999999999999942197 LP and the withdrawal quote is 94.736842105263136896 |
+| `test_patched_firstAddMintsOnEmptyPool` (functionality) | PASS: first add on an empty pool mints 180.000000000000018000 LP; a second add mints exactly `previewFair`, 199.999999999999944218 LP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the corrected `_calculateSupply` call,
+which now passes on the empty pool.
+
 ## Sources
 
 - [AuditVault finding 36348](https://github.com/Auditware/AuditVault/blob/main/findings/36348-h-08-wrong-usage-of-variables-for-calculatesupply-pashov-au.md)

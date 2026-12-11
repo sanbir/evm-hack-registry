@@ -1,0 +1,17 @@
+--- a/test/64853-h-05-gtelaunchpadv2pair-permits-minting-lp-tokens-for-free-w.sol
++++ b/test/64853-h-05-gtelaunchpadv2pair-permits-minting-lp-tokens-for-free-w.sol
+@@ -115,10 +115,10 @@
+         (uint112 _reserve0, uint112 _reserve1,) = getReserves(); // gas savings
+         uint256 balance0 = MockERC20(token0).balanceOf(address(this));
+         uint256 balance1 = MockERC20(token1).balanceOf(address(this));
+-        // @> VULN: amount includes accrued fees when caller transferred nothing
+-        uint256 amount0 = balance0 - _reserve0;
+-        // @> VULN: same on token1
+-        uint256 amount1 = balance1 - _reserve1;
++        // FIX: the accrued fees sit in the balance but not in the reserve; exclude them
++        uint256 amount0 = balance0 - _reserve0 - accruedLaunchpadFee0;
++        // FIX: same on token1
++        uint256 amount1 = balance1 - _reserve1 - accruedLaunchpadFee1;
+         // FIX: amount0 = balance0 - _reserve0 - accruedLaunchpadFee0;
+         // FIX: amount1 = balance1 - _reserve1 - accruedLaunchpadFee1;
+ 

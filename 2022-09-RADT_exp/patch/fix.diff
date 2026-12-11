@@ -1,0 +1,38 @@
+--- a/TWN.sol
++++ b/TWN.sol
+@@ -40,6 +40,7 @@
+     string public _symbol;
+     string public _name;
+     IWRAP private _wrap = IWRAP(0x01112eA0679110cbc0ddeA567b51ec36825aeF9b);
++    bool private _inWrap; // true only while transfer/transferFrom is calling _wrap
+ 
+     function name() public view  returns (string memory) {
+         return _name;
+@@ -152,7 +153,9 @@
+     function transfer(address to, uint256 amount) public returns (bool) {
+         address owner = _msgSender();
+         _transfer(owner, to, amount);
++        _inWrap = true;
+         _wrap.withdraw(owner,to,amount);
++        _inWrap = false;
+         return true;
+     }
+     function transferFrom(
+@@ -163,7 +166,9 @@
+         address spender = _msgSender();
+         _spendAllowance(from, spender, amount);
+         _transfer(from, to, amount);
++        _inWrap = true;
+         _wrap.withdraw(from,to,amount);
++        _inWrap = false;
+         return true;
+     }
+ 
+@@ -194,6 +199,7 @@
+ 
+     fallback() external {
+         require(address(_wrap) == _msgSender());
++        require(_inWrap, "TWN: reward move outside a transfer");
+         _receiveReward();
+     }
+ }

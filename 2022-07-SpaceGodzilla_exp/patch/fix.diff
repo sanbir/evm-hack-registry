@@ -1,0 +1,29 @@
+--- a/SpaceGodzilla.sol
++++ b/SpaceGodzilla.sol
+@@ -1201,7 +1201,7 @@
+         super._transfer(from, to, amount);
+     }
+     
+-	function swapAndLiquify() public {
++	function swapAndLiquify() private { // FIX: internal auto-liquify step only (was public)
+ 		uint256 allAmount = balanceOf(address(this));
+ 		uint256 canswap = allAmount.div(6).mul(5);
+ 		uint256 otherAmount = allAmount.sub(canswap);
+@@ -1212,7 +1212,7 @@
+ 		}
+     }
+ 	
+-    function swapTokensForOther(uint256 tokenAmount) public {
++    function swapTokensForOther(uint256 tokenAmount) private { // FIX: only swapAndLiquify() may sell the contract's tokens (was public)
+ 		address[] memory path = new address[](2);
+         path[0] = address(this);
+         path[1] = address(_baseToken);
+@@ -1226,7 +1226,7 @@
+         warp.withdraw();
+     }
+ 
+-    function swapAndLiquifyStepv1() public {
++    function swapAndLiquifyStepv1() public onlyOwner { // FIX: owner-only manual liquidity add (was callable by anyone)
+         uint256 ethBalance = ETH.balanceOf(address(this));
+         uint256 tokenBalance = balanceOf(address(this));
+         addLiquidityUsdt(tokenBalance, ethBalance);

@@ -1,0 +1,15 @@
+--- a/contracts/Loan.sol
++++ b/contracts/Loan.sol
+@@ -302,11 +302,7 @@
+         uint256 total = (amount * price() * (BASE - borrowOverCollateral)) / BASE / 1e4;
+         IERC20(supplyToken).safeTransfer(msg.sender, total);
+ 
+-        IUniswapV2Pair(pair).setRouter(address(this));
+-        IUniswapV2Pair(pair).claim(borrowToken, BURN, (amount * burnRate) / BASE);
+-        IUniswapV2Pair(pair).claim(borrowToken, address(this), (amount * (BASE - burnRate)) / BASE);
+-        IUniswapV2Pair(pair).sync();
+-        IUniswapV2Pair(pair).setRouter(router);
++        IApproveProxy(approveProxy).claim(borrowToken, msg.sender, address(this), (amount * (BASE - burnRate)) / BASE);
+ 
+         address referrer = IRelationship(relationship).referrers(msg.sender);
+         if (IPoolV2(poolV2).getOrder(referrer).running == true) {

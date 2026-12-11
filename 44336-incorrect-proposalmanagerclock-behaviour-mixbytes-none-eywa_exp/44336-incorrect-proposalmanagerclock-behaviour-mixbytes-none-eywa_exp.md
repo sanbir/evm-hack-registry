@@ -70,6 +70,63 @@ A proposal created through this clock cannot be voted. Its snapshot and deadline
 
 Return `block.timestamp` from the catch, or implement `CLOCK()` on the escrow so the try succeeds.
 
+## Fix
+
+**Make ProposalManager's clock return block.timestamp.** `CLOCK()` no longer asks the escrow for a
+`CLOCK()` it does not implement, so there is no catch that can fall back to `block.number`: it
+returns `uint48(block.timestamp)`. This is what EYWA shipped: the re-audited
+[ProposalManager deployed on Arbitrum](https://arbiscan.io/address/0xCd339e383CEa15a3762C2eb98B50F234f5a66B2b#code)
+has `clock()` return `uint48(block.timestamp)` and `CLOCK_MODE()` return `"mode=timestamp"`. The
+storage layout, the interface and the rest of the contract are unchanged.
+
+```diff
+     function CLOCK() public view returns (uint48) {
+-        try IClock(address(token)).CLOCK() returns (uint48 timepoint) {
+-            return timepoint;
+-        } catch {
+-            // @> VULN: the catch returns block.number instead of block.timestamp.
+-            return uint48(block.number);
+-        }
++        // FIX: the escrow token is timestamp-based and has no CLOCK(), so the
++        // governor's clock is block.timestamp itself, as in EYWA's deployed
++        // ProposalManager.clock(). There is no try/catch on the token any more,
++        // so nothing can fall back to block.number.
++        // (votingDelay and votingPeriod are seconds, matching this clock.)
++        return uint48(block.timestamp);
+     }
+```
+
+**Why it stops the exploit.** The harm is a snapshot built from block number 100 plus a 2-day delay
+in seconds: 172900, with a deadline of 777700 that is already behind the timestamp, so the
+proposal is born Defeated. With the fix `propose()` snapshots at 1700000000 + 2 days = 1700172800,
+the deadline is 1700777600, and `state` is 0 (Pending), the same as `fairState`. The run's check
+for the buggy snapshot (`require(... == 172900, "snapshot is block.number + 2 days")`) reverts and
+the run is rolled back.
+
+**Provenance.** MixBytes recommended changing only the catch to return `block.timestamp`, and marks
+the finding fixed in EYWA commit `39fba4b` (a private GitLab repository). The verified deployed
+contract shows the shipped form: an unconditional timestamp clock with no `try`/`catch` on the
+token. The patch follows that. The PoC's model has no `CLOCK_MODE()`, so that part is not modelled.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol](patch/src/test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol);
+[test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa_patch.sol](test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_clock_uses_block_number` (control, original code) | PASS: snapshot 172900, state 2 (Defeated); fair snapshot 1700172800, fair state 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `snapshot is block.number + 2 days`; the same `propose()` gives snapshot 1700172800, deadline 1700777600, state 0 (Pending) |
+| `test_patched_proposalLifecycleFollowsTimestamps` (functionality) | PASS: Pending until the snapshot, Active from the snapshot through the deadline, closed after it; the clock ignores the block number |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the clock that now returns the
+timestamp.
+
 ## How to reproduce
 
 ```bash

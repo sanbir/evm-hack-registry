@@ -82,6 +82,58 @@ The borrower cannot withdraw the 100 USDC. Any pocket whose unscaled interest ex
 
 Return `interestAmount * tcapPrice * 10**assetDecimals / collateralPrice / 10**18`, with `assetDecimals` equal to 6 for this collateral.
 
+## Fix
+
+**Scale the interest quote to the collateral's decimals.** In `outstandingInterestOf` the
+price-converted TCAP interest is multiplied by `10 ** assetDecimals` and divided by `10 ** 18`,
+so the quote is in collateral units. Nothing else changes: the storage layout, the interface and
+`collateralOf`/`withdraw` are as before (only the `VULN` comment above the subtraction is
+reworded). This is the formula Cryptex shipped in
+[tcapv2.0 PR 9](https://github.com/cryptexfinance/tcapv2.0/pull/9).
+
+```diff
+     function outstandingInterestOf(address user, uint96 pocketId) public view returns (uint256) {
+         uint256 interestAmount = interestOf[_toMintId(user, pocketId)];
+-        uint256 quoted = interestAmount * tcapLatestPrice() / latestPrice();
++        uint256 quoted = interestAmount * tcapLatestPrice() / latestPrice() * 10 ** assetDecimals / 10 ** 18; // FIX: scale 18-decimal TCAP to collateral decimals
+         return quoted;
+     }
+```
+
+**Why it stops the exploit.** The harm is a quote of 0.1e18 against a 100e6 deposit, which
+makes `collateralOf` underflow and locks the 100 USDC. With the fix the same 0.1 TCAP of
+interest is quoted as `0.1e18 * 1e18 / 1e18 * 10 ** 6 / 10 ** 18 = 0.1e6` (0.1 USDC). The run's
+check that it got the raw 0.1e18 (`require(quotedInterest == INTEREST)`) reverts with
+`quotes 0.1e18` and the run is rolled back. On the same pocket `collateralOf` returns 99.9e6 and
+`withdraw` pays the borrower 99.9 USDC; the vault keeps 0.1 USDC of interest.
+
+**Provenance.** Cantina recommended
+`interestAmount * TCAPV2.latestPrice() * 10 ** assetDecimals / latestPrice() / 10 ** 18`.
+Cryptex's fix in [PR 9](https://github.com/cryptexfinance/tcapv2.0/pull/9) (merged 2024-09-23)
+orders it as `interestAmount * TCAPV2.latestPrice() / latestPrice() * 10 ** COLLATERAL_DECIMALS / 10 ** Constants.TCAP_DECIMALS`,
+which is still the formula on `main`. The patch uses the shipped order, with the PoC Vault's
+`assetDecimals` constant (6) for `COLLATERAL_DECIMALS` and 18 for the TCAP decimals.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40211-calculating-interest-without-considering-the-collateral-deci.sol](patch/src/test/40211-calculating-interest-without-considering-the-collateral-deci.sol);
+[test/40211-calculating-interest-without-considering-the-collateral-deci_patch.sol](test/40211-calculating-interest-without-considering-the-collateral-deci_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_interest_scale_locks_usdc` (control, original code) | PASS: quote 0.1e18, withdraw reverts, 100e6 USDC stays in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `quotes 0.1e18`; quote is 0.1e6, `collateralOf` 99.9e6, `withdraw` pays 99,900,000 and the vault keeps 100,000 |
+| `test_patched_interestScaledToCollateralDecimals` (functionality) | PASS: zero interest pays the full 100e6; 1 TCAP of interest is charged as 1e6 and a 500e6 pocket pays 499e6 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops where `outstandingInterestOf` returns the
+scaled 0.1e6 quote (the compiler folds line 61's constant arithmetic into code mapped elsewhere,
+so the stop is on the function's return).
+
 ## How to reproduce
 
 ```bash

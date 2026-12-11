@@ -1,0 +1,13 @@
+--- a/JulProtocolV2.sol
++++ b/JulProtocolV2.sol
+@@ -991,6 +991,10 @@
+             WBNB,
+             TOKEN
+         );
++        // A swap earlier in this block (e.g. a flash-loan dump in the same transaction)
++        // must not set the price at which the protocol pairs its own JUL.
++        (, , uint32 reservesUpdatedAt) = IBSCswapPair(BSCswapLibrary.pairFor(BSCSWAP_FACTORY, WBNB, TOKEN)).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "Pool reserves changed in this block");
+ 
+         uint tokenAmount = BSCswapLibrary.quote(ethAmount, reserveA, reserveB); 
+ 

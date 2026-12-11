@@ -1,0 +1,24 @@
+--- a/test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol
++++ b/test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol
+@@ -127,10 +127,11 @@
+     }
+ }
+ 
+-/// @notice Generic CREATE2 factory (the finding's Create2Factory interface). The deployed
+-///         address is a function of (factory, salt, initCode) ONLY — never the caller.
++/// @notice CREATE2 factory (the finding's Create2Factory interface). The salt is bound to the
++///         caller, so the address is a function of (factory, caller, salt, initCode).
+ contract Create2Factory {
+     function deploy(uint256 value, bytes32 salt, bytes memory code) external returns (address addr) {
++        salt = keccak256(abi.encode(msg.sender, salt)); // only this caller can ever deploy here
+         assembly {
+             addr := create2(value, add(code, 0x20), mload(code), salt)
+             if iszero(addr) { revert(0, 0) }
+@@ -138,6 +139,7 @@
+     }
+ 
+     function computeAddress(bytes32 salt, bytes32 codeHash) external view returns (address) {
++        salt = keccak256(abi.encode(msg.sender, salt)); // the address the caller itself will deploy to
+         return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), salt, codeHash)))));
+     }
+ }

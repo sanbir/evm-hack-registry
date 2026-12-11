@@ -1,0 +1,24 @@
+--- a/test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol
++++ b/test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol
+@@ -49,7 +49,7 @@
+     }
+ 
+     function withdraw(uint64 index, uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) external {
+-        if (!_verify(excessProfitCumulativeValue, nonce, signature)) revert NotAdmin();
++        if (!_verify(index, excessProfitCumulativeValue, nonce, signature)) revert NotAdmin();
+         uint256 depositedAmount = deposits[index];
+         uint256 profit = (depositedAmount * (VAL_DIFF - excessProfitCumulativeValue)) / 1e11;
+         uint256 pay = depositedAmount + profit;
+@@ -57,9 +57,9 @@
+         paid = pay;
+     }
+ 
+-    function _verify(uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) internal view returns (bool) {
+-        bytes32 hash = keccak256(abi.encode(excessProfitCumulativeValue, nonce)); // @> VULN: deposit index is not in the signed payload, so a smaller excess replays
+-        // FIX: hash = keccak256(abi.encode(index, excessProfitCumulativeValue, nonce));
++    function _verify(uint64 index, uint256 excessProfitCumulativeValue, uint256 nonce, bytes memory signature) internal view returns (bool) {
++        bytes32 hash = keccak256(abi.encode(msg.sender, index, excessProfitCumulativeValue, nonce)); // FIX: the signature binds the owner and the deposit index
++        // A signature issued for one owner's deposit no longer verifies for another (owner, index) pair.
+         require(signature.length == 65, "sig");
+         bytes32 r;
+         bytes32 s;

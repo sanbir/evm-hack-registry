@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write lastMinted before _safeMint in partnerFreeMint",
+  "summary": "`partnerFreeMint` now stamps `lastMinted[msg.sender]` right after its checks and only then calls `_safeMint`. A receiver that reenters from `onERC721Received` sees the fresh stamp, so the 24h check reverts and the first mint is rolled back with it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-07-01-Heurist.md",
+    "note": "Zokyo recommended updating lastMinted before _safeMint; the report records that Heurist did exactly that in commit a27af000 (checks-effects-interactions) and later also added its existing nonReentrant modifier at the auditor's suggestion. The Heurist repository is not public, so the commit itself could not be inspected. The patch applies the a27af000 reorder only; the later guard is a second layer that the PoC's Collection (which has no ReentrancyGuard) does not need."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol",
+      "patched": "patch/src/test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol"
+    }
+  ],
+  "test": "test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "24h",
+    "label": "Reverts with 24h: no NFT minted, the Collection keeps both 2 RWD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 57,
+    "title": "Fix: lastMinted is stamped before the mint",
+    "text": "partnerFreeMint writes lastMinted[msg.sender] right after its two checks and only then calls _safeMint. By the time _safeMint hands control to the receiver's onERC721Received, the caller's 24h window is already recorded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same attack: call partnerFreeMint",
+      "text": "run() starts exactly as before. The Exploit holds a partner NFT and has never minted, so both checks pass."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "Fix: the stamp is written first",
+      "text": "lastMinted for the Exploit is set to the current timestamp before any token moves or any callback runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "The first reward token is paid",
+      "text": "_safeMint allocates token id 1 and transfers 1 RWD, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "The receiver is notified",
+      "text": "onERC721Received runs inside _safeMint and hands control to the Exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Reenter partnerFreeMint",
+      "text": "The callback calls partnerFreeMint again, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "occurrence": 2,
+      "title": "The 24h check now reverts",
+      "text": "lastMinted is no longer zero and less than a day has passed, so the require fails with 24h. The revert unwinds the callback and the first mint: no NFT is minted and the Collection keeps both 2 RWD."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+--- a/test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol
++++ b/test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol
+@@ -121,18 +121,18 @@
+     /// @dev Verbatim from the finding's quoted `SeriousMarketProtocol.createPoolAndAddLiquidity`
+     ///      (Pashov Audit Group, Serious-security-review, finding C-01). The
+     ///      Uniswap V3 mint/approve/fee-tier plumbing is collapsed into the
+-    ///      minimal mocks above; the missing "already disabled" check --
+-    ///      the actual bug -- is preserved exactly.
++    ///      minimal mocks above. PATCHED copy: the missing "already disabled"
++    ///      check (the bug) is added below, as the audit recommends.
+     function createPoolAndAddLiquidity(address tokenAddress) external returns (address) {
+         TokenData memory tokenData = tokenDatas[tokenAddress];
+         require(address(tokenData.token) != address(0), "Token does not exist");
+         require(tokenData.tokensSold >= tradeableSupply, "Not enough tokens sold to create pool");
+ 
+-        // @> VULN: sets tradingEnabled to false but never checks whether it was
+-        // ALREADY false -- this function can be triggered repeatedly for the
+-        // same token, each time pulling MORE ETH out of the shared contract
+-        // balance (funded by every token's buyers, not just this one).
+-        // FIX: require(tokenDatas[tokenAddress].tradingEnabled, "Already disabled");
++        // FIX: revert if trading is already disabled -- this token's pool was
++        // already created, and a second call would spend ETH from the shared
++        // contract balance that was collected for OTHER tokens. Each token can
++        // now go through pool creation exactly once.
++        require(tokenData.tradingEnabled, "Already disabled");
+         tokenDatas[tokenAddress].tradingEnabled = false;
+ 
+         // Convert ETH from contract to WETH -- pulled from the SHARED balance.

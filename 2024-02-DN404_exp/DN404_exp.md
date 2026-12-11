@@ -353,6 +353,60 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let init() run only while the vesting contract has no owner.** `init()` gains one line,
+`require(owner == address(0), "already initialized")`, ahead of its writes. Nothing else changes:
+no new state variable, no storage layout change, no interface change, and `onlyOwner` /
+`withdraw()` are left as they were.
+
+```diff
+     ) public {
++        require(owner == address(0), "already initialized");
+         token = initToken;
+         periods = initPeriods;
+         interval = initInterval;
+```
+
+**Why it stops the exploit.** The attack depends on `init()` overwriting `owner` with the caller.
+The live proxy was initialized at deployment, so its `owner` slot already holds
+`0x5a57…f2df`, and the guard reverts the attacker's `init(WETH, 1, 1e18)` with
+"already initialized". `owner`, `token`, `periods` and `interval` keep their values, the attacker
+never passes `onlyOwner`, and the whole attack reverts before `withdraw()`. The proxy keeps all
+685,000 FLIX and the attacker gets 0 USDT (vs 169,577.736489 USDT on the original code).
+
+**Provenance.** No post-mortem was published, and the protocol shipped no code fix: the proxy's
+last `Upgraded` event (block 19,061,241, before the attack) installed the vulnerable
+implementation `0xe58aCB…`, which is still its implementation. This fix is ours (derived). It
+keys the one-time check off the existing `owner` slot on purpose. The `_initialized` flag
+sketched in Remediation item 1 would be a new, appended slot. On the already-deployed proxy that
+slot reads `false`, so the attacker could still run `init()` once more and take over. A guard on
+state the proxy already holds closes the hole for the live deployment too.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/LinearVesting.sol](patch/src/contracts/LinearVesting.sol))
+is compiled with the on-chain implementation's exact compiler settings (solc 0.8.19, optimizer
+off) and etched over the live `LinearVesting` implementation at the fork block
+([patch/runtime/](patch/runtime/0xe58acb560fc33e283ab70c700a0f2eed0e333e0a.hex)); the proxy
+delegatecalls into it. [test/DN404_patch.sol](test/DN404_patch.sol) runs the same attack against
+both versions:
+
+```bash
+_shared/run_poc.sh 2024-02-DN404_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitDrainsVesting` (control, original code) | PASS: attacker becomes owner; proxy FLIX 685,000 → 0; attacker gets 169,577.736489 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "already initialized"; owner stays `0x5a57…f2df`, config unchanged, proxy keeps 685,000 FLIX, attacker 0 USDT; a direct `withdraw()` by the attacker reverts "Ownable: caller is not the owner" |
+| `test_patched_firstInitStillWorksOnce` (functionality) | PASS: a fresh, uninitialized instance initializes once and sets its owner; a second `init()` from another address reverts |
+| `test_patched_ownerFunctionsStillWork` (functionality) | PASS: the real owner can still `setHandler()` and `withdraw()` 1,000 FLIX on the live proxy |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `init()`. "Go to the fix" jumps to the new guard, the line where
+the attacker's re-init reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo mixes

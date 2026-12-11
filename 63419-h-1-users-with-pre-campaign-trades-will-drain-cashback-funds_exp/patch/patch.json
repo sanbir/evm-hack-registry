@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count cashback epochs from the campaign start, not the trade start",
+  "summary": "`_calculateEpochData` measures elapsed time from `max(trade.startTime, cashbackClaim.startTime)`, and the end-time cap in `_calculateCompletedEpochsCashback` uses the same start. A trade opened before the campaign earns only for time after the campaign started, so the pre-campaign trade has 0 completed epochs and its claim reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-09-super-dca-judging/issues/71",
+    "note": "The finding's root-cause list asks for elapsed time to be computed from max(trade.startTime, cashbackClaim.startTime). Sherlock records the issue as fixed in Super-DCA-Tech/super-dca-cashback PR #24, but that repository is not public (GitHub returns 404), so the shipped code could not be read. The patch implements the recommendation in _calculateEpochData and applies the same clamp to the end-time cap, which also measured from the pre-campaign trade start. The clamp lives in a new internal helper placed at the end of the contract so the other lines keep their numbers; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63419-h-1-users-with-pre-campaign-trades-will-drain-cashback-funds.sol",
+      "patched": "patch/src/test/63419-h-1-users-with-pre-campaign-trades-will-drain-cashback-funds.sol"
+    }
+  ],
+  "test": "test/63419-h-1-users-with-pre-campaign-trades-will-drain-cashback-funds_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotClaimable",
+    "label": "Reverts with NotClaimable: 0 completed campaign epochs, the cashback pool keeps its 60 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 347,
+    "title": "Fix: elapsed time starts at the campaign start",
+    "text": "timeElapsed is now block.timestamp minus the effective start, max(trade.startTime, cashbackClaim.startTime). The trade began 5.5 epochs ago but the campaign only 0.5 epoch ago, so timeElapsed is half an epoch: 0 completed epochs instead of 5."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 743,
+      "title": "Same attack: claim cashback for the pre-campaign trade",
+      "text": "run() sets up exactly as before: a 60 USDC pool, a campaign that started 0.5 epoch ago and a trade owned by the exploit that started 5.5 epochs ago. It calls claimAllCashback(1)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 425,
+      "title": "The trade still carries its early start",
+      "text": "claimAllCashback loads the trade from the trade contract. Its startTime is 5 epochs before the campaign start, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 345,
+      "title": "The start is clamped to the campaign start",
+      "text": "_effectiveStartTime returns the later of trade.startTime and cashbackClaim.startTime, here the campaign start."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 347,
+      "title": "Fix: only campaign time counts",
+      "text": "timeElapsed is half an epoch, so completedEpochs is 0. The 5 pre-campaign epochs the vulnerable code paid 50 USDC for are not counted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 438,
+      "title": "Nothing is claimable: the claim reverts",
+      "text": "claimable is 0, so claimAllCashback reverts with NotClaimable. run() is rolled back: no USDC leaves the pool and the attacker receives nothing."
+    }
+  ]
+}

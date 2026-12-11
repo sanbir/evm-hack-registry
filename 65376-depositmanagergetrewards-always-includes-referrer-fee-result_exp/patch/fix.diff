@@ -1,0 +1,32 @@
+--- a/test/65376-depositmanagergetrewards-always-includes-referrer-fee-result.sol
++++ b/test/65376-depositmanagergetrewards-always-includes-referrer-fee-result.sol
+@@ -96,7 +96,7 @@
+     uint256 public constant REFERRER_FEE = 200;
+     uint256 public constant MAX_GAME_FEES = 3000;
+     uint256 public constant BASIS_POINTS = 10000;
+-
++    mapping(uint256 gameId => uint256 totalReferralRewards) public totalReferralRewards; // FIX: referral rewards owed to real referrers (new slot, appended)
+     /**
+      * @notice Calculates the total rewards available for distribution to winners
+      * @param gameId The ID of the session
+@@ -104,7 +104,7 @@
+      */
+     function getRewards(uint256 gameId) public view returns (uint256) {
+         return gamePools[gameId].totalCollectedAmount
+-            * (BASIS_POINTS - (gamePools[gameId].creatorFee + gamePools[gameId].protocolFee + REFERRER_FEE)) / BASIS_POINTS; // @> REFERRER_FEE is subtracted unconditionally, even when the game had no referrers, so 2% of the pool is never paid to the winner and is stranded
++            * (BASIS_POINTS - (gamePools[gameId].creatorFee + gamePools[gameId].protocolFee)) / BASIS_POINTS - totalReferralRewards[gameId] / BASIS_POINTS; // FIX: deduct the referral rewards actually accrued, not a flat REFERRER_FEE
+     }
+ 
+     // ── faithful reproduction of _createGamePool ──
+@@ -127,7 +127,10 @@
+         GamePool storage pool = gamePools[gameId];
+         require(MiniToken(pool.token).balanceOf(msg.sender) >= pool.ticketPrice, "InsufficientBalance");
+         pool.totalCollectedAmount += pool.ticketPrice;
+-        referralRewards[gameId][referrer] += pool.ticketPrice * REFERRER_FEE;
++        if (referrer != address(0)) { // FIX: a player without a referrer owes no referral reward
++            referralRewards[gameId][referrer] += pool.ticketPrice * REFERRER_FEE;
++            totalReferralRewards[gameId] += pool.ticketPrice * REFERRER_FEE; // FIX: track the total owed to referrers
++        }
+         MiniToken(pool.token).transferFrom(msg.sender, address(this), pool.ticketPrice);
+     }
+ 

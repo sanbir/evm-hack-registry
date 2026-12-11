@@ -150,6 +150,60 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Check and spend the allowance that `from` granted to the caller in `burnFrom`.** The two
+reversed lookups in `burnFrom` swap their keys to `_allowances[from][msg.sender]`, the same order
+the token's own `transferFrom` path (`_allowanceTransfer`) uses. This is Remediation item 1 above
+and nothing else changes: no storage layout, constructor or interface change.
+
+```diff
+     function burnFrom(address from, uint256 amount) external {
+-        require(_allowances[msg.sender][from] >= amount, ERROR_ATL);
++        require(_allowances[from][msg.sender] >= amount, ERROR_ATL);
+         require(_balances[from] >= amount, ERROR_BTL);
+-        _approve(msg.sender, from, _allowances[msg.sender][from] - amount);
++        _approve(from, msg.sender, _allowances[from][msg.sender] - amount);
+         _burn(from, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `TCR.approve(pool, max)` satisfying the burn
+check: it sets `_allowances[attacker][pool]`, which the old `burnFrom` read. The patched `burnFrom`
+reads `_allowances[pool][attacker]` instead, and the pool never approved anyone, so
+`burnFrom(pool, …)` reverts with `Allowance too low`. The whole attack transaction unwinds: the
+pool keeps its 580,272.84 TCR and 645,448.29 USDT, no TCR is burned and the attacker gets no USDT
+(on the original code it takes 639,222.25 USDT).
+
+**Provenance.** Derived. No Tecra post-mortem, fix commit or fixed redeploy could be found, and
+the deployed token was never pointed at an upgraded contract (`deprecated()` is still `false`,
+`upgradedAddress()` is still zero). The patch is the key swap the write-up recommends, written to
+match the contract's existing `_allowanceTransfer`. It keeps `burnFrom`'s existing behaviour of
+always decrementing the allowance (no "approve forever" exception).
+
+**Verified with Foundry.** The patched source ([patch/src/TcrToken.sol](patch/src/TcrToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.2, 200 runs), immutables
+carried over, and etched over the live `TcrToken` at the fork block
+([patch/runtime/](patch/runtime/0xe38b72d6595fd3885d1d2f770aa23e94757f91a1.hex)).
+[test/TecraSpace_patch.sol](test/TecraSpace_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-02-TecraSpace_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrainedOfUsdt` (control, original code) | PASS: attacker takes 639,222.253258 USDT; the pool loses 639,109.39 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Allowance too low`; pool keeps 645,448.29 USDT and 580,272.84 TCR, supply unchanged, attacker has 0 USDT |
+| `test_patched_selfApprovalCannotBurnOthers` | PASS: `approve(pool, max)` followed by `burnFrom(pool, 1)` reverts; the pool's balance is untouched |
+| `test_patched_burnFromWithApprovalWorks` (functionality) | PASS: Alice approves Bob for 0.03 TCR, Bob burns 0.02 TCR of hers; her balance, the supply and the allowance drop by 0.02 TCR, and a second 0.02 TCR burn reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burnFrom`. "Go to the fix" stops on the allowance check that now
+reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

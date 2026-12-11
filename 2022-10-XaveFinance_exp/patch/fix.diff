@@ -1,0 +1,23 @@
+--- a/contracts/DaoModule.sol
++++ b/contracts/DaoModule.sol
+@@ -23,6 +23,8 @@
+ contract DaoModule {
+ 
+     bytes32 public constant INVALIDATED = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
++    // Minimum time between a finalized answer and execution, so the executor can still invalidate a bad proposal
++    uint32 private constant MIN_QUESTION_COOLDOWN = 1 days;
+ 
+     bytes32 public constant DOMAIN_SEPARATOR_TYPEHASH = 0x47e79534a245952e8b16893a336b85a3d9ea9fa8c573f3d803afb92a79469218;
+     // keccak256(
+@@ -258,9 +260,10 @@
+         // Check that the result of the question is 1 (true)
+         require(oracle.resultFor(questionId) == bytes32(uint256(1)), "Transaction was not approved");
+         uint256 minBond = minimumBond;
+-        require(minBond == 0 || minBond <= oracle.getBond(questionId), "Bond on question not high enough");
++        require(minBond > 0 && minBond <= oracle.getBond(questionId), "Bond on question not high enough");
+         uint32 finalizeTs = oracle.getFinalizeTS(questionId);
+         // The answer is valid in the time after the cooldown and before the expiration time (if set).
++        require(questionCooldown >= MIN_QUESTION_COOLDOWN, "Cooldown too short");
+         require(finalizeTs + uint256(questionCooldown) < block.timestamp, "Wait for additional cooldown");
+         uint32 expiration = answerExpiration;
+         require(expiration == 0 || finalizeTs + uint256(expiration) >= block.timestamp, "Answer has expired");

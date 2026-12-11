@@ -242,6 +242,73 @@ Attacker GNO profit:  10.973278975665717061
 
 ---
 
+## Fix
+
+**Accept an EIP-1271 signature only when the isValidSignature staticcall succeeds.**
+`_isValidContractSignature` now keeps the `success` flag of the `isValidSignature` staticcall
+and returns `success && bytes4(returnData) == EIP1271_MAGIC_VALUE`, so revert data that happens
+to start with `0x1626ba7e` is no longer read as a valid contract signature. Two lines change;
+storage layout, interface and line numbers stay the same. This is the change Gnosis Guild made
+in `zodiac-core` ([commit `11708ac`](https://github.com/gnosisguild/zodiac-core/commit/11708aca2f75a29a0a8a40be6aa8e8b925e8c9ad),
+"Simplify Base Contracts (#34)", 27 February 2026), applied verbatim to the legacy
+`@gnosis.pm/zodiac` `SignatureChecker.sol` compiled into the Delay v1.1.0 implementation.
+
+```diff
+-    (, bytes memory returnData) = signer.staticcall(
++    (bool success, bytes memory returnData) = signer.staticcall(
+       abi.encodeWithSelector(
+         IERC1271.isValidSignature.selector,
+         hash,
+         signature
+       )
+     );
+ 
+-    return bytes4(returnData) == EIP1271_MAGIC_VALUE;
++    return success && bytes4(returnData) == EIP1271_MAGIC_VALUE;
+   }
+```
+
+**Why it stops the exploit.** The queue call's forged trailing signature names the Biconomy
+Safe (an enabled module) as the EIP-1271 signer; its `isValidSignature` reaches the trap, which
+reverts with data beginning `0x1626ba7e`, and that revert comes back to the Delay. With the fix
+`success` is `false`, so `moduleTxSignedBy()` returns signer `address(0)`, `modules[address(0)]`
+is unset, and `moduleOnly` reverts with `NotAuthorized(attacker)`. The MultiSend drain is never
+queued (`queueNonce` stays 2), the replayed `executeNextTx` reverts with "Transaction queue is
+empty", and the Safe keeps its 22,871.781209340330446817 EURe and 10.973278975665717061 GNO.
+
+**Provenance.** Gnosis Guild's `zodiac-core` commit above; Verichains identifies it as the fix
+that never reached the Gnosis Pay Delay clones, which still ran the legacy `@gnosis.pm/zodiac`
+dependency. Only the two `_isValidContractSignature` lines of that commit are adopted; the rest
+of the commit refactors the base contracts and is not needed for this bug. The commit does not
+add the `returnData.length >= 4` check that the vulnerable-code section above attributes to the
+`zodiac-core` fix; it is not needed either, because a shorter return is zero-padded by
+`bytes4(...)` and cannot equal the magic value.
+
+**Verified with Foundry.** The patched source
+([patch/src/@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol](patch/src/@gnosis.pm/zodiac/contracts/signature/SignatureChecker.sol))
+is compiled with the implementation's exact on-chain settings (solc 0.8.20; the original source
+reproduces the deployed bytecode) and etched over the implementation
+`0x4A97…F9f5` that the victim's EIP-1167 Delay clone delegatecalls into
+([patch/runtime/](patch/runtime/0x4a97e65188a950dd4b0f21f9b5434daee0bbf9f5.hex)).
+[test/GnosisPay_patch.sol](test/GnosisPay_patch.sol) replays the historical queue and execute
+calldata against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2026-06-GnosisPay_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedSignatureDrainsSafe` (control, original code) | PASS: attacker gains 22,871.781209340330446817 EURe and 10.973278975665717061 GNO |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: queue reverts with `NotAuthorized(attacker)`, execute reverts with "Transaction queue is empty"; Safe still holds 22,871.781209340330446817 EURe and 10.973278975665717061 GNO, attacker gains nothing |
+| `test_patched_validContractSignatureStillQueues` (functionality) | PASS: with signer code placed at the enabled Biconomy module, a signer that reverts with `0x1626ba7e` is rejected (`NotAuthorized`), while one that approves the hash and returns the magic value queues a 100 EURe transfer that `executeNextTx` delivers after the cooldown |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the patched `return` in
+`_isValidContractSignature`, where the reverted `isValidSignature` call now yields `false`.
+
+---
+
 ## References
 
 - [CertiK — GnosisPay Incident Analysis](https://www.certik.com/blog/gnosispay-incident-analysis)

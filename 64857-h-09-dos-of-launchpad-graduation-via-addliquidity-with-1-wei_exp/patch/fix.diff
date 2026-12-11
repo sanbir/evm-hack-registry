@@ -1,0 +1,13 @@
+--- a/test/64857-h-09-dos-of-launchpad-graduation-via-addliquidity-with-1-wei.sol
++++ b/test/64857-h-09-dos-of-launchpad-graduation-via-addliquidity-with-1-wei.sol
+@@ -87,8 +87,8 @@
+             reserveA = r1;
+             reserveB = r0;
+         }
+-        // Mirrors router.addLiquidity → quote(amountADesired, reserveA, reserveB)
+-        UniswapV2Library.quote(tokensToLock, reserveA, reserveB);
++        // FIX: router.addLiquidity → quote() only if both reserves > 0; else bypass router: pair.mint() directly
++        if (reserveA > 0 && reserveB > 0) UniswapV2Library.quote(tokensToLock, reserveA, reserveB);
+         graduated = true;
+     }
+ 

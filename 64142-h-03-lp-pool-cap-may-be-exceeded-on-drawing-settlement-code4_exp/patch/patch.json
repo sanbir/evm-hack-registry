@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clamp the settled LP value to the pool cap the deposits obey",
+  "summary": "processDrawingSettlement() now caps `newLPValue` at `min(lpPoolCap, governancePoolCap)`, the same limit the deposit path enforces. A no-winner draw that settles while the pool sits at the cap can no longer carry the next drawing's LP value above it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-11-megapot",
+    "note": "Code4rena H-03 recommends enforcing the same cap on the newLPValue calculation; the patch implements that in the reduced JackpotLPManager. Megapot's later public code (github.com/coordinationlabs/megapot-v2-public) took a different route: processDrawingSettlement is still uncapped, governancePoolCap is treated as a soft cap that LP profits may exceed, deposits are checked against a projected next-drawing pool, and _setNewDrawingState clamps bonusballMax to a governance-set bonusballHardCap (validated so hardCap + normalBallMax <= 255), which removes the bit-vector overflow. That change lives in Jackpot's drawing initialisation, which this reduction does not model, so it cannot be applied here. In the full system a bare clamp would leave the earnings above the cap held by the contract but not credited to LPs; the reduction has no token balances, so the patch shows only the cap enforcement."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64142-h-03-lp-pool-cap-may-be-exceeded-on-drawing-settlement-code4.sol",
+      "patched": "patch/src/test/64142-h-03-lp-pool-cap-may-be-exceeded-on-drawing-settlement-code4.sol"
+    }
+  ],
+  "test": "test/64142-h-03-lp-pool-cap-may-be-exceeded-on-drawing-settlement-code4_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: pool cap not exceeded",
+    "label": "Reverts: the settled LP value is clamped to the 630,000 USDC cap, so the exploit's cap-exceeded check fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 74,
+    "title": "Fix: the settled LP value is clamped to the pool cap",
+    "text": "The uncapped value is 630,000 + 30,000 = 660,000 USDC. The patched line takes the smaller of that and the pool cap (min(lpPoolCap, governancePoolCap) = 630,000), so newLPValue is 630,000 and the next drawing starts at the cap, not 30,000 above it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: settle a no-winner draw at the cap",
+      "text": "run() starts as before: the LP pool is seeded at exactly governancePoolCap (630,000 USDC) and a draw with no winners is settled, crediting 30,000 USDC of ticket edge to the LPs."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 69,
+      "title": "The post-draw value is computed as before",
+      "text": "postDrawLpValue = lpPoolTotal + earnings - winnings - fees = 660,000 USDC. This line is unchanged; the cap is applied to the value carried into the next drawing."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 72,
+      "title": "The settlement reads the pool cap",
+      "text": "New: poolCap = min(lpPoolCap, governancePoolCap) = 630,000 USDC, the same limit the deposit path checks."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 74,
+      "title": "Fix: newLPValue is clamped to the cap",
+      "text": "The uncapped 660,000 is above the cap, so newLPValue = 630,000 and that is what drawing 2 inherits as its LP total."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The cap-exceeded check fails",
+      "text": "The exploit reads back 630,000, which is not above governancePoolCap, so require(newLP > GOV_CAP) reverts and the run is rolled back. The pool cap invariant holds."
+    }
+  ]
+}

@@ -81,6 +81,65 @@ Holders cannot withdraw. The 30 WETH that represents the solvent balance after r
 
 Add `rewardsClaimed` to `ethDeposited` before subtracting `ethWithdrawn`, and use that total for the share-price division. Apply the same reorder in `DepositUSD`.
 
+## Fix
+
+**Add the rewards before subtracting the withdrawals in _updateSharePrice.** `totalEthBalance`
+becomes `ethDeposited + rewardsClaimed - ethWithdrawn`, and the share price is divided by that
+total instead of re-evaluating the left-to-right expression. Only `_updateSharePrice` changes; the
+storage layout and the interface are as before.
+
+```diff
+     function _updateSharePrice(uint256 _rewardsEarned) internal {
+         rewardsClaimed += _rewardsEarned;
+-        uint256 totalEthBalance = (ethDeposited - ethWithdrawn + rewardsClaimed); // @> VULN: subtraction runs before rewards are added, so 100 - 150 reverts
+-        // FIX: uint256 totalEthBalance = ethDeposited + rewardsClaimed - ethWithdrawn;
++        uint256 totalEthBalance = ethDeposited + rewardsClaimed - ethWithdrawn; // FIX: add rewards before subtracting withdrawals
++        // FIX: the total now underflows only if withdrawals exceed deposits plus rewards (a real deficit)
+         if (nETHMinted == 0) {
+             sharePrice = BASE_POINT;
+         } else {
+-            sharePrice = (nETHMinted) * BASE_POINT / (ethDeposited - ethWithdrawn + rewardsClaimed);
++            sharePrice = (nETHMinted * BASE_POINT) / totalEthBalance; // FIX: divide by the reordered total
+         }
+         totalEthBalance;
+     }
+```
+
+**Why it stops the exploit.** The harm is the revert on `100 - 150`, which blocks both the share
+price update and `withdraw` and leaves 30 WETH in DepositETH. With the fix the total is
+`100 + 80 - 150 = 30`, `poke(80 ether)` writes a share price of `100e18 * 1e18 / 30e18 =
+3333333333333333333`, and the holder's `withdraw` runs the same update and receives the 30 WETH.
+The run's own check that the update reverted (`require(!pokeOk)`) then fails with
+`update should revert` and the run is rolled back. Rebuilding the same state after the revert,
+the update succeeds and the withdraw pays out all 30 WETH. A real deficit (withdrawals larger than
+deposits plus rewards) still reverts rather than wrapping.
+
+**Provenance.** Pashov Audit Group's recommendation for H-05
+([report](https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md)):
+add `rewardsClaimed` before subtracting `ethWithdrawn` and divide by that total once. The report
+lists a fixes-review commit of `Nexus-2023/NativeYield`, but that repository is not public, so the
+shipped code could not be checked. The patch applies the recommendation as written. The report says
+`DepositUSD._updateSharePrice` needs the same reorder; this PoC models only `DepositETH`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol](patch/src/test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol);
+[test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho_patch.sol](test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_share_price_underflow_locks_30` (control, original code) | PASS: update and withdraw revert; 30 WETH stays in DepositETH, share price 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `update should revert`; on the same state the update writes 3333333333333333333 and the holder withdraws all 30 WETH |
+| `test_patched_sharePriceTracksRewards` (functionality) | PASS: matches the reordered reference, 2e18 after 20 more of rewards, a real deficit still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed DepositETH. "Go to the fix" stops on the reordered total that now
+evaluates to 30.
+
 ## How to reproduce
 
 ```bash

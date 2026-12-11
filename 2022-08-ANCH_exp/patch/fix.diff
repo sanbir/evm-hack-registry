@@ -1,0 +1,45 @@
+--- a/ANCHToken.sol
++++ b/ANCHToken.sol
+@@ -769,8 +769,8 @@
+         
+ 		if(sender == uniswapV2Pair) {
+             _tokenBuyTransferReward(sender, recipient, tAmount);
+-        } else if(recipient == uniswapV2Pair) {
+-            _tokenSellTransferReward(sender, recipient, tAmount);
++            // No reward on transfers INTO the pair: a plain transfer in cannot be told apart
++            // from the first leg of a sell, and skim() hands it straight back to the sender.
+         } else{
+ 
+             uint256 currentRate = _getRate();
+@@ -797,7 +797,7 @@
+ 
+         emit Transfer(sender, recipient, tAmount);
+ 
+-         if(tAmount >= minTxnAmount) {
++         if(tAmount >= minTxnAmount && _isSwapBuy()) {
+             uint256 rewardAmount = tAmount.mul(rewardRate).div(percent);
+             if(balanceOf(address(this)) >= rewardAmount) {
+ 
+@@ -812,6 +812,22 @@
+         }
+         
+ 		
++    }
++
++    // A transfer out of the pair is a real buy only if it takes ANCH out of the reserve
++    // while the quote token's input already sits above its reserve (a swap). skim() only
++    // sends the balance above the reserve, and burn() pays the quote token out first.
++    function _isSwapBuy() private view returns (bool) {
++        IUniswapV2Pair pair = IUniswapV2Pair(uniswapV2Pair);
++        (uint112 reserve0, uint112 reserve1, ) = pair.getReserves();
++        address quote = pair.token0();
++        (uint256 reserveThis, uint256 reserveQuote) = (uint256(reserve1), uint256(reserve0));
++        if (quote == address(this)) {
++            quote = pair.token1();
++            (reserveThis, reserveQuote) = (uint256(reserve0), uint256(reserve1));
++        }
++        return balanceOf(uniswapV2Pair) < reserveThis
++            && IERC20(quote).balanceOf(uniswapV2Pair) > reserveQuote;
+     }
+ 
+     function _tokenSellTransferReward(

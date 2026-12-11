@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a zero fill before any incentive is pulled",
+  "summary": "`fillLPOrder` now reverts with `CannotFillZeroQuantityOrder()` when `fillAmount` is 0, as Royco shipped in commit 8b0d931d. A null order (remaining quantity 0) can then only be filled for 0, so it never reaches the Upfront `transferFrom` and the filler keeps its 1000 INC.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco/commit/8b0d931d3ea52123ccaaab80899087871669cd80",
+    "note": "Cantina recommended require(orderHashToRemainingQuantity[orderHash] > 0); Royco instead added `if (fillAmount == 0) revert CannotFillZeroQuantityOrder();` after the over-fill check in fillLPOrder (commit 8b0d931d). Combined with the existing over-fill check this rejects every fill of an order with no remaining quantity. The patch applies that shipped check verbatim to the PoC's RecipeOrderbook; the PoC's own enforceRemaining control book is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol",
+      "patched": "patch/src/test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar.sol"
+    }
+  ],
+  "test": "test/46675-unintended-behavior-in-recipe-orderbook-for-null-weiroll-mar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CannotFillZeroQuantityOrder()",
+    "label": "Reverts with CannotFillZeroQuantityOrder(): the LP receives nothing and the filler keeps all 2000 INC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: a zero fill reverts before the incentive pull",
+    "text": "fillAmount is 0, so the new check reverts with CannotFillZeroQuantityOrder() before the remaining quantity is touched and before the null market is read as Upfront. The revert unwinds run(): no transferFrom happens and the LP gets nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: the filler holds 2000 INC",
+      "text": "run() starts exactly as before. Nothing has been filled and the order was never created."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The order and the market are both null",
+      "text": "orderHashToRemainingQuantity is 0 and targetMarketID 999 has no Weiroll market."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Fill the null order for 0",
+      "text": "fillLPOrder(order, 0) with 1000 INC approved, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "The over-fill check still passes",
+      "text": "0 is not greater than the remaining 0, so NotEnoughRemainingQuantity is skipped, unchanged from the vulnerable code."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: the zero fill reverts",
+      "text": "The new check rejects fillAmount 0 with CannotFillZeroQuantityOrder(). The Upfront transferFrom is never reached, the whole run() reverts, and the filler keeps all 2000 INC."
+    }
+  ]
+}

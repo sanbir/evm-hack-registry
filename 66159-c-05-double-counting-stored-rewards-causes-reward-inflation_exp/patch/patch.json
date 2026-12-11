@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return only the newly accrued share from _calculatePendingRewards",
+  "summary": "`_calculatePendingRewards` now returns `_pendingShare(token, user)` alone instead of `storedRewards + userShare`. `updateUserRewards` adds that delta onto `rewards`, so the stored balance is counted once: repeated updates with no new accrual add 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66159-c-05-double-counting-stored-rewards-causes-reward-inflation.md",
+    "note": "Pashov Audit Group C-05 recommends returning only the delta from _calculatePendingRewards() or overwriting instead of adding at the call sites. No protocol fix could be checked: the Pashov report the finding links (RegnumAurum-security-review_2025-05-06.md) is no longer in pashov/audits, and the Regnum Aurum contracts repository is private. The patch takes the first option, because the real gauge has several call sites that add the result (updateUserRewards, the reward-update hooks and a view that returns rewards + pending) and a delta makes all of them correct with one change. The helper body becomes three FIX comment lines and `return _pendingShare(token, user);` on the same four lines, so no other line moves; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66159-c-05-double-counting-stored-rewards-causes-reward-inflation.sol",
+      "patched": "patch/src/test/66159-c-05-double-counting-stored-rewards-causes-reward-inflation.sol"
+    }
+  ],
+  "test": "test/66159-c-05-double-counting-stored-rewards-causes-reward-inflation_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "twice",
+    "label": "Reverts with twice: the second update adds 0, the booked balance stays at the fair 100, and the gauge keeps all 200 reward tokens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "occurrence": 6,
+    "title": "Fix: the second update returns only the new share, 0",
+    "text": "The paid index already equals rewardPerTokenStored, so the new share is 0 and that is all the helper returns. The stored 100 is not handed back to the caller, updateUserRewards skips the write, and rewards stays at 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Same run: the first updateUserRewards",
+      "text": "run() starts as before. The staker has 100 staked, rewardPerTokenStored is 1e18 and the paid index is 0, so the new share is 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: pending is the new share only",
+      "text": "The helper now returns _pendingShare(token, user) and nothing else: 100 on this first call. The stored balance (0 here) is no longer part of the return value."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "rewards becomes 100 and the index is checkpointed",
+      "text": "This is the fair accrual, the same as in the vulnerable run. userRewardPerTokenPaid is set to 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The second update",
+      "text": "No time passes and the index does not move. In the vulnerable run this call turned 100 into 200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "occurrence": 6,
+      "title": "Fix: the stored 100 is not returned again",
+      "text": "The new share is 0, so pending is 0. updateUserRewards skips the write and rewards stays at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The doubled balance never appears",
+      "text": "The run requires the booked balance to be 200 after two updates. It is 100, so require(bookedTwice == ACCRUAL * 2) reverts with twice. Nothing is claimed: the gauge keeps 200 tokens and the other staker's 100 stays covered."
+    }
+  ]
+}

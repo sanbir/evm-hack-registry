@@ -442,6 +442,60 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner` modifier, which
+`mint()`, `updateFee()`, `excludeAccount()` and every other admin function already carry. This is
+remediation item 2 above, and nothing more: no storage layout change, no interface change.
+
+```diff
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The attack needs a stranger to shrink `_rTotal` on demand: that is
+what makes the pair's `balanceOf` rise above its cached reserve, gives `skim()` something to pay
+out, and later lets the attacker's second `deliver()` count as BEVO "sent in" for the 337 WBNB
+swap. With the fix the first `deliver()` reverts with `Ownable: caller is not the owner`, and the
+revert unwinds `pancakeCall()`, the BEVO buy and the WBNB flash swap. The BEVO/WBNB pair keeps its
+145.72 WBNB, its reserves and its BEVO balance are unchanged, and the attacker gets nothing. On the
+original code the same attack leaves the attacker with 144 WBNB and the pair with 1.22 WBNB.
+BEVO's ownership is renounced at the fork block (`owner()` is `address(0)`), so on the live token
+the gate closes `deliver()` to everyone, the same effect as removing it.
+
+**Provenance.** No BEVO team post-mortem, fix commit or patched redeploy was found; the incident
+reference is the QuillAudits alert cited below. The code change is ours: it gates the permissionless
+`deliver()` with the modifier the contract already defines. Excluding the pair from reflections
+(remediation item 1) is an owner transaction on live state, not a code change, and is not part of
+this patch. The contract's public `burn()` (which lowers `_tTotal` by an r-space amount) is a
+separate flaw that this attack does not use; it is left as it was.
+
+**Verified with Foundry.** The patched source ([patch/src/CoinToken.sol](patch/src/CoinToken.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.2, 200 runs) and etched over
+the live `CoinToken` at the fork block
+([patch/runtime/](patch/runtime/0xc6cb12df4520b7bf83f64c79c585b8462e18b6aa.hex)).
+[test/BEVO_patch.sol](test/BEVO_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-BEVO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 144 WBNB; the pair's WBNB falls from 145.72 to 1.22 (144 profit + the 0.5 WBNB flash fee) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WBNB (145.72), BEVO balance, reserves and `totalFees()` unchanged, attacker gets 0 WBNB |
+| `test_patched_deliverOnlyForOwner` (gate works) | PASS: a holder's `deliver()` is rejected; with an owner set in storage, the owner can still deliver and other holders receive the reflection |
+| `test_patched_buyAndTransferStillWork` (token still works) | PASS: a user buys BEVO through PancakeSwap and transfers it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `CoinToken`. "Go to the fix" stops on `deliver()`, where the
+`onlyOwner` check now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a locally-served anvil fork state (the `createSelectFork` in

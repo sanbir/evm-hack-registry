@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count each unit of team volume toward a tier reward only once along the referral line",
+  "summary": "claimTeamReward() now records the team volume a tier reward was paid on as used up for every upline (`_teamRewardedAmount`), and getUserLevel() subtracts it. One 2.4M stake can then qualify one account for the level-3 bonus, not the 20 accounts above it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/CertiKAlert/status/1593094922160128000",
+    "note": "No post-mortem with a code fix and no fixed redeploy of UEarnPool were found: the CertiK alert (the PoC's only reference) could not be read (x.com returns 402) and the web search budget was exhausted. The fix implements remediation item 1 of the write-up: team volume that has already paid a tier reward is marked as consumed for the uplines, so the same stake cannot pay the bonus to every ancestor. One mapping appended after the last state variable; no interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+      "chainId": 56,
+      "contractName": "UEarnPool",
+      "files": [
+        "UEarnPool.sol"
+      ]
+    }
+  ],
+  "test": "test/UEarnPool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: only one 162,000 USDT bonus is paid, so the attacker holds 69,000 USDT against a 2,426,065 USDT flash-swap repayment; the pool keeps its 22,331 USDT"
+  },
+  "fix": {
+    "contract": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+    "file": "UEarnPool.sol",
+    "line": 474,
+    "occurrence": 6,
+    "title": "Fix: the upline's team volume is already used up",
+    "text": "getUserLevel() now subtracts `_teamRewardedAmount`, the team volume that already paid a tier reward to an account below. The next upline's `teamAmount` is 2,420,000 USDT, but 2,400,000 of it is the same stake that just paid the level-3 bonus one step down, so only 20,000 counts. That is below every tier, so claimTeamReward() pays nothing. The same happens for every remaining upline."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same attack: flash-borrow 2,420,000 USDT",
+      "text": "run() create2-deploys the 22 helpers, binds them into one 22-deep referral chain and flash-borrows 2,420,000 USDT from the USDT/BUSD pair, exactly as in the vulnerable run. The callback must repay 2,426,065.16 USDT by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The deepest helper stakes 2,400,000 USDT",
+      "text": "The bottom of the chain stakes the borrowed 2.4M. Its own claim pays nothing (no team below it), the same as before the fix."
+    },
+    {
+      "contract": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+      "file": "UEarnPool.sol",
+      "line": 224,
+      "title": "Team volume is still replicated (unchanged)",
+      "text": "`_addTeamAmount` still adds the 2.4M to the `teamAmount` of all 20 uplines. The fix does not touch this accounting; it changes how often that volume can pay a reward."
+    },
+    {
+      "contract": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+      "file": "UEarnPool.sol",
+      "line": 474,
+      "occurrence": 3,
+      "title": "The first upline qualifies once",
+      "text": "The helper directly above the staker stakes 20,000 USDT and claims. Nothing has been paid on its team volume yet, so it reaches level 3 and receives the 162,000 USDT bonus, as an honest team leader would."
+    },
+    {
+      "contract": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+      "file": "UEarnPool.sol",
+      "line": 411,
+      "occurrence": 3,
+      "title": "That 2.4M is now marked as used up",
+      "text": "`_addTeamRewardedAmount` adds the 2,400,000 USDT this bonus was paid on to `_teamRewardedAmount` of every upline, so none of them can be paid on it again."
+    },
+    {
+      "contract": "0x02d841b976298dcd37ed6cc59f75d9dd39a3690c",
+      "file": "UEarnPool.sol",
+      "line": 474,
+      "occurrence": 6,
+      "title": "Fix: the next upline counts only 20,000 USDT",
+      "text": "The next helper's `teamAmount` is 2,420,000, minus 2,400,000 already rewarded = 20,000: no tier, no payout. The other 14 claims in the loop pay nothing either; the helpers only collect small invite rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The flash swap cannot be repaid",
+      "text": "The attacker ends the loop with 69,000 USDT and owes the pair 2,426,065.16 USDT. The transfer reverts with `BEP20: transfer amount exceeds balance`, the whole transaction unwinds, and the pool keeps its 22,331 USDT."
+    }
+  ]
+}

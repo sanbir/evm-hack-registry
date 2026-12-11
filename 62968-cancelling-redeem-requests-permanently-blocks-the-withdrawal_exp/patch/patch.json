@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the queue head past a deleted request instead of stopping on it",
+  "summary": "When `_processRequest` returns `shares_ == 0` with `processed_ == true` (the head entry was deleted by a cancel), `processUpToShares` and `processUpToRequestId` now do `++nextRequestId` and `continue` instead of `break`. The cancelled slot is skipped and the requests behind it are processed; a request short of liquidity still stops the loop.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal.md",
+    "note": "Cyfrin (Accountable v2.0, finding by Immeas) recommends incrementing nextRequestId when the request was processed and continuing instead of breaking. Accountable fixed it in commits 2df3becf and b432631 of the private credit-vaults-internal repo (not public: the commit URLs return 404, and Cyfrin's published PDF is an abbreviated summary without finding detail); Cyfrin's verification note says the counter is now incremented if the request was processed even if shares were 0, which is the recommended change. The patch applies that change to both processing loops of this PoC's queue, written on the original line so line numbers stay stable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal.sol",
+      "patched": "patch/src/test/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal.sol"
+    }
+  ],
+  "test": "test/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deadlock: processing must do nothing",
+    "label": "Reverts with \"deadlock: processing must do nothing\": the queue skipped the cancelled head and filled Charlie's 500e6, so there is no deadlock"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 142,
+    "occurrence": 1,
+    "title": "Fix: the deleted head is skipped, not a stop",
+    "text": "Alice's cancelled request 1 returns shares_ = 0 with processed_ = true. Instead of breaking, the loop now does ++nextRequestId and continues, so processing moves on to Charlie's request 2."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Same run: Alice enqueues the head redeem (id=1)",
+      "text": "run() starts as before. A 1-share redeem becomes the FIFO head; nextRequestId points at it."
+    },
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "Alice cancels: the head entry is deleted (unchanged)",
+      "text": "cancelRedeemRequest still zeroes the entry without moving nextRequestId. The fix is in processing, not in the cancel path."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "Charlie enqueues a funded redeem (id=2)",
+      "text": "500e6 shares behind the deleted head, with 1000e6 of liquidity available."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "processUpToShares starts at the deleted head",
+      "text": "Processing starts at nextRequestId = 1, the empty slot, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 142,
+      "occurrence": 1,
+      "title": "Fix: skip the deleted head",
+      "text": "shares_ is 0 but processed_ is true, so nextRequestId becomes 2 and the loop continues instead of breaking."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 150,
+      "title": "Charlie is filled and the head moves on",
+      "text": "Charlie's 500e6 shares are processed against the liquidity and become claimable; his entry is deleted and nextRequestId advances to 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "occurrence": 3,
+      "title": "No deadlock: the run's check fails",
+      "text": "processUpToShares returned 500e6, not 0. require(usedOnProcess == 0) reverts with \"deadlock: processing must do nothing\" and the whole run is rolled back."
+    }
+  ]
+}

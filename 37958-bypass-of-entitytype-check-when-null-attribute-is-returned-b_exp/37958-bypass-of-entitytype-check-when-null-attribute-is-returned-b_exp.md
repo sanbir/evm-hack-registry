@@ -75,6 +75,66 @@ flowchart TD
 
 An account that never proved it is an individual takes an Individual-only deal allocation. In this reduction that is 1,000 DEAL. A business that simply omitted the attribute is treated the same way.
 
+## Fix
+
+**Reject a null Quadrata business attribute before checking the entity type.** `verifyEligibility()`
+now requires `businessAttribute != bytes32(0)` right after reading it, so a missing attribute can
+no longer be read as "not a business". The check runs for every deal type, as Tradable's fix
+does (verification reverts for null attributes). Storage and interface are unchanged, and an
+explicit business flag is still handled by the two existing `EntityType` checks.
+
+```diff
+         bytes32 businessAttribute = reader.businessOf(account);
++        require(businessAttribute != bytes32(0), "null attribute"); // FIX: a missing Quadrata attribute fails closed
+         EntityType entityType = requiredType;
+         if (entityType != EntityType.Any) {
+-            bool isBusiness = reader.isBusinessEqual(businessAttribute, true) && !reader.isExpired(account); // @> VULN: null business is not a business, so Individual deals skip both reverts
++            bool isBusiness = reader.isBusinessEqual(businessAttribute, true) && !reader.isExpired(account); // only an explicit, unexpired business flag reaches here as true
+             if (entityType == EntityType.Individual && isBusiness) {
+                 revert EntityTypeCheckFailed(account);
+             }
+             if (entityType == EntityType.Business && !isBusiness) {
+                 revert EntityTypeCheckFailed(account);
+             }
+         }
+-        // FIX: require(businessAttribute != bytes32(0), "null attribute");
+         dealToken.mint(account, ALLOCATION);
+```
+
+**Why it stops the exploit.** The attack gives the account a DID and leaves `businessOf` at
+`bytes32(0)`. On the original code that null value made `isBusiness` false, so the Individual-only
+deal skipped both reverts and minted 1,000 DEAL. With the fix, `verifyEligibility()` reverts with
+`null attribute` before `isBusiness` is computed; the revert unwinds `run()`, so no DEAL is minted
+(total supply stays 0) and the account is not marked eligible.
+
+**Provenance.** Spearbit (Cergyk) recommended validating that `businessAttribute.value` is not
+`bytes32(0)`, ideally for every queried attribute. Tradable fixed it in PR 23 and Spearbit
+confirmed that verification now reverts for null attributes
+([finding](https://github.com/Auditware/AuditVault/blob/main/findings/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.md)).
+The Tradable repository and that PR are not public, so the code here is ours: it applies the
+shipped behaviour to the business attribute of this reduction (the DID attribute was already
+rejected when null). The revert string matches the PoC's own control contract.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol](patch/src/test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.sol);
+[test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b_patch.sol](test/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_null_business_attribute_receives_individual_allocation` (control, original code) | PASS: null attribute, account marked eligible and paid 1,000 DEAL |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `null attribute`; 0 DEAL minted, account not eligible |
+| `test_patched_attestedIndividualStillReceivesAllocation` (functionality) | PASS: an account with an explicit not-a-business attribute still receives 1,000 DEAL |
+| `test_patched_entityTypeChecksStillWork` (functionality) | PASS: a business still reverts with `EntityTypeCheckFailed` on the Individual deal and still receives 1,000 DEAL from a Business deal |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed verifier. "Go to the fix" stops on the new `require` that rejects
+the null business attribute.
+
 ## Sources
 
 - [AuditVault 37958](https://github.com/Auditware/AuditVault/blob/main/findings/37958-bypass-of-entitytype-check-when-null-attribute-is-returned-b.md)

@@ -1,0 +1,25 @@
+--- a/src/lib/Initializable.sol
++++ b/src/lib/Initializable.sol
+@@ -19,16 +19,19 @@
+     }
+   }
+ 
+-  /// @dev Checks if the initializable flag is set in the transient storage slot, reverts with NotInitializable if not
+-  function requireInitializable() internal view {
++  /// @dev Checks if the initializable flag is set in the transient storage slot, reverts with
++  /// NotInitializable if not. Immediately clears the flag as part of the same check, before
++  /// returning to the caller, so it is consumed exactly once - even across reentrancy - rather
++  /// than remaining set for the rest of the transaction.
++  function requireInitializable() internal {
+     bytes32 slot = INIT_SLOT;
+-    // Load the current value from the slot, revert if 0
+     assembly {
+       let isInitializable := tload(slot)
+       if iszero(isInitializable) {
+         mstore(0x0, 0xaed59595) // NotInitializable()
+         revert(0x1c, 0x04)
+       }
++      tstore(slot, 0)
+     }
+   }
+ }

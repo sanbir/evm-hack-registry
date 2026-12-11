@@ -385,6 +385,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Add the market's nonReentrant guard to lendRUSDY.** `MUSDYToken.lendRUSDY()` gets the
+`nonReentrant` modifier that the market's other state-changing entry points (`flashLoan()`,
+`lendFresh()`, `redeemFresh()`, `borrowFresh()`, …) already carry. Nothing else changes: same
+storage layout (the guard's `_status` slot already exists in `MToken`), same interface, same
+lend arithmetic. This is the fix Minterest shipped: after the incident the mUSDY proxy was
+upgraded to a new implementation
+([0x14727171…f033](https://mantlescan.xyz/address/0x14727171e92800acfe7c4ccfa4f9e572614ff033#code))
+whose `lendRUSDY()` differs only by this modifier.
+
+```diff
+ contract MUSDYToken is MUSDYTokenV1 {
+     /// @inheritdoc IMUSDYToken
+-    function lendRUSDY(uint256 _rUsdyLendAmount) external override {
++    function lendRUSDY(uint256 _rUsdyLendAmount) external override nonReentrant {
+         accrueInterest();
+         supervisor.beforeLend(this, msg.sender);
+```
+
+**Why it stops the exploit.** Each loop iteration calls `lendRUSDY()` from inside the mUSDY
+market's own `flashLoan()` callback. At that moment `flashLoan()` has sent the market's whole USDY
+cash (`maxFlashLoan()`) to the attacker, so `exchangeRateStoredInternal()` reads the rate with that
+cash missing and `lendRUSDY()` mints mUSDY at that depressed rate. `redeemUnderlying()` then runs
+after the loan is repaid, at the normal rate, and burns fewer mUSDY for the same USDY. With the
+fix, `flashLoan()` still holds the market's reentrancy lock when `onFlashLoan()` calls
+`lendRUSDY()`, so that call reverts with `ReentrancyGuard: reentrant call` before any rate is read.
+The revert unwinds the pool's `flash()` (the exploit's low-level call swallows it), the attacker
+ends with 0 mUSDY, and `mWETH.borrow(223 ether)` reverts with `E205` (insufficient liquidity). The
+mWETH market keeps its 223.64 WETH and the mMETH market its 1,479.70 mETH.
+
+**Provenance.** Protocol fix, verified on-chain: the mUSDY proxy's EIP-1967 implementation slot
+now holds `0x14727171e92800acfe7c4ccfa4f9e572614ff033` (verified source, same compiler
+v0.8.17 and optimizer settings). In that implementation `lendRUSDY()` is identical to the
+exploited one apart from `nonReentrant`; `MToken.sol` is unchanged, and the rest of the diff folds
+`MUSDYTokenV1` into `MUSDYToken`. The patch applies only the modifier to the exploited
+implementation's source. Halborn's analysis
+([Explained: The Minterest Hack](https://halborn.com/blog/post/explained-the-minterest-hack-july-2024))
+also names the reentry into `lendRUSDY()` from the flash-loan callback. Note that this corrects
+the framing above: the rate gap between lend and redeem comes from the market's cash being out on
+the flash loan during `lendRUSDY()`, not from the deposit's own cash moving the rate; a
+non-reentrant `lendRUSDY()` that reads the rate before taking the deposit is the usual
+Compound-style order and is safe.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/multichain/manthle/MUSDYToken.sol](patch/src/contracts/multichain/manthle/MUSDYToken.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+`MUSDYToken_Mantle` implementation behind the mUSDY proxy at the fork block
+([patch/runtime/](patch/runtime/0x4b351368459ccc0024197d24ab7ba278e4c6f510.hex)).
+[test/Minterest_patch.sol](test/Minterest_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-07-Minterest_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsWethAndMethMarkets` (control, original code) | PASS: attacker mints 87.4405 mUSDY of collateral and borrows 223 WETH + 204 mETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `E205`; attacker has 0 mUSDY, 0 WETH, 0 mETH; mWETH, mMETH and mUSDY balances unchanged |
+| `test_patched_lendRUSDYAndRedeemStillWork` (functionality) | PASS: 10,000 USDY wrapped to 10,488.952 rUSDY, lent for 0.004946 mUSDY at the market rate, 9,999 USDY redeemed back |
+| `test_patched_flashLoanStillWorks` (functionality) | PASS: an honest borrower flash-loans the market's full USDY cash and repays it with the fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `lendRUSDY()`. "Go to the fix" jumps to the guarded `lendRUSDY()`
+line, where the first call from `onFlashLoan()` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

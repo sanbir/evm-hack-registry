@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-lock the token id when its owner burns an unlocked token",
+  "summary": "The unlocked branch of `burn()` now calls `_setExtraData(tokenId, LOCKED)` after `_burn`. A burned id goes back to the locked state that non-existent ids have, so `_beforeTokenTransfer` again lets only the beacon mint it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/NFTMirror-security-review_2024-12-30.md",
+    "note": "Pashov Audit Group (C-01) recommends adding _setExtraData(tokenId, LOCKED) in burn's else branch. The report lists a fixes-review commit (4929802) in yuga-labs/NFTMIrror but states no per-finding fix status, and that repository is not public, so the shipped code could not be checked. The patch applies the recommendation as written, on the line that held the PoC's FIX comment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol",
+      "patched": "patch/src/test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol"
+    }
+  ],
+  "test": "test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should stay unlocked",
+    "label": "Reverts with should stay unlocked: the burned id 8903 is locked again, so the attacker cannot re-mint it"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 74,
+    "title": "Fix: the burned id is locked again",
+    "text": "Right after _burn clears ownership of 8903, burn() calls _setExtraData(tokenId, LOCKED). The id is back in the default locked state, so tokenIsLocked(8903) is true and _beforeTokenTransfer will reject a mint from anyone but the beacon."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same attack: the owner burns the unlocked token",
+      "text": "run() starts as before. Token 8903 was minted and unlocked by the beacon; the owner burns it."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 73,
+      "title": "_burn clears ownership (unchanged)",
+      "text": "The owner-burn path deletes ownerOf(8903) and marks the token as not existing, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 74,
+      "title": "Fix: the burned id is locked again",
+      "text": "_setExtraData(tokenId, LOCKED) puts 8903 back in the locked state that every non-existent id has."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The id did not stay unlocked",
+      "text": "The run needs tokenIsLocked(8903) to still be false before it re-mints. It is true, so the require reverts with should stay unlocked and the run is rolled back. Had the attacker tried anyway, mint would revert with CallerNotBeacon (the forge test checks this)."
+    }
+  ]
+}

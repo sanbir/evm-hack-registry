@@ -171,6 +171,75 @@ sequenceDiagram
   remaining lock time relative to "now," so a determined user can collapse
   an arbitrarily long lock to nearly instant with a handful of calls.
 
+## Fix
+
+**Check the new unlock time against the same anchor it is committed from.**
+`setLockDuration()` reads `lastLockTime` before the check and rejects a duration when
+`lastLockTime + _duration`, the unlock time it is about to commit, is earlier than the current
+`unlockTime`. The commit line, the storage layout and the interface are unchanged.
+
+```diff
+         if (quantityOf[msg.sender] > 0) {
+-            // @> VULN: checks against block.timestamp (i.e. "now") ...
+-            if (uint32(block.timestamp) + uint32(_duration) < unlockTimeOf[msg.sender]) {
++            uint32 lastLockTime = lastLockTimeOf[msg.sender]; // FIX: read the commit's anchor before the check
++            if (lastLockTime + uint32(_duration) < unlockTimeOf[msg.sender]) { // FIX: check the value that is committed below
+                 revert("LockDurationReducedError");
+             }
+ 
+-            uint32 lastLockTime = lastLockTimeOf[msg.sender];
+-            // @> VULN: ...but COMMITS using lastLockTime (the ORIGINAL lock
+-            // time), a different anchor than the check above. Once
+-            // block.timestamp has drifted past lastLockTime, this lets the
+-            // new unlockTime land far earlier than the check's own bound
+-            // would suggest is safe.
++            // FIX: lastLockTime is now read above the check.
++            // The check and the commit use the SAME anchor
++            // (lastLockTime), so the check rejects exactly the
++            // durations that would move unlockTime earlier, however
++            // much time has passed since the lock.
++            // (The commit line itself is unchanged.)
+             unlockTimeOf[msg.sender] = lastLockTime + uint32(_duration);
+         }
+```
+
+**Why it stops the exploit.** The attack's first step, `setLockDuration(50,001)` halfway through
+a 100,000-second lock, passed the old check because `now + 50,001` is not below the unlock time
+`now + 50,000`. The patched check computes `lastLockTime + 50,001 = now + 1`, the value the
+commit would write, which is below `now + 50,000`, so the call reverts with
+`LockDurationReducedError`. The unlock time is never moved earlier, and `unlock()` keeps
+reverting with `still locked` until the original unlock time. Keeping or extending the duration
+still works, and is still committed from `lastLockTime`.
+
+**Provenance.** This is the Recommended Mitigation of the selected report
+([issue #7](https://github.com/code-423n4/2024-05-munchables-findings/issues/7)). Munchables
+replied "Fixed" on duplicate [#236](https://github.com/code-423n4/2024-05-munchables-findings/issues/236)
+with commit `0b12df2` in `munchablesorg/munchables-common-core-latest`. That repository is not
+public, so the shipped change could not be checked, and the patch follows the recommendation.
+A side effect of this check: while a holder still has tokens locked, even after the unlock time
+has passed, they cannot lower their preferred duration below the current lock's length until
+they unlock. The original code allowed that once the lock had expired.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol](patch/src/test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol);
+[test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re_patch.sol](test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_setLockDuration_letsAliceUnlockEarly` (control, original code) | PASS: all 100 ether unlocked while 50,000 s of the original lock remained |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LockDurationReducedError`; step by step, `setLockDuration(50,001)` and `setLockDuration(1)` both revert, the unlock time stays at now + 50,000, `unlock()` reverts `still locked` and 100 ether stay locked |
+| `test_patched_extendLockAndUnlockAtNewTime` (functionality) | PASS: the same duration and a 150,000 s extension are accepted and committed from `lastLockTime`; `unlock()` reverts 1 s early and succeeds at the new unlock time |
+| `test_patched_setDurationWithoutLock` (functionality) | PASS: without a lock, any preferred duration is stored and no unlock time is touched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LockManager`. "Go to the fix" stops on the check that now tests
+`lastLockTime + 50,001` and reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.md

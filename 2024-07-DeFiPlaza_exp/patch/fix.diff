@@ -1,0 +1,14 @@
+--- a//Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol
++++ b//Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol
+@@ -317,9 +317,9 @@
+     uint256 F_;
+     F_ = (1 << 64) - (LPamount << 64) / totalSupply();   // (1-R)      (0.64 bits)
+     F_ = F_ * F_;                                       // (1-R)^2    (0.128 bits)
+-    F_ = F_ * F_ >> 192;                                // (1-R)^4    (0.64 bits)
++    F_ = (F_ * F_ >> 192) + 1;                          // (1-R)^4    (0.64 bits, rounded up)
+     F_ = F_ * F_;                                       // (1-R)^8    (0.128 bits)
+-    F_ = F_ * F_ >> 192;                                // (1-R)^16   (0.64 bits)
++    F_ = (F_ * F_ >> 192) + 1;                          // (1-R)^16   (0.64 bits, rounded up: never 0)
+     actualOutput = initialBalance * ((1 << 64) - F_) >> 64;
+     require(actualOutput > minOutputAmount, "DFP: No deal");
+ 

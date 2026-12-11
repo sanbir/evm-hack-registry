@@ -1,0 +1,31 @@
+--- a/contracts/contrtact/EGD_Defi.sol
++++ b/contracts/contrtact/EGD_Defi.sol
+@@ -109,8 +109,8 @@
+     }
+ 
+     function getEGDPrice() public view returns (uint){
+-        uint balance1 = EGD.balanceOf(pair);
+-        uint balance2 = U.balanceOf(pair);
++        (uint reserve0, uint reserve1,) = IPancakePair(pair).getReserves();
++        (uint balance1, uint balance2) = address(EGD) < address(U) ? (reserve0, reserve1) : (reserve1, reserve0);
+         return (balance2 * 1e18 / balance1);
+     }
+ 
+@@ -240,6 +240,8 @@
+     function claimAllReward() external {
+         require(userInfo[msg.sender].userStakeList.length > 0, 'no stake');
+         require(!black[msg.sender],'black');
++        (,, uint32 reservesUpdatedAt) = IPancakePair(pair).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp), 'price moved this block');
+         uint[] storage list = userInfo[msg.sender].userStakeList;
+         uint rew;
+         uint outAmount;
+@@ -268,4 +270,8 @@
+         userInfo[msg.sender].totalClaimed += rew;
+         emit Claim(msg.sender,rew);
+     }
++}
++
++interface IPancakePair {
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

@@ -70,6 +70,66 @@ One NFT owner forces `closePool` while the collateral still shows as held. The l
 
 Use one key in `includeNft`, `remove`, `closeNft`, and `getHeldTokenExistence`, and clear it after the factory has finished its existence check. The control then removes the NFT once, refuses a second signature, and lets `liquidate` clear the debt.
 
+## Fix
+
+**Clear the include key in remove, after the factory's existence check.** `Vault.remove` now
+clears `tokenMapping[includeKey(nft, id)]`, the `id << 160 | nft` slot that `includeNft` sets and
+`getHeldTokenExistence` reads, and it does so after `Factory.updateNftInUse` has run its own
+existence check. Nothing else changes: same storage layout, same functions (`removeKey` stays as
+an unused view).
+
+```diff
+     function remove(address nft, uint256 id) external {
+-        uint256 tempStorage = removeKey(nft, id);
+-        tokenMapping[tempStorage] = false;
+-        Factory(factory).updateNftInUse(nft, id); // @> VULN: the slot cleared above is nft<<160|id, not the includeNft key
++        uint256 tempStorage = includeKey(nft, id); // FIX: the key includeNft and getHeldTokenExistence use
++        Factory(factory).updateNftInUse(nft, id); // FIX: the factory checks existence before the slot is cleared
++        tokenMapping[tempStorage] = false; // FIX: clears the real slot, after updateNftInUse
+     }
+```
+
+**Why it stops the exploit.** The attack needs the NFT to stay "held" after a remove, so it can
+be signed and removed a second time and push `nftRemoved` to `nftsInPool` (2). With the fix the
+first remove counts once (`nftRemoved` = 1) and then really clears the slot. The exploit's next
+step, `require(vault.getHeldTokenExistence(NFT, ID), "slot still true")`, reverts and the whole
+run rolls back: the pool stays open, no debt is booked and the sink receives 0 USD. Played without
+the exploit's checks, the second `signMultiAssetVault` reverts with `not held` and `liquidate`
+clears the 100 USD debt. Clearing the slot only after `updateNftInUse` matters: with the correct
+key written first, the factory's `require(getHeldTokenExistence)` would fail with `mapping false`
+and no NFT could ever be removed, the second issue OtterSec reported.
+
+**Provenance.** OtterSec's OS-ABC-ADV-02
+([report](https://osec.io/reports/d8d3097b-0974-469d-b8cc-b59f905c9704),
+[AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.md))
+recommends one key encoding for every `tokenMapping` access and updating `tokenMapping` after
+`updateNftInUse`. The report says Abacus moved every access to a single `nft << 95 | id` encoding
+in commit `c48c3cb`; that commit is not linked and we could not retrieve it, so the patch keeps
+this vault's existing include encoding for `remove` too. The model has no `closeNft`, so only
+`remove` changes. The PoC's `removeConsistent` control path does the same thing in the factory;
+the patch puts it in the vault, where the real bug is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol](patch/src/test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus.sol);
+[test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus_patch.sol](test/48698-inconsistency-in-usage-of-tokenmapping-ottersec-none-abacus_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_key_closes_pool_and_bricks_liquidation` (control, original code) | PASS: pool closed after two removes of one NFT, liquidation reverts, 100 USD debt left, borrower keeps 100 USD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slot still true`; pool open, `nftRemoved` 0, no debt, sink 0 USD |
+| `test_patched_secondSignRefusedAndLiquidationWorks` (functionality) | PASS: one remove clears the NFT, a second sign reverts with `not held`, the pool stays open and `liquidate` clears the 100 USD debt |
+| `test_patched_removeAllClosesPoolOnce` (functionality) | PASS: removing both included NFTs closes the pool exactly at `nftRemoved` 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops in `remove` right after
+`updateNftInUse` returns, where the real slot is cleared (the compiler attributes that write to
+the call line).
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the elapsed time by one day, not by 60 seconds",
+  "summary": "`withdrawAirdropTokens` and `getCurrentAirdropBalance` now compute `airdropTokensPerDay * (elapsed / 1 days)`. Two days pay 2 tokens instead of 2880, so nothing beyond the daily rate leaves the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-06-30-Devve.md",
+    "note": "Zokyo recommends calculating the number of elapsed days and multiplying it by airdropTokensPerDay. The report marks the finding Resolved but links no fix commit, and Devve's contracts are not public. The patch changes the divisor from 60 to 1 days in both functions the finding names; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol",
+      "patched": "patch/src/test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol"
+    }
+  ],
+  "test": "test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "preview",
+    "label": "Reverts with preview: two days pay 2 tokens, not 2880, so the run is rolled back and the pool keeps its 2880"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 45,
+    "title": "Fix: tokensToWithdraw counts whole days",
+    "text": "172800 seconds divided by 1 days is 2. airdropTokensPerDay times 2 is 2 tokens, the fair payout, instead of the 2880 that dividing by 60 produced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same run: read the current airdrop balance",
+      "text": "run() starts as before. The last withdrawal was two days ago."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "The preview now counts days",
+      "text": "172800 seconds divided by 1 days is 2. Times 1 token per day, the preview is 2 tokens, not 2880."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Withdraw the airdrop",
+      "text": "The same clock is used. run() does not warp."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Fix: tokensToWithdraw counts whole days",
+      "text": "airdropTokensPerDay times (elapsed / 1 days) is 2 tokens, the fair payout for two days."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "2 tokens are transferred",
+      "text": "The pool would keep 2878. Nothing beyond the daily rate leaves it."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The 2880 payout never appears",
+      "text": "The run requires the preview to be 2880. It was 2, so require reverts with preview and the whole run is rolled back: the pool keeps all 2880 tokens."
+    }
+  ]
+}

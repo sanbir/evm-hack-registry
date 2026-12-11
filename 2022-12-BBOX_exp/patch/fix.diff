@@ -1,0 +1,27 @@
+--- a/BBOXToken.sol
++++ b/BBOXToken.sol
+@@ -711,22 +711,8 @@
+         bool isAddLiquidity;
+         bool isDelLiquidity;
+         ( isAddLiquidity, isDelLiquidity) = _isLiquidity(from,to);
+-
+-        if( 
+-            pairAmountChange 
+-            && !isAddLiquidity
+-            && pairAmount > 0 
+-            && !ammPairs[from] 
+-            && pairAmount < balanceOf(uniswapV2Pair)){
+-
+-            uint v = pairAmount;
+-            pairAmount = 0;
+-            _tOwned[uniswapV2Pair] =  _tOwned[uniswapV2Pair].sub(v);
+-            _tOwned[address(0)] = _tOwned[address(0)].add(v);
+-            emit Transfer(uniswapV2Pair, address(0), v);
+-
+-            IUniswapV2Pair(uniswapV2Pair).sync();
+-        }
++        // FIX: removed the burn of `pairAmount` out of the LP pair's balance and the pair.sync() call.
++        // A token transfer must never edit the pair's balance or force its reserves to re-sync.
+        
+         Param memory param;
+         param.tTransferAmount = amount;

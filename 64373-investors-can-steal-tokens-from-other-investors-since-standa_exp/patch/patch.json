@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check and consume the spender's allowance in transferFrom",
+  "summary": "`transferFrom` now requires `_value <= allowance[_from][msg.sender]` and decrements that allowance before moving the balance, as Securitize did in dstoken commit aefb895. An investor who was never approved has allowance 0, so pulling another investor's tokens reverts with `Not enough allowance`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/securitize-io/dstoken/commit/aefb895e520d93ef0a8278ce3a7e88b2808478f5",
+    "note": "Cyfrin recommended that StandardToken::transferFrom enforce spending approvals; Securitize fixed it in commit aefb895 (PR #5) by adding require(_value <= allowances[_from][msg.sender], \"Not enough allowance\") and allowances[_from][msg.sender] -= _value before transferImpl, and Cyfrin verified it. The patch applies those two lines to the PoC's reduction (whose mapping is named allowance and whose transfer primitive is _transfer) and updates the two comments that described the missing check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64373-investors-can-steal-tokens-from-other-investors-since-standa.sol",
+      "patched": "patch/src/test/64373-investors-can-steal-tokens-from-other-investors-since-standa.sol"
+    }
+  ],
+  "test": "test/64373-investors-can-steal-tokens-from-other-investors-since-standa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not enough allowance",
+    "label": "Reverts with Not enough allowance: the attacker gets 0 DST, the victim was never debited"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 22,
+    "title": "Fix: transferFrom checks the spender's allowance first",
+    "text": "Before any balance moves, transferFrom compares the 100 DST requested with allowance[victim][exploit], which is 0 because the victim never approved the attacker. The require fails with Not enough allowance, and the revert unwinds the whole run, including the 500 DST issued to the victim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: seed the victim with 500 DST",
+      "text": "run() starts exactly as before: the victim is issued 500 DST and gives the attacker no allowance."
+    },
+    {
+      "contract": "exploit",
+      "line": 38,
+      "title": "Confirm zero approval",
+      "text": "allowance(victim, exploit) is 0, so the exploit's own check passes as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 39,
+      "title": "Call transferFrom as the attacker",
+      "text": "The exploit asks to move 100 DST out of the victim account, the same call that succeeded on the original token."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 22,
+      "title": "Fix: no allowance, no transfer",
+      "text": "The patched transferFrom requires 100 <= allowance[victim][exploit] = 0. It fails with Not enough allowance before _transfer runs; the revert rolls back the run, so the attacker holds 0 DST and the victim was never debited."
+    }
+  ]
+}

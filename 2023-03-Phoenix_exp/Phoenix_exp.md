@@ -456,6 +456,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make `delegateCallSwap` internal.** In `leveragedPool`, the logic contract behind `phxProxy`,
+`delegateCallSwap(bytes)` changes from `public` to `internal`. That one word is the whole patch:
+no storage layout change, no new modifier, and every other function keeps its interface.
+
+```diff
+     function sellHedge2(uint256 amount,uint256 minAmount,uint256 deadLine,bytes calldata /*data*/) external payable{
+         _sell(hedgeCoin, amount,minAmount,deadLine,false);
+     }
+-    function delegateCallSwap(bytes memory data) public returns (bytes memory) {
++    function delegateCallSwap(bytes memory data) internal returns (bytes memory) {
+         (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);
+         assembly {
+             if eq(success, 0) {
+```
+
+**Why it stops the exploit.** Every legitimate caller of `delegateCallSwap` is inside the pool:
+`_swap` (used by `buyLeverage` and `sellLeverage`), `_sellSwap2` and `swapRebalance` each build the
+`phxSwapLib` calldata themselves. Only the `public` visibility let an outsider supply the calldata.
+In the patched run `buyLeverage` still borrows 10,236.18 USDC from the money pool and swaps
+18,228.18 USDC into 11.42 WETH held by the proxy, through the now-internal `delegateCallSwap`. The
+attacker's `phxProxy.delegateCallSwap(swapData)` then finds no external function with selector
+`0xa9678a18`, falls through to the pool's empty payable fallback and moves nothing. Dumping
+1,000,000 SHIT into the rigged pool returns only the attacker's own 0.007 WETH seed (11.28 USDC),
+so repaying the 8,000 USDC flash loan reverts with `ERC20: transfer amount exceeds balance` and the
+whole attack, including the money-pool borrow, is rolled back.
+
+**Provenance.** No Phoenix post-mortem or fix was found: the Hypernative alert and SolidityScan's
+[analysis](https://blog.solidityscan.com/?p=72) of the January 2023 BSC phxProxy incident name the
+cause but no shipped fix, and the Polygon proxy's `implementation()` still returns the same
+logic contract `0x6d68…9821` today. The fix is ours. Remediation item 1 above (gate `delegateCallSwap` with `onlyOwner` / `OwnerOrOrigin`) would
+also block the attack, but `buyLeverage` and `sellLeverage` reach `delegateCallSwap` internally with
+the user as `msg.sender`, so an owner gate would break every buy and sell; internal visibility
+removes the outside entry point and keeps those paths working. The logic contract's source is
+verified on Polygonscan, so this patch edits the real code: it differs from the reconstruction in
+"The vulnerable code" above, which guesses that `delegateCallSwap` delegatecalls the swap router
+and reverts with `"delegateCallSwap failed"`. The verified function delegatecalls `phxSwapLib`
+(`0x95620f30…cb84`) and re-raises the library's revert data.
+
+**Verified with Foundry.** The patched source ([patch/src/leveragedPool.sol](patch/src/leveragedPool.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over `leveragedPool`
+at the fork block ([patch/runtime/](patch/runtime/0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821.hex)).
+[test/Phoenix_patch.sol](test/Phoenix_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-03-Phoenix_exp --match-path test/Phoenix_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMoneyPool` (control, original code) | PASS: attacker keeps 10,131.59 USDC, money pool loses 10,236.18 USDC, proxy left with 0 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 USDC, money pool keeps 102,929.27 USDC, proxy keeps its WETH and USDC |
+| `test_patched_delegateCallSwapNotCallable` | PASS: after a 1,000 USDC `buyLeverage`, a direct `delegateCallSwap` call leaves the proxy's WETH untouched |
+| `test_patched_buyAndSellLeverageStillWork` (functionality) | PASS: 1,000 USDC buys 50.52 leverage tokens (1.447 WETH into the proxy); selling them returns 984.74 USDC |
+
+The functionality test restores one storage value the offline snapshot lacks: the proxy's USDC
+allowance to the money pool, set to its on-chain value at block 40,066,946 (`sellLeverage` repays
+the pool through it). The original `testExploit` fails in this snapshot with `CreateCollision`
+(the state already holds code at its SHITCOIN address) with or without the patch; the patch test
+deploys its attacker with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `leveragedPool`. "Go to the fix" shows the attacker's call reaching
+the pool and finding no `delegateCallSwap` to run.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project. It runs fully **offline** against

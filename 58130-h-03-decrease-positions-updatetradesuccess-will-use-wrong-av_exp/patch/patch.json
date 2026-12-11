@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the realized closing fee from the available collateral before the vault transfer",
+  "summary": "`updateTradeSuccess` now passes `availableCollateralInDiamond - closingFeeCollateral` to `handleTradeValueTransfer`. The fee has already left the diamond, so the vault pull is sized on the 360 DAI really there: 550 - 360 = 190 DAI, and the other depositors' collateral is not used to pay the trader.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md",
+    "note": "Pashov Audit Group's H-03 recommendation, applied verbatim to the argument. The report names a fixes review commit (6af8860 in GainsNetwork-org/gTrade-contracts) and a public index of the report's findings records H-03 as fixed, but that repository is private, so the shipped code could not be checked; the patch uses the report's diff. The model's availablePassed bookkeeping records the corrected value so it stays truthful."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol",
+      "patched": "patch/src/test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol"
+    }
+  ],
+  "test": "test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault debit",
+    "label": "Reverts with vault debit: the vault is debited the fair 190 DAI instead of 150, so the run's check for the short pull fails and no depositor loses anything"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 238,
+    "title": "Fix: the vault transfer gets the available collateral minus the closing fee",
+    "text": "The 40 DAI closing fee was realized two steps earlier and is already at the fee sink. updateTradeSuccess now hands handleTradeValueTransfer 400 - 40 = 360 DAI as the collateral available in the diamond, not the stale 400."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 329,
+      "title": "Same decrease: the keeper runs updateTradeSuccess",
+      "text": "run() funds the vault with 1,000 DAI and the diamond with 2,000 DAI as before. availableCollateralInDiamond is 400 DAI, collateralSentToTrader is 550 DAI, and the closing fee is 40 DAI."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 225,
+      "title": "The closing fee is still realized first (unchanged)",
+      "text": "realizeTradingFeesOnOpenTrade sends the 40 DAI closing fee to the fee sink. 360 DAI of this slice is left in the diamond."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 238,
+      "title": "Fix: 360 DAI is passed as available, not 400",
+      "text": "The argument subtracts closingFeeCollateral from availableCollateralInDiamond, so handleTradeValueTransfer sees only the collateral that is still in the diamond."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 195,
+      "title": "The vault pull is now 190 DAI",
+      "text": "The same subtraction now gives collateralFromGToken = 550 - 360 = 190 DAI, the fair pull."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 164,
+      "title": "The vault is debited 190 DAI",
+      "text": "receiveCollateralFromVault records vaultDebited = 190 DAI. The trader is then credited the same 550 DAI as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 181,
+      "title": "Other depositors are debited 0",
+      "text": "The diamond holds 1,600 DAI: the 600 DAI remaining position plus the other depositors' 1,000. otherDebited is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 333,
+      "title": "The short pull never happens",
+      "text": "run() requires vaultDebited == 150 DAI. It is 190, so the require reverts with vault debit and the whole run is rolled back."
+    }
+  ]
+}

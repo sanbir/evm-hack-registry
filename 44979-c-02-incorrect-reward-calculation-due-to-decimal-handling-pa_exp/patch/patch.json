@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the sDAI rate back out of getRewards' asset balance",
+  "summary": "`getRewards` now computes `balanceOf(receiver) * convertToAssets(1e18) / 1e18`, so the vault's asset balance is in 18 decimals like the strategy balance it is compared with. One sDAI at a 1:1 rate is 1e18, not 1e36: no phantom reward is booked and `sharePrice` stays 1e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group's C-02 recommendation, applied verbatim to the PoC's line. The report lists a fixes-review commit (Nexus-2023/NativeYield df7a1d6), but that repository is no longer public, so the shipped change could not be checked. Pashov's L-06 also suggests calling convertToAssets(balance) directly for precision; the patch keeps to the C-02 diff. The comment on the line above changes from the VULN marker to a FIX note; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol",
+      "patched": "patch/src/test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol"
+    }
+  ],
+  "test": "test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated price",
+    "label": "Reverts with inflated price: getRewards returns 0, sharePrice stays 1e18, so the later depositor would get a full 1e18 shares and the early depositor keeps only its own 1 sDAI"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "title": "Fix: the asset balance is divided by 1e18",
+    "text": "The vault holds 1 sDAI and convertToAssets(1e18) is 1e18. The product is divided by 1e18, so assetBalance is 1e18, the same as the 1e18 the strategy has booked. There is no difference to report as rewards."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "Same attack: the early depositor deposits 1 sDAI",
+      "text": "run() starts as before. The vault is empty, so the first deposit mints 1e18 shares for 1 sDAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "Rewards are refreshed before the next deposit",
+      "text": "DepositUSD asks DSRStrategy for the rewards on its 1 sDAI, then recomputes sharePrice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: assetBalance is 1e18, not 1e36",
+      "text": "balanceOf times convertToAssets(1e18) is divided by 1e18. assetBalance equals the 1e18 strategy balance, so it is not greater and getRewards returns 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 137,
+      "title": "sharePrice stays 1e18",
+      "text": "No reward is booked. sharePrice is 1e18 shares times 1e18 divided by 1e18 of deposits, which is 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The collapsed price never appears",
+      "text": "The attack needs sharePrice to be 1 so the later depositor gets 1 share. It is 1e18, so require reverts with inflated price and the whole run is rolled back: no one is diluted and the early depositor keeps only its own 1 sDAI."
+    }
+  ]
+}

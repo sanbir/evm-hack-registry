@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the token itself call handleDeductFee",
+  "summary": "`handleDeductFee()` now requires `msg.sender == address(this)`. The token's own transfer paths reach it through `this.handleDeductFee(...)` and keep working; an outside caller can no longer debit an arbitrary `from` (such as the AMM pair) by an arbitrary `feeAmount`.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official DDC/BananaSwap post-mortem, fix commit or patched redeploy was found. A third-party ImmuneBytes incident write-up names the cause as handleDeductFee accepting an unchecked feeAmount and from address and recommends adding checks (its blog URL no longer resolves, so it is not linked). The fix is ours: the contract only ever calls handleDeductFee on itself (this.handleDeductFee in _transferFrom and _transferFromFee), so a self-call check is the exact guard. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x443195aa3a4357242a7427fc8ce5f20c1e71fcb1",
+      "chainId": 56,
+      "contractName": "BananaSwapToken",
+      "files": [
+        "contracts/banana/BananaSwapToken.sol"
+      ]
+    }
+  ],
+  "test": "test/DDC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not self",
+    "label": "Reverts with \"Not self\": the pair keeps its DDC reserve and its ~110,132 USDT"
+  },
+  "fix": {
+    "contract": "0x443195aa3a4357242a7427fc8ce5f20c1e71fcb1",
+    "file": "contracts/banana/BananaSwapToken.sol",
+    "line": 229,
+    "occurrence": 2,
+    "title": "Fix: only the token may call handleDeductFee",
+    "text": "handleDeductFee() now checks msg.sender == address(this). Here the caller is the exploit contract, so the call reverts with \"Not self\" before distributeFee() can debit the pair's ~2.48M DDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: wrap 0.1 BNB into WBNB",
+      "text": "attack() wraps the 0.1 BNB seed into WBNB, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Buy a small DDC position",
+      "text": "_buyDDC() swaps WBNB → USDT → DDC through the BananaSwap router. The patched token handles the buy like any normal trade; the attacker still receives ~523 DDC."
+    },
+    {
+      "contract": "0x443195aa3a4357242a7427fc8ce5f20c1e71fcb1",
+      "file": "contracts/banana/BananaSwapToken.sol",
+      "line": 229,
+      "occurrence": 1,
+      "title": "Honest fees still work",
+      "text": "During the buy, the token's own _transferFromFee() takes the ~58.12 DDC buy fee via this.handleDeductFee(...). The caller is the token itself, so the new check passes and the fee is distributed as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "The exploit call: handleDeductFee(from = pair)",
+      "text": "The attacker calls handleDeductFee(0, pairBalance - 1, pair, self) directly, asking the token to debit ~2,475,934.91 DDC from the pair."
+    },
+    {
+      "contract": "0x443195aa3a4357242a7427fc8ce5f20c1e71fcb1",
+      "file": "contracts/banana/BananaSwapToken.sol",
+      "line": 229,
+      "occurrence": 2,
+      "title": "Fix: the outside call reverts",
+      "text": "msg.sender is the exploit contract, not the token, so require(msg.sender == address(this)) reverts with \"Not self\". distributeFee() never runs: the pair keeps its DDC, sync() and the drain sell never happen, and its ~110,132 USDT stays put."
+    }
+  ]
+}

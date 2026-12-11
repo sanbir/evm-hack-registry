@@ -1,0 +1,22 @@
+--- a/test/58066-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol
++++ b/test/58066-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol
+@@ -83,7 +83,7 @@
+ 
+     /// @dev Meant to mint Kitten once per period for RebaseReward + Voter.
+     function updatePeriod() external returns (bool) {
+-        if (currentPeriod > lastMintedPeriod) { // @> VULN: lastMintedPeriod never assigned → guard always true after period 1
++        if (currentPeriod > lastMintedPeriod) { // one mint per period: lastMintedPeriod is recorded below
+             uint256 emissions = weekly;
+             // Split emissions (simplified): half rebase, half voter gauges.
+             kitten.mint(rebaseReward, emissions / 2);
+@@ -91,8 +91,8 @@
+ 
+             emit Mint(msg.sender, emissions, kitten.totalSupply(), 0);
+ 
+-            // FIX: lastMintedPeriod = currentPeriod;
+-            // (missing — this is the entire bug)
++            // FIX: record the minted period so the guard is false until the next period
++            lastMintedPeriod = currentPeriod;
+ 
+             return true;
+         }

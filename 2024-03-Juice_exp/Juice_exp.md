@@ -363,6 +363,87 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Cap the lock-bonus weeks at the 12-week reward window.** `pendingReward()` now passes the
+stored `stakingWeek` through a new private helper, `_bonusWeeks()`, which caps it at
+`MAX_STAKE_WEEK = 12` before computing the bonus. Both bonus lines (the `if` and `else` branches)
+change; `harvest()` and `unstake()` both read the bonus from `pendingReward()`, so both are
+covered. The storage layout, the constructor and the external interface stay the same: the
+constant and the helper are private and sit at the end of the contract.
+
+```diff
+ 			   uint256 pending = (((mapStakingInfo[address(staker)][stakeCount].stakedAmount * adjustedTokenPerShare) / precisionFactor) - mapStakingInfo[address(staker)][stakeCount].rewardDebt);
+-		       uint256 bonus = ((pending * (mapStakingInfo[address(staker)][stakeCount].stakingWeek - 1) * 9) / 100);
++		       uint256 bonus = ((pending * (_bonusWeeks(mapStakingInfo[address(staker)][stakeCount].stakingWeek) - 1) * 9) / 100);
+ 			   return (pending, bonus);
+ 			}
+ 			else
+ 			{
+ 			   uint256 pending = (((mapStakingInfo[address(staker)][stakeCount].stakedAmount * rewardPerShare) / precisionFactor) - mapStakingInfo[address(staker)][stakeCount].rewardDebt);
+-		       uint256 bonus = ((pending * (mapStakingInfo[address(staker)][stakeCount].stakingWeek - 1) * 9) / 100);
++		       uint256 bonus = ((pending * (_bonusWeeks(mapStakingInfo[address(staker)][stakeCount].stakingWeek) - 1) * 9) / 100);
+ 			   return (pending, bonus);
+ 			}
+@@
+ 	   IERC20(Juice).safeTransfer(address(receiver), (IERC20(Juice).balanceOf(address(this)) - JuiceStaked));
+     }
++
++    // The lock bonus may only count lock weeks that fit the 90-day reward window
++    // (12 weeks = 84 days); a larger user-supplied stakeWeek earns no extra bonus.
++    uint256 private constant MAX_STAKE_WEEK = 12;
++
++    function _bonusWeeks(uint256 stakingWeek) private pure returns (uint256) {
++        return stakingWeek > MAX_STAKE_WEEK ? MAX_STAKE_WEEK : stakingWeek;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack stakes with `stakeWeek = 3,000,000,000`, which turns the
+bonus factor `(stakingWeek - 1) * 9 / 100` into ~270,000,000. With the fix the same stored value
+counts as 12 weeks, so the factor is 0.99 and `harvest(0)` pays the 12-second reward plus a normal
+12-week bonus: **0.00245 JUICE** instead of **332,238.46 JUICE**. Selling that returns about
+0.00000046 ETH, so the attacker loses almost all of the 0.5 ETH it spent on the stake, and the
+reward vault and the pair's WETH are untouched. Honest stakes of 1 to 12 weeks get exactly the
+same `pending` and `bonus` as before.
+
+**Provenance.** The Juice team's response
+([post-mortem](https://medium.com/@juicebotapp/juice-staking-exploit-next-steps-95e218b3ec71))
+was operational: they disabled the staking site and announced a 1:1 airdrop to stakers (plus
+10% for directly affected stakers). No fixed
+staking contract was published, so this code fix is ours. The cap is 12 weeks, not the 52 weeks
+suggested in Remediation item 1: 12 weeks (84 days) is the longest lock inside the 90-day reward
+window, and every successful direct `stake()` call to this contract before the exploit block (78 of
+them, per Etherscan) used 1 to 12 weeks, 57 of them 12. The cap is applied where the bonus is computed rather than as a `require` in `stake()`,
+so it also covers positions already stored with an oversized `stakeWeek` when the code is
+replaced in place. Correction to the on-chain parameters above: at the fork block `JuiceStaked`
+was 813,678 JUICE (the attacker was not the only staker) and `rewardPerSecond` was ~0.0321 JUICE/s;
+the attacker's 2,603.52 JUICE earned its pro-rata share of that, which is the same ~0.00123 JUICE
+of `pending` over 12 seconds.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/JuiceStaking.sol](patch/src/contracts/JuiceStaking.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`JuiceStaking` at the fork block
+([patch/runtime/](patch/runtime/0x8584ddbd1e28bca4bc6fb96bafe39f850301940e.hex)).
+[test/Juice_patch.sol](test/Juice_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-Juice_exp --match-path test/Juice_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bonusDrainsRewardVault` (control, original code) | PASS: `harvest(0)` pays 332,238.46 JUICE; attacker nets +30.0865 ETH, the pair loses 30.0865 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `harvest(0)` pays 0.00245 JUICE; attacker ends 0.49999954 ETH down; vault and pair WETH not drained |
+| `test_patched_honestLockBonusUnchanged` (functionality) | PASS: 12-week and 4-week positions get the same `pending`/`bonus` before and after the patch; `harvest` pays `pending + bonus` |
+| `test_patched_oversizedWeekPaidAsTwelveAndUnstakeWorks` (functionality) | PASS: a 3,000,000,000-week position earns the 12-week bonus; a matured 12-week lock unstakes principal + reward |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `pendingReward()`. "Go to the fix" jumps to the capped bonus line;
+the walkthrough follows `harvest(0)` until it pays only a dust reward.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

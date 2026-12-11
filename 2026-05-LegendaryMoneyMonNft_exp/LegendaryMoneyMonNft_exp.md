@@ -345,6 +345,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject the zero address that ecrecover returns for an invalid signature.** `recoverSigner()`
+stores the result of `ecrecover` and requires it to be non-zero before returning it. This is
+remediation item 1 above, and nothing more: no storage layout change, no interface change, and
+`verify()`, `cliamRewred()` and `changeadmin()` are untouched.
+
+```diff
+     {
+         (bytes32 r, bytes32 s, uint8 v) = splitSignature(_signature);
+ 
+-        return ecrecover(_ethSignedMessageHash, v, r, s);
++        address signer = ecrecover(_ethSignedMessageHash, v, r, s);
++        require(signer != address(0), "invalid signature");
++        return signer;
+     }
+```
+
+**Why it stops the exploit.** The attack works because the forged `(r = 0, s = 0, v = 27)`
+signature makes `ecrecover` return `address(0)`, and `verify()` compares that with an `admin` that
+is also `address(0)`. With the fix, `recoverSigner()` reverts with `"invalid signature"` before the
+comparison, so `cliamRewred()` reverts as a whole. The deployed `admin` is still the zero address
+in the patched run; the check no longer depends on it. The contract keeps its 24,306.53 MON and the
+attacker has nothing to swap for USDT.
+
+**Provenance.** The only public analysis is SlowMist's alert
+(https://x.com/SlowMist_Team/status/2060205558687486441); no post-mortem, fix commit or fixed
+redeploy of `LegendaryMoneyMonNft` was found, so the patch is derived: the standard
+`signer != address(0)` check that OpenZeppelin's `ECDSA.recover` also enforces. A zero-address
+guard in `changeadmin()` (remediation item 2) is good hygiene but would not protect this deployment,
+whose `admin` had already been set to `address(0)`.
+
+**Verified with Foundry.** The patched source ([patch/src/LegendaryMoneyMonNft.sol](patch/src/LegendaryMoneyMonNft.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LegendaryMoneyMonNft` at the fork block
+([patch/runtime/](patch/runtime/0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6.hex)).
+[test/LegendaryMoneyMonNft_patch.sol](test/LegendaryMoneyMonNft_patch.sol) runs the same attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-LegendaryMoneyMonNft_exp --match-path test/LegendaryMoneyMonNft_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedSignatureDrainsMon` (control, original code) | PASS: 24,306.53 MON drained, swapped for 85,519.47 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `"invalid signature"`; the contract keeps its 24,306.53 MON, attacker MON and USDT unchanged |
+| `test_patched_adminSignedClaimStillWorks` (voucher flow still works) | PASS: a voucher signed by a real `admin` pays exactly 100 MON once; a replay, a non-admin signature and the zero signature are all rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `recoverSigner()`. "Go to the fix" jumps to the new `require`, where
+the forged signature's `address(0)` signer makes the claim revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

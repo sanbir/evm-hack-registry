@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Zero the user's balance in withdraw before paying it out",
+  "summary": "`withdraw` now writes `userTokenBalanceMap[msg.sender][token][type]` back to 0 right after reading it and before the transfer from `CapitalPool`. The 100 USDC refund credit pays once; every later call reads 0 and returns, so the other makers' 900 USDC stays in the pool.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git.md",
+    "note": "The Codehawks finding (inzinko, Tadle 2024-08) recommends updating userTokenBalanceMap inside withdraw; duplicate submissions recommend setting it to 0. No public Tadle fix commit was found (the contest repo Cyfrin/2024-08-tadle has no post-contest commits and Tadle's public GitHub repos hold front-ends only), so the patch implements the recommendation: the slot is zeroed after the read and before the transfer (checks-effects-interactions). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git.sol",
+      "patched": "patch/src/test/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git.sol"
+    }
+  ],
+  "test": "test/38060-tokenmanager-unlimited-withdraw-codehawks-tadle-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "drained",
+    "label": "Reverts with drained: the 100 USDC credit pays once, the other nine withdraws pay nothing, and the pool's 1000 USDC is never drained"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 62,
+    "title": "Fix: the second withdraw finds the credit cleared",
+    "text": "The first withdraw read the 100 USDC credit and, on the new line 60, wrote the slot back to 0 before paying. So the second call reads claimAbleAmount = 0 and returns here without a transfer; the same happens on calls three to ten. (Via-IR compiles the zeroing store into line 59's slot computation, so the debugger stops where its effect shows.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: the capital pool holds 1000 USDC",
+      "text": "run() starts as before. 900 of the pool belongs to other makers; the attacker's own refund is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "An aborted offer credits 100 USDC",
+      "text": "creditRefund writes the 100 USDC MakerRefund balance, the attacker's entire claim, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "The first withdraw reads the credit and clears it",
+      "text": "claimAbleAmount is 100, as before. The patched line 60 then writes userTokenBalanceMap for the attacker's MakerRefund back to 0, before any tokens move."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "100 USDC moves from the pool, once",
+      "text": "The pool pays the credit and keeps 900 USDC. This is the only transfer of the run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "Fix: every later withdraw returns empty-handed",
+      "text": "The second call reads 0 from the cleared slot and returns before the transfer. Calls three to ten do the same, so the pool still holds 900 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The drain never happens",
+      "text": "The attacker holds 100 USDC, not 1000, so require(... == 1000 ether, \"drained\") reverts and the whole run is rolled back: the pool is never emptied."
+    }
+  ]
+}

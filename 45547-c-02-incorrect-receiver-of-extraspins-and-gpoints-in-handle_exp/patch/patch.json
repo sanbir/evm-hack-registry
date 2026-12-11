@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the wheel's rewards to the player stored on the spin request",
+  "summary": "`_handleRewardPayout` now writes `extraSpinsOfUser[user]` and `gPointsOfUser[user]` (and mints the SPIN token to `user`) instead of `msg.sender`. Inside the VRF callback `msg.sender` is always the coordinator; `user` is the player who spun, so the reward reaches the player and the coordinator gets nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Guanciale-Stake-Security-Review.md",
+    "note": "Shieldify's C-02 recommendation replaces msg.sender with the user argument in both balance writes. The team marked it Fixed; the fixes-review commit (f39543b) is in a private repository, so the shipped code could not be checked. The PoC's model also mints a SPIN token for each extra spin (the original contract only updates the balance), so the patch sends that mint to user too, following the same intent. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol",
+      "patched": "patch/src/test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol"
+    }
+  ],
+  "test": "test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "player got spins",
+    "label": "Reverts with player got spins: the player is credited 1 extra spin, so the coordinator never holds the spin, the 5 gPoints or the SPIN token"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 84,
+    "title": "Fix: the extra spin goes to the stored player",
+    "text": "The payout writes extraSpinsOfUser[user], where user is requests[id].user, the player. msg.sender here is the VRF coordinator and is no longer used. The table's 1 extra spin, and its SPIN token, go to the player."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same run: the player requests a spin",
+      "text": "run() starts as before. The wheel records the player as the user on the spin request."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 70,
+      "title": "The request stores the player (unchanged)",
+      "text": "requests[id].user is the player. The fix makes the payout use this field."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The coordinator fulfills the request",
+      "text": "Only the VRF coordinator may call rawFulfillRandomWords, so msg.sender inside the payout is still the coordinator."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 84,
+      "title": "Fix: the extra spin is credited to user",
+      "text": "extraSpinsOfUser[user] += 1: the player's balance becomes 1, and the SPIN token is minted to the player on the next line."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 89,
+      "title": "The gPoints go to the player too",
+      "text": "gPointsOfUser[user] += 5. The coordinator's spin and gPoints balances stay at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The player is no longer at 0",
+      "text": "The run requires the player to have 0 extra spins. It has 1, so the require reverts with player got spins and the whole run is rolled back: the coordinator holds 0 SPIN."
+    }
+  ]
+}

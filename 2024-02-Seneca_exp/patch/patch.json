@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse transferFrom calls in the generic OPERATION_CALL path",
+  "summary": "`_call()` now also rejects any call whose selector is `transferFrom(address,address,uint256)`, on any callee. The Chamber can no longer be told to spend the allowances users granted it, while `OPERATION_CALL` still works for helper contracts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://paragraph.com/@seneca-protocol/seneca-exploit-post-mortem",
+    "note": "Seneca's post-mortem names the cause (performOperations() -> _call() let anyone trigger transferFrom on collateral tokens users had approved to the Chamber with max allowances) and describes an operational response: the collateral tokens were added to each Chamber's blacklist with setBlacklistedCaller, which 'blocks the _transferFrom functions of deposit assets'. No fixed Chamber source was published. The code fix is ours: it enforces that response in _call() itself, for every token rather than only the listed collaterals, so it needs no owner action per market."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x45e15d1e4f92f28a916f4f2971ad9adc278e148b",
+      "chainId": 1,
+      "contractName": "Chamber",
+      "files": [
+        "contracts/Chamber2.sol"
+      ]
+    }
+  ],
+  "test": "test/Seneca_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Chamber: can't call",
+    "label": "Reverts with \"Chamber: can't call\": nothing is pulled, the victim keeps all 1,385.24 PT"
+  },
+  "fix": {
+    "contract": "0x45e15d1e4f92f28a916f4f2971ad9adc278e148b",
+    "file": "contracts/Chamber2.sol",
+    "line": 387,
+    "title": "Fix: a transferFrom call is refused",
+    "text": "_call() now checks the first four bytes of callData as well as the deny-list. The attacker's payload starts with the transferFrom selector (0x23b872dd), so the require fails and the whole performOperations() call reverts before callee.call() runs. The Chamber never spends the victim's allowance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 43,
+      "title": "Same attack: read the victim's balance",
+      "text": "run() reads PendlePrincipalToken.balanceOf(victim), 1,385.24 PT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same transferFrom payload",
+      "text": "It encodes transferFrom(victim, attacker, 1,385.24 PT) as the callData the Chamber is supposed to execute."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same single OPERATION_CALL",
+      "text": "Chamber.performOperations([30], [0], [data]) is called, and the clone delegatecalls into the patched Chamber code."
+    },
+    {
+      "contract": "0x45e15d1e4f92f28a916f4f2971ad9adc278e148b",
+      "file": "contracts/Chamber2.sol",
+      "line": 376,
+      "title": "The Chamber still decodes callee and callData",
+      "text": "_call() decodes (PendlePrincipalToken, transferFrom(...), false, false, 0) from the attacker's bytes, as before."
+    },
+    {
+      "contract": "0x45e15d1e4f92f28a916f4f2971ad9adc278e148b",
+      "file": "contracts/Chamber2.sol",
+      "line": 387,
+      "title": "Fix: the transferFrom selector is rejected",
+      "text": "The token is not on the deny-list, but callData starts with 0x23b872dd. require() fails with \"Chamber: can't call\" and the transaction reverts: no PT moves and the victim keeps its 1,385.24 PT."
+    }
+  ]
+}

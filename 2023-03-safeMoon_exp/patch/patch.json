@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the whitelist check and make burn() burn only the whitelisted caller's own tokens",
+  "summary": "`onlyWhitelistMint` now requires the caller to be whitelisted (`require(whitelistMint[msg.sender])` instead of the inverted `!whitelistMint[msg.sender]`), and `burn` is gated by the same modifier and debits `msg.sender` instead of a caller-chosen `from`. Nobody outside the bridge whitelist can move SFM out of `bridgeBurnAddress` or burn SFM out of another account such as the AMM pair.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xa35aae8d40da30bd4b524ae105c27430340b3618#code",
+    "note": "SafeMoon's later implementation behind the same proxy (0xa35aae8d…, verified on BscScan, solc 0.8.11) has `onlyWhitelistMint` as `require(whitelistMint[msg.sender], \"Invalid\")` and `burn(uint256 amount) public whenNotPaused onlyWhitelistMint { … _tokenTransfer(msg.sender, bridgeBurnAddress, amount, 0, false); }`. The patch adopts the two parts that remove this bug: the corrected modifier and the whitelisted, self-only burn. It leaves out the unrelated additions of that version (the `whenNotPaused` pause switch, which needs new state, and the per-call `_maxTxAmount` cap on non-owner mint/burn). Zellic's analysis (https://www.zellic.io/blog/safemoon-exploit-explained) documents the inverted modifier and the public any-account burn. Storage layout is unchanged; `burn`'s signature changes from `burn(address,uint256)` to `burn(uint256)` as in SafeMoon's fix."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8e7877fe58bc2a979692862df9e84e1bf7ec94ae",
+      "chainId": 56,
+      "contractName": "Safemoon",
+      "files": ["Safemoon.sol"]
+    }
+  ],
+  "test": "test/safeMoon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid",
+    "label": "Reverts with Invalid: the exploit is not on the mint whitelist, so bridgeBurnAddress keeps its 81,804,509,291.6 SFM"
+  },
+  "fix": {
+    "contract": "0x8e7877fe58bc2a979692862df9e84e1bf7ec94ae",
+    "line": 828,
+    "title": "Fix: only whitelisted bridge accounts pass onlyWhitelistMint",
+    "text": "The modifier now requires `whitelistMint[msg.sender]` to be true. The exploit contract was never added by the owner's `setWhitelistMint`, so the check fails and `mint()` reverts with \"Invalid\" before `_tokenTransfer` runs. In the vulnerable code the `!` turned this into a check every unlisted caller passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: look up bridgeBurnAddress",
+      "text": "run() starts exactly as before and reads `bridgeBurnAddress`, the wallet it wants to drain."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Snapshot the balance to drain",
+      "text": "It reads the full balance of bridgeBurnAddress: 81,804,509,291,616,467,966 wei (~81.8B SFM)."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Call mint() naming itself as recipient",
+      "text": "`mint(address(this), drainable)` goes through the proxy into the patched implementation, the same call that drained the wallet before."
+    },
+    {
+      "contract": "0x8e7877fe58bc2a979692862df9e84e1bf7ec94ae",
+      "line": 828,
+      "title": "Fix: the whitelist check now rejects the caller",
+      "text": "`require(whitelistMint[msg.sender], \"Invalid\")`: the exploit contract is not whitelisted, so the call reverts with \"Invalid\". No SFM leaves bridgeBurnAddress and the exploit ends with 0 SFM."
+    }
+  ]
+}

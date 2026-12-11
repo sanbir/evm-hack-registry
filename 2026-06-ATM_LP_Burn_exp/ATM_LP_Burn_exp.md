@@ -410,6 +410,90 @@ This is primarily a **user-facing / UX** failure plus an inherent PancakeV2 desi
 
 ---
 
+## Fix
+
+**Let burn() redeem only the LP the caller itself sent to the pair.** Every LP transfer into the
+pair is credited to the account that moved it (`liquidityCredit[msg.sender]`: the holder for
+`transfer`, the spender, such as the router, for `transferFrom`), and `burn()` redeems that
+caller's credit instead of the pair's whole `balanceOf[address(this)]`. The storage layout of
+existing variables is unchanged (one mapping is appended after the last state variable of
+`PancakePair`), there is no constructor or immutable change, and the only interface addition is the
+`liquidityCredit(address)` view.
+
+```diff
+     function _transfer(address from, address to, uint value) private {
+         balanceOf[from] = balanceOf[from].sub(value);
+         balanceOf[to] = balanceOf[to].add(value);
++        if (to == address(this)) _creditLiquidity(msg.sender, value); // LP sent to the pair: credit whoever moved it
+         emit Transfer(from, to, value);
+     }
+ 
++    function _creditLiquidity(address, uint) internal {}
++
+@@ PancakePair.burn
+         uint balance1 = IERC20(_token1).balanceOf(address(this));
+-        uint liquidity = balanceOf[address(this)];
++        uint liquidity = liquidityCredit[msg.sender]; // only the LP the caller itself sent to the pair
++        liquidityCredit[msg.sender] = 0;
+ 
+@@ end of PancakePair
++    // LP sent to the pair, per account that sent it (the holder, or the spender such as the router);
++    // burn() redeems only the caller's own credit, so LP resting in the pair is not up for grabs
++    mapping(address => uint) public liquidityCredit;
++
++    function _creditLiquidity(address account, uint value) internal {
++        liquidityCredit[account] = liquidityCredit[account].add(value);
++    }
+```
+
+**Why it stops the exploit.** The attack is a single `pair.burn(attackerContract)` that collects
+whatever LP rests in the pair. On the patched pair the 400,498.34 LP the victim parked there are
+not the attack contract's credit (it never sent any LP to the pair), so `liquidity` is 0, both
+payout amounts are 0 and the stock check reverts with `Pancake: INSUFFICIENT_LIQUIDITY_BURNED`. The
+whole attack transaction unwinds: the pair keeps its 1,603.99 WBNB, its 100M ATM and the parked LP,
+and the final receiver gains nothing. The router's withdrawal path still works, because the router
+both moves the LP in (`transferFrom`) and calls `burn`, and a user who mis-sends LP can still
+recover it with `burn(self)`. On the real chain the victim's LP would have been credited to the
+victim; in the replay the parked LP predates the patch, so it carries no credit and stays in the pair.
+
+**Provenance.** Derived. The ATM/WBNB pair is an immutable, stock PancakeSwap V2 pair; no
+post-mortem with a code fix, patched redeploy or protocol change exists, and Uniswap/PancakeSwap V2
+treat LP sent to the pair outside a router call as user error. The cause named by the
+[TenArmor alert](https://x.com/TenArmorAlert/status/2068993748936151209) and by this write-up is
+that `burn()` redeems the LP balance the pair holds for any caller; the patch ties pair-held LP to
+the account that sent it. Of the pair-level options in Remediation item 3, the first (reject LP
+transfers to `address(this)`) would also block every normal withdrawal, since the router itself
+moves the LP into the pair with `transferFrom` before calling `burn`, and the second (a per-transaction
+delta) cannot be expressed in Solidity 0.5.16 without transient storage. Crediting the sender keeps the
+router flow and contracts that send LP to the pair and burn it themselves working.
+
+**Verified with Foundry.** The patched source ([patch/src/PancakePair.sol](patch/src/PancakePair.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.5.16, optimizer off) and etched
+over the live pair at the fork block
+([patch/runtime/](patch/runtime/0x9753a64fb7c233fdc43f04dab9cca88e1e229eba.hex)).
+[test/ATM_LP_Burn_patch.sol](test/ATM_LP_Burn_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-ATM_LP_Burn_exp --match-path test/ATM_LP_Burn_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_parkedLpRedeemedByAnyone` (control, original code) | PASS: pair WBNB 1,603.99 → 1 wei, final receiver +32.079784286016338801 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: INSUFFICIENT_LIQUIDITY_BURNED`; the pair keeps 400,498.34 LP, 1,603.99 WBNB and 100M ATM; no profit |
+| `test_patched_removeLiquidityThroughRouterStillWorks` (router-style `transferFrom` + `burn`) | PASS: a user's 1,244.57 LP redeem for 4.99 WBNB + 309,791.41 ATM |
+| `test_patched_misplacedLpOnlyRedeemableBySender` (the victim's mistake on the patched pair) | PASS: a third party's `burn` reverts; the sender recovers 4.99 WBNB + 309,791.41 ATM with `burn(self)` |
+
+The helper contracts in the patch test are deployed with CREATE2, because the pinned fork state
+already has code at the test contract's first CREATE address; the original
+`test/ATM_LP_Burn_exp.sol` currently fails on that `CreateCollision`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pair. "Go to the fix" jumps to the line in `burn()` that now reads the
+caller's credit instead of the pair's whole LP balance.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a pinned local fork (the harness serves BSC state from

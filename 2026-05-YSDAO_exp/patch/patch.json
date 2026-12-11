@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept a liquidity add or removal only when the USDT leg matches the YSDAO amount",
+  "summary": "`_isAddLiquidity()` and `_isRemoveLiquidity()` now also require the USDT that entered or left the pair to match the transferred YSDAO `amount` at the pool's reserve ratio, as a real `mint`/`burn` does. Sending 1 wei of USDT out of the pair (or 1 USDT into it) no longer passes a 611,320 YSDAO buy or sell off as a liquidity operation, so the buy takes the taxed path and hits its `max cap buy` limit.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of YSDAO was found (searched the web and the DeFiHackLabs entry, which links only the attack tx). The patch targets the root cause named in the write-up: the liquidity-detection predicates trust any difference between the pair's USDT balance and its reserve. A real router add/remove moves USDT and YSDAO in the pool's reserve ratio; the patch requires that ratio (with one unit of rounding slack for the router's quote) on top of the existing checks. It changes two internal functions and their two call sites only: no storage, no interface, no immutable or constructor change. The permissionless Staking.sync() is unverified and cannot be patched here."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc036a13d7a6a84677dfccec483eed124654b7918",
+      "chainId": 56,
+      "contractName": "YSDAO",
+      "files": [
+        "contracts/abstract/dex/BaseUSDTWA.sol",
+        "contracts/YSDAO.sol"
+      ]
+    }
+  ],
+  "test": "test/YSDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pancake: TRANSFER_FAILED",
+    "label": "Reverts: YSDAO rejects the 611,320 YSDAO buy with \"max cap buy\" (the pair rethrows it as \"Pancake: TRANSFER_FAILED\"); the pair keeps its 3,732,040 USDT and the staking contract its 164,833 USDT"
+  },
+  "fix": {
+    "contract": "0xc036a13d7a6a84677dfccec483eed124654b7918",
+    "file": "contracts/abstract/dex/BaseUSDTWA.sol",
+    "line": 23,
+    "title": "Fix: 1 wei of USDT no longer makes a buy look like a liquidity removal",
+    "text": "The pair has sent out 1 wei of USDT and is now sending 611,320 YSDAO. A real burn would have sent USDT in the pool's ratio, about 2.54 million USDT for that much YSDAO. The new ratio check fails, so `_isRemoveLiquidity()` returns false and the transfer goes down the normal buy path."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/YSDAO.sol",
+      "line": 63,
+      "title": "Same attack: flash-borrow 8M USDT",
+      "text": "run() takes the same PancakeSwap V3 USDT flash loan as in the vulnerable run; everything else happens inside the flash callback."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/YSDAO.sol",
+      "line": 78,
+      "title": "Buy YSDAO while spoofing a removal",
+      "text": "A direct pair.swap asks for 1 wei USDT and 611,320 YSDAO. The pair sends the 1 wei of USDT first, so its USDT balance is 1 wei below its reserve when the YSDAO leg starts."
+    },
+    {
+      "contract": "0xc036a13d7a6a84677dfccec483eed124654b7918",
+      "file": "contracts/abstract/dex/BaseUSDTWA.sol",
+      "line": 23,
+      "title": "Fix: the removal check fails",
+      "text": "r0 > bal still holds, but 1 wei of USDT is nowhere near the USDT a real burn of 611,320 YSDAO would pay out. `_isRemoveLiquidity(amount)` returns false and the transfer is treated as the buy it is."
+    },
+    {
+      "contract": "0xc036a13d7a6a84677dfccec483eed124654b7918",
+      "file": "contracts/YSDAO.sol",
+      "line": 114,
+      "title": "The buy hits its size limit",
+      "text": "On the buy path a single buy may take at most a tenth of the pair's YSDAO reserve (89,721.91 YSDAO). 611,320 YSDAO is far above that, so YSDAO reverts with \"max cap buy\" and the pair rethrows it as \"Pancake: TRANSFER_FAILED\". The revert unwinds the swap, the flash loan and the whole attack: Staking.sync() is never reached."
+    }
+  ]
+}

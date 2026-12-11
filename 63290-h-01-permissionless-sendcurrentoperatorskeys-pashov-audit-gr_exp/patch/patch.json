@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rate-limit sendCurrentOperatorsKeys() to one message per 50 blocks",
+  "summary": "`sendCurrentOperatorsKeys()` records the block of its last message in `lastExecutionBlock` and returns early, sending nothing, until `MIN_INTERVAL_TO_SEND_OPERATOR_KEYS` (50) blocks have passed. Anyone may still call it, but a spammer can force at most one fee-less outbound message per 50-block window instead of one per call.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/moondance-labs/tanssi-symbiotic/commit/ca1374b6ae85",
+    "note": "Pashov recommended a role (e.g. FORWARDER_ROLE), an epoch-based rate limit, or a fee. Tanssi chose the rate limit: commit ca1374b (branch fix/h-01-permissionless-sending-operator-keys) added lastExecutionBlock and a 50-block interval that reverted with Middleware__CallTooFrequent; commit bd4252a (https://github.com/moondance-labs/tanssi-symbiotic/commit/bd4252afdef8) renamed the constant to MIN_INTERVAL_TO_SEND_OPERATOR_KEYS and replaced the revert with an early return of empty keys, which is the version on main. The patch applies that final version; the real code keeps lastExecutionBlock in its ERC-7201 storage struct, the PoC's Middleware has plain state, so the new variable is appended after the last one."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol",
+      "patched": "patch/src/test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr.sol"
+    }
+  ],
+  "test": "test/63290-h-01-permissionless-sendcurrentoperatorskeys-pashov-audit-gr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "outbound nonce not inflated by spam",
+    "label": "Reverts with 'outbound nonce not inflated by spam': 1 of 100 calls sent a message, the run is rolled back and the sink holds 0 GRIEF"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 187,
+    "title": "Fix: the second call in the window sends nothing",
+    "text": "The first call set lastExecutionBlock to the current block. On the second call block.number is below lastExecutionBlock + 50, so sendCurrentOperatorsKeys() returns empty keys without calling the Gateway: no outbound message, no nonce increment. The other 98 calls in the loop end here too."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Same attack: the spam loop starts",
+      "text": "run() calls vuln.sendCurrentOperatorsKeys() 100 times from an unprivileged contract, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 186,
+      "title": "First call: the cooldown is clear",
+      "text": "lastExecutionBlock is still 0, so block.number is past lastExecutionBlock + 50 and the call goes on."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 195,
+      "title": "The cooldown starts",
+      "text": "lastExecutionBlock is set to the current block before the keys go to the Gateway. The first message is sent normally: outbound nonce 0 -> 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "occurrence": 2,
+      "title": "Second call, same block",
+      "text": "The loop calls sendCurrentOperatorsKeys() again in the same transaction, hoping for a second free message."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 187,
+      "title": "Fix: early return, no message",
+      "text": "block.number < lastExecutionBlock + 50, so the function returns empty keys and never reaches the Gateway. Calls 3 to 100 return here as well."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The spam check fails",
+      "text": "The loop made 100 calls but the outbound nonce grew by 1, not 100, so require(nonceInflation == 100) reverts with 'outbound nonce not inflated by spam'. The run is rolled back: the sink holds 0 GRIEF."
+    }
+  ]
+}

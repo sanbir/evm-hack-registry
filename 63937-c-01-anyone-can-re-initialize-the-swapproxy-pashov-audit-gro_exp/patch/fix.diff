@@ -1,0 +1,31 @@
+--- a/test/63937-c-01-anyone-can-re-initialize-the-swapproxy-pashov-audit-gro.sol
++++ b/test/63937-c-01-anyone-can-re-initialize-the-swapproxy-pashov-audit-gro.sol
+@@ -51,6 +51,8 @@
+ contract SwapImpl {
+     using SafeERC20 for IERC20;
+ 
++    error AlreadyInitialized(); // FIX: raised by any initialize() after the first
++
+     struct Layout {
+         address router;
+         address permit2;
+@@ -59,14 +61,18 @@
+         uint16 SLIPPAGE_BPS;
+     }
+     Layout internal $;
++    bool internal initialized; // FIX: once-guard, appended after the existing state
+ 
+-    function initialize( // @> VULN: no access control and no already-initialized guard — anyone can call this again after deployment
++    function initialize( // FIX: runs once; any later call reverts with AlreadyInitialized()
+         address _universalRouter,
+         address _permit2,
+         address _weth,
+         uint24 _feeTier,
+         uint16 _slippageBps
+     ) external {
++        if (initialized) revert AlreadyInitialized(); // FIX: re-initialization is rejected
++        initialized = true;
++
+         $.router = _universalRouter;
+         $.permit2 = _permit2;
+         $.WETH = IERC20(_weth);

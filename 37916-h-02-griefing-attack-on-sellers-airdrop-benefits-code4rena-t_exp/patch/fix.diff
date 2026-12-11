@@ -1,0 +1,13 @@
+--- a/test/37916-h-02-griefing-attack-on-sellers-airdrop-benefits-code4rena-t.sol
++++ b/test/37916-h-02-griefing-attack-on-sellers-airdrop-benefits-code4rena-t.sol
+@@ -82,8 +82,8 @@
+         require(ownerOf[tokenId] == msg.sender, "ERC721: caller is not token owner or approved");
+         if (!airdropContract.airdropStarted()) {
+             uint256 entropy = tokenEntropy[tokenId]; // getTokenEntropy
+-            // FIX: skip subUserAmount when msg.sender != initialOwners[tokenId] (or when caller is NukeFund)
+-            airdropContract.subUserAmount(initialOwners[tokenId], entropy); // @> VULN: subtracts from ORIGINAL minter after transfer
++            // FIX (TraitForge's shipped fix): only the original minter's own burn reduces its airdrop amount
++            if (msg.sender == initialOwners[tokenId]) airdropContract.subUserAmount(initialOwners[tokenId], entropy);
+         }
+         delete ownerOf[tokenId];
+         delete tokenEntropy[tokenId];

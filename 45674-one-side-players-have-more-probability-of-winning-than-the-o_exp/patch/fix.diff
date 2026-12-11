@@ -1,0 +1,23 @@
+--- a/test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol
++++ b/test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol
+@@ -137,12 +137,19 @@
+                 treasury.distributeWithoutFee(finalRate, upPlayers[i], depositAmounts[upPlayers[i]]);
+             }
+             emit UpDownFinalized(finalPrice, true, currentGameId);
+-        } else {
++        } else if (uint192(finalPrice / 1e14) < _game.startingPrice) { // FIX: down wins only on a strictly lower price
+             uint256 finalRate = treasury.calculateUpDownRate(_game.totalDepositsUp, _game.totalDepositsDown, fee);
+             for (uint256 i = 0; i < downPlayers.length; i++) {
+                 treasury.distributeWithoutFee(finalRate, downPlayers[i], depositAmounts[downPlayers[i]]);
+             }
+             emit UpDownFinalized(finalPrice, false, currentGameId);
++        } else if (uint192(finalPrice / 1e14) == _game.startingPrice) { // FIX: an unchanged price refunds both sides
++            for (uint256 i = 0; i < upPlayers.length; i++) {
++                treasury.refund(upPlayers[i], depositAmounts[upPlayers[i]]);
++            }
++            for (uint256 i = 0; i < downPlayers.length; i++) {
++                treasury.refund(downPlayers[i], depositAmounts[downPlayers[i]]);
++            }
+         }
+     }
+ }

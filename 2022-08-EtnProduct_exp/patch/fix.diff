@@ -1,0 +1,13 @@
+--- a/EtnProduct.sol
++++ b/EtnProduct.sol
+@@ -129,8 +129,8 @@
+             swapAmount,
+             swapAmount,
+             swapAmount,
+-//            owner,
+-            msg.sender,
++            // LP goes to the protocol owner: the seed liquidity is the protocol's U, not the caller's
++            owner,
+             block.timestamp
+         );
+     }

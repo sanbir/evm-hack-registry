@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the unstake fee in the proxy's initializer, not on the declaration",
+  "summary": "`unstakeFeeRate` loses its declaration initializer and `setToken`, the proxy's setup call (the model's `initialize()`), writes `unstakeFeeRate = 10` next to the token. The fee now lands in proxy storage, so an unstake of 1,000 through the proxy pays 900 and the proxy keeps the 100 fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/57785695fc6e29b784b53a45541ede5f3efbd218/src/StakingManager.sol#L198",
+    "note": "Spearbit (Kinetiq LST, March 2025) recommended initializing these variables inside initialize(); Kinetiq fixed it in e2bac5c (private repo). The post-fix StakingManager in the Code4rena Kinetiq repo declares `uint256 public unstakeFeeRate;` (L82) and sets `unstakeFeeRate = 10;` in initialize() (L198), the same function that sets the kHYPE token. The PoC's StakingManager has no initialize(); its proxy setup call is setToken, which sets the token, so the fee write goes there. The stale VULN comment above the transfer is removed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol",
+      "patched": "patch/src/test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol"
+    }
+  ],
+  "test": "test/58595-initialization-upon-declaration-will-not-work-for-proxied-co_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "implementation fee is 10",
+    "label": "Reverts with implementation fee is 10: the proxy charged its fee and paid 900, not 1,000; the run's check for the buggy state fails and everything is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 49,
+    "title": "Fix: the proxy's setup call writes the fee",
+    "text": "setToken runs through the proxy's delegatecall, so unstakeFeeRate = 10 is written to the proxy's own storage, next to the token. The declaration initializer, which only ever wrote the implementation, is gone. The proxy's fee slot is 10 before anyone unstakes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same run: the proxy is funded with 1,000 ETH",
+      "text": "run() starts exactly as before. Both proxies point at the patched StakingManager through the EIP-1967 slot."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The proxy is set up with setToken",
+      "text": "The same call as in the vulnerable run. In the patched contract it is also where the fee is set."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Fix: the fee lands in proxy storage",
+      "text": "unstakeFeeRate = 10 runs inside the proxy's delegatecall, so the proxy's fee slot is 10, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "1,000 is unstaked through the proxy",
+      "text": "unstake reads the proxy's fee rate, now 10: the fee is 100 and the payout 900."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 40,
+      "title": "900 ETH is transferred to the user",
+      "text": "The proxy keeps the 100 fee. In the vulnerable run this transfer paid the full 1,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The buggy state is gone, the run reverts",
+      "text": "The run checks for the vulnerable setup, starting with an implementation fee of 10. The implementation no longer carries its own fee (as in Kinetiq's fixed contract), and the proxy charged 10, so require reverts with implementation fee is 10 and the whole run is rolled back."
+    }
+  ]
+}

@@ -71,6 +71,64 @@ flowchart TD
 
 The depositor cannot withdraw 1000. Those tokens sit on the aToken after a fully repaid flash loan. The next rehypothecation that expects the vault to hold the deposit also fails. The control path never pulls, and the depositor receives 1000.
 
+## Fix
+
+**Put the repaid underlying back into the vault in handleRepayment.** `handleRepayment` still
+books the repayment in `_underlyingAmount`, and then transfers the repaid amount from the aToken
+back into the rehypothecation vault. Nothing else changes: same storage layout, same interface,
+and `transferUnderlyingTo` still pulls from the vault as before. This is the reduction of the fix
+Cod3x shipped: `_rebalance(0)` at the end of `AToken.handleRepayment`
+([commit c5b28c1](https://github.com/Astera-Finance/astera/commit/c5b28c181ffee86d85480a49b1d88251ab7eaf92)).
+
+```diff
+     function handleRepayment(address user, address onBehalfOf, uint256 amount) external {
+         user;
+         onBehalfOf;
+-        // @> VULN: repayment does not return the tokens to the vault, so the depositor cannot withdraw
+         _underlyingAmount = _underlyingAmount + amount;
++        IERC20(_underlyingAsset).safeTransfer(address(vault), amount); // FIX: refill the vault, as Cod3x's _rebalance(0)
+     }
+```
+
+**Why it stops the exploit.** The flash loan's outbound leg still pulls 1000 out of the vault
+for the length of the loan. The inbound leg now moves the repaid 1000 back into the vault too,
+not only into the accounting. After the repayment the vault holds 1000 again, the aToken holds 0,
+and `_underlyingAmount` is 1000. The depositor's `withdraw(1000)` pays out. The run's own check
+that the withdraw was blocked (`require(withdrawBlocked, ...)`) then reverts with
+`depositor withdrew from an empty vault`, and the whole run is rolled back.
+
+**Provenance.** Cod3x Lend's repository is now public as Astera
+([Astera-Finance/astera](https://github.com/Astera-Finance/astera)). Commit c5b28c1
+("Rehypothecation fuzzing + handleRepayment fixed") adds `_rebalance(0);` after
+`_underlyingAmount = _underlyingAmount + amount;` in `handleRepayment`. The commit the Spearbit
+report cites, [4605e906](https://github.com/Astera-Finance/astera/commit/4605e90666f97517dd3b873de58211b669966079)
+("Spearbit fix: H61 (2)"), wraps the vault `deposit`/`withdraw` inside `_rebalance` in
+`try`/`catch`. Spearbit recommended rebalancing only on flash loans because a paused or capped
+vault would make repayments and liquidations revert. Cod3x kept the rebalance on every repayment
+and made a vault failure skip the rebalance instead. In this reduction `_rebalance` only pulls
+from the vault, and the vault cannot be paused or capped. So the deposit direction of
+`_rebalance(0)` is written directly as a transfer of the repaid amount back to the vault, and
+there is no failure to catch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol](patch/src/test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol);
+[test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non_patch.sol](test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repaymentLeavesTheVaultEmpty` (control, original code) | PASS: vault 0, 1000 stuck on the aToken, the depositor's withdraw blocked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `depositor withdrew from an empty vault`. Replaying the same steps, the vault holds 1000 after the repayment, the aToken 0, and the depositor withdraws 1000 |
+| `test_patched_flashLoansStillWork` (functionality) | PASS: two 400 flash loans in a row. Each time the borrower receives 400, `_underlyingAmount` drops to 600 and returns to 1000, and the vault is back at 1000. The depositor then withdraws 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed aToken. "Go to the fix" stops on the transfer that puts the repaid
+1000 back into the vault.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,11 @@
+--- a/test/48698-abacus-token-mapping.sol
++++ b/test/48698-abacus-token-mapping.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 48698: Abacus tokenMapping inconsistency. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    mapping(uint256 => address) public tokenMapping; mapping(uint256 => bool) public exists; function register(uint256 id, address token) external { tokenMapping[id] = token; exists[1] = true; } function isMapped(uint256 id) external view returns (bool) { return exists[id]; }
++    mapping(uint256 => address) public tokenMapping; mapping(uint256 => bool) public exists; function register(uint256 id, address token) external { tokenMapping[id] = token; exists[id] = true; } function isMapped(uint256 id) external view returns (bool) { return exists[id]; }
+ }
+ 
+ contract Exploit {

@@ -393,6 +393,80 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only let the Curve converter call a Curve pool's add_liquidity.** `CurveProxyLogic.add_liquidity()`
+now requires `curveFunctionSig` to be Curve's `add_liquidity(uint256[N],uint256)` for the given
+pool size (2, 3 or 4 coins). The function's own comment already said the selector "should be" that
+signature; the patch makes it a check. Nothing else changes: `ControllerV4` is untouched,
+`CurveProxyLogic` has no storage and keeps its interface, and the legitimate
+Curve add-liquidity step of a jar swap works as before.
+
+```diff
+     ) public {
++        // FIX: curveFunctionSig must be Curve's add_liquidity(uint256[N_COINS],uint256)
++        // for this pool size. Run via the Controller's delegatecall, any other selector
++        // would let the caller make the Controller call any function on any contract.
++        require(
++            (curvePoolSize == 2 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[2],uint256)"))) ||
++                (curvePoolSize == 3 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[3],uint256)"))) ||
++                (curvePoolSize == 4 && curveFunctionSig == bytes4(keccak256("add_liquidity(uint256[4],uint256)"))),
++            "!curveFunctionSig"
++        );
++
+         uint256 underlyingAmount = IERC20(underlying).balanceOf(address(this));
+```
+
+**Why it stops the exploit.** Every payload of the attack is `add_liquidity(target, selector, 1, 0, …)`
+with a selector of a privileged strategy or jar function: `withdrawAll()` (`0x853828b6`), `earn()`
+(`0xd389800f`) or `withdraw(address)` (`0x51cff8d9`). The converter now rejects the first one before it
+calls anything in the Controller's name, `_execute` bubbles the revert up and the whole
+`swapExactJarForJar` call reverts with `!curveFunctionSig`. The strategy keeps its Compound position
+(`balanceOf()` 19,728,768.74 DAI), the pDAI jar keeps its 33,056.69 idle DAI and the attacker gets 0 cDAI,
+against 950,937,441.79 cDAI on the original code. The target address is still caller-chosen, but it can only
+receive Curve's `add_liquidity` selectors, which none of the Controller, the DAI strategy or the pDAI jar implements.
+
+**Provenance.** The [Evil Jar technical post-mortem](https://github.com/banteg/evil-jar) (banteg,
+samczsun et al.) names `CurveProxyLogic` as the approved converter that allows code injection, because
+`add_liquidity` builds its call from a caller-supplied function signature. Pickle's response was
+operational: governance moved to the multisig and called `revokeJarConverter(CurveProxyLogic)`. No code fix
+to the converter or to `ControllerV4` was published, so the code change here is ours: it removes the cause
+the post-mortem names and keeps the converter usable. Validating `_fromJar` / `_toJar` against the jars
+registry (Remediation item 4) was not adopted: it would only close the exfiltration through the fake jar,
+while the Controller could still be made to call the strategy's privileged functions. Note on the numbers
+earlier on this page: the DAI amounts in the walkthrough are 1,000 times too small. The strategy's position
+at the fork block is 19,728,768.74 DAI (`balanceOf()` in the test below), and the stolen
+950,937,441.79 cDAI are worth about 19.76M DAI at the 0.0208 exchange rate, not about 33,000 DAI.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/proxy-logic/curve.sol](patch/src/src/proxy-logic/curve.sol)) is compiled with the on-chain
+contract's exact compiler settings (the original source reproduces the deployed bytecode) and etched over the
+live `CurveProxyLogic` at the fork block
+([patch/runtime/](patch/runtime/0x6186e99d9cfb05e1fdf1b442178806e81da21dd8.hex)).
+[test/Pickle_patch.sol](test/Pickle_patch.sol) runs the Playground's `PickleExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2020-11-Pickle_exp --match-path test/Pickle_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_strategyDrained` (control, original code) | PASS: attacker gains 950,937,441.79286791 cDAI; strategy cDAI and `balanceOf()` drop to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!curveFunctionSig`; attacker gains 0 cDAI; strategy position (19,728,768.74 DAI) and jar idle DAI (33,056.69) unchanged |
+| `test_patched_swapIntoCurvePoolStillWorks` (functionality) | PASS: a 1,000 DAI jar position migrates through the real `ControllerV4` and the patched converter into a 2-coin Curve-style pool; the user receives 1,000 destination-jar shares |
+| `test_patched_rejectsMismatchedPoolSize` (functionality) | PASS: a valid `add_liquidity` selector with the wrong pool size is rejected too |
+
+The functionality test uses mock source and destination jars and a mock pool: the fork-state dump holds only
+the storage the attack touched, so the real pDAI's `totalSupply` reads 0 there, and no real Curve pool is in it.
+The original `test/Pickle_exp.sol` fails on this state dump with `CreateCollision` (a stub account sits on the
+address of its first `new FakeJar`), with or without the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed converter. "Go to the fix" stops on the selector check that rejects the
+first payload.
+
+---
+
 ## How to reproduce
 
 ```bash

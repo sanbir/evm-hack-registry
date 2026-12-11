@@ -1,0 +1,41 @@
+--- a/test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol
++++ b/test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol
+@@ -141,23 +141,23 @@
+     }
+ 
+     /// @notice VERBATIM spirit of MoneyMarketHook._handleRepay (L145-159).
+-    ///         Transfers `debtShareToAmtCurrent(userShares)` FROM the user INTO
+-    ///         the hook, then calls InitCore.repay with the same user-supplied
+-    ///         shares — without ever reading the position's actual remaining debt.
++    ///         PATCHED: transfers `debtShareToAmtCurrent(min(userShares, posDebt))`
++    ///         FROM the user INTO the hook, then calls InitCore.repay with the
++    ///         user-supplied shares, which InitCore caps at the same posDebt.
+     function handleRepay(uint256 _initPosId, RepayParams memory _params) external {
+         address uToken = MockLendingPool(_params.pool).underlyingToken();
+-        // @> VULN: repayAmt is derived solely from the CALLER-SUPPLIED shares —
+-        // never min()'d against PosManager.getPosDebtShares(_initPosId, pool).
+-        // The full amount is pulled into THIS hook. InitCore.repay later silently
+-        // caps at the (possibly much smaller) actual position debt and only
+-        // transfers THAT smaller amount out of the hook into the pool — any
+-        // surplus is permanently stuck (no withdraw path on the hook).
+-        // FIX (per finding): also check provided shares against actual debt
+-        // shares inside InitCore/PosManager before transferFrom, e.g.
+-        //   uint actual = IPosManager(POS_MANAGER).getPosDebtShares(_initPosId, _params.pool);
+-        //   uint shares = _params.shares < actual ? _params.shares : actual;
+-        //   uint repayAmt = ILendingPool(_params.pool).debtShareToAmtCurrent(shares);
+-        uint256 repayAmt = MockLendingPool(_params.pool).debtShareToAmtCurrent(_params.shares);
++        // FIX (as in INIT's deployed MoneyMarketHook): size the pull from the
++        // position's ACTUAL remaining debt, not from the caller-supplied shares.
++        // Read the position's debt shares (MockLendingPool stands in for
++        // PosManager.getPosDebtShares) and convert min(requested, actual) — the
++        // same cap InitCore.repay applies — so the hook never pulls more than
++        // InitCore moves on to the pool and nothing is left behind in the hook.
++        // After a front-running liquidation zeros the debt, repayAmt is 0.
++        // InitCore.repay still receives the caller's shares and applies its own
++        // cap, exactly as in the shipped code.
++        uint256 posDebtShares = MockLendingPool(_params.pool).getPosDebtShares(_initPosId);
++        uint256 repayShares = _params.shares <= posDebtShares ? _params.shares : posDebtShares;
++        uint256 repayAmt = MockLendingPool(_params.pool).debtShareToAmtCurrent(repayShares);
+         MockToken(uToken).transferFrom(msg.sender, address(this), repayAmt);
+         // hook must approve core (stand-in for _ensureApprove)
+         MockToken(uToken).approve(address(core), repayAmt);

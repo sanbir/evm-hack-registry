@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning CRC out of the pair and syncing it inside a sell",
+  "summary": "`_update()` no longer burns CRC from the DEX pair's own balance and calls `pair.sync()` before the sold tokens are credited. A sell is now the 10% fee plus an ordinary transfer to the pair, so the pair's cached reserve matches its real balance and the seller is paid the normal constant-product price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://amlcrypto.io/blog/vzlom-crowdringcircle",
+    "note": "No project post-mortem, fix commit or patched redeploy was found. AML Crypto's incident analysis names the cause: transfers of CRC to the pair reduced the CRC held by the pool itself and then called sync(). The code fix is ours: it removes that pair burn + sync from the sell path (option 5 of the write-up's Remediation). Moving the burn after the credit is not a fix: it would cancel the sale's own input, so honest sellers would receive nothing. Storage layout and interface are unchanged; the sellDestroyEnabled flag stays in storage but no longer has an effect."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
+      "chainId": 56,
+      "contractName": "CrowdRingCircle",
+      "files": [
+        "contracts/CrowdRingCircle.sol"
+      ]
+    }
+  ],
+  "test": "test/CrowdRingCircle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "attacker contract deployment failed",
+    "label": "Reverts: the 45,144 CRC sell is paid a fair 92.49M USDT instead of the whole pool, the attacker cannot repay its flash loans, and the pair keeps its 209,061.63 USDT"
+  },
+  "fix": {
+    "contract": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
+    "file": "contracts/CrowdRingCircle.sol",
+    "line": 188,
+    "occurrence": 3,
+    "title": "Fix: the sale is credited with no pair burn and no sync",
+    "text": "The patched `_update()` goes straight from the 10% fee to crediting the pair with the remaining 40,629.6 CRC. Nothing is burned out of the pair and `sync()` is not called, so the pair's cached CRC reserve (40,629.6) still matches its real balance when the router prices the sale."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 39,
+      "title": "The same historical attack runs",
+      "text": "The wrapper re-deploys the verbatim attack bytecode. As before, it borrows about 187.86M USDT and buys 35,862,714.91 CRC, leaving the pair with 185.2M USDT and 40,629.6 CRC."
+    },
+    {
+      "contract": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
+      "file": "contracts/CrowdRingCircle.sol",
+      "line": 179,
+      "title": "The 10% sell fee is still charged",
+      "text": "The attacker sells its 45,144 CRC. The sell fee is unchanged: 4,514.4 CRC go to `feeReceiver`, 40,629.6 CRC remain."
+    },
+    {
+      "contract": "0x8581433150f2c48ff2efe5a22b17c7d405054509",
+      "file": "contracts/CrowdRingCircle.sol",
+      "line": 188,
+      "occurrence": 3,
+      "title": "Fix: no burn from the pair, no sync",
+      "text": "The 40,629.6 CRC go to the pair as a normal transfer. The pair now holds 81,259.2 CRC and its cached reserve is still 40,629.6, so the router sees exactly 40,629.6 CRC paid in. It pays the constant-product price, 92,486,571.41 USDT, not the whole pool; the attacker then cannot repay its loans and the attack reverts."
+    }
+  ]
+}

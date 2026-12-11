@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the supply with exchangeRateCurrent so pending interest is accrued first",
+  "summary": "`CoreRouter.supply` reads `lToken.exchangeRateCurrent()` instead of `exchangeRateStored()`. The call accrues the pending interest before the rate is read, so `mintTokens` is computed at the same 2.01e18 rate `mint()` issues shares at and `totalInvestment` books exactly the lTokens the router received.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/628",
+    "note": "The Sherlock report's mitigation replaces exchangeRateStored() with exchangeRateCurrent() at CoreRouter.sol#L74. The issue is labelled Sponsor Confirmed / Will Fix and Sherlock lists a fix commit (tenfinance/Lend-V2@49140a3), but that repository is not public (404), so the shipped change could not be read; the patch applies the report's one-line diff. The report also mentions the stale rate in redeem; in this PoC redeem runs after accrual, so it is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol",
+      "patched": "patch/src/test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol"
+    }
+  ],
+  "test": "test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "booked",
+    "label": "Reverts with booked: the 2010 deposit is booked as 1000 lTokens, not 1005, and redeems for exactly 2010; the other supplier keeps all 10000 lTokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 130,
+    "title": "Fix: the supply reads the rate after accruing interest",
+    "text": "exchangeRateCurrent() runs accrueInterest() before it returns the rate. The pending 1 percent is added to totalBorrows (10000 to 10100), so the router prices the deposit at 2.01e18, the same rate mint() uses a moment later, instead of the stale 2e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same attack: the stored rate is still 2e18",
+      "text": "run() starts as before. Cash and borrows are both 10000 against 10000 lTokens, and 1 percent of borrow interest is pending."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "2010 underlying is supplied",
+      "text": "The router pulls the tokens and asks the lToken for the rate before calling mint, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 130,
+      "title": "Fix: the router asks for exchangeRateCurrent",
+      "text": "Instead of the stored rate, the router calls exchangeRateCurrent(), which accrues interest first and then reads the rate."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "The pending 1 percent is accrued before the rate is read",
+      "text": "totalBorrows goes from 10000 to 10100, so the rate the router gets back is 2.01e18. mint() then issues 1000 lTokens at that same rate."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 132,
+      "title": "mintTokens is 1000 and totalInvestment is increased by 1000",
+      "text": "mintTokens is 2010e18 / 2.01e18 = 1000, exactly the lTokens the router received. Nothing is booked out of the other supplier's 10000."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Redeeming the booking returns the deposit",
+      "text": "redeem burns the 1000 booked lTokens at 2.01e18 and pays back 2010. The profit is 0 and the router again holds exactly 10000 lTokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "The 1005 booking never appears",
+      "text": "The run requires booked == 1005. It got 1000, so the require reverts with booked and the whole run is rolled back."
+    }
+  ]
+}

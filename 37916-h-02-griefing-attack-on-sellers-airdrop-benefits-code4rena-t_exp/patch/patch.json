@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let the initial owner's own burn reduce its airdrop amount",
+  "summary": "`burn()` now calls `subUserAmount(initialOwners[tokenId], entropy)` only when `msg.sender == initialOwners[tokenId]`. A buyer who burns a token it did not mint no longer touches the seller's airdrop allocation; the minter burning its own token still gives that entropy up.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TraitForge/traitforge-contracts/blob/60920bfcb55a5915785588cd016c464bbc1f33d2/contracts/TraitForgeNft.sol#L117-L127",
+    "note": "The warden recommended skipping the subtraction when the caller is the NukeFund or not the initial owner; TraitForge confirmed the issue. Its post-audit repository TraitForge/traitforge-contracts wraps the subtraction in `if (msg.sender == initialOwners[tokenId])` (present from its first commit, 790fa26, 2024-08-28, through current main). The patch applies that guard verbatim, as a one-line `if` so the file keeps its line numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37916-h-02-griefing-attack-on-sellers-airdrop-benefits-code4rena-t.sol",
+      "patched": "patch/src/test/37916-h-02-griefing-attack-on-sellers-airdrop-benefits-code4rena-t.sol"
+    }
+  ],
+  "test": "test/37916-h-02-griefing-attack-on-sellers-airdrop-benefits-code4rena-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: seller airdrop not slashed",
+    "label": "Reverts with harm: seller airdrop not slashed: the buyer's burn leaves the seller's 1000 airdrop entropy in place"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 86,
+    "title": "Fix: only the initial owner's burn touches the airdrop ledger",
+    "text": "burn() checks msg.sender == initialOwners[tokenId] before calling subUserAmount. The caller here is the BuyerActor, the initial owner is the SellerActor, so the subtraction is skipped. The token is still burned, but the seller's 1000 of airdrop entropy stays where it was."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: seller transfers the NFT to the buyer",
+      "text": "run() mints a token with 1000 entropy to the seller, crediting 1000 to its airdrop amount, then hands the token to the buyer, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Buyer burns the token it bought",
+      "text": "The griefing buyer calls burn() on the transferred token. It is the current owner, so the ownership check passes."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 86,
+      "title": "Fix: the subtraction is skipped",
+      "text": "msg.sender (the buyer) is not initialOwners[tokenId] (the seller), so subUserAmount is not called. The seller's airdrop amount stays at 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The seller was not slashed",
+      "text": "The run requires the seller's airdrop amount to be 0. It is still 1000, so the require reverts with harm: seller airdrop not slashed and the whole run is rolled back."
+    }
+  ]
+}

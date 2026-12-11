@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only migrate old LP that the owner recorded for the caller before migration opened",
+  "summary": "`migrate()` now spends a per-holder `migrationAllowance` of old WBNB/GYM LP, recorded by the owner from the balances that existed before migration opened (`setMigrationAllowances`). Old LP minted on the spot with flash-loaned WBNB and cheap GYM has no allowance, so it can no longer be turned into WBNB/GYMNET LP paid for with the contract's own GYMNET.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1512832398643265537",
+    "note": "BlockSec traced the attack to migrate() in 0x1befe6f3…; DeFiHackLabs lists it as 'Flashloan + token migrate flaw'. No fixed redeploy or code change by Gym Network for this contract was found (the Beosin analysis linked by DeFiHackLabs could not be retrieved; later Gym fixes concern the June 2022 GymSinglePool incident). migrate() hands out GYMNET from its own balance 1:1 for whatever GYM an old LP position redeems for, and anyone can mint old LP at will from cheap v1 GYM in a thin, pumpable pool. The fix bounds migration to the old LP each holder had before migration opened (the snapshot the write-up's Remediation item 5 describes): one appended mapping, one owner setter, two lines in migrate(). Storage layout of existing slots, constructor and the rest of the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1befe6f3f0e8edd2d4d15cae97baee01e51ea4a4",
+      "chainId": 56,
+      "contractName": "LiquidityMigrationV2",
+      "files": ["contracts/LpMigration.sol"]
+    }
+  ],
+  "test": "test/Gym_1_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LP not eligible for migration",
+    "label": "Reverts with 'LP not eligible for migration': the flash-minted old LP has no allowance, the contract keeps its 1,450,998.6 GYMNET"
+  },
+  "fix": {
+    "contract": "0x1befe6f3f0e8edd2d4d15cae97baee01e51ea4a4",
+    "file": "contracts/LpMigration.sol",
+    "line": 51,
+    "title": "Fix: flash-minted old LP is not eligible for migration",
+    "text": "migrate() now checks the caller's migrationAllowance, the old WBNB/GYM LP the owner recorded for that holder before migration opened. The attacker minted its 47,428.7 old LP a moment ago inside the flash-swap callback, so its allowance is 0 and the call reverts before any LP is burned or any GYMNET is spent. The revert unwinds the whole flash swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same attack: flash-borrow 2,400 WBNB",
+      "text": "run() opens the same PancakeSwap flash swap on the WBNB/BUSD pair and lands in pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Buy GYM with 600 WBNB",
+      "text": "The attacker buys v1 GYM in the thin WBNB/GYM pool, exactly as in the vulnerable run. The patch does not touch PancakeSwap; this still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Mint bait WBNB/GYM LP",
+      "text": "The attacker pairs the remaining WBNB with GYM sized to the migration contract's GYMNET balance and mints fresh old LP to itself. This LP did not exist when migration opened."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The attacker calls migrate()",
+      "text": "In the vulnerable run this call burned the bait LP and paid ~1.19M of the contract's own GYMNET into new WBNB/GYMNET LP for the attacker."
+    },
+    {
+      "contract": "0x1befe6f3f0e8edd2d4d15cae97baee01e51ea4a4",
+      "file": "contracts/LpMigration.sol",
+      "line": 51,
+      "title": "Fix: migrate() reverts, no allowance",
+      "text": "migrationAllowance[attacker] is 0, so require(_lpTokens <= migrationAllowance[_msgSender()]) fails with 'LP not eligible for migration'. No old LP is pulled, no GYMNET leaves the contract, and the revert rolls back the flash swap and every trade before it."
+    }
+  ]
+}

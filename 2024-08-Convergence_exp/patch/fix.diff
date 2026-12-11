@@ -1,0 +1,11 @@
+--- a/contracts/Staking/Convex/CvxRewardDistributor.sol
++++ b/contracts/Staking/Convex/CvxRewardDistributor.sol
+@@ -129,7 +129,7 @@
+         /// @dev Iterate over all staking service
+         for (uint256 stakingIndex; stakingIndex < claimContracts.length; ) {
+             ICvxStakingPositionService cvxStaking = claimContracts[stakingIndex];
+-
++            require(cvgControlTower.isStakingContract(address(cvxStaking)), "NOT_STAKING");
+             /** @dev Claims Cvg & Cvx
+              *       Returns the amount of CVG claimed on the position.
+              *       Returns the array of all CVX rewards claimed on the position.

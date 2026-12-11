@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is the EthCrossChainManager logic 0x838bf9e95cb12dd76a54c9f9d2e3082eaf928270, which is not verified on Etherscan, so the bundle has no source view for it and build-poc-patch.mjs cannot build a Playground overlay. Its source is published in polynetwork/eth-contracts at commit fe598ae (contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol); compiled with solc 0.5.17, optimizer 200 runs, it reproduces the deployed runtime byte-for-byte apart from the metadata hash. The patched copy of that file is compiled with the same settings into patch/runtime/0x838bf9e95cb12dd76a54c9f9d2e3082eaf928270.hex and verified with Foundry only.",
+  "title": "Only dispatch cross-chain calls to allow-listed target contracts and methods",
+  "summary": "`verifyHeaderAndExecuteTx` now requires `whiteListContractMethodMap[toContract][method]` before `_executeCrossChainTx` runs. The manager could be steered at any contract with any method string, including its own keeper-key store EthCrossChainData; with the allow-list only registered business calls such as LockProxy `unlock` are dispatched, so the forged message that rewrote the keeper key reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x14413419452Aaf089762A0c5e95eD2A13bBC488C#code",
+    "note": "Poly Network's post-hack EthCrossChainManager (verified at the URL; constructor arguments reuse the same EthCrossChainData 0xcf2afe… and allow-list LockProxy 0x250e76… for \"unlock\") adds whiteLister, whiteListFromContract and whiteListContractMethodMap and the check require(whiteListContractMethodMap[toContract][method], \"Invalid to contract or method\") in verifyHeaderAndExecuteTx. The same code is in polynetwork/eth-contracts commit 1011bf8 (https://github.com/polynetwork/eth-contracts/commit/1011bf8ab21c620129190b229cca268ebbdc2b94). Adopted: the target/method allow-list, its whiteLister role and the check, verbatim. Left out: whiteListFromContract (it gates the outbound crossChain path, not this bug), setWhiteLister, and the batch bytes[] setters, which need pragma experimental ABIEncoderV2; a single setContractMethodWhiteList(address, bytes, bool) replaces them so the rest of the contract compiles with the original encoder. Because the patched runtime is etched, its constructor does not run: the test stores whiteLister (slot 2) and allow-lists LockProxy.unlock through the setter, as the redeploy's constructor did."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x838bf9e95cb12dd76a54c9f9d2e3082eaf928270",
+      "chainId": 1,
+      "contractName": "EthCrossChainManager",
+      "files": ["contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol"],
+      "sourceRepo": "https://github.com/polynetwork/eth-contracts/tree/fe598aed785a90e11c08ce01128ea41f655570eb",
+      "compiler": "solc 0.5.17, optimizer enabled, 200 runs, evm istanbul"
+    }
+  ],
+  "test": "test/PolyNetwork_patch.sol"
+}

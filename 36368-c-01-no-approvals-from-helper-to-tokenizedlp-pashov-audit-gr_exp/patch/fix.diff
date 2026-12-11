@@ -1,0 +1,11 @@
+--- a/test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol
++++ b/test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol
+@@ -88,7 +88,7 @@
+         IERC20(weth9Addr).safeTransferFrom(msg.sender, address(this), amount);
+         uint256 token0Amt = token0 == weth9Addr ? amount : 0;
+         uint256 token1Amt = token1 == weth9Addr ? amount : 0;
+-        // @> VULN: helper never approves tokenizedLpToken, so deposit's transferFrom reverts
++        weth.approve(address(tokenizedLpToken), amount); // FIX: let TokenizedLp pull the WETH the helper now holds
+         liquidity = tokenizedLpToken.deposit(token0Amt, token1Amt, msg.sender);
+         // FIX: weth.approve(address(tokenizedLpToken), amount) before deposit
+     }

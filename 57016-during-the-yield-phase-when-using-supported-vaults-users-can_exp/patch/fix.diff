@@ -1,0 +1,17 @@
+--- a/test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol
++++ b/test/57016-during-the-yield-phase-when-using-supported-vaults-users-can.sol
+@@ -100,9 +100,11 @@
+         uint256 loose = usde.balanceOf(address(this));
+         if (loose < assets) {
+             uint256 need = assets - loose;
+-            // @> VULN: yield-phase withdraw unwraps sUSDe and never redeems supported-vault shares.
+-            pulledFromSusde = need;
+-            susde.withdraw(need, address(this));
++            uint256 held = supported.balanceOf(address(this)); // FIX: redeem supported-vault shares first
++            uint256 fromVault = need < held ? need : held;
++            if (fromVault > 0) supported.redeem(fromVault, address(this));
++            pulledFromSusde = need - fromVault;
++            if (need > fromVault) susde.withdraw(need - fromVault, address(this));
+         }
+         usde.transfer(user, assets);
+         shares[user] -= assets;

@@ -76,6 +76,75 @@ The victim's token balance is 0 and their share balance is 0. The extracted-depo
 
 Mint shares with a virtual offset, or reject a deposit that would mint 0 shares. Do not let `totalAssets()` increase on a bare token transfer.
 
+## Fix
+
+**Price vault shares with virtual shares and a virtual asset.** `depositAsset` and `redeem`
+compute shares against `supply + VIRTUAL_SHARES` (1e3) and `totalAssets() + 1`, the way
+OpenZeppelin's ERC-4626 defends against inflation attacks, and the empty-vault 1:1 branch is
+removed. Apart from one new constant (with its public getter), the storage layout, the
+adapter and the existing functions' signatures are unchanged.
+
+```diff
+     uint256 public supply;
++    uint256 public constant VIRTUAL_SHARES = 1e3; // FIX: virtual shares (decimals offset 3) for the share math
+ 
+@@
+         uint256 depositedAssetValue = adapter.deposit(amount, msg.sender);
+-        if (supplyBefore == 0 || assetsBefore == 0) {
+-            sharesMinted = depositedAssetValue;
+-        } else {
+-            sharesMinted = (depositedAssetValue * supplyBefore) / assetsBefore; // @> VULN: donation inflates assetsBefore, so this floors to 0
+-        }
++        // FIX: no 1:1 branch for an empty vault; the offset below prices every deposit, the first one too.
++        // FIX: virtual shares and one virtual asset, so a donation cannot round the next mint to 0.
++        sharesMinted = (depositedAssetValue * (supplyBefore + VIRTUAL_SHARES)) / (assetsBefore + 1);
++        // A donation is now shared with the VIRTUAL_SHARES, so the donor loses most of it.
+         shares[receiver] += sharesMinted;
+         supply += sharesMinted;
+     }
+ 
+     function redeem(uint256 shareAmount, address receiver) external returns (uint256 assets) {
+-        assets = (shareAmount * totalAssets()) / supply; // S6
++        assets = (shareAmount * (totalAssets() + 1)) / (supply + VIRTUAL_SHARES); // S6 FIX: same offset on redeem
+```
+
+**Why it stops the exploit.** The attack needs one share to own the whole vault, so that a
+donation prices the next deposit at 0 shares. With the fix the 1 wei first deposit mints
+1 * 1000 / 1 = 1000 shares, and after the 1000 ether donation the victim's 1000 ether deposit
+mints 1000 ether * 2000 / (1000 ether + 2) = 1999 shares, not 0. `run()` requires the victim to
+hold 0 shares, so it reverts with `victim shares` and nothing is extracted. Played to the end
+against the patched vault, the same sequence costs the attacker 499.87 ether of the donation
+(it is shared with the virtual shares) and the victim redeems 999.75 of its 1000 ether.
+
+**Provenance.** Derived. Pashov's H-18 recommendation (take `minDy` as an input in the
+liquidation swap) covers the liquidation side of the donation; this PoC models the share-price
+side, which that recommendation does not change. The May 2025 report is no longer published in
+`pashov/audits` and Regnum Aurum's contracts repository is not public, so the shipped fix could
+not be checked. The patch applies this write-up's Remediation (a virtual offset) on both
+conversions, as OpenZeppelin does. The sample diff in "The vulnerable code" (`supply + 1` over
+`assets + 1` in the mint only) is not enough on its own: a 2000 ether donation would still
+round the victim's 1000 ether deposit to 0 shares.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol](patch/src/test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol);
+[test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol](test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_victim_receives_zero_shares_and_loses_1000_ether` (control, original code) | PASS: victim holds 0 shares, 1000 ether extracted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `victim shares`; 0 extracted, adapter empty, no shares booked |
+| `test_patched_donationNoLongerSteals` (whole sequence, patched code) | PASS: attacker 1000 shares, victim 1999; attacker loses 499.87 ether, victim redeems 999.75 ether |
+| `test_patched_depositRedeemRoundTrip` (honest users) | PASS: two deposits at the same price, both redeem their deposit back (within 1 wei) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the victim's mint, which now gives
+1999 shares.
+
 ## How to reproduce
 
 ```bash

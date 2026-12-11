@@ -228,6 +228,79 @@ performing the initial bootstrap deposit inside `initialize()` with a
 requirement that the vault holds `0` assets beforehand — hardening against the
 related donation-frontrunning setup used here.
 
+## Fix
+
+**Store the raw settle snapshots so the claim adds the +1 offset only once.** `open()` (the
+PoC's reduction of `previewSettle`) now stores `newSavedBalance` and `totalSupply` as the
+epoch's deposit snapshots, without `+1`. `_convertToShares` keeps its single `+1`, so a claim
+converts at the same rate that sized the shares minted for the pool. No other code changes;
+storage layout and interface are unchanged. This is the fix Amphor shipped
+([asynchronous-vault PR #104](https://github.com/AmphorProtocol/asynchronous-vault/pull/104)).
+
+```diff
+         uint256 sharesToMint = pendingDeposit * (totalSupply + 1) / (newSavedBalance + 1);
+ 
+-        // @> VULN: these stored snapshots ALREADY include a `+1` offset —
+-        // _convertToShares (below) adds ANOTHER `+1` on top of them.
+-        totalAssetsSnapshotForDeposit[epochId] = newSavedBalance + 1;
+-        totalSupplySnapshotForDeposit[epochId] = totalSupply + 1;
++        // FIX: store the raw snapshots; _convertToShares (below) adds the
++        // single `+1` offset, so a claim uses the same rate as sharesToMint.
++        totalAssetsSnapshotForDeposit[epochId] = newSavedBalance;
++        totalSupplySnapshotForDeposit[epochId] = totalSupply;
+ 
+         totalSupply += sharesToMint;
+         claimableSiloShares += sharesToMint;
+@@
+     /// @dev Real contract: `AsyncSynthVault._convertToShares(...)` — verbatim.
+-    ///      Reads the ALREADY-`+1`'d stored snapshot and adds a SECOND `+1`.
++    ///      Adds the one `+1` offset to the raw stored snapshot.
+     function _convertToShares(uint256 assets, uint256 requestId) internal view returns (uint256) {
+         if (isCurrentEpoch(requestId)) return 0;
+-        uint256 totalAssetsSnap = totalAssetsSnapshotForDeposit[requestId] + 1; // @> VULN: double +1
+-        uint256 totalSupplySnap = totalSupplySnapshotForDeposit[requestId] + 1; // @> VULN: double +1
++        uint256 totalAssetsSnap = totalAssetsSnapshotForDeposit[requestId] + 1; // single +1 (snapshot is raw)
++        uint256 totalSupplySnap = totalSupplySnapshotForDeposit[requestId] + 1; // single +1 (snapshot is raw)
+         return assets * totalSupplySnap / totalAssetsSnap;
+     }
+```
+
+**Why it stops the exploit.** Each of the 30 attacker accounts requests 923076923076923077
+assets, the amount that rounds up to 1 share only under the double `+1` (`(12e18 + 1) / 13`).
+With the fix the claim reads 12e18 - 1 + 1 assets and 11 + 1 shares, so
+923076923076923077 × 12 / 12e18 rounds down to 0 shares. Every account claims 0 shares and
+redeems 0 assets, `run()` reverts with `no profit realized`, and nothing reaches the profit sink
+(vulnerable run: 2.69e18 net profit). Replayed without that final check, the attacker loses all
+27.69e18 deposited and the legitimate user claims all 15 shares owed.
+
+**Provenance.** The report recommends removing the `+1` in `_convertToShares`/`_convertToAssets`
+(the diff in Remediation above). Amphor's PR #104 fixed the other side: `previewSettle` stores
+all four snapshots without `+1` and the claim-time conversions keep it. Both give a single
+`+1`; the patch follows the shipped fix. The PoC models only the deposit side, so only the two
+deposit snapshots change. The PR's other changes (a claim reverts when `lastRequestId == epochId`
+instead of when the result is 0; commented-out `_disableInitializers`) are not part of this
+bug's fix and are left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol](patch/src/test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol);
+[test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i_patch.sol](test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 30 accounts deposit 27.69e18 and redeem 30.38e18, 2.69e18 net profit |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no profit realized`; profit sink holds 0, attacker redeemed 0 |
+| `test_patched_attackUnprofitable_legitUserClaimsInFull` (attack steps without the final check) | PASS: attacker redeems 0 of 27.69e18 deposited; legit user claims all 15 shares owed (pool holds 42) |
+| `test_patched_closedEpochClaimMatchesOpenRate` (functionality) | PASS: two closed-epoch requests claim exactly the open-vault deposit rate; the 22 shares minted at `open()` cover both claims |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops in `open()` on the snapshot that is
+now stored without `+1`.
+
 ## How to reproduce
 
 ```bash

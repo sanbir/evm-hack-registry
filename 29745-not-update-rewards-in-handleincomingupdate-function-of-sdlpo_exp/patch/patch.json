@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the controller's rewards before an incoming update changes its balance",
+  "summary": "`handleIncomingUpdate` now runs `updateRewards(CONTROLLER)` first, as Stake.Link shipped: the controller's 1000 accrued rewards are stored at its old 1000 balance and its checkpoint moves to the current `rewardPerToken`. The doubled balance then earns only future rewards, so the claim is 1000, which the 1000-unit pool can pay.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakedotlink/contracts/commit/dc86d4ae58024d844f875a23eba4a6d393c61b51",
+    "note": "Stake.Link added updateRewards(ccipController) to SDLPoolPrimary.handleIncomingUpdate in commit dc86d4ae (\"bug fixes and improvements\"), the change the finding recommends. The real updateRewards calls RewardsPool.updateReward, which stores the accrued amount in userRewards and moves userRewardPerTokenPaid. The PoC's model has no userRewards ledger, so the patch adds one (appended after the last state variable) and counts it in withdrawControllerRewards, mirroring RewardsPool.withdrawableRewards. Only the CCIP-controller fix of that commit is adopted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29745-not-update-rewards-in-handleincomingupdate-function-of-sdlpo.sol",
+      "patched": "patch/src/test/29745-not-update-rewards-in-handleincomingupdate-function-of-sdlpo.sol"
+    }
+  ],
+  "test": "test/29745-not-update-rewards-in-handleincomingupdate-function-of-sdlpo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "distribution should be insolvent",
+    "label": "Reverts with distribution should be insolvent: the controller's 1000 rewards are paid from the 1000-unit pool, no insolvent claim"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 5,
+    "title": "Fix: the controller's rewards are settled before its balance changes",
+    "text": "updateRewards(CONTROLLER) runs before the update body: userRewards[CONTROLLER] += 1000 * (1 - 0) = 1000 and paid[CONTROLLER] becomes 1. Only then does the effective balance go from 1000 to 2000, so the new weight claims nothing from the reward period that is already funded."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 8,
+      "occurrence": 1,
+      "title": "Same run: seed the old reward state",
+      "text": "run() starts as before. It seeds the pool, sends one incoming update and then tries the controller's reward withdrawal."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 4,
+      "title": "1000 rewards funded for 1000 weight (unchanged)",
+      "text": "seed() gives the controller 1000 effective balance, sets rewardPerToken to 1 and funds the pool with 1000. The controller has earned 1000 and its checkpoint paid is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "occurrence": 3,
+      "title": "Incoming update adds 1000 weight",
+      "text": "The exploit calls handleIncomingUpdate(0, 1000), the bridged reSDL supply increase from the secondary chain."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 5,
+      "title": "Fix: settle before the balance changes",
+      "text": "updateRewards(CONTROLLER) runs first: userRewards[CONTROLLER] = 1000 * (1 - 0) = 1000 and paid[CONTROLLER] = 1. Then the balance goes from 1000 to 2000."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 6,
+      "title": "The distribution pays 1000 from a 1000 pool",
+      "text": "withdrawControllerRewards computes 2000 * (1 - 1) + 1000 = 1000. The pool holds 1000, so the require passes and the pool is paid out to 0. In the vulnerable run this was 2000 * (1 - 0) = 2000 and reverted."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "occurrence": 6,
+      "title": "No insolvency: the run reverts",
+      "text": "The withdrawal did not revert, so stuck stays false and require(stuck) reverts with distribution should be insolvent. The whole run is rolled back."
+    }
+  ]
+}

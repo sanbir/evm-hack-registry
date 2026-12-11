@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn in reflection units and shrink _rTotal with _tTotal",
+  "summary": "`burn()` now converts the burned amount to reflection units at the current rate (`rValue = _value * _getRate()`), checks it against the caller's `_rOwned`, and takes it off both `_rOwned[msg.sender]` and `_rTotal` while `_value` comes off `_tTotal`. Both supplies shrink in proportion, so the rate and every other holder's `balanceOf`, including the pair's, stay where they were, and nobody can burn more than they hold.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/HypernativeLabs/status/1638522680654675970",
+    "note": "No BIGFI team or DxSale/DxMint post-mortem, fix commit or fixed redeploy was found: the DeFiHackLabs entry (20230322 - BIGFI - Reflection token) cites only the Hypernative alert linked here, which is not readable without an X login, and gives no code. The code change is ours: remediation item 1 of the registry write-up (burn in reflection units, reduce `_rTotal` with `_tTotal`), implemented the way the token's own `deliver()` and `_reflectFee()` already handle reflection amounts (`tAmount * currentRate` taken off both `_rOwned` and `_rTotal`), and the same fix used for the sibling SHEEP incident. It is applied to the public `burn()` only, not to the private `_burn()`: the transfer paths also call `_burn(sender, tBurn)`, but there `_rOwned[sender]` was already debited the full `rAmount` and `_reflectFee()` already took `rBurn` off `_rTotal`, so `_burn()` only has to lower `_tTotal`; changing `_burn()` itself would charge every taxed transfer's burn twice. No account can ever be excluded from rewards in this contract (nothing writes `_isExcluded`/`_excluded`), so no `_tOwned` debit is needed. No storage layout, interface or constructor change. Remediation item 2 (gating `burn()`) is not needed once a burn no longer moves other holders' balances."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd3d4b46db01c006fb165879f343fc13174a1ceeb",
+      "chainId": 56,
+      "contractName": "DxBurnToken",
+      "files": [
+        "DxBurnToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BIGFI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Burn amount exceeds balance",
+    "label": "Reverts with \"Burn amount exceeds balance\": the attacker cannot burn ~21M BIGFI it does not hold, the flash loan unwinds and the pair keeps its USDT"
+  },
+  "fix": {
+    "contract": "0xd3d4b46db01c006fb165879f343fc13174a1ceeb",
+    "file": "DxBurnToken.sol",
+    "line": 831,
+    "title": "Fix: the burn is checked and taken in reflection units",
+    "text": "`burn()` converts the amount to reflection units (`rValue = _value * _getRate()`) and requires the caller to hold that much `_rOwned`. The exploit asks to burn almost the whole supply (~21,000,000 BIGFI) while holding ~5,869 BIGFI, so the check fails. Had the amount been affordable, `rValue` would come off both `_rOwned` and `_rTotal`, leaving the rate and the pair's `balanceOf` unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-loan 200,000 USDT",
+      "text": "run() borrows 200,000 USDT from the SwapFlashLoan pool exactly as in the vulnerable run; executeOperation() is called back with the funds."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Dump the USDT into the pool for BIGFI",
+      "text": "The whole 200,000 USDT is swapped for BIGFI through the PancakeSwap pair. The patched token handles the buy like any taxed transfer: the attacker receives ~5,869 BIGFI."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The same oversized burn()",
+      "text": "The exploit computes `burnAmount = totalSupply - 2 * (totalSupply / balanceOf(pair))`, almost the whole ~21M BIGFI supply, and calls burn() with it. The original code accepted this because it compared a token amount against a reflection balance."
+    },
+    {
+      "contract": "0xd3d4b46db01c006fb165879f343fc13174a1ceeb",
+      "file": "DxBurnToken.sol",
+      "line": 830,
+      "title": "The amount is converted to reflection units",
+      "text": "`rValue = _value * _getRate()` expresses the burn in the same units as `_rOwned` and `_rTotal`, so supply and reflection space would shrink together.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0xd3d4b46db01c006fb165879f343fc13174a1ceeb",
+      "file": "DxBurnToken.sol",
+      "line": 831,
+      "title": "Fix: the burn exceeds the attacker's balance",
+      "text": "`rValue` is thousands of times the attacker's `_rOwned`, so burn() reverts with \"Burn amount exceeds balance\". sync() and the dust sell never run, the flash loan unwinds, and the whole transaction rolls back: the pair keeps its ~107,480 USDT."
+    }
+  ]
+}

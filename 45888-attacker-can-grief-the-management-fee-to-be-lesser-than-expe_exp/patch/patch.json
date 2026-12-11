@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move the management-fee clock only when a fee was minted",
+  "summary": "`takeFees()` now writes `feesUpdatedAt` only when `fee > 0`, as VaultCraft's later AsyncVault does with `if (mgmtFee > 0)`. A flat call no longer erases the elapsed time, so the next `takeFees` after the yield charges the full management fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x4dfF3ABa0fbd61c332F38205ED4a8Ba42B4407d6#code",
+    "note": "Zokyo marked the finding Resolved without linking a commit (recommendation: don't update the timestamp if the share accrued no value). VaultCraft's verified OracleVault sources show the change: the vault deployed 2024-11-27 (0x872418226D8Dbd423084007f33B8e242D5C3c074) still ends _takeFees with an unconditional `fees.feesUpdatedAt = uint64(block.timestamp);`, the one deployed 2024-12-29 (0x4dfF3ABa0fbd61c332F38205ED4a8Ba42B4407d6, src/vaults/multisig/phase1/AsyncVault.sol) writes it only `if (mgmtFee > 0)`. The PoC's FeeVault has a single fee value (the management fee), so the patch gates the write on `fee > 0`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol",
+      "patched": "patch/src/test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol"
+    }
+  ],
+  "test": "test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "grief still zero",
+    "label": "Reverts with \"grief still zero\": the griefed vault mints the full 1000.000000031688087814 ether fee, the same as the control vault"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 55,
+    "occurrence": 1,
+    "title": "Fix: the flat call leaves the fee clock alone",
+    "text": "The flat takeFees computed a fee of 0, so the new `if (fee > 0)` check skips the write: `feesUpdatedAt` stays at 0 instead of jumping to the current block. The one second of management fee that the attack tried to erase is still owed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: takeFees while share value is flat",
+      "text": "run() starts exactly as before. Share value equals the high water mark, so no fee is due."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 47,
+      "title": "The flat call computes a zero fee",
+      "text": "Value has not increased, so the management-fee formula is not applied and fee is 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 55,
+      "occurrence": 1,
+      "title": "Fix: feesUpdatedAt is not written",
+      "text": "fee is 0, so the clock stays at 0. In the vulnerable run this line set it to the current block."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "The vault accrues one ether of yield",
+      "text": "Share value is now above the high water mark, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The second takeFees sees the full second",
+      "text": "block.timestamp minus feesUpdatedAt is 1, not 0, so the management fee is totalAssets / YEAR."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 52,
+      "title": "The fee recipient is paid",
+      "text": "1000.000000031688087814 ether of fee shares go to the fee recipient, the same amount the control vault mints."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The grief check fails",
+      "text": "secondFee is not 0, so require(secondFee == 0 && griefFee == 0) reverts with \"grief still zero\" and the whole attack transaction is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revoke the fill target's unspent tokenIn allowance right after the call",
+  "summary": "`execute()` now sets the target's `tokenIn` allowance back to 0 as soon as `target.call(txData)` returns. A fill target that spends 1 wei keeps no residual approval on the vault, so it cannot later `transferFrom` other users' pending-order inventory.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/c753e13a4a6003007e892451e2774391e4adcf0c",
+    "note": "Sherlock marked issue #745 fixed in gfx-labs/oku-custom-order-types PR #1. Commit c753e13 (\"safeIncreaseAllowance and approve 0\") adds, after target.call in OracleLess.execute, safeDecreaseAllowance(target, allowance(this, target)), which sets the allowance to 0; this matches the report's recommendation (safeApprove(target, 0)). The same commit also zeroes the allowance before approving, needed there because it switched the approval to safeIncreaseAllowance; the reduced contract keeps its absolute approve(target, amountIn), so that half is not needed. The mock token has no decreaseAllowance, so the reset is written as approve(target, 0), which is what OpenZeppelin's safeDecreaseAllowance ends up calling. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44376-h-6-failure-to-reset-unspent-approval-to-the-target-address.sol",
+      "patched": "patch/src/test/44376-h-6-failure-to-reset-unspent-approval-to-the-target-address.sol"
+    }
+  ],
+  "test": "test/44376-h-6-failure-to-reset-unspent-approval-to-the-target-address_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "residual allowance missing",
+    "label": "Reverts with residual allowance missing: the target keeps 0 allowance, nothing is drained and the victim's 100e18 stays in the vault"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 138,
+    "title": "Fix: the unspent allowance is revoked after the call",
+    "text": "Right after target.call returns, execute() sets the target's tokenIn allowance to 0. The malicious target spent 1 wei of the 100e18 it was approved for; the remaining 100e18 - 1 of allowance is gone before the fill finishes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Same run: victim parks 100e18 as a pending order",
+      "text": "run() starts as before. The victim's order deposits 100e18 tokenIn into OracleLess, where it waits to be filled."
+    },
+    {
+      "contract": "exploit",
+      "line": 228,
+      "title": "Attacker fills their own order via the malicious target",
+      "text": "The attacker's 100e18 order is filled with the contract that spends only 1 wei of tokenIn and returns 1 wei of tokenOut."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 128,
+      "title": "The target is still approved for the full amountIn",
+      "text": "execute() approves the malicious target for 100e18, as before, and calls it. The target pulls 1 wei."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 138,
+      "title": "Fix: the residual allowance is set to 0",
+      "text": "approve(target, 0) runs right after the call. The fill completes and refunds the attacker's unspent 100e18 - 1 of their own order, but the target keeps no allowance."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "The leftover allowance is 0",
+      "text": "The run reads the target's allowance on OracleLess: 0 instead of 100e18 - 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "No residual, no drain",
+      "text": "require(leftover >= VICTIM_AMOUNT - 1) fails with residual allowance missing and the whole run is rolled back: the attacker receiver holds 0 tokenIn and the victim's inventory is never touched."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+--- a/MultiSigWallet.sol
++++ b/MultiSigWallet.sol
+@@ -275,9 +275,13 @@
+         uint256 count = 0;
+         for (uint256 i = 0; i < owners.length; i++) {
+             if (confirmations[transactionId][owners[i]]) count += 1;
+-            if (count == required) return true;
++            if (count >= required && count * MIN_QUORUM_DENOMINATOR >= owners.length * MIN_QUORUM_NUMERATOR) return true;
+         }
+     }
++
++    // Quorum floor: at least 4 of every 5 owners must confirm, whatever `required` is set to.
++    uint256 internal constant MIN_QUORUM_NUMERATOR = 4;
++    uint256 internal constant MIN_QUORUM_DENOMINATOR = 5;
+ 
+     /*
+      * Internal functions

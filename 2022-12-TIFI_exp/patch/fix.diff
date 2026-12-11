@@ -1,0 +1,43 @@
+--- a/LendingPool.sol
++++ b/LendingPool.sol
+@@ -1422,9 +1422,25 @@
+ 
+   // Get the price of a token based on WBNB
+   function getPriceWBNB(address _token) internal view returns (uint256) {
+-    return _token == getPrice.WBNB() ? 1e18 : getPrice.getTokenToBNBPrice(_token);
++    address wbnb = getPrice.WBNB();
++    if (_token == wbnb) return 1e18;
++    // GetPrice returns the spot reserve ratio of the token/WBNB pair: refuse it if the reserves moved in this block
++    (, , uint32 reservesUpdatedAt) = IPriceSourcePair(priceSourcePair(_token, wbnb)).getReserves();
++    require(reservesUpdatedAt != uint32(block.timestamp), "TIFI: PRICE_MOVED_THIS_BLOCK");
++    return getPrice.getTokenToBNBPrice(_token);
+   }
+ 
++  // init code hash of the TiFi DEX pairs (TiFiLibrary.pairFor, as used by GetPrice)
++  bytes32 internal constant PRICE_PAIR_INIT_CODE_HASH = 0xc31ec15b1417af7fcb2af88dc9ad20b3bcb26af8a9a63fd6b076ee1940da9c3e;
++
++  // The token/WBNB pair whose reserves GetPrice reads
++  function priceSourcePair(address _token, address _wbnb) internal view returns (address) {
++    (address token0, address token1) = _token < _wbnb ? (_token, _wbnb) : (_wbnb, _token);
++    bytes32 salt = keccak256(abi.encodePacked(token0, token1));
++    address factory = IPriceSourceFactory(address(getPrice)).factory();
++    return address(uint160(uint256(keccak256(abi.encodePacked(hex"ff", factory, salt, PRICE_PAIR_INIT_CODE_HASH)))));
++  }
++
+   /**
+    * @dev calculate the interest rate which is the part of the annual interest rate on the elapsed time
+    * @param _rate an annual interest rate express in WAD
+@@ -2175,4 +2191,13 @@
+     _token.safeTransfer(msg.sender, _amount);
+     pool.poolReserves -= _amount;
+   }
++}
++
++// The pair and factory views of the price source used by the same-block check in getPriceWBNB
++interface IPriceSourcePair {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
++}
++
++interface IPriceSourceFactory {
++  function factory() external view returns (address);
+ }

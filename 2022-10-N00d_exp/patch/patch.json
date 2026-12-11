@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lock enter() and leave() against reentry from the ERC777 transfer hooks",
+  "summary": "SushiBar gets a `nonReentrant` modifier on `enter()` and `leave()`. The attacker's `tokensToSend` hook fires inside `enter()`'s `transferFrom`, before the deposit lands; its nested `enter()` now reverts, so no shares can be minted against the stale `totalSushi`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://dedaub.com/blog/erc777-tokens-latent-bugs-in-billion-plus-dollar-code/",
+    "note": "No n00d post-mortem, fix commit or fixed redeploy of the xn00d SushiBar was found (searched BlockSec/Ancilia/SlowMist coverage, web). The fix is the write-up's remediation item 1: a reentrancy lock on enter()/leave(), the guard Dedaub's ERC777 analysis recommends for code that transfers ERC777 tokens. The lock is a bool appended after the last state variable (it packs into the free upper bytes of `sushi`'s slot, which are zero on-chain); no existing variable moves and the external interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3561081260186e69369e6c32f280836554292e08",
+      "chainId": 1,
+      "contractName": "SushiBar",
+      "files": [
+        "SushiBar.sol"
+      ]
+    }
+  ],
+  "test": "test/N00d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SushiBar: reentrant call",
+    "label": "Reverts with \"SushiBar: reentrant call\": no shares minted, the pair keeps its 75.40 WETH"
+  },
+  "fix": {
+    "contract": "0x3561081260186e69369e6c32f280836554292e08",
+    "file": "SushiBar.sol",
+    "line": 749,
+    "occurrence": 3,
+    "title": "Fix: the nested enter() hits the lock",
+    "text": "The outer enter() set `_entered` and is still inside `sushi.transferFrom`, where the ERC777 `tokensToSend` hook handed control to the attacker. The hook's nested `enter()` finds the lock taken and reverts with \"SushiBar: reentrant call\". The revert unwinds the hook, the transfer, the outer enter() and the flash swap, so no xn00d is minted against the stale totalSushi."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: register the ERC777 sender hook",
+      "text": "run() registers the exploit as its own `tokensToSend` implementer in the ERC1820 registry, exactly as in the vulnerable run. The fix does not touch the token or the registry, so this still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Flash-swap almost all n00d out of the pair",
+      "text": "Pair.swap(reserve0 - 1e18, 0, this, data) lends ~20,146 n00d and calls back into uniswapV2Call, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Bar.enter(enterAmount)",
+      "text": "The callback deposits a fifth of its n00d into the patched SushiBar."
+    },
+    {
+      "contract": "0x3561081260186e69369e6c32f280836554292e08",
+      "file": "SushiBar.sol",
+      "line": 750,
+      "occurrence": 1,
+      "title": "The outer enter() takes the lock",
+      "text": "The lock is free, so the first enter() passes the check and sets `_entered`. It then mints shares at the fair price and calls `sushi.transferFrom`, still holding the lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The hook still re-enters enter()",
+      "text": "n00d's transferFrom fires the attacker's `tokensToSend` before any balance moves, and the hook calls Bar.enter() again, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x3561081260186e69369e6c32f280836554292e08",
+      "file": "SushiBar.sol",
+      "line": 749,
+      "occurrence": 3,
+      "title": "Fix: the nested enter() reverts",
+      "text": "`_entered` is still set, so the nested enter() reverts with \"SushiBar: reentrant call\" before reading the stale totalSushi. The revert unwinds the transfer, the outer enter() and the flash swap: no xn00d is minted and the pair keeps its 75.40 WETH."
+    }
+  ]
+}

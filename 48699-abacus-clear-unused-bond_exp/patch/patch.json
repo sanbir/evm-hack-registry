@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrement the epoch's credit total when a bond is spent",
+  "summary": "`sendToVault` now subtracts the spent amount from `totalCreditPerEpoch` of the bond's epoch, so `clearUnusedBond` pays out only credit that was never spent. Clearing an ended epoch can no longer take the ETH that backs other epochs' bonds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48699.md",
+    "note": "OtterSec's report (Robert Chen) found that Abacus CreditBonds.sendToVault paid for tickets with bonds without decrementing totalCreditPerEpoch, so clearUnusedBond paid out the epoch's full bonded total, used and unused. The report recommends and its Patch note confirms the fix: decrement the used amount from totalCreditPerEpoch in sendToVault, fixed in commits 8c971a8 and 5ed34c1; the finding links no public repository, so the shipped diff could not be checked. The original reduced model had no epochs or spending and collapsed the bug into clearUnusedBond setting creditsBonds to 0; the patched copy restores the minimal CreditBonds accounting (bond, sendToVault, clearUnusedBond over per-epoch totals; advanceEpoch stands in for the epoch clock) with the shipped decrement applied, and its constructor replays the report's PoC history (user A bonds 100 in epoch 1 and spends it in epoch 2, user B bonds 100 in epoch 2). The Exploit is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48699-abacus-clear-unused-bond.sol",
+      "patched": "patch/src/test/48699-abacus-clear-unused-bond.sol"
+    }
+  ],
+  "test": "test/48699-abacus-clear-unused-bond_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: clearing epoch 1 pays out 0 because user A's spent 100 already left its total, creditsBonds stays 100 for user B, so success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 29,
+    "occurrence": 2,
+    "title": "Fix: the cleared epoch's total no longer counts spent bonds",
+    "text": "`bug.clearUnusedBond()` clears epoch 1. User A spent the whole 100 bonded there, and the patched `sendToVault` took it off `totalCreditPerEpoch[1]`, so the payout is 0. On the original code the stale total still counted the spent bonds and the call wiped `creditsBonds`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 29,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same call as in the vulnerable run: `bug.clearUnusedBond()` in epoch 3, which clears the ended epoch 1. The contract holds 100 in `creditsBonds`, all of it backing user B's bond from epoch 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 29,
+      "occurrence": 2,
+      "title": "Fix: clearing epoch 1 pays out nothing",
+      "text": "User A bonded 100 in epoch 1 and spent all of it through `sendToVault`, which in the patched code also took the 100 off `totalCreditPerEpoch[1]`. `clearUnusedBond` marks epoch 1 cleared and pays out that total: 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 29,
+      "occurrence": 3,
+      "title": "User B's credit is still backed",
+      "text": "`bug.creditsBonds()` returns 100: the ETH for user B's epoch-2 bond is still in the contract, so B can still pay with it. On the original code this read 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 29,
+      "occurrence": 4,
+      "title": "The attack has no effect",
+      "text": "`creditsBonds() == 0` is false, so `success` stays false and the exploit gains 0."
+    }
+  ]
+}

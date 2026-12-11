@@ -1,0 +1,18 @@
+--- a/test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol
++++ b/test/58121-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol
+@@ -69,12 +69,12 @@
+     }
+ 
+     function increasePosition(Trade memory existingTrade, uint256 notional) external returns (uint256 fee) {
+-        uint256 market = getMarketExecutionPrice(10_000, SPREAD_BPS, existingTrade.long, true);
++        uint256 market = getMarketExecutionPrice(10_000, SPREAD_BPS, existingTrade.long, existingTrade.maxLiqSpreadP != 0);
+         uint256 oracle = 10_000;
+ 
+-        // @> VULN: the hardcoded true charges half the spread and half the impact for every trade, including pre-v9.2
++        // FIX: half rates only for v9.2+ trades; a pre-v9.2 trade (maxLiqSpreadP == 0) pays nothing on close, so it pays in full here
+         uint256 spreadCharged = notional * (market - oracle) / oracle;
+-        uint256 impactCharged = impactFee(notional, true);
++        uint256 impactCharged = impactFee(notional, existingTrade.maxLiqSpreadP != 0);
+         fee = spreadCharged + impactCharged;
+         dai.transferFrom(msg.sender, address(this), fee);
+         feesCollected += fee;

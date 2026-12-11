@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Distribute the accrued rewards before the rate change moves lastReward",
+  "summary": "`setDailyRewardRate` now calls `distributeRewards()` first, so the days accrued at the old rate are paid to the validator before `lastReward` jumps to today. `distributeRewards` becomes `public` so the setter can call it; layout and interface are unchanged.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/solo/md/veTenet-security-review.md",
+    "note": "Pashov's veTenet review (H-01) recommends calling distributeRewards before updating lastReward in setDailyRewardRate, only when lastReward has already been set. The review lists a fixes commit (tenet-org/veTenet-contracts 434bcc0), but that repository is not public, so the shipped code could not be checked. The patch adopts the recommendation without the 'already set' guard: in this PoC's vault lastReward is always initialized in the constructor (to day - 5, which is 0 for a vault deployed on day 5), so a lastReward != 0 guard would only skip the settlement in that case and leave the bug in place."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol",
+      "patched": "patch/src/test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol"
+    }
+  ],
+  "test": "test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the rate change pays the validator the 500 accrued tokens, so the run's check that nothing was paid fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 48,
+    "occurrence": 1,
+    "title": "Fix: the rate change distributes first",
+    "text": "setDailyRewardRate now starts with distributeRewards() (line 43; the compiler inlines the call, so execution shows up here in distributeRewards, now public). pending() is still 500 tokens, 5 days at the old 100 per day, so the validator is paid those 500 and paid becomes 500 before the new rate is stored and lastReward moves to today."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same run: 500 tokens are claimable",
+      "text": "lastReward is five days behind and the daily rate is 100 tokens. pending() is 500 tokens, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The admin changes the daily rate",
+      "text": "The new rate is 200 tokens per day. distributeRewards has not been called, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 48,
+      "occurrence": 1,
+      "title": "Fix: the setter distributes first",
+      "text": "Before touching the rate or the cursor, setDailyRewardRate calls distributeRewards() (line 43). The 500 tokens are still in the pending window."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 52,
+      "title": "The validator receives the 500 tokens",
+      "text": "reward is 500 tokens, paid becomes 500 and the vault transfers them to the validator, all at the old rate."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 45,
+      "title": "Only now does lastReward move to today",
+      "text": "The new rate of 200 tokens per day is stored and the cursor moves. The window it closes has already been paid, so nothing is dropped."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The run's check that nothing was paid fails",
+      "text": "pending() is 0 and the later distributeRewards pays 0 more, but paid is 500, not 0. require(vault.paid() == 0) reverts with paid and the run is rolled back: the rate change no longer wipes the 500, it pays them."
+    }
+  ]
+}

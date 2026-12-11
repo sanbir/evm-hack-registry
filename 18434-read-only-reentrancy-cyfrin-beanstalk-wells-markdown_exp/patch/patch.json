@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the Well's reserve views revert while a Well call is in progress",
+  "summary": "getReserves() and virtualPrice() now require the reentrancy lock to be free, as Beanstalk did in Basin. A token callback fired mid-removeLiquidity can no longer read the stale reserves, so the lender's price read reverts and the whole over-borrow is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/BeanstalkFarms/Basin/pull/85/commits/fcbf04a99b00807891fb2a9791ba18ed425479ab",
+    "note": "Cyfrin recommended Checks-Effects-Interactions in removeLiquidity; Beanstalk instead made getReserves() revert when the reentrancy guard is entered (Basin commit fcbf04a). The patch applies that shipped fix to both reserve-reading views of this PoC's Well."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol",
+      "patched": "patch/src/test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol"
+    }
+  ],
+  "test": "test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "REENTRANCY",
+    "label": "Reverts with REENTRANCY: nothing borrowed, the lender pool keeps its 1000 LOAN"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 183,
+    "occurrence": 3,
+    "title": "Fix: the price read reverts while removeLiquidity is still running",
+    "text": "virtualPrice() first checks the Well's reentrancy lock. removeLiquidity holds that lock until it has committed the new reserves, so when the token callback asks for the price in the middle of the transfer loop, the call reverts with REENTRANCY instead of returning the stale 2x price. The revert unwinds the borrow, the callback, the transfer and removeLiquidity itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 332,
+      "title": "Same attack: baseline price is fair (1.0)",
+      "text": "run() starts exactly as before. virtualPrice() is called outside any Well call, so the new lock check passes and returns 1.0."
+    },
+    {
+      "contract": "exploit",
+      "line": 336,
+      "title": "Collateral is posted at the fair price",
+      "text": "The attacker deposits 100e18 LP into the lending market. Pricing it here is still allowed: no Well call is in progress."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 241,
+      "title": "removeLiquidity burns the LP first (unchanged)",
+      "text": "The fix leaves removeLiquidity as it was: the burn runs first and the reserves are still committed only after the transfers. What changes is that nobody can read them in between."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 247,
+      "title": "The transfer still fires the callback",
+      "text": "token0's transfer hands control to the attacker's onTokenTransfer, as before. The Well's reentrancy lock is held during this whole window."
+    },
+    {
+      "contract": "exploit",
+      "line": 378,
+      "title": "The callback asks for the price",
+      "text": "onTokenTransfer calls well.virtualPrice() to price its collateral at the inflated 2x, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 183,
+      "occurrence": 3,
+      "title": "Fix: the stale read reverts",
+      "text": "require(!_entered) fails: the Well is mid-call. The revert propagates through the callback, the token transfer and removeLiquidity, so no LOAN is borrowed and the lender pool keeps all 1000e18."
+    }
+  ]
+}

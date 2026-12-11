@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop the global MP accrual and stop adjusting the global MP aggregates on unstake",
+  "summary": "`_updateGlobalState()` no longer accrues global MP: `_totalMP()` and its `totalMaxMP - totalMPAccrued` clamp are removed, and `unstake()` no longer subtracts from `totalMPAccrued` / `totalMaxMP`. Nothing relies on `totalMPAccrued <= totalMaxMP` any more, so no unstake can turn the global update into an underflow that bricks the protocol.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/56a7b64a782150b2a87563621212b076e35f84f5",
+    "note": "Cyfrin recommended clamping early in _totalMP() (return totalMaxMP when totalMPAccrued >= totalMaxMP). Status instead removed the global MP aggregates, which were only used for tracking: commit 3cf0d1f removed totalMPAccrued, _updateGlobalMP() and _totalMP() (the underflowing clamp), and commit 56a7b64 (the fix Cyfrin verified for this finding) removed totalMaxMP and its updates in stake, lock and unstake. The patch applies the part of that change that sits on this PoC's code path: _totalMP() and its call in _updateGlobalState() are deleted, and unstake() no longer touches the two aggregates. Deviations: the two state variables and their public getters stay (storage layout, and the PoC's Exploit reads them), and the test helpers seedVault()/setGlobals(), which write the globals directly and have no counterpart in the real contract, are left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65329-global-mp-cap-invariant-can-be-broken-on-unstake-causing-ari.sol",
+      "patched": "patch/src/test/65329-global-mp-cap-invariant-can-be-broken-on-unstake-causing-ari.sol"
+    }
+  ],
+  "test": "test/65329-global-mp-cap-invariant-can-be-broken-on-unstake-causing-ari_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invariant not broken after unstake",
+    "label": "Reverts with invariant not broken after unstake: totalMPAccrued and totalMaxMP stay at 200e18 each, and updateGlobalState has no underflowing clamp left to hit"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 74,
+    "title": "Fix: unstake stops at the vault and totalStaked",
+    "text": "unstake still removes 100% of vault A's 10e18 accrued MP and 100e18 MP cap and its 100e18 stake from totalStaked. It no longer subtracts those amounts from totalMPAccrued and totalMaxMP, so the two globals stay at 200e18 each and cannot be pushed to 190e18 accrued against a 100e18 cap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same run: global MP set to the cap",
+      "text": "run() starts as before: vaults A (10e18 accrued of a 100e18 cap) and B (saturated) are seeded, and the globals are set to totalMPAccrued == totalMaxMP == 200e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Unstake unsaturated vault A",
+      "text": "The run fully unstakes A, which still has a 90e18 gap between its accrued MP and its MP cap."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 72,
+      "title": "The vault's own MP is reduced pro rata (unchanged)",
+      "text": "deltaTotal = 10e18 and deltaMax = 100e18 come off vault A's mpAccrued and maxMP exactly as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 74,
+      "title": "Fix: the global aggregates are left alone",
+      "text": "After totalStaked -= 100e18, unstake returns. The asymmetric totalMPAccrued -= 10e18 / totalMaxMP -= 100e18 pair is gone, so the globals stay at 200e18 and 200e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "No broken invariant, no DoS",
+      "text": "The run requires totalMPAccrued > totalMaxMP after the unstake. Both are 200e18, so it reverts with invariant not broken after unstake. The patched updateGlobalState() no longer subtracts totalMaxMP - totalMPAccrued at all, so even the broken state would not brick it."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+--- a/test/49178-atokenerc6909totalsupply-for-debt-tokens-uses-the-liquidity.sol
++++ b/test/49178-atokenerc6909totalsupply-for-debt-tokens-uses-the-liquidity.sol
+@@ -57,14 +57,22 @@
+         if (currentSupplyScaled == 0) {
+             return 0;
+         }
+-        // @> VULN: debt ids are scaled by the liquidity index, not the borrow index
+-        return currentSupplyScaled.rayMul(POOL.getReserveNormalizedIncome(_underlyingAssetAddresses[id]));
+-        // FIX: POOL.getReserveNormalizedVariableDebt(_underlyingAssetAddresses[id])
++        // FIX: debt ids are scaled by the variable borrow index, aToken ids by the liquidity index
++        if (isDebtToken(id)) {
++            return currentSupplyScaled.rayMul(POOL.getReserveNormalizedVariableDebt(_underlyingAssetAddresses[id]));
++        } else {
++            return currentSupplyScaled.rayMul(POOL.getReserveNormalizedIncome(_underlyingAssetAddresses[id]));
++        }
+     }
+ 
+     function realDebt(uint256 id) public view returns (uint256) {
+         return super.totalSupply(id).rayMul(POOL.getReserveNormalizedVariableDebt(_underlyingAssetAddresses[id]));
+     }
++
++    // FIX: tells debt ids from aToken ids (Cod3x: id >= DEBT_TOKEN_ADDRESSABLE_ID)
++    function isDebtToken(uint256 id) public pure returns (bool) {
++        return id == DEBT_ID;
++    }
+ }
+ 
+ contract ATokenERC6909Fixed is ScaledSupply {

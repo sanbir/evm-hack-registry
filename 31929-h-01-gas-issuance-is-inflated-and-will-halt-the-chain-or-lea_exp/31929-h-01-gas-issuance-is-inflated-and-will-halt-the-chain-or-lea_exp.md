@@ -232,6 +232,65 @@ Per the report's recommended mitigation:
 throttled `lastSyncedBlock` signal-syncing reference — issue exactly
 `gasTargetPerL1Block` per `anchor()` call.
 
+## Fix
+
+**Advance lastSyncedBlock on every new L1 block.** `anchor()` now updates `lastSyncedBlock`
+whenever `_l1BlockId > lastSyncedBlock`, instead of only once the L1 block is more than
+`BLOCK_SYNC_THRESHOLD` (5) blocks ahead. That one condition is the only change: `_calc1559BaseFee`,
+the storage layout and the interface (including the now-unused `BLOCK_SYNC_THRESHOLD` constant)
+are as before. This is the fix Taiko shipped in
+[taiko-mono PR #16543](https://github.com/taikoxyz/taiko-mono/pull/16543).
+
+```diff
+         (basefee, gasExcess) = _calc1559BaseFee(config, _l1BlockId, _parentGasUsed);
+         if (expectedBasefee != basefee) revert L2_BASEFEE_MISMATCH(); // @> the liveness brick: once gasExcess has diverged, this reverts every block, forever
+ 
+-        if (_l1BlockId > lastSyncedBlock + BLOCK_SYNC_THRESHOLD) {
++        if (_l1BlockId > lastSyncedBlock) { // FIX: advance lastSyncedBlock on every new L1 block (Taiko PR #16543), so numL1Blocks counts only the L1 blocks since the previous anchor()
+             lastSyncedBlock = _l1BlockId;
+         }
+         return basefee;
+```
+
+**Why it stops the exploit.** The over-issuance comes from `numL1Blocks = _l1BlockId - lastSyncedBlock`
+being measured from a `lastSyncedBlock` pinned at 1 for L1 blocks 2 to 6, so the five anchors issue
+1+2+3+4+5 = 15 blocks' worth. With the fix, `lastSyncedBlock` moves to 2 after the first anchor, to 3
+after the second, and so on, so every anchor issues exactly one block's worth (60,000,000 gas):
+300,000,000 in total, and `gasExcess` ends at 200,000,000, the same value a correct implementation
+computes. The run's check that it measured 3x over-issuance reverts with
+`expected exactly 3x over-issuance` and the run is rolled back. Replaying the same five L1 blocks
+with the correct basefee, `anchor()` accepts it on every block: no `L2_BASEFEE_MISMATCH`, no halt.
+
+**Provenance.** Taiko confirmed the finding and fixed it in
+[PR #16543](https://github.com/taikoxyz/taiko-mono/pull/16543), which changed the sync condition in
+`TaikoL2.anchor()` from `_l1BlockId > lastSyncedBlock + BLOCK_SYNC_THRESHOLD` to
+`_l1BlockId > lastSyncedBlock`. The PR also moved the 1559 math into `Lib1559Math.calc1559BaseFee`,
+deleted the `BLOCK_SYNC_THRESHOLD` constant and made unrelated changes; the patch takes only the
+condition change. It does what the report recommends, issuing `gasTargetPerL1Block` once per elapsed
+L1 block. The Remediation above (one block's worth per `anchor()` call) differs: it would also issue
+gas for a second L2 block anchored to the same L1 block, where the shipped fix issues none.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol](patch/src/test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol);
+[test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea_patch.sol](test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 3x over-issuance over 5 L1 blocks, `gasExcess` diverged from the correct trajectory |
+| `test_livenessBrick_anchorRevertsForever` (control, original code) | PASS: `anchor()` reverts with `L2_BASEFEE_MISMATCH` on blocks 5 and 6 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `expected exactly 3x over-issuance`; replaying blocks 2 to 6 with the correct basefee succeeds, `gasExcess` = 200,000,000 |
+| `test_patched_anchorAcceptsCorrectBasefee` (functionality) | PASS: the correct basefee is accepted on blocks 5 and 6, where the original code reverted |
+| `test_patched_issuesOncePerElapsedL1Block` (functionality) | PASS: a 3-block L1 gap issues 3 blocks' worth, a second L2 block in the same L1 block issues none, a wrong basefee still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the sync condition that now advances
+`lastSyncedBlock` on every new L1 block.
+
 ## How to reproduce
 
 ```bash

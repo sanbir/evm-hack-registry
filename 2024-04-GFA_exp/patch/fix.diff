@@ -1,0 +1,53 @@
+--- a/contracts/Reward.sol
++++ b/contracts/Reward.sol
+@@ -115,7 +115,7 @@
+         uint256 mineDaliyRatio,
+         uint256 decimals,
+         address mainPair
+-    ) public {
++    ) public onlyToken {
+         _mineDaliyRatio = mineDaliyRatio;
+         _decimals = decimals;
+         _mainPair = mainPair;
+@@ -126,7 +126,7 @@
+         uint256 amount,
+         uint256 remain,
+         uint256 price
+-    ) public {
++    ) public onlyToken {
+         if (reward[rewardSender].length == 0) {
+             rewardKeys.push(rewardSender);
+         }
+@@ -145,7 +145,7 @@
+         uint256 finxMineCoin
+     );
+ 
+-    function generateReward(uint256 coinPrice) public {
++    function generateReward(uint256 coinPrice) public onlyToken {
+         coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;
+         for (uint256 i = 0; i < rewardKeys.length; i++) {
+             for (uint256 j = 0; j < reward[rewardKeys[i]].length; j++) {
+@@ -204,7 +204,7 @@
+         }
+     }
+ 
+-    function releaseCoin(address sender) public returns (uint256) {
++    function releaseCoin(address sender) public onlyToken returns (uint256) {
+         uint256 release = waitRelease[sender];
+         waitRelease[sender] = 0;
+         _totalRemainCnt -= release;
+@@ -246,4 +246,14 @@
+     function getTotalRemainCnt() external view returns (uint256) {
+         return _totalRemainCnt;
+     }
++
++    // The GFA token creates this Reward (`reward = new Reward()`) and is the only
++    // contract that may write its books: init(), setReward() from _toPawn(),
++    // generateReward() from _mineCoin(), releaseCoin() from the claim branch.
++    address private constant TOKEN = 0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD;
++
++    modifier onlyToken() {
++        require(msg.sender == TOKEN, "Reward: caller is not the token");
++        _;
++    }
+ }

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Enforce the grace deadline only while the position still owes debt",
+  "summary": "`closeLiquidation` now reverts `GracePeriodExpired` only when `rawDebtBalance > 0` and the deadline has passed. A repaid, insured position can clear `isUnderLiquidation` after the deadline, so `withdrawAsset` releases its 80 crvUSD instead of leaving it stuck.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.md",
+    "note": "Pashov Audit Group (Regnum Aurum review, 2025-05-06, H-24) recommends bypassing the grace-period check when the position's debt is zero. The report's markdown is no longer at its pashov/audits path (404) and the Regnum Aurum contracts repository is private, so no shipped fix could be checked; later Pashov Regnum Aurum reviews do not cover closeLiquidation. The report's sample diff tests `postionDebt`, a variable that is only declared after the grace check; the patch reads `position.rawDebtBalance` directly in the condition, which is the same debt the function checks three lines later. One condition changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol",
+      "patched": "patch/src/test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov.sol"
+    }
+  ],
+  "test": "test/66365-h-24-unclosed-liquidation-blocks-collateral-recovery-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "closed",
+    "label": "Reverts with closed: the zero-debt position closes past the deadline, so the run's check that the close fails reverts and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 78,
+    "title": "Fix: the deadline only applies while debt is owed",
+    "text": "The grace check now also requires rawDebtBalance > 0. This position's debt is 0, so the expired deadline (0 + 0 < block.timestamp) no longer reverts. The function goes on to the insurance and debt checks, both pass, and isUnderLiquidation is cleared."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Same run: 80 crvUSD is posted on an expired liquidation",
+      "text": "run() starts as before. Debt is 0, the position is insured, isUnderLiquidation is true, and liquidationStartTime and the grace length are both 0, so the deadline is already behind this block."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 109,
+      "title": "Borrower calls closeLiquidation",
+      "text": "The same call that reverted GracePeriodExpired on the vulnerable pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "Fix: no debt, so the expired deadline does not block the close",
+      "text": "rawDebtBalance > 0 is false, so the grace condition is false even though block.timestamp is past 0 + 0. The revert on the next line is skipped."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 84,
+      "title": "isUnderLiquidation is cleared",
+      "text": "The position is insured and its debt is 0, so the flag that blocked withdrawAsset is set to false."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The close succeeded, so the run reverts",
+      "text": "The run requires closeLiquidation to fail. It succeeded, so revert(\"closed\") rolls back the whole run: the pool holds 0 crvUSD. Rebuilding the same expired zero-debt position, the borrower closes it and withdraws all 80 crvUSD."
+    }
+  ]
+}

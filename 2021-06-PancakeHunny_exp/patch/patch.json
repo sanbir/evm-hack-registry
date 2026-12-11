@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Zap only the fee the vault paid, not the minter's whole balance",
+  "summary": "`mintFor` now zaps `feeSum` (the CAKE the vault just transferred in) instead of `balanceOf(this)`, and the zap helpers add only the HUNNY and WBNB they swapped the fee into. The HUNNY-BNB LP that sizes the mint therefore comes from the fee alone, so tokens donated to the minter no longer count as profit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/HunnyFinance/hunny/blob/2f833bab1858e4475e2669ee70f46e83318e4c1d/contracts/hunny/legacy/HunnyMinter.sol#L141-L161",
+    "note": "PancakeHunny's repository (HunnyFinance/hunny, first commit 2021-07-01, after the 3 June 2021 incident) holds the repaired minter. Adopted from it: mintFor zaps feeSum (HunnyMinter.sol L145), the mint is skipped when it is zero (L154-156), and the balance-delta zap helpers _cakeToHunnyBNBFlip / _flipToHunnyBNBFlip / generateFlipToken(amountA, amountB) from contracts/hunny/legacy/PancakeSwap.sol, all verbatim. Not adopted: the repository's valuation line contribution = HELPER.tvlInBNB(flip, _performanceFee). For CAKE it prices through Chainlink feeds (StrategyHelperV1.cakePriceInBNB) whose state is not in this PoC's offline fork snapshot, so it reverts there; on a live BSC archive node it returns 4550 wei BNB for the 95068-wei fee, i.e. the same dust-sized reward. The deployed valuation of the LP made from the fee is kept instead. The rest of the repository file is a later upgradeable rewrite (constants, initializer, BANANA paths) and is not taken; storage layout and the external interface are unchanged. The official Medium post-mortem describes the attack but could not be read here (HTTP 403)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+      "chainId": 56,
+      "contractName": "HunnyMinter",
+      "files": ["HunnyMinter.sol"]
+    }
+  ],
+  "test": "test/PancakeHunny_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "16544000",
+    "label": "Harvest completes but mints only 16,544,000 wei (1.65e-11) HUNNY for the 95,068-wei fee, the same as without the donation (was 10,420.33 HUNNY)"
+  },
+  "fix": {
+    "contract": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+    "file": "HunnyMinter.sol",
+    "line": 2990,
+    "title": "Fix: only the fee the vault paid is zapped",
+    "text": "mintFor passes feeSum, the 95,068 wei of CAKE it just pulled from the vault, to tokenToHunnyBNB instead of IBEP20(flip).balanceOf(address(this)). The 59.88 CAKE the attacker sent to the minter is no longer part of the zap, so it never becomes HUNNY-BNB LP and never enters the value the mint is sized from. It simply stays in the minter."
+  },
+  "story": [
+    {
+      "contract": "0x12180bb36ddbce325b3be0c087d61fce39b8f5a4",
+      "line": 1330,
+      "title": "Same attack: harvest after poisoning the minter",
+      "text": "As in the vulnerable run, the staker has bought CAKE, sent 59.88 CAKE straight to HunnyMinter and now calls getReward() on the CAKE-BNB Hive vault."
+    },
+    {
+      "contract": "0x12180bb36ddbce325b3be0c087d61fce39b8f5a4",
+      "line": 1340,
+      "title": "The vault calls mintFor with the real fee",
+      "text": "The real reward is 950,689,188 wei of CAKE, so the vault calls mintFor(CAKE, 0, 95068, staker, ...). The vault is unchanged."
+    },
+    {
+      "contract": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+      "file": "HunnyMinter.sol",
+      "line": 2990,
+      "title": "Fix: zap feeSum, not balanceOf(this)",
+      "text": "tokenToHunnyBNB gets feeSum (95,068 wei CAKE). The donated 59.88 CAKE is left out of the zap and stays in the minter."
+    },
+    {
+      "contract": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+      "file": "HunnyMinter.sol",
+      "line": 2678,
+      "title": "The LP is built from the swapped fee only",
+      "text": "generateFlipToken receives just the HUNNY and WBNB that the fee was swapped into (balance deltas), not whatever the minter holds. Here it mints 107,187 wei of HUNNY-BNB LP for the pool, instead of 67.54 LP."
+    },
+    {
+      "contract": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+      "file": "HunnyMinter.sol",
+      "line": 2995,
+      "title": "The reward is valued from the fee's LP",
+      "text": "contribution = tvlInBNB(LP, 107,187 wei) * 95068 / 95068: the BNB value of the real fee, 5,170 wei, instead of the ~3.26 BNB the donation was worth."
+    },
+    {
+      "contract": "0x109ea28dbdea5e6ec126fbc8c33845dfe812a300",
+      "file": "HunnyMinter.sol",
+      "line": 2998,
+      "title": "A dust reward is minted",
+      "text": "mint() gives the staker 16,544,000 wei (1.65e-11) HUNNY, exactly what an honest harvest of this position mints. The vulnerable minter minted 10,420.33 HUNNY here, so there is nothing to dump."
+    }
+  ]
+}

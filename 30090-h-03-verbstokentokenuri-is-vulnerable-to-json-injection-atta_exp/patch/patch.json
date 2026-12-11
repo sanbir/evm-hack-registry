@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Escape quotes and backslashes in every tokenURI JSON field",
+  "summary": "The Descriptor now passes `name`, `description`, `image` and `animation_url` through `escape()`, which puts a backslash before every `\"` and `\\`. A payload in `animationUrl` can no longer close its own JSON string, so the minted NFT's metadata keeps exactly one `image` key: the one voters approved.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/collectivexyz/revolution-protocol/blob/ea6cf4d3fb6330dd118790e2337aa60199f0f0d1/packages/revolution/src/Descriptor.sol#L102-L150",
+    "note": "The sponsor confirmed the finding; the C4 report recommends sanitizing input with the OWASP JSON Sanitizer. Revolution's published Descriptor instead escapes output: constructTokenURI() wraps all four fields in an internal escape() (\"altered from Uniswap V3\") that backslash-escapes '\"' and '\\'. The public repo's history is a single squashed commit, so the URL points at the shipped Descriptor.sol, not a separate fix commit. The patch copies escape() into this PoC's Descriptor and applies it in buildJSON() (the concatenation constructTokenURI() uses). One deviation: the quote counter is uint256 instead of upstream's uint8, which would revert (and make tokenURI() unusable for that token) on a field with 256 or more quotes/backslashes. CultureIndex.createPiece() is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol",
+      "patched": "patch/src/test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol"
+    }
+  ],
+  "test": "test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Run completes with no profit (none was possible): the minted NFT's JSON has a single \"image\" key, ipfs://realMonaLisa; the payload stays inside animation_url as escaped text"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 229,
+    "title": "Fix: each quote in the payload gets a backslash",
+    "text": "escape(animation_url) finds the 4 quotes in the attacker's payload and writes a backslash before each one. The JSON now reads \"animation_url\": \"\\\", \\\"image\\\": \\\"ipfs://fakeMonaLisa\" — one string value. The payload cannot close the animation_url string, so it cannot open a second \"image\" key."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 314,
+      "title": "Same attack: the poisoned piece is submitted",
+      "text": "run() calls createPiece() exactly as before: `image` is the real ipfs://realMonaLisa, `animationUrl` is the breakout payload `\", \"image\": \"ipfs://fakeMonaLisa`."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 132,
+      "title": "The metadata is still stored as submitted",
+      "text": "The fix does not touch createPiece(): the piece is accepted and stored unchanged. The protection is applied where the JSON is built."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 262,
+      "title": "The piece is voted in and minted",
+      "text": "Voters saw ipfs://realMonaLisa. VerbsToken.mint() records the winning piece for the new token, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 326,
+      "title": "tokenURI() builds the metadata",
+      "text": "VerbsToken.tokenURI() hands the stored fields to Descriptor.constructTokenURI(), which now runs every field through escape() before concatenating."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 229,
+      "title": "Fix: the payload's quotes are escaped",
+      "text": "Each of the 4 quotes in animation_url gets a backslash in front. name, description and image have none, so escape() returns them unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 337,
+      "title": "One image key: the approved one",
+      "text": "The PoC's substring check still finds the text ipfs://fakeMonaLisa, but only inside the escaped animation_url string. The JSON has one \"image\" key, ipfs://realMonaLisa, and a JSON parser returns that image (the patch test asserts it with vm.parseJsonString)."
+    }
+  ]
+}

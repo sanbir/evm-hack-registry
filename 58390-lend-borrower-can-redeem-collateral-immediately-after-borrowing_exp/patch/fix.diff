@@ -1,0 +1,67 @@
+--- a/test/58390-lend-borrower-can-redeem-collateral-immediately-after-borrowing.sol
++++ b/test/58390-lend-borrower-can-redeem-collateral-immediately-after-borrowing.sol
+@@ -133,6 +133,7 @@
+     mapping(address => mapping(address => uint256)) public totalInvestment; // user => lToken => shares
+     mapping(address => address[]) internal suppliedAssets; // user => lTokens
+     mapping(address => mapping(address => uint256)) public borrowShares; // user => lToken => recorded debt
++    mapping(address => mapping(address => uint256)) public pendingCrossChainBorrow; // FIX: user => collateral lToken => borrow in flight
+ 
+     // ── wiring setters (not part of the audited code) ──
+     function registerMarket(address underlying_, address lToken_) external {
+@@ -176,14 +177,19 @@
+         totalInvestment[user][lToken] = amount;
+     }
+ 
++    // FIX: lock collateral for a cross-chain borrow that has been sent but not yet settled
++    function addPendingCrossChainBorrow(address user, address lToken, uint256 amount) external {
++        pendingCrossChainBorrow[user][lToken] += amount;
++    }
++
+     function distributeSupplierLend(address, address) external {}
+     function distributeBorrowerLend(address, address) external {}
+ 
+     /// @notice Compound-style hypothetical liquidity. Returns (borrowed, collateral)
+     ///         in USD-denominated units. A hypothetical `redeemTokens` withdrawal of
+     ///         `lToken` reduces collateral; a hypothetical `borrowAmount` raises the
+-    ///         borrowed side. Only *recorded* borrows are counted — a pending
+-    ///         cross-chain borrow is invisible here.
++    ///         borrowed side. Recorded borrows AND pending cross-chain borrows
++    ///         are counted, so collateral backing a borrow in flight stays locked.
+     function getHypotheticalAccountLiquidityCollateral(
+         address account,
+         LToken lToken,
+@@ -198,6 +204,7 @@
+             uint256 tokensToDenom = (((COLLATERAL_FACTOR * LToken(assets[i]).exchangeRateStored()) / 1e18) * PRICE) / 1e18;
+             sumCollateral += (tokensToDenom * invest) / 1e18;
+             sumBorrowed += (borrowShares[account][assets[i]] * PRICE) / 1e18;
++            sumBorrowed += (pendingCrossChainBorrow[account][assets[i]] * PRICE) / 1e18; // FIX: pending cross-chain borrow
+         }
+         // hypothetical redeem of `lToken` reduces collateral
+         uint256 redeemDenom = (((COLLATERAL_FACTOR * lToken.exchangeRateStored()) / 1e18) * PRICE) / 1e18;
+@@ -266,7 +273,7 @@
+         // Check liquidity
+         (uint256 borrowed, uint256 collateral) =
+             lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), _amount, 0);
+-        require(collateral >= borrowed, "Insufficient liquidity"); // NB: pending cross-chain borrow is not recorded, so `borrowed` is understated and the full collateral redemption passes
++        require(collateral >= borrowed, "Insufficient liquidity"); // FIX: `borrowed` now includes the pending cross-chain borrow
+ 
+         // Get exchange rate before redeem
+         uint256 exchangeRateBefore = LToken(_lToken).exchangeRateStored();
+@@ -380,13 +387,16 @@
+         // Get current collateral amount for the LayerZero message
+         // This will be used on dest chain to check if sufficient
+         (, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), 0, 0);
++
++        // FIX: lock the source collateral behind this borrow until it settles, so redeem() cannot release it
++        lendStorage.addPendingCrossChainBorrow(msg.sender, _lToken, _amount);
+ 
+         // Send message to destination chain with verified sender
+         // borrowIndex of 0 initially - will be set correctly on dest chain
+         _send(
+             _destEid,
+             _amount,
+-            0, // Initial borrowIndex, will be set on dest chain // @> VULN: fires the cross-chain borrow with the pre-redeem collateral snapshot and sets NO lock on the source-chain collateral, so redeem() still succeeds
++            0, // Initial borrowIndex, will be set on dest chain
+             collateral,
+             msg.sender,
+             destLToken,

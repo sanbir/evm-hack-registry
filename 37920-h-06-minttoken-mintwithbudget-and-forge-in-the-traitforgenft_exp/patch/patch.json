@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the NFT contract (allowedCaller) call initializeAlphaIndices",
+  "summary": "`initializeAlphaIndices` is guarded by `onlyAllowedCaller` instead of `onlyOwner`. `TraitForgeNft` is the allowed caller, so `_incrementGeneration` can initialize the next generation and `mintToken`, `mintWithBudget` and `forge` no longer revert when a generation fills.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2024-07-traitforge",
+    "note": "Code4rena 2024-07 TraitForge H-06 (issue code-423n4/2024-07-traitforge-findings#213, sponsor confirmed) recommends replacing onlyOwner with onlyAllowedCaller on initializeAlphaIndices. The issue links no fix PR, and the TraitForge contracts repo found on GitHub (charliechap3/traitforge-contracts) has no commit after the audit. The patch is that one-modifier change, as recommended; onlyOwner stays on setAllowedCaller and the stale VULN comment on onlyOwner is rewritten. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol",
+      "patched": "patch/src/test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol"
+    }
+  ],
+  "test": "test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mintToken should revert",
+    "label": "Reverts with mintToken should revert: the first mint succeeds and opens generation 2, so the run's check that it failed reverts"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 28,
+    "title": "Fix: the NFT contract may initialize the alpha indices",
+    "text": "initializeAlphaIndices now uses onlyAllowedCaller, so this is the check that runs instead of onlyOwner. msg.sender is TraitForgeNft, which is the allowedCaller, so the require passes and initialized is set to true instead of the call reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same run: mintToken hits the generation cap",
+      "text": "run() starts as before. maxTokensPerGen is 1, so the first mint fills generation 1 and calls _incrementGeneration."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 81,
+      "title": "NFT calls initializeAlphaIndices",
+      "text": "The call site inside _incrementGeneration is unchanged. currentGeneration is already 2 when it runs."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 28,
+      "title": "Fix: the allowedCaller check passes",
+      "text": "initializeAlphaIndices now runs onlyAllowedCaller. msg.sender is TraitForgeNft, the allowedCaller, so the require passes, initialized becomes true and the mint completes."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "mintWithBudget succeeds",
+      "text": "The second entry point mints, fills generation 2 and opens generation 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "forge succeeds",
+      "text": "The third entry point does the same and opens generation 4. failedMints stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The denial of service never happens",
+      "text": "The run requires mintToken to have failed. It succeeded, so require(!mintOk) reverts with mintToken should revert and the whole run is rolled back."
+    }
+  ]
+}

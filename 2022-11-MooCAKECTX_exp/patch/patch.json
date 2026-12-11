@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count the strategy's pending MasterChef CAKE in balanceOf()",
+  "summary": "`StrategySyrup.balanceOf()` now adds `pendingCake(0, strategy)`, the CAKE already accrued in PancakeSwap's MasterChef. The vault priced deposits without it, and the strategy's own `enterStaking()` then paid it out into the share price, so a deposit-then-withdraw captured rewards that belonged to existing holders. `withdraw()` also caps the SmartChef withdrawal at the SYRUP actually staked, since the counted pending CAKE comes back through `leaveStaking()`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://quillaudits.substack.com/p/amidst-ftx-saga-hacker-swept-more",
+    "note": "No Beefy post-mortem or fix commit was found for the Moo CAKE CTX vault (searched Beefy's site/articles, rekt-style roundups, CertiK/Halborn November 2022 reports). Third-party analyses attribute the loss to the vault reinvesting before rewards were settled (QuillAudits/HashingBits weekly roundup). The trace confirms it: vault.deposit() prices shares from balance(), then earn() -> strategy.deposit() -> MasterChef.enterStaking() pays the strategy 53,786.4 CAKE of pending rewards; the PoC's own comment notes the attack is more profitable without the harvest() call. The fix is ours: value the pending CAKE (the strategy's interface already declared pendingCake), plus the withdraw() cap so a withdrawal larger than the staked principal does not hit SmartChef's 'withdraw: not good'. Restricting harvest() (the write-up's isContract point) would only block this transaction: the deposit/withdraw-only variant nets 31,411 CAKE on the original code."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc2562dd7e4caee53df0f9cd7d4dddaa53bcd3d9b",
+      "chainId": 56,
+      "contractName": "StrategySyrup",
+      "files": [
+        "StrategySyrup.sol"
+      ]
+    }
+  ],
+  "test": "test/MooCAKECTX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts at the Venus repayment: the vault returns less than the 50,000 CAKE borrowed, so the whole flash-loan transaction unwinds and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0xc2562dd7e4caee53df0f9cd7d4dddaa53bcd3d9b",
+    "file": "StrategySyrup.sol",
+    "line": 1024,
+    "occurrence": 1,
+    "title": "Fix: the deposit is priced with the pending CAKE included",
+    "text": "The vault's deposit() reads `balance()`, which asks the strategy for `balanceOf()`. The patched `balanceOf()` adds `pendingCake(0, strategy)`, the CAKE already accrued in PancakeSwap's MasterChef. The attacker's 50,000 CAKE is now priced against a pool of about 89,181 CAKE instead of 35,395, so its shares no longer include a claim on rewards that belong to the existing holders."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: DODO flash loan 400,000 BUSD",
+      "text": "run() has already bought CTK with 3 BNB and donated it to the SmartChef, then borrows 400,000 BUSD from DODO, exactly as in the vulnerable run. The callback supplies the BUSD to Venus and borrows 50,000 CAKE."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Deposit the borrowed 50,000 CAKE",
+      "text": "depositAll() puts the 50,000 CAKE into the Beefy vault. The vault prices the new shares from `balance()` before calling earn()."
+    },
+    {
+      "contract": "0x489afbaed0ea796712c9a6d366c16ca3876d8184",
+      "file": "BeefyVault.sol",
+      "line": 888,
+      "title": "The vault reads its pool before the deposit",
+      "text": "`_pool = balance()` = idle CAKE + `strategy.balanceOf()`. On the original strategy this left out the ~53,786 CAKE waiting in MasterChef, which earn() -> enterStaking() pays out a moment later."
+    },
+    {
+      "contract": "0xc2562dd7e4caee53df0f9cd7d4dddaa53bcd3d9b",
+      "file": "StrategySyrup.sol",
+      "line": 1024,
+      "occurrence": 1,
+      "title": "Fix: pending MasterChef CAKE is counted",
+      "text": "The patched `balanceOf()` adds `pendingCake(0, strategy)`, so `_pool` already contains the rewards the deposit is about to realize. The attacker gets fewer shares, priced at the full value of the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "harvest() still runs from a constructor",
+      "text": "`new Harvest()` still passes the `!isContract` check and compounds the rewards. That no longer moves the share price in the attacker's favor: the MasterChef CAKE was already in the price, and the harvest only takes its 5% fee out."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Withdraw returns less than was deposited",
+      "text": "withdrawAll() redeems the attacker's shares at the fair price, minus the 0.1% withdrawal fee. The vault hands back less than the 50,000 CAKE that went in."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The Venus repayment fails",
+      "text": "repayBorrow(50,000 CAKE) needs more CAKE than the attacker holds and reverts with `BEP20: transfer amount exceeds balance`. The whole transaction, flash loan included, unwinds; the vault and its holders lose nothing."
+    }
+  ]
+}

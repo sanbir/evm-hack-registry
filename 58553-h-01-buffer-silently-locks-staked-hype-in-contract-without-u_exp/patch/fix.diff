@@ -1,0 +1,39 @@
+--- a/test/58553-h-01-buffer-silently-locks-staked-hype-in-contract-without-u.sol
++++ b/test/58553-h-01-buffer-silently-locks-staked-hype-in-contract-without-u.sol
+@@ -79,6 +79,7 @@
+     uint256 public nextId;
+ 
+     mapping(address => mapping(uint256 => WithdrawalRequest)) private _withdrawalRequests;
++    mapping(address => mapping(uint256 => uint256)) private _withdrawalFromBuffer; // FIX: part of each request the buffer paid
+ 
+     constructor(KHYPE _k, L1Write _l1, address _manager) {
+         kHYPE = _k;
+@@ -111,9 +112,10 @@
+ 
+     function queueWithdrawal(uint256 hypeAmount) external returns (uint256 withdrawalId) {
+         kHYPE.transferFrom(msg.sender, address(this), hypeAmount);
+-        _withdrawFromValidator(hypeAmount, OperationType.UserWithdrawal);
++        uint256 fromValidator = _withdrawFromValidator(hypeAmount, OperationType.UserWithdrawal);
+         withdrawalId = ++nextId;
+         _withdrawalRequests[msg.sender][withdrawalId] = WithdrawalRequest(hypeAmount, hypeAmount, 0);
++        _withdrawalFromBuffer[msg.sender][withdrawalId] = hypeAmount - fromValidator; // FIX: still held here
+         totalQueuedWithdrawals += hypeAmount;
+     }
+ 
+@@ -128,12 +130,15 @@
+ 
+         require(kHYPE.balanceOf(address(this)) >= kHYPEAmount + kHYPEFee, "Insufficient kHYPE balance");
+ 
++        uint256 fromBuffer = _withdrawalFromBuffer[user][withdrawalId];
+         delete _withdrawalRequests[user][withdrawalId];
++        delete _withdrawalFromBuffer[user][withdrawalId];
+         totalQueuedWithdrawals -= hypeAmount;
+ 
+         kHYPE.transfer(user, kHYPEAmount + kHYPEFee);
+ 
+-        _cancelledWithdrawalAmount += hypeAmount;
++        hypeBuffer += fromBuffer; // FIX: the buffered HYPE never left, so it goes back to the buffer
++        _cancelledWithdrawalAmount += hypeAmount - fromBuffer; // only the rest is redelegated
+     }
+ 
+     function redelegateWithdrawnHYPE() external {

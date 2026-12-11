@@ -113,6 +113,58 @@ The voter is owed **100 RWD** for an epoch that has already closed and receives 
 
 Include `_endIndex` in the checkpoint loop, as the report's diff does (`i <= _endIndex`), so the reward stored for the checkpoint before the last one is added on the next iteration. Keep the tail from paying an epoch that has not ended.
 
+## Fix
+
+**Run the checkpoint loop in earned() through _endIndex.** The loop bound in
+`ExternalBribe.earned` changes from `i <= _endIndex - 1` to `i <= _endIndex`. That is the only
+change: the tail that pays the last checkpoint's epoch, the storage layout and the interface are
+as before.
+
+```diff
+         if (_endIndex > 0) {
+-            // @> VULN: stops at _endIndex - 1, so the reward parked for that checkpoint is never added
+-            for (uint256 i = _startIndex; i <= _endIndex - 1; i++) {
++            // FIX: run through _endIndex, so the reward parked for checkpoint _endIndex - 1 is added
++            for (uint256 i = _startIndex; i <= _endIndex; i++) {
+                 _prev._prevTs = checkpoints[tokenId][i].timestamp;
+                 _prev._prevBal = checkpoints[tokenId][i].balanceOf;
+                 uint256 _nextEpochStart = _bribeStart(_prev._prevTs);
+```
+
+**Why it stops the exploit.** The first iteration still parks `100 * 100 RWD / 100 = 100 RWD`
+for checkpoint 0 in `prevRewards.balance`. The loop now has a second iteration for checkpoint 1,
+whose epoch starts after checkpoint 0's, so it adds the parked 100 RWD. It then parks checkpoint
+1's reward without adding it, and the tail still pays nothing for the open epoch, so nothing is
+counted twice. `earned()` returns 100 RWD and `getReward` pays the voter 100 RWD. The run's check
+that the voter got 0 (`require(got == 0, "earned was not 0")`) reverts and the whole run is rolled
+back. Writing the same state directly against the patched bribe, the voter receives 100 RWD, the
+bribe ends at 0, and a second `earned()` returns 0.
+
+**Provenance.** The Pashov Audit Group recommendation for H-03: include `_endIndex` in the loop.
+The report lists a fixes review commit (`bb528db` in Kittenswap/contracts), but that repository
+is not public, so the code KittenSwap shipped could not be checked. The patch applies the report's
+one-line diff.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol](patch/src/test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol);
+[test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token_patch.sol](test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_earned_skips_the_100` (control, original code) | PASS: owed 100 RWD, `earned()` 0, claim pays 0, 100 RWD stays in the bribe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `earned was not 0`; on the same state `earned()` is 100 RWD, the voter receives 100 RWD, the bribe ends at 0 |
+| `test_patched_exploitBlockedAtPlaygroundTimestamp` (same run, second timestamp) | PASS: reverts with `earned was not 0` |
+| `test_patched_rewardsPaidOncePerClosedEpoch` (functionality) | PASS: 0 during the open epoch, 50 RWD after the first epoch, 80 RWD after the second; the claim pays 80 once, the other voter's 80 stays, then `earned()` is 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed bribe. "Go to the fix" stops on the second loop iteration, where the
+parked 100 RWD is added.
+
 ## Sources
 
 - [AuditVault finding 58014](https://github.com/Auditware/AuditVault/blob/main/findings/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.md)

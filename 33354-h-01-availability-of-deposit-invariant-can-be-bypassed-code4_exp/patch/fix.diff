@@ -1,0 +1,17 @@
+--- a/test/33354-h-01-availability-of-deposit-invariant-can-be-bypassed-code4.sol
++++ b/test/33354-h-01-availability-of-deposit-invariant-can-be-bypassed-code4.sol
+@@ -283,12 +283,12 @@
+             _validateData(_token, userClaim, _exchange, _data);
+             balances[msg.sender][_token] = userStake - userClaim;
+ 
+-            // At this point there should not be any ETH in the contract
++            uint256 balanceEthBefore = address(this).balance; // FIX: snapshot ETH already held
+             // Swap token to ETH
+             _fillQuote(IERC20(_token), userClaim, _data);
+ 
+             // Convert swapped ETH to lpETH (1 to 1 conversion)
+-            claimedAmount = address(this).balance; // @> VULN: whole balance, not just swap output
++            claimedAmount = address(this).balance - balanceEthBefore; // FIX: only the ETH this swap bought
+             lpETH.deposit{value: claimedAmount}(_receiver);
+         }
+         emit Claimed(msg.sender, _token, claimedAmount);

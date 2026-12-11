@@ -424,6 +424,95 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Rebase only on QTN a buy takes out of the pair's reserve.** The buy branch of `_transfer`
+now calls `rebasePlus(_reserveDraw(amount))` instead of `rebasePlus(amount)`. A new private
+view helper, `_reserveDraw()`, returns how much of the transfer came out of the pair's stored
+Uniswap reserve; a two-function pair interface is declared at the end of the file. Nothing else
+changes: no storage, constructor or external-interface change, and every original line keeps
+its number.
+
+```diff
+                 uint256 currentBalance = balanceOf(to);
+                 uint256 newBalance = currentBalance.add(amount);
+                 if(currentBalance < rebaseLimitAmount && newBalance < rebaseLimitAmount) {
+-                    rebasePlus(amount);
++                    rebasePlus(_reserveDraw(amount));
+                 }
+             }
+         } else {
+```
+
+```diff
+         require(percentForTxLimit >= 1, 'ERC20: max tx limit should be greater than 1');
+         _percentForTxLimit = percentForTxLimit;
+     }
++    
++    // QTN that a transfer out of the pair takes out of the pair's QTN reserve (called after
++    // _tokenTransfer has booked it). A swap pays the buyer out of the reserve; skim() only
++    // sends the surplus above the reserve, which is not a purchase and must not rebase.
++    function _reserveDraw(uint256 amount) private view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2PairReserves(uniswapV2Pair).getReserves();
++        uint256 reserve = IUniswapV2PairReserves(uniswapV2Pair).token0() == address(this) ? reserve0 : reserve1;
++        if (uniswapV2PairAmount >= reserve)
++            return 0;
++        uint256 drawn = reserve.sub(uniswapV2PairAmount);
++        return drawn < amount ? drawn : amount;
++    }
++}
++
++interface IUniswapV2PairReserves {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack relies on `skim()` counting as a buy: QTN treats any
+transfer whose sender is the pair as a purchase and rebases on it. A Uniswap V2 `swap()` sends
+the output before it updates the reserves, so during a real buy the pair's QTN balance falls
+below its stored reserve by the amount bought, and `_reserveDraw()` returns that amount: the
+buyer is rebased exactly as before. `skim()` only sends the surplus above the reserve, so after
+the pay-out the pair's balance equals its reserve again, `_reserveDraw()` returns 0 and
+`rebasePlus(0)` leaves `_totalSupply` and `_gonsPerFragment` unchanged. In the Foundry run, the
+40 transfer + `skim()` rounds mint 0 QTN instead of 2,038,483.38, the 40 claimants hand back
+exactly the 10,192,416.90 QTN that was bought instead of 11,423,137.27, and the attacker sells
+it for 1.9928 WETH: a loss of 0.0072 WETH in swap fees, which stays in the pair.
+
+**Provenance.** Derived. DeFiHackLabs lists the incident as a business-logic flaw and links
+BlockSec's alert (https://twitter.com/BlockSecTeam/status/1615625901739511809), which could not be
+retrieved; no QTN fix commit, patched redeploy or post-mortem was found. The code fix is ours
+and removes the cause this write-up names: a `skim()` pay-out is treated as a buy and rebases.
+It is narrower than Remediation item 1 (dropping transfer-triggered rebases entirely): the
+token's rebase-on-buy design, which rewards holders on every real swap, is left as it is. The
+QTN amounts above are in whole tokens (18 decimals): the test logs show 10,192,416.90 QTN
+bought, so the "~10,192 QTN" figures in the walkthrough above are off by a factor of 1,000.
+
+**Verified with Foundry.** The patched source ([patch/src/QUATERNION.sol](patch/src/QUATERNION.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.6.12, optimizer off) and
+etched over the live QTN token at the fork block
+([patch/runtime/](patch/runtime/0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd.hex)).
+[test/QTN_patch.sol](test/QTN_patch.sol) runs the PoC's attack (2 WETH buy, 40 transfer +
+`skim()` rounds, claimants send back, sell) against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-QTN_exp --match-path test/QTN_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: skim loop mints 2,038,483.38 QTN; 10,192,416.90 QTN bought, 11,423,137.27 gathered back; attacker 2 → 2.1314 WETH, pair loses 0.1314 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: skim loop mints 0 QTN; 10,192,416.90 QTN gathered back (no gain); attacker 2 → 1.9928 WETH, pair gains 0.0072 WETH |
+| `test_patched_swapBuyStillRebasesAndSells` (functionality) | PASS: a 0.01 WETH swap buy pays out 84,251.83 QTN and still rebases supply by exactly a fifth (16,850.37 QTN); after the 5-minute cooldown the buyer sells back for 0.00995 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the buy branch's
+`rebasePlus(_reserveDraw(amount))` during a `skim()` pay-out, where the draw is 0; with no
+rebase the exploit has only rounding dust left to sell and the swap reverts with
+`UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT`.
+
+---
+
 ## How to reproduce
 
 ```bash

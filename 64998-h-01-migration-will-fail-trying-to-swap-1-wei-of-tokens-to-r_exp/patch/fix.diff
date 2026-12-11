@@ -1,0 +1,13 @@
+--- a/test/64998-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol
++++ b/test/64998-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol
+@@ -99,8 +99,8 @@
+         if (sqrtPriceX96Start > sqrtPriceX96) {
+             IUniswapV3Pool(poolAddress).swap(address(this), true, int256(uint256(tokenAmount)), sqrtPriceX96, "");
+         } else {
+-            // @> VULN: 1 wei of the quote token cannot move sqrt price from 100 to the target 1000
+-            IUniswapV3Pool(poolAddress).swap(address(this), false, int256(uint256(1)), sqrtPriceX96, "");
++            // FIX: swap the amount that moves the price from sqrtPriceX96Start to the target sqrtPriceX96
++            IUniswapV3Pool(poolAddress).swap(address(this), false, int256(uint256(sqrtPriceX96 - sqrtPriceX96Start)), sqrtPriceX96, "");
+         }
+         (uint160 sqrtPriceX96New,,,,,,) = IUniswapV3Pool(poolAddress).slot0();
+         adjustFailed = sqrtPriceX96 != sqrtPriceX96New;

@@ -344,6 +344,69 @@ The general lesson: an allowlist answers *who* may act; it must be paired with a
 
 ---
 
+## Fix
+
+**Allow exactly one NFT per whitelist mint.** The quantity check in `WhiteListMint()` changes
+from `chosenAmount > 0` to `chosenAmount == 1`, with a matching revert message. Nothing else
+changes: same signature, same storage layout, and `mintReservedTokens` still lets the owner mint
+the team reserve in batches.
+
+```diff
+         require(_numberMinted(msg.sender)<1, "Already Claimed");
+         require(isPaused == false, "turn on minting");
+         require(
+-            chosenAmount > 0,
+-            "Number Of Tokens Can Not Be Less Than Or Equal To 0"
++            chosenAmount == 1,
++            "One NFT per whitelisted wallet"
+         );
+         require(
+             totalSupply() + chosenAmount <= maxsupply - reserve,
+```
+
+**Why it stops the exploit.** The existing `_numberMinted(msg.sender) < 1` guard already allows
+one call per wallet; the new check limits that call to one NFT, so a whitelisted wallet can mint
+one NFT in total. The attacker's `WhiteListMint(proof, 400)` now reverts with
+"One NFT per whitelisted wallet" before the supply check, the Merkle check or `_safeMint` run:
+the attacker ends with 0 NFTs and `totalSupply` stays at 758, leaving the 463 remaining NFTs to
+the rest of the whitelist.
+
+**Provenance.** Rug Pull Finder said the mint was meant to give one NFT per wallet and that a
+contract flaw let two wallets take over 450 NFTs
+([ForkLog](https://forklog.com/en/news/hackers-exploited-rug-pull-finders-vulnerability-to-mint-450-nfts-for-free),
+[Cointelegraph](https://cointelegraph.com/news/nft-watchdog-rug-pull-finder-gets-its-own-nft-giveaway-exploited)).
+The response was operational: RPF paid a 2.5 ETH bounty to get 330 NFTs back and
+redistributed them. No fixed contract was redeployed and no code fix was published, so the code
+change is ours. It is the first option of Remediation item 1 above (`require(chosenAmount == 1)`),
+written into the existing lower-bound check so no line numbers shift.
+
+**Verified with Foundry.** The patched source
+([patch/src/Bad_Guys_by_RPF.sol](patch/src/Bad_Guys_by_RPF.sol)) is compiled with the on-chain
+contract's exact compiler settings (v0.8.7, optimizer off; the unpatched source reproduces the
+deployed bytecode) and etched over the live contract at the fork block
+([patch/runtime/](patch/runtime/0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac.hex)).
+[test/BadGuysbyRPF_patch.sol](test/BadGuysbyRPF_patch.sol) runs the same call against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-09-BadGuysbyRPF_exp --match-path test/BadGuysbyRPF_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_whitelistOvermint` (control, original code) | PASS: attacker 0 → 400 NFTs, `totalSupply` 758 → 1158 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "One NFT per whitelisted wallet"; attacker 0 NFTs, `totalSupply` stays 758 |
+| `test_patched_whitelistClaimsOneNft` (whitelist mint still works) | PASS: the whitelisted wallet mints 1 NFT (token 758); a second claim reverts "Already Claimed", a non-listed wallet reverts "Invalid Proof" |
+
+The patch test clears the one byte of code (`0x00`) that `anvil_state.json` stores for the
+attacker EOA. With that byte, ERC721A's `_safeMint` treats the attacker as a contract and calls
+`onERC721Received` on it, which reverts every mint; this is also why the original
+`testExploit` fails under `run_poc.sh` with the stored state (a pre-existing failure, unchanged by the patch).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same call against the fixed contract. "Go to the fix" stops on the `chosenAmount == 1` check
+that rejects the 400-NFT request.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

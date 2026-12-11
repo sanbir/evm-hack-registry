@@ -374,6 +374,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Read the receiver's balance after the sender has been debited.** `_internalTransferFrom` no
+longer caches `balances[_to]` before the debit: it reads `balances[_from]`, writes the debit, and
+only then reads `balances[_to]` and writes the credit. This is the fix bZx shipped the day after
+the incident ([contractsV2 commit `862d44a`](https://github.com/OokiTrade/contractsV2/commit/862d44ae5782263f6d99e32bfc270d58e7c2dd56),
+"bug fix", `LoanTokenLogicStandard.sol`), applied verbatim to the verified `LoanTokenLogicWeth`
+source. Nothing else changes: same storage layout, same interface, no new guard.
+
+```diff
+         if (_allowanceAmount != uint256(-1)) {
+             allowed[_from][msg.sender] = _allowanceAmount.sub(_value, "14");
+         }
+ 
+-        uint256 _balancesFrom = balances[_from];
+-        uint256 _balancesTo = balances[_to];
+-
+         require(_to != address(0), "15");
+ 
++        uint256 _balancesFrom = balances[_from];
+         uint256 _balancesFromNew = _balancesFrom
+             .sub(_value, "16");
+         balances[_from] = _balancesFromNew;
+ 
++        uint256 _balancesTo = balances[_to];
+         uint256 _balancesToNew = _balancesTo
+             .add(_value);
+         balances[_to] = _balancesToNew;
+```
+
+**Why it stops the exploit.** The attack relies on the credit being computed from a snapshot
+taken before the debit: for `transfer(self, B)` the old code wrote `B - B` and then overwrote it
+with `B + B`. Now `_balancesTo` is read after the debit, so the credit is `0 + B` and the account
+ends at `B`. A self-transfer is a no-op (the checkpoint updates see `B → 0` and `0 → B`, which
+also net out). In the replay, the four self-transfers leave the attacker at the 199.175 iETH it
+minted, `burnToEther` pays back 199.999999999999999999 ETH, and the pool keeps its ~3,000 WETH
+of lender funds instead of losing 2,999.87 WETH.
+
+**Provenance.** bZx's own fix commit (above), deployed as the new iToken logic after it paused
+minting and burning on 13–14 September 2020. It reorders the reads rather than adding the
+`require(_from != _to)` guard suggested in remediation item 2; bZx did not add that guard.
+
+**Verified with Foundry.** The patched source ([patch/src/LoanTokenLogicWeth.sol](patch/src/LoanTokenLogicWeth.sol))
+compiles with the on-chain contract's exact settings (solc 0.5.17, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the logic contract
+`0xdE74…9b25` that the iETH proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xde744d544a9d768e96c21b5f087fc54b776e9b25.hex)).
+[test/bzx_patch.sol](test/bzx_patch.sol) runs the Playground's exploit contract against both
+versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2020-09-bzx_exp --match-path test/bzx_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferDrainsPool` (control, original code) | PASS: attacker receives 3,199.999999999999999994 ETH for a 200 ETH seed; pool loses 2,999.87 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker receives 199.999999999999999999 ETH (the seed, minus 1 wei); pool WETH 3,137.54 → 3,137.67 (accrued interest), `totalSupply` unchanged |
+| `test_patched_selfTransferIsNoOp` (functionality) | PASS: four self-transfers leave a 9.9588 iETH balance and `totalSupply` unchanged |
+| `test_patched_transferAndBurnStillWork` (functionality) | PASS: a transfer debits the sender and credits the receiver, who redeems half of a 10 ETH mint for 4.999999999999999999 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" jumps to the moved `_balancesTo` read during
+the first self-transfer, where it returns the debited balance instead of the stale one.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

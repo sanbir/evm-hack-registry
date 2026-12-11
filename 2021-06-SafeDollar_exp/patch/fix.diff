@@ -1,0 +1,12 @@
+--- a/SdoRewardPool.sol
++++ b/SdoRewardPool.sol
+@@ -763,7 +763,9 @@
+         updatePool(_pid);
+         _harvestReward(_pid, msg.sender);
+         if (_amount > 0) {
++            uint256 _balanceBefore = pool.lpToken.balanceOf(address(this));
+             pool.lpToken.safeTransferFrom(msg.sender, address(this), _amount);
++            _amount = pool.lpToken.balanceOf(address(this)).sub(_balanceBefore); // credit only what the pool received (fee-on-transfer lpToken)
+             if (pool.depositFeeBP > 0) {
+                 uint256 _depositFee = _amount.mul(pool.depositFeeBP).div(10000);
+                 pool.lpToken.safeTransfer(reserveFund, _depositFee);

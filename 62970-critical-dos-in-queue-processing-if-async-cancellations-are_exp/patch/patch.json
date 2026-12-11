@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Drop async cancellation: a redeem cancel completes at once or reverts",
+  "summary": "cancelRedeemRequest() no longer sets `pendingCancelRedeemRequest` and leaves the request queued. If the strategy will not cancel now it reverts with `CancelRedeemRequestFailed()`; otherwise the request is removed from the queue and its shares reduced in the same call, so `processUpToShares()` never meets a flagged request still holding shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x05ed3da1deeaaa57c8e09986e95ac271572dcf89#code",
+    "note": "Cyfrin recommended removing async cancellation; Accountable fixed it in commit 2eeb273 of its private credit-vaults-internal repo (Cyfrin: 'Async cancelation of redeem requests now removed'). The commit is not public, so the patch follows the shipped cancelRedeemRequest() in the verified, deployed AccountableAsyncRedeemVault: `if (!canCancel) revert CancelRedeemRequestFailed();` followed by an unconditional cancel, with no pending-cancel flag. Only that change is adopted; the deployed contract's other later changes (receiver argument, share transfer, removal of the flag field) are left out, and the `VaultState` layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62970-critical-dos-in-queue-processing-if-async-cancellations-are.sol",
+      "patched": "patch/src/test/62970-critical-dos-in-queue-processing-if-async-cancellations-are.sol"
+    }
+  ],
+  "test": "test/62970-critical-dos-in-queue-processing-if-async-cancellations-are_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with CancelRedeemRequestFailed() (custom error, no reason string): A's cancel is refused, no pending-cancel flag is set, and 0 shares are frozen"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 153,
+    "title": "Fix: a cancel the strategy cannot complete now is refused",
+    "text": "The async strategy answers false, so instead of setting pendingCancelRedeemRequest and leaving A's 50 shares in the queue, cancelRedeemRequest() reverts with CancelRedeemRequestFailed(). No request can sit in the queue flagged as cancelled, so processUpToShares() has nothing to trip on. The revert also unwinds the Exploit's run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 380,
+      "title": "Same attack: A queues 50 shares at the head",
+      "text": "run() deploys the async strategy, the patched vault and the marker exactly as before. User A's 50-share redeem request becomes request 1, the head of the queue."
+    },
+    {
+      "contract": "exploit",
+      "line": 381,
+      "title": "B queues 100 shares behind A",
+      "text": "User B's 100-share request becomes request 2. In the vulnerable run these are the shares that end up frozen behind A."
+    },
+    {
+      "contract": "exploit",
+      "line": 384,
+      "title": "A asks to cancel",
+      "text": "The exploit cancels request 1 for A, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 152,
+      "title": "The flag is no longer set first",
+      "text": "The patched function goes straight to the strategy: there is no `pendingCancelRedeemRequest = true` before it. The async strategy returns false: it cannot cancel now."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 153,
+      "title": "Fix: the cancel reverts",
+      "text": "CancelRedeemRequestFailed() reverts the cancel, and with it run(). A's request stays an ordinary queued request with no flag, so the queue can be processed: no DoS, 0 shares frozen."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Keep the liability list in sync when a stake is released",
+  "summary": "`requestReleaseStake()` credited the staked ORN straight into `assetBalances` and never touched `liabilities[]`, so an ORN liability entry survived after the balance was back at 0 and the next debit pushed a duplicate. It now calls `MarginalFunctionality.updateLiability` when the balance was negative, exactly as `generalDeposit` does, so a repaid liability is removed and no asset is listed twice.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fix commit was found (Orion's public orion-exchange repo stops in 2021). The proxy 0xe9d1…17Ca now points at implementation 0x3677ff2d89ea10ba5200e6bb3a37106ae33db0ad, which is unverified on BscScan; its bytecode has no lockStake/requestReleaseStake/lockAtomic selectors, so Orion's response appears to have been removing staking. Removing the function would also break the PoC's setup, so the fix here keeps it and gives it the liability bookkeeping the protocol's own generalDeposit() already uses."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc662cea3d8d6660ca97fb9ff98122da69a199cd8",
+      "chainId": 56,
+      "contractName": "ExchangeWithGenericSwap",
+      "files": ["contracts/OrionVault.sol"]
+    }
+  ],
+  "test": "test/Tradeonorion_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "IncorrectPosition",
+    "label": "Reverts with IncorrectPosition() on the first drain order: nothing is withdrawn and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0xc662cea3d8d6660ca97fb9ff98122da69a199cd8",
+    "file": "contracts/ExchangeWithAtomic.sol",
+    "line": 44,
+    "occurrence": 9,
+    "title": "Fix: alice's collateral is counted once, so her position is negative",
+    "text": "With the patched `requestReleaseStake()` alice's setup leaves one ORN liability entry instead of three, and the 1.96M ORN credit removes it. Moving 4,019,844.69 BUSDT out of her account now creates a BUSDT liability worth about 2.81M ORN against at most 1.96M ORN of collateral, so `checkPosition(alice)` returns false and `redeemAtomic` reverts with `IncorrectPosition()`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: flash-loan 4,000,000 BUSDT",
+      "text": "The setup replays alice's stake / redeem / release cycles against the patched contract. Each `requestReleaseStake()` now removes the ORN liability it repays, so alice ends the setup with a balance of -0.1 ORN and a single matching liability entry. The recorded attack starts exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Deposit the borrowed BUSDT for the attacker key",
+      "text": "4,000,000 BUSDT is deposited to the attacker EOA's ledger, as in the vulnerable run."
+    },
+    {
+      "contract": "0xc662cea3d8d6660ca97fb9ff98122da69a199cd8",
+      "file": "contracts/ExchangeWithAtomic.sol",
+      "line": 43,
+      "occurrence": 1,
+      "title": "Credit alice with ~1.96M ORN",
+      "text": "The attacker-signed order still moves ~1,963,756 ORN of ledger balance to alice, backed by the attacker's 4M BUSDT. On alice's side the credit repays her -0.1 ORN and removes her one ORN liability entry; there are no stale copies left to count her ORN again."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Try to move 4,019,844.69 BUSDT to the drain contract",
+      "text": "The first drain order debits alice's BUSDT ledger by 4,019,844.69 BUSDT. In the vulnerable run two duplicate ORN entries tripled her ORN collateral and this passed."
+    },
+    {
+      "contract": "0xc662cea3d8d6660ca97fb9ff98122da69a199cd8",
+      "file": "contracts/ExchangeWithAtomic.sol",
+      "line": 44,
+      "occurrence": 9,
+      "title": "checkPosition(alice) fails: the attack reverts",
+      "text": "Alice's BUSDT liability (~2.81M ORN at the oracle price) exceeds her ~1.96M ORN of collateral, so `redeemAtomic` reverts with `IncorrectPosition()`. The flash callback reverts with it: no ORN, BNB, XRP or BUSDT leaves the vault."
+    }
+  ]
+}

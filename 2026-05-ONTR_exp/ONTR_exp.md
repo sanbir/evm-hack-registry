@@ -212,6 +212,65 @@ PoC assertions (offline `output.txt`):
 
 ---
 
+## Fix
+
+**Make `onlyOwner` require the caller to be the owner, with no zero-owner bypass.** The
+modifier drops the `hazeDeer == address(0) ||` branch and keeps only `hazeDeer == _msgSender()`,
+the check OpenZeppelin's `Ownable` uses. That one line is the whole patch: no storage layout
+change, no constructor change, no interface change. After `renounceOwnership()` every owner-only
+function (`transferOwnership`, `desertJasper`, `shardStork`, `recover`, `plainOpal`, `deerVapor`)
+is locked for good instead of open to every caller.
+
+```diff
+     modifier onlyOwner() {
+-        require(hazeDeer == address(0) || hazeDeer == _msgSender());
++        require(hazeDeer == _msgSender());
+         _;
+     }
+```
+
+**Why it stops the exploit.** The attack's first step is `transferOwnership(this)` while
+`owner()` is `address(0)`. With the fix, `hazeDeer` is `address(0)` and no caller can equal it,
+so `onlyOwner` reverts (empty revert data) and the revert unwinds the whole attack: the attacker
+never becomes owner, never reaches `desertJasper` / `glenFlash`, and has no 1e30 ONTR to dump.
+The historical attack CREATE fails, ownership stays renounced, the attacker gets 0 WETH and the
+Pancake pair keeps all its 50.03 WETH, where the original code hands the attacker
+49.480100697512152261 WETH. The hidden-credit path (`desertJasper` + public `glenFlash` +
+`ashBud`, Remediation items 3 and 4) stays as it was; with ownership renounced it can no longer
+be reached.
+
+**Provenance.** [Verichains' analysis](https://blog.verichains.io/p/how-renouncing-ownership-opened-a)
+and the [SlowMist alert](https://x.com/SlowMist_Team/status/2060208317574906076) both name the
+custom `onlyOwner` as the root cause: it treats a renounced owner (`address(0)`) as a pass-all
+condition. Verichains recommends never using `address(0)` as a bypass in access control. No fix
+commit or redeployed ONTR contract was found, so the code change is ours; it implements
+Remediation item 1 above (and with it item 2).
+
+**Verified with Foundry.** The patched source
+([patch/src/openzeppelin/contracts/access/Ownable.sol](patch/src/openzeppelin/contracts/access/Ownable.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.20) and etched
+over the live ONTR token at the fork block
+([patch/runtime/](patch/runtime/0xf074865358b0dd039beee075831f8a2ae6b1f3f3.hex)).
+[test/ONTR_patch.sol](test/ONTR_patch.sol) runs the same historical CREATE against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-ONTR_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: ownership seized; attacker gets 49.480100697512152261 WETH, the pair is left with 0.549899302487847739 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack CREATE reverts; owner stays `address(0)`, attacker 0 WETH, pair keeps 50.03 WETH, no ONTR credited, `totalSupply` unchanged |
+| `test_patched_playgroundExploitBlocked` (the Playground's `ONTRExploit.attack()`) | PASS: reverts with empty data; owner, attacker and pair balances unchanged |
+| `test_patched_ownerAdminStillWorks` (functionality) | PASS: a real owner can transfer and renounce ownership; a stranger cannot; after renounce `transferOwnership` and `desertJasper` revert for everyone, including the former owner |
+| `test_patched_buyFromPairStillWorks` (functionality) | PASS: a buyer swaps 1 WETH for 19,526,988.70 ONTR through the pair |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `onlyOwner` check in
+`Ownable.sol`, where the exploit's `transferOwnership` call now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

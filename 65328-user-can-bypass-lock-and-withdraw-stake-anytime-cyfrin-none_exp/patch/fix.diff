@@ -1,0 +1,11 @@
+--- a/test/65328-user-can-bypass-lock-and-withdraw-stake-anytime-cyfrin-none.sol
++++ b/test/65328-user-can-bypass-lock-and-withdraw-stake-anytime-cyfrin-none.sol
+@@ -122,7 +122,7 @@
+ 
+     function migrateToVault(address migrateTo) external {
+         require(trusted[msg.sender], "codehash");
+-        // FIX: revert if vaultData[migrateTo].hasLeft (or source hasLeft)
++        if (vaultData[migrateTo].hasLeft) revert("InvalidMigrationTarget"); // FIX: a vault that has left can't be migrated to
+ 
+         if (vaultOwners[migrateTo] == address(0)) {
+             // @> VULN: only checks registration, not hasLeft - left vault remains a valid target

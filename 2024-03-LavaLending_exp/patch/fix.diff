@@ -1,0 +1,36 @@
+--- a/src/UniV3/LiquidityProviderBase.sol
++++ b/src/UniV3/LiquidityProviderBase.sol
+@@ -256,14 +256,11 @@
+         (uint256 invested0, uint256 invested1) = getAmountsForLiquidity(totalLiquidity);
+         uint256 passedTime = 1 + (block.timestamp - lastCompoundTime);
+         /// @dev Calculating APR as a ratio of fees / liquidity is a rough estimate for the APR as it depends on
+-        /// the ratio of assets. We only limit fees when both token0 and token1 fees overflow.
++        /// the ratio of assets. Each token's fees are limited on their own, so fees earned in only one token are capped too.
+         uint256 max0 = (invested0 * maxAprPercent / 100) * passedTime / 365 days;
+         uint256 max1 = (invested1 * maxAprPercent / 100) * passedTime / 365 days;
+-        if (totalFees0 > max0 && totalFees1 > max1) {
+-            return (max0, max1);
+-        } else {
+-            return (totalFees0, totalFees1);
+-        }
++        amount0 = totalFees0 > max0 ? max0 : totalFees0;
++        amount1 = totalFees1 > max1 ? max1 : totalFees1;
+     }
+ 
+     /// @notice Adds liquidity to the pool. Assets are taken from sender.
+@@ -306,7 +303,14 @@
+ 
+     /// @notice Collects the fees and adds liquidity back to the pool.
+     function _compound() internal notPaused returns (uint256 amount0, uint256 amount1, uint128 liquidityAdded) {
+-        if (totalLiquidity == 0 || lastCompoundTime == block.timestamp) return (0, 0, 0);
++        if (totalLiquidity == 0) return (0, 0, 0);
++        if (lastCompoundTime == block.timestamp) {
++            // Second compound in this block: fees earned since the first one are protocol fees.
++            // They are collected but not added to balance0/balance1 (skim() sends them to the owner).
++            pool.burn(tickLower, tickUpper, 0);
++            pool.collect(address(this), tickLower, tickUpper, type(uint128).max, type(uint128).max);
++            return (0, 0, 0);
++        }
+         _collectFees();
+         lastCompoundTime = uint32(block.timestamp);
+         (amount0, amount1, liquidityAdded) = _addMaxLiquidity();

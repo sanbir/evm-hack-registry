@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the premium on the time to the rounded maturity, not the input period",
+  "summary": "`_calculatePremium` now passes `_computeMaturityDate(period) - block.timestamp` to `optionPrices` instead of the raw `period`. The buyer pays for the whole time the option lives, the end-of-day round-up included, so the 7-day buy is charged the fair 7999976851851851851 wei and the seller is short nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group H-01 recommends using the actual duration until the maturity date in the premium calculation. The report lists a fixes-review commit (Hyperhyperfi/protocol a4430e7) but the repository is not public and the report has no per-finding fix note, so the shipped change could not be checked. The patch implements the recommendation on the one line that calls optionPrices; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol",
+      "patched": "patch/src/test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol"
+    }
+  ],
+  "test": "test/57738-h-01-option-premium-calculation-underprices-options-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "charged is the 7-day premium",
+    "label": "Reverts with charged is the 7-day premium: the buy is priced on the rounded maturity, so the buyer keeps no discount and the seller keeps its 1000 PREM"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 88,
+    "title": "Fix: optionPrices gets the time to maturity",
+    "text": "_calculatePremium now prices _computeMaturityDate(period) - block.timestamp, the 691198 seconds the option actually lives on this block, instead of the 604800-second input. On 365 ether notional the quote is 7999976851851851851 wei, the same number the seller's hedge pays out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same run: the seller approves the hedge",
+      "text": "run() starts as before. The seller's reserve will pay the fair premium back to the buyer."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Read the real duration",
+      "text": "actualDuration(7 days) is maturity minus now: 691198 seconds, longer than the 604800-second input."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Buy the option",
+      "text": "buy asks _calculatePremium for the premium, then pulls it from the buyer and pays the fair hedge out of the seller."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 88,
+      "title": "Fix: price the time to maturity",
+      "text": "optionPrices gets _computeMaturityDate(period) - block.timestamp. The charge is 7999976851851851851 wei, equal to the hedge, so the round trip leaves both sides where they started."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The 7-day charge never happens",
+      "text": "The run requires the buyer to have been charged the 7 ether period quote. It was charged the fair premium, so the require reverts with charged is the 7-day premium and the whole run is rolled back: buyer and seller each keep 1000 PREM."
+    }
+  ]
+}

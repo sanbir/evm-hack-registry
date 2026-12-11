@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the Reality module disabled unless governance has an active proposal",
+  "summary": "RealityModule gets an `enabled` switch that only its avatar (the Safe, i.e. governance) can flip, and `executeProposal` requires it. With no active governance proposal the module is off, so an unopposed self-answered proposal can finalize but can no longer execute on the Safe.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1205",
+    "note": "Panther's statement (relayed by DefimonAlerts, https://x.com/DefimonAlerts/status/2085673531409400047, and the DeFiHackLabs PR #1205 write-up) names the cause: the Base Safe's Reality module lacked the safeguard, present on Panther's other deployments, that disables the module when there is no active governance proposal. The incident response was operational (proxies restored); the code form of that safeguard (an avatar-only `enabled` switch checked in executeProposal) is ours."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-08-PantherBase.sol",
+      "patched": "patch/src/test/2026-08-PantherBase.sol"
+    }
+  ],
+  "test": "test/2026-08-PantherBase_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "module disabled",
+    "label": "Reverts with \"module disabled\": the Safe keeps all 5,120,000 ZKP, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "title": "Fix: the idle module refuses to execute",
+    "text": "executeProposal first checks `enabled`. Governance switches the module on only while it has an active proposal, and nobody did here, so the attacker's finalized self-answer reverts with \"module disabled\" before the Safe is called. The revert unwinds the whole run(): no ZKP leaves the Safe."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "Same attack: a permissionless proposal",
+      "text": "run() starts exactly as before. Asking a question is still open to anyone; the fix does not touch it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "The attacker answers 'yes' to its own proposal",
+      "text": "answerYesWithBond records the self-answer, unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 95,
+      "title": "The unopposed answer still finalizes",
+      "text": "finalizeAt is set to now + 12h and nobody posts a 'no' bond. The answer becomes final as before; what changes is what a final answer can do."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The attacker tries to execute",
+      "text": "After the clock is moved past the 12h timeout, run() calls executeProposal to make the Safe transfer its 5,120,000 ZKP."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: the module is disabled",
+      "text": "require(enabled) fails: governance has no active proposal, so the module is off. The call reverts with \"module disabled\" before execTransactionFromModule, and the Safe keeps all 5,120,000 ZKP."
+    }
+  ]
+}

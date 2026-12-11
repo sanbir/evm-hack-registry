@@ -1,0 +1,24 @@
+--- a/test/45706-management-fee-for-the-first-time-will-be-way-larger-than-it.sol
++++ b/test/45706-management-fee-for-the-first-time-will-be-way-larger-than-it.sol
+@@ -34,10 +34,11 @@
+     }
+ 
+     function deposit() external {
++        collect(); // FIX: collect the fee before totalSupply changes; on an empty vault it charges 0 and starts the clock
+         _mint(msg.sender, DEPOSIT); // @beat:deposit
+     }
+ 
+-    function collect() external returns (uint256 collectedShares) {
++    function collect() public returns (uint256 collectedShares) {
+         collectedShares = _collectManagementFee(); // @beat:collect
+         if (collectedShares > 0) _mint(MANAGER, collectedShares);
+         lastCollectManagementFee = block.timestamp;
+@@ -45,7 +46,7 @@
+ 
+     function _collectManagementFee() internal view returns (uint256 collectedShares) {
+         uint256 timeDiff = block.timestamp - lastCollectManagementFee; // @> VULN: lastCollect is 0, so timeDiff is the unix timestamp
+-        // FIX: initialize lastCollectManagementFee = block.timestamp when the vault opens.
++        // FIX: deposit() collects first, so this first runs with totalSupply 0 (fee 0) and then the clock is set.
+         if (timeDiff > 0) {
+             unchecked {
+                 uint256 feeTimesTimediff = feeConfig.managementFee * timeDiff; // @beat:product

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the public setToken() from the staking pool",
+  "summary": "The pool no longer has a `setToken()` function, so no caller can change `stakingToken` / `rewardsToken` after `initialize`. Stake units are then always paid out in the token they were staked in, and the attacker's first `setToken(SHIT)` call reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0x624822cf369050bffe7e10098ce9553e947832d6",
+    "note": "HedgePay published no post-mortem or fix source. On-chain, the BONUS proxy's EIP-1967 implementation slot shows two upgrades after the PoC's fork block (22,280,853, about 11:00 UTC on 18 Oct 2022): at block 22,281,762 to 0xd12e82be…, which is the vulnerable code again (runtime identical to 0xe9bc03ef… apart from the CBOR metadata, setToken() still callable by anyone), then at block 22,282,118 (12:04 UTC) to the unverified 0x624822cf…. The patched runtime built here (the verified 0xe9bc03ef… source with setToken() deleted, same compiler settings) is byte-identical to 0x624822cf…'s runtime apart from the trailing CBOR metadata hash, so deleting setToken() is exactly the change HedgePay shipped. The write-up's Remediation suggests onlyRole(DEFAULT_ADMIN_ROLE) or removal; the protocol chose removal."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe9bc03ef08e991a99f1bd095a8590499931dcc30",
+      "chainId": 56,
+      "contractName": "MintableAutoCompundRelockBonus",
+      "files": [
+        "contracts/presets/MintableAutoCompundRelockBonus.sol"
+      ]
+    }
+  ],
+  "test": "test/HPAY_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first setToken() call: no junk is staked, no HPAY is paid out or minted, 0 WBNB taken from the pair"
+  },
+  "fix": {
+    "contract": "0xe9bc03ef08e991a99f1bd095a8590499931dcc30",
+    "file": "contracts/presets/MintableAutoCompundRelockBonus.sol",
+    "line": 15,
+    "title": "Fix: the pool has no setToken() to call",
+    "text": "The exploit sends the same `setToken(SHIT)` call through the BONUS proxy, which delegates it to the patched implementation. Its function dispatcher (attributed to the `contract` line) finds no function for selector `0x144fa6d7` and there is no fallback, so it reverts with empty data. The staking token stays HPAY, so stake units can only ever be paid out in the token they were staked in."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: approve the router",
+      "text": "run() starts exactly as in the vulnerable run: it approves the Pancake router to spend HPAY for the final dump."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Mint 100,000,000 junk SHIT",
+      "text": "The exploit deploys its junk ERC20 and mints 100,000,000 SHIT to itself for free, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Try to point the pool at the junk token",
+      "text": "It calls `setToken(SHIT)` on the BONUS proxy with the same calldata as in the vulnerable run. The proxy delegates the call to the patched implementation."
+    },
+    {
+      "contract": "0xe9bc03ef08e991a99f1bd095a8590499931dcc30",
+      "file": "contracts/presets/MintableAutoCompundRelockBonus.sol",
+      "line": 15,
+      "title": "Fix: no function matches the selector",
+      "text": "The patched implementation no longer has `setToken()`. Its dispatcher finds nothing for selector `0x144fa6d7`, has no fallback, and reverts with empty data. `stakingToken` and `rewardsToken` stay HPAY."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "occurrence": 4,
+      "title": "The revert ends the attack",
+      "text": "The failed call bubbles up and `run()` reverts. Nothing was staked, no HPAY was minted or withdrawn, and the HPAY/WBNB pair keeps its 270.01 WBNB: the attacker ends with 0 WBNB instead of 114.43."
+    }
+  ]
+}

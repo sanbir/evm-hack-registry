@@ -364,6 +364,85 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Lock flashLoan and the share-accounting entry points with the inherited nonReentrant guard.**
+`flashLoan`, `deposit`, `withdraw` and `redeem` in `baseSuperToken.sol` get the `nonReentrant`
+modifier that the contract already inherits from its own `ReentrancyGuard` and already applies to
+`depositETH` / `withdrawETH` / `redeemETH`. Nothing else changes. The guard uses the existing
+`reentrancyLock` slot, so the storage layout, the external interface and every line number stay
+the same.
+
+```diff
+-    function deposit(uint256 _amount, address receiver) external returns (uint256){
++    function deposit(uint256 _amount, address receiver) external nonReentrant returns (uint256){
+         uint256 amount = _deposit(msg.sender,_amount,receiver);
+         emit Deposit(msg.sender,receiver,_amount,amount);
+         return amount;
+     }
+     // Burns _share from owner and sends exactly _value of asset tokens to receiver.
+-    function withdraw(uint256 _value,address receiver,address owner) external returns (uint256) {
++    function withdraw(uint256 _value,address receiver,address owner) external nonReentrant returns (uint256) {
+         uint256 _share = convertToShares(_value);
+ ...
+     // Burns exactly shares from owner and sends assets of asset tokens to receiver.
+-    function redeem(uint256 shares,address receiver,address owner) external returns (uint256) {
++    function redeem(uint256 shares,address receiver,address owner) external nonReentrant returns (uint256) {
+         uint256 _value = convertToAssets(shares);
+ ...
+         uint256 amount,
+         bytes calldata data
+-    ) external virtual returns (bool) {
++    ) external virtual nonReentrant returns (bool) {
+         require(token == address(asset),"flash borrow token Error!");
+         uint256 fee = flashFee(token, amount);
+         onWithdraw(address(receiver),amount);
+```
+
+**Why it stops the exploit.** The attack only pays because `deposit` runs inside the
+`onFlashLoan` callback, after `onWithdraw` has pulled the 194,263.95 USDC Aave position out and
+before `onDeposit` puts it back. With the fix, `flashLoan` sets `reentrancyLock` on entry and holds
+it until it returns, so the reentrant `deposit` fails `require(!reentrancyLock)`. No shares are
+minted at the distorted rate. The revert unwinds `flashLoan`, the Trader Joe flash swap and the
+whole attack. The vault keeps all 216,610.92 USDC of `totalAssets()`, its share supply is
+unchanged, and the attacker ends with 0 USDC. Guarding `withdraw` and `redeem` as well closes the
+same window for share burns. Flash loans that only repay still work.
+
+**Provenance.** Derived. PeckShield's alert
+(https://twitter.com/PeckShieldAlert/status/1606276020276891650) and DeFiHackLabs list the incident
+as reentrancy. No Defrost post-mortem, fix commit or patched redeploy of `lendingSwitchErc20` was
+found. The patch is item 1 of the Remediation above, built from the contract's own modifier rather
+than an imported library. One correction to the sections above: during the callback
+`getTotalAssets()` is not 0. For this vault it is the Aave balance **plus** the leverage-loan ledger
+`totalAssetAmount()`, and only the Aave part is withdrawn. The denominator therefore drops from
+216,610.92 to about 22,347 USDC (216,610.92 − 194,263.95). That is why the reentrant `deposit` took
+the `what = _amount.mul(totalShares)/totaStake` branch and minted ~9.49× shares, rather than the 1:1
+`totaStake == 0` branch.
+
+**Verified with Foundry.** The patched source
+([patch/src/…/baseSuperToken.sol](patch/src/home/cranelv/work/solidity/SuperTokenV2/contracts/superToken/baseSuperToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.7.5, bytecode match),
+immutables carried over. It is then etched over the live vault at the fork block
+([patch/runtime/](patch/runtime/0xff152e21c5a511c478ed23d1b89bb9391be6de96.hex)).
+[test/Defrost_patch.sol](test/Defrost_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-Defrost_exp --match-path test/Defrost_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker keeps 173,635.816661 USDC; vault `totalAssets` 216,610.92 → 42,390.50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts (empty revert data); attacker 0 USDC and 0 shares; vault `totalAssets`, aUSDC balance and share supply unchanged (216,610.92 USDC) |
+| `test_patched_depositRedeemWithdrawStillWork` (functionality) | PASS: 10,000 USDC deposit mints 9,794,492,388 shares; redeeming half returns 4,999.999999 USDC; `withdraw` of 4,000 USDC works |
+| `test_patched_honestFlashLoanStillWorks` (functionality) | PASS: a 100,000 USDC flash loan that repays succeeds, the vault earns the 10 USDC fee, and a deposit right after works (lock released) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the `require(!reentrancyLock)` in
+`ReentrancyGuard.sol` where the reentrant `deposit` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated

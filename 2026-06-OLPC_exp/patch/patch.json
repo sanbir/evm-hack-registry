@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn only the amount that leaves the pair, without the decimalsValue multiplier",
+  "summary": "When OLPC leaves the OLPC/LABUBU pair, `_update` now burns exactly `value` (the declared 100% buy tax) instead of `value * decimalsValue`. A `skim()` then only burns the pair's excess and the pair's OLPC balance never drops below its reserve, so the reserve cannot be crushed and the `amountIn = 0` swap only buys at the fair price.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/exvulsec/status/2068308334512365924",
+    "note": "Public analyses (exvulsec; the researcher Cosine as quoted by AMBCrypto, https://ambcrypto.com/bnblabubu-exploit-drains-1-1mln-after-olpc-reserve-mismatch-details/) name the cause: the from==swapPair branch of OLPCToken._update burns `value * decimalsValue` from the pair, and the owner had set decimalsValue from 1 to 7,326,680,472,586,200,649 46 days earlier. The owner then renounced ownership; no fix, redeploy or official post-mortem was published. The code fix is ours: remove the multiplier so the buy-side burn equals the amount leaving the pair, which is what the default decimalsValue = 1 and BUY_TAX_PERCENT = 10000 (100% buy tax) describe. decimalsValue and its setter stay (storage layout and interface unchanged); the value is simply no longer used. Bounding setDecimalsValue alone would not help the deployed token, whose storage already holds the huge value."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x58815cdf9955121a6274680ab396a36fc9e00000",
+      "chainId": 56,
+      "contractName": "OLPCToken",
+      "files": [
+        "OLPCToken.sol"
+      ]
+    }
+  ],
+  "test": "test/OLPC_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1000000000000000000",
+    "label": "0.37 USDT for the attacker's own ~10 OLPC sold at the fair price: the pair keeps its 720,372 LABUBU (was 1,115,903 USDT)"
+  },
+  "fix": {
+    "contract": "0x58815cdf9955121a6274680ab396a36fc9e00000",
+    "file": "OLPCToken.sol",
+    "line": 1448,
+    "title": "Fix: skim() burns only the excess",
+    "text": "When OLPC leaves the pair, the hook now burns exactly `value`, the amount being sent, instead of `value * decimalsValue`. `decimalsValue` is still 7,326,680,472,586,200,649 in storage, but it no longer multiplies anything. `skim()` exports only the pair's excess over its reserve, so burning that excess leaves the pair holding exactly its reserve. The OLPC reserve cannot be pushed below what it was."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: seed the pair",
+      "text": "run() sends 1 OLPC to the OLPC/LABUBU pair, exactly as in the vulnerable run. After OLPC's 10% sell tax, 0.9 OLPC lands in the pair above its stored reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The decay loop starts",
+      "text": "The loop syncs the pair and sends it a dust amount of OLPC. The dust is still sized from `decimalsValue()`, which reads 7,326,680,472,586,200,649: the patch changes no storage."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "skim() pushes the excess out",
+      "text": "skim() transfers the pair's excess OLPC to the receiver. That transfer leaves the pair, so it enters OLPC's `from == swapPair` branch."
+    },
+    {
+      "contract": "0x58815cdf9955121a6274680ab396a36fc9e00000",
+      "file": "OLPCToken.sol",
+      "line": 1448,
+      "title": "Fix: only the excess is burned",
+      "text": "The hook burns `value`, the excess itself, not `value * decimalsValue`. The pair's balance falls back to its reserve instead of losing ~46.7 million OLPC. All 20 rounds go the same way, and the OLPC reserve stays at ~51.9 million."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The final 9 OLPC adds 8.1 OLPC of input",
+      "text": "After the last sync, 9 OLPC (8.1 after tax) sits above a reserve of ~51.9 million OLPC, not above 0.3755 OLPC as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The amountIn = 0 swap pays the fair price",
+      "text": "Pancake still treats the 8.1 OLPC excess as input, but against the intact reserve it is worth only 0.112 LABUBU. Routed through WBNB, that ends as 0.37 USDT, the value of the attacker's own OLPC. The pair keeps its 720,372 LABUBU."
+    }
+  ]
+}

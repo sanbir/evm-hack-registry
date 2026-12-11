@@ -1,0 +1,38 @@
+--- a/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol
++++ b/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol
+@@ -41,6 +41,7 @@
+     uint256 public reportSweptBalance;
+     uint256 public reportActiveBalance;
+     uint256 public userShares;
++    uint256 public accountedSweptBalance; // FIX: swept balance an earlier report already counted, still unclaimed
+ 
+     constructor(StakeToken token_) {
+         token = token_;
+@@ -62,20 +63,22 @@
+     }
+ 
+     function finalizeReport() external {
+-        uint256 rewards = reportSweptBalance + reportActiveBalance - PRINCIPAL;
++        uint256 newlySwept = reportSweptBalance - accountedSweptBalance; // FIX: an unclaimed earlier sweep is not new
++        uint256 rewards = newlySwept + reportActiveBalance - PRINCIPAL;
+         if (rewards > latestActiveRewards) {
+             uint256 change = rewards - latestActiveRewards;
+             uint256 gainAfterFee = change * 20 / 21;
+             uint256 bump = rewardStakeRatioSum * gainAfterFee / latestActiveBalanceAfterFee;
+-            // @> VULN: an unclaimed delayed balance is added into rewardStakeRatioSum again
++            // FIX: a delayed balance reaches rewardStakeRatioSum once, in the report that first sees it
+             rewardStakeRatioSum = rewardStakeRatioSum + bump;
+             latestActiveBalanceAfterFee += gainAfterFee;
+         }
+-        if (reportSweptBalance > 0) {
+-            uint256 sweptAfterFee = reportSweptBalance * 20 / 21;
++        if (newlySwept > 0) {
++            uint256 sweptAfterFee = newlySwept * 20 / 21;
+             latestActiveBalanceAfterFee -= sweptAfterFee;
+         }
+-        latestActiveRewards = rewards - reportSweptBalance;
++        latestActiveRewards = rewards - newlySwept;
++        accountedSweptBalance = reportSweptBalance; // FIX: counted now; claiming it would lower this
+     }
+ 
+     function previewUnstake(uint256 shares) public view returns (uint256) {

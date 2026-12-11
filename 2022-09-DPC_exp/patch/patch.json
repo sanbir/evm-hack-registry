@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Store the accrued quota instead of adding it to itself",
+  "summary": "stakeLp() and claimStakeLp() now set `oldClaimQuota = getClaimQuota()` instead of `oldClaimQuota += getClaimQuota()`. getClaimQuota() already returns the new time slice plus the banked `oldClaimQuota`, so the checkpoint banks the slice once and repeated calls no longer double the quota.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.chaincatcher.com/en/article/2079370",
+    "note": "Beosin's incident analysis (reported by ChainCatcher) names the cause: claimStakeLp() is called repeatedly and getClaimQuota() adds oldClaimQuota into ClaimQuota, so rewards keep accumulating. No fix commit or patched redeploy of DPC was found; the code fix is ours: the two checkpoint lines assign the value getClaimQuota() returns instead of adding it to the banked balance a second time."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe",
+      "chainId": 56,
+      "contractName": "DPC",
+      "files": [
+        "DPC.sol"
+      ]
+    }
+  ],
+  "test": "test/DPC_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "342292170027992697",
+    "label": "Only the honest 1.09 DPC is minted: the dump returns 0.34 WBNB, against the 2 BNB the seed spent"
+  },
+  "fix": {
+    "contract": "0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe",
+    "file": "DPC.sol",
+    "line": 1234,
+    "occurrence": 5,
+    "title": "Fix: the checkpoint stores the quota, it does not add it again",
+    "text": "On the second claimStakeLp() the time slice is 0, so getClaimQuota() returns just the banked 1.0929 DPC. The patched line stores that value in oldClaimQuota instead of adding it to oldClaimQuota, so the quota stays at 1.0929 DPC instead of doubling to 2.19. The other seven calls in the loop change nothing either."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same attack: hammer claimStakeLp() 9 times",
+      "text": "attack() runs the same loop of nine claimStakeLp(_from, 1) calls, each unstaking 1 wei of LP. The patched DPC still accepts every call."
+    },
+    {
+      "contract": "0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe",
+      "file": "DPC.sol",
+      "line": 1234,
+      "occurrence": 2,
+      "title": "Call 1 banks the 24-hour slice, as before",
+      "text": "getClaimQuota() returns 24 hours of accrual plus an empty bank: 1.0929 DPC. Storing it gives oldClaimQuota = 1.0929 DPC, the same value the original code produced on this first call."
+    },
+    {
+      "contract": "0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe",
+      "file": "DPC.sol",
+      "line": 1275,
+      "occurrence": 2,
+      "title": "Call 2: getClaimQuota() returns only the bank",
+      "text": "claimStakeLp() moved dpcLpTime to now, so the time slice is 0 and getClaimQuota() returns 0 + oldClaimQuota = 1.0929 DPC. The original code added this to oldClaimQuota and doubled it."
+    },
+    {
+      "contract": "0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe",
+      "file": "DPC.sol",
+      "line": 1234,
+      "occurrence": 5,
+      "title": "Fix: the quota is stored, not doubled",
+      "text": "oldClaimQuota = getClaimQuota() writes 1.0929 DPC back unchanged. After all nine calls the quota is still 1.0929 DPC instead of 279.77."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "claimDpcAirdrop() mints only the honest accrual",
+      "text": "The claim reads getClaimQuota() = 1.0929 DPC and mints that, one day of LP staking rewards. The attacker's airdrop allowance and the DPC reserve lose 1.09 DPC, not 279.77."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The dump returns less than the seed",
+      "text": "The attacker sells its remaining DPC (the tokens it bought in the seed plus the 1.09 DPC reward) for 0.34 WBNB. It spent 2 BNB in the seed, so the attack loses money."
+    }
+  ]
+}

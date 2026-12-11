@@ -1,0 +1,19 @@
+--- a/test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol
++++ b/test/44978-c-01-wrong-token-transfer-in-executewithdrawal-pashov-audit.sol
+@@ -73,14 +73,8 @@
+ 
+     function executeWithdrawal(address _receiver, bytes32 _hash) external {
+         if (msg.sender != strategyExecutor) revert IncorrectStrategyExecutor(msg.sender); // @beat:guard
+-        (bool success, bytes memory returndata) = _receiver.call{value: withdrawals[_receiver][_hash].amount, gas: 10000}(""); // @> VULN: sends ETH instead of the deposited USD token
+-        // FIX: usd.transfer(_receiver, withdrawals[_receiver][_hash].amount);
+-        if (!success) {
+-            if (returndata.length == 0) revert CallFailed(); // @beat:revert
+-            assembly {
+-                revert(add(32, returndata), mload(returndata))
+-            }
+-        }
++        bool success = usd.transfer(_receiver, withdrawals[_receiver][_hash].amount); // FIX: pay out the deposited USD token, not ETH
++        if (!success) revert CallFailed();
+         withdrawals[_receiver][_hash].withdrawalExecutionTime = block.timestamp;
+         emit WithdrawalCompleted(_receiver, _hash);
+     }

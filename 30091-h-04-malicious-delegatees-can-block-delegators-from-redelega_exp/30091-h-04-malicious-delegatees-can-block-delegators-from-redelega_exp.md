@@ -209,6 +209,67 @@ Per the report (adopted by the protocol, see the
 [fix commit](https://github.com/collectivexyz/revolution-protocol/commit/ef2a492e93e683f5d9d8c77cbcf3622bb936522a)):
 do not allow users to delegate to `address(0)`.
 
+## Fix
+
+**Reject delegation to the zero address.** `_delegate()` now reverts with
+`"Votes: cannot delegate to zero address"` when `delegatee == address(0)`, before
+`_moveDelegateVotes` runs. Nothing else changes: `delegates()` keeps its convenience
+behaviour (an account that never delegated still votes with its own units), and the storage
+layout, the interface and the transfer hook are untouched. This is the check Revolution shipped
+in [`VotesUpgradeable._delegate()`](https://github.com/collectivexyz/revolution-protocol/blob/ea6cf4d3fb6330dd118790e2337aa60199f0f0d1/packages/revolution/src/base/VotesUpgradeable.sol#L209-L223).
+
+```diff
+     function _delegate(address account, address delegatee) internal virtual {
+         address oldDelegate = delegates(account);
+         _delegatee[account] = delegatee;
+         emit DelegateChanged(account, oldDelegate, delegatee);
++        // Do not allow users to delegate to the zero address
++        // To prevent delegatee from draining all voting units from delegator
++        // As a result of the change in default behavior of "delegates" function
++        // Audit info: https://github.com/code-423n4/2023-12-revolutionprotocol-findings/issues/49
++        require(delegatee != address(0), "Votes: cannot delegate to zero address");
+         _moveDelegateVotes(oldDelegate, delegatee, _getVotingUnits(account));
+     }
+```
+
+**Why it stops the exploit.** The drain needs `delegate(address(0))`: only then is `to`
+skipped while `delegates(attacker)` keeps resolving `from` back to the attacker, so every repeat
+call subtracts the attacker's 1 vote again from the checkpoint that also holds the user's 2. With
+the fix the attacker's first `delegate(address(0))` reverts, the checkpoint stays at 3, and the
+whole `run()` is rolled back. Every other delegation still has `to != address(0)`, so it adds the
+votes it subtracts, and a repeated delegation to the same address is a no-op (`from == to`). Replayed
+step by step on the patched token, the attacker's calls revert, the attacker moves its own NFT
+away (checkpoint 3 → 2), and the user then redelegates to itself (user 2, attacker 0) and
+transfers an NFT normally.
+
+**Provenance.** The report recommended disallowing delegation to `address(0)`; the sponsor
+confirmed and [linked fix commit ef2a492](https://github.com/code-423n4/2023-12-revolutionprotocol-findings/issues/49#issuecomment-1885578994).
+That commit is no longer reachable in `collectivexyz/revolution-protocol` (its history now starts
+from a single squashed commit), so the commit link in the Remediation section above returns 404.
+The shipped `VotesUpgradeable._delegate()` carries the fix, and the patch copies its `require` and
+comment verbatim, without the blank lines around them. As in the shipped code, the `require` sits
+after the `DelegateChanged` event; the revert discards the event too.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega.sol](patch/src/test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega.sol);
+[test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega_patch.sol](test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker checkpoint drained to 0; the user's redelegation and NFT transfer both revert |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Votes: cannot delegate to zero address`; user 2 votes, attacker 1; replayed by hand, the user redelegates (user 2, attacker 0) and transfers an NFT |
+| `test_patched_delegateRedelegateAndTransferStillWork` (functionality) | PASS: minted votes count without self-delegation; delegate, redelegate, transfer and repeated self-delegation move votes correctly; only `delegate(address(0))` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new `require` in `_delegate()`,
+where the attacker's first `delegate(address(0))` reverts before any vote is moved.
+
 ## How to reproduce
 
 ```bash

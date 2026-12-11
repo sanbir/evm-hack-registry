@@ -381,6 +381,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Put trade() under the pool's reentrancy guard.** `trade()` gets the same `nonReentrant`
+modifier that `supply()`, `withdraw()`, `reallocate()` and `execLiquidationCall()` already carry.
+Nothing else changes: same storage layout (the guard's `_status` slot already exists), same
+interface, and `take()` stays callable by the locker. This is the reentrancy part of the fix
+Predy shipped after the incident ([predyx commit `648cd9f`](https://github.com/predyprotocol/predyx/commit/648cd9f64b8e2ff8cf518a5077aea21e46f014eb),
+"add reentrant modifier", PR #31).
+
+```diff
+     function trade(TradeParams memory tradeParams, bytes memory settlementData)
+         external
++        nonReentrant
+         returns (TradeResult memory tradeResult)
+     {
+         globalData.validate(tradeParams.pairId);
+```
+
+**Why it stops the exploit.** The drain needs one thing inside the trade callback: to `supply()`
+the tokens it just `take()`-ed, so the pool's balance looks settled while the locker holds fresh
+LP shares. `trade()` now sets the guard to `ENTERED` on the way in and keeps it for the whole
+callback, so that `supply()` call fails its own `nonReentrant` check with
+`ReentrancyGuard: reentrant call`. The revert unwinds the `take()`, the callback and the trade: no
+LP shares are minted, and PredyPool keeps its 83.910994929830029848 WETH and 219,585.737814 USDC.
+A locker that takes tokens and pays them back (the flash-accounting use `take()` exists for)
+still works.
+
+**Provenance.** Predy's commit `648cd9f` makes two changes: `nonReentrant` on `trade()` and
+`onlyOperator` on `registerPair()`, with a regression test ("test: attack using callback",
+commit `ed9bb0f`) that runs the take-then-supply cycle through an operator-registered pair. The
+patch adopts only the `nonReentrant` line. It removes the root cause; gating `registerPair()`
+alone would not, because the same cycle works through any existing pair a trader may trade on
+(the regression test does exactly that), and in this replay it would only make the attack revert
+before the settlement bug is reached. Remediation item 2 above (no `supply()`/`withdraw()` while a
+lock is active) is what the shipped fix achieves.
+
+**Verified with Foundry.** The patched source ([patch/src/src/PredyPool.sol](patch/src/src/PredyPool.sol))
+compiles with the on-chain implementation's exact settings (solc 0.8.19, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the implementation
+`0x7b8b…147c` that the PredyPool proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x7b8b944ab2f24c829504a7a6d70fce5298f2147c.hex)).
+[test/PredyFinance_patch.sol](test/PredyFinance_patch.sol) runs the PoC's attack, moved into its
+own contract, against both versions at the PoC's fork block. Its `setUp()` clears two one-byte
+placeholders that `anvil_state.json` holds at the addresses where `registerPair()` deploys the new
+pair's supply tokens; they make that deployment collide, which is also why the original
+`testExploit()` currently fails in this folder.
+
+```bash
+_shared/run_poc.sh 2024-05-PredyFinance_exp --match-path test/PredyFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker ends with 83.910994929830029848 WETH and 219,585.737814 USDC; pool WETH and USDC go to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ReentrancyGuard: reentrant call`; pool keeps 83.910994929830029848 WETH and 219,585.737814 USDC, attacker gets nothing |
+| `test_patched_supplyAndWithdrawStillWork` (functionality) | PASS: an LP supplies 10 WETH to a pair and withdraws all 10 WETH back |
+| `test_patched_tradeCallbackTakeAndRepayStillWorks` (functionality) | PASS: a trade callback takes 41.955497464915014924 WETH and repays it; the trade completes and the pool balance is unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" stops on the reentrancy check that
+the callback's `supply()` now fails, because `trade()` still holds the guard.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

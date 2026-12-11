@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the recovered effective balance to rewards in finalizeReport",
+  "summary": "`finalizeReport` now sets rewards to `rewardsBuggy + reportRecoveredEffectiveBalance`. The 0.2 ETH that operators cover for the slash is counted, so period 2's rewards are 64.2 ETH, the balance after swept rewards is 32 ETH and the 32 ETH withdrawal leaves 0 instead of underflowing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2024-07-10-cyfrin-casimir-v2.0.md",
+    "note": "Cyfrin (Casimir v2.0, 2024-07-10) recommends adding reportRecoveredEffectiveBalance to the rewards calculation. Casimir answered 'Fixed in eb31b43' (casimirlabs/casimir-contracts commit eb31b4349e69eb401615e0eca253e9ab8cc0999d) and Cyfrin verified it, but that repository is no longer public (GitHub returns 404), so the shipped diff could not be checked. The patch implements the recommendation at the rewards assignment of this PoC's model, a one-line change; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol",
+      "patched": "patch/src/test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can.sol"
+    }
+  ],
+  "test": "test/35004-incorrect-accounting-of-reportrecoveredeffectivebalance-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "finalized",
+    "label": "Reverts with finalized: the period-2 report finalizes with a 0 balance, so the run's check that it was bricked fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 34,
+    "title": "Fix: rewards include the 0.2 ETH recovery",
+    "text": "rewards is now rewardsBuggy + recovered: 64 + 0.2 = 64.2 ETH. The operator-covered part of the slash is counted as part of the period's rewards, so the later withdrawal fits."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same run: period 2 is loaded with a 0.2 ETH recovery",
+      "text": "reportRecoveredEffectiveBalance is 0.2 ETH. The starting balance is 32.1 ETH, rewards without the recovery are 64 ETH, swept rewards are 64.2 ETH and the withdrawal is 32 ETH."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 34,
+      "title": "Fix: rewards are 64.2 ETH",
+      "text": "The recovered 0.2 ETH is added to the 64 ETH, as Cyfrin's corrected column does."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 36,
+      "title": "Change is 64.1 ETH",
+      "text": "64.2 ETH minus active rewards of 0.1 ETH. The vulnerable code had 63.9 ETH here."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 39,
+      "occurrence": 2,
+      "title": "Swept rewards and the 32 ETH withdrawal leave 0",
+      "text": "32.1 + 64.1 = 96.2 ETH. Subtracting 64.2 ETH of swept rewards leaves 32 ETH, not 31.8, and the 32 ETH withdrawal leaves 0. No underflow."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 41,
+      "title": "The report is finalized",
+      "text": "latestActiveBalanceAfterFee is stored as 0 and finalized is set to true, matching the corrected column of the report."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "occurrence": 3,
+      "title": "finalizeReport returns normally",
+      "text": "The try succeeds, so the catch never runs and bricked stays false. The next check, require(bricked, \"finalized\"), reverts and the run is rolled back."
+    }
+  ]
+}

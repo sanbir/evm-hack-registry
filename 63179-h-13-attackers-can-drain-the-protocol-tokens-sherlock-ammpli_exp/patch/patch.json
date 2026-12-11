@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only pools the Uniswap V3 factory created in newMaker",
+  "summary": "newMaker() now requires `factory.getPool(token0, token1, fee) == pool` before it touches the pool, as Ammplify shipped in `PoolValidation.validate`. A self-deployed pool is not in the factory, so the call reverts with `UnrecognizedPool` before the pool guard is set, and the mint callback never pays it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/blob/main/src/Pool.sol",
+    "note": "Sherlock lists the fix as itos-finance/Ammplify PR 43 (private repo). The public release, itos-finance/AmmplifyPublic, has newMaker() call pInfo.validate(), which requires IUniswapV3Factory(factory).getPool(token0, token1, fee) == poolAddr (error UnrecognizedPool) with the factory set at deployment. The patch adds that check to the PoC's newMaker. Model adaptations: the reduction has no factory and the attacker's Exploit deploys the Maker (its constructor signature cannot change), so the patched Maker creates a minimal factory in its constructor in place of the canonical one set by initFactory, and checks a single fee tier (3000) because the reduced pool interface has no fee(); the shipped fix reads the fee from the pool, which does not change the outcome since a fake pool is never the factory's pool. The shipped validate() also checks the pool's observation cardinality (TWAP readiness), which is unrelated to this bug and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol",
+      "patched": "patch/src/test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli.sol"
+    }
+  ],
+  "test": "test/63179-h-13-attackers-can-drain-the-protocol-tokens-sherlock-ammpli_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnrecognizedPool",
+    "maxProfitWei": "0",
+    "label": "Reverts with UnrecognizedPool: the maker keeps its 1000000 token0 and 250000 token1"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 75,
+    "title": "Fix: newMaker rejects a pool the factory did not create",
+    "text": "newMaker() reads the pool's token0 and token1 and asks the factory for its pool at that pair. The factory has never seen the attacker's pool and returns address(0), so the require fails with UnrecognizedPool. This happens before mint() stores the pool guard or calls pool.mint, so the callback that paid out the balances never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The maker holds protocol fees",
+      "text": "Same setup as before: the maker contract holds 1000000 token0 and 250000 token1."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Attacker passes their own pool to newMaker",
+      "text": "newMaker is called with the malicious pool, exactly as in the vulnerable run. Its token0() and token1() still name the maker's tokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 75,
+      "title": "Fix: the factory does not know this pool",
+      "text": "factory.getPool(token0, token1, 3000) returns address(0), not the attacker's pool, so newMaker reverts with UnrecognizedPool. The revert unwinds run(): no guard is set, pool.mint is never called, and the maker keeps 1000000 token0 and 250000 token1."
+    }
+  ]
+}

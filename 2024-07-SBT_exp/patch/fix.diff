@@ -1,0 +1,84 @@
+--- a/Smart_Bank.sol
++++ b/Smart_Bank.sol
+@@ -72,19 +72,19 @@
+     string internal WebSite;
+     string internal note;
+     string internal media;
+-    string internal pay;
++    string internal pay; uint256 internal Price_Block; uint256 internal Price_Snap;
+     constructor() {He = _msgSender();
+         USDT = IERC20(0x55d398326f99059fF775485246999027B3197955);
+         SBT = IERC20(0x94441698165fB7e132e207800B3eA57E34c93a72);
+         SBT2 = IERC20(0x790389f976DD0f5C81592DB3020d136929dcf7c5);
+         Time_AirDrop_Id = block.timestamp;}
+     function Swap_SBT2_SBT(uint256 _SBT2_) external{require(Start == true, "After Start"); Swap_Token(_SBT2_);}
+-    function Swap_Token(uint256 X) private{require((X) >= 100, "More Than 100 SBT2");
++    function Swap_Token(uint256 X) private{require((X) >= 100, "More Than 100 SBT2"); SBT_Price_Snap();
+         SBT2.safeTransferFrom(_msgSender(), address(this), X * 10 **18 );
+         SBT.safeTransfer(_msgSender(),((X * 10 **18 * 10**18 )/(SBT_Price() * 2100)));
+         S3 += (X * 10 **16); Swapper_address[C_Swapper] = _msgSender(); C_Swapper++;}
+     function Buy_SBT(uint256 _SBT_) external{require(Start == true, "After Start"); Buy_Token(_SBT_);}
+-    function Buy_Token(uint256 X) private{
++    function Buy_Token(uint256 X) private{ SBT_Price_Snap();
+         USDT.safeTransferFrom(_msgSender(), address(this), (X) * SBT_Price());
+         SBT.safeTransfer(_msgSender(), X * 10 **18 ); S3 += (X * 10 **16);}
+     function Sell_SBT(uint256 _SBT_) external{require(Start == true, "After Start"); Sell_Token(_SBT_);}
+@@ -96,7 +96,7 @@
+         require(USDT_ >= 100 ," More Than 100 USDT ");
+         require(S9[_msgSender()].id == 0 , "Just 1 Time");
+         require(Lock == false, " Processing "); Lock = true ;
+-        uint256 S8 = ((((USDT_ * 10 **18 ) / SBT_Price()) * 130) / 100 );
++        uint256 S8 = ((((USDT_ * 10 **18 ) / SBT_Price_Snap()) * 130) / 100 );
+         if (T1[_msgSender()].id == 0) {require(SBT.balanceOf(_msgSender()) > S8,"Your SBT Balanace Is Not Enough");
+         SBT.safeTransferFrom( _msgSender(), address(this),(S8 * 10**18));
+         }else{require(T1[_msgSender()].R1 > S8,"Your SBT Balanace Is Not Enough");
+@@ -141,7 +141,7 @@
+         S7++; Stake memory user = Stake({
+             id: S7,
+             R1: (SBT_),
+-            R2: ((SBT_ * SBT_Price() / 10**20 )),
++            R2: ((SBT_ * SBT_Price_Snap() / 10**20 )),
+             R3: block.timestamp + 39 days,
+             R4: block.timestamp + 365 days,
+             R5: false,
+@@ -159,7 +159,7 @@
+     if ( T1[_msgSender()].R1 > SBT_ ) { Stake memory user = Stake({
+             id: T1[_msgSender()].id,
+             R1: T ,
+-            R2: ((T1[_msgSender()].R2) + (SBT_ * SBT_Price() / 10**20 ) ),
++            R2: ((T1[_msgSender()].R2) + (SBT_ * SBT_Price_Snap() / 10**20 ) ),
+             R3: T1[_msgSender()].R3,
+             R4: T1[_msgSender()].R4,
+             R5: false,
+@@ -168,7 +168,7 @@
+     else{Stake memory user = Stake({
+             id: T1[_msgSender()].id,
+             R1: T ,
+-            R2:(T * SBT_Price() / 10**20 ),
++            R2:(T * SBT_Price_Snap() / 10**20 ),
+             R3: block.timestamp + 39 days,
+             R4: block.timestamp + 365 days,
+             R5: false,
+@@ -206,12 +206,12 @@
+     function Win_1_500() external{ require(C_1_500 >= 550,"After 550"); 
+         uint256 temp; temp = random(550); USDT.safeTransfer(Lot_1_500[temp], 500 * 10**18); C_1_500 = 0; Win_500 = Lot_1_500[temp];}
+     function Swap_SMT_SBT(uint256 SMT_) external {require(Start == true, "After Start"); Swap_SMT_SBT_(SMT_);}
+-    function Swap_SMT_SBT_(uint256 X) private { require((X) >= 100, "More Than 100 SMT");
++    function Swap_SMT_SBT_(uint256 X) private { require((X) >= 100, "More Than 100 SMT"); SBT_Price_Snap();
+         SMT.safeTransferFrom(_msgSender(), address(this), X * 10**18);
+         SBT.safeTransfer(_msgSender(),((X * 10**18 * 10**18) / (SBT_Price() * 2100)));
+         S3 += (X * 10**16); Swapper_address[C_Swapper] = _msgSender(); C_Swapper++; }
+     function Swap_SPT_SBT(uint256 SPT_) external {require(Start == true, "After Start"); Swap_SPT_SBT_(SPT_);}
+-    function Swap_SPT_SBT_(uint256 X) private {require((X) >= 100, "More Than 100 SPT");
++    function Swap_SPT_SBT_(uint256 X) private {require((X) >= 100, "More Than 100 SPT"); SBT_Price_Snap();
+         SPT.safeTransferFrom(_msgSender(), address(this), X * 10**18);
+         SBT.safeTransfer(_msgSender(),((X * 10**18 * 10**18) / (SBT_Price() * 2100)));
+         S3 += (X * 10**16); Swapper_address[C_Swapper] = _msgSender(); C_Swapper++;}
+@@ -288,4 +288,6 @@
+     function _Smart_Media_Token_SMT_(address X) external {require(_msgSender() == He, "Just Operator!"); SMT = IERC20(X);}
+     function _Smart_Media_Token_SMT() external view returns (address) {return address(SMT);}
+     function _Smart_Pay_Token_SPT_(address X) external {require(_msgSender() == He, "Just Operator!"); SPT = IERC20(X);}
+-    function _Smart_Pay_Token_SPT() external view returns (address) {return address (SPT);}}
++    function _Smart_Pay_Token_SPT() external view returns (address) {return address (SPT);}
++    // The SBT price as it stood before this block's first trade: a trade cannot move the price that loans and stakes in the same block are valued at
++    function SBT_Price_Snap() private returns(uint256) {if (Price_Block != block.number) {Price_Snap = SBT_Price(); Price_Block = block.number;} return Price_Snap;}}

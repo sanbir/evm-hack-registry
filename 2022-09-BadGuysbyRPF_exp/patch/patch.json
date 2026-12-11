@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Allow exactly one NFT per whitelist mint",
+  "summary": "`WhiteListMint()` now requires `chosenAmount == 1` instead of only `chosenAmount > 0`. Together with the existing `_numberMinted(msg.sender) < 1` guard, a whitelisted wallet can mint one NFT in total, so it can no longer pass 400 and take most of the remaining supply.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://forklog.com/en/news/hackers-exploited-rug-pull-finders-vulnerability-to-mint-450-nfts-for-free",
+    "note": "Rug Pull Finder's public statement (reported by ForkLog and Cointelegraph) says the free Bad Guys mint was meant to give one NFT per wallet and that a contract flaw let two wallets take over 450 NFTs. The response was operational: RPF paid a 2.5 ETH bounty to get 330 NFTs back and redistributed them; no fixed contract was redeployed and no code fix was published. The code fix is ours: the quantity check that already exists (`chosenAmount > 0`) becomes `chosenAmount == 1`, which enforces the stated one-per-wallet rule. The interface, storage layout and the other mint paths (`mintReservedTokens`) are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+      "chainId": 1,
+      "contractName": "Bad_Guys_by_RPF",
+      "files": ["Bad_Guys_by_RPF.sol"]
+    }
+  ],
+  "test": "test/BadGuysbyRPF_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "One NFT per whitelisted wallet",
+    "label": "Reverts with \"One NFT per whitelisted wallet\": no NFT minted, totalSupply stays 758"
+  },
+  "fix": {
+    "contract": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+    "file": "Bad_Guys_by_RPF.sol",
+    "line": 1192,
+    "title": "Fix: a whitelist mint must ask for exactly one NFT",
+    "text": "The quantity check is now `chosenAmount == 1` instead of `chosenAmount > 0`. The attacker asks for 400, so the call reverts with \"One NFT per whitelisted wallet\" before the supply check, the Merkle proof or `_safeMint` run. No NFT is minted and the 463 NFTs of remaining supply stay available to the other whitelisted wallets."
+  },
+  "story": [
+    {
+      "contract": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+      "file": "Bad_Guys_by_RPF.sol",
+      "line": 1186,
+      "title": "Same attack: WhiteListMint(proof, 400)",
+      "text": "Minting has been opened (the PoC reproduces the owner's `flipPauseMinting()`), and the whitelisted attacker calls `WhiteListMint` with its valid Merkle proof and `chosenAmount = 400`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+      "file": "Bad_Guys_by_RPF.sol",
+      "line": 1189,
+      "title": "The one-call-per-wallet guard still passes",
+      "text": "The attacker has never minted, so `_numberMinted(msg.sender) < 1` holds. This guard is unchanged: it limits the number of calls per wallet."
+    },
+    {
+      "contract": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+      "file": "Bad_Guys_by_RPF.sol",
+      "line": 1190,
+      "title": "Minting is live",
+      "text": "`isPaused == false`, so the mint is open, as in the vulnerable run."
+    },
+    {
+      "contract": "0xb84cbaf116eb90fd445dd5aeadfab3e807d2cbac",
+      "file": "Bad_Guys_by_RPF.sol",
+      "line": 1192,
+      "title": "Fix: 400 is not 1, the call reverts",
+      "text": "`require(chosenAmount == 1, \"One NFT per whitelisted wallet\")` fails for 400. The whole call reverts: the attacker's balance stays 0 and `totalSupply` stays 758."
+    }
+  ]
+}

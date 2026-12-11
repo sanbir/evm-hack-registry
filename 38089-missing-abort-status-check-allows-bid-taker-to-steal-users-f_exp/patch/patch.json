@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to close a bid against an aborted offer",
+  "summary": "`closeBidTaker()` now reverts with `Pre offer aborted` when the offer's `abortOfferStatus` is `Aborted`, before the `Settled` check. An aborted ask is no longer treated as a real settlement, so the collateral-fee branch that pays the 0.001 premium out of the shared pool never runs.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.md",
+    "note": "The finding (CodeHawks Tadle, August 2024) recommends reverting in DeliveryPlace::closeBidTaker when offerInfo.abortOfferStatus is Aborted. No Tadle fix commit or patched redeploy was found (the Cyfrin/2024-08-tadle contest repo has no post-contest commits). The patch adds that check, with the recommendation's revert message, on the line that held the VULN comment, so no other line moves; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol",
+      "patched": "patch/src/test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol"
+    }
+  ],
+  "test": "test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pre offer aborted",
+    "label": "Reverts with Pre offer aborted: the taker is credited nothing and the pool keeps all 1.017 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 92,
+    "title": "Fix: closeBidTaker refuses an aborted offer",
+    "text": "closeBidTaker now reads the offer's abortOfferStatus. The maker's abort just set it to Aborted, so the call reverts with Pre offer aborted before the Settled check and before the 0.006 collateral fee is computed. The revert unwinds run(), so the taker is credited nothing and no USDC leaves the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same attack: the maker aborts the ask",
+      "text": "run() starts exactly as before. Amount 0.01, 1000 points, rate 12000; the taker bought 500 points."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The maker is refunded 0.007 (unchanged)",
+      "text": "0.012 of collateral minus the taker's 0.005 deposit. abortAskOffer then sets abortOfferStatus to Aborted and offerStatus to Settled, as before; the fix does not touch the abort."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The taker tries to close the bid",
+      "text": "Same call as in the vulnerable run. settledPoints is still 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 92,
+      "title": "Fix: the aborted offer is refused",
+      "text": "abortOfferStatus is Aborted, so closeBidTaker reverts with Pre offer aborted. The revert unwinds run(): no 0.006 credit, no withdrawal, the pool keeps its 1.017."
+    }
+  ]
+}

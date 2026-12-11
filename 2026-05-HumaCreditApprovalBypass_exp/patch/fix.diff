@@ -1,0 +1,11 @@
+--- a/contracts/BaseCreditPool.sol
++++ b/contracts/BaseCreditPool.sol
+@@ -807,6 +807,8 @@
+         bool distributeChargesForLastCycle
+     ) internal virtual returns (BS.CreditRecord memory cr) {
+         cr = _getCreditRecord(borrower);
++        // A line that is not active (never approved by the EA, or closed) has no bill to bring current
++        if (cr.state < BS.CreditState.Approved) return cr;
+         if (isFirstDrawdown) cr.dueDate = 0;
+         bool alreadyLate = cr.totalDue > 0 ? true : false;
+ 

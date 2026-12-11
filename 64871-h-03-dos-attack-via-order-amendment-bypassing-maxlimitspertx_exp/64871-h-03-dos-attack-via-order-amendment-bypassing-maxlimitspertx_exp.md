@@ -89,6 +89,65 @@ Bypasses the protocol's per-tx order-book spam protection.
 
 ---
 
+## Fix
+
+**Count an amend to a new price against maxLimitsPerTx.** `amend()` now calls
+`incrementLimitsPlaced(msg.sender)`, the check `postLimitOrder()` already runs, whenever the
+amendment moves the order to a new price. Amount-only amends stay free. No storage variable,
+signature or other function changes; the stale `VULN` comment is replaced.
+
+```diff
+     function amend(address account, uint256 orderId, uint256 newPrice, uint256 newAmount) external {
+-        // @> VULN: no call to incrementLimitsPlaced() — price/side change is free unlimited
+-        // FIX: if (order.price != newPrice) incrementLimitsPlaced(msg.sender);
++        // A price change moves the order to a new book position: it counts against maxLimitsPerTx.
+ 
+         Order storage order = orders[orderId];
+         if (!order.exists) revert OrderMissing();
+         if (order.owner != account) revert Unauthorized();
+ 
+         uint256 oldPrice = order.price;
+         if (oldPrice != newPrice) {
++            incrementLimitsPlaced(msg.sender); // FIX: a new book position is a new limit placement
+             // effectively creates a new order book position
+             if (ordersAtPrice[oldPrice] > 0) ordersAtPrice[oldPrice] -= 1;
+             order.price = newPrice;
+```
+
+**Why it stops the exploit.** The attack posts two orders, which fills the cap of 2 limits per
+transaction, then amends the first order across 50 new prices. With the fix, the first amend
+(price 100 → 200) already counts as a third placement, so `incrementLimitsPlaced` reverts with
+`LimitsPlacedExceedsMax`. `run()` does not catch it, so the transaction reverts: no amend lands
+and no new price level is touched (`distinctPricesTouched` stays 0 instead of reaching 52).
+
+**Provenance.** This is the mitigation recommended in the Code4rena report (H-03,
+[report](https://code4rena.com/reports/2025-07-gte-spot-clob-and-router)): call
+`incrementLimitsPlaced` in `_processAmend` when the side or price changes, and leave amount-only
+amends unchecked. The report carries no sponsor fix commit for this finding and none was found.
+The PoC's reduced CLOB has no order side, so the check here is on a price change only.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol](patch/src/test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol);
+[test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx_patch.sol](test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: 50 free amends after the cap, limits counter stays at 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LimitsPlacedExceedsMax`; 0 amends, 0 price levels touched |
+| `test_patched_amendToNewPriceCountsAgainstCap` | PASS: at the cap, one amend to a new price reverts and the order stays at 100 |
+| `test_patched_honestAmendsStillWork` | PASS: a price move within the cap works and uses one slot; an amount-only amend at the cap is free |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed CLOB. "Go to the fix" stops on the new `incrementLimitsPlaced` call
+in `amend()`, which reverts on the first amend.
+
+---
+
 ## Sources
 
 - AuditVault: https://github.com/Auditware/AuditVault/blob/main/findings/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.md

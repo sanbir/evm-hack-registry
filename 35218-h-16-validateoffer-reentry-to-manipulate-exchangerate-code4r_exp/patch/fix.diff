@@ -1,0 +1,11 @@
+--- a/test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol
++++ b/test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol
+@@ -67,7 +67,7 @@
+ }
+ 
+ interface IOfferValidator {
+-    function validateOffer(uint256 principalAmount) external;
++    function validateOffer(uint256 principalAmount) external view; // FIX: validators run as STATICCALL and cannot change state
+ }
+ 
+ /// Reduced Pool. totalAssets = idle cash + outstanding loan value. validateOffer is not guarded.

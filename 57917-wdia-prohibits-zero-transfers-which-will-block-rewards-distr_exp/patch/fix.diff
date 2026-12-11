@@ -1,0 +1,24 @@
+--- a/test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol
++++ b/test/57917-wdia-prohibits-zero-transfers-which-will-block-rewards-distr.sol
+@@ -32,8 +32,8 @@
+     }
+ 
+     function transferFrom(address src, address dst, uint256 wad) public returns (bool) {
+-        // @> VULN: if (wad == 0) revert ZeroTransferAmount()
+-        if (wad == 0) revert ZeroTransferAmount();
++        // FIX: a zero wad is a no-op transfer, not an error (the ZeroTransferAmount check is removed)
++
+         if (src != msg.sender) {
+             uint256 allowed = allowance[src][msg.sender];
+             require(allowed >= wad, "allow");
+@@ -122,8 +122,8 @@
+                 currentStore.principalPayoutWallet, currentStore.requestedUnstakePrincipalRewardAmount
+             );
+         }
+-        STAKING_TOKEN.transfer(currentStore.principalPayoutWallet, currentStore.requestedUnstakePrincipalAmount);
+-        STAKING_TOKEN.transfer(currentStore.beneficiary, currentStore.requestedUnstakeRewardAmount);
++        if (currentStore.requestedUnstakePrincipalAmount > 0) STAKING_TOKEN.transfer(currentStore.principalPayoutWallet, currentStore.requestedUnstakePrincipalAmount); // FIX: skip a zero amount
++        if (currentStore.requestedUnstakeRewardAmount > 0) STAKING_TOKEN.transfer(currentStore.beneficiary, currentStore.requestedUnstakeRewardAmount); // FIX: skip a zero amount
+     }
+ 
+     function rewardOwed(uint256 index) external view returns (uint256) {

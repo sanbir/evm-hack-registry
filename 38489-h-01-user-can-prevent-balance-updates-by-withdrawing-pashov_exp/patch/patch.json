@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrease creditedNodeETH by the amount finishWithdraw pays out",
+  "summary": "`finishWithdraw` now subtracts `amount` from `creditedNodeETH` right after `node.withdraw`, so the credited figure never exceeds what the node still holds. The next `startSnapshot` computes `balance - creditedNodeETH` without underflowing, and balance updates can no longer be blocked by withdrawing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol",
+    "note": "Pashov (H-01) recommends updating creditedNodeETH in finishWithdraw(); the report lists fixes review commit 0d59567 of karak-network/karak-restaking, which is not public. The code Karak later submitted to Code4rena (2024-07-karak, src/NativeVault.sol) has the shipped fix: finishWithdrawal() calls INativeNode(node.nodeAddress).withdraw(...) and then node.withdrawableCreditedNodeETH -= startedWithdrawal.assets (the field was renamed from creditedNodeETH). The patch adds the same subtraction, after the payment, to the PoC's finishWithdraw. Layout and interface are unchanged; NativeVaultFixed and the Exploit are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol",
+      "patched": "patch/src/test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol"
+    }
+  ],
+  "test": "test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "credited stuck",
+    "label": "Reverts with credited stuck: creditedNodeETH falls to 0 with the 8 ETH payment, so the stale credit the snapshot underflow needs never exists"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 82,
+    "title": "Fix: the withdrawal also reduces creditedNodeETH",
+    "text": "After node.withdraw sends the 8 ETH, finishWithdraw subtracts the same 8 ETH from creditedNodeETH, which drops to 0. The node holds 2 ETH against 0 of credit, so the next snapshot computes 2 - 0 instead of underflowing on 2 - 8."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: 8 ETH is credited on a node that holds 10 ETH",
+      "text": "run() starts as before. The extra 2 ETH is unattributed and a 4 ETH slash is queued for the next snapshot."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 73,
+      "title": "creditedNodeETH is stored as 8 ETH (unchanged)",
+      "text": "This is the figure the withdrawal has to reduce."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "finishWithdraw is called for the full 8 ETH",
+      "text": "The same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "The node pays 8 ETH (unchanged)",
+      "text": "node.withdraw transfers the 8 ETH. The node now holds 2 ETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Fix: creditedNodeETH drops from 8 to 0",
+      "text": "The paid amount is subtracted from the credit, so credit (0) is no longer above the node balance (2 ETH)."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The stuck credit never appears",
+      "text": "The run requires creditedNodeETH to still be 8 ETH. It is 0, so require reverts with credited stuck and the whole run is rolled back: no payment, no credit, and no bricked snapshot."
+    }
+  ]
+}

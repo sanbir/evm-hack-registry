@@ -85,6 +85,73 @@ flowchart TD
 
 Near-complete drainage of any accumulated ZRC20 the attacker can name as `targetZRC20`, for gas fees only. Sherlock logs showed 99/100 tokens stolen in one call.
 
+## Fix
+
+**Require msg.value to cover the amount on the native-token path.** `withdrawToNativeChain`
+now branches on `zrc20 == ETH_ADDRESS`: the native placeholder must carry
+`msg.value >= amount`, and every other token is still pulled with `transferFrom`. Nothing else
+changes (no new state, same interface). This is the fix DODO shipped
+([omni-chain-contracts commit c12660f](https://github.com/Skyewwww/omni-chain-contracts/commit/c12660f8da0bc21310127cadec5a224db4730f20),
+PR [#32](https://github.com/Skyewwww/omni-chain-contracts/pull/32)), applied to the PoC's reduced contract.
+
+```diff
+     ) external payable {
+-        if (zrc20 != ETH_ADDRESS) {
++        if (zrc20 == ETH_ADDRESS) {
++            require(msg.value >= amount, "INSUFFICIENT AMOUNT: ETH NOT ENOUGH"); // FIX: the claimed native amount must be paid
++        } else {
+             require(
+                 MockERC20(zrc20).transferFrom(msg.sender, address(this), amount),
+                 "INSUFFICIENT ALLOWANCE: TRANSFER FROM FAILED"
+             );
+         }
+-        // FIX: if (zrc20 == ETH_ADDRESS) require(msg.value >= amount, "INSUFFICIENT NATIVE TOKEN");
+-
+-        // Empty swapData path: attacker-chosen `amount` is used as-is against targetZRC20
+-        // even when zrc20 == ETH_ADDRESS and msg.value == 0 (no native was provided).
+-        uint256 outputAmount = amount; // @> VULN: amount accepted with no msg.value check when zrc20 == ETH_ADDRESS — drains real targetZRC20 from accumulated balances
++        // Empty swapData path: `amount` is used as-is against targetZRC20, but it is now
++        // backed either by msg.value (native placeholder) or by the transferFrom above.
++        uint256 outputAmount = amount;
+         _withdraw(targetZRC20, receiver, outputAmount - GAS_FEE);
+     }
+```
+
+**Why it stops the exploit.** The attack picks the `ETH_ADDRESS` placeholder only because that
+branch skipped `transferFrom` and checked nothing else, so a claimed 100e18 input cost nothing.
+With the fix the same call, sent with value 0, fails `require(msg.value >= amount)` with
+`INSUFFICIENT AMOUNT: ETH NOT ENOUGH` before `_withdraw` runs. The revert unwinds `run()`: the
+attacker's receiver gets 0 USDC.Z and the gateway keeps all 100 USDC.Z. A caller who really
+pays the native amount, or deposits a ZRC20 with `transferFrom`, goes through as before.
+
+**Provenance.** Sherlock issue #219 records the protocol's fix as PR #32 ("fix validate ETH
+value", commit `c12660f`). GitHub shows the PR as closed rather than merged, but its branch was
+merged into the `deploy` branch and the check is in `GatewayTransferNative.withdrawToNativeChain`
+on `master`. The patch copies that commit, including its revert message; the finding's own
+recommendation (and the `FIX` comment in the PoC) used the message `INSUFFICIENT NATIVE TOKEN`
+for the same check. The PoC's comments that described the missing check are updated so the
+patched source does not still call the line vulnerable.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol](patch/src/test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol);
+[test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga_patch.sol](test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stealWithZeroValue` (control, original code) | PASS: 100 USDC.Z moved to the attacker's receiver with value 0; gateway left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `INSUFFICIENT AMOUNT: ETH NOT ENOUGH`; gateway keeps 100 USDC.Z, receiver gets 0 |
+| `test_patched_nativePathRequiresFullValue` (functionality) | PASS: value `10e18 - 1` for a 10e18 claim reverts; value 10e18 is accepted, held by the gateway, and the withdrawal runs |
+| `test_patched_zrc20PathStillWorks` (functionality) | PASS: an approved 5 USDC.Z deposit is pulled and withdrawn to the receiver; the gateway's 100 USDC.Z inventory is untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gateway. "Go to the fix" stops on the `msg.value` check that now
+reverts.
+
 ## Sources
 
 - [AuditVault finding #58579](https://github.com/Auditware/AuditVault/blob/main/findings/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.md)

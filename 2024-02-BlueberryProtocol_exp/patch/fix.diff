@@ -1,0 +1,48 @@
+--- a/lib/blueberry-core/contracts/money-market/Comptroller.sol
++++ b/lib/blueberry-core/contracts/money-market/Comptroller.sol
+@@ -969,7 +969,7 @@
+             vars.exchangeRate = Exp({mantissa: vars.exchangeRateMantissa});
+ 
+             // Get the normalized price of the asset
+-            vars.oraclePriceMantissa = oracle.getUnderlyingPrice(asset);
++            vars.oraclePriceMantissa = getNormalizedUnderlyingPrice(asset);
+             require(vars.oraclePriceMantissa > 0, "price error");
+             vars.oraclePrice = Exp({mantissa: vars.oraclePriceMantissa});
+ 
+@@ -1043,10 +1043,10 @@
+         uint256 actualRepayAmount
+     ) external view returns (uint256, uint256) {
+         /* Read oracle prices for borrowed and collateral markets */
+-        uint256 priceBorrowedMantissa = oracle.getUnderlyingPrice(
++        uint256 priceBorrowedMantissa = getNormalizedUnderlyingPrice(
+             BToken(bTokenBorrowed)
+         );
+-        uint256 priceCollateralMantissa = oracle.getUnderlyingPrice(
++        uint256 priceCollateralMantissa = getNormalizedUnderlyingPrice(
+             BToken(bTokenCollateral)
+         );
+         require(
+@@ -1566,5 +1566,23 @@
+ 
+     function getBlockTimestamp() public view returns (uint256) {
+         return block.timestamp;
++    }
++
++    /**
++     * @notice Get the price of a bToken's underlying, scaled for its decimals
++     * @dev The oracle returns an 18-decimal USD price per whole token, but the
++     *  liquidity and seize math multiply it by balances in the underlying's own
++     *  decimals. Scale by 10**(18 - decimals), as PriceOracleProxyUSD does.
++     */
++    function getNormalizedUnderlyingPrice(BToken bToken)
++        internal
++        view
++        returns (uint256)
++    {
++        uint256 price = oracle.getUnderlyingPrice(bToken);
++        uint256 underlyingDecimals = EIP20Interface(
++            BErc20Storage(address(bToken)).underlying()
++        ).decimals();
++        return mul_(price, 10**(18 - underlyingDecimals));
+     }
+ }

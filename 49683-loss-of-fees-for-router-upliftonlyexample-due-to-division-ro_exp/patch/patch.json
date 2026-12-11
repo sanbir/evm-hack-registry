@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Multiply the hook fee by the take before dividing by 1e18",
+  "summary": "The admin cut in `onAfterSwap` becomes `hookFee * quantAMMFeeTake / WAD` instead of `hookFee / (WAD / quantAMMFeeTake)`. The take is no longer floored to a whole divisor first, so a 60% take pays the admin 600 of a 1000 fee and leaves 400 for the router.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/c742f09fea9980a93046148fa8805145cc507ba8",
+    "note": "QuantAMM's commit c742f09 (\"H-06 admin fee divide\", branch uplift-only-corrections) replaces `hookFee / (1e18 / quantAMMFeeTake)` with `hookFee * quantAMMFeeTake / 1e18` in UpliftOnlyExample.onAfterSwap, which is also the Codehawks report's recommendation. The same commit changes the exit-fee path in onAfterRemoveLiquidity (a 1-wei adjustment); that part is unrelated to this finding and the PoC has no such path, so only the onAfterSwap line is adopted. The PoC's own `fixedMode` branch already held the fixed formula and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol",
+      "patched": "patch/src/test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro.sol"
+    }
+  ],
+  "test": "test/49683-loss-of-fees-for-router-upliftonlyexample-due-to-division-ro_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "admin took 1000",
+    "label": "Reverts with admin took 1000: the hook splits the 1000 fee 600 to the admin and 400 to the router, so the run's check for the buggy 1000 fails and nothing is settled"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 55,
+    "title": "Fix: the admin cut multiplies before dividing",
+    "text": "adminCut is hookFee * quantAMMFeeTake / 1e18 = 1000e18 * 0.6e18 / 1e18 = 600e18. The take is applied at full precision instead of first being floored to the divisor 1e18 / 0.6e18 = 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same settlement: a 1000 token fee at a 60% take",
+      "text": "run() calls onAfterSwap exactly as before. quantAMMFeeTake is 0.6e18 and the hook holds the 1000 token hook fee."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 47,
+      "title": "hookFee is the hook's balance",
+      "text": "hookFee is read as 1000e18, unchanged from the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 55,
+      "title": "Fix: the admin cut is 60% of the fee",
+      "text": "hookFee * quantAMMFeeTake / 1e18 gives 600e18. The vulnerable formula divided by the floored 1e18 / 0.6e18 = 1 and gave the whole 1000e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 60,
+      "title": "The router fee is stored as 400",
+      "text": "ownerCut = hookFee - adminCut is 400e18, and ownerFee stores it: the 40% the report's table expects, where the vulnerable run stored 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 62,
+      "title": "The router is paid",
+      "text": "The admin is sent 600e18 and, since ownerCut is now non-zero, the router transfer runs and sends it 400e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The 100% admin take never happens",
+      "text": "run() requires adminFee to be the buggy 1000e18. It is 600e18, so the require reverts with admin took 1000 and the run is rolled back."
+    }
+  ]
+}

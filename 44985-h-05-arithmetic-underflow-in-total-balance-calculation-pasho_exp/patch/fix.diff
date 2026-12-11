@@ -1,0 +1,18 @@
+--- a/test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol
++++ b/test/44985-h-05-arithmetic-underflow-in-total-balance-calculation-pasho.sol
+@@ -48,12 +48,12 @@
+ 
+     function _updateSharePrice(uint256 _rewardsEarned) internal {
+         rewardsClaimed += _rewardsEarned;
+-        uint256 totalEthBalance = (ethDeposited - ethWithdrawn + rewardsClaimed); // @> VULN: subtraction runs before rewards are added, so 100 - 150 reverts
+-        // FIX: uint256 totalEthBalance = ethDeposited + rewardsClaimed - ethWithdrawn;
++        uint256 totalEthBalance = ethDeposited + rewardsClaimed - ethWithdrawn; // FIX: add rewards before subtracting withdrawals
++        // FIX: the total now underflows only if withdrawals exceed deposits plus rewards (a real deficit)
+         if (nETHMinted == 0) {
+             sharePrice = BASE_POINT;
+         } else {
+-            sharePrice = (nETHMinted) * BASE_POINT / (ethDeposited - ethWithdrawn + rewardsClaimed);
++            sharePrice = (nETHMinted * BASE_POINT) / totalEthBalance; // FIX: divide by the reordered total
+         }
+         totalEthBalance;
+     }

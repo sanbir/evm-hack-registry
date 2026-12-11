@@ -83,6 +83,85 @@ The attacker holds the 1,000 TAP that belonged to the victim's position. A later
 
 Only the position owner may call `claimRewards`. Checking that the caller is merely approved does not help when the approved address is `TapTokenReceiver` and the attacker is the one who asked it to claim.
 
+## Fix
+
+**Authorize the caller of the reward claim, not the recipient it names.** twTAP's
+`claimRewards(tokenId)` drops the caller-chosen `_to`: it checks that `msg.sender` owns or is
+approved for the position and pays `msg.sender`. This is the shape of the twTAP Tapioca deployed
+(verified source of twTAP on Arbitrum One, `0x492A25874513883197bfa420284BdD881f3Df7Cf`).
+`TapTokenReceiver.claimTwpTapRewards` also checks who sent the claim: only the position owner or
+an account it approved. Storage layout is unchanged; the only interface change is the removed
+`_to` parameter.
+
+```diff
+-    function claimRewards(uint256 _tokenId, address _to)
++    function claimRewards(uint256 _tokenId)
+         external
+         nonReentrant
+         whenNotPaused
+         returns (uint256[] memory amounts_)
+     {
+-        _requireClaimPermission(_to, _tokenId);
+-        // FIX: also require the caller to be the position owner. An approved receiver is not enough.
+-        amounts_ = _claimRewards(_tokenId, _to);
++        _requireClaimPermission(msg.sender, _tokenId); // FIX: the caller must own or be approved for the position
++        // FIX: no `_to` parameter. The rewards go to the authorized caller (Tapioca's shipped twTAP).
++        amounts_ = _claimRewards(_tokenId, msg.sender);
+     }
+ }
+ 
+ // TapTokenReceiver
+     function claimTwpTapRewards(uint256 tokenId, address sendTo) external returns (uint256 claimedAmount) {
+-        uint256[] memory amounts = twTap.claimRewards(tokenId, address(this));
++        // FIX: the claim message must come from the position owner or an account it approved.
++        if (msg.sender != twTap.ownerOf(tokenId) && twTap.getApproved(tokenId) != msg.sender) revert TwTAP.NotApproved(tokenId, msg.sender);
++        uint256[] memory amounts = twTap.claimRewards(tokenId);
+         claimedAmount = amounts[0];
+         if (claimedAmount != 0) reward.transfer(sendTo, claimedAmount);
+     }
+```
+
+**Why it stops the exploit.** The public permit still approves `TapTokenReceiver`, but that
+approval belongs to the receiver, not to the attacker. When the attack contract sends the claim
+message, `claimTwpTapRewards` sees a sender that is neither the owner nor approved and reverts
+with `NotApproved(1, <attack contract>)`. The whole run unwinds: the attacker gets 0 TAP, twTAP
+still holds the 1,000 TAP and position 1 still owes it to the victim. The report's direct
+front-run (calling twTAP with the receiver as `_to`) is gone too: `claimRewards` now checks the
+caller, and the attacker is not approved.
+
+**Provenance.** The warden's patch (also check `msg.sender`) does not help on the receiver path,
+where `msg.sender == _to`, as Tapioca pointed out. Tapioca's deployed twTAP instead authorizes
+`msg.sender` and pays `msg.sender`; that change is applied here. On its own it does not stop
+this PoC, whose attack goes through the approved receiver, and the deployed `TapTokenReceiver`
+does not check the claim's sender either. The receiver check is ours, following the
+recommendation of the sponsor-confirmed duplicate
+([Code4rena issue #120](https://github.com/code-423n4/2024-02-tapioca-findings/issues/120)):
+the source-chain sender must be the owner or approved. In this reduced model that sender is
+`msg.sender` of `claimTwpTapRewards`. The Remediation above (only the owner may call
+`claimRewards`) would also block the receiver when the owner uses it, so the owner's own
+cross-chain claim would fail; the patch keeps that flow working.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim.sol](patch/src/test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim.sol);
+[test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim_patch.sol](test/32314-h-03-absence-of-restrictions-on-the-sender-of-the-twtapclaim_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attacker_takes_victim_twtap_rewards` (control, original code) | PASS: attacker holds 1,000 TAP, the victim's later claim returns 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotApproved(1, exploit)`; attacker 0 TAP, twTAP still holds 1,000 TAP, position still owes 1,000 |
+| `test_patched_directFrontRunBlocked` (the report's front-run) | PASS: after the public permit, a direct `claimRewards(1)` by the attacker reverts; nothing lands in the receiver |
+| `test_patched_ownerClaimThroughReceiverPays` (functionality) | PASS: the owner approves the receiver and sends the claim; 1,000 TAP reaches the owner |
+| `test_patched_ownerDirectClaimPays` (functionality) | PASS: the owner claims on twTAP directly and receives 1,000 TAP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contracts. "Go to the fix" stops on the receiver's sender check,
+which reverts the attacker's claim message.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow currency changes only before presale starts",
+  "summary": "updateCurrency() now requires `block.timestamp < presaleStart` instead of only checking that the raise is Scheduled. The scheduled gap between presale end and public-sale start no longer counts, so a raise whose presale already minted its goal cannot be repointed at WETH, and withdraw can never pay its balance out of another project's deposit.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.md",
+    "note": "OtterSec recommended changing the update condition to `block.timestamp < raise.presaleStart`; the finding says Entertainmint fixed it by checking the block timestamp in commit 35c8d1f, but that repository is not public, so the patch implements the recommendation as written. Only the vulnerable updateCurrency() changes; the PoC's own updateCurrencyFixed() control and every other line stay as they were."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol",
+      "patched": "patch/src/test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol"
+    }
+  ],
+  "test": "test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "presale started",
+    "label": "Reverts with \"presale started\": the currency stays the presale token and the other project's 10 WETH stays in the contract"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 82,
+    "title": "Fix: the currency switch reverts once presale has started",
+    "text": "updateCurrency() now checks `block.timestamp < presaleStart`. Presale has already started and ended here, so the check fails with \"presale started\" even though the raise is Scheduled again. The currency stays the worthless presale token, the raise is never closed and withdraw never runs: the other project's 10 WETH stays in the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same attack: the raise is in the scheduled gap",
+      "text": "run() starts exactly as before. Presale start and end are past and the public sale has not started, so scheduled() is still true."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Presale already minted the 10 token goal",
+      "text": "The raise's balance is 10 units of the worthless presale token."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Another project's 10 WETH sits in the contract",
+      "text": "The raise's currency is still the presale token."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The creator tries to set the currency to WETH",
+      "text": "Same call as in the vulnerable run. The owner check passes: the exploit owns this raise."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 82,
+      "title": "Fix: presale has started, the update reverts",
+      "text": "block.timestamp is not before presaleStart, so the require fails with \"presale started\". The revert rolls back run(): no currency switch, no close, no withdraw, and the book keeps all 10 WETH."
+    }
+  ]
+}

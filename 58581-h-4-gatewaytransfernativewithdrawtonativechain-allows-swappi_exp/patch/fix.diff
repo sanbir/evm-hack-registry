@@ -1,0 +1,26 @@
+--- a/test/58581-h-4-gatewaytransfernativewithdrawtonativechain-allows-swappi.sol
++++ b/test/58581-h-4-gatewaytransfernativewithdrawtonativechain-allows-swappi.sol
+@@ -97,8 +97,8 @@
+     ) external {
+         require(MockERC20(zrc20).transferFrom(msg.sender, address(this), amount), "in");
+ 
+-        // FIX: require(fromToken == zrc20, "fromToken mismatch");
+-        // FIX: require(fromTokenAmount <= amount, "amount");
++        require(zrc20 == fromToken, "INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH"); // FIX: swap only the deposited token
++        require(amount == fromTokenAmount, "INVALID_TOKEN_AMOUNT: AMOUNT_NOT_MATCH"); // FIX: swap exactly the deposit
+         uint256 outputAmount = _doMixSwap(fromToken, toToken, amount, fromTokenAmount);
+         _withdraw(toToken, receiver, outputAmount);
+     }
+@@ -107,9 +107,9 @@
+         internal
+         returns (uint256 outputAmount)
+     {
+-        // Approves the user-chosen fromToken using the deposited `amount` as allowance —
+-        // spends the gateway's own balance of fromToken when it differs from zrc20.
+-        MockERC20(fromToken).approve(dodoApprove, amount); // @> VULN: approves params.fromToken (message-controlled) with deposited amount — no check that fromToken == zrc20, drains gateway inventory of a different ZRC20
++        // withdrawToNativeChain now guarantees fromToken == zrc20 and fromTokenAmount == amount,
++        // so this approval only ever covers the tokens the caller just deposited.
++        MockERC20(fromToken).approve(dodoApprove, amount);
+         return dodoRouteProxy.mixSwap(fromToken, toToken, fromTokenAmount);
+     }
+ 

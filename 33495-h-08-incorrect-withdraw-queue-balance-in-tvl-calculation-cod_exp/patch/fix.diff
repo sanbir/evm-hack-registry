@@ -1,0 +1,11 @@
+--- a/test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol
++++ b/test/33495-h-08-incorrect-withdraw-queue-balance-in-tvl-calculation-cod.sol
+@@ -95,7 +95,7 @@
+                 // record token value of withdraw queue
+                 if (!recorded) {
+                     // FIX: use collateralTokens[j] for the oracle token identity
+-                    totalTvl += renzoOracle.lookupTokenValue(address(collateralTokens[i]), collateralTokens[j].balanceOf(withdrawQueue)); // @> VULN: index i not j
++                    totalTvl += renzoOracle.lookupTokenValue(address(collateralTokens[j]), collateralTokens[j].balanceOf(withdrawQueue)); // FIX: index j for both price and balance
+                 }
+ 
+                 unchecked {

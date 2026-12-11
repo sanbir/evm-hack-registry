@@ -1,0 +1,14 @@
+--- a/contracts/RollupProcessor.sol
++++ b/contracts/RollupProcessor.sol
+@@ -508,8 +508,9 @@
+             bytes32 newRootRoot
+         ) = decodeProof(proofData, numberOfAssets);
+ 
+-        // Escape hatch denominated by a rollup size of 0, which means inserting 2 new entries.
+-        nums[3] = nums[1] == 0 ? 1 : nums[1];
++        // Rollup size 0 selects the standalone escape hatch circuit (EscapeHatchVk), which is unsound. Reject it.
++        require(nums[1] != 0, 'Rollup Processor: ESCAPE_HATCH_CIRCUIT_DISABLED');
++        nums[3] = nums[1];
+ 
+         // Ensure we are inserting at the next subtree boundary.
+         uint256 toInsert = nums[3].mul(2);

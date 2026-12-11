@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the OP rewards in alUSD, not in USD, before applying slippage",
+  "summary": "`getExpectedExchange` now divides the OP/USD value by the alUSD/USD price (`opToUsd / alUsdToUsd`) instead of by `1e8`, so the expected exchange is the OP amount's value in alUSD. 1000 OP is quoted as 2500 alUSD, the 1% floor is the real 2475, and a fill at 1980 is no longer accepted as the floor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/alchemix-finance/v2-foundry/commit/f0e7530cde2c006fd13c7c34b695113679a9655b",
+    "note": "Sherlock 2024-04-alchemix H-1 recommends calculating with the correct prices; Alchemix fixed it in v2-foundry commit f0e7530, which replaces the Chainlink OP/USD quote in OptimismRewardCollector.getExpectedExchange with a direct OP-to-alUSD rate from the Velodrome price oracle (OP -> USDC -> alUSD connectors). The PoC's collector has no Velodrome oracle, only the OP/USD and alUSD/USD prices it already stores, so the patch computes the same OP-to-alUSD rate as opToUsd / alUsdToUsd. One line changes; layout and interface are unchanged. The same commit's other changes (alETH branch, harvester-only distributeRewards, timestamp-based reward timing) are outside this PoC."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32243-h-1-the-calculated-value-for-slippage-protection-in-the-prot.sol",
+      "patched": "patch/src/test/32243-h-1-the-calculated-value-for-slippage-protection-in-the-prot.sol"
+    }
+  ],
+  "test": "test/32243-h-1-the-calculated-value-for-slippage-protection-in-the-prot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected",
+    "label": "Reverts with expected: the collector quotes 2500 alUSD and a 2475 floor, the swap fills 2475, and the searcher keeps 0 alUSD instead of 495"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 45,
+    "title": "Fix: the expected exchange is priced in alUSD",
+    "text": "expectedExchange = totalToSwap * opToUsd / alUsdToUsd = 1000 * 2e8 / 0.8e8 = 2500 alUSD. The old line divided by 1e8, treating alUSD as $1, and quoted 2000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Same run: fund the router with 2500 alUSD",
+      "text": "run() starts as before. 2500 alUSD is the fair output for 1000 OP at $2 with alUSD at $0.80."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Ask for the slippage minimum",
+      "text": "minimumOut asks getExpectedExchange for the quote and multiplies it by 9900/10000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Fix: the quote is in alUSD",
+      "text": "expectedExchange = 1000 * 2e8 / 0.8e8 = 2500 alUSD, not the 2000 the USD quote gave."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The floor is the real 2475",
+      "text": "2500 * 9900 / 10000 = 2475, the same floor fairOut computes."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "The swap fills 2475",
+      "text": "The router fills the minimum it is given. The collector receives 2475 alUSD instead of 1980."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Nothing left for the searcher",
+      "text": "shortfall = 2475 - 2475 = 0, so the second swap pays the searcher 0 alUSD instead of 495."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The buggy quote never appears",
+      "text": "The run requires the 2000 USD-based quote. It got 2500, so require(... == 2_000 ether, \"expected\") reverts and the whole run is rolled back."
+    }
+  ]
+}

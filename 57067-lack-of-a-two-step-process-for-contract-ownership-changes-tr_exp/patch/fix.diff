@@ -1,0 +1,21 @@
+--- a/test/57067-lack-of-a-two-step-process-for-contract-ownership-changes-tr.sol
++++ b/test/57067-lack-of-a-two-step-process-for-contract-ownership-changes-tr.sol
+@@ -47,13 +47,13 @@
+     }
+ 
+     function transferOwnership(address newOwner) external virtual onlyOwner {
+-        this.commitOwner(newOwner);
++        pendingOwner = newOwner; // FIX: step 1 only nominates. owner is unchanged until the nominee accepts.
+     }
+ 
+-    function commitOwner(address newOwner) external {
+-        require(msg.sender == address(this), "vault");
+-        // @> VULN: one step. The new address is owner immediately, so the transfer cannot be reversed.
+-        owner = newOwner;
++    function acceptOwnership() external {
++        require(msg.sender == pendingOwner, "not pending"); // FIX: step 2, only the nominee can take ownership
++        delete pendingOwner;
++        owner = msg.sender;
+     }
+ 
+     function sweep() external onlyOwner {

@@ -1,0 +1,49 @@
+--- a/test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol
++++ b/test/58616-h-08-exchange-rate-calculation-is-incorrect-pashov-audit-gro.sol
+@@ -35,6 +35,21 @@
+     function reportReward(uint256 amount) external {
+         totalRewards += amount;
+     }
++
++    // FIX: global stake/claim ledger shared by every StakingManager (Kinetiq's
++    // StakingAccountant.recordStake/recordClaim). Unrestricted here like
++    // reportReward and kHYPE.mint in this reduction; Kinetiq gates it with
++    // onlyAuthorizedManager.
++    uint256 public totalStaked;
++    uint256 public totalClaimed;
++
++    function recordStake(uint256 amount) external {
++        totalStaked += amount;
++    }
++
++    function recordClaim(uint256 amount) external {
++        totalClaimed += amount;
++    }
+ }
+ 
+ contract StakingManager {
+@@ -56,7 +71,7 @@
+         require(kHYPESupply > 0, "No kHYPE supply");
+ 
+         // Calculate total HYPE: totalStaked + totalRewards - totalClaimed - totalSlashing
+-        uint256 totalHYPE = totalStaked + totalRewards - totalClaimed - totalSlashing; // @> VULN: LOCAL totalStaked/totalClaimed mixed with GLOBAL rewards/slashing and GLOBAL kHYPE supply
++        uint256 totalHYPE = validatorManager.totalStaked() + totalRewards - validatorManager.totalClaimed() - totalSlashing; // FIX: GLOBAL stake/claim totals, matching GLOBAL rewards/slashing and GLOBAL kHYPE supply
+         // FIX: read global stake/claim totals from ValidatorManager
+ 
+         // Return ratio = totalHYPE / kHYPE.totalSupply (scaled by 1e18)
+@@ -70,6 +85,7 @@
+     function stake() external payable {
+         require(msg.value > 0, "zero");
+         totalStaked += msg.value;
++        validatorManager.recordStake(msg.value); // FIX: report the stake to the global ledger
+         kHYPE.mint(msg.sender, msg.value);
+     }
+ 
+@@ -78,6 +94,7 @@
+         uint256 hypeOut = kHYPEToHYPE(kAmount);
+         kHYPE.burn(msg.sender, kAmount);
+         totalClaimed += hypeOut;
++        validatorManager.recordClaim(hypeOut); // FIX: report the claim to the global ledger
+         (bool ok,) = msg.sender.call{value: hypeOut}("");
+         require(ok, "pay");
+     }

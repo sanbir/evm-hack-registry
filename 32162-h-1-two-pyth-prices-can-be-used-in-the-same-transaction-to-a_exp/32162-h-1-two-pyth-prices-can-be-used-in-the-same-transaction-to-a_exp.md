@@ -73,6 +73,68 @@ The attacker deposits 100 and withdraws 150. Existing LPs lose the 50. Using one
 
 Do not let one transaction store two prices for an LP deposit and a withdrawal. Require deposits and withdrawals to be made by a trusted relayer, which is the fix the report recommends.
 
+## Fix
+
+**Keep one Pyth price per block in the maker.** `updatePrice` records the block of the stored
+price in a new `priceBlock` variable and returns early when a price was already stored in this
+block. That is the only change: `priceBlock` is appended after the last state variable, and the
+freshness checks, the deposit and withdraw math and the existing functions are as before (the new
+variable only adds a `priceBlock()` getter).
+
+```diff
+     Asset public token;
++    uint256 public priceBlock; // FIX: block number of the stored price (appended, layout unchanged)
+```
+
+```diff
+     function updatePrice(uint256 newPrice, uint256 publishTime) external {
+         require(block.timestamp >= publishTime, "future");
+         require(block.timestamp - publishTime <= MAX_AGE, "stale");
++        if (priceBlock == block.number) return; // FIX: the first price stored in a block holds for the whole block
++        priceBlock = block.number;
+         price = newPrice;
+     }
+```
+
+**Why it stops the exploit.** The attack needs two prices in one transaction: deposit 100 at
+price 100 (1 share), then withdraw at price 200. With the fix the price-100 update sets
+`priceBlock`, and the price-200 update in the same transaction is ignored. The share is redeemed
+at price 100: vault value 200, one share of two, 100 out for the 100 deposited. `run()` requires
+the 150 payout, so it reverts with `out` and the whole run is rolled back; the maker keeps its
+200 reserve.
+
+**Provenance.** Derived. The report recommends that only trusted relayers make LP deposits and
+withdrawals. Perpetual shipped no code fix: the
+[Sherlock issue](https://github.com/sherlock-audit/2024-02-perpetual-judging/issues/123) is
+labelled Won't Fix, the linked PR #4 is unrelated, and the sponsor plans to address it before
+moving from allowlisted to permissionless LPs (`OracleMaker.deposit`/`withdraw` already carry an
+optional `onlyWhitelistLp` check through the address manager). A relayer or allowlist cannot be
+modelled here, because the PoC's `Exploit` deploys the maker and would be its admin. The patch
+removes the mechanism the finding names instead: a second price in the same block, and so in the
+same transaction, is ignored, much as the Pyth contract skips an update that is not newer than
+the stored one. Ignoring rather than reverting keeps other users' transactions in the block
+working. The patch does not stop an LP from depositing and withdrawing in different blocks at
+different fresh prices; closing that needs the trusted-relayer restriction the report recommends.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol](patch/src/test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol);
+[test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a_patch.sol](test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_two_prices_pay_150_on_a_100_deposit` (control, original code) | PASS: 1 share minted, 150 withdrawn, extra 50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `out`; replaying the steps mints 1 share and withdraws 100, maker reserve stays 200 |
+| `test_patched_depositWithdrawAndNextBlockUpdate` (functionality) | PASS: deposit 100 at price 200 mints 0.5 share and withdraws 100; the next block accepts a new price; `future`/`stale` checks unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed maker. "Go to the fix" stops on the second `updatePrice`, where the
+price-200 update is ignored.
+
 ## How to reproduce
 
 ```bash

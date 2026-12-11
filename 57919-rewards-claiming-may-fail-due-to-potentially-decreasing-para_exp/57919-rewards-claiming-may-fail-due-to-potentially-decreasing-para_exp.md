@@ -95,6 +95,82 @@ The staker cannot withdraw the remaining **5,000 WDIA**. The same assert blocks 
 
 Do not assert the new accrual against the previously stored reward. Pay `getRewardForStakingStore` minus what was already paid, and clear or replace the stored reward when the principal changes.
 
+## Fix
+
+**Pay the reward straight from the formula instead of asserting it against the stored reward.**
+`updateReward` and its `assert(reward >= currentStore.reward)` are removed. `unstakePrincipal`
+pays `getRewardForStakingStore`, computed before the principal is reduced; `stakingStartTime` is
+reset on every payout, so the formula already counts only the days since the last one. The
+struct, the storage layout and the other functions are unchanged; `reward` now only records the
+last payout and is never compared again.
+
+```diff
+-    function updateReward(uint256 stakingStoreIndex) public {
+-        StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+-        uint256 reward = getRewardForStakingStore(stakingStoreIndex);
+-        // @> VULN: a smaller principal makes this reward fall below currentStore.reward
+-        assert(reward >= currentStore.reward);
+-        currentStore.reward = reward;
+-    }
+-
+-    /// Partial principal unstake. Pays `amount` and the stored reward, then leaves `reward` in place.
++    /// Partial principal unstake. Pays `amount` and the reward accrued since the last payout.
+     function unstakePrincipal(uint256 stakingStoreIndex, uint256 amount) external virtual {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+-        updateReward(stakingStoreIndex);
++        // FIX: no updateReward, no assert against the stored reward. The formula already counts
++        // only the days since the last payout (stakingStartTime is reset below), so pay it as is,
++        // on the principal that earned it.
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex);
++        currentStore.reward = rewardToSend; // record of the last payout; never compared again
+         currentStore.principal = currentStore.principal - amount;
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
+         currentStore.paidOutReward += rewardToSend;
+         currentStore.stakingStartTime = uint64(block.timestamp);
+         currentStore.unstakingRequestTime = 0;
+```
+
+**Why it stops the exploit.** The lock came from the second `unstakePrincipal` comparing a fresh
+reward of 0 (5,000 principal, no full day since the reset) with the 1,000 stored by the first
+call. With the fix the first call pays the same 5,000 plus the 1,000 reward, and the second call
+pays the formula's 0 with the remaining 5,000 instead of reverting. The staking contract is left
+with 0 WDIA and the user has all 11,000. The PoC's `run()` requires the second unstake to have
+reverted, so on the patched code it reverts with `second unstake reverts` and is rolled back.
+Without the assert, a lower `rewardRatePerDay` (the report's other trigger) cannot block a claim
+either.
+
+**Provenance.** MixBytes recommended removing the `reward`/`paidOutReward` accounting and the
+assert and paying from `getRewardForStakingStore`. DIA answered that the issue was fixed together
+with Critical-1; the commit it gives for that one,
+[d151d961](https://github.com/diadata-org/lumina-staking/commit/d151d961f34392c32817dff9f29b570a03b6116b),
+deletes `updateReward` and the assert and sets `rewardToSend` from `getRewardForStakingStore`.
+That commit still subtracts the cumulative `paidOutReward` and reads the reward after the
+principal decrease; with `stakingStartTime` reset on each payout, that subtraction underflows
+whenever the reward accrued since the reset is below the total already paid. The patch therefore pays the formula value as the auditors recommended, computed
+before the decrease, and keeps `paidOutReward` as an accumulator. DIA later replaced the payout
+logic with a global reward accumulator (re-audit commit
+[dfd0bb6d](https://github.com/diadata-org/lumina-staking/commit/dfd0bb6dc60735ed6983ee2aa4b10c7fac875ff6));
+that redesign is not ported here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol](patch/src/test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol);
+[test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para_patch.sol](test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_unstake_reverts_and_locks_half` (control, original code) | PASS: second unstake reverts, 5,000 WDIA locked, user got 6,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `second unstake reverts`; the same calls replayed pay 6,000 then 5,000, staking holds 0, user has 11,000 |
+| `test_patched_rewardsAccrueAfterPartialUnstake` (functionality) | PASS: 1,000 for the first 10 days, 250 for 5 more days on 5,000, 10 for 1 day on 1,000; all principal returned |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed staking contract. "Go to the fix" stops on the second unstake's
+reward line, which now pays 0 instead of asserting.
+
 ## Sources
 
 - [AuditVault finding 57919](https://github.com/Auditware/AuditVault/blob/main/findings/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.md)

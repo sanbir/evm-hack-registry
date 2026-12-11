@@ -79,6 +79,73 @@ flowchart TD
 
 Commit the dirty EVM state to the Cosmos bank before the staking precompile reads or spends a balance, which is the mitigation described on issue 329.
 
+## Fix
+
+**Commit the dirty EVM balance before the staking precompile spends the Cosmos one.** `stake()`
+now starts with `commit(msg.sender)`, so the Cosmos ledger sees any transfer made earlier in the
+same transaction, and it debits `evmBalance` together with `cosmosBalance`. `commit` becomes
+`public` so `stake()` can call it; its selector and behaviour are unchanged. No state variable is
+added, removed or reordered.
+
+```diff
+     function stake(uint256 amount) external {
+-        // @> VULN: stake spends the Cosmos balance without committing the dirty EVM transfer first
++        commit(msg.sender); // FIX: commit the dirty EVM state before the Cosmos side reads it
+         cosmosBalance[msg.sender] -= amount;
++        evmBalance[msg.sender] -= amount; // FIX: mirror the spend in the EVM view (the precompile's SubBalance)
+         delegated[msg.sender] += amount;
+         share.mint(msg.sender, amount);
+     }
+ 
+-    function commit(address who) external {
++    function commit(address who) public {
+         cosmosBalance[who] = evmBalance[who];
+         cosmosBalance[DEAD] = evmBalance[DEAD];
+     }
+```
+
+**Why it stops the exploit.** The attack needs `stake(100)` to spend a Cosmos balance of 100 after
+the EVM transfer to `0xdead` has already spent it. With the fix, `stake()` commits first: the
+contract's Cosmos balance becomes 0 and `0xdead`'s becomes 100. The subtraction of 100 then
+underflows (Panic 0x11) and the whole `run()` reverts, so nothing is delegated, no shares are
+minted, and the 100 ZETA is not counted twice. The EVM debit closes the other half of the split: an
+honest stake followed by the end-of-transaction commit no longer writes the staked coins back to
+the Cosmos balance.
+
+**Provenance.** The fix follows the mitigation on
+[Sherlock issue 329](https://github.com/sherlock-audit/2025-04-zetachain-cross-chain-judging/issues/329):
+commit the EVM state before the Cosmos SDK precompile code runs, as Evmos does with
+`stateDB.CommitWithCacheCtx()` in
+[precompiles/common/precompile.go](https://github.com/evmos/evmos/blob/0402a01c9036b40a7f47dc2fc5fb4cfae019f5f1/precompiles/common/precompile.go#L95-L99).
+ZetaChain acknowledged the issue and did not fix it in that round. In August 2025 it replaced
+Ethermint with the Cosmos EVM module ([zeta-chain/node PR 3991](https://github.com/zeta-chain/node/pull/3991)),
+which also removed its own stateful-precompile tests and bindings. No targeted fix commit for this
+issue was found. In this model, "commit the EVM state" is `commit(msg.sender)`. The added EVM
+debit is the model's version of the `stateDB.SubBalance` call the real precompile already makes
+for contract callers. The model's `stake()` left that call out, and without it the patched
+contract would still create coins on an honest stake.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol](patch/src/test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp.sol);
+[test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp_patch.sol](test/58632-h-2-dirty-evm-state-changes-are-not-committed-before-precomp_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_spends_100_zeta` (control, original code) | PASS: 100 at `0xdead` plus 100 staked, 200 from 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with Panic 0x11; 0 delegated, 0 shares, nothing at `0xdead` |
+| `test_patched_stakeAfterFullTransferReverts` (functionality) | PASS: after transferring all 100 to `0xdead`, staking even 1 wei reverts |
+| `test_patched_stakeAfterPartialTransferConservesZeta` (functionality) | PASS: transfer 30, stake 70, commit: 70 delegated, 30 at `0xdead`, 0 liquid, total 100 |
+| `test_patched_honestStakeKeepsLedgersInStep` (functionality) | PASS: stake 40 of 100: 60 liquid on both ledgers before and after the commit, 40 delegated |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bank. "Go to the fix" stops on the `commit(msg.sender)` call that
+now runs before the Cosmos balance is spent.
+
 ## How to reproduce
 
 ```bash

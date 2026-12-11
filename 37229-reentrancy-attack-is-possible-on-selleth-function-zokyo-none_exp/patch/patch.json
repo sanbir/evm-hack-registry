@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make SellETH nonReentrant and clear shares before paying the risk manager",
+  "summary": "`SellETH` gets a `nonReentrant` lock and now writes `shares[msg.sender] = 0` and `sold` before `weth.transfer` to the risk manager. A risk manager that calls `SellETH` again from its `onETH` hook hits the lock, and even without the lock it would see 0 shares, so it can never be paid twice for one share.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-12-TRZN%20Finance.md",
+    "note": "Zokyo recommends both changes: mark SellETH with OpenZeppelin's nonReentrant and move the Ether transfer to the end of the function. The report marks the issue Resolved but links no fix commit, and no public TRZN source was found. The real VaultETH_V2 already inherits OpenZeppelin ReentrancyGuard; this synthetic VaultETH does not, so the patch adds an equivalent nonReentrant modifier (same revert string as OpenZeppelin 4.x) backed by a new state variable appended after the last one. Storage order and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol",
+      "patched": "patch/src/test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none.sol"
+    }
+  ],
+  "test": "test/37229-reentrancy-attack-is-possible-on-selleth-function-zokyo-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with ReentrancyGuard: reentrant call: the risk manager gets 0 WETH, the vault keeps its 2 WETH and the victim's share"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 42,
+    "occurrence": 2,
+    "title": "Fix: the reentered SellETH hits the lock",
+    "text": "The outer SellETH took the lock on entry (locked = 1). When onETH calls SellETH again, the modifier sees locked == 1 and reverts with ReentrancyGuard: reentrant call. The revert unwinds the WETH transfer and the outer sale, so the risk manager gets nothing and the vault keeps 2 WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Same attack: sell 1 share",
+      "text": "run() starts as before. The caller has 1 share, the victim has 1 share and the vault holds 2 WETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 42,
+      "title": "The lock is free and is taken",
+      "text": "This is the first SellETH call, so locked is 0. The modifier sets it to 1 for the rest of the sale."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Shares are cleared first",
+      "text": "The share check passes. shares[caller] is set to 0 on the line above and sold is updated here, before any WETH moves."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Only now is WETH sent",
+      "text": "weth.transfer pays the risk manager 1 WETH and calls its onETH hook, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The hook reenters SellETH",
+      "text": "onETH calls SellETH again, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 42,
+      "occurrence": 2,
+      "title": "Fix: the reentered call reverts",
+      "text": "locked is still 1, so the call reverts with ReentrancyGuard: reentrant call. The revert rolls back the transfer and the outer sale: the risk manager holds 0 WETH, the vault 2 WETH, and both shares are still 1."
+    }
+  ]
+}

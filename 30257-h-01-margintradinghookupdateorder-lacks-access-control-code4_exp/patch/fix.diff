@@ -1,0 +1,21 @@
+--- a/test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol
++++ b/test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol
+@@ -82,12 +82,12 @@
+         require(order.status == 1, "INVALID_INPUT"); // OrderStatus.Active
+         uint256 initPosId = initPosIds[msg.sender][_posId];
+         require(initPosId != 0, "POSITION_NOT_FOUND");
+-        // @> VULN: missing check that `order.initPosId == initPosId` — i.e. that
+-        // the CALLER's own position (resolved from their own `_posId`) is the
+-        // position that actually created/owns `_orderId`. `cancelOrder` below
+-        // performs exactly this check; `updateOrder` never does, so ANY caller
+-        // who owns ANY position can rewrite ANY other user's active order.
+-        // FIX (per finding, mirroring cancelOrder): require(order.initPosId == initPosId, "INVALID_INPUT");
++        // FIX: the order must belong to the caller's own position, the same check
++        // cancelOrder performs (finding #30257's recommended mitigation). Owning SOME
++        // position is no longer enough to rewrite ANOTHER user's active order.
++        // (INIT's published hook replaced updateOrder with cancelAndCreateNewOrder,
++        // which runs this same check through cancelOrder.)
++        require(order.initPosId == initPosId, "INVALID_INPUT");
+         order.triggerPrice_e36 = _triggerPrice_e36;
+         order.limitPrice_e36 = _limitPrice_e36;
+         order.collAmt = _collAmt;

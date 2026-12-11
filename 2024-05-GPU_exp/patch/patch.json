@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Read the recipient's balance after the sender's debit is written",
+  "summary": "The base `_transfer` now writes `_balances[sender] = senderAmount - amount` first and only then reads `_balances[recipient]` for the credit. On a self-transfer the credit starts from the debited balance, so the balance is unchanged instead of growing by `amount`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/PeckShieldAlert/status/1788153869987611113",
+    "note": "PeckShield's alert (and the DeFiHackLabs entry, \"GPU - self transfer\") names the cause: a self-transfer inflates the balance. No fix commit or patched redeploy of GPU was found; the code fix is ours. It removes the stale cached recipient balance in the inherited base _transfer (remediation item 1 of the write-up), the root cause, rather than only adding a sender != recipient check to the transfer() path. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf51cbf9f8e089ca48e454eb79731037a405972ce",
+      "chainId": 56,
+      "contractName": "GPU",
+      "files": [
+        "GPU.sol"
+      ]
+    }
+  ],
+  "test": "test/GPU_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: self-transfers no longer mint GPU, the dump cannot be paid for, the pool keeps its 32,666 BUSD"
+  },
+  "fix": {
+    "contract": "0xf51cbf9f8e089ca48e454eb79731037a405972ce",
+    "file": "GPU.sol",
+    "line": 491,
+    "occurrence": 7,
+    "title": "Fix: the credit is computed from the balance after the debit",
+    "text": "On the first self-transfer, _balances[sender] has just been written as balance - amount. The recipient's balance is read only now, so on a self-transfer it is that debited value, and the credit on the next line brings the slot back to the original balance. The attacker's ~12,240 GPU stay ~12,240 GPU instead of doubling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: flash-swap 22,600 BUSD",
+      "text": "run() approves the router and flash-swaps 22,600 BUSD out of the BUSD/WBNB pair, exactly as in the vulnerable run. The pair calls back into pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Buy GPU with the borrowed BUSD",
+      "text": "The 22,600 BUSD buy ~12,240 GPU from the GPU/BUSD pool after GPU's buy tax. Buying is unaffected by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The self-transfer loop starts",
+      "text": "The loop calls gpuToken.transfer(address(this), balance) 87 times, as before. GPU's override trims the amount to 99.99% of the balance and forwards it to the base _transfer with sender == recipient."
+    },
+    {
+      "contract": "0xf51cbf9f8e089ca48e454eb79731037a405972ce",
+      "file": "GPU.sol",
+      "line": 491,
+      "occurrence": 7,
+      "title": "Fix: the credit starts from the debited balance",
+      "text": "The base _transfer writes the debit first, then reads _balances[recipient], which on a self-transfer is the debited slot. The credit restores the original balance, so each of the 87 hops leaves the attacker with the same ~12,240 GPU."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "The dump asks for far more GPU than exists",
+      "text": "The exploit still tries to sell type(uint112).max (~5.19e33) GPU into the pool. Without the doubling it holds only ~12,240 GPU."
+    },
+    {
+      "contract": "0xf51cbf9f8e089ca48e454eb79731037a405972ce",
+      "file": "GPU.sol",
+      "line": 489,
+      "occurrence": 93,
+      "title": "The sell fails the balance check and the attack reverts",
+      "text": "The sell's 2% burn alone exceeds the attacker's balance, so require(senderAmount >= amount) fails. The router's transferFrom reverts with TransferHelper: TRANSFER_FROM_FAILED, the flash-swap unwinds, and the pool keeps its ~32,666 BUSD."
+    }
+  ]
+}

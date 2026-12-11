@@ -1,0 +1,15 @@
+--- a/test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol
++++ b/test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol
+@@ -77,9 +77,9 @@
+         if (amount > 0 || unsettledAmount > 0) {
+             int256 unPnl = getMarketUnPnl();
+             int256 baseTokenPrice = oraclePrice();
+-            // @> VULN: openFundingFee is not in the sum, so the share price is 1e18 instead of 2e18
+-            value = tokenToUsdInt((amount + unsettledAmount + unPnl), 18, baseTokenPrice);
+-            // FIX: value = tokenToUsdInt(amount + unsettledAmount + unPnl + openFundingFee, 18, baseTokenPrice);
++            // FIX: openFundingFee is owed to the pool, so it is part of the pool value (share price 2e18)
++            value = tokenToUsdInt((amount + unsettledAmount + unPnl + openFundingFee), 18, baseTokenPrice);
++            // Funding no longer enters the value only when realizeFunding() copies it into unsettledAmount.
+         }
+     }
+ 

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require third-party repayments to cover at least 1% of the debt and credit them",
+  "summary": "`repayOnBehalf` now rejects a payment from anyone but the borrower that is below 1% of the position's debt, the minimum Regnum Aurum added, and subtracts the payment from the new principal. A 1-wei repayment can no longer force accrued interest into Alice's principal, so her debt at index 1.2 stays the fair 1200 RA.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov's recommendation for H-21 is a minimum repaid amount or the owner's approval. The next Pashov review of the same LendingPool (Aug 2025, L-06) records the shipped behaviour: repayOnBehalf enforces a 1% minimum repayment when a third party repays. The protocol repository is private, so the code is ours, written from that description. The model's repayOnBehalf also never credited the payment; the patch subtracts it from the new principal so that an accepted repayment reduces the debt. The capitalization of interest on repay is kept, as in the protocol. Two lines change in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66362-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol",
+      "patched": "patch/src/test/66362-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol"
+    }
+  ],
+  "test": "test/66362-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "min repay",
+    "label": "Reverts with min repay: Alice's principal stays 1000 RA and the fair 1200 RA debt path is unchanged"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: a 1-wei third-party repayment is rejected",
+    "text": "The caller is the Exploit, not Alice, so the payment must be at least 1% of her debt: (1000 + 100) / 100 = 11 RA. The 1 wei fails the check with min repay before rawBalance is written, so the 100 RA of pending interest is never turned into principal. The revert unwinds the whole run, including the index moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Same run: the usage index moves from 1.0 to 1.1",
+      "text": "Alice borrowed 1000 RA at index 1e27. Pending interest is 100 RA, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The attacker repays 1 wei on Alice's behalf",
+      "text": "repayOnBehalf is still callable by anyone. The Exploit sends the same 1-wei payment."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Pending interest is computed (unchanged)",
+      "text": "interest = 1000 * (1.1 - 1.0) = 100 RA, so the debt is 1100 RA."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: the payment is below 1% of the debt",
+      "text": "A third party must pay at least 1100 / 100 = 11 RA. 1 wei is less, so the call reverts with min repay. rawBalance stays 1000 RA and Alice's debt at index 1.2 is the fair 1200 RA, not 1210."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol
++++ b/test/58595-initialization-upon-declaration-will-not-work-for-proxied-co.sol
+@@ -26,7 +26,7 @@
+ }
+ 
+ contract StakingManager {
+-    uint256 public unstakeFeeRate = 10;
++    uint256 public unstakeFeeRate; // FIX: no declaration initializer, it would only write the implementation
+     EthToken public ethToken;
+ 
+     constructor(EthToken token) {
+@@ -37,7 +37,6 @@
+         uint256 feeRate = unstakeFeeRate;
+         uint256 fee = amount * feeRate / 100;
+         payout = amount - fee;
+-        // @> VULN: the declaration initializer never wrote the proxy slot, so the fee is 0 and this transfer pays the full amount
+         ethToken.transfer(to, payout);
+     }
+ 
+@@ -47,6 +46,7 @@
+ 
+     function setToken(EthToken token) external {
+         ethToken = token;
++        unstakeFeeRate = 10; // FIX: the proxy setup call writes the fee into proxy storage
+     }
+ }
+ 

@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the public transReward() relay and enforce the allowance on every transferFrom",
+  "summary": "The token no longer exposes `transReward(bytes)`, so nobody can make it call the Pool with chosen calldata (its one internal use now calls `ILP(pool).getReward()` directly). `_beforeTransfer` no longer grants `_isExcludedFromFee` to the Pool's owner, and `transferFrom` always subtracts the allowance. The attacker can neither take over the Pool nor spend another holder's CARROT.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://bscscan.com/address/0xE9809e9FD9FFa2b9f52755839bE6B6F9891C50cB#code",
+    "note": "After the exploit the Carrot team redeployed the token at 0xE9809e9F…C50cB (verified source, same compiler v0.8.6, optimizer off). Diffed against the exploited token, its security changes are exactly these three: transReward() deleted and swapAndLiquifyV3() calling ILP(pool).getReward() (getReward() added to ILP), the Pool-owner fee-exemption grant removed from _beforeTransfer, and the fee-exempt early return removed from transferFrom. The Tencent Cloud analysis (https://cloud.tencent.com/developer/article/2152960) describes the same two removals. The patch adopts those changes. Deviations: the redeploy also deleted the now-unused _isExcludedFromFee mapping, which would shift every later storage slot of the etched contract, so the patch keeps the declaration; the redeploy left a dangling `if(from.isContract())` that now guards _beforeTokenTransfer, the patch removes the whole if instead; and the redeploy's unrelated fee and market-address changes are not adopted."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xcff086ead392ccb39c49ecda8c974ad5238452ac",
+      "chainId": 56,
+      "contractName": "token",
+      "files": ["token.sol"]
+    }
+  ],
+  "test": "test/Carrot_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first call: transReward() no longer exists, the Pool keeps its owner and the victim keeps its 310,344.74 CARROT"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 58,
+    "title": "Fix: the token has no transReward() to relay the call",
+    "text": "The exploit sends the same `transReward(0xbf699b4b ‖ this)` call as before. The patched token no longer has that function and only a `receive()` for plain BNB, so no function matches the selector and the call reverts with empty data. The Pool is never called and its owner stays the legitimate one; `run()` reverts before `transferFrom` is reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: run() is called",
+      "text": "The attack contract starts exactly as in the vulnerable run: take over the Pool, steal the victim's CARROT without an allowance, sell it for BUSD-T."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "The Pool takeover call goes out",
+      "text": "run() calls `transReward(0xbf699b4b ‖ this)` on the Carrot token, the same selector and calldata that made the attacker the Pool's owner in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Fix: the call reverts",
+      "text": "The patched token has no public relay into the Pool, so the call hits no function and reverts. Even if the attacker owned the Pool by other means, `_beforeTransfer` no longer hands out fee exemption and `transferFrom` always checks the allowance, so the zero-allowance `transferFrom` of step 2 would revert too."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- a/test/57885-c-03-nav-value-overwrites-last-fee-harvest-time-shieldify-no.sol
++++ b/test/57885-c-03-nav-value-overwrites-last-fee-harvest-time-shieldify-no.sol
+@@ -30,8 +30,8 @@
+ 
+ library VaultStore {
+     bytes32 internal constant NAV = keccak256(abi.encode("NAV"));
+-    // @> VULN: this is keccak256(abi.encode("NAV")), the same constant as NAV.
+-    bytes32 internal constant LAST_HARVEST_PERFORMANCE_FEE_TIME = keccak256(abi.encode("NAV"));
++    // FIX: the harvest time gets its own id, no longer the NAV constant.
++    bytes32 internal constant LAST_HARVEST_PERFORMANCE_FEE_TIME = keccak256(abi.encode("LAST_HARVEST_PERFORMANCE_FEE_TIME"));
+     bytes32 internal constant LAST_HARVEST_FIXED = keccak256(abi.encode("LAST_HARVEST_PERFORMANCE_FEE_TIME"));
+ }
+ 
+@@ -63,7 +63,7 @@
+ 
+     function setVaultState(uint256 nav, uint256 lastHarvest) external {
+         store[_timeKey()] = lastHarvest;
+-        // @> VULN: the NAV key equals the harvest-time key, so this write replaces the timestamp.
++        // The NAV key now differs from the harvest-time key, so this write leaves the timestamp alone.
+         store[_navKey()] = nav;
+     }
+ 

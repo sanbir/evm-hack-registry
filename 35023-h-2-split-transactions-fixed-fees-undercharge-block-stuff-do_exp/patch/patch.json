@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge a split the congestion-priced fee instead of a fixed 10 credits",
+  "summary": "`submitSplit` now charges `CONGESTION_FEE`, the same congestion-priced fee every other transaction (the liquidation) pays, instead of the hardcoded `SPLIT_FEE`. Filling the 8-slot block with splits now costs 1,600 credits, so the borrower's 80-credit budget cannot buy even one slot and the liquidation keeps its place.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-05-aleo-judging/issues/35",
+    "note": "dtheo's recommendation: remove the fixed fee from credits.aleo split and require the same fee commitment as other transactions. The judging thread links no fix PR, and snarkVM's staging branch (checked 2026-12) still has `sub r2 10_000u64` in credits.aleo split and still skips the fee for a single-transition split in synthesizer/src/vm/verify.rs, so there is no shipped fix to adopt. In this reduction the congestion-priced fee is the CONGESTION_FEE constant the liquidation pays, so the patch makes submitSplit charge it. SPLIT_FEE stays declared (unused) so layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol",
+      "patched": "patch/src/test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do.sol"
+    }
+  ],
+  "test": "test/35023-h-2-split-transactions-fixed-fees-undercharge-block-stuff-do_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): the first split now costs 200 credits and the borrower holds 80, so no slot is taken, nothing is reclaimed and the market keeps its 800 credits of collateral"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 56,
+    "title": "Fix: a split pulls the congestion price",
+    "text": "fee is now CONGESTION_FEE (200 credits, line 54) instead of the fixed SPLIT_FEE (10 credits), so this transferFrom pulls what the liquidation pays for the same block slot. Stuffing all 8 slots costs 1,600 credits instead of 80."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same attack: fill the block with splits",
+      "text": "run() starts as before and submits the first of 8 splits. The borrower holds 80 credits, enough for 8 splits at the old fixed 10-credit fee."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 53,
+      "title": "The block has room",
+      "text": "txCount is 0 of 8, so the cap check passes as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 56,
+      "title": "Fix: the split is charged 200 credits",
+      "text": "fee is CONGESTION_FEE, 200 credits, the price the liquidation pays for a slot; SPLIT_FEE is no longer used. submitSplit asks the fee token to pull 200 credits from the borrower."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "The borrower cannot pay for one slot",
+      "text": "transferFrom subtracts 200 credits from a balance of 80. The checked subtraction underflows with Panic(0x11) and the whole run is rolled back: no slot is taken, the liquidation is never blocked, and the 800 credits of collateral stay in the market."
+    }
+  ]
+}

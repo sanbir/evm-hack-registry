@@ -79,6 +79,80 @@ The existing holder receives none of the 1000 coupons. The attacker keeps the co
 
 Snapshot bond balances before the period is closed, and pay from that snapshot. Do not let an arbitrary caller turn the period in the same transaction that minted the balance being indexed.
 
+## Fix
+
+**Freeze bond mints and burns for 3 blocks after a coupon period is turned.** Turning the period
+(`increaseIndexedAssetPeriod`, which `startAuction` calls) now sets
+`transfersResumeBlock = block.number + 3`, and `mint` / `burn` revert with
+`AuctionRecentlyStarted` until that block. Nothing else changes: the share math, `Pool`,
+`Distributor` and the external interface are as before; one constant and one state variable are
+added after the last existing variable. This is the flash-loan protection Plaza shipped
+(the verified [bondETH `BondToken` implementation on Base](https://basescan.org/address/0x51c5d0648648f789ab0dfcf91325332bf91069f1#code)).
+
+```diff
+     mapping(address => IndexedUserAssets) public userAssets;
++    // FIX: bond balances are frozen for a few blocks after a period is turned (Plaza's flash-loan protection)
++    uint256 public constant AUCTION_START_TRANSFERS_PAUSE = 3;
++    uint256 public transfersResumeBlock;
+ 
+     function mint(address to, uint256 amount) external {
++        require(block.number >= transfersResumeBlock, "AuctionRecentlyStarted"); // FIX
+         balanceOf[to] += amount;
+@@
+     function burn(address from, uint256 amount) external {
++        require(block.number >= transfersResumeBlock, "AuctionRecentlyStarted"); // FIX
+         balanceOf[from] -= amount;
+     }
+@@
+     function increaseIndexedAssetPeriod(uint256 sharesPerToken) external {
+         sharesPerTokenAt[currentPeriod] = sharesPerToken;
+         currentPeriod += 1;
++        transfersResumeBlock = block.number + AUCTION_START_TRANSFERS_PAUSE; // FIX: no mint/burn until 3 blocks later
+     }
+```
+
+**Why it stops the exploit.** The attack only pays if the bonds minted for the claim are returned
+in the same transaction. The flash mint itself still succeeds, because no period has been turned
+yet. Once `startAuction` turns the period inside the callback, the `burn` that repays the loan
+reverts with `AuctionRecentlyStarted`. `FlashBond` reports the failed callback as `callback`, and
+the whole transaction is rolled back: the period turn, the distribution and the 1000-coupon claim.
+The attacker ends with 0 coupons, the pool keeps all 1000, and the holder keeps 100 bonds. Bonds
+bought before the auction starts still earn coupons, but they must stay held until the pause ends,
+which a flash loan cannot do.
+
+**Provenance.** Sherlock's judging thread says the team fixed the issue in
+`Convexity-Research/plaza-evm` PR 162. That repository is private, so the diff was taken from the
+code Plaza deployed: in the verified `BondToken` on Base, `_update` (mint, burn and transfer) reverts
+with `AuctionRecentlyStarted` while `auctionStartBlock + auctionStartTransfersPause > block.number`
+(the pause is initialised to 3), and `Pool.startAuction` calls `bondToken.setAuctionStartBlock(block.number)`.
+The model has three differences. Its `BondToken` has no `_update`, so the check guards `mint` and
+`burn`, its only balance changes. The start block is recorded in `increaseIndexedAssetPeriod`, the
+call `startAuction` already makes, not in a separate pool-only setter, because the model leaves
+out roles. The check is stored as the block where transfers resume, because the model runs at block
+0, where Plaza's form (start block defaulting to 0) would also block the deployment's own mints.
+The report's recommendation ("not allowing anyone to turn over a period, or apply some kind of
+snapshot protection") is met by the same mechanism: balances cannot change between the snapshot
+and the end of the auction-start transaction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol](patch/src/test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol);
+[test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou_patch.sol](test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_flash_mint_takes_every_coupon` (control, original code) | PASS: attacker holds 1000 coupons, the 100-bond holder is paid 0, flash bonds repaid |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `callback`; attacker 0 coupons, pool keeps 1000, distributor 0, holder keeps 100 bonds, period not turned |
+| `test_patched_holderIsPaidAfterAuction` (distribution still works) | PASS: `startAuction`, `distribute`, and the 100-bond holder is paid 100 coupons |
+| `test_patched_mintBurnPausedOnlyBriefly` (pause window) | PASS: mint and burn revert for the 3 blocks after a period turn, then work again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BondToken`. "Go to the fix" stops on the `burn` check that reverts.
+
 ## How to reproduce
 
 ```bash

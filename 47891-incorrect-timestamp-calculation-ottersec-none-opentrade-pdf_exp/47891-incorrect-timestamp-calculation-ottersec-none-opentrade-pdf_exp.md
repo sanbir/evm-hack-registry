@@ -70,6 +70,58 @@ flowchart TD
 
 The lender receives 1000 on day 24. Under the corrected deadline that request unlocks nothing. The loan gives up principal 1 day after early redeem should have closed, and the window stays open until day 26. Interest or a lock that keys off this timestamp is early by the same 3 days.
 
+## Fix
+
+**Subtract the transfer-out window, not the transfer-in window twice.** In `calculateSchedule`
+the second subtrahend becomes `settings.transferOutWindowDurationDays`. That one operand (and
+the comment above it) is the whole change: the storage layout, the interface and `requestEarlyRedeem`
+are as before. This is the formula OpenTrade shipped: its verified mainnet
+[LoanFactory](https://etherscan.io/address/0x45b5eda11f4a4079fbdf87c0fa01c5d182d70f69#code),
+which embeds the `Loan` implementation, computes `earlyRedeemRequestClosingTimestamp` as
+`accrualStartTimestamp + (durationDays - transferInWindowDurationDays - transferOutWindowDurationDays) * 1 days`.
+
+```diff
+         earlyRedeemRequestClosingTimestamp =
+             accrualStartTimestamp +
+             (settings.durationDays -
+-            // @> VULN: transferInWindowDurationDays is subtracted here and again on the next line, so the deadline is 3 days late
++            // FIX: subtract the transfer-in window once and the transfer-out window once, as OpenTrade's shipped Loan does
+             settings.transferInWindowDurationDays -
+-            settings.transferInWindowDurationDays) *
++            settings.transferOutWindowDurationDays) *
+             (1 days);
+```
+
+**Why it stops the exploit.** The attack needs a request that is after the fair close but still
+inside the stored window. With the fix the stored close is start + (30 - 2 - 5) days = start + 23
+days, equal to `fairClosing()`. The day-24 request fails `require(requestTimestamp <=
+earlyRedeemRequestClosingTimestamp)` with `early redeem closed`, the whole run is rolled back,
+and the lender holds 0 instead of 1000. A request on day 23 is still paid in full.
+
+**Provenance.** OtterSec's recommendation is this formula, and the report records the finding as
+fixed in OpenTrade commit `6249748`. That repository is not public; the deployed `Loan` above
+confirms the shipped formula. The patch applies it in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol](patch/src/test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol);
+[test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf_patch.sol](test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_lateWindowUnlocksPrincipal` (control, original code) | PASS: buggy close day 26, fair close day 23, day-24 request pays 1000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `early redeem closed`; lender 0, loan 0, `unlocked` 0; stored close is day 23, equal to `fairClosing()` |
+| `test_patched_earlyRedeemUntilCorrectedClose` (functionality) | PASS: day-24 request reverts, day-23 request pays 1000 to the lender |
+| `test_patched_closeMatchesReferenceFormula` (functionality) | PASS: stored close equals `fairClosing()` and the PoC's `LoanFixed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `Loan`. "Go to the fix" stops on the schedule product, now 23 days; the
+walkthrough ends at the `require` that rejects the day-24 request.
+
 ## How to reproduce
 
 ```bash

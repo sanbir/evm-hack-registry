@@ -86,6 +86,60 @@ The user's finalized withdrawal does not pay. The 1 ETH remains in the queue and
 
 Pass `getLastCheckpointIndex()` as the last index, which is the change in Balmy pull 113. Do not use `requestsToClaim.length + 1`.
 
+## Fix
+
+**Search the checkpoint hints up to the queue's last checkpoint index.** `withdraw` passes
+`queue.getLastCheckpointIndex()` as the last index of `findCheckpointHints` instead of
+`requestsToClaim.length + 1`. That call is the only code change: the storage layout, the
+interface and the claim call are as before. This is the fix Balmy shipped in
+[earn-periphery pull 113](https://github.com/Balmy-protocol/earn-periphery/pull/113).
+
+```diff
+     function withdraw(uint256, address, address recipient) external returns (uint256 withdrawn, uint256 stillPending) {
+         require(msg.sender == manager, "manager");
+         uint256[] memory requestsToClaim = pending;
+-        // @> VULN: last index is requestsToClaim.length + 1, not getLastCheckpointIndex()
+-        uint256[] memory hints = queue.findCheckpointHints(requestsToClaim, 1, requestsToClaim.length + 1);
+-        // FIX: queue.findCheckpointHints(requestsToClaim, 1, queue.getLastCheckpointIndex())
++        // FIX: the search ends at the queue's last checkpoint index (Balmy pull 113)
++        uint256[] memory hints = queue.findCheckpointHints(requestsToClaim, 1, queue.getLastCheckpointIndex());
++        // was: queue.findCheckpointHints(requestsToClaim, 1, requestsToClaim.length + 1)
+         queue.claimWithdrawalsTo(requestsToClaim, hints, recipient);
+```
+
+**Why it stops the exploit.** The harm is the hint search over `[1, 2]`, which cannot contain
+checkpoint 555, so the hint is 0 and `claimWithdrawalsTo` reverts with `BadHint`. With the fix the
+search covers `[1, 562]`, the hint is 555 and the claim pays the request's 1 ETH. The run's own
+check that `withdraw` reverted (`require(!ok, "withdraw should revert")`) now fails, so `run()`
+reverts with `withdraw should revert`. The same `withdraw` called by the manager on its own
+returns `withdrawn` = 1 ETH, the user holds 1 ETH, the queue holds 0 and the request is claimed.
+
+**Provenance.** Cantina's recommendation (2): use `getLastCheckpointIndex()` as the last index.
+Balmy applied it in pull 113, a one-line change in `LidoSTETHDelayedWithdrawalAdapter.withdraw`
+plus a `getLastCheckpointIndex()` entry in its `ILidoSTETHQueue` interface; Cantina confirmed the
+fix. The PoC's `WithdrawalQueue` model already has `getLastCheckpointIndex()`, so only the call
+changes. Recommendation (1), sorted request ids, needed no code: Balmy notes that Lido ids are
+incremental and the adapter keeps them in order.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol](patch/src/test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue.sol);
+[test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue_patch.sol](test/46432-the-hint-is-not-fetched-properly-from-lido-withdrawal-queue_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_short_hint_range_locks_the_eth` (control, original code) | PASS: `withdraw` reverts, the queue still holds 1 ETH, the user holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw should revert`; the same `withdraw` then pays the user 1 ETH and the queue holds 0 |
+| `test_patched_hintFromFullCheckpointRange` (functionality) | PASS: the adapter calls `findCheckpointHints(ids, 1, 562)`, hint 555, paid once; non-manager and a second claim still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed adapter. "Go to the fix" stops on the `findCheckpointHints` call that
+now searches up to `getLastCheckpointIndex()`.
+
 ## How to reproduce
 
 ```bash

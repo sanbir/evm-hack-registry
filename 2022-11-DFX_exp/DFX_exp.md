@@ -404,6 +404,41 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Take the pool's reentrancy lock in flash().** `flash()` gets the pool's own `nonReentrant` modifier, which `deposit`, `withdraw`, the swaps and the token transfers already carried. Nothing else changes: same storage layout (the lock is the existing `notEntered` flag), same external interface. This is the fix DFX shipped six days after the exploit ([dfx-finance/protocol-v2 commit f8fdc14](https://github.com/dfx-finance/protocol-v2/commit/f8fdc14ced228e5a3f96ae22a838ea9fda920fa9), PR #74 "Add/reentrancy replication").
+
+```diff
+         uint256 amount0,
+         uint256 amount1,
+         bytes calldata data
+-    ) external transactable noDelegateCall isNotEmergency {
++    ) external nonReentrant noDelegateCall transactable isNotEmergency {
+         uint256 fee = curve.epsilon.mulu(1e18);
+```
+
+**Why it stops the exploit.** `flash()` now sets `notEntered = false` before it sends the reserves out and only restores it after the repayment checks. The attacker's `flashCallback` calls `deposit(200,000e18)`, whose `nonReentrant` check fails, so the whole `flash()` reverts with `Curve/re-entered`. No LP shares are minted against the deflated balances: the pool keeps its 448,042.647980 USDC and its LP `totalSupply` stays at 1,349,330.16, and the attacker ends with 0 USDC instead of 173,219.65 USDC.
+
+**Provenance.** The patch takes the modifier line of DFX's fix commit verbatim; the commit's whitespace-only edits in the same function and its new test and interface files are left out. Later DFX commits added a per-pool flash switch, a global freeze and deposit caps; those are extra hardening, not this fix. The Remediation section's statement that DFX's fix added `nonReentrant` to `flash()` matches the commit.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/Curve.sol](patch/src/contracts/Curve.sol); runtime builder: [patch/build-runtime.py](patch/build-runtime.py) (recompiles the verified Etherscan source with solc 0.8.13, optimizer 200 and the verified linked-library addresses; the executable code of the unpatched build equals the deployed pool byte for byte, only the CBOR metadata hash differs); test: [test/DFX_patch.sol](test/DFX_patch.sol), which etches the patched runtime over the pool at the fork block.
+
+```bash
+ETHERSCAN_API_KEY=... python3 patch/build-runtime.py     # from the PoC folder
+_shared/run_poc.sh 2022-11-DFX_exp -vv                   # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashReentryDrainsPool` (control, original code) | PASS: 2 ETH becomes 173,219.649163 USDC; 387,134.88 LP minted inside `flash()`; pool USDC 448,042.647980 → 348,154.120102 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Curve/re-entered`; pool USDC 448,042.647980 and XIDR unchanged, LP `totalSupply` unchanged at 1,349,330.16, attacker 0 USDC |
+| `test_patched_honestFlashLoanStillWorks` (functionality) | PASS: a 10,000 USDC flash loan repaid with its fee succeeds; the owner receives the 50 USDC fee, the pool keeps its USDC |
+| `test_patched_depositWithdrawStillWork` (functionality) | PASS: after a flash loan (lock released), a 1,000-numeraire deposit mints exactly the 1,505.81 LP `viewDeposit` quotes, and withdrawing them returns 9,999.999998 of the LP's 10,000 USDC |
+
+The EVM Playground on this page has no Patched mode: its recording has no verified source view for the DFX Curve pool, so the fix was verified with Foundry only.
+
+---
+
 ## How to reproduce
 
 ```bash

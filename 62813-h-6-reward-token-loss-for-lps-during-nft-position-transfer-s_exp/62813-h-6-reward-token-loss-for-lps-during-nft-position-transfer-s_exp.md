@@ -97,6 +97,73 @@ The old LP loses **1,000 BMX** of accrued rewards on a transfer. The buyer is pa
 
 Checkpoint on transfer to the subscriber recorded when the position was opened, and pass that address to `_claimRewards` instead of the post-transfer `ownerOf`.
 
+## Fix
+
+**Pay the unsubscribe claim to the LP recorded at subscribe, not the post-transfer owner.**
+`notifyUnsubscribeWithContext` claims to `subscriber[posKey]`, the LP stored when the position
+was subscribed, instead of the `ownerAddr` the position manager passes in. The position manager,
+the storage layout and the interface are unchanged: `ownerAddr` is still accepted and now unused.
+
+```diff
+         tickLower;
+         tickUpper;
+         liquidity;
+-        _claimRewards(posKey, ownerAddr);
++        _claimRewards(posKey, subscriber[posKey]); // FIX: pay the LP recorded at subscribe, not ownerAddr
+         delete subscriber[posKey];
+     }
+ 
+     function _claimRewards(bytes32 posKey, address recipient) internal returns (uint256 amount) {
+         amount = positionRewards[posKey].claim();
+ 
+         if (amount > 0) {
+-            // @> VULN: recipient is the NFT owner after transferFrom, so the buyer is paid
++            // recipient is the subscriber recorded at subscribe, never the post-transfer owner
+             BMX.transfer(recipient, amount);
+         }
+     }
+```
+
+**Why it stops the exploit.** `transferFrom` still writes the buyer into `ownerOf` before it
+unsubscribes, and the gauge is still told the buyer is the owner. The recipient no longer comes
+from that value: `subscriber[posKey]` is the old LP, so the 1,000 BMX accrued on the position is
+paid to the old LP and the buyer receives 0. The run's own check that the old LP was left with
+nothing (`require(oldBalance == 0, "old LP still holds rewards")`) reverts and the whole run is
+rolled back. Replaying the same steps on the patched gauge, the sale leaves the old LP with
+1,000 BMX, the buyer with the NFT and 0 BMX, and the gauge with 0 BMX and nothing accrued.
+
+**Provenance.** The finding recommends paying the position owner recorded at subscription. BMX
+wrote exactly that for this issue in
+[PR #26](https://github.com/useboardwalk/deli-swap-contracts/pull/26) ("fix: auto-claim BMX
+rewards on unsub to stored owner": `_claimRewards(posKey, positionOwner[posKey])`, with the
+`ownerAddr` parameter removed), then closed it unmerged with the comment that
+[PR #30](https://github.com/useboardwalk/deli-swap-contracts/pull/30) overwrites it. PR #30,
+the fix for the unsubscribe gas-limit issue, removed the claim from unsubscribe altogether: the
+shipped `DailyEpochGauge` forfeits a position's unclaimed rewards on unsubscribe, so LPs must
+claim before they transfer. This model has no claim-before-transfer path, so the shipped
+forfeit would leave the old LP's 1,000 BMX stranded in the gauge, the loss the finding is about.
+The patch applies the PR #26 fix instead; `subscriber[posKey]` is this model's `positionOwner`.
+Unlike PR #26 it keeps the `ownerAddr` parameter, so the interface and line numbers do not change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol](patch/src/test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol);
+[test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s_patch.sol](test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_buyer_takes_the_lp_rewards` (control, original code) | PASS: buyer paid 1,000 BMX, old LP holds 0, nothing left to claim |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `old LP still holds rewards`; replayed sale pays the old LP 1,000 BMX and the buyer 0 |
+| `test_patched_eachOwnerIsPaidItsOwnRewards` (functionality) | PASS: first LP paid its 1,000 BMX on sale; the buyer subscribes, accrues 500 BMX and is paid its own 500 when it sells on; an unsubscribed transfer pays nobody |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the claim that now pays the recorded
+subscriber instead of the buyer.
+
 ## Sources
 
 - [AuditVault finding 62813](https://github.com/Auditware/AuditVault/blob/main/findings/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.md)

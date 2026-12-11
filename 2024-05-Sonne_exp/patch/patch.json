@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the soTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens = redeemAmountIn / exchangeRate` up whenever the division truncates, as upstream Venus does. A redeem can no longer pay out more VELO than the burned soVELO are worth, so the attacker cannot pull the 35.47M VELO donation back out while the USDC borrow is still open.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e",
+    "note": "Sonne's post-mortem (https://medium.com/@SonneFinance/post-mortem-sonne-finance-exploit-12f3daa82b06, as summarised by rekt.news, https://rekt.news/sonne-finance-rekt) names the known Compound v2 donation attack on the empty soVELO market; the response was operational (markets paused), and no fix commit or patched redeploy is public. Sonne's 2023 yAudit report (H-4, https://github.com/yAudit/reports/blob/main/content/2023-05-Sonne.md) flagged the same vector and recommended an in-contract fix; Sonne answered with an operational listing process (list at 0% collateral factor, mint and burn soTokens, then raise the factor) and kept the contracts unchanged. The code fix here is ours: the round-up that upstream Venus added to `_redeemFresh` in isolated-pools commit aa96690 (\"Code4Rena Fixes\", 2023-05-25), ported verbatim into Sonne's `redeemFresh`. Like Venus, it skips the round-up when the truncated share count is 0; Sonne's Comptroller `redeemVerify` already reverts on `redeemTokens == 0` with a non-zero amount. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe3b81318b1b6776f0877c3770afddff97b9f5fe5",
+      "chainId": 10,
+      "contractName": "CErc20Immutable",
+      "files": [
+        "contracts/CToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Sonne_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RedeemComptrollerRejection(4)",
+    "label": "Reverts with RedeemComptrollerRejection(4): the redeem would burn both soVELO and leave the USDC borrow uncollateralized, so the whole transaction reverts and soUSDC keeps its 1,046,005 USDC"
+  },
+  "fix": {
+    "contract": "0xe3b81318b1b6776f0877c3770afddff97b9f5fe5",
+    "file": "contracts/CToken.sol",
+    "line": 641,
+    "title": "Fix: redeemTokens is rounded up from 1 to 2",
+    "text": "`redeemUnderlying(35.47M VELO)` divides by the inflated exchange rate (~1.77e43): 1.99999... truncates to 1 soVELO. The patched code multiplies back (1 soVELO is worth only half the donation), sees that this is less than the amount asked for, and charges 2 soVELO, the attacker's whole position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: execute the queued governance proposals",
+      "text": "The attacker executes the five queued, delay-elapsed proposals through the open TimelockController, listing soVELO as an empty market with a 35% collateral factor, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Mint 2 wei of soVELO",
+      "text": "Inside the Velodrome flash-swap callback, `mint(400000001)` at the initial exchange rate of 2e26 still buys exactly 2 wei of soVELO."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Donate the flash-swapped VELO",
+      "text": "The plain `transfer()` of ~35.47M VELO still inflates the exchange rate to ~1.77e43. The fix does not change this: the 2 soVELO really are backed by all the VELO in the market."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Borrow 768,947 USDC",
+      "text": "The borrow still passes: 35.47M VELO at a 35% collateral factor covers it. So far this is an over-collateralized loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Try to take the donation back",
+      "text": "`redeemUnderlying(donation - 1)` is the step that turned the loan into a theft: it used to burn only 1 of the 2 soVELO."
+    },
+    {
+      "contract": "0xe3b81318b1b6776f0877c3770afddff97b9f5fe5",
+      "file": "contracts/CToken.sol",
+      "line": 641,
+      "title": "Fix: the redeem costs both soVELO",
+      "text": "The truncated 1 soVELO is worth only half of the VELO asked for, so `redeemTokens` is rounded up to 2."
+    },
+    {
+      "contract": "0xe3b81318b1b6776f0877c3770afddff97b9f5fe5",
+      "file": "contracts/CToken.sol",
+      "line": 652,
+      "title": "The comptroller refuses the redeem",
+      "text": "Burning both soVELO would leave the 768,947 USDC borrow with no collateral, so `redeemAllowed` returns INSUFFICIENT_LIQUIDITY (4) and `redeemFresh` reverts with `RedeemComptrollerRejection(4)`. The flash swap and the borrow revert with it; no USDC leaves soUSDC."
+    }
+  ]
+}

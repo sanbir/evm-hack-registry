@@ -1,0 +1,13 @@
+--- a/test/37791-h-02-referralsutilsupdatestartreferrerfeep-implements-wrong.sol
++++ b/test/37791-h-02-referralsutilsupdatestartreferrerfeep-implements-wrong.sol
+@@ -52,8 +52,8 @@
+         if (fixedMode) {
+             // FIX: reject values above the cap
+             if (_value > MAX_START_REFERRER_FEE_P) revert AboveMax();
+-        } else if (_value <= MAX_START_REFERRER_FEE_P) {
+-            revert AboveMax(); // @> VULN: in-range fees revert and above-cap fees are stored
++        } else if (_value > MAX_START_REFERRER_FEE_P) {
++            revert AboveMax(); // FIX: only fees above the cap revert; in-range fees are stored
+         }
+         startReferrerFeeP = _value;
+     }

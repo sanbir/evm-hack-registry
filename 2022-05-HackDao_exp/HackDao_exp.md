@@ -415,6 +415,75 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Take the sell fee out of the amount, never from the sender's remaining balance.** `_transfer`
+no longer charges an extra 12% fee on top of `amount` when the recipient is `uniswapV2Pair` (the
+HackDao/USDT pair). Every taxed transfer now credits the recipient `amount - fee` and debits the
+sender exactly `amount`, which is what the default branch already did. Nothing else changes: no
+storage layout, constructor or interface change, and the destroy/pool/level payouts are untouched.
+
+```diff
+             uint256 fee = calculationFeeNum(amount,_feeRatio);
+-            //sell
+-            if(recipient == uniswapV2Pair){
+-                require(senderBalance >= amount.add(fee), "ERC20: There are not enough charges for the account balance");
+-                unchecked {
+-                    _balances[sender] -= fee;
+-                }
+-            }else{
+-                actualAmount = amount - fee;
+-            }
++            //the fee comes out of `amount` on every transfer, sells included:
++            //never debit the sender more than `amount` (a pair skim()ing to
++            //uniswapV2Pair would otherwise lose reserve tokens it never sent)
++            actualAmount = amount - fee;
+```
+
+**Why it stops the exploit.** The drain depends on `Pair1.skim(Pair2)`. The WBNB pair sends its
+7,952.49 HackDao excess to the USDT pair, and because the recipient is `uniswapV2Pair` the original
+token took a further 954.30 HackDao (12%) from the WBNB pair's own balance. That left 112.08 HackDao
+against a 1,066.38 reserve, and `sync()` then locked in the collapsed reserve. With the fix the
+WBNB pair loses exactly the 7,952.49 it sends, its balance stays at the 1,066.38 reserve, and
+`sync()` changes nothing. The final sell, priced against the intact reserve, returns 1,786.66 WBNB
+for the 1,900 WBNB the attacker spent, so repaying the DODO flash loan reverts and the whole
+transaction unwinds. The pair keeps its 196.81 WBNB.
+
+**Provenance.** CertiK's [incident analysis](https://www.certik.com/blog/hackerdao-incident-analysis)
+names the cause: the token charges an extra fee during the transfer when the recipient is the
+Hackerdao-USDT pool, and `skim()` makes the Hackerdao-WBNB pool pay out more than it sends. No
+fixed token was deployed and no code fix was published, so the code change is ours: it removes
+that extra debit and nothing else. Two corrections to the walkthrough above, from the code and the
+trace: the corner buy debits the WBNB pair exactly the `amountOut` it sends (its balance equals the
+1,066.38 reserve after the swap; it does not fall below it), and the re-inject credits the pair 88%
+(7,952.49 of 9,036.92), not the full amount. The only place a pair loses more than it sends is the
+sell branch hit by `skim(Pair2)`, which is what this patch removes. The 4% destroy, 8% pool and
+level payouts are credited without being debited from anyone (they add to supply); that is a
+separate flaw this minimal patch leaves alone.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer off; the original
+bytecode is reproduced) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x94e06c77b02ade8341489ab9a23451f68c13ec1c.hex)).
+[test/HackDao_patch.sol](test/HackDao_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-05-HackDao_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker keeps 163.673482526496579211 WBNB; the pair's WBNB falls from 196.81 to 33.13 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts on the flash-loan repayment; attacker 0 WBNB; pair WBNB (196.81), HackDao and reserves unchanged |
+| `test_patched_skimLeavesReserveIntact` (the attack step by step) | PASS: `skim(Pair2)` sends 7,952.49 HackDao and leaves the WBNB pair at its 1,066.38 reserve; `sync()` changes nothing; the final sell returns 1,786.66 WBNB, less than the 1,900 put in |
+| `test_patched_buyAndSellStillWork` (functionality) | PASS: 10 WBNB buys 481.20 HackDao; selling half for USDT debits the seller exactly the amount and credits the pair 88% (567.44 USDT out) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the transfer inside `skim(Pair2)`,
+where the WBNB pair is now charged only what it sends.
+
+---
+
 ## How to reproduce
 
 The PoC is run fully offline through the shared harness, which serves the fork state from the bundled `anvil_state.json` on a local anvil instance. The test's `createSelectFork` points at `http://127.0.0.1:8546` ([test/HackDao_exp.sol#L23](test/HackDao_exp.sol#L23)); `run_poc.sh` starts anvil on that port and loads the state.

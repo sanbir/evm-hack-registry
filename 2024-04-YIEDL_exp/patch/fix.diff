@@ -1,0 +1,45 @@
+--- a/SpotVault.sol
++++ b/SpotVault.sol
+@@ -313,7 +313,7 @@
+         uint256 rcvTokenAccumulator =
+         (receivingAsset == NATIVE_TOKEN ? address(this).balance : ERC20(receivingAsset).balanceOf(address(this)))
+          * sharesToRedeem / dp.totalSupply;
+-
++        uint256[] memory sizesBefore = _getSizes(dp.assets); // FIX: snapshot every portfolio balance
+         for (uint256 i = 0; i < dp.assets.length; i++) {
+             if (dp.assets[i] == receivingAsset) {
+                 continue;
+@@ -331,8 +331,8 @@
+             rcvTokenAccumulator += receivingAsset == NATIVE_TOKEN ? address(this).balance - rcvTokenSize :
+                 ERC20(receivingAsset).balanceOf(address(this)) - rcvTokenSize;
+         }
++        _requireProRataOutflow(dp.assets, sizesBefore, sharesToRedeem, dp.totalSupply); // FIX: no more than the redeemed share may leave
+         _burn(msg.sender, sharesToRedeem);
+-
+         uint256 feePortion = rcvTokenAccumulator * feePercentages[FeeType.REDEEM] / UNIT;
+         dp.feeRecipient = feeRecipient;
+         if (useDiscount) {
+@@ -662,5 +662,23 @@
+     function _getUsdValueUnit18(address token, uint256 size, uint256 priceUnit18) private view returns (uint256 usdValueUnit18) {
+         uint8 _decimals = token == NATIVE_TOKEN ? 18 : ERC20(token).decimals();
+         usdValueUnit18 = priceUnit18 * size / (10 ** _decimals);
++    }
++
++    // FIX: balances of `assets` held by the vault, in the same order.
++    function _getSizes(address[] memory assets) private view returns (uint256[] memory sizes) {
++        sizes = new uint256[](assets.length);
++        for (uint256 i = 0; i < assets.length; i++) {
++            sizes[i] = assets[i] == NATIVE_TOKEN ? address(this).balance : ERC20(assets[i]).balanceOf(address(this));
++        }
+     }
++
++    // FIX: the caller-supplied swaps of a redemption may spend at most the redeemer's
++    // pro-rata slice (shares / supply) of each portfolio asset.
++    function _requireProRataOutflow(address[] memory assets, uint256[] memory sizesBefore, uint256 shares, uint256 supply)
++    private view {
++        uint256[] memory sizesAfter = _getSizes(assets);
++        for (uint256 i = 0; i < assets.length; i++) {
++            require(sizesAfter[i] >= sizesBefore[i] - sizesBefore[i] * shares / supply, "r1");
++        }
++    }
+ }

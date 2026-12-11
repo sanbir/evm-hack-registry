@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the smart wallet's credited tokens when an invoice is cancelled",
+  "summary": "`cancelInvoice` now transfers each token's `creditedAmount` back to the invoice's stored `smartWallet` before it deletes the accounting. A cancelled partial invoice no longer strands the wallet's payment in `InvoiceManager`: the 40e18 goes back to the wallet.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Etherspot-GasTankPaymasterModule-Extended-Security-Review.md",
+    "note": "Shieldify (H-02) recommends returning the credited amount to the original SmartWallet stored in InvoiceData; the team response is \"Fixed\". The report's fixes-review commit (etherspot-modular-accounts 4d4babe) and current master leave InvoiceManager.cancelInvoice unchanged; the related change there is CredibleAccountModule.updateSessionValidUntil, which lets an ORCHESTRATOR extend an unclaimed session so the rest can be claimed and the invoice settled. That module is not part of this PoC and does not cover an invoice that is cancelled anyway, so the patch implements the audit recommendation in cancelInvoice. It refunds per token, only non-zero credits, using the file's existing IERC20 transfer; no state, event or interface is added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62849-h-02-paid-tokens-by-smart-contract-wallets-are-not-refunded.sol",
+      "patched": "patch/src/test/62849-h-02-paid-tokens-by-smart-contract-wallets-are-not-refunded.sol"
+    }
+  ],
+  "test": "test/62849-h-02-paid-tokens-by-smart-contract-wallets-are-not-refunded_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SCW must be debited its full partial payment",
+    "label": "Reverts with \"SCW must be debited its full partial payment\": cancelInvoice refunded the wallet's 40e18, so nothing is locked and no LOCKED-USDC is marked to the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 301,
+    "title": "Fix: cancel refunds the credited 40e18 to the wallet",
+    "text": "Before deleting the invoice, cancelInvoice walks the invoice's tokens and transfers each non-zero creditedAmount to invoice.data.smartWallet. The wallet's 40e18 partial payment leaves InvoiceManager and goes back to the wallet instead of being orphaned when invoiceTokenData is deleted."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "title": "Same run: the invoice is opened",
+      "text": "run() starts as before. The module creates an invoice for the session key that expects 100e18 USDC, stores the smart wallet as the payer and records the open invoice for the solver."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 256,
+      "title": "The wallet's 40e18 is credited (unchanged)",
+      "text": "The smart wallet has paid 40e18 into InvoiceManager and creditTokensToInvoice books it as creditedAmount, exactly as in the vulnerable run. The session expires before the other 60e18 can be claimed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 270,
+      "title": "Settlement is still blocked",
+      "text": "settleInvoice sees creditedAmount 40e18 != amount 100e18 and reverts with IM_InvoiceNotFullyCredited; the exploit catches it. The fix does not change settlement."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 289,
+      "title": "The SETTLER cancels the stuck invoice",
+      "text": "With settlement impossible, the settler calls cancelInvoice, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 301,
+      "title": "Fix: the 40e18 goes back to the wallet",
+      "text": "Before anything is deleted, cancelInvoice walks the invoice's tokens and transfers the credited 40e18 to the stored smartWallet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 305,
+      "title": "Accounting is wiped only after the refund",
+      "text": "invoiceTokenData is deleted as before, but nothing paid in is orphaned. The run then requires the wallet to have lost its 40e18; the wallet has all of it back, so run() reverts with \"SCW must be debited its full partial payment\" and no LOCKED-USDC is marked to the sink."
+    }
+  ]
+}

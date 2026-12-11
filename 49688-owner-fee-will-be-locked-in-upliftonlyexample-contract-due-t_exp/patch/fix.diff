@@ -1,0 +1,15 @@
+--- a/test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol
++++ b/test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol
+@@ -50,9 +50,9 @@
+ 
+     function onAfterSwap(address feeToken, uint256 ownerFee) external {
+         if (ownerFee > 0) {
+-            // @> VULN: owner fee is sent to this hook, which has no function that can transfer it out
+-            _vault.sendTo(feeToken, address(this), ownerFee);
+-            emit SwapHookFeeCharged(address(this), feeToken, ownerFee);
++            // FIX: the owner fee goes to owner(); the hook has no way to move tokens out
++            _vault.sendTo(feeToken, owner, ownerFee);
++            emit SwapHookFeeCharged(owner, feeToken, ownerFee);
+         }
+     }
+ }

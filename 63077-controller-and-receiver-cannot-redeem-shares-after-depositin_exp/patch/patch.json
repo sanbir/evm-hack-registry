@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the deposit's cost-basis state to the share receiver",
+  "summary": "`deposit` now passes `receiver` instead of `msg.sender` as the controller to `strategy.handleOperation`, as Superform did in v2-periphery commit fadd7ac. The account that gets the shares also gets the matching `accumulatorShares` / cost basis, so it can redeem them and the 100 USDC is no longer stranded.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superform-xyz/v2-periphery/commit/fadd7ac7fda1f2ffe92bde1e95f41b029cec6891",
+    "note": "Spearbit (MiloTruck) recommended keying the deposit state to the receiver (`_handleDeposit(receiver, assets, shares)`). Superform shipped exactly that in commit fadd7ac, \"fix(#10): attribute deposit accumulators to the minted receiver\": `handleOperation(receiver, receiver, assets, shares, Operation.Deposit)` in both `deposit()` and `mint()`. The PoC's vault has no `mint()`, so the patch is the one-argument change in `deposit()`; storage layout, interface and the strategy are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol",
+      "patched": "patch/src/test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin.sol"
+    }
+  ],
+  "test": "test/63077-controller-and-receiver-cannot-redeem-shares-after-depositin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "receiver redeem unexpectedly succeeded",
+    "label": "Reverts with \"receiver redeem unexpectedly succeeded\": the receiver redeemed its 100 USDC, so nothing is locked and no LOCKED-USDC is marked to the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 225,
+    "title": "Fix: the state is credited to the receiver",
+    "text": "deposit() calls strategy.handleOperation(receiver, receiver, ...) instead of handleOperation(msg.sender, receiver, ...). The 100e6 accumulatorShares and 100 USDC cost basis are recorded under the Exploit, the same account `_mint` gives the 100e6 shares to. The depositor only pays."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 352,
+      "title": "Same run: 100 USDC deposited for another account",
+      "text": "run() starts as before. It deploys the vault set, then the Depositor contract pays 100 USDC into the vault and names the Exploit as receiver, so the controller (msg.sender) and the receiver differ."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 225,
+      "title": "Fix: state and shares go to the same account",
+      "text": "deposit() calls handleOperation with receiver as the controller. The strategy records the 100e6 accumulatorShares and 100 USDC cost basis under the Exploit, and _mint gives the Exploit the 100e6 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 232,
+      "occurrence": 5,
+      "title": "The receiver redeems and is paid",
+      "text": "The Exploit redeems its 100e6 shares. It holds them, and handleRedeem now finds 100e6 accumulatorShares under it, so there is no INSUFFICIENT_SHARES revert: the shares are burned and the 100 USDC is transferred back. The Depositor, holding no shares, still gets NoSharesToRedeem. run() then requires the receiver's redeem to have failed, so it reverts with \"receiver redeem unexpectedly succeeded\" and the sink holds 0 LOCKED-USDC."
+    }
+  ]
+}

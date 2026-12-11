@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Delete the win record before paying out and minting the reward NFT",
+  "summary": "claimReward() now runs `delete winners[_ID][_player]` right after the `winners[_ID][_player] == _amount` check, before the 2x transfer and the `sendReward()` mint (Checks-Effects-Interactions). A claim re-entered from the NFT callback finds the record already zeroed, so the bet is paid out once.",
+  "provenance": {
+    "type": "derived",
+    "note": "No Thunder Brawl post-mortem, fix commit or patched House_Wallet redeploy was found (web search; the write-up cites only the SlowMist Hacked entry). The fix is the write-up's Remediation item 1, the Checks-Effects-Interactions reorder of claimReward(): the existing `delete` line moves up four lines. No storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae191ca19f0f8e21d754c6cab99107ed62b6fe53",
+      "chainId": 56,
+      "contractName": "House_Wallet",
+      "files": [
+        "House_Wallet.sol"
+      ]
+    }
+  ],
+  "test": "test/THB_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC721: transfer to non ERC721Receiver implementer",
+    "label": "Reverts: the win is paid at most once, the attacker's re-entry loop runs out of gas and rolls everything back; House_Wallet keeps its 3.339 BNB"
+  },
+  "fix": {
+    "contract": "0xae191ca19f0f8e21d754c6cab99107ed62b6fe53",
+    "file": "House_Wallet.sol",
+    "line": 262,
+    "title": "Fix: the win record is deleted before any BNB leaves",
+    "text": "claimReward() now zeroes winners[_ID][_player] immediately after the `== _amount` check, before the 2x transfer and the reward-NFT mint. When the mint's onERC721Received callback re-enters, the record it re-reads is already 0, so no second 0.30828 BNB win exists to be paid out again."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: place a 0.32 BNB winning bet",
+      "text": "run() calls shoot{value: 0.32 ether} with the public winning preimage, exactly as in the vulnerable run. House_Wallet records winners[1][exploit] = 0.30828 BNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Claim #1, same arguments as before",
+      "text": "The exploit reads the 0.30828 BNB win and calls claimReward(1, this, 0.30828 BNB, true, ...). The claim-preimage gate passes as before."
+    },
+    {
+      "contract": "0xae191ca19f0f8e21d754c6cab99107ed62b6fe53",
+      "file": "House_Wallet.sol",
+      "line": 262,
+      "title": "Fix: the win record is deleted first",
+      "text": "delete winners[_ID][_player] now runs right after the check, before any BNB leaves or any NFT is minted. From here on the win no longer exists."
+    },
+    {
+      "contract": "0xae191ca19f0f8e21d754c6cab99107ed62b6fe53",
+      "file": "House_Wallet.sol",
+      "line": 263,
+      "title": "The single legitimate 2x payout",
+      "text": "_player.transfer(_amount * 2) sends 0.61657 BNB, the one payout this win is worth."
+    },
+    {
+      "contract": "0xae191ca19f0f8e21d754c6cab99107ed62b6fe53",
+      "file": "House_Wallet.sol",
+      "line": 265,
+      "title": "The mint still hands control to the attacker",
+      "text": "sendReward() \u2192 THB_Roulette.reward() \u2192 _safeMint still calls the exploit's onERC721Received. The callback is still there; what it can reach has changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Re-entry finds no win left",
+      "text": "The callback re-reads winners[1][exploit], which is now 0, and re-enters claimReward with _amount = 0. That claim pays 0 BNB and mints another NFT, whose callback re-enters again. The exploit's loop never stops on its own: the nested calls run out of gas, the mint reverts with 'ERC721: transfer to non ERC721Receiver implementer', and the whole attack, including the first payout, is rolled back."
+    }
+  ]
+}

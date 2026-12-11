@@ -1,0 +1,147 @@
+--- a/Staking_Implementation.sol
++++ b/Staking_Implementation.sol
+@@ -1279,6 +1279,19 @@
+     /// @dev Prevents package config from being initialized twice.
+     bool public v4FinalInitialized;
+ 
++    // ===== V4 TWAP PRICE STORAGE =====
++    // Stored EFI price in DAI/USD, scaled by 1e18.
++    // Example: $3.5 = 3.5e18.
++    uint256 private _twapPriceUSD;
++    // Last Uniswap V2 cumulative price observation for DAI per EFI.
++    uint256 private _twapCumulativeLast;
++    // Last TWAP observation timestamp.
++    uint32 private _twapLastTime;
++    // TWAP window in seconds. Use 600 for 10 minutes.
++    uint32 private _twapPeriod;
++    // Max accepted price movement per TWAP update.
++    // 500 = 5%, 1000 = 10%. 0 disables clamp.
++    uint16 private _twapMaxChangeBps;
+ 
+     
+     /// @notice Emitted when final V4 package configuration is initialized or updated.
+@@ -1378,6 +1391,7 @@
+     * Emits existing Rebased(...) event with profit=0.
+     * ============================================================ */
+     function rebase() public {
++        _updateTwap();
+         if (block.number < epochEnd) return;
+ 
+         uint256 epochs = (block.number - epochEnd) / EPOCH_LENGTH + 1;
+@@ -1466,16 +1480,79 @@
+ 
+     
+ 
+-    /// @notice Get the current DAI-per-EFI price from Uniswap (×1e18)
+-    /// @return      Price in DAI per EFI
++    /// @notice Returns stored TWAP EFI price in DAI/USD, scaled by 1e18.
++    /// @dev This intentionally does not read live reserves.
+     function getPriceUSD() public view returns (uint256) {
+-        (uint112 r0, uint112 r1,) = pricePair.getReserves();
+-        (uint256 resE, uint256 resD) = pricePair.token0()==address(efi)
+-            ? (r0, r1) : (r1, r0);
+-        if(resE == 0 || resD == 0){
+-            return 0;
+-        } 
+-        return resD * 1e18 / resE;
++        return _twapPriceUSD;
++    }
++
++    /// @notice Returns current Uniswap V2 cumulative price for DAI per EFI.
++    /// @dev Uses counterfactual cumulative pricing, similar to Uniswap V2 oracle logic.
++    ///      If EFI is token0, price0 = token1/token0 = DAI per EFI.
++    ///      If EFI is token1, price1 = token0/token1 = DAI per EFI.
++    function _currentEfiDaiCumulative()
++        internal
++        view
++        returns (uint256 cumulative, uint32 blockTime)
++    {
++        bool efiIsToken0 = pricePair.token0() == address(efi);
++        blockTime = uint32(block.timestamp);
++        cumulative = efiIsToken0
++            ? pricePair.price0CumulativeLast()
++            : pricePair.price1CumulativeLast();
++        (uint112 r0, uint112 r1, uint32 lastTime) = pricePair.getReserves();
++        if (lastTime != blockTime && r0 != 0 && r1 != 0) {
++            unchecked {
++                uint32 elapsed = blockTime - lastTime;
++                uint256 currentPriceQ112 = efiIsToken0
++                    ? ((uint256(r1) << 112) / r0)
++                    : ((uint256(r0) << 112) / r1);
++                cumulative += currentPriceQ112 * elapsed;
++            }
++        }
++    }
++
++    /// @notice Updates stored EFI TWAP price if enough time passed.
++    /// @dev Public callers cannot force an unsafe price:
++    ///      - same-block flash-loan reserve manipulation is not used as spot price
++    ///      - price must be averaged over the full period
++    ///      - abnormal movement is ignored instead of reverting
++    function _updateTwap() internal {
++        uint32 period = _twapPeriod;
++        if (period == 0) return;
++
++        (uint256 cumulative, uint32 blockTime) = _currentEfiDaiCumulative();
++
++        uint32 elapsed;
++        unchecked {
++            elapsed = blockTime - _twapLastTime;
++        }
++
++        if (elapsed < period) return;
++
++        uint256 avgQ112;
++        unchecked {
++            avgQ112 = (cumulative - _twapCumulativeLast) / elapsed;
++        }
++
++        uint256 newPriceUSD = (avgQ112 * 1e18) / (1 << 112);
++        if (newPriceUSD == 0) return;
++
++        uint256 oldPriceUSD = _twapPriceUSD;
++        uint256 maxChangeBps = _twapMaxChangeBps;
++
++        if (oldPriceUSD != 0 && maxChangeBps != 0) {
++            uint256 minPrice = (oldPriceUSD * (10000 - maxChangeBps)) / 10000;
++            uint256 maxPrice = (oldPriceUSD * (10000 + maxChangeBps)) / 10000;
++
++            // Do not accept manipulated/outlier TWAP.
++            // Keep old price and old observation, so the bad interval is not finalized.
++            if (newPriceUSD < minPrice || newPriceUSD > maxPrice) return;
++        }
++
++        _twapPriceUSD = newPriceUSD;
++        _twapCumulativeLast = cumulative;
++        _twapLastTime = blockTime;
+     }
+ 
+     /// @notice Get the current per-epoch reward rate (in ppm)
+@@ -2561,6 +2638,27 @@
+     {
+         require(user != address(0), "zero user");
+         unclaimedMLMUsd[user] = value;
++    }
++
++    /// @notice Initializes or resets the TWAP oracle.
++    /// @dev Admin should seed price from a trusted off-chain / manual check during normal market conditions.
++    /// @param seedPriceUSD Initial EFI price in DAI/USD, scaled by 1e18.
++    /// @param period TWAP period in seconds. Recommended: 600.
++    /// @param maxChangeBps Max accepted price movement per update. Recommended: 500-1000.
++    function setTwap(
++        uint256 seedPriceUSD,
++        uint32 period,
++        uint16 maxChangeBps
++    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
++        require(seedPriceUSD > 0, "bad seed");
++        require(period > 0, "bad period");
++        require(maxChangeBps <= 10000, "bad bps");
++        (uint256 c, uint32 t) = _currentEfiDaiCumulative();
++        _twapPriceUSD = seedPriceUSD;
++        _twapCumulativeLast = c;
++        _twapLastTime = t;
++        _twapPeriod = period;
++        _twapMaxChangeBps = maxChangeBps;
+     }
+ 
+     /// @notice Admin correction for pending DAO USD.

@@ -1,0 +1,14 @@
+--- a/test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol
++++ b/test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol
+@@ -72,9 +72,9 @@
+         router = _initialRouter;
+     }
+ 
+-    /// @notice Intended: set a non-zero router. Actual: only address(0) is accepted.
++    /// @notice Sets a new non-zero router; address(0) is rejected.
+     function setRouter(address _router) external onlyOwner {
+-        require(_router == address(0), "ZA"); // @> VULN: inverted zero-address check — only address(0) accepted; valid routers always revert "ZA"
++        require(_router != address(0), "ZA"); // FIX: reject the zero address instead of requiring it
+         // FIX: require(_router != address(0), "ZA");
+         router = _router;
+     }

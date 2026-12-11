@@ -1,0 +1,11 @@
+--- a/OMPxContract.sol
++++ b/OMPxContract.sol
+@@ -349,7 +349,7 @@
+             return 0;
+         }
+         uint256 eth;
+-        uint256 tokens = token.totalSupply();
++        uint256 tokens = token.totalSupply().sub(token.balanceOf(this)); // circulating supply: unsold inventory has no claim on the reserve
+         if (buyBackValue > 0) {
+             eth = address(this).balance.sub(buyBackValue);
+         } else {

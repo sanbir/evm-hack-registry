@@ -1,0 +1,11 @@
+--- a/test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol
++++ b/test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol
+@@ -89,7 +89,7 @@
+         require(!closed, "closed");
+         uint256 userRemainingPoints = PreMarkets(address(pre)).USED();
+         PreMarkets.OfferStatus status = pre.offerStatus();
+-        // @> VULN: aborted offers are Settled, and abortOfferStatus is never checked
++        if (pre.abortOfferStatus() == PreMarkets.AbortOfferStatus.Aborted) revert("Pre offer aborted"); // FIX
+         if (status != PreMarkets.OfferStatus.Settled) {
+             revert("InvalidOfferStatus");
+         }

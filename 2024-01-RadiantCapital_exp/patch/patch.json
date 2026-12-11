@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is in Radiant's AToken implementation 0xc0249d743a17ed44b4f9ee611b51d26ab2e26444 (verified on Arbiscan, shared by rUSDCn and rWETH). The Playground bundle has no source view for it: it enters the replay only as a code override, and build-poc-patch.mjs can etch only contracts that are accounts of the bundle, so no Patched mode can be built. The patched runtime (patch/runtime/0xc0249d74….hex) was compiled from the verified source with the settings that reproduce the deployed bytecode exactly (solc 0.8.12, optimizer 1000 runs, default EVM) and is verified with Foundry only. Because anvil_state.json is sparse (the original test/RadiantCapital_exp.sol reverts against it), the patch test loads the Playground's own state fix-ups from patch/playground-state.json, generated from the bundle's codeOverrides and setup.steps.",
+  "title": "Round aToken shares in the pool's favour: mint rounds down, burn rounds up",
+  "summary": "`AToken.mint` now converts the deposit with `rayDivFloor` and `AToken.burn` converts the withdrawal with `rayDivCeil` (capped at the user's own shares), instead of the half-up `rayDiv` in both. At the attacker-inflated `liquidityIndex` (one share ≈ 271,800 USDC) a withdrawal of 1.5 shares' worth now burns 2 shares instead of 1, so the deposit/withdraw siphon can no longer take out more than it put in.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/radiant-lending-pool-hack-analysis",
+    "note": "Verichains names the cause as the rounding of the scaled amount in AToken.burn on a freshly listed, empty market whose liquidityIndex was pumped with flash-loan premiums (rekt.news: 'a rounding error and a totalSupply value of 0'; Radiant's own post-mortem on medium.com returned 403 and was not read). Radiant's response was operational, not a code fix: on 2024-01-19 it upgraded the pool to LendingPoolUSDCnFix (0xfe66094c…, resetOverrideUSDCnLiquidityIndex() resets the USDCn index to 1e27) and the rUSDCn proxy to ATokenUSDCnFix (0x2cecbf7a…), then to new LendingPool/AToken implementations (0x6bd9ef10…, 0xb117dae9…) whose mint/burn still use rayDiv. The code fix of the named cause is ours; it follows Aave v3.5's rounding rules (TokenMath.getATokenMintScaledAmount = rayDivFloor, getATokenBurnScaledAmount = rayDivCeil, https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol). Deviation: Radiant's balanceOf still rounds half up (rayMul), so a full withdrawal can ask for up to 0.5 wei more than the shares are worth; burn therefore caps the rounded-up shares at the user's scaled balance (worth < 1 wei of underlying, the pool already checks amount <= balanceOf). Aave v3.5 avoids this by passing the exact scaled amount for max withdrawals."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc0249d743a17ed44b4f9ee611b51d26ab2e26444",
+      "chainId": 42161,
+      "contractName": "AToken",
+      "files": [
+        "contracts/lending/tokenization/AToken.sol",
+        "contracts/lending/libraries/math/WadRayMath.sol"
+      ]
+    }
+  ],
+  "test": "test/RadiantCapital_patch.sol"
+}

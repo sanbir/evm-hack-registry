@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the pool balance against getUserDebt without scaling it again",
+  "summary": "`liquidateBorrower` now uses `getUserDebt`, which already includes the usage index, as the amount the pool must hold, instead of `rayMul`-ing it by `getNormalizedDebt()` a second time. The required balance is the real debt (70511 crvUSD), so the pool's 80000 crvUSD covers it and the NFT is seized.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.md",
+    "note": "The Codehawks report (RAAC, Feb 2025, newspacexyz) recommends applying the usage index once, either in getUserDebt or in liquidateBorrower. getUserDebt is already normalized and is used as the debt elsewhere, so the patch drops the second rayMul in liquidateBorrower; other submissions on the same issue propose the same change. No RAAC fix commit for this finding was found (the contest repo Cyfrin/2025-02-raac has no fix log). The scaledUserDebt variable is kept so line numbers and the recorded lastScaled value stay; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol",
+      "patched": "patch/src/test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol"
+    }
+  ],
+  "test": "test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reverted",
+    "label": "Reverts with reverted: the liquidation went through (80000 crvUSD covers the 70511 debt), so the run's check that it was blocked fails"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "line": 96,
+    "title": "Fix: the balance is compared to the debt scaled once",
+    "text": "scaledUserDebt is now getUserDebt itself (line 92), 70511301494960149746417, which already includes the usage index. The check compares the pool's 80000 crvUSD to that real debt instead of the double-scaled 99436872770263388970699, so InsufficientBalance does not fire."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: the keeper reads the borrower's debt",
+      "text": "The usage index is the report's post-year value, 1.410226 ray. Principal is 50000 crvUSD."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 71,
+      "title": "getUserDebt returns principal times the index (unchanged)",
+      "text": "50000e18 * index / 1e27 is 70511301494960149746417. That is the actual debt, already scaled once."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "liquidateBorrower is called",
+      "text": "The stability pool holds 80000 crvUSD, more than the actual debt. The NFT is still owned by the borrower."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 90,
+      "title": "The already-scaled debt is loaded",
+      "text": "userDebt is getUserDebt, 70511 crvUSD. The patched line 92 uses it as the required balance as is, instead of rayMul-ing it by the index again."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 96,
+      "title": "Fix: the check uses the real debt",
+      "text": "80000 crvUSD is at least 70511 crvUSD, so the balance check passes. The vulnerable code compared 80000 to 99436 here and reverted."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "line": 97,
+      "title": "The NFT is seized",
+      "text": "collateral.seize moves NFT 1 from the borrower to the pool and seized becomes true: the liquidation the vulnerable pool refused goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The blocked liquidation never happens",
+      "text": "The run reads the pool balance (80000 crvUSD) and then requires the liquidation to have reverted. It succeeded, so require(liquidateReverted) reverts with reverted and the run is rolled back."
+    }
+  ]
+}

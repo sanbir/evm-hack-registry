@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Supply the asset left after the borrow loop as collateral",
+  "summary": "After the borrow loop, `openPosition()` now supplies the asset balance still sitting on `Position` (the last swapped asset) to the lending market. The whole 1.7e18 becomes collateral, so the position opens with a 0.49e18 borrowing buffer instead of sitting exactly at the liquidation threshold.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2023-04-rubicon-findings/issues/423",
+    "note": "Code4rena 2023-04 Rubicon H-15 (cccz): \"When the loop in openPosition ends, collateralize the remaining assets in the contract\" (`vars.currentBathTokenAmount += _supply(asset, bathTokenAsset, IERC20(asset).balanceOf(address(this)))`). Rubicon confirmed the issue; no fix commit is linked in the issue thread and the public rubi-protocol-v2 repo has no commit to Position.sol after 2023-03-27, so the recommendation is applied to this PoC's reduced Position: supply the leftover balance and add it to `supplied` (the analog of currentBathTokenAmount). The PoC model's own sanity check `require(freeAsset == got)` that asserted the bug inside openPosition is removed with the vulnerable lines."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48954-h-15-the-last-borrowed-asset-will-not-be-collateralized-and.sol",
+      "patched": "patch/src/test/48954-h-15-the-last-borrowed-asset-will-not-be-collateralized-and.sol"
+    }
+  ],
+  "test": "test/48954-h-15-the-last-borrowed-asset-will-not-be-collateralized-and_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "0.7e18 free asset expected",
+    "label": "Reverts with \"0.7e18 free asset expected\": the PoC finds no free asset, all 1.7e18 is collateral and the position keeps a 0.49e18 buffer"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 150,
+    "title": "Fix: the last swapped asset is supplied as collateral",
+    "text": "After _borrowLoop returns, openPosition reads the 0.7e18 asset the swap left on Position and supplies it to the lending market. Collateral becomes 1.7e18 against 0.7e18 of debt, so the position has 1.7 * 0.7 - 0.7 = 0.49e18 of headroom instead of 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same flow: the user opens a 1.7x long",
+      "text": "run() approves the 1e18 margin and calls openPosition exactly as before."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 145,
+      "title": "The borrow loop is unchanged",
+      "text": "_borrowLoop supplies the 1e18 margin, borrows 0.7e18 quote (the full CF) and swaps it to 0.7e18 asset, which lands on Position."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 150,
+      "title": "Fix: the leftover asset is supplied",
+      "text": "openPosition now supplies the 0.7e18 asset left on Position. The market sees 1.7e18 of collateral for 0.7e18 of debt."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "No free asset on Position",
+      "text": "freeAsset() is 0: nothing the user bought with the borrowed quote is left outside the collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "The bug's check fails",
+      "text": "The PoC requires 0.7e18 of free asset to show the harm; with 0 it reverts with \"0.7e18 free asset expected\"."
+    }
+  ]
+}

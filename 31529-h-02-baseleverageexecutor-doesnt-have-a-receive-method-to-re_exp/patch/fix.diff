@@ -1,0 +1,37 @@
+--- a/test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol
++++ b/test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol
+@@ -51,6 +51,8 @@
+         weth = _weth;
+     }
+ 
++    receive() external payable {}
++
+     /// Swap output left N WETH on this contract. Deposit is the stand-in for that swap.
+     function fund() external payable {
+         weth.deposit{value: msg.value}();
+@@ -66,7 +68,7 @@
+ 
+         if (toftErc20 == address(0)) {
+             // If the tOFT is for ETH, withdraw from WETH and wrap it.
+-            // @> VULN: weth.withdraw sends ETH here, and this contract has no receive()
++            // FIX: weth.withdraw sends ETH here, and receive() above now accepts it
+             weth.withdraw(amountOut);
+             ITOFT(tokenOut).wrap{value: amountOut}(address(this), wrapsTo, amountOut);
+         } else {
+@@ -81,7 +83,7 @@
+ contract BaseLeverageExecutorFixed is BaseLeverageExecutor {
+     constructor(WETH9 _weth) BaseLeverageExecutor(_weth) {}
+ 
+-    receive() external payable {}
++    // receive() is now inherited from BaseLeverageExecutor (a second one would not compile)
+ }
+ 
+ contract Exploit {
+@@ -117,4 +119,7 @@
+         userReceived = address(this).balance;
+         require(userReceived == 0, "user was paid");
+     }
++
++    /// The leverage user must accept the ETH the tOFT forwards once the unwrap succeeds.
++    receive() external payable {}
+ }

@@ -428,6 +428,67 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Pay out burns from the cached pool balance, not the live one.** In the INVESTED `burn()`, the
+payout is `poolCached_ * burnt / totalSupply_` instead of
+`pool.balanceOf(address(this)) * burnt / totalSupply_`. That is the whole change: one expression
+on one line, no storage layout change, no interface change. This is the fix Yield shipped in
+`yieldprotocol/strategy-v2` as the commit "fix: burn bug"
+([8571b75](https://github.com/yieldprotocol/strategy-v2/commit/8571b75ed711f8ff7cd464244506de2b6a3d6360)),
+and it is the line the sibling `Strategy` at `0x7012aF` already carries (remediation item 1 above).
+
+```diff
+         uint256 burnt = _balanceOf[address(this)];
+         _burn(address(this), burnt);
+ 
+-        poolTokensObtained = pool.balanceOf(address(this)) * burnt / totalSupply_;
++        poolTokensObtained = poolCached_ * burnt / totalSupply_;
+         pool_.safeTransfer(address(to), poolTokensObtained);
+ 
+         // Update pool cache
+```
+
+**Why it stops the exploit.** The attack profits because burn #1 counts the 153,824.986787 pool
+tokens it has just donated. With the fix the donation is in `balanceOf` but not in `poolCached`,
+so burn #1 pays `248,942.894230 × 153,782.702251 / 248,874.462989 = 153,824.986786` pool tokens:
+the attacker's own deposit minus 1 unit, instead of 248,875.406415. (The share supply at that
+moment is 248,874,462,989 raw units; the walkthrough above gives 248,900,623,518, but its burn
+payout of 248,875,406,415 is right.) `poolCached` stays at 95,117.907444 instead of crashing to
+dust, so mint #2 mints an ordinary 153,782.702249 shares and burn #2 returns only the donated
+153,824.986786. `burnDivested` turns the 307,649.973572 pool tokens back into 307,999.999997 USDC,
+so with the 92,000 USDC held aside the attacker has 399,999.999997 USDC and the 400,000 USDC
+repayment reverts with `ERC20: transfer amount exceeds balance`. The strategy keeps its
+95,117.907443 pool tokens and its `poolCached`.
+
+**Provenance.** Yield's own fix commit of 22 May 2023, applied verbatim to the verified source
+of the exploited `Strategy` (`0x3b4FFD`), which still ran the pre-fix `burn()` at the fork block
+in April 2024.
+
+**Verified with Foundry.** The patched source
+([patch/src/@yield-protocol/strategy-v2/src/Strategy.sol](patch/src/@yield-protocol/strategy-v2/src/Strategy.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.15, optimizer 100 runs; it
+reproduces the deployed bytecode), immutables carried over, and etched over the live strategy at
+the fork block ([patch/runtime/](patch/runtime/0x3b4ffd93ce5fcf97e61aa8275ec241c76cc01a47.hex)).
+[test/Yield_patch.sol](test/Yield_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-Yield_exp --match-path test/Yield_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStrategy` (control, original code) | PASS: attacker keeps 95,158.562521 USDC; the strategy's pool tokens fall from 95,117.907443 to 67.487816 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker holds 0 USDC; strategy pool tokens, `poolCached` and share supply unchanged (95,117.907443) |
+| `test_patched_donateThenBurnReturnsNoSurplus` (attacker with own capital, patched code) | PASS: 307,649.973574 pool tokens in, 307,649.973572 out; the strategy keeps the honest holders' pool tokens |
+| `test_patched_mintBurnRoundTrip` (strategy still works) | PASS: an honest 9,988.635505 pool-token mint burns back to 9,988.635504; `poolCached` equals the pool balance after both |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burn()`. "Go to the fix" stops on the corrected payout line during
+burn #1; the walkthrough follows the attack until the flash-loan repayment fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lower NAV by the gross withdrawal only, not by the fee inside it",
+  "summary": "`_updateVaultState` now does `nav = nav - withdrawAmount`, and `withdraw()` no longer transfers the management fee out on top of the gross. The fee is already part of `withdrawAmount`, so a 1000 withdrawal lowers NAV and assets by 1000 and the vault keeps the 9000 it should.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/harmonixfi/core-smart-contract/blob/81e5710b0d0402e8e3f4c95de0626e162f3af34f/contracts/vaults/hyperliquid/fundContract.sol#L878-L889",
+    "note": "Shieldify H-04 is marked Fixed (fix review commit 9fd411cb in the private harmonixfi/core-contracts repo). The fundContract.sol Harmonix later published in harmonixfi/core-smart-contract has _updateVaultState(vaultState, withdrawAmount) doing nav -= withdrawAmount, the feeAmount term removed, and _withdraw no longer sends a per-withdrawal management fee (the fee is minted as shares in harvestManagementFee). The patch applies the same change to the PoC's model: the NAV subtraction drops the fee term, and the fee transfer that the model adds on top of the gross is removed. The unused feeAmount parameter is kept so the call site and line numbers stay as they were."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol",
+      "patched": "patch/src/test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol"
+    }
+  ],
+  "test": "test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "drop is not 1100",
+    "label": "Reverts with drop is not 1100: NAV falls by the gross 1000 only, the vault keeps 9000 and the fee receiver gets nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 66,
+    "title": "Fix: NAV drops by the gross withdrawal only",
+    "text": "_updateVaultState now does nav = nav - withdrawAmount. The 100 fee was computed from the 1000 and is already inside it, so it is not subtracted a second time: NAV goes from 10000 to 9000. withdraw() also stops transferring the fee on top of the gross, so the assets follow NAV to 9000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same run: open the fund at NAV 10000",
+      "text": "run() starts as before. The fund mints 10000 and sets NAV to the same number."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Withdraw a gross 1000",
+      "text": "The fee is still one tenth of the gross, 100, and it is still part of the 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Fix: subtract the gross only",
+      "text": "nav becomes 10000 - 1000 = 9000. The fee is not subtracted again."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "NAV is the fair 9000",
+      "text": "The vulnerable code left 8900 here."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "The fund still holds 9000",
+      "text": "The user was paid the gross 1000 once. No second 100 went to the fee receiver."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "The 1100 drop never happens",
+      "text": "The run requires navDrop to be 1100. It is 1000, so require reverts with drop is not 1100 and the whole run is rolled back: the fee receiver holds 0 and nothing left the vault."
+    }
+  ]
+}

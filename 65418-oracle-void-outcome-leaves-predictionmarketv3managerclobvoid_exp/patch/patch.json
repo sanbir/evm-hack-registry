@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject the oracle's void outcome (-1) in resolveMarket",
+  "summary": "`resolveMarket` now accepts only oracle outcomes `0` and `1` and reverts with `oracle: invalid outcome` on `-1`, as Myriad shipped. A void can then only happen through `adminVoidMarket`, which sets `voidedPayouts` summing to 1e18, so no market can be resolved as void with payouts `[0, 0]` that `redeemVoided` can never pay out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Polkamarkets/polkamarkets-js/commit/91694876d3bad218a20d5e3474becfe8e482a610",
+    "note": "Cyfrin (Myriad CLOB v2.0, 2026-03-13) recommended rejecting outcome == -1 in resolveMarket; Myriad shipped exactly that one-line change in Polkamarkets commit 9169487 ('fix(clob03): oracle voided outcome') and Cyfrin verified it. The patch copies that line verbatim; the only other change is the stale '// can be -1' comment on the next line. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65418-oracle-void-outcome-leaves-predictionmarketv3managerclobvoid.sol",
+      "patched": "patch/src/test/65418-oracle-void-outcome-leaves-predictionmarketv3managerclobvoid.sol"
+    }
+  ],
+  "test": "test/65418-oracle-void-outcome-leaves-predictionmarketv3managerclobvoid_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "oracle: invalid outcome",
+    "label": "Reverts with oracle: invalid outcome: the market is not resolved as void, no collateral is frozen, 0 LOCKED-COLL marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 149,
+    "title": "Fix: the oracle's -1 is rejected",
+    "text": "resolveMarket now requires outcome == 0 || outcome == 1. The oracle reports -1 (reality.eth's invalid/unanswered answer), so the call reverts with oracle: invalid outcome before resolvedOutcome is set. The market stays unresolved and can only be voided through adminVoidMarket, which writes payout ratios summing to 1e18 that redeemVoided can pay out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 367,
+      "title": "Same run: the oracle reports void (-1)",
+      "text": "run() starts as before: the oracle feed returns (-1, true), the value reality.eth gives for an invalid or timed-out question."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 139,
+      "title": "The market is created (unchanged)",
+      "text": "createMarket stores the oracle and the collateral token. The market is closed and awaiting resolution, with the unresolved sentinel -3."
+    },
+    {
+      "contract": "exploit",
+      "line": 376,
+      "title": "The holder deposits 1e18 collateral",
+      "text": "splitPosition moves 1e18 of collateral into ConditionalTokens and mints one YES and one NO token per unit, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 380,
+      "title": "Someone resolves the market from the oracle",
+      "text": "resolveMarket is called. In the vulnerable run this marked the market voided with voidedPayouts left at [0, 0]."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 149,
+      "title": "Fix: the void outcome reverts",
+      "text": "require(outcome == 0 || outcome == 1) fails on -1 with oracle: invalid outcome. The whole run is rolled back: the market is never resolved as void, no collateral is frozen behind [0, 0] payouts, and the sink receives 0 LOCKED-COLL."
+    }
+  ]
+}

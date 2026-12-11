@@ -85,6 +85,59 @@ Every snipe from `finalize` reverts. **0** of the **1000** ether of tokens move.
 
 Set `deadline` on `ExactInputSingleParams` to a timestamp at or after `block.timestamp`. Do not leave the field at its zero default.
 
+## Fix
+
+**Pass block.timestamp as the snipe swap's deadline.** In `finalize`, the deadline sent in
+`ExactInputSingleParams` is `block.timestamp` instead of the zero default. That is the only code
+change: the storage layout (`passNow` stays, now unused), the interface, `finalizeAtStored` and
+the router's `checkDeadline` are as before.
+
+```diff
+     function finalize() external returns (uint256 amountOut) {
+-        // @> VULN: deadline is omitted on the audited struct, so it is 0 and already expired.
+-        uint256 deadline = passNow ? block.timestamp : 0;
++        // FIX: deadline is set explicitly to the current block, so the router's check passes.
++        uint256 deadline = block.timestamp;
+         amountOut = router.exactInputSingle(
+             ExactInputSingleParams({
+                 tokenIn: address(0),
+```
+
+**Why it stops the exploit.** The harm is the denial of service: the router requires
+`block.timestamp <= deadline` and a deadline of **0** always fails, so `finalize` reverts and
+DaosLive receives **0** of the **1000** ether of tokens. With the fix the check holds with
+equality, `finalize` completes and mints **1000** ether of tokens to DaosLive. The run's own check
+that the snipe reverted (`require(snipeReverted, "snipe reverts")`) now fails, so `run()` reverts
+with `snipe reverts`. Afterwards, with the same stored deadline of **0**, `finalize` returns
+1000e18 and DaosLive holds 1000e18 tokens.
+
+**Provenance.** Shieldify's recommendation for C-02: set `deadline` explicitly, e.g. to
+`block.timestamp`. The report lists C-02 as Fixed, reviewed at commit `f65c39d` of
+`ED3N-Ventures/daoslive-sc`, but that repository is not public (GitHub returns 404 for it and
+for both review commits), so the shipped code could not be checked; the patch applies the
+recommendation. In this PoC the omitted struct field is modelled by the local
+`passNow ? block.timestamp : 0` with `passNow` false; the patch makes that local always
+`block.timestamp`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol](patch/src/test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol);
+[test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping_patch.sol](test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_zero_deadline_moves_zero_tokens` (control, original code) | PASS: the snipe reverts, 0 tokens move |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `snipe reverts`; then `finalize` with the stored deadline still 0 returns 1000e18 and DaosLive holds 1000e18 |
+| `test_patched_finalizeSnipesAndRouterStillChecksDeadline` (functionality) | PASS: `finalize` moves 1000e18 at two block times 30 days apart; the router still rejects a deadline one second in the past with `Transaction too old` and accepts one equal to `block.timestamp` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed DaosLive. "Go to the fix" stops on the line that sets the deadline to
+the current block.
+
 ## Sources
 
 - [AuditVault finding 57867](https://github.com/Auditware/AuditVault/blob/main/findings/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.md)

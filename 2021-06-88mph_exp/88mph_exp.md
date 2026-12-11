@@ -296,6 +296,70 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Let init() run only on a clone that has no owner yet.** `init()` gets one new first line,
+`require(owner() == address(0), "NFT: initialized")`. Nothing else changes: same storage layout
+(no new state variable), same functions and selectors, and `NFTFactory` and the clones are
+untouched. A clone never runs the `Ownable` constructor, so a fresh clone has no owner and the
+factory's single `init` call still works. Once `init` has set the owner, every later call reverts.
+
+```diff
+         string calldata tokenName,
+         string calldata tokenSymbol
+     ) external {
++        require(owner() == address(0), "NFT: initialized");
+         _transferOwnership(newOwner);
+         _tokenName = tokenName;
+         _tokenSymbol = tokenSymbol;
+```
+
+**Why it stops the exploit.** The attack needs `init()` to run a second time on a clone that is
+already in use. The template runs through the clone's `delegatecall`, so `owner()` reads the
+clone's own `_owner`. For this clone that is 88mph's `0x904F81…D4DD`, so
+`init(attacker, "0", "0")` reverts with `NFT: initialized` before `_transferOwnership` runs.
+The attacker's `burn(1)` and `mint(attacker, 1)` then both fail `onlyOwner` with
+`Ownable: caller is not the owner`. 88mph stays the owner, the victim keeps NFT #1 (its balance
+stays 3), and the attacker forges 0 NFTs, against 1 in the vulnerable run.
+
+**Provenance.** Immunefi's
+[bug-fix review](https://immunefi.com/blog/bug-fix-reviews/88mph-function-initialization-bugfix-review/)
+gives the cause: anyone could call `init()`, any number of times, because it had no access check and
+no initializer guard. The bug was reported by a whitehat on 7 June 2021. 88mph shipped no code
+fix, because v3 would replace these contracts. Instead it pointed the pools at a dummy minter
+that reverts on every call, to stop front-runners while the funds were secured. It then ran a
+whitehack through `init()` on 8 June and returned the funds to their owners.
+The review recommends an initializer guard so `init()` runs only once, and this code fix is ours.
+It uses the existing `Ownable` owner as the one-shot flag, not the separate `initialized`
+boolean of Remediation item 1. A boolean added to storage would read `false` on every clone that
+was initialized before the fix, so it would not protect the live clones this exploit targets.
+The owner flag would only reopen if the owner renounced ownership. The pool contracts that own
+these NFTs never call `renounceOwnership`, and only the owner itself could.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/NFT.sol](patch/src/contracts/NFT.sol)) is compiled with the on-chain
+template's exact compiler settings (solc 0.5.17, 200 runs; the original bytecode is reproduced) and
+etched over the shared `NFT` template at the fork block
+([patch/runtime/](patch/runtime/0xde71b24fe56358cc0adfd6f2e0f6d8ed9e2cf634.hex)).
+[test/88mph_patch.sol](test/88mph_patch.sol) runs the same three calls against both versions:
+
+```bash
+_shared/run_poc.sh 2021-06-88mph_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_ownershipSeizedAndNftForged` (control, original code) | PASS: owner becomes the attacker; NFT #1 is burned and re-minted to the attacker; victim balance 3 → 2, attacker 0 → 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `init` reverts `NFT: initialized`, `burn`/`mint` revert `Ownable: caller is not the owner`; owner still `0x904F81…D4DD`, NFT #1 still the victim's (balance 3), attacker 0 |
+| `test_patched_ownerCanStillMintAndBurn` (live clone still works) | PASS: 88mph's owner mints and burns a deposit NFT; it cannot re-run `init` either |
+| `test_patched_freshCloneInitializesOnce` (new clones still work) | PASS: a new EIP-1167 clone initializes with its owner, name, symbol and ERC721 interface; a second `init` reverts; mint, transfer and burn work |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same three calls against the fixed template. "Go to the fix" stops on the new `require` in
+`init()`, where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

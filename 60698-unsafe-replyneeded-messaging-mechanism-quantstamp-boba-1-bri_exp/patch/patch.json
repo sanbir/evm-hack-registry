@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the fast-withdraw escrow until L1 confirms or compensates",
+  "summary": "`clientDepositL2` adds the deposit to a new `reserved` counter, `withdrawLiquidity` redeems shares against `balance - reserved`, and the lock is released by L1's confirmation (`clientPayL1Confirmed`) or by the compensation (`clientPayL2Settlement`). The LP can no longer redeem Alice's 80, so the compensation finds the tokens and refunds her.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/boba-1-bridges-and-lp-floating-fee/1e5a1e09-bde0-417d-83cd-083234b1409c/index.html",
+    "note": "Quantstamp recommends two-phase locking: L2 locks the funds the undo needs, L1 sends a confirmation on success or the compensation on failure, and L2 unlocks or refunds. Boba acknowledged the finding and shipped no code fix (it relied on UI checks), so the patch implements the recommendation in the PoC's pools. Quantstamp's alternative, a retry queue for failed L2 messages, would leave the refund stuck until new liquidity arrives; the lock removes the cause. The Messenger is unchanged: with the escrow locked the compensation no longer fails."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol",
+      "patched": "patch/src/test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol"
+    }
+  ],
+  "test": "test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice",
+    "label": "Reverts with alice: the LP redeems only its 100, the compensation refunds Alice's 80, so nothing is lost"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 96,
+    "title": "Fix: redemption excludes the locked escrow",
+    "text": "withdrawLiquidity now prices shares against token.balanceOf(this) - reserved = 180 - 80 = 100. The LP's 100 shares redeem 100, and Alice's 80 stays in the pool for the pending compensation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Same run: the LP deposits 100",
+      "text": "run() starts as before. The LP owns every share; totalShares is 100. L1 holds no tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 234,
+      "title": "Alice fast-withdraws 80",
+      "text": "Her 80 moves into the L2 pool and a clientPayL1 message is queued, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "Fix: the 80 is locked",
+      "text": "clientDepositL2 adds the deposit to reserved. It stays locked until L1 confirms the payment or sends the compensation."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 132,
+      "title": "L1 still cannot pay and queues the compensation",
+      "text": "L1's balance is 0, less than 80, so it sends clientPayL2Settlement(Alice, 80) back to L2 (unchanged)."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 96,
+      "title": "Fix: the LP redeems only the unlocked 100",
+      "text": "100 shares against 180 - 80 = 100 pays 100. The pool keeps Alice's 80."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 105,
+      "title": "The compensation refunds Alice",
+      "text": "clientPayL2Settlement releases the 80 lock and transfers 80 to Alice. The pool still holds it, so the transfer succeeds and the consumed message did its job."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The loss never happens",
+      "text": "The run requires Alice to end with 0. She holds 80, so it reverts with alice and the whole run is rolled back: no LOST-BOBA is marked."
+    }
+  ]
+}

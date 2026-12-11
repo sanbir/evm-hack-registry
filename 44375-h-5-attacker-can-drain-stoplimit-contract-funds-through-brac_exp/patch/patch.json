@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop giving Bracket an unlimited allowance on StopLimit's funds",
+  "summary": "StopLimit no longer approves `type(uint256).max` of its input token to Bracket; Oku's fix approves exactly `order.amountIn` for each fill and resets the allowance to 0 around it, so no allowance is left standing. Bracket's attacker-controlled call then has nothing to spend: `transferFrom(StopLimit, …)` reverts and StopLimit keeps its 1000 tokens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/pull/1",
+    "note": "The Sherlock judging thread (sherlock-audit/2024-11-oku-judging#700) records that Oku fixed this in gfx-labs/oku-custom-order-types PR #1 (\"Audit fixes\"). There StopLimit.performUpkeep drops updateApproval (which topped the allowance up to type(uint256).max) and instead calls safeDecreaseAllowance to 0, safeIncreaseAllowance(BRACKET_CONTRACT, order.amountIn), and safeDecreaseAllowance to 0 again after fillStopLimitOrder, matching the finding's mitigation (approve only what the fill needs). The PoC folds performUpkeep's approval into StopLimit's constructor and has no fill, so the allowance that fix leaves Bracket between upkeeps is 0: the patched line approves 0 instead of type(uint256).max. The only other change is the @> comment in Exploit.run, reworded; the Exploit's calls are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac.sol",
+      "patched": "patch/src/test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac.sol"
+    }
+  ],
+  "test": "test/44375-h-5-attacker-can-drain-stoplimit-contract-funds-through-brac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on Bracket's pull: StopLimit gave Bracket no allowance, so it keeps all 1000 tokens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 10,
+    "occurrence": 3,
+    "title": "Fix: Bracket's pull from StopLimit reverts",
+    "text": "`b.drain(s,1000)` makes Bracket call `token.transferFrom(StopLimit, attacker, 1000)`, the stand-in for the attacker's `target`/`txData` call in `Bracket.performUpkeep`. StopLimit approved Bracket for 0 instead of `type(uint256).max`, so `require(a>=n)` in `transferFrom` fails with empty revert data. The revert comes back through this line and rolls back `run()`: StopLimit keeps its 1000 tokens and the attacker gets none."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Same attack: run() is called",
+      "text": "The attacker calls `Exploit.run()` exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "StopLimit is set up without a standing allowance",
+      "text": "`run()` deploys the token, Bracket and StopLimit. StopLimit is minted 1000 tokens (the pooled user funds) and, with the fix, approves Bracket for 0 instead of `type(uint256).max`. In Oku's fix, performUpkeep approves exactly `order.amountIn` for a fill and resets it to 0, so this is what is left between upkeeps."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "The drain call goes out",
+      "text": "The attacker uses Bracket's arbitrary call to pull all 1000 tokens out of StopLimit with `transferFrom`, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "occurrence": 3,
+      "title": "Fix: the pull reverts",
+      "text": "Bracket's allowance on StopLimit is 0, so `transferFrom` reverts with empty data and `run()` reverts with it. StopLimit keeps all 1000 tokens; the attacker receives nothing and `harmed` stays false."
+    }
+  ]
+}

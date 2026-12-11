@@ -368,6 +368,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Cap the same-block escalated withdrawal fee at 100%.** In `velocore__execute()` the escalated
+fee is clamped where it is computed: `effectiveFee1e9 = Math.min(fee1e9 * feeMultiplier / 1e9, 1e9)`.
+Nothing else changes: `feeMultiplier` still compounds on every same-block withdrawal, storage
+layout and interface are untouched, and below 100% every price is the same as before.
+
+```diff
+         uint256 effectiveFee1e9 = fee1e9;
+         if (lastWithdrawTimestamp == block.timestamp) {
+             unchecked {
+-                effectiveFee1e9 = effectiveFee1e9 * feeMultiplier / 1e9;
++                effectiveFee1e9 = Math.min(effectiveFee1e9 * feeMultiplier / 1e9, 1e9); // the fee never exceeds 100%
+             }
+         }
+```
+
+**Why it stops the exploit.** The three direct `velocore__execute` calls still go through and
+still raise `feeMultiplier` to 927x (an uncapped fee of 278%), but the pool now uses 100%. The
+term `1e18 - ((1e18 - k) * effectiveFee1e9) / 1e9` is then at least `k` and cannot wrap inside its
+`unchecked` block. The attack's first three Vault ops price exactly as before (they pay out
+USDC.e and ETH against LP the attacker owes), but the last op no longer mints LP out of nothing:
+on the original pool it hands the attacker 2.6e31 LP, which settles that debt; on the patched
+pool the attacker ends up owing about 9.6e15 LP it does not have, and the Vault's
+`transferFrom` of that LP reverts (`panic 0x11`). The whole transaction rolls back: the attacker
+gets 0 USDC.e and 0 ETH instead of 594,045.21 USDC.e and 155.17 ETH.
+
+**Provenance.** Velocore's post-mortem
+([velocorexyz.medium.com](https://velocorexyz.medium.com/velocore-incident-post-mortem-6197020ec3e9),
+as summarized by The Block and rekt.news) says the team disabled the faulty logic; no fix commit or
+patched pool was published. [Verichains' analysis](https://blog.verichains.io/p/velocores-incident-analysis)
+names the cause this patch removes: `feeMultiplier` has no upper bound, so `effectiveFee1e9`
+passes `1e9` and the fee term underflows inside `unchecked`. The code change is ours. It follows
+item 1 of the Remediation list above. Item 3 there says removing `unchecked` "is the fix Velocore
+shipped"; we found no published source for that. The missing caller check on `velocore__execute`
+is left as is: the attack only used it to raise `feeMultiplier`, which same-block withdrawals
+through the Vault also do. The patch is applied to the source verified with the pool's creator,
+the [ConstantProductPoolFactory](https://lineascan.build/address/0xbe6c6a389b82306e88d74d1692b67285a9db9a47#code)
+(the pool itself is unverified). That source differs slightly from the GitHub copy in
+[sources/](sources/ConstantProductPool_velocore/ConstantProductPool.sol) that the line references
+above use; the patched line is line 165 of the verified file.
+
+**Verified with Foundry.** Patched source:
+[patch/src/src/pools/constant-product/ConstantProductPool.sol](patch/src/src/pools/constant-product/ConstantProductPool.sol);
+test: [test/Velocore_patch.sol](test/Velocore_patch.sol). The etched runtime comes from
+[patch/build-runtime.py](patch/build-runtime.py): it compiles the factory's verified source with
+the factory's settings (solc 0.8.19, via-IR, 1000 runs), checks that it reproduces the deployed
+pool's runtime byte for byte (immutables and metadata aside), then compiles the patched copy and
+fills in the deployed pool's immutables.
+
+```bash
+_shared/run_poc.sh 2024-06-Velocore_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: attacker takes 594,045.206761 USDC.e and 155.165503 ETH out of the Vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: priming still lifts `feeMultiplier` to 927,206,640,178 (927x); the drain reverts with `panic 0x11`; attacker gets 0 USDC.e and 0 ETH, the Vault keeps its 757,788.49 USDC.e and 323.07 ETH |
+| `test_patched_sameBlockWithdrawalPricedCorrectly` (functionality) | PASS: a first 500,000 USDC.e withdrawal in the block costs 5.78e15 LP on both versions; after the three priming withdrawals the original pool pays the user 3.27e36 LP for it, the patched pool charges 6.69e15 LP |
+| `test_patched_swapStillWorks` (functionality) | PASS: 1 ETH swaps for 3,792.607565 USDC.e through the Vault on both versions |
+
+The EVM Playground has no Patched mode for this page: the attacked pool has no verified source,
+so the Playground cannot show or recompile it.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

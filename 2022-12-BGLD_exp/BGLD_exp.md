@@ -381,6 +381,126 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Take old BGLD's transfer fee out of the amount, not on top from the sender.** Old BGLD's
+`_transfer()` debited the sender `amount` and then another 10% (4% mining, 4% liquidity, 2% burn).
+The patch debits the sender exactly `amount` and takes the same three fees out of what the recipient
+receives. `BlackGoldMigration.migrate()` gets a companion change: its `(balance * 10 / 11) - 1` pull
+was sized for the fee-on-top, so it now pulls the caller's whole balance. No storage layout, interface
+or fee rate changes.
+
+```diff
+     function _transfer(
+         address sender,
+@@
+         uint256 burnFee = onePercent.mul(2);
+         uint256 miningFee = onePercent.mul(4);
+         uint256 liquidityFee = onePercent.mul(4);
+-
+-        if (!_isExcludedFromFee[sender]) {
+-            require(
+-                _balances[sender] >
+-                    amount.add(miningFee).add(liquidityFee).add(burnFee),
+-                "BEP20: transfer amount + fees exceeds balance"
+-            );
+-        }
+ 
+         _balances[sender] = _balances[sender].sub(
+             amount,
+@@
+         _balances[recipient] = _balances[recipient].add(amount);
+ 
+         if (!_isExcludedFromFee[sender] && !_isExcludedFromFee[recipient]) {
+-            // Subtract fees
+-            _balances[sender] = _balances[sender].sub(
++            // Subtract fees from what the recipient receives, not from the sender
++            _balances[recipient] = _balances[recipient].sub(
+                 miningFee,
+                 "BEP20: miningFee amount exceeds balance"
+             );
+-            _balances[sender] = _balances[sender].sub(
++            _balances[recipient] = _balances[recipient].sub(
+                 liquidityFee,
+                 "BEP20: liquidityFee amount exceeds balance"
+             );
+-            _burn(sender, burnFee);
++            _burn(recipient, burnFee);
+```
+
+```diff
+     function migrate() external whenNotPaused {
+         uint256 balance = tokenV1.balanceOf(_msgSender());
+         require(balance > 0, "Migration: no tokens to migrate");
+-        uint256 maxTransferAmount = balance;
+-        // we need to take fees into account
+-        if (!tokenV1.isExcludedFromFee(_msgSender())) {
+-            // we usually divide by 1.1 to get the max transfer amount including fees
+-            // but solidity needs integer division, so we multiply by it's inverse 10 / 11 instead
+-            // and then subtract 1 to work with the v1 smart contract issues
+-            maxTransferAmount = ((balance * 10) / 11) - 1;
+-        }
+-        tokenV1.transferFrom(_msgSender(), address(this), maxTransferAmount);
++        // v1 takes its fee out of the transferred amount, so the whole balance is pulled
++        tokenV1.transferFrom(_msgSender(), address(this), balance);
+         // now we give the total initial balance they had of v1 in v2
+         tokenV2.transfer(_msgSender(), balance);
+```
+
+**Why it stops the exploit.** The lever in both pool manipulations is the donate-then-`skim()` step.
+The attacker sends 10x the pair's oldBGLD balance into the pair and calls `skim()`. The pair then
+transfers out the surplus, and on the original token that transfer also charges the pair 10% of the
+surplus from its own reserves. In the WBNB/oldBGLD pool the skim of 174,353,073,384,360 raw cost the
+pair 191,788,380,722,790, leaving 5 wei. `sync()` then records 5 wei as the reserve, and a 1-oldBGLD
+swap pulls out 133.8 WBNB. The same trick on oldBGLD/DEBT produced the DEBT that, together with the
+newBGLD from migrating the drained oldBGLD, became 18,063 USDT. On the patched token a pair loses
+exactly what it transfers, so `skim()` can only hand out the surplus and `sync()` finds the old
+reserve. In this PoC's replay the patched swap leaves the pair with 36,917,826,031,835 raw oldBGLD
+(not 17,435,307,338,435), and the attacker nets 175,342,668,240,631 after the fee. The
+10x donation (369,178,260,318,360) is more than the attacker holds, so the flash-loan callback
+reverts with `BEP20: transfer amount exceeds balance`. Every pool keeps its reserves, `migrate()` is
+never reached, and the attacker ends with 0 USDT.
+
+**Provenance.** Derived. DeFiHackLabs files BGLD as a deflationary-token flash-loan price
+manipulation and links a BlockSec thread ([post on X](https://twitter.com/BlockSecTeam/status/1602335214356660225)),
+which could not be read. No BlackGold fix or redeploy was found. The trace above shows the mechanism, and the patch is the standard fee-on-transfer form.
+The migration change is not a fix for a separate bug. With the fee taken from the amount, the old
+`10/11` pull would leave about 9% of the balance with the caller while still crediting the full
+balance. Pulling the whole balance keeps the economics `migrate()` was written for: the whole v1
+balance goes in, and the same balance plus the 10% bonus comes out in v2. Correction to the analysis
+above: on the original token `migrate()` does *not* leave a residual. The fee-on-top takes the rest
+of the balance, and after the first `migrate()` the attacker holds 11 raw oldBGLD. The second call
+migrates oldBGLD taken out of the oldBGLD/DEBT pool by the same skim trick. So the root cause is the
+token's fee-on-top, not the migration's arithmetic. The "live mitigation" in Remediation item 5 could
+not be verified. newBGLD (`BlackGold._beforeTokenTransfer`) also charges its fee on top from the
+sender. It is not exploited in this PoC and is left unpatched.
+
+**Verified with Foundry.** The patched sources
+([patch/src/BlackGold.sol](patch/src/BlackGold.sol),
+[patch/src/contracts/BlackGoldMigration.sol](patch/src/contracts/BlackGoldMigration.sol)) are
+compiled with the on-chain contracts' exact compiler settings (both reproduce the deployed bytecode),
+immutables carried over, and etched over the live token and migration implementation at the fork
+block ([patch/runtime/](patch/runtime/)). [test/BGLD_patch.sol](test/BGLD_patch.sol) runs the same
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-BGLD_exp --match-path test/BGLD_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker ends with 18,063.36 USDT and 8.7958 WBNB; WBNB/oldBGLD left with 0.0000067 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; 0 USDT; both oldBGLD pairs, DODO, the bonus wallet and the migration's v2 unchanged |
+| `test_patched_skimLeavesPairReservesIntact` | PASS: donate + `skim` + `sync` leaves the pair's oldBGLD reserve at 208,138,776,461,220 (unchanged); the skimmer gets the surplus minus 10% |
+| `test_patched_transferTakesFeeFromAmount` | PASS: a holder can send their whole balance; the recipient gets 90%, 2% is burnt |
+| `test_patched_migrateConvertsWholeBalancePlusBonus` | PASS: 21,243,812,854,186 raw v1 in, 23,368,194,139,604 raw v2 out (balance + 10%); v1 balance 0, a second `migrate()` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the line where the pair's payout fee is
+taken from the attacker's credit instead of from the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

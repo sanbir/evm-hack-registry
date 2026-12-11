@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn the sold SURGE before sending the BNB payout",
+  "summary": "`sell()` now subtracts the seller's balance and `_totalSupply` before the BNB `call`, and reverts if the call fails (Checks-Effects-Interactions). A buy that re-enters during the payout is priced on the post-sale supply, so it mints less SURGE than was just sold and the spiral loses BNB instead of draining the reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.odaily.news/en/post/5171709",
+    "note": "Beosin's analysis of the incident (published on Odaily, 17 Aug 2021) names the cause: sell() updates state after sending BNB, so a re-entrant buy sees the un-reduced total supply, and recommends moving the state changes before the transfer. The xSurge team shipped no code fix: the contract was immutable and abandoned, and users were told to migrate. This patch is that recommendation applied to sell(): the two effect lines move above the payout and the success branch becomes a failure check. No storage, constructor or interface change; the 40,000-gas payout call is kept as it was."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21",
+      "chainId": 56,
+      "contractName": "SurgeToken",
+      "files": ["SurgeToken.sol"]
+    }
+  ],
+  "test": "test/XSURGE_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the spiral ends with 4,814.30 BNB, short of the 10,030 WBNB loan repayment; SurgeToken keeps its 13,610 BNB"
+  },
+  "fix": {
+    "contract": "0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21",
+    "file": "SurgeToken.sol",
+    "line": 593,
+    "title": "Fix: the sold SURGE is burned before any BNB leaves",
+    "text": "sell() now clears the seller's balance and subtracts the sold amount from _totalSupply here, before the payout call on line 595. When the attacker's receive() re-enters the buy path during the payout, purchase() divides by the BNB that is really left and multiplies by the supply that is really left, so the re-entrant buy is priced like any normal buy after a sale. It mints less SURGE than was sold, and every round shrinks the attacker's position instead of growing it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: flash-borrow 10,000 WBNB",
+      "text": "run() borrows 10,000 WBNB from the CAKE/WBNB pair exactly as in the vulnerable run. The pair calls pancakeCall(), which must hand back 10,030 WBNB before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "First buy is unchanged",
+      "text": "The 10,000 BNB go to SurgeToken's receive() and mint 202,610,381,112,905 SURGE, the same as before. The buy path is not touched by the patch."
+    },
+    {
+      "contract": "0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21",
+      "file": "SurgeToken.sol",
+      "line": 591,
+      "title": "sell() clears the seller's balance first",
+      "text": "The payout is still computed from the current price (9,066.40 BNB for the whole position), but before sending it, sell() subtracts the sold SURGE from the seller's balance."
+    },
+    {
+      "contract": "0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21",
+      "file": "SurgeToken.sol",
+      "line": 593,
+      "title": "Fix: supply is burned before the payout",
+      "text": "_totalSupply drops by the sold amount here, still before any BNB leaves. From now on every reader of the supply sees the completed sale."
+    },
+    {
+      "contract": "0xe1e1aa58983f6b8ee8e4ecd206cea6578f036c21",
+      "file": "SurgeToken.sol",
+      "line": 595,
+      "title": "The payout still hands over control",
+      "text": "The 40,000-gas call sends the 9,066.40 BNB, and the attacker's receive() runs, as in the vulnerable run. Re-entry is still possible; what it can see has changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The re-entrant buy now gets a fair price",
+      "text": "The attacker re-buys with the 9,066.40 BNB. With supply already reduced it receives 171,902,979,372,307 SURGE, less than the 202,610,381,112,905 it just sold (the original code minted 290,628,772,542,614). Each of the six rounds shrinks its position; the seventh sell leaves it 4,814.30 BNB in total."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "The flash loan cannot be repaid",
+      "text": "After re-wrapping, the exploit holds 4,814.30 WBNB but owes the pair 10,030. WBNB's transfer reverts, the whole transaction unwinds, and SurgeToken keeps its 13,610 BNB."
+    }
+  ]
+}

@@ -455,6 +455,74 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Store the accrued quota instead of adding it to itself.** `stakeLp()` and `claimStakeLp()`
+now write `oldClaimQuota[_from] = getClaimQuota(_from)` instead of
+`oldClaimQuota[_from] = oldClaimQuota[_from].add(getClaimQuota(_from))`. Nothing else changes:
+same storage layout, same external interface, same `getClaimQuota()` and `claimDpcAirdrop()`.
+
+In `stakeLp()`:
+
+```diff
+                 IERC20(LpContract).transferFrom(_from,_to,Amountwei);
+ 
+-                oldClaimQuota[_from] = oldClaimQuota[_from].add(getClaimQuota(_from));
++                oldClaimQuota[_from] = getClaimQuota(_from); // FIX: getClaimQuota() already includes oldClaimQuota
+ 
+                 dpcLp[_from] = dpcLp[_from].add(Amountwei);
+```
+
+In `claimStakeLp()`:
+
+```diff
+                 IERC20(LpContract).transfer(_from,Amountwei);
+ 
+-                oldClaimQuota[_from] = oldClaimQuota[_from].add(getClaimQuota(_from));
++                oldClaimQuota[_from] = getClaimQuota(_from); // FIX: getClaimQuota() already includes oldClaimQuota
+ 
+                 dpcLp[_from] = dpcLp[_from].sub(Amountwei);
+```
+
+**Why it stops the exploit.** `getClaimQuota()` returns `timeSlice + oldClaimQuota`, so storing
+its value banks the new slice exactly once. The first `claimStakeLp(1)` after the 24-hour wait
+still banks the honest 1.092855 DPC. Every later call in the loop sees a time slice of 0 and
+writes the same 1.092855 DPC back, where the original code doubled it. After nine calls the
+quota is 1.092855 DPC instead of 279.771103 DPC, `claimDpcAirdrop()` mints only that, and the
+attacker's 2 BNB comes back as 0.3267 WBNB (the DPC it bought in the seed plus one day of
+rewards), not 11.8696 WBNB.
+
+**Provenance.** Beosin's analysis of the incident
+([ChainCatcher report](https://www.chaincatcher.com/en/article/2079370)) names the cause:
+`claimStakeLp()` is called repeatedly and `getClaimQuota()` adds `oldClaimQuota` into the
+returned quota, so the reward keeps accumulating. No fix commit or patched redeploy of DPC was
+found, so the code change is ours. It does what remediation item 1 above asks (bank only the
+newly accrued slice) in the fewest changed lines: since `getClaimQuota()` returns
+`slice + oldClaimQuota`, storing it equals `oldClaimQuota + slice`. Advancing `ClaimQuotaTime` as
+well is not needed, because both checkpoint functions already move `dpcLpTime` to now and `getClaimQuota()`
+starts the time slice from the later of the two. The rate limit and the cap on the total quota
+(items 2 and 4) are hardening, not needed to remove the doubling, and are left out.
+
+**Verified with Foundry.** The patched source ([patch/src/DPC.sol](patch/src/DPC.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.8.7, optimizer 200 runs;
+the original reproduces the on-chain bytecode) and etched over the live `DPC` at the fork block
+([patch/runtime/](patch/runtime/0xb75ca3c3e99747d0e2f6e75a9fbd17f5ac03cebe.hex)).
+[test/DPC_patch.sol](test/DPC_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-09-DPC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_quotaDoublesAndAttackerProfits` (control, original code) | PASS: quota 1.092855 → 279.771103 DPC after 9 calls, 279.771103 DPC minted, attacker ends with 11.8696 WBNB from 2 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: quota stays 1.092855 DPC after 9 calls, 1.092855 DPC minted, attacker ends with 0.3267 WBNB from 2 BNB |
+| `test_patched_stakingRewardsStillAccrueAndClaim` (staking still works) | PASS: one day accrues 1.092855 DPC, unstake/restake checkpoints keep it, a second day raises it to 2.163280 DPC, `claimDpcAirdrop()` pays exactly that and resets the quota |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DPC`. "Go to the fix" stops on the second `claimStakeLp()`, where
+the quota is written back unchanged instead of doubled.
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

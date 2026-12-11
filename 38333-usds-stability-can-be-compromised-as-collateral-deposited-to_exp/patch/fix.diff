@@ -1,0 +1,19 @@
+--- a/test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol
++++ b/test/38333-usds-stability-can-be-compromised-as-collateral-deposited-to.sol
+@@ -394,10 +394,15 @@
+         liquidateNative();
+         ITokenManager.Token[] memory tokens =
+             ITokenManager(ISmartVaultManagerV3(manager).tokenManager()).getAcceptedTokens();
+-        // @> VULN: accepted-token loop never seizes Gamma hypervisor shares held by this vault.
++        // remove all erc20 collateral
+         for (uint256 i = 0; i < tokens.length; i++) {
+             if (tokens[i].symbol != NATIVE) liquidateERC20(IERC20(tokens[i].addr));
+         }
++        // FIX: remove all hypervisor tokens too, so Gamma collateral is seized with the rest.
++        for (uint256 i = 0; i < hypervisors.length; i++) {
++            IERC20 _hypervisor = IERC20(hypervisors[i]);
++            if (_hypervisor.balanceOf(address(this)) != 0) _hypervisor.safeTransfer(ISmartVaultManagerV3(manager).protocol(), _hypervisor.balanceOf(address(this)));
++        }
+     }
+ 
+     /// Control: same liquidation, then the hypervisor balances are protocol assets.

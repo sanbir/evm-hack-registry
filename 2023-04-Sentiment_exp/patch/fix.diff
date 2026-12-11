@@ -1,0 +1,31 @@
+--- a/src/balancer/WeightedBalancerLPOracle.sol
++++ b/src/balancer/WeightedBalancerLPOracle.sol
+@@ -41,6 +41,7 @@
+ 
+     /// @inheritdoc IOracle
+     function getPrice(address token) external view returns (uint) {
++        checkReentrancy();
+         (
+             address[] memory poolTokens,
+             uint256[] memory balances,
+@@ -65,4 +66,20 @@
+             .mulDown(temp)
+             .divDown(IPool(token).totalSupply());
+     }
++
++    /// @dev Reverts if called while the Balancer Vault is in the middle of an operation
++    /// (e.g. from a callback fired during exitPool), when pool balances and BPT supply
++    /// are out of sync. manageUserBalance() with no ops trips the Vault's reentrancy
++    /// guard; it is staticcalled so getPrice() stays view. Outside a Vault operation the
++    /// call fails without revert data (state write in a static context); inside one, the
++    /// guard reverts first with BAL#400.
++    function checkReentrancy() internal view {
++        (, bytes memory revertData) = address(vault).staticcall{gas: 10_000}(
++            abi.encodeWithSignature("manageUserBalance((uint8,address,uint256,address,address)[])", 0)
++        );
++        require(
++            keccak256(revertData) != keccak256(abi.encodeWithSignature("Error(string)", "BAL#400")),
++            "BAL#400"
++        );
++    }
+ }

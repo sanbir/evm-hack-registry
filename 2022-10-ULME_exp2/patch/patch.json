@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let buyMiner() spend only the caller's own USDT",
+  "summary": "buyMiner(user, usdt) now requires `user == _msgSender()` before it pulls USDT with `transferFrom(user, …)`. A third party can no longer spend the allowances other holders gave the ULME contract, so the attack's first `buyMiner(victim, …)` reverts and the whole flash-loan transaction unwinds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://autosaida.github.io/DeFiHackAnalysis/2022/221025_ULME",
+    "note": "The analyses (BlockSec, Beosin, Neptune Mutual, DeFiHackAnalysis) name the cause as missing access control on the public buyMiner(user, usdt), which spends `user`'s USDT allowance for any caller. ULME is not upgradeable; the team's response was operational: about four hours after the attack the USDT address the contract uses was switched (setRoter) to an owner-deployed contract without transferFrom, so buyMiner simply reverts for everyone. No fixed redeploy was found. The code fix here is ours: the one-line caller check that removes the named cause while keeping buyMiner usable by holders spending their own USDT."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+      "chainId": 56,
+      "contractName": "UniverseGoldMountain",
+      "files": [
+        "UniverseGoldMountain.sol"
+      ]
+    }
+  ],
+  "test": "test/ULME_exp2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buyMiner: caller is not user",
+    "label": "Reverts with \"buyMiner: caller is not user\": no victim USDT is pulled, the flash loans unwind, no profit"
+  },
+  "fix": {
+    "contract": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+    "file": "UniverseGoldMountain.sol",
+    "line": 978,
+    "title": "Fix: buyMiner() only spends the caller's own USDT",
+    "text": "The new first line of buyMiner() requires `user == _msgSender()`. The exploit calls buyMiner(victim, amount) with the first victim's address while it is itself msg.sender, so the check fails before `transferFrom(user, …)` can touch the victim's allowance. The revert bubbles up through all seven DODO flash-loan callbacks and the whole transaction is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: chain seven DODO flash loans",
+      "text": "run() starts the same 7-pool DODO flash-loan chain as in the vulnerable run, borrowing each pool's USDT. The deepest callback runs the attack."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Pre-buy ULME while it is cheap (unchanged)",
+      "text": "USDT2ULME() swaps 1,000,000 USDT into ULME at the pre-attack price. The fix does not touch trading; this step still works."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "Call buyMiner() for the first victim",
+      "text": "The exploit calls ulme.buyMiner(victim, available * 10/11) to spend the first approved holder's USDT, exactly as before. Here msg.sender is the exploit, not the victim."
+    },
+    {
+      "contract": "0xae975a25646e6eb859615d0a147b909c13d31fed",
+      "file": "UniverseGoldMountain.sol",
+      "line": 978,
+      "title": "Fix: the caller check reverts",
+      "text": "`require(user==_msgSender())` fails with \"buyMiner: caller is not user\". No USDT leaves the victim, the pool is never pumped, and the revert unwinds the pre-buy and all seven flash loans. The attacker ends with nothing."
+    }
+  ]
+}

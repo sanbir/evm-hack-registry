@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept a pre-approved transaction only at the investor's current nonce",
+  "summary": "`executePreApprovedTransaction` now requires `txData.nonce == noncePerInvestor[txData.senderInvestor]` before it consumes the nonce and calls the destination. A nonce-0 authorization runs once; the replay arrives when the stored nonce is 1 and reverts with `InvalidEIP712SignatureError`, the error Securitize's fixed contract raises.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-23-cyfrin-securitize-onofframp-bridge-v2.1.md",
+    "note": "Cyfrin (finding 7.1.1) recommends checking txData.nonce against noncePerInvestor and reverting with InvalidEIP712SignatureError. Securitize fixed it differently in commit 65179bc (https://github.com/securitize-io/bc-on-off-ramp-sc/commit/65179bcf41ed859106069dcaa751f5a2cec3038e): hashTx hashes noncePerInvestor[txData.senderInvestor] instead of txData.nonce, so a signature over a used nonce recovers a non-signer and reverts with InvalidEIP712SignatureError. This reduction models the ECDSA check with a placeholder byte that does not bind the digest, so the shipped change would have no effect here; the patch enforces the same condition (signed nonce == stored nonce, same error) explicitly, as Cyfrin recommended. The require replaces the existing '// FIX:' comment line, so no line numbers move; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol",
+      "patched": "patch/src/test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol"
+    }
+  ],
+  "test": "test/64270-missing-nonce-validation-in-signature-verification-allows-tr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidEIP712SignatureError",
+    "label": "Reverts with InvalidEIP712SignatureError on the replay: the whole run rolls back, so no DS is issued and no USDC moves"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 68,
+    "occurrence": 5,
+    "title": "Fix: the replayed nonce 0 no longer matches",
+    "text": "The second call carries the same txData with nonce 0, but the first call already moved noncePerInvestor to 1. The new check txData.nonce == noncePerInvestor[senderInvestor] fails and the call reverts with InvalidEIP712SignatureError before the destination is called again. The revert bubbles out of run(), so the first subscription is rolled back too."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Same attack: fund the investor for two swaps",
+      "text": "run() starts as before: the investor gets 200 USDC and approves the on-ramp and the destination."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Execute the nonce-0 authorization",
+      "text": "The first call submits the pre-approved subscription signed for nonce 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "Nonce 0 matches the stored nonce 0",
+      "text": "The new check passes: this is the investor's first transaction. The nonce is consumed (stored nonce becomes 1) and the subscription transfers 100 USDC and issues 100 DS."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Replay the exact same authorization",
+      "text": "The attacker resubmits the identical signature and nonce-0 txData."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "occurrence": 5,
+      "title": "Fix: stale nonce rejected",
+      "text": "txData.nonce is 0 but the stored nonce is 1, so the call reverts with InvalidEIP712SignatureError. The revert unwinds all of run(), including the first subscription: the investor ends with 0 DS and no USDC is spent."
+    }
+  ]
+}

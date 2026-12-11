@@ -1,0 +1,11 @@
+--- a/test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol
++++ b/test/37522-repay-paused-but-liquidation-enabled-zokyo-none-cedro-financ.sol
+@@ -103,7 +103,7 @@
+         uint256 debt = debtOf[id];
+         uint256 collateral = collateralOf[id];
+         require(collateral != 0 && debt != 0, "empty");
+-        // @> VULN: repayPause[id] is not checked, so liquidation runs while repay is paused
++        require(!protocolPause && !repayPause[id], "repay paused"); // FIX: no liquidation while the borrower cannot repay
+         require(debt * 100 > collateral * 80, "healthy");
+         seized = debt * 110 / 100;
+         if (seized > collateral) seized = collateral;

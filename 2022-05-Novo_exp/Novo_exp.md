@@ -442,6 +442,82 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restore the allowance check in transferFrom.** The commented-out block in `transferFrom` is
+re-enabled verbatim and in place: after `_transfer(sender, recipient, amount)` the function now
+decrements `_allowances[sender][msg.sender]` with SafeMath `sub`, which reverts with
+`"BEP20: transfer amount exceeds allowance"` when the caller was not approved for `amount`. This is
+remediation item 1 above (in the token's own `_approve` / `.sub` form, not OpenZeppelin's
+`_spendAllowance`). Nothing else changes: same storage layout, same interface, and the
+`isRouter` modifier is left as it is.
+
+```diff
+         _transfer(sender, recipient, amount);
+ 
+-        // _approve(
+-        //     sender,
+-        //     _msgSender(),
+-        //     _allowances[sender][_msgSender()].sub(
+-        //         amount,
+-        //         "BEP20: transfer amount exceeds allowance"
+-        //     )
+-        // );
++        _approve(
++            sender,
++            _msgSender(),
++            _allowances[sender][_msgSender()].sub(
++                amount,
++                "BEP20: transfer amount exceeds allowance"
++            )
++        );
+ 
+         if (recipient == address(uniswapV2Router)) {
+```
+
+**Why it stops the exploit.** The attack depends on one call:
+`novo.transferFrom(novoLP, novo, 113,951,614.76 NOVO)` from a contract the pair never approved.
+With the fix, the allowance `allowance[novoLP][attacker]` is 0, so the `sub` reverts right after
+the transfer. The revert undoes the transfer out of the pair, so `sync()` never runs and the flash
+swap unwinds. In the replay the attacker ends with its 10 WBNB seed and no profit, and the pair
+keeps 120,090,152.116998645 NOVO and 395.001031454274158328 WBNB, its balances before the attack.
+Holders who did approve a spender (including NOVO itself, which approves the router before its
+own swap-and-liquify) are unaffected.
+
+**Provenance.** CertiK's incident analysis
+([Novo Defi Incident Analysis](https://www.certik.com/blog/novo-defi-incident-analysis)) names the
+cause: the allowance check in `transferFrom` had been left commented out. The team's response was
+not a code fix of this contract: CertiK reports a "V2" relaunch in July 2022 without detailing the
+changes, and the NOVO proxy now points at implementation
+[`0x87fa07c3…4764`](https://bscscan.com/address/0x87fa07c3572fc4238bf5cb6717ebfebb780e4764#code),
+whose verified `transferFrom` still has the same block commented out. The code fix here is ours:
+re-enabling the block the developers had written.
+
+**Verified with Foundry.** The patched source ([patch/src/NOVO.sol](patch/src/NOVO.sol)) compiles
+with the on-chain contract's exact settings (solc 0.8.7, optimizer 200 runs; the original source
+reproduces the deployed bytecode) and is etched over the logic contract `0xa078…08F1` that the
+NOVO proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xa0787daad6062349f63b7c228cbfd5d8a3db08f1.hex)).
+[test/Novo_patch.sol](test/Novo_patch.sol) runs the same attack against both versions at the
+PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2022-05-Novo_exp --match-path test/Novo_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets 248.124139366198266632 WBNB; the pair loses 292.272396909544457822 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds allowance`; attacker keeps its 10 WBNB seed; pair NOVO and WBNB balances unchanged |
+| `test_patched_transferFromSpendsAllowance` (functionality) | PASS: an approved spender moves NOVO and the allowance drops by exactly the amount; overspending and an unapproved caller both revert |
+| `test_patched_sellThroughRouterStillWorks` (functionality) | PASS: selling 143,687.94 NOVO through the router pays 0.44887 WBNB and spends the approval exactly; NOVO's own swap-and-liquify runs inside the sell |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the allowance subtraction in
+`transferFrom`, where the drain of the pair reverts.
+
+---
+
 ## How to reproduce
 
 The PoC is run offline through the shared harness; the fork is served from the local

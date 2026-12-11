@@ -1,0 +1,20 @@
+--- a/test/35502-anyone-could-remove-anyone-from-the-blacklist-zokyo-none-hyd.sol
++++ b/test/35502-anyone-could-remove-anyone-from-the-blacklist-zokyo-none-hyd.sol
+@@ -12,7 +12,7 @@
+     address public owner;
+     mapping(address => bool) public denylist;
+     mapping(address => uint256) public balanceOf;
+-
++    address internal constant ADMIN = 0x000000000000000000000000000000000000AD01; // FIX: holder of the Owner object
+     constructor() {
+         owner = msg.sender;
+     }
+@@ -33,7 +33,7 @@
+             if (listed[i] == who) found = true;
+         }
+         require(found, "listed");
+-        // @> VULN: the DenyList is updated with no owner == msg.sender check
++        require(msg.sender == ADMIN, "owner"); // FIX: only the owner may remove an address from the DenyList
+         denylist[who] = false;
+     }
+ 

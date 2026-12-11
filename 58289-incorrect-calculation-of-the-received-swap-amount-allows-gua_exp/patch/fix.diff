@@ -1,0 +1,93 @@
+--- a/test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol
++++ b/test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol
+@@ -103,25 +103,18 @@
+         dailyLossLimit = _dailyLossLimit;
+     }
+ 
+-    /// @notice Before-hook: cache the vault's tokenOut balance in this swap's slot.
+-    function beforeSwap(uint256 swapId, address tokenOut) external {
+-        // BaseSlippageHooks caches tokenOut balance before the swap executes.
+-        balanceBefore[msg.sender][swapId] = IERC20(tokenOut).balanceOf(msg.sender);
+-    }
+-
+-    /// @notice After-hook: derive the received amount, accumulate the loss, and
+-    ///         enforce the daily loss limit.
+-    function afterSwap(uint256 swapId, address, /*tokenIn*/ address tokenOut, uint256 amountIn) external {
++    /// @notice Before-hook: book the swap's worst-case loss from its own
++    ///         parameters and enforce the daily loss limit. No after-hook.
++    function beforeSwap(uint256 amountIn, uint256 amountOutMinimum) external {
+         address vault = msg.sender;
+ 
+-        // FIX: derive the received amount from the swap's own return value /
+-        //      input parameters (e.g. params.amountOutMinimum) — never from a
+-        //      shared balance delta that a nested swap can inflate.
+-        uint256 actualAmountOut = IERC20(tokenOut).balanceOf(vault) - balanceBefore[vault][swapId]; // @> VULN: balance-delta double-counts a nested swap's output (BaseSlippageHooks.sol#L118-119,#L132-133)
++        // FIX (Aera PR 319): value the loss from the swap's own input parameters
++        //      (amountIn and the guaranteed amountOutMinimum) before the swap
++        //      runs, never from a shared balance delta a nested swap can inflate.
+ 
+         // value both legs in the numeraire (DAI); loss is floored at zero
+         uint256 valueIn = amountIn * fairRate;
+-        uint256 valueOut = actualAmountOut;
++        uint256 valueOut = amountOutMinimum;
+         uint256 loss = valueIn > valueOut ? valueIn - valueOut : 0;
+ 
+         cumulativeDailyLoss[vault] += loss;
+@@ -156,22 +149,24 @@
+     }
+ 
+     /// @notice Fair swap: pull `amountIn` WETH from the vault, pay fair DAI.
+-    function swapGood(address vault, uint256 amountIn) external returns (uint256 out) {
++    function swapGood(address vault, uint256 amountIn, uint256 amountOutMinimum) external returns (uint256 out) {
+         weth.transferFrom(vault, address(this), amountIn); // WETH stays in the fair pool
+         out = amountIn * FAIR_RATE;
++        require(out >= amountOutMinimum, "Too little received"); // FIX: the DEX enforces the minimum
+         dai.transfer(vault, out);
+     }
+ 
+     /// @notice Malicious swap: siphon the vault's WETH to the attacker sink,
+     ///         fire the mid-swap callback (runs the nested good swap), then pay
+     ///         only a dust amount of DAI back to the vault.
+-    function swapBad(address vault, uint256 amountIn) external returns (uint256 out) {
++    function swapBad(address vault, uint256 amountIn, uint256 amountOutMinimum) external returns (uint256 out) {
+         weth.transferFrom(vault, attackerSink, amountIn); // input captured by attacker
+         if (callbackArmed) {
+             callbackArmed = false;
+             ISwapCallback(swapCallback).onSwapCallback(); // nested good swap inflates vault DAI
+         }
+         out = BAD_DAI_OUT;
++        require(out >= amountOutMinimum, "Too little received"); // FIX: the DEX enforces the minimum
+         dai.transfer(vault, out);
+     }
+ }
+@@ -199,20 +194,24 @@
+     }
+ 
+     /// @notice Guardian submits one WETH->DAI swap (bad = high-slippage route).
++    ///         FIX: without a declared minimum output, amountOutMinimum = 0.
+     function submit(bool bad, uint256 amountIn) external {
++        submit(bad, amountIn, 0);
++    }
++
++    /// @notice Guardian submits one WETH->DAI swap with a minimum output.
++    function submit(bool bad, uint256 amountIn, uint256 amountOutMinimum) public {
+         require(msg.sender == guardian, "NotGuardian");
+ 
+-        uint256 id = ++swapNonce;
+-        hook.beforeSwap(id, address(dai)); // tokenOut = DAI
++        ++swapNonce;
++        hook.beforeSwap(amountIn, amountOutMinimum); // FIX: loss booked before the swap
+ 
+         weth.approve(address(router), amountIn);
+         if (bad) {
+-            router.swapBad(address(this), amountIn);
++            router.swapBad(address(this), amountIn, amountOutMinimum);
+         } else {
+-            router.swapGood(address(this), amountIn);
++            router.swapGood(address(this), amountIn, amountOutMinimum);
+         }
+-
+-        hook.afterSwap(id, address(weth), address(dai), amountIn);
+     }
+ }
+ 

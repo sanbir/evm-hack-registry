@@ -1,0 +1,13 @@
+--- a/test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol
++++ b/test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol
+@@ -79,8 +79,8 @@
+ 
+     function updateCurrency(address next) external {
+         require(msg.sender == attackerRaise.owner, "owner");
+-        require(scheduled(), "scheduled");
+-        // @> VULN: currency changes after presale tokens were already minted.
++        require(block.timestamp < attackerRaise.presaleStart, "presale started");
++        // FIX: no edits once presale minting can start, including the scheduled gap after presale.
+         attackerRaise.currency = next;
+     }
+ 

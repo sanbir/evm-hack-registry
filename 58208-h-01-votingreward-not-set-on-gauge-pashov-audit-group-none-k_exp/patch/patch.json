@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set votingReward on Gauge initialization",
+  "summary": "The `Gauge` constructor now sets `votingReward` to a deployed `VotingReward` instead of leaving it `address(0)`. `notifyRewardAmount()` can then forward the claimed swap fees, so the 100e18 of fees reach the voting reward instead of being stuck in the pair.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group recommends setting votingReward on Gauge initialization. The report lists a fixes commit (Kittenswap/contracts 83798b6) but the repository is private, so the shipped change could not be read. In KittenSwap the Voter keeps a VotingReward per gauge (votingReward[_gauge], made by VotingRewardFactory) and would pass it in; the PoC deploys the gauge with only the LP token, so the patched constructor creates a minimal VotingReward double itself. That keeps the PoC's deployment unchanged and every address the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58208-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol",
+      "patched": "patch/src/test/58208-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol"
+    }
+  ],
+  "test": "test/58208-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "notifyRewardAmount did not revert - votingReward call succeeded",
+    "label": "Reverts with the run's own check: fee distribution succeeds, the 100e18 of fees leave the pair, and 0 STUCK is recorded"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 159,
+    "occurrence": 7,
+    "title": "Fix: the forwarding call reaches a real VotingReward",
+    "text": "votingReward was set in the Gauge constructor, so votingReward.notifyRewardAmount(_token0, claimed0) now calls a deployed VotingReward instead of address(0). It pulls the 100e18 of claimed fees from the gauge with transferFrom and books them for voters; the call returns and fee distribution completes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Same run: 100e18 of swap fees accrue in the pair",
+      "text": "run() starts as before: it mints 100e18 of token0 fees to the pair and marks them claimable."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 156,
+      "title": "claimFees moves the fees to the gauge (unchanged)",
+      "text": "Gauge.notifyRewardAmount() claims the pair's fees: the 100e18 of token0 move from the pair to the gauge, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "occurrence": 7,
+      "title": "The gauge approves its votingReward",
+      "text": "The gauge approves votingReward for the 100e18. This time votingReward is the contract the constructor created, not address(0)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 159,
+      "occurrence": 7,
+      "title": "Fix: the forwarding call succeeds",
+      "text": "votingReward.notifyRewardAmount(_token0, 100e18) reaches the VotingReward, which pulls the fees from the gauge. Nothing reverts: the fees are distributed."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "No fees left stuck in the pair",
+      "text": "notifyReverted stays false and stuckFees = token0.balanceOf(pair) is 0: the 100e18 now sit in the VotingReward, not in the pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "The run's own check reverts",
+      "text": "require(notifyReverted) fails with \"notifyRewardAmount did not revert - votingReward call succeeded\". The whole run is rolled back and the sink receives 0 STUCK."
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+--- a/test/38181-voters-who-withdraw-velacx-tokens-risk-losing-gained-bribes.sol
++++ b/test/38181-voters-who-withdraw-velacx-tokens-risk-losing-gained-bribes.sol
+@@ -40,7 +40,7 @@
+     mapping(uint256 => address) public idToOwner;
+     mapping(uint256 => bool) public voted;
+     mapping(uint256 => bool) public cooldownStarted;
+-
++    mapping(uint256 => address) public formerOwner; // FIX: last owner of each burned token
+     constructor(uint256 tokenId, address owner) {
+         idToOwner[tokenId] = owner;
+         voted[tokenId] = true; // the position has an active vote before reset()
+@@ -68,14 +68,14 @@
+         require(idToOwner[tokenId] == msg.sender, "not owner");
+         require(cooldownStarted[tokenId], "cooldown not started");
+ 
+-        // @> VULN: the token is burned unconditionally at the end of the
+-        //          standard reset -> startCooldown -> withdraw sequence, with
+-        //          no check for outstanding bribe rewards earned via voting.
+-        //          Once idToOwner[tokenId] becomes address(0), Voter's
+-        //          isApprovedOrOwner-gated claimBribes can never pass again.
++        // FIX: record the token's owner before the burn. The bribe claim gate
++        //      accepts this account for a burned token, so bribes earned by
++        //      voting before the reset -> startCooldown -> withdraw sequence
++        //      stay claimable by the voter instead of being frozen.
++        formerOwner[tokenId] = idToOwner[tokenId];
+         idToOwner[tokenId] = address(0);
+-        // FIX: require all outstanding bribes are claimed (or force-claim
+-        //      them) as part of this withdrawal sequence, before the burn.
++        // (Bribes are not force-claimed here: reset() already cleared the vote,
++        //  so nothing records which bribes the token earned from.)
+     }
+ }
+ 
+@@ -102,7 +102,7 @@
+     /// @notice src/Voter.sol::claimBribes ownership gate, inlined for the
+     ///         reduced single-bribe model.
+     function getRewardForOwner(uint256 tokenId, address caller) external {
+-        require(VE_CONTRACT.isApprovedOrOwner(caller, tokenId), "not approved or owner");
++        require(caller != address(0) && (VE_CONTRACT.isApprovedOrOwner(caller, tokenId) || VE_CONTRACT.formerOwner(tokenId) == caller), "not approved or owner"); // FIX
+         uint256 amt = earned[tokenId];
+         earned[tokenId] = 0;
+         BAL_TOKEN.transfer(caller, amt);

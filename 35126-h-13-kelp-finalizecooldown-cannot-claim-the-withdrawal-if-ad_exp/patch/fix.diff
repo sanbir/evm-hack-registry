@@ -1,0 +1,50 @@
+--- a/test/35126-h-13-kelp-finalizecooldown-cannot-claim-the-withdrawal-if-ad.sol
++++ b/test/35126-h-13-kelp-finalizecooldown-cannot-claim-the-withdrawal-if-ad.sol
+@@ -83,6 +83,7 @@
+     MockLidoWithdraw public lido;
+     bool public triggered;
+     address public vault;
++    uint256 public requestId; // FIX: the Lido request triggerExtraStep() created for this holder
+ 
+     constructor(address _vault, MockLidoWithdraw _lido) {
+         vault = _vault;
+@@ -95,7 +96,7 @@
+     /// submits the holder's REAL withdrawal request to the Lido queue.
+     function triggerExtraStep(uint256 stETHAmount) external {
+         require(!triggered, "already triggered");
+-        lido.requestWithdrawals(stETHAmount, address(this));
++        requestId = lido.requestWithdrawals(stETHAmount, address(this)); // FIX: remember which request is ours
+         triggered = true;
+     }
+ 
+@@ -105,21 +106,20 @@
+             return (0, false);
+         }
+ 
+-        uint256[] memory requestIds = lido.getWithdrawalRequests(address(this));
++        // ============ FIXED LINES (were Kelp.sol#L93-L100, hardcoded index 0) ============
+ 
+-        // ============ VULNERABLE LINES (verbatim logic, Kelp.sol#L93-L100) ============
+-        (, bool isFinalized0,) = lido.statuses(requestIds[0]);
+-        // @> VULN: hardcoded index 0. If any OTHER withdrawal request exists for this
+-        //          holder (e.g. an adversary's dust request placed before
+-        //          triggerExtraStep), it occupies index 0 and the REAL request at
+-        //          index 1+ is never looked at again.
++        (, bool isFinalized0,) = lido.statuses(requestId); // FIX: the stored request, not requestIds[0]
++        // FIX: lido.getWithdrawalRequests(address(this)) is no longer read: anyone can
++        //      append requests to that list (e.g. a dust request placed before
++        //      triggerExtraStep), so its index 0 need not be this holder's withdrawal.
++        //      requestId is the request triggerExtraStep() itself created.
+         if (!isFinalized0) {
+             return (0, false);
+         }
+ 
+-        lido.claimWithdrawal(requestIds[0]);
+-        // FIX: claim ALL of this holder's finalized requests, or track and claim
+-        //      the SPECIFIC requestId recorded when triggerExtraStep() was called.
++        lido.claimWithdrawal(requestId); // FIX: claim exactly that request
++        // A request someone else opened for this holder no longer stands in for the
++        // real one: it is never checked, and claiming it is not required.
+         // ================================================================================
+ 
+         tokensClaimed = address(this).balance;

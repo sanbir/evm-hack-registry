@@ -1,0 +1,15 @@
+--- a/test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol
++++ b/test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol
+@@ -152,9 +152,9 @@
+             if (
+                 _stake.lockStart <= blockNumber && _stake.lockEnd > blockNumber
+             ) {
+-                total +=
+-                    (_stake.computationUnits * epochLength) / // @> VULN: per-epoch units = total * epochLength / duration; when duration < epochLength this exceeds the total ever granted, inflating the allocation at no cost
+-                    (uint256(_stake.lockEnd - _stake.lockStart));
++                total += (_stake.lockEnd - _stake.lockStart) <= epochLength
++                    ? _stake.computationUnits // FIX: a stake lasting at most one epoch can use at most the units it was granted
++                    : (_stake.computationUnits * epochLength) / (uint256(_stake.lockEnd - _stake.lockStart));
+             }
+         }
+         return total;

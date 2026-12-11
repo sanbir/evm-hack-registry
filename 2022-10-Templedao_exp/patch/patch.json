@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only migrate stakes from the owner-registered predecessor contract",
+  "summary": "`migrateStake()` now requires `oldStaking` to be the staking contract the owner registered in a new `oldStakingContract` slot (appended after `migrator`). A caller can no longer pass its own contract with a no-op `migrateWithdraw()`, so no stake is credited without real tokens arriving from the trusted predecessor.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://docs.google.com/document/d/1-chBi1Yqdmz8h81Arg4PIRbSXYFd2nqOKUXCy2c3kZk",
+    "note": "STAX's incident report names the root cause as missing access control/validation on the public migrateStake(): the caller chose the 'old staking' contract it migrates from. The response was operational (dApp taken down, reward harvesting redirected to the multisig, users repaid); no fixed StaxLPStaking redeploy or fix commit was found. The code fix is ours: the predecessor is fixed by the owner (the function's own NatSpec already calls it `oldStakingContract`) and migrateStake() rejects any other address. Storage: one address appended after `migrator`; one owner-only setter added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd2869042e12a3506100af1d192b5b04d65137941",
+      "chainId": 1,
+      "contractName": "StaxLPStaking",
+      "files": ["contracts/StaxLPStaking.sol"]
+    }
+  ],
+  "test": "test/Templedao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid oldStaking",
+    "label": "Reverts with \"invalid oldStaking\": no phantom stake, the pool keeps its 321,154.86 xFraxTempleLP"
+  },
+  "fix": {
+    "contract": "0xd2869042e12a3506100af1d192b5b04d65137941",
+    "file": "contracts/StaxLPStaking.sol",
+    "line": 248,
+    "title": "Fix: migrateStake only accepts the registered predecessor",
+    "text": "migrateStake() now checks that oldStaking is the owner-registered oldStakingContract before calling it. The exploit passes its own address, whose migrateWithdraw() is an empty stub, so the call reverts with \"invalid oldStaking\" before the callback runs and before _applyStake() can credit 321,154.86 LP of stake that was never deposited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "Same attack: read the pool's full token balance",
+      "text": "run() reads xFraxTempleLP.balanceOf(StaxLPStaking), the 321,154.86 LP of honest deposits, as the amount of phantom stake to request, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "migrateStake with the exploit itself as oldStaking",
+      "text": "migrateStake(address(this), lpbalance) names the exploit contract as the 'old' staking contract. Its migrateWithdraw() is a no-op, which used to be enough to get the full amount credited."
+    },
+    {
+      "contract": "0xd2869042e12a3506100af1d192b5b04d65137941",
+      "file": "contracts/StaxLPStaking.sol",
+      "line": 248,
+      "title": "Fix: the unregistered oldStaking is rejected",
+      "text": "oldStaking is not the registered oldStakingContract (none is set at this block), so the require fails with \"invalid oldStaking\". The fake callback is never called, _applyStake() never runs, and the withdrawAll() that drained the pool is never reached: the pool keeps all 321,154.86 xFraxTempleLP."
+    }
+  ]
+}

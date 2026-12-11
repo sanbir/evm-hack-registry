@@ -104,6 +104,110 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Record the new debt before the borrowed tokens leave the market.** In the hUSDC
+implementation (`CErc20Delegate`), `borrowFresh()` now writes `accountBorrows[borrower]` and
+`totalBorrows` before `doTransferOut()`, and `redeemFresh()` writes `totalSupply` and
+`accountTokens[redeemer]` before its transfer (Checks-Effects-Interactions). The statements are
+only moved: no storage layout change, no interface change, no new modifier.
+
+```diff
+@@ redeemFresh()
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write previously calculated values into storage before the external transfer (avoids token-hook reentrancy) */
++        totalSupply = vars.totalSupplyNew;
++        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         /*
+          * We invoke doTransferOut for the redeemer and the redeemAmount.
+          ...
+          */
+         doTransferOut(redeemer, vars.redeemAmount);
+ 
+-        /* We write previously calculated values into storage */
+-        totalSupply = vars.totalSupplyNew;
+-        accountTokens[redeemer] = vars.accountTokensNew;
+-
+         /* We emit a Transfer event, and a Redeem event */
+@@ borrowFresh()
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        /* We write the previously calculated values into storage before the external transfer (avoids token-hook reentrancy) */
++        accountBorrows[borrower].principal = vars.accountBorrowsNew;
++        accountBorrows[borrower].interestIndex = borrowIndex;
++        totalBorrows = vars.totalBorrowsNew;
+ 
+         /*
+          * We invoke doTransferOut for the borrower and the borrowAmount.
+          ...
+          */
+         doTransferOut(borrower, borrowAmount);
+-
+-        /* We write the previously calculated values into storage */
+-        accountBorrows[borrower].principal = vars.accountBorrowsNew;
+-        accountBorrows[borrower].interestIndex = borrowIndex;
+-        totalBorrows = vars.totalBorrowsNew;
+ 
+         /* We emit a Borrow event */
+```
+
+**Why it stops the exploit.** The attack mints hUSDC with 2,117,785 flash-borrowed USDC, borrows
+90% of it back, and uses the USDC transfer's ERC-677 `onTokenTransfer` hook to call
+`hXDAI.borrow()` while the hUSDC debt is still unrecorded. Each market's `nonReentrant` guard
+only protects its own contract, so the re-entry itself is still possible. But with the fix the
+1,906,006 USDC debt is already in `accountBorrows` when the hook runs, so the Comptroller counts it
+against the same collateral, `borrowAllowed()` reports insufficient liquidity and hXDAI returns an
+error code without sending any XDAI. On the original code hXDAI lends 1,270,671 XDAI and the
+attacker ends with a shortfall of about $1.27M; on the patched code it lends nothing and the
+attacker's only debt is the fully collateralised 90% hUSDC borrow. The attacker's final USDC
+balance (42,994,684 USDC) is identical in both runs: it is Curve's whole USDC side, bought by
+swapping the PoC's ~79.2 billion XDAI seed (Forge's default 2^96-1 wei test-contract balance), so
+it does not measure the loss.
+
+**Provenance.** SlowMist's analysis
+([Another Day, Another Reentrancy Attack](https://slowmist.medium.com/another-day-another-reentrancy-attack-5cde10bbb2b4))
+names the cause: `borrowFresh()` records the debt only after the transfer, and the Gnosis bridged
+tokens call `onTokenTransfer` on the receiver. No code fix from Hundred Finance itself was found
+(its GitHub organisation has no protocol repository updated after the incident). The code change is upstream Compound's own reorder of `borrowFresh()` /
+`redeemFresh()` ("Avoid token reentrancy attacks by writing increased borrow before external
+transfer", [compound-protocol PR #152](https://github.com/compound-finance/compound-protocol/pull/152)),
+ported to this Solidity 0.5 contract without the rest of that refactor. Note that the
+Root cause and Remediation sections above overstate the missing guard: this cToken already has
+Compound's `nonReentrant` modifier on `borrow`, `redeem`, `mint` and `repayBorrow`; the hole is
+that the guard is per market and the debt is written after the transfer. The live incident was
+on 15 March 2022, not September 2022.
+
+**Verified with Foundry.** The patched source
+([patch/src/CErc20Delegate.sol](patch/src/CErc20Delegate.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the hUSDC implementation
+`0xfcd8570ad81e6c77b8d252bebeba62ed980bd64d` at the fork block
+([patch/runtime/](patch/runtime/0xfcd8570ad81e6c77b8d252bebeba62ed980bd64d.hex)).
+[test/HundredFinance_patch.sol](test/HundredFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-03-HundredFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantBorrowLeavesBadDebt` (control, original code) | PASS: hXDAI lends 1,270,671.0894 XDAI; attacker shortfall $1,270,711.71 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: hXDAI keeps all 1,714,513.42 XDAI; attacker XDAI debt 0, shortfall 0; hUSDC debt 1,906,006.63 USDC recorded |
+| `test_patched_supplyBorrowRepayRedeem` (market still works) | PASS: mint, borrow 4,000 USDC (debt and `totalBorrows` updated), over-borrow rejected, repay, redeem all USDC back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `CErc20Delegate`. "Go to the fix" jumps to the debt write in
+`borrowFresh()`; the walkthrough follows the re-entrant hXDAI borrow to the Comptroller's
+rejection.
+
+---
+
 ## How to reproduce
 
 ```bash

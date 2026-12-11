@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Rebase only on QTN a buy takes out of the pair's reserve",
+  "summary": "The buy branch of `_transfer` now calls `rebasePlus(_reserveDraw(amount))`: the supply rebase is sized on the QTN the transfer takes out of the pair's Uniswap reserve, i.e. a swap output. `skim()` only pays out the surplus above the reserve, so the transfer-to-pair + `skim()` loop no longer mints supply or shrinks `_gonsPerFragment`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1615625901739511809",
+    "note": "DeFiHackLabs lists the incident as a business-logic flaw (~2 ETH lost) and links BlockSec's alert, which could not be retrieved (x.com returns 402); no QTN fix commit, patched redeploy or post-mortem was found. The code fix is ours and follows the cause the write-up names: QTN treats every transfer whose sender is the pair as a buy and rebases on it, and skim() also sends from the pair. The buy branch now rebases only on the part of the transfer drawn from the pair's stored QTN reserve (one changed line, a private helper and a two-function pair interface appended at the end of the file). No storage, constructor or external-interface change. The token's rebase-on-buy design itself (real buys still reward holders at the pool's expense) is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd",
+      "chainId": 1,
+      "contractName": "QUATERNION",
+      "files": [
+        "QUATERNION.sol"
+      ]
+    }
+  ],
+  "test": "test/QTN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT",
+    "label": "Reverts with UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT: the 40 skims mint no QTN, only rounding dust is left to sell, and the pair keeps its WETH"
+  },
+  "fix": {
+    "contract": "0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd",
+    "file": "QUATERNION.sol",
+    "line": 305,
+    "title": "Fix: a skim() pay-out is not a buy, so it does not rebase",
+    "text": "The buy branch now calls rebasePlus(_reserveDraw(amount)). skim() sends only the QTN above the pair's stored reserve, so after the transfer the pair's balance is back at its reserve and _reserveDraw() returns 0. rebasePlus(0) leaves _totalSupply and _gonsPerFragment unchanged: no supply is minted and no holder balance is revalued. A swap still pays out of the reserve and still rebases by amount/5."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: split the seeded QTN into 40 chunks",
+      "text": "QTNContractFactory() divides the exploit's 10,192,416.9 QTN into 40 chunks of 254,810.4 QTN, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Push a chunk directly into the pair",
+      "text": "The chunk goes to the pair with a plain transfer, so the pair's QTN balance now sits above its stored reserve. The patched token books this transfer as before."
+    },
+    {
+      "contract": "0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd",
+      "file": "QUATERNION.sol",
+      "line": 305,
+      "title": "Fix: the skim pay-out rebases by its reserve draw",
+      "text": "Pair.skim(claimant) sends the surplus out of the pair. QTN still takes the buy branch (the sender is the pair), but the rebase is now sized by _reserveDraw(amount) instead of amount."
+    },
+    {
+      "contract": "0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd",
+      "file": "QUATERNION.sol",
+      "line": 356,
+      "title": "The surplus never touched the reserve",
+      "text": "After the pay-out the pair's QTN balance equals its stored reserve again, so the transfer drew nothing from the reserve and _reserveDraw() returns 0."
+    },
+    {
+      "contract": "0xc9fa8f4cfd11559b50c5c7f6672b9eea2757e1bd",
+      "file": "QUATERNION.sol",
+      "line": 269,
+      "title": "rebasePlus(0) mints nothing",
+      "text": "_totalSupply grows by 0 and _gonsPerFragment stays the same, so neither the claimant's nor the exploit's balance is revalued. The same happens on all 40 skims."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Nothing extra to dump: the swap reverts",
+      "text": "With no rebase, the exploit has only the rounding dust of its 40-way split left to sell. That buys 0 WETH, so the pair's swap reverts with UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT and the pool keeps its WETH."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+--- a/contracts/burnsBuild.sol
++++ b/contracts/burnsBuild.sol
+@@ -17,6 +17,8 @@
+     ) external payable;
+ 
+     function launch() external view returns (bool);
++
++    function uniswapPair() external view returns (address);
+ }
+ 
+ contract SafemoonCore is Context, IERC20, Ownable {
+@@ -664,6 +666,10 @@
+         address[] memory path = new address[](2);
+         path[0] = address(_burnsToken);
+         path[1] = uniswapRouter.WETH();
++        // A swap earlier in this block (e.g. a flash-loan pump in the same transaction)
++        // must not set the price at which BNB is paid out for burned Burns.
++        (, , uint32 reservesUpdatedAt) = IUniswapV2Pair(_burnsToken.uniswapPair()).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "price moved this block");
+ 
+         uint256 deserved = uniswapRouter.getAmountsOut(amount, path)[
+             path.length - 1

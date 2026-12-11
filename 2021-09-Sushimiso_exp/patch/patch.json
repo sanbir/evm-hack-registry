@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Revert any ETH commit that leaves the auction holding less ETH than its commitments",
+  "summary": "`commitEth()` now ends with `require(marketStatus.commitmentsTotal <= address(this).balance)`. A refund can no longer be paid out of other bidders' committed ETH, so replaying one `msg.value` through `batch()` reverts as soon as a second refund dips into the pool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sushiswap/miso/commit/bef1abcc1aafe05613b26f02639d6e8e9eb622c9",
+    "note": "Sushi's post-incident commit 'Added check for actual balances compared to virtual (#15)' (31 Aug 2021) added this check to commitEth/ETH commits in DutchAuction, Crowdsale, HyperbolicAuction and BatchAuction; applied verbatim to the verified DutchAuction source. Sushi left BoringBatchable.batch() payable; the guard bounds refunds by the ETH that is not owed to committers instead of removing msg.value reuse."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "chainId": 1,
+      "contractName": "DutchAuction",
+      "files": [
+        "contracts/Auctions/DutchAuction.sol"
+      ]
+    }
+  ],
+  "test": "test/Sushimiso_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DutchAuction: The committed ETH exceeds the balance",
+    "label": "Reverts with 'The committed ETH exceeds the balance': no refund is kept, the auction keeps all its ETH"
+  },
+  "fix": {
+    "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+    "file": "contracts/Auctions/DutchAuction.sol",
+    "line": 287,
+    "occurrence": 3,
+    "title": "Fix: a refund may not dip into committed ETH",
+    "text": "commitEth() now ends by requiring commitmentsTotal <= address(this).balance. At the fork block the auction holds exactly its 112,666.02 ETH of commitments. The second batched commitEth has just refunded another 100 ETH that was never paid in this transaction, leaving 112,566.02 ETH against 112,666.02 ETH owed, so the require reverts with 'The committed ETH exceeds the balance'."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: five commitEth calls, 100 ETH attached once",
+      "text": "run() calls batch{value: 100 ETH} with five identical commitEth(exploit, true) payloads, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Utils/BoringBatchable.sol",
+      "line": 39,
+      "title": "batch() still replays msg.value",
+      "text": "The fix leaves BoringBatchable alone: each payload still runs through address(this).delegatecall, and every commitEth still sees msg.value = 100 ETH."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Auctions/DutchAuction.sol",
+      "line": 283,
+      "title": "First refund: the attacker's own 100 ETH",
+      "text": "The auction is full, so calculateCommitment returns 0 and commitEth refunds the whole 100 ETH. That is the 100 ETH the attacker really sent, so the auction is back at 112,666.02 ETH."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Auctions/DutchAuction.sol",
+      "line": 287,
+      "title": "New check passes: commitments are still backed",
+      "text": "commitmentsTotal (112,666.02 ETH) <= balance (112,666.02 ETH): the first refund only returned the caller's own ETH, so the call goes through."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Auctions/DutchAuction.sol",
+      "line": 283,
+      "occurrence": 4,
+      "title": "Second refund comes out of other bidders' ETH",
+      "text": "The second batched commitEth sees the same msg.value and refunds another 100 ETH. No new ETH arrived, so the balance drops to 112,566.02 ETH."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Auctions/DutchAuction.sol",
+      "line": 287,
+      "occurrence": 3,
+      "title": "Fix: the balance no longer covers the commitments",
+      "text": "112,666.02 ETH committed > 112,566.02 ETH held, so the require reverts with 'DutchAuction: The committed ETH exceeds the balance'."
+    },
+    {
+      "contract": "0x364b7e2d5b11b9d2016d232fa271d89d5e6065f1",
+      "file": "contracts/Utils/BoringBatchable.sol",
+      "line": 40,
+      "occurrence": 3,
+      "title": "batch() rethrows, everything unwinds",
+      "text": "batch was called with revertOnFail = true, so it re-raises the error. The whole transaction reverts: the attacker keeps none of the refunds and the auction keeps all 112,666.02 ETH."
+    }
+  ]
+}

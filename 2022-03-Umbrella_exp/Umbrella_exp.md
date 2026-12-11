@@ -89,6 +89,69 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the caller's stake to cover the withdrawal.** `_withdraw()` reads `_balances[user]`
+and requires it to be at least `amount` (`"withdraw amount to high"`) before any subtraction.
+After that check neither subtraction can underflow. Nothing else changes: no storage layout
+change, no interface change. This is the check Umbrella shipped in its redeployed Polar 2.0
+`StakingRewards` ([`0xa67cbdad…`](https://etherscan.io/address/0xa67cbdad80c34e50f5de96730f658910f52b2f8c#code)).
+
+```diff
+     function _withdraw(uint256 amount, address user, address recipient) internal nonReentrant updateReward(user) {
+         require(amount != 0, "Cannot withdraw 0");
+ 
++        uint256 userBalance = _balances[user];
++        require(userBalance >= amount, "withdraw amount to high");
++
+         // not using safe math, because there is no way to overflow if stake tokens not overflow
+         _totalSupply = _totalSupply - amount;
+-        _balances[user] = _balances[user] - amount;
++        // not useing safe math because of check "withdraw amount to high"
++        _balances[user] = userBalance - amount;
++
+         // not using safe transfer, because we working with trusted tokens
+         require(stakingToken.transfer(recipient, amount), "token transfer failed");
+```
+
+**Why it stops the exploit.** The attack is a single `withdraw(8,792.87 UniLP)` from an
+address that staked nothing. With the fix, `_withdraw()` sees `userBalance == 0 < amount` and
+reverts with `"withdraw amount to high"`. This happens before the subtractions that used to
+underflow and before the transfer. The attacker receives 0 UniLP, the pool keeps all
+8,792.873290680252648282 UniLP, and `totalSupply()` is unchanged.
+
+**Provenance.** After the hack Umbrella had the Polar 2.0 staking contract re-audited by CertiK
+([audit report](https://github.com/umbrella-network/audits/tree/main/Audit%20Reports/Staking/Polar%20v2),
+Apr 18 2022). It then redeployed `StakingRewards` from the same deployer at block 14,615,575.
+The redeploy's verified source adds exactly this check to `_withdraw()`, and the patch uses that
+hunk verbatim. The redeploy's other changes (`rescueToken()` removed, `totalSupply()` made
+`external`, extra comments) are unrelated to this bug and are left out. The original contract
+was compiled with solc 0.7.5, so the patch keeps unchecked arithmetic and relies on the new
+balance check. It does not switch to SafeMath. `_totalSupply` cannot underflow either, because
+it is the sum of all `_balances`.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/staking/StakingRewards.sol](patch/src/contracts/staking/StakingRewards.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `StakingRewards` at the fork block
+([patch/runtime/](patch/runtime/0xb3fb1d01b07a706736ca175f827e4f56021b85de.hex)).
+[test/Umbrella_patch.sol](test/Umbrella_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-03-Umbrella_exp --match-path test/Umbrella_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unstakedWithdrawDrainsPool` (control, original code) | PASS: attacker 0 → 8,792.873290680252648282 UniLP, pool 8,792.87 → 0, attacker's recorded stake underflows |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `withdraw amount to high`; attacker 0 UniLP, pool keeps 8,792.873290680252648282 UniLP, `totalSupply()` unchanged |
+| `test_patched_stakerCanWithdrawOwnStakeOnly` (staking still works) | PASS: a user stakes 100 LP, withdraws 40 then 60, gets all 100 back; withdrawing 1 wei more than the stake reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_withdraw()`. "Go to the fix" jumps to the new balance check,
+where the attacker's withdrawal reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

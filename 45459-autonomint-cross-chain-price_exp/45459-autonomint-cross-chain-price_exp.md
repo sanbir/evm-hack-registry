@@ -64,6 +64,52 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Sync the new lastEthPrice to the other chain.** `setA` now writes the new price to both
+chains' copy, `lastEthPriceA` and `lastEthPriceB`, in the same call. That is the only change: one
+statement added on the same line; the storage layout, the interface and the `Exploit` are as before.
+
+```diff
+ contract Vulnerable {
+-    uint256 public lastEthPriceA = 100; uint256 public lastEthPriceB = 100; function setA(uint256 p) external { lastEthPriceA = p; } function priceB() external view returns (uint256) { return lastEthPriceB; }
++    uint256 public lastEthPriceA = 100; uint256 public lastEthPriceB = 100; function setA(uint256 p) external { lastEthPriceA = p; lastEthPriceB = p; /* FIX: sync lastEthPrice to the other chain */ } function priceB() external view returns (uint256) { return lastEthPriceB; }
+ }
+```
+
+**Why it stops the exploit.** The harm is the stale price on the second chain: after chain A
+moves from 100 to 200, chain B still reads 100, so a CDS deposit or withdrawal there computes its
+gain/loss from 100 and counts the same 100 -> 200 move a second time in the shared cumulative
+value. With the fix `setA(200)` also sets chain B to 200. The same `attack()` completes, but
+`priceB()` returns 200, so `success` stays false: both chains hold 200 and the move is counted
+once. No ETH moves in this model; the profit is 0 on both versions.
+
+**Provenance.** The finding's mitigation ([Sherlock issue #533](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/533)):
+sync `lastEthPrice` with the other chain. The issue is labelled Sponsor Confirmed / Will Fix and
+the Sherlock bot links Autonomint's fix PR (`Autonomint/Blockchain#15`), but that repository is
+private, so the shipped code could not be checked. In the protocol the price would travel with the
+omnichain data that already carries `cumulativeValue` to the other chain; the reduced model keeps
+the two chains' copies as `lastEthPriceA` and `lastEthPriceB`, so the update writes both.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45459-autonomint-cross-chain-price.sol](patch/src/test/45459-autonomint-cross-chain-price.sol);
+[test/45459-autonomint-cross-chain-price_patch.sol](test/45459-autonomint-cross-chain-price_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: after `setA(200)` chain A reads 200, chain B still reads 100, `success` = true |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` completes with `success` = false; chain A 200, chain B 200, 0 re-counted on chain B |
+| `test_patched_priceUpdatesStayInSync` (functionality) | PASS: updates to 3500, 4000, 3000, 3000 are each recorded, and both chains agree after every one |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `setA(200)` call, which now
+updates both chains.
+
 ## How to reproduce
 
 ```bash

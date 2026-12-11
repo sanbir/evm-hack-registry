@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cache the pending shares before the cancel zeroes them, and reduce the queue by that amount",
+  "summary": "`fulfillCancelRedeemRequest()` now reads `pendingRedeemRequest` into `pendingShares` before `_fulfillCancelRedeemRequest()` sets it to 0, and passes `pendingShares` to `_reduce()`. The cancelled request is deleted from the FIFO queue and `totalQueuedShares` drops with it, so no stale entry is left for `processUpToShares()` to revert on.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-10-16-cyfrin-accountable-v2.0.md",
+    "note": "Cyfrin's Accountable v2.0 report (finding 62969): Accountable fixed it in commit 84946dd (Accountable-Protocol/credit-vaults-internal, a private repo; the commit link returns 404), and Cyfrin verified that pendingShares is now cached before the fulfill and passed to _reduce. Cyfrin's sample reads `state.pendingRedeemRequest`, but `state` is not declared in that function; the patch reads `_vaultStates[controller].pendingRedeemRequest`. The change is confined to fulfillCancelRedeemRequest() of the vulnerable AccountableAsyncRedeemVault; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62969-accountableasyncredeemvaultfulfillcancelredeemrequest-can-de.sol",
+      "patched": "patch/src/test/62969-accountableasyncredeemvaultfulfillcancelredeemrequest-can-de.sol"
+    }
+  ],
+  "test": "test/62969-accountableasyncredeemvaultfulfillcancelredeemrequest-can-de_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "request should remain stale in queue",
+    "label": "Reverts with request should remain stale in queue: the cancel deleted the 100-share request, so the queue is not jammed and 0 LOCKED-shares are marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 237,
+    "title": "Fix: the pending shares are cached before the cancel zeroes them",
+    "text": "fulfillCancelRedeemRequest() reads pendingRedeemRequest (100e18) into pendingShares first, then lets _fulfillCancelRedeemRequest() set it to 0, and passes pendingShares to _reduce(). _reduce therefore removes all 100e18 shares: the request is deleted from the queue and totalQueuedShares falls to 0. The vulnerable code read the value after it was zeroed, so _reduce(controller, 0) did nothing."
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 131,
+      "title": "Same run: the user queues 100 shares",
+      "text": "run() deploys the vault and the marker token as before and queues a 100e18-share redeem request: pendingRedeemRequest and totalQueuedShares both become 100e18."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 142,
+      "title": "The user cancels (async)",
+      "text": "cancelRedeemRequest() only sets pendingCancelRedeemRequest; the request and its 100e18 shares stay in the queue until the operator finalises the cancel."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 237,
+      "title": "Fix: the pending shares are cached first",
+      "text": "The operator calls fulfillCancelRedeemRequest(). It now stores pendingRedeemRequest (100e18) in pendingShares before anything zeroes it."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 150,
+      "title": "The cancel zeroes the pending request (unchanged)",
+      "text": "_fulfillCancelRedeemRequest() clears the pending-cancel flag and sets pendingRedeemRequest to 0, exactly as before. The cached pendingShares still holds 100e18."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 162,
+      "title": "_reduce removes 100e18, not 0",
+      "text": "_reduce(controller, pendingShares) gets the cached 100e18, so totalQueuedShares drops from 100e18 to 0 and remainingShares is 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 172,
+      "title": "The cancelled request leaves the queue",
+      "text": "_delete() removes the request and its id. No stale 100-share entry is left for processUpToShares() to hit."
+    },
+    {
+      "contract": "exploit",
+      "line": 305,
+      "occurrence": 6,
+      "title": "No stale request to jam the queue",
+      "text": "The run requires the request to still hold 100e18 shares after the cancel. It holds 0, so the require reverts with request should remain stale in queue and the whole run is rolled back: no queue DoS and 0 LOCKED-shares at the sink."
+    }
+  ]
+}

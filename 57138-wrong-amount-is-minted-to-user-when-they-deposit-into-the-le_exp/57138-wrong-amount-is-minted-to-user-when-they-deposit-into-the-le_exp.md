@@ -79,6 +79,57 @@ The attacker gains 100 USD that Alice deposited. Alice cannot withdraw: the pool
 
 Mint `amountScaled`, not `amountToMint`, which is the Aave `_mintScaled` line the report cites.
 
+## Fix
+
+**Mint the scaled share instead of the underlying amount.** `RToken.mint` passes `amountScaled`
+(`amountToMint.rayDiv(index_)`, already computed and checked two lines earlier) to `_mint` instead
+of `amountToMint`. That is the only change: the storage layout, the interface and the return
+values are as before.
+
+```diff
+         userIndex[onBehalfOf] = index_.toUint128();
+-        // @> VULN: mints amountToMint (underlying) instead of the scaled share amountScaled
+-        _mint(onBehalfOf, amountToMint.toUint128());
++        // FIX: mint the scaled share amountToMint.rayDiv(index_), as Aave _mintScaled does
++        _mint(onBehalfOf, amountScaled.toUint128());
+         lastBalanceIncrease = balanceIncrease;
+```
+
+**Why it stops the exploit.** The attacker's 1000 USD deposit at index 1.1e27 is now credited
+909.09e18 shares (1000e18 * 1e27 / 1.1e27), not 1000e18 raw tokens. `withdraw` pays
+`balance.rayMul(index)`, which is 1000 USD minus 1 wei: the deposit comes back with no profit, and
+Alice's 1000 USD stays in the pool. In the PoC, `run()` requires the raw 1000-share credit
+(`require(... == 1000 ether, "raw mint")`), so it reverts with `raw mint` and the whole run is
+rolled back. Replaying the same steps by hand on the patched token, the deposit withdraws
+999.999999999999999999 USD and the pool keeps 1000 USD + 1 wei for Alice.
+
+**Provenance.** The report's recommendation: mint the scaled balance based on the current index,
+as Aave v3 `ScaledBalanceTokenBase._mintScaled` does (`_mint(onBehalfOf, amountScaled.toUint128())`).
+No fix commit is linked for this finding. RAAC's later `RToken` (the Guardian bounty snapshot,
+[GuardianOrg/RAAC-Core-Contracts-Bounty-Contest](https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/main/contracts/core/tokens/RToken.sol))
+still calls `_mint(onBehalfOf, amount)`, but there the whole token was redesigned to hold balances
+in underlying units and mint accrued interest separately (`_mintUserInterest`). That redesign does
+not fit this PoC's scaled-balance model, so the patch applies the recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol](patch/src/test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol);
+[test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le_patch.sol](test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unscaled_mint_withdraws_1100_for_a_1000_deposit` (control, original code) | PASS: 1000 deposit withdraws 1100, 900 left for Alice's 1000 shares |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `raw mint`; replayed by hand, 909.09e18 shares minted, withdraw pays `1000 ether - 1`, pool keeps `1000 ether + 1` |
+| `test_patched_depositsAtDifferentIndexesWithdrawFairly` (functionality) | PASS: 1000 at index 1e27 and 1100 at 1.1e27 both get 1000 shares; with the 100 interest paid in, each withdraws 1100 and the pool settles to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed token. "Go to the fix" stops on the `_mint` line that now credits the
+scaled share.
+
 ## How to reproduce
 
 ```bash

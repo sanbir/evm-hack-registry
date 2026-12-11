@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint and redeem kHYPE at the exchange ratio instead of 1:1",
+  "summary": "`stake()` now mints `HYPEToKHYPE(msg.value)` and `withdraw()` pays `kHYPEToHYPE(kAmount)`, both converted before the deposit or burn changes the ratio; `getExchangeRatio()` returns 1e18 while no kHYPE exists. After the 10 HYPE slash, redeeming 100 kHYPE pays the fair 90 HYPE instead of 100.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/main/src/StakingManager.sol",
+    "note": "Pashov's report lists Kinetiq's fixes-review commit 48cfade, but the kinetiq-research/lst repo is private. The code Kinetiq published for its April 2025 Code4rena audit shows the shipped fix: stake() mints stakingAccountant.HYPEToKHYPE(msg.value), queueWithdrawal() books stakingAccountant.kHYPEToHYPE(postFeeKHYPE), and StakingAccountant._getExchangeRatio() returns 1e18 when no kHYPE exists. The audit recommendation covers stake() only; the patch also converts the redeem, which is where this PoC's overpay happens. Shipped code moved the conversion into a StakingAccountant contract; the patch keeps the PoC's single StakingManager and converts before totalStaked / the supply change, as the shipped accountant does."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58615-h-07-exchange-rate-implementation-not-used-in-token-operatio.sol",
+      "patched": "patch/src/test/58615-h-07-exchange-rate-implementation-not-used-in-token-operatio.sol"
+    }
+  ],
+  "test": "test/58615-h-07-exchange-rate-implementation-not-used-in-token-operatio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid 1:1",
+    "label": "Reverts with paid 1:1: the redeem pays the fair 90 HYPE, not 100, so there is no 10 HYPE overpay"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 103,
+    "title": "Fix: the redeem pays kHYPEToHYPE, not 1:1",
+    "text": "withdraw() now prices the 100 kHYPE at the current ratio before burning it: 100e18 * 0.9e18 / 1e18 = 90 HYPE. The manager sends 90 HYPE, the amount the user's share of the slashed pool is worth, instead of 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same run: the user stakes 100 HYPE",
+      "text": "run() starts as before and stakes 100 HYPE through the User contract."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 93,
+      "title": "The stake is priced at the exchange ratio",
+      "text": "stake() converts msg.value with HYPEToKHYPE before adding it to totalStaked. No kHYPE exists yet, so the ratio is 1.0 and 100 HYPE is worth 100 kHYPE."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 95,
+      "title": "100 kHYPE minted",
+      "text": "The mint uses the converted amount. On a first stake that equals msg.value, so the run's 1:1 mint check still passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Slash 10 HYPE: ratio 0.9",
+      "text": "The validator manager reports a 10 HYPE slash. getExchangeRatio() is now 90 HYPE / 100 kHYPE = 0.9."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "The user redeems 100 kHYPE",
+      "text": "Same call as in the vulnerable run: withdraw(100 kHYPE)."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "Fix: 100 kHYPE pays 90 HYPE",
+      "text": "hypeOut = kHYPEToHYPE(100e18) = 90e18. The user receives 90 HYPE, not 100: the 10 HYPE slash is borne by the kHYPE holder, not by the protocol."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "No overpay: the run reverts",
+      "text": "The run requires a 1:1 payout of 100 HYPE. It got 90, so require(paidHype == 100 ether) reverts with paid 1:1 and the whole run is rolled back."
+    }
+  ]
+}

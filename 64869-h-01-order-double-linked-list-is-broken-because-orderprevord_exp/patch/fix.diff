@@ -1,0 +1,11 @@
+--- a/test/64869-h-01-order-double-linked-list-is-broken-because-orderprevord.sol
++++ b/test/64869-h-01-order-double-linked-list-is-broken-because-orderprevord.sol
+@@ -158,7 +158,7 @@
+         } else {
+             Order storage tailOrder = self.orders[limit.tailOrder];
+             tailOrder.nextOrderId = order.id;
+-            order.prevOrderId = tailOrder.id; // @> written to the MEMORY copy of `order`; never persisted to self.orders[order.id]
++            self.orders[order.id].prevOrderId = tailOrder.id; // FIX: write the back-pointer to the STORED order, not the memory copy
+             limit.tailOrder = order.id;
+         }
+ 

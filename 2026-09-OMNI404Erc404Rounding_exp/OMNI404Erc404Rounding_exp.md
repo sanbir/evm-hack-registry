@@ -172,6 +172,94 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make transfer() a plain ERC-20 transfer.** `transfer(to, value)` no longer reads a value of 50
+or less as an ERC-721 id. It always runs the ERC-20 `_transfer` with the amount as given (the
+first remediation item above). Specific NFTs still move with `transferFrom` / `safeTransferFrom`,
+whose id branch is unchanged. Nothing else changes: no storage layout, immutable or external
+interface change; only the parameter name and the NatSpec of `transfer()` are updated.
+
+```diff
+-    /// @notice Function for mixed transfers.
+-    /// @dev This function assumes the operator is attempting to transfer an ERC-721 if valueOrId is lte the highest minted ERC-721 id.
+-    function transfer(address to_, uint256 valueOrId_) public virtual returns (bool) {
++    /// @notice Function for ERC-20 transfers.
++    /// @dev Always an ERC-20 transfer, even for amounts <= maxTotalSupplyERC721: an amount is never read as an
++    ///      ERC-721 id (as in ERC404 v2). Move a specific ERC-721 with transferFrom / safeTransferFrom.
++    function transfer(address to_, uint256 value_) public virtual returns (bool) {
+         // Prevent burning tokens to the 0 address.
+         if (to_ == address(0)) {
+             revert InvalidRecipient();
+         }
+ 
+-        if (valueOrId_ <= maxTotalSupplyERC721) {
+-            // Intention is to transfer as ERC-721 token (id).
+-            uint256 id = valueOrId_;
+-
+-            if (msg.sender != _ownerOf[id]) {
+-                revert Unauthorized();
+-            }
++        // Transferring ERC-20s directly requires the _transfer function.
++        _transfer(msg.sender, to_, value_);
+ 
+-            // Transfer 1 * units ERC-20 and 1 ERC-721 token.
+-            // This this path is used to ensure the exact ERC-721 specified is transferred.
+-            _transferERC20(msg.sender, to_, units);
+-            _transferERC721(msg.sender, to_, id);
+-        } else {
+-            // Intention is to transfer as ERC-20 token (value).
+-            uint256 value = valueOrId_;
+-
+-            // Transferring ERC-20s directly requires the _transfer function.
+-            _transfer(msg.sender, to_, value);
+-        }
+-
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The drain needs the pool's payout `transfer(attacker, i)` for an
+exact-output buy of `i` = 1..21 wei to send a whole 1e18 O404 plus NFT `i`. On the patched token
+that call moves exactly `i` wei. Seeding the pool with `transfer(pool, id)` moves only `id` wei
+too (130 wei for the 15 ids), so the attacker repays the 15.15 O404 flash out of its own balance,
+which burns its 15 NFTs back to the bank. All 21 tiny buys then succeed but deliver only wei.
+The attacker is left with about 0.05 O404 to sell and about 4.968 WETH against the 5 WETH
+Balancer loan. The repay reverts, so the whole attack reverts. The pool keeps its 3.295 WETH and
+21.035 O404, and `minted` stays at 15.
+
+**Provenance.** SlowMist's alert names this cause (`transfer(id ≤ 50)` moving 1e18 O404). No
+OMNI404 post-mortem, fix commit or patched redeploy was found. The code fix is ours. It follows
+the ERC404 v2 reference implementation
+([Pandora Labs](https://github.com/Pandora-Labs-Org/erc404)), where `transfer()` is ERC-20 only
+and treats even values that are valid NFT ids as amounts. The whitelist skip of mint/burn on the
+pool is left as it is. Without the 1e18 payout it only moves NFTs from the bank to the flash
+borrower and back, and the fix test shows the same attack gains nothing.
+
+**Verified with Foundry.** The patched source ([patch/src/src/O404.sol](patch/src/src/O404.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `OMNI404` at the fork block
+([patch/runtime/](patch/runtime/0xd5c02bb3e40494d4674778306da43a56138a383e.hex)).
+[test/OMNI404Erc404Rounding_patch.sol](test/OMNI404Erc404Rounding_patch.sol) runs the unchanged
+`OMNI404Exploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-OMNI404Erc404Rounding_exp --match-path test/OMNI404Erc404Rounding_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker +1.342 WETH, pool WETH 3.295 → 1.953 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; attacker 0 WETH, pool keeps 3.295 WETH and 21.035 O404, `minted` unchanged |
+| `test_patched_poolPaysOutExactWei` (pool holds an NFT) | PASS: an exact-output buy of 2 wei delivers 2 wei; the pool keeps NFT #2 |
+| `test_patched_erc20AndNftTransfersStillWork` (functionality) | PASS: a 5 wei transfer moves 5 wei and no NFT; 1 O404 moves one NFT; `transferFrom(self, to, id)` moves the id and its unit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `transfer()`. "Go to the fix" jumps to the pool's payout of the
+first 1 wei buy, which now moves 1 wei instead of 1e18 O404 plus an NFT.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,46 @@
+--- a/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol
++++ b/test/49434-arbitrary-call-in-lendingpoolrebalance-leads-to-asset-theft.sol
+@@ -51,17 +51,17 @@
+ 
+     function reBalance(
+         address tokenIn,
++        address tokenOut,
+         address,
+-        address,
+         uint256 amount,
+         bool,
+-        bytes calldata _swapData
++        uint256 minAmountOut // FIX: a slippage floor replaces the caller-supplied _swapData
+     ) external {
+         weth.transfer(address(uni), amount);
+-        (bool ok, bytes memory result) = address(uni).call(_swapData); // @> VULN: _swapData can call any UniswapIntegration function, not only swap()
+-        // FIX: (bool ok, bytes memory result) = address(uni).call(abi.encodeWithSelector(uni.swap.selector, tokenIn, address(this), amount));
+-        require(ok, "call");
+-        decodedOut = abi.decode(result, (uint256));
++        uint256 balanceBefore = Token(tokenOut).balanceOf(address(this));
++        uni.swap(tokenOut, address(this), amount); // FIX: hard-coded swap(); its output is paid to the pool
++        decodedOut = Token(tokenOut).balanceOf(address(this)) - balanceBefore; // FIX: count what arrived, not a decoded return word
++        require(decodedOut >= minAmountOut, "slippage");
+         tokenIn;
+     }
+ }
+@@ -82,7 +82,7 @@
+         uint256 supplyAmount = 5 ether;
+         weth.mint(address(pool), supplyAmount);
+         bytes memory data = abi.encodeWithSelector(uni.quoteExactInput.selector, address(weth), address(weth), 1, address(0));
+-        pool.reBalance(address(weth), address(weth), address(this), supplyAmount, false, data);
++        ILendingPoolV0(address(pool)).reBalance(address(weth), address(weth), address(this), supplyAmount, false, data);
+         uni.swap(address(weth), address(this), supplyAmount);
+         uint256 got = weth.balanceOf(address(this));
+         weth.transfer(msg.sender, got);
+@@ -93,3 +93,10 @@
+         require(weth.balanceOf(address(uni)) == 0, "integration still holds weth");
+     }
+ }
++
++// The pre-fix reBalance entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched LendingPool no longer
++// accepts caller-supplied swap calldata.
++interface ILendingPoolV0 {
++    function reBalance(address, address, address, uint256, bool, bytes calldata) external;
++}

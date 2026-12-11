@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sell the base token along path0 when the asset token is token1",
+  "summary": "`processWithdrawals` now passes `isAssetToken0 ? path1 : path0` to the router instead of always `path1`. With WETH as token1 the base USDC is sold along path0 (USDC to WETH), so the vault buys WETH instead of selling it and the withdraw vault is paid 200 WETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GammaSwap-security-review_2024-12-30.md",
+    "note": "Pashov Audit Group (H-01) recommends selecting the path from isAssetToken0: path1 when the base is token1, path0 when it is token0. The report lists a fixes-review commit (gammaswap/v1-vaults dbfbc9c), but that repository is not public, so the shipped change could not be checked. The patch applies the recommendation verbatim on the one line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol",
+      "patched": "patch/src/test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol"
+    }
+  ],
+  "test": "test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw vault got WETH",
+    "label": "Reverts with withdraw vault got WETH: the swap buys 100 WETH, the withdraw vault is paid 200 WETH and the router takes none"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 77,
+    "title": "Fix: the base token is sold along path0",
+    "text": "isAssetToken0 is false, so the router is called with path0 (USDC to WETH) instead of path1. The 100 USDC base balance is sold for 100 WETH; the vault's own 100 WETH is not touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: withdrawals are processed with both paths",
+      "text": "run() starts as before. path0 is USDC to WETH, path1 is WETH to USDC. The asset token is WETH (token1), so the base token is USDC (token0)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 75,
+      "title": "Base balance is the 100 USDC (unchanged)",
+      "text": "The vault holds 100 USDC and 100 WETH. baseBalance reads the USDC amount, 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 77,
+      "title": "Fix: the router is called with path0",
+      "text": "The path now follows isAssetToken0. It is false, so the call passes path0 and sells the base USDC instead of the asset WETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 49,
+      "title": "The router pulls 100 USDC",
+      "text": "path0 names USDC as the token in, so the router pulls the 100 USDC base balance from the vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 50,
+      "title": "The router pays 100 WETH back to the vault",
+      "text": "The vault now holds 200 WETH and 0 USDC. The router's WETH goes from 200 to 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 79,
+      "title": "200 WETH goes to the withdraw vault",
+      "text": "assetBalance is 200 WETH and all of it is transferred to the withdraw vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The empty payout never happens",
+      "text": "The run requires the withdraw vault to have received 0 WETH. It received 200, so require(received == 0) reverts with withdraw vault got WETH and the whole run is rolled back."
+    }
+  ]
+}

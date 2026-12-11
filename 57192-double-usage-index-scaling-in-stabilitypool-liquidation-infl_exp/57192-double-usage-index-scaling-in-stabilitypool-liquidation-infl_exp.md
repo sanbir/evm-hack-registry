@@ -81,6 +81,56 @@ A liquidatable borrower cannot be liquidated. The stability pool's 80000 crvUSD 
 
 Use `getUserDebt` as the amount the pool must hold, or scale the stored principal once. Do not ray-multiply a value that is already multiplied by `getNormalizedDebt()`.
 
+## Fix
+
+**Check the pool balance against getUserDebt without scaling it again.** `liquidateBorrower`
+uses the value `getUserDebt` returns, which already includes the usage index, as the amount the
+pool must hold. The second `rayMul` by `getNormalizedDebt()` is gone. The `scaledUserDebt`
+variable stays so the rest of the function is unchanged; storage layout and interface are as before.
+
+```diff
+     function liquidateBorrower(address userAddress) external {
+         uint256 userDebt = lendingPool.getUserDebt(userAddress);
+-        // @> VULN: getUserDebt is already scaled by the usage index, and rayMul scales it again
+-        uint256 scaledUserDebt = WadRayMath.rayMul(userDebt, lendingPool.getNormalizedDebt());
++        // FIX: getUserDebt already includes the usage index, so it is not scaled a second time
++        uint256 scaledUserDebt = userDebt;
+         lastUserDebt = userDebt;
+         lastScaled = scaledUserDebt;
+         uint256 crvUSDBalance = crv.balanceOf(address(this));
+```
+
+**Why it stops the exploit.** The liquidation failed because the balance check demanded
+`debt * index^2`, 99436872770263388970699, while the pool held 80000 crvUSD. With the fix the
+check demands the real debt, 70511301494960149746417, so the pool's 80000 crvUSD covers it and
+NFT 1 is seized. The run's own check that the liquidation was blocked
+(`require(liquidateReverted)`) then reverts with `reverted`. The balance check itself still
+applies: one wei less than the real debt still reverts with `InsufficientBalance`.
+
+**Provenance.** The report's recommendation: apply the usage index once, either in `getUserDebt`
+or in `liquidateBorrower`. `getUserDebt` is already the normalized debt, so the patch removes the
+second scaling in `liquidateBorrower`; other Codehawks submissions on the same issue propose the
+same change. No RAAC fix commit for this finding was found.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol](patch/src/test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol);
+[test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl_patch.sol](test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_scale_blocks_liquidation` (control, original code) | PASS: liquidation reverts, actual debt 70511 < 80000 < 99436 double-scaled, borrower keeps NFT 1 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reverted`; the same liquidation called directly seizes NFT 1, required balance 70511301494960149746417 |
+| `test_patched_balanceCheckUsesActualDebt` (functionality) | PASS: one wei short of the real debt reverts with `InsufficientBalance`; exactly the real debt seizes; at index 1.0 the required balance is the 50000 principal |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the balance check, which now compares
+80000 crvUSD to the real 70511 debt and passes.
+
 ## How to reproduce
 
 ```bash

@@ -92,6 +92,65 @@ The withdrawing user receives **400 oToken** and loses a claim on **1000**. **60
 
 Revert when `balanceOf(address(this))` is below `redFromContract`. Pay the full entitlement only when the tokens are present.
 
+## Fix
+
+**Revert the withdraw when the vault cannot pay the full entitlement.** `withdraw` now
+`require`s the vault's oToken balance to cover `redFromContract` and always transfers that full
+amount. The else branch that paid out whatever balance was left is removed. Storage layout and the
+external interface are unchanged. This is the fix Aarna shipped, as recorded in the
+[Zokyo report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-aarna.md):
+"If the available funds are insufficient, the transaction reverts."
+
+```diff
+     function withdraw(uint256 shares) external virtual returns (uint256 paid) {
+         uint256 redFromContract = accountedAssets * shares / totalShares;
+         lastFair = redFromContract;
+-        if (oToken.balanceOf(address(this)) >= redFromContract) {
+-            oToken.transfer(msg.sender, redFromContract);
+-            paid = redFromContract;
+-        } else {
+-            // @> VULN: balance is below the entitlement, and the shortfall is not reverted or recorded
+-            paid = oToken.balanceOf(address(this));
+-            oToken.transfer(msg.sender, paid);
+-        }
++        // FIX: revert when the balance cannot cover the entitlement; never pay a partial amount
++        require(oToken.balanceOf(address(this)) >= redFromContract, "insufficient oToken");
++        oToken.transfer(msg.sender, redFromContract);
++        paid = redFromContract;
+         lastPaid = paid;
+         sharesOf[msg.sender] -= shares;
+         totalShares -= shares;
+```
+
+**Why it stops the exploit.** The loss comes from the else branch: with **400** oToken against a
+**1000** entitlement it paid **400** and then burned all **1000** shares. With the fix the same
+withdraw reverts with `insufficient oToken` before any transfer or burn. The user keeps all **1000**
+shares and is paid **0** instead of **400** for the burned position, and the vault keeps its **400**
+oToken. Once the vault holds enough, the withdraw pays the full pro-rata amount.
+
+**Provenance.** The report marks the finding Resolved with a revert on insufficient funds, but links
+no fix commit or fixed source. The `require` is our implementation of that described fix, and the
+revert reason is ours. Zokyo's alternative, recording the remaining owed amount for later, is not
+what Aarna shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol](patch/src/test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol);
+[test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a_patch.sol](test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_400_of_the_fair_1000` (control, original code) | PASS: paid 400 of the fair 1000, short 600, all 1000 shares burned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `insufficient oToken`; the user keeps 1000 shares and holds 0 oToken, the vault keeps 400 |
+| `test_patched_withdrawPaysFullEntitlement` (functionality) | PASS: covered withdraws pay exactly 500 and 500 and burn only the redeemed shares; a 100 shortfall reverts and keeps the shares; after a top-up the same withdraw pays the full 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the balance `require` that now reverts.
+
 ## Sources
 
 - [AuditVault finding 37167](https://github.com/Auditware/AuditVault/blob/main/findings/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.md)

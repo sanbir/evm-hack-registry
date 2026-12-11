@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the L1<->L2 pairing when the request carries both addresses and none is mapped",
+  "summary": "`_verifyRequestAddresses()` gains a branch for a request with a real L1 address and a real L2 id when L1 has no mapping for either: it writes both mappings from the request and returns the L1 address instead of comparing against `address(0)` and reverting. The withdrawal of a collection first bridged L1->L2 goes through, and the pairing is enforced from then on.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38504-the-bridging-process-will-revert-if-the-collection-is-matche.md",
+    "note": "pwnforce's Codehawks recommendation (ArkProject 2024-07 contest): drop `view` and, when l1Mapping and l2Mapping are both unset, write the pairing from the request and return l1Req. ArkProject shipped no code change for this: CollectionManager._verifyRequestAddresses() on ArkProjectNFTs/bridge main is unchanged after the contest (only `forge fmt`); the owner-only setL1L2CollectionMapping() that already existed is the operational workaround. The patch applies the recommended diff to the PoC's reduced bridge; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol",
+      "patched": "patch/src/test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol"
+    }
+  ],
+  "test": "test/38504-the-bridging-process-will-revert-if-the-collection-is-matche_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: withdraw should revert",
+    "label": "Reverts with harm not demonstrated: the withdrawal succeeds, so token #9 is released to the user instead of staying stuck in the bridge"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 89,
+    "title": "Fix: the missing L1 pairing is recorded from the request",
+    "text": "The request carries the collection's real L1 address and its L2 id, and L1Bridge has no mapping for either. Instead of comparing the L1 address against the empty mapping (address(0)) and reverting with InvalidCollectionL1Address(), the new branch writes _l1ToL2Addresses and _l2ToL1Addresses from the request and returns the L1 address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same setup: token #9 is escrowed in the bridge",
+      "text": "run() starts as before. Token #9 was locked in the L1 bridge by an earlier L1->L2 deposit; the pairing was recorded on L2 only, L1Bridge's own mappings are empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The user withdraws it back L2->L1",
+      "text": "The relayed message carries the real L1 collection address and the L2 id 0xC0FFEE, both nonzero."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 89,
+      "title": "Fix: the pairing is recorded instead of rejected",
+      "text": "Both mappings are unset, so the new branch stores the pairing from the request and returns the L1 address. The comparison that reverted with InvalidCollectionL1Address() is never reached."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 120,
+      "title": "The NFT leaves the bridge",
+      "text": "withdrawTokens() goes on to transfer token #9 from the bridge to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The harm does not happen",
+      "text": "The run requires the withdrawal to have failed. It succeeded, so require(!withdrawSucceeded) reverts with harm not demonstrated: withdraw should revert. The stuck-NFT outcome the vulnerable run produced cannot occur on the patched bridge."
+    }
+  ]
+}

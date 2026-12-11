@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward claims for a period that has not started yet",
+  "summary": "`getRewardForPeriod` now requires `_period <= getCurrentPeriod()`. The next period, into which `incentivize` and `_deposit` still book incentives and votes, can no longer be claimed, so a first voter cannot take 100% of its incentive before the other votes arrive.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group recommends adding a `_period` check to getRewardForPeriod that forbids claiming a future period. The report lists a fixes-review commit (Kittenswap/contracts 83798b6), but that repository is private (404), so the shipped code could not be read. The patch implements the recommendation as one require in getRewardForPeriod; the current period is still claimable because no votes or incentives can be added to it any more (both go to getCurrentPeriod() + 1). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "future period",
+    "label": "Reverts with future period: the attacker's claim of the still-open period fails and the whole run is rolled back, so it ends with 0 USDC instead of the 500 USDC incentive"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 200,
+    "title": "Fix: the still-open period cannot be claimed",
+    "text": "getRewardForPeriod now requires _period <= getCurrentPeriod(). The attacker asks for period 1 while the current period is still 0: period 1 is still collecting votes and incentives, so the claim reverts with future period before _getReward computes a share. The revert rolls back the whole run and no USDC leaves the reward pool."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 134,
+      "title": "Same attack: 500 USDC is seeded for period X",
+      "text": "run() starts as before: a 500 USDC incentive is booked for the next period X = getCurrentPeriod() + 1 = 1. Rewards and claims are still tracked per (period, tokenId, token); incentivize is unchanged."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 190,
+      "title": "The attacker's votes go into period X (unchanged)",
+      "text": "_deposit records the attacker's 100 votes under period X, which is still open. It is the only voter so far, so its pro-rata share of X would be 100%."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 198,
+      "title": "The owner check passes (unchanged)",
+      "text": "The attacker calls getRewardForPeriod(1, ...) for its own veNFT #1 while the current period is 0. It owns the veNFT, so the approval check passes as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 200,
+      "title": "Fix: the claim of the open period reverts",
+      "text": "require(_period <= getCurrentPeriod()) fails: 1 > 0. The call reverts with future period, _getReward never runs, and the whole run is rolled back: the attacker receives 0 USDC instead of 500."
+    }
+  ]
+}

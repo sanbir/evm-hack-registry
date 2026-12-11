@@ -1,0 +1,11 @@
+--- a/test/60148-the-protocol-can-be-drained-through-commitment-duplication-q.sol
++++ b/test/60148-the-protocol-can-be-drained-through-commitment-duplication-q.sol
+@@ -107,7 +107,7 @@
+     ) external {
+         uint256[] memory input = formBasicInput(tokenIds, inputNullifiers);
+         require(verifyProof(input), "proof");
+-        // empty inputNullifiers inserts nothing, so the old note stays spendable
++        require(inputNullifiers.length == input.length, "dimensions"); // FIX: every verified input slot must be a nullifier that gets inserted
+         insertNullifiers(inputNullifiers);
+         for (uint256 i; i < newNullifiers.length; i++) {
+             commitments[newNullifiers[i]] = Commitment(newOwners[i], newAmounts[i], false); // @> VULN:

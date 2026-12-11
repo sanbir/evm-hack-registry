@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the ETH amount in reserve0 and the token amount in reserve1 on a failed migration",
+  "summary": "`_handleMigrationFailed` now writes `uint112(ethAmount)` into `reserve0` (the ETH reserve `buy` uses as input) and `tokenAmount` into `reserve1`. After a failed migration of 5 WETH and 500 G8 a 1 WETH buy is quoted against the real reserves and returns about 83 G8 instead of dust.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://abscan.org/address/0x42b2c802205b908030bc374c1d30cc4997fc199a#code",
+    "note": "Pashov's H-02 recommends assigning ethAmount to bReserve.reserve0 and tokenAmount to bReserve.reserve1; the report lists a fixes-review commit in the private g8keep/audit-v2 repo but no per-finding fix link. The g8keepBondingCurve that g8keep deployed (verified source embedded in g8keepBondingCurveFactory on Abstract, 0x42b2c802205b908030bc374c1d30cc4997fc199a) does exactly that: bReserve.reserve0 = uint112(ethAmount); bReserve.reserve1 = tokenAmount. The shipped function also computes the amounts itself (from the contract's ETH balance and class-A balance); only the reserve-slot swap applies to this PoC, so the patch swaps the two assignments in place. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45307-h-02-incorrect-reserve-assignment-leads-to-reserve-mismatch.sol",
+      "patched": "patch/src/test/45307-h-02-incorrect-reserve-assignment-leads-to-reserve-mismatch.sol"
+    }
+  ],
+  "test": "test/45307-h-02-incorrect-reserve-assignment-leads-to-reserve-mismatch_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buyer was not robbed",
+    "label": "Reverts with buyer was not robbed: the 1 WETH buy returns the fair ~83 G8, so the run rolls back and the curve keeps 5 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 63,
+    "title": "Fix: reserve0 holds the ETH amount",
+    "text": "The fixed assignment on line 61, reserve0 = uint112(ethAmount), is stored here (via-IR places the store on the emit line). reserve0, the input reserve buy() quotes against, becomes 5 WETH instead of 500 G8; reserve1 gets the 500 G8 three lines later, so the curve is priced the right way round."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same run: handle a failed migration of 5 WETH and 500 G8",
+      "text": "run() starts as before. The curve already holds 5 WETH and 500 G8, and the failed migration is recorded with those amounts."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 60,
+      "title": "The failed-migration flag is set (unchanged)",
+      "text": "curveStatus gets the failed-migration bit. Then the handler writes the two reserves."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "Fix: reserve0 is stored as 5 WETH",
+      "text": "The fixed line 61 writes uint112(ethAmount) into reserve0 (via-IR stores it on this emit line). reserve0 is the input reserve buy() quotes against; before the fix it got the 500 G8."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 66,
+      "occurrence": 2,
+      "title": "reserve1 is stored as 500 G8",
+      "text": "The fixed line 65 writes tokenAmount into reserve1. The reserves now match the curve's balances: 5 WETH in reserve0, 500 G8 in reserve1."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Buy G8 with 1 WETH",
+      "text": "The buyer pays the same 1 WETH as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "The quote uses the true reserves",
+      "text": "getAmountOut sees a 5 WETH input reserve and a 500 G8 output reserve, so 1 WETH buys about 83.12 G8, the fair amount, not dust."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The buyer was not robbed",
+      "text": "The run requires the output to be under a thousandth of the fair 83.12 G8. It equals the fair amount, so require reverts with buyer was not robbed and the run is rolled back: the curve keeps its 5 WETH and the buyer its 1 WETH."
+    }
+  ]
+}

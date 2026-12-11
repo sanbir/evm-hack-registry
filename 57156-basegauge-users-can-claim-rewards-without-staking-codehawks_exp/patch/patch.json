@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay rewards on the staked balance, not the veRAAC balance",
+  "summary": "`earned` multiplies the reward-per-token delta by `balances[account]` instead of `getUserWeight(account)`. An account that never staked accrues nothing, so a veRAAC holder can no longer collect the reward that accrued against other users' stake.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2025-02-raac/s/3134",
+    "note": "The CodeHawks 2025-02-raac submission (AuditVault #57156) recommends multiplying by _balances[account] and returning 0 early when it is 0. No RAAC fix commit for BaseGauge was found: the contest repo mirror and RAAC's later Guardian bounty snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) no longer contain the gauge contracts. The patch adopts the multiplication only. The early return is left out: in RAAC's BaseGauge, updateReward stores state.rewards = earned(account) before withdraw changes the balance, so the early return would zero the stored rewards of a staker who withdrew everything. With the staked balance as the weight, a zero stake already earns 0 from the delta."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol",
+      "patched": "patch/src/test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks.sol"
+    }
+  ],
+  "test": "test/57156-basegauge-users-can-claim-rewards-without-staking-codehawks_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "preview",
+    "label": "Reverts with preview: the unstaked ve holder previews 0 RWD, so nothing is claimed and the gauge keeps its 1000 RWD for the staker"
+  },
+  "fix": {
+    "contract": "0x26038c9b10a46c26fe6845aca8d741d7cf95a472",
+    "line": 99,
+    "title": "Fix: earned() weighs the staked balance",
+    "text": "earned() now multiplies the reward-per-token delta by balances[account]. The ve holder's stake is 0, so its 1000 veRAAC no longer counts and earned() returns 0 RWD, although rewardPerToken moved by 1e18 on the staker's 1000 STK."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Same run: the caller has veRAAC and zero stake",
+      "text": "run() starts as before. balances[attacker] is 0 and the veRAAC balance is 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "A different account stakes 1000 STK",
+      "text": "The staker supplies the totalSupply that getRewardPerToken divides by. The attacker still has no stake."
+    },
+    {
+      "contract": "0x26038c9b10a46c26fe6845aca8d741d7cf95a472",
+      "line": 105,
+      "title": "totalSupply becomes the staker's 1000 STK (unchanged)",
+      "text": "One second of rewardRate 1000 RWD over 1000 STK sets rewardPerToken to 1e18, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The caller asks for its preview",
+      "text": "run() calls gauge.earned(address(this)) and expects the 1000 RWD the vulnerable gauge returned."
+    },
+    {
+      "contract": "0x26038c9b10a46c26fe6845aca8d741d7cf95a472",
+      "line": 99,
+      "title": "Fix: the weight is the stake, which is 0",
+      "text": "earned() multiplies the 1e18 delta by balances[attacker] = 0 instead of the 1000 veRAAC, so the preview is 0 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The claim never happens",
+      "text": "require(owed == REWARD_AMOUNT) fails with preview. The run is rolled back before getReward: the gauge keeps its 1000 RWD, which accrued to the staker's 1000 STK."
+    }
+  ]
+}

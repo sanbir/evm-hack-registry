@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep one Pyth price per block in the maker",
+  "summary": "`updatePrice` records the block of the stored price and ignores any later update in the same block. A deposit and a withdraw in one transaction are then priced by the same update, so the attacker can no longer mint at 100 and redeem at 200.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/sherlock-audit/2024-02-perpetual-judging/issues/123",
+    "note": "The report recommends letting only trusted relayers make LP deposits and withdrawals. Perpetual did not ship a code fix: the issue is labelled Won't Fix, PR #4 is unrelated, and the sponsor plans to address it before switching from allowlisted to permissionless LPs (OracleMaker.deposit/withdraw already carry an optional onlyWhitelistLp check through the address manager). A relayer or allowlist cannot be expressed in this PoC: the Exploit deploys the maker itself, so it would be the admin. The patch removes the mechanism the finding names instead: a second Pyth price in the same block (and so the same transaction) is ignored, much as the Pyth contract skips an update that is not newer than the stored one. A new state variable is appended after the last one; the existing functions are unchanged (it adds a priceBlock() getter)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol",
+      "patched": "patch/src/test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol"
+    }
+  ],
+  "test": "test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "out",
+    "label": "Reverts with out: the price-200 update is ignored, the share withdraws 100 for the 100 deposited, no extra 50"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 54,
+    "occurrence": 3,
+    "title": "Fix: the second price in the block is ignored",
+    "text": "priceBlock already equals this block number (the price-100 update set it), so updatePrice returns without storing 200. Price stays 100 for the rest of the transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: fund the maker reserve",
+      "text": "run() starts as before. The maker is given 200 collateral so it could pay a marked-up withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Store price 100",
+      "text": "The first Pyth update in this block is accepted: price becomes 100 and priceBlock records this block."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 74,
+      "title": "Deposit 100 mints 1 share (unchanged)",
+      "text": "shares = 100 * 1 / 100 = 1. The deposit math is not touched by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Try to store price 200",
+      "text": "The attacker submits the second, higher price in the same transaction."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "occurrence": 3,
+      "title": "Fix: the update is ignored",
+      "text": "A price is already stored for this block, so updatePrice returns early. The price stays 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Withdraw the share at price 100",
+      "text": "Vault value is 100 cash + 1 base at 100 = 200. One share of two returns 100, exactly the deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "No extra collateral: run() reverts",
+      "text": "run() requires the 150 payout. It got 100, so require(got == 150 ether) reverts with out and the whole run is rolled back. The maker keeps its reserve."
+    }
+  ]
+}

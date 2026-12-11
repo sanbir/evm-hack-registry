@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the unused msg.value to the refund address after a successful send",
+  "summary": "On a successful `_sendASD` the router now sends the `msg.value` it did not use to `_cantoRefundAddress`: all of it when Canto is the destination, `msg.value - _feeForSend` on a cross-chain send. Its native balance stays zero, so nothing is left stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Plex-Engineer/ASD-V2/commit/8f6ca86d93d2d6b905fce3908adeff0cd6bf686e",
+    "note": "Canto's fix (ASD-V2 PR #6, commit 8f6ca86) refunds msg.value in the same-chain branch and msg.value - _feeForSend after a successful cross-chain send, through _refundToken with address(0) as the token. The warden's recommendation (refund address(this).balance with transfer at the end of _sendASD) was not adopted. The reduction has no _refundToken, so the patch adds _refundNative, its native-token half (TokenRefund event + call to the refund address). The real _refundToken wraps the value into WCANTO when the call fails; the reduction has no WCANTO, so _refundNative reverts instead."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol",
+      "patched": "patch/src/test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac.sol"
+    }
+  ],
+  "test": "test/32129-h-01-native-gas-tokens-can-become-stuck-in-asdrouter-contrac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "native not stuck on router",
+    "label": "Reverts with native not stuck on router: the 1 ETH was refunded, the router's native balance stayed 0"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 61,
+    "title": "Fix: the unused msg.value is refunded",
+    "text": "Canto is the destination, so none of the 1 ETH sent with the call is needed. After transferring the ASD, _sendASD passes the whole msg.value to _refundNative, which sends it to _cantoRefundAddress. The router keeps no native balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same run: a same-chain send with 1 ETH attached",
+      "text": "run() calls sendOnCanto with 1 ETH of msg.value and Canto as the destination, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 58,
+      "title": "ASD is delivered (unchanged)",
+      "text": "The same-chain branch transfers the 1000 ASD to the receiver. This step uses none of the attached value."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 61,
+      "title": "Fix: msg.value is refunded",
+      "text": "msg.value is 1 ETH and greater than zero, so _sendASD hands it to _refundNative with the reason \"no msg.value needed: canto is destination chain\"."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 86,
+      "title": "1 ETH goes to the refund address",
+      "text": "_refundNative emits TokenRefund and sends the 1 ETH to _cantoRefundAddress. The router's native balance is back to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "ASD arrived at the receiver",
+      "text": "The receiver holds the 1000 ASD: the send itself succeeded."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Nothing is stuck: the run reverts",
+      "text": "The run requires the router to hold the 1 ETH. It holds 0, so the check reverts with \"native not stuck on router\" and the whole run is rolled back."
+    }
+  ]
+}

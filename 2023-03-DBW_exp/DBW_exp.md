@@ -206,6 +206,76 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Settle pending static income before `pledge_lp()` raises the pledged LP.** `pledge_lp()` now
+calls `_staticIncome_(msg.sender)` before it adds the new LP, as DBW's own `transfer()` /
+`transferFrom()` already do for a recipient before crediting it. Nothing else changes: no storage
+variable, no external function, no constructor.
+
+```diff
+     function pledge_lp (uint256 count) public{
+         require(!Address.isContract(msg.sender),"the address is contract");
+         require(count > 0,"count > 0");
++        // settle static income at the old LP balance, so the new LP only earns from now on
++        if(!hasRole(VIP_ROLE, msg.sender)){
++           _staticIncome_(msg.sender);
++        }
+         uint256 _spend =IERC20(_lp).allowance(msg.sender,address(this));
+         require(_spend>=count,"lp must be authorized first");
+         uint256 _lpBalance =IERC20(_lp).balanceOf(msg.sender);
+```
+
+**Why it stops the exploit.** In the verified DBW implementation, static income is
+`getAllBalance(user) × (now − _staticsTime[user]) × rate`: the balance at claim time, times all the
+time since the user's last checkpoint. Each clone starts its clock (the PoC's warm-up
+`getStaticIncome()`, then `vm.warp(+2 days)`), and only then pledges the whole LP position and
+claims. The original `pledge_lp()` raised `_user_convertLPToDBW` without touching the clock, so LP
+pledged 0 seconds earlier was paid for 2 days, 18 times over. With the fix, `pledge_lp()` first
+settles the 2 days at the clone's old balance (zero, so nothing is paid) and restarts its clock;
+the claim right after it sees 0 seconds and pays 0 DBW. The clone has no reward DBW to donate to
+the pair, the attack's USDT top-up comes out as 0, and its first `Pair.mint()` reverts with
+`Pancake: INSUFFICIENT_LIQUIDITY_MINTED`, unwinding the whole flash-loan transaction. On the
+original code the same attack takes 523,678.97 DBW out of the dividend reserve and nets
+21,699.51 USDT; on the patched code the reserve, the pair and the attacker's balance are unchanged.
+
+**Provenance.** Beosin's analysis ([tweet](https://twitter.com/BeosinAlert/status/1639655134232969216),
+quoted in the PoC header) names the cause: dividends are paid on the LP a user holds now, without
+regard to what that position earned before. DBW published no fix: the proxy was later upgraded to
+implementation `0x68e58d3b…bf53`, whose source is not verified on BscScan, so the code change here
+is ours. It is the checkpoint-before-balance-change pattern DBW already uses for token transfers.
+Two corrections to the sections above: the implementation `0xb9EA86…5C629` *is* verified (its
+`DBW.sol` is what the Playground shows), so the dividend logic does not need to be reconstructed
+from the trace; and the PoC warps time *before* `pledge_lp()`, not between pledging and claiming.
+The payout is not keyed to a per-LP "already claimed" flag; it is `balance × time since the last
+checkpoint`, which is why a checkpoint at pledge time removes it. Settling in `redemption_lp()`
+too would be fairer to honest users who redeem between claims, but it is not needed to stop the
+over-payment and is left out to keep the patch minimal.
+
+**Verified with Foundry.** The patched source ([patch/src/DBW.sol](patch/src/DBW.sol)) is compiled
+with the on-chain implementation's exact compiler settings (v0.8.17, bytecode match) and etched
+over the DBW implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xb9ea86ca6ee0b2f4030c26ab54b6c5eb62d5c629.hex)).
+[test/DBW_patch.sol](test/DBW_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-03-DBW_exp --match-path test/DBW_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsDividends` (control, original code) | PASS: attacker nets 21,699.51 USDT; 523,678.97 DBW leave the dividend reserve |
+| `test_vulnerable_freshPledgeIsPaidForPastTime` (control, one clone step by an EOA) | PASS: LP pledged 0 s earlier is paid 1,168.80 DBW |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: INSUFFICIENT_LIQUIDITY_MINTED`; attacker 0 USDT, reserve and pair balances unchanged |
+| `test_patched_freshPledgeEarnsNothingYet` (same clone step, patched code) | PASS: 0 DBW paid for 0 s of pledging |
+| `test_patched_pledgeEarnsOverTimeAndRedeems` (honest staking) | PASS: 10 days of pledging pay 5,843.98 DBW; the LP is redeemed in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `pledge_lp()`. "Go to the fix" jumps to the new settle call, where
+the first clone's 2-day-old checkpoint is settled at a zero balance before any LP is added.
+
+---
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project:

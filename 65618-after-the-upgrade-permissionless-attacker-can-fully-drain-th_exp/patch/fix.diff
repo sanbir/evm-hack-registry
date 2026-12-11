@@ -1,0 +1,15 @@
+--- a/test/65618-after-the-upgrade-permissionless-attacker-can-fully-drain-th.sol
++++ b/test/65618-after-the-upgrade-permissionless-attacker-can-fully-drain-th.sol
+@@ -3,10 +3,10 @@
+ contract Token { mapping(address=>uint256) public balanceOf; function mint(address a,uint v) external {balanceOf[a]+=v;} function transfer(address a,uint v) external {balanceOf[msg.sender]-=v; balanceOf[a]+=v;} }
+ contract TokenBridge {
+     bool public initialized; address public admin; address public messageService;
+-    // After the unsafe upgrade this now reads a new empty initialization slot.
++    address public constant LINEA_ADMIN = address(0x11EA); constructor() { initialized = true; admin = LINEA_ADMIN; } // FIX: TokenBridgeBase inherits Initializable again, so the flag is read from slot 0, where the live bridge's original initialization (by Linea's admin) is kept.
+     function initialize(address _admin) external {
+         require(!initialized, "initialized");
+-        initialized = true; // @> VULN: the changed inheritance layout makes this live bridge appear uninitialized after upgrade.
++        initialized = true; // never reached on the live bridge: its preserved flag makes line 8 revert for every caller.
+         admin = _admin;
+     }
+     function setMessageService(address service) external { require(msg.sender==admin); messageService=service; }

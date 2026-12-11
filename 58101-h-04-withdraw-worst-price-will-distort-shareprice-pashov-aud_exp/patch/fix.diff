@@ -1,0 +1,24 @@
+--- a/test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol
++++ b/test/58101-h-04-withdraw-worst-price-will-distort-shareprice-pashov-aud.sol
+@@ -155,7 +155,7 @@
+         uint256 claimable = maxRedemptionClaim(msg.sender);
+         last.sharePrice = sharePrice();
+ 
+-        // @> VULN: worst of last.sharePrice and the stale request price. Assets leave cheaper than sharePrice, and last.sharePrice is not rewritten.
++        // Worst of last.sharePrice and the request price (unchanged). The payout can be cheaper than sharePrice; the FIX below re-prices last.sharePrice after it.
+         uint256 worst = AsMaths.min(last.sharePrice, request.sharePrice);
+         uint256 price = claimable >= shares ? worst : last.sharePrice;
+ 
+@@ -169,9 +169,9 @@
+         }
+         asset.transfer(msg.sender, assetsOut);
+ 
+-        if (fairUpdate) {
+-            last.sharePrice = totalAssets().mulDiv(weiPerShare ** 2, totalSupply * weiPerAsset);
+-        }
++        // FIX: re-price last.sharePrice from the assets and supply left after the payout, so the value a
++        // worst-price withdraw leaves behind is not priced at the stale pre-payout sharePrice by totalAccountedAssets().
++        if (totalSupply != 0) last.sharePrice = totalAssets().mulDiv(weiPerShare ** 2, totalSupply * weiPerAsset);
+     }
+ 
+     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {

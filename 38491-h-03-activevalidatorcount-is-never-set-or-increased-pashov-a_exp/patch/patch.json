@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Increment activeValidatorCount when a validator's withdrawal credentials are verified",
+  "summary": "`validateWithdrawalCredentials` now runs `activeValidatorCount++` after it stores the ACTIVE validator, the line Karak shipped. A snapshot then expects one proof per registered validator, so `remainingProofs--` no longer underflows and the node's 32 ETH is credited.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/d19a4de35bcaf31ccec8bccd36e2d26594d05aad/src/entities/NativeVaultLib.sol#L177-L182",
+    "note": "Pashov's report recommends adding self.ownerToNode[nodeOwner].activeValidatorCount++ in NativeVaultLib.validateWithdrawalCredentials; the report itself records no per-finding fix status. Karak's code as submitted to the Code4rena July 2024 audit (code-423n4/2024-07-karak, NativeVaultLib.sol L181-L182) has exactly that line right after the validator details are stored, so the recommendation was shipped. The patch adds the same line in the same place and drops the PoC's @> VULN comment on the line above."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol",
+      "patched": "patch/src/test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol"
+    }
+  ],
+  "test": "test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "precondition: activeValidatorCount must stay 0",
+    "label": "Reverts with precondition: activeValidatorCount must stay 0: the victim's validator is counted, its snapshot completes and no frozen ETH is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 102,
+    "title": "Fix: the new validator is counted",
+    "text": "Right after the ACTIVE validator is written to storage, validateWithdrawalCredentials increments the node's activeValidatorCount. The victim node registering one 32 ETH validator now has a count of 1 instead of 0."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 192,
+      "title": "Same run: the victim registers a 32 ETH validator",
+      "text": "run() starts as before. The victim node owner calls the public validateWithdrawalCredentials with the validator's pubkey hash and 32 ETH restaked; it delegates to the library function."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 94,
+      "title": "Read the empty validator record (unchanged)",
+      "text": "The library loads the node's blank ValidatorDetails and fills in status ACTIVE, the validator index, the timestamp and the 32 ETH restaked balance, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 102,
+      "title": "Fix: the new validator is counted",
+      "text": "After storing the ACTIVE validator, the library now runs activeValidatorCount++. The node's count goes from 0 to 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 235,
+      "title": "Snapshot expects one proof",
+      "text": "startSnapshot seeds remainingProofs from activeValidatorCount, which is now 1, and emits SnapshotCreated."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 276,
+      "title": "The snapshot finishes",
+      "text": "The victim's balance proof takes remainingProofs from 1 to 0, with no underflow and no Panic(0x11). _updateSnapshot then credits the node's 32 ETH to creditedNodeETH and emits SnapshotFinished: the node is not stuck mid-snapshot."
+    },
+    {
+      "contract": "exploit",
+      "line": 396,
+      "title": "The brick never happens",
+      "text": "The run requires the victim's count to have stayed 0. It is 1, so the require reverts with precondition: activeValidatorCount must stay 0 and the whole run is rolled back: no frozen ETH is marked at the sink."
+    }
+  ]
+}

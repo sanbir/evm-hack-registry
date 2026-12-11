@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price one 18-decimal share in the performance fee",
+  "summary": "`_accruedPerformanceFee` now calls `convertToAssets(10 ** 18)` and scales the fee by the same 1e18 share unit, instead of pricing `10 ** asset.decimals()` (1e6) shares. One share is worth 2 USDC, 1 USDC above the high-water mark, so `takeFee` charges the 100 USDC fee instead of 0.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-12-31-VaultCraft.md",
+    "note": "Zokyo recommends passing one share instead of one asset to convertToAssets(). The report marks the finding Acknowledged and records no fix commit, and the audited Vaultcraft source is not public. VaultCraft's earlier Popcorn vaults (Popcorn-Limited/monorepo, packages/foundry/src/vault/Vault.sol) priced convertToAssets(1e18) and divided the fee by 1e36, i.e. kept the profit per 1e18 shares; the patch does the same. Changing only the convertToAssets argument is not enough here: the fee formula also divides by 10 ** asset.decimals(), so with a 2 USDC share value it would charge 100e18 and underflow totalAssets. Both lines move to the 1e18 share unit; layout, interface and the control vault are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol",
+      "patched": "patch/src/test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol"
+    }
+  ],
+  "test": "test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy fee was not zero",
+    "label": "Reverts with buggy fee was not zero: the vault charges the 100 USDC fee, so the depositor cannot redeem it; the vault keeps its 2000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 64,
+    "title": "Fix: the fee is priced and scaled per one 18-decimal share",
+    "text": "Line 58 now prices convertToAssets(10 ** 18), one whole share: 2e6, i.e. 2 USDC, 1 USDC above the high-water mark (the compiler merges it with the identical else-branch, so execution is shown on convertToAssets itself). Here the fee is scaled by the same 1e18 share unit: 1 USDC profit x 1000e18 shares / 1e18 x 10 percent = 100 USDC, instead of the 0 the vulnerable run charged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: take the performance fee",
+      "text": "run() starts as before. The vault holds 2000 USDC against 1000e18 shares and the high-water mark is 1 USDC per share."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 51,
+      "title": "One 18-decimal share is priced",
+      "text": "The patched line 58 asks convertToAssets for 1e18 shares: 1e18 x 2000e6 / 1000e18 = 2e6, 2 USDC. The vulnerable run asked for 1e6 shares and got 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "The share value is above the high-water mark",
+      "text": "2 USDC is above the 1 USDC mark, so the fee is no longer skipped. The profit is 1 USDC per share."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 64,
+      "title": "Fix: the fee is scaled per 1e18 shares",
+      "text": "The unit is one whole share, 1e18, the same unit the price used. 1 USDC x 1000e18 / 1e18 x 10 percent = 100 USDC."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 72,
+      "title": "The fee recipient is paid 100 USDC",
+      "text": "takeFee lowers totalAssets to 1900 USDC and transfers 100 USDC to the fee recipient. Back in run(), require(feeTaken == 0) fails with buggy fee was not zero, so the whole run is rolled back: no redeem, and the vault keeps its 2000 USDC."
+    }
+  ]
+}

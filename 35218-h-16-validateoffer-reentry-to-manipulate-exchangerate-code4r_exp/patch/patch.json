@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Call offer validators read-only, so they cannot redeem mid-loan",
+  "summary": "`IOfferValidator.validateOffer` is declared `view`, the fix Gondi shipped for H-16. `MultiSourceLoan` now calls the validator with STATICCALL, so during the window where the pool has booked the loan but still holds the cash, the callback cannot write state or call `redeem`. The attempt reverts and the whole loan is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/94",
+    "note": "bin2chen recommended rejecting offers with validators in Pool.validateOffer. Gondi instead changed the IOfferValidator interface to `external view` (florida-contracts PR #381, private repo; the diff is quoted in the 2024-05 mitigation review, confirmed by oakcobalt #94, minhquanym #64 and bin2chen #17). The patch applies that one-word interface change to the PoC's IOfferValidator. Pool.validateOffer still books the loan before the pull, as in Gondi's fix; a read-only validator can still see the transient 1.25 rate but cannot act on it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol",
+      "patched": "patch/src/test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r.sol"
+    }
+  ],
+  "test": "test/35218-h-16-validateoffer-reentry-to-manipulate-exchangerate-code4r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "maxProfitWei": "0",
+    "label": "Reverts: the validator callback is a STATICCALL, so no shares are redeemed; the validator gets 0 WETH and the loan is rolled back"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 230,
+    "title": "Fix: the validator is called read-only",
+    "text": "IOfferValidator.validateOffer is now declared view, so this call is compiled to STATICCALL. The pool has already booked the 500 WETH loan and still holds the 1,000 WETH cash, so the rate is 1.25 for this moment, but nothing the validator runs may change state: no storage write, no redeem, no transfer. The attacker's validator fails on its first write, the failure bubbles up through emitLoan, and the whole run reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "Same attack: 400 shares are worth 400 WETH at spot",
+      "text": "run() seeds the pool exactly as before: 1,000 WETH cash, 1,000 WETH outstanding, 2,000 shares. The attacker's 400 shares preview to 400 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 296,
+      "title": "A 500 WETH loan is emitted against the pool",
+      "text": "The borrower asks MultiSourceLoan to fund 500 WETH from the pool, with the attacker's contract as the offer validator."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 210,
+      "title": "The pool still books the loan before the pull",
+      "text": "Pool.validateOffer is unchanged: outstanding principal becomes 1,500 WETH while the cash is still 1,000 WETH, so the rate is briefly 1.25. The fix does not remove this window; it makes sure nobody can act in it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 230,
+      "title": "Fix: the validator runs as a STATICCALL",
+      "text": "The patched IOfferValidator declares validateOffer as view, so the loan calls the validator read-only. Any state change inside it, including Pool.redeem, is forbidden."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 251,
+      "title": "The callback's first write fails, before it reaches redeem",
+      "text": "The attacker's validator reads the pool's 1,000 WETH (reads are allowed) and then tries to store it. That write is not allowed in a static call, so the frame fails. redeem on line 254 is never reached; had it been called first, burning the shares would fail the same way. emitLoan and run() revert: the validator gets 0 WETH and the other LPs keep their 1,600 WETH claim."
+    }
+  ]
+}

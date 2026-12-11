@@ -1,0 +1,11 @@
+--- a/test/29738-a-user-can-steal-an-already-transfered-and-bridged-resdl-loc.sol
++++ b/test/29738-a-user-can-steal-an-already-transfered-and-bridged-resdl-loc.sol
+@@ -4,7 +4,7 @@
+  mapping(uint=>address) public ownerOf; mapping(uint=>address) public tokenApprovals; mapping(uint=>uint) public locks;
+  function mint(address o,uint id) external {ownerOf[id]=o;locks[id]=1000;}
+  function approve(address a,uint id) external {require(msg.sender==ownerOf[id]);tokenApprovals[id]=a;}
+- function handleOutgoingRESDL(address sender,uint id,address) external {require(ownerOf[id]==sender); delete locks[id]; delete ownerOf[id]; /* FIX: delete tokenApprovals[id]; */ } // @> VULN: bridge departure deletes owner but preserves stale transfer approval.
++ function handleOutgoingRESDL(address sender,uint id,address) external {require(ownerOf[id]==sender); delete locks[id]; delete ownerOf[id]; delete tokenApprovals[id]; } // FIX: bridge departure also clears the transfer approval (Stake.link commit dc86d4a).
+  function handleIncomingRESDL(address receiver,uint id) external {ownerOf[id]=receiver;locks[id]=1000;}
+  function transferFrom(address from,address to,uint id) external {require(msg.sender==from||msg.sender==tokenApprovals[id]);require(ownerOf[id]==from);ownerOf[id]=to;tokenApprovals[id]=address(0);}
+ }

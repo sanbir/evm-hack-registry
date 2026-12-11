@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the elapsed days at the old rate, without dividing by 10000",
+  "summary": "`updateRewardRatePerDay` caches the rate that was in force and adds `oldRewardRate * daysElapsed` to `rewardAccumulator`, leaving the single 10000 scale to the claim. The 100 days at rate 1000 accrue 100000, so the staker's 10000 principal is paid 100000 WDIA instead of 20.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/9a7182203acd3bff74bbd616fbf5683683bb6fe5",
+    "note": "MixBytes (Lumina Staking, finding 7) recommended using oldRewardRate and removing the division by 10000; DIA applied exactly that in commit 9a71822 (\"fix: high#7\"). The real contract already cached oldRewardRate before writing the new rate; the synthetic contract did not, so the patch adds that cache line in place of the VULN comment and keeps every other line number. DIA's later change of rewardLastUpdateTime to += SECONDS_IN_A_DAY * daysElapsed (commit d7b4b99) addresses a different finding and is not included."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol",
+      "patched": "patch/src/test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol"
+    }
+  ],
+  "test": "test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "accumulator is 20",
+    "label": "Reverts with accumulator is 20: the update accrues the fair 100000, so no 20 WDIA underpayment is booked and the distributor keeps its 100000 WDIA"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "title": "Fix: accrue the old rate with no extra division",
+    "text": "rewardsAccrued = oldRewardRate * daysElapsed = 1000 * 100 = 100000. The rate that was in force over the 100 days is used, and the 10000 scale is left to the claim, which divides once."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same run: publish the new daily rate",
+      "text": "run() calls updateRewardRatePerDay(2000) as before. 100 days at rate 1000 have elapsed since rewardLastUpdateTime."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: accrue 1000 * 100 = 100000",
+      "text": "oldRewardRate (1000) was cached before rewardRatePerDay was overwritten with 2000. The elapsed days are priced at that rate, with no division by 10000. The vulnerable code added (2000 * 100) / 10000 = 20."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "The accumulator is 100000",
+      "text": "The staker's index is 0, so the whole 100000 is theirs."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Claim pays the full amount",
+      "text": "stakerReward = 100000 * 10000 ether / 10000 = 100000 ether, and the distributor is left with 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The collapsed accrual never appears",
+      "text": "The run requires the accumulator to be the buggy 20. It is 100000, so require reverts with accumulator is 20 and the run is rolled back."
+    }
+  ]
+}

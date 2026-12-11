@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward donations in any quote token other than the pool's registered one",
+  "summary": "`addRewards` now checks, right after it resolves the reward pool, that the quote side of the call is the pool's registered `quoteAsset`. A fake token can no longer inflate `pendingQuoteRewards`, so there is no reward index to claim real quote against.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena 2025-08 GTE H-06 recommends validating both the launch asset and the quote asset in addRewards. The published report shows no sponsor fix commit or mitigation review for this finding, and the public contest repo (code-423n4/2025-08-gte-perps) is the unfixed snapshot. The launch side is already validated by the pool lookup (it must be a registered launch asset), so the patch adds the missing quote-side check: quoteAsset_ must equal the registered quoteAsset (the real code's rs.quoteAsset). The check runs for every call, before any accounting, so token order does not matter. Two comments that described the bug are reworded in place; no line moves, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol",
+      "patched": "patch/src/test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol"
+    }
+  ],
+  "test": "test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidQuoteAsset",
+    "label": "Reverts with InvalidQuoteAsset: no quote rewards booked, nothing claimed, the attacker gets 0 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 112,
+    "title": "Fix: the fake quote token is rejected",
+    "text": "After the pool lookup, addRewards compares the quote side of the call with the pool's registered quoteAsset (the real USDC). The attacker passed FakeQuote as token1, so the call reverts with InvalidQuoteAsset before pendingQuoteRewards is touched. The revert rolls back the whole run: the stakes, the honest 10,000 USDC funding and the claim never happen."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: the distributor holds honest quote rewards",
+      "text": "run() starts exactly as before: 10,000 real USDC sit in the Distributor as rewards for stakers."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Attacker stakes a small share",
+      "text": "The attacker takes 100 shares; an honest user then takes another 100. Staking is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "addRewards with the fake quote as token1",
+      "text": "The attacker donates 10,000 of FakeQuote, whose transferFrom always returns true, hoping to inflate the quote reward index."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 112,
+      "title": "Fix: the quote side must be the registered quote",
+      "text": "quoteAsset_ is FakeQuote, not the registered USDC, so addRewards reverts with InvalidQuoteAsset. pendingQuoteRewards stays 0 and the claim that would have paid 5,000 real USDC never runs."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/57088-an-incorrect-balance-check-for-the-pt-to-sy-swap-can-lead-to.sol
++++ b/test/57088-an-incorrect-balance-check-for-the-pt-to-sy-swap-can-lead-to.sol
+@@ -69,8 +69,8 @@
+     function handle_swap_pt_for_sy(uint256 ptIn, uint256 minSyOut) external returns (uint256 syOut) {
+         syOut = ptIn;
+         uint256 floorOut = minSyOut > MIN_SWAP_AMOUNT ? minSyOut : MIN_SWAP_AMOUNT;
+-        // @> VULN: compares syOut to totalSupplySy and ignores syLocked
+-        if (syOut < floorOut || syOut > (totalSupplySy - MINIMUM_LIQUIDITY)) {
++        // FIX: compare syOut with the unlocked SY (totalSupplySy - syLocked), as the other swaps do
++        if (syOut < floorOut || syOut > (totalSupplySy - syLocked - MINIMUM_LIQUIDITY)) {
+             return 0;
+         }
+         pt.transferFrom(msg.sender, address(this), ptIn);

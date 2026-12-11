@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accrue interest on what the deposit is worth, not on the notional it claimed",
+  "summary": "getOrder() now accrues interest on `min(uAmount, tokenAmount * token.price() / 1e18)`, the current value of the LPD the order actually deposited, instead of on the bare notional `uAmount`. A notional inflated by a manipulated `price()` at `buy()` time no longer earns interest, so one claim cannot burn the protocol's LP.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2084157533204197380",
+    "note": "No post-mortem, fix commit or patched redeploy of LpdFi was found (the alert thread is the only public analysis; web search was unavailable in this session beyond it). The fix is remediation item 2 of the write-up (re-mark orders: never pay interest on more notional than the deposited LPD is worth), applied at the one place interest is computed. It is our code; buy() and Lpd.price() are unchanged, because the PoC replays only the claim on an order that already exists, and re-marking at claim time neutralises the inflated notional whatever price buy() saw. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "chainId": 56,
+      "contractName": "LpdFi",
+      "files": [
+        "project/contracts/LpdFi.sol"
+      ]
+    }
+  ],
+  "test": "test/LpdFi_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "183000000000000000000",
+    "label": "Claim pays ~182.67 USDC of interest on the ~36.8k USDC the 214,171 LPD deposit is worth (the attack contract donated ~3,441 USDC to set it up); LpdFi keeps 99.97% of its LP instead of losing ~693.5k USDC"
+  },
+  "fix": {
+    "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+    "file": "project/contracts/LpdFi.sol",
+    "line": 324,
+    "title": "Fix: interest accrues on what the deposit is worth",
+    "text": "getOrder() multiplies the interest rate by min(uAmount, tokenAmount * token.price() / 1e18) instead of uAmount. The order claims a 140,324,732 USDC notional but holds 214,171 LPD, worth ~36.8k USDC at the claim-time price, so one issue of interest is ~184 USDC, not 701,623.66 USDC. An honest order bought at the market price is fully backed and still earns its full 0.5%."
+  },
+  "story": [
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 224,
+      "title": "Same attack: claimInterest(0) on the inflated order",
+      "text": "As in the vulnerable run, the attack contract donated its ~3,441 USDC dust to the pair, synced, and calls claimInterest(0) one second into issue 19. disperseDaily() runs first, exactly as before."
+    },
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 228,
+      "title": "Load the order",
+      "text": "getOrder() loads order 0: uAmount 140,324,732 USDC, tokenAmount 214,171.5 LPD, one issue of interest due."
+    },
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 324,
+      "title": "Fix: interest on the deposit's value, not the notional",
+      "text": "The notional is capped at tokenAmount * price(): ~37k USDC instead of 140.3M. One issue at 0.5% is ~184 USDC instead of 701,623.66 USDC."
+    },
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 260,
+      "title": "removeLp burns a sliver of LP",
+      "text": "removeLp(interestClaimable) now only needs ~442 of LpdFi's 1,678,049 LP tokens. Before the fix this call burned all but 0.0056 of them."
+    },
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 262,
+      "title": "The caller gets ~182.67 USDC",
+      "text": "99% of the ~184.5 USDC removed goes to the attack contract, 1% to feeAddress. That is less than the ~3,441 USDC the attacker donated to the pair to set the claim up."
+    },
+    {
+      "contract": "0xce6a6e4413d85a136bbac8aae6fb46eaa77f295e",
+      "file": "project/contracts/LpdFi.sol",
+      "line": 264,
+      "title": "ClaimInterest: the LP treasury is intact",
+      "text": "The claim ends normally. LpdFi keeps 99.97% of its LP; the ~693.5k USDC drain does not happen."
+    }
+  ]
+}

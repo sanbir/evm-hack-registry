@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the gas a saveResult rebate counts at a constant",
+  "summary": "saveResult now clamps the measured gas to `MAX_REBATE_GAS` (20000) before multiplying it by the gas price, so a rebate can no longer grow with the gas the call measures. The exploit's check that it was paid for the full 36357 gas fails and the run reverts.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.md",
+    "note": "OtterSec recommended a constant boundary on spent gas; the report says Switchboard fixed it in ee13d95 and 168ec96, but those commits are not in any public Switchboard repository (checked the switchboard-xyz GitHub org, including evm-on-demand), so neither the shipped code nor its cap value could be read. The patch implements the recommendation with the 20000 gas cap the PoC's own control (AggregatorFixed) uses. It bounds the gas counted, not the gas price."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol",
+      "patched": "patch/src/test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol"
+    }
+  ],
+  "test": "test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "gas above the cap",
+    "label": "Reverts with \"gas above the cap\": saveResult counts at most 20000 gas, so the uncapped 100 gwei rebate is never paid and the pot keeps its 1 ether"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 59,
+    "title": "Fix: the counted gas is capped at 20000",
+    "text": "saveResult measured more than 20000 gas around the storage loop. The new line clamps spent to MAX_REBATE_GAS before it is multiplied by the 100 gwei price, so fullReward is 1 + 20000 * 100 gwei = 2000000000000001 wei however much gas the window measured."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Same attack: move 1 ether into the aggregator",
+      "text": "run() starts exactly as before and funds the pot with the 1 ether seed. tx.gasprice is 0 in this VM, so saveResult will price gas at the 100 gwei builder price."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "saveResult measures gas and pays the rebate",
+      "text": "The call still snapshots gasleft, runs the 40 storage writes and reads gasleft again."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 59,
+      "title": "Fix: the counted gas is capped at 20000",
+      "text": "spent is clamped to MAX_REBATE_GAS. fullReward becomes 1 + 20000 * 100 gwei instead of growing with every unit of gas the window measured."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 67,
+      "title": "Only the capped rebate is transferred",
+      "text": "The pot pays 2000000000000001 wei, the same bound the control applies, not the uncapped amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "The uncapped rebate never happened",
+      "text": "gasUsed now reads 20000, so require(gasUsed > 20_000) fails with \"gas above the cap\". The revert unwinds the transfer and the funding: the caller ends with no rebate and the seed is returned."
+    }
+  ]
+}

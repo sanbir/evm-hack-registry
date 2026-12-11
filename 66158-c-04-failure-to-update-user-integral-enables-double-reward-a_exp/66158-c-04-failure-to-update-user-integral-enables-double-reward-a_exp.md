@@ -79,6 +79,55 @@ The staker receives 2000 reward tokens for a single 1000 accrual and the gauge b
 
 After crediting `pending`, set `userRewardData[token][msg.sender].integral` to the same `rewardPerTokenStored` value the helper already copies into `userRewardPerTokenPaid`.
 
+## Fix
+
+**Advance the user's integral when updateUserRewards credits pending rewards.** After adding
+`pending` to `rewards`, `updateUserRewards()` also sets `userRewardData[token][msg.sender].integral`
+to `rd.rewardPerTokenStored`, the index the pending amount was computed against. The VULN comment
+line is dropped so every other line keeps its number; storage layout and interface are unchanged.
+
+```diff
+             if (pending > 0) {
+-                // @> VULN: credits the full pending amount and never writes userData.integral, so the same gap is paid again on claim
+                 rewards[token][msg.sender] += pending;
++                userRewardData[token][msg.sender].integral = rd.rewardPerTokenStored; // FIX: close the checkpoint claimRewards reads
+                 userRewardData[token][msg.sender].lastUpdate = block.timestamp;
+                 userRewardPerTokenPaid[token][msg.sender] = rd.rewardPerTokenStored;
+             }
+```
+
+**Why it stops the exploit.** The double payout needs `claimRewards()` to see the same
+`rewardPerToken - integral` gap that `updateUserRewards()` already paid out. With the fix the helper
+closes that gap when it books the 1000, so `_updateUserReward` computes a delta of 1e18 - 1e18 = 0
+and adds nothing. The claim pays the booked 1000, not 2000, so the exploit's
+`require(received == FAIR * 2, "double")` reverts and the whole run is rolled back, leaving the
+gauge with all 2000 RWD.
+
+**Provenance.** This is Pashov Audit Group's recommendation for C-04: after the credit, set
+`integral` to the reward-per-token value used for `pending`. The original report is no longer in the
+pashov/audits repository (the AuditVault mirror keeps the finding) and the Regnum Aurum contracts
+repository is private, so no protocol fix commit could be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol](patch/src/test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a.sol);
+[test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a_patch.sol](test/66158-c-04-failure-to-update-user-integral-enables-double-reward-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_updateUserRewards_pays_the_same_rewards_twice` (control, original code) | PASS: 2000 RWD paid for one 1000 accrual, gauge balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `double`; the gauge keeps 2000 RWD. The same update and claim from a fresh 1000 stake pays exactly 1000 and leaves 1000 |
+| `test_patched_checkpointThenClaimPaysEachAccrualOnce` (functionality) | PASS: a repeated `updateUserRewards` books 1000 once, a claim without the helper pays the same 1000, and a later rise of the index to 3e18 pays only the 2000 increment |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gauge. "Go to the fix" stops in `_updateUserReward`, where the claim
+now finds a zero integral delta (via-IR folds the new `integral` store into the neighbouring
+statements, so the recording has no step on that line itself).
+
 ## How to reproduce
 
 ```bash

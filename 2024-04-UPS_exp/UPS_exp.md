@@ -410,6 +410,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning UPS out of the pair on sells.** The sell branch of `UPS._update()` no longer
+calls `_swapBurn(amount - fee)`, so a transfer into the pair never burns the pair's own UPS and
+never calls `sync()` on it. A sell still pays the 5% node fee and forwards the other 95% to the
+pair. Nothing else changes: same storage layout, same interface, no constructor or immutable
+change (`_swapBurn` stays in the file, now unused).
+
+```diff
+         } else if (to == pairAddress) { // 卖
+             uint256 fee = amount * 5 / 100;
+-            if (!inSwapAndLiquify) {
+-                _swapBurn(amount - fee);
+-            }
+             if (nodeList.length > 0) {
+                 uint256 every = fee / nodeList.length;
+                 for (uint256 i = 0; i < nodeList.length; i++) {
+```
+
+**Why it stops the exploit.** The attack needs every sell-into-pair to shrink the pair's
+recorded UPS reserve while `skim()` hands the deposited UPS back. With the fix a sell only adds
+UPS to the pair; the reserve stays where the pair's own `swap` left it. The attacker's first sell
+of 781,100,330 UPS leaves the reserve at 1,589,826,007 UPS (the original code drops it to
+847,780,693), and `skim()` just returns the 742,045,313 UPS the attacker deposited. Ten cycles
+only cost the attacker the 5% node fee each time (781.1M → 467.7M UPS) and the reserve never
+moves. The first dust swap then tries to send the pair's whole balance (1,589,826,007 UPS) and
+reverts with `ERC20InsufficientBalance`, which unwinds the donation, the buy and the flash loan.
+The pair keeps its 30,278.80 USDT.
+
+**Provenance.** We found no post-mortem from UtopiaSphere and no fixed redeploy of UPS; the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/UPS_exp.sol)
+only names the cause. The patch is ours: it is remediation item 1 above (remove the burn from
+the pool), which also removes item 2 (the `sync()` inside a transfer), since both happen in
+`_swapBurn`. A sell tax that burns the pair's tokens takes value from the liquidity providers on
+every sell, so there is no safe way to keep it; deflation has to come from tokens the seller or
+the protocol owns. One correction to the numbers above: at the fork block the pair held
+30,278.80 USDT. The 2,000,000 USDT donation raised that to 2,030,278.80, and the 1,000,000 USDT
+buy to 3,030,278.80. The attacker's 28,147.30 USDT profit is the LP's 30,278.80 USDT minus the
+381.50 USDT left in the pair and the 1,750 USDT flash fee.
+
+**Verified with Foundry.** The patched source ([patch/src/UPS.sol](patch/src/UPS.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.8.25, optimizer 200
+runs) and etched over the live UPS token at the fork block
+([patch/runtime/](patch/runtime/0x3da4828640ad831f3301a4597821cc3461b06678.hex)).
+[test/UPS_patch.sol](test/UPS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-UPS_exp --match-path test/UPS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker nets 28,147.30 USDT; pair USDT 30,278.80 → 381.50 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20InsufficientBalance`; attacker holds 0 USDT; pair keeps 30,278.80 USDT and 2,370,926,337.66 UPS, reserves unchanged |
+| `test_patched_sellSkimLoopNoLongerShrinksReserve` (functionality) | PASS: ten sell + `skim()` cycles starting from 500M UPS leave both reserves exactly unchanged; the seller only loses the 5% node fee per pass |
+| `test_patched_sellAndBuyThroughRouter` (functionality) | PASS: a 1M UPS router sell pays 12.097 USDT, the UPS reserve grows by the 950,000 UPS received and `k` does not drop; buying back with that USDT returns 945,257.83 UPS |
+
+The two functionality tests open UPS's launch gate (`canBuy`) with `vm.store`: at the fork block
+the price is below 0.0005 USDT, so any transfer out of the pair (a buy or a `skim`) reverts with
+`can not trade` on both versions until the first qualifying buy.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the sell branch of `_update()`,
+where the first sell now forwards the attacker's UPS without burning anything from the pair.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

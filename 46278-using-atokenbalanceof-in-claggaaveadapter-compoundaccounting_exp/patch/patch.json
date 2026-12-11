@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint 1e4 dead shares on the vault's first deposit",
+  "summary": "The first `deposit()` now sets `totalSupply` to 1e4 dead shares that nobody owns before adding the depositor's shares. A donation then accrues almost entirely to the dead shares, so inflating the share price costs the attacker the donation and the next 10 aASSET deposit mints 1000 shares instead of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_clave_december2024.pdf",
+    "note": "Cantina (MiloTruck) recommended adding dead shares to totalSupply on the first deposit in ClaggBaseAdapter._depositAccounting() (its sample uses 1e6). Clave fixed it in commit cc4ff057 (getclave/clave-monorepo, not public); Cantina's verification says 1e4 dead shares are now minted on the first deposit. The commit's code could not be read, so the patch applies that described fix to the PoC's deposit(): one added line in the first-deposit branch, 1e4 dead shares. compound() still reads the aToken balance, as in Clave's fix; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46278-using-atokenbalanceof-in-claggaaveadapter-compoundaccounting.sol",
+      "patched": "patch/src/test/46278-using-atokenbalanceof-in-claggaaveadapter-compoundaccounting.sol"
+    }
+  ],
+  "test": "test/46278-using-atokenbalanceof-in-claggaaveadapter-compoundaccounting_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim shares",
+    "label": "Reverts with victim shares: the victim's 10 aASSET mints 1000 shares, so nothing is taken and the victim keeps its 10 aASSET"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 50,
+    "title": "Fix: the first deposit adds 1e4 dead shares",
+    "text": "The attacker's 1 wei deposit mints 1 share, but totalSupply becomes 1e4 + 1 = 10001, not 1. Nobody owns the 1e4 dead shares, so they can never be withdrawn. Any donation is now spread over 10001 shares, and the attacker's single share owns only 1/10001 of it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: deposit 1 wei, donate 100 aASSET, let the victim deposit 10",
+      "text": "run() calls the same Attacker.attack() as in the vulnerable run, on an empty vault."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "Fix: 1e4 dead shares on the first deposit",
+      "text": "The attacker still gets 1 share for 1 wei, but totalSupply is 10001 and totalLiquidity is 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "100 aASSET is transferred straight to the vault",
+      "text": "The donation is unchanged. It is not a deposit, so totalSupply stays 10001."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "compound still reads the aToken balance",
+      "text": "totalLiquidity becomes 100e18+1, as before. But it is divided by 10001 shares, so one share is worth about 0.01 aASSET, not 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The victim's 10 aASSET mints 1000 shares",
+      "text": "10e18 * 10001 / (100e18+1) = 1000. The victim's deposit is priced at about 9.999 aASSET of the pool."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "The attacker's 1 share returns 0.009999 aASSET",
+      "text": "(110e18+1) / 11001 = 9999090991728024 wei. The attacker gets back about 0.01 of the 100 aASSET it donated; the rest stays with the dead shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The victim has 1000 shares, so the run reverts",
+      "text": "require(sharesOf(victim) == 0) fails with victim shares and the whole run is rolled back: the victim keeps its 10 aASSET and the attacker its 100 aASSET + 1 wei."
+    }
+  ]
+}

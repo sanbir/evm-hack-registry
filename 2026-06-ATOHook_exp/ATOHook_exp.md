@@ -298,6 +298,71 @@ on-chain facts + verified source.
 
 ---
 
+## Fix
+
+**Put the reentrancy lock back on Solady's own guard slot.** The vendored
+`ReentrancyGuard` gets upstream Solady's `_REENTRANCY_GUARD_SLOT`,
+`uint72(bytes9(keccak256("_REENTRANCY_GUARD_SLOT")))` = `0x929eee149b4bd21268`, in place of
+`0x0221…928d`. That constant (and its comment) is the whole patch: the modifier's
+`0xffffffffffffff` / `codesize()` values, `ATOHook`'s sequential storage, constructor,
+immutables and external interface are unchanged.
+
+```diff
+-    /// @dev large enough to avoid collisions with lower slots
+-    uint256 private constant _REENTRANCY_GUARD_SLOT = 0x02215292eb9609279094554c6e223f800950648ddfa3da30329838d6c170928d;
++    /// @dev Equivalent to: `uint72(bytes9(keccak256("_REENTRANCY_GUARD_SLOT")))` (upstream Solady).
++    uint256 private constant _REENTRANCY_GUARD_SLOT = 0x929eee149b4bd21268;
+```
+
+**Why it stops the exploit.** The drain needs `nonReentrant` to write its entry sentinel into
+`rewards[attackContract]`, so that `earned()` reads it back as a reward. A mapping entry's slot
+is a keccak256 hash; the new guard slot is a 9-byte number, and no address hashes to it. In the
+patched run the 200 `getReward()` calls write the lock into `0x929eee…` and leave
+`rewards[attackContract]` alone. The first call pays out the 15,749 wei already sitting in that
+word (the `codesize()` the original guard stored on its last unlock) and zeroes it; the other
+199 calls pay nothing. The attacker ends with **15,749 wei instead of 14.411518807585587 ETH**,
+and `ATOHook` keeps its 21.498 ETH less those 15,749 wei.
+
+**Provenance.** No post-mortem or fixed redeploy of `ATOHook` was found; the only public report
+is the [SlowMist alert](https://x.com/SlowMist_Team/status/2063576945552462201). The fix is
+derived from [upstream Solady's `ReentrancyGuard`](https://github.com/Vectorized/solady/blob/main/src/utils/ReentrancyGuard.sol),
+whose slot is the 9-byte value above. This also corrects the analysis above in two places:
+`0x0221…928d` is not Solady's guard slot (the deployed copy of the library was edited), and the
+colliding address cannot have been found by grinding CREATE/CREATE2 addresses, because hitting
+a fixed 32-byte slot with `keccak256(abi.encode(addr, 17))` is a full keccak preimage search.
+The only workable order is the reverse: the guard constant was set to the `rewards` slot of
+that one address. The patch keeps the deployed modifier's sentinel (`0xffffffffffffff`) rather
+than upstream's current `address()` lock value, since the sentinel is harmless once it no
+longer shares a word with a reward balance.
+
+**Verified with Foundry.** The patched source
+([patch/src/lib/solady/src/utils/ReentrancyGuard.sol](patch/src/lib/solady/src/utils/ReentrancyGuard.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `ATOHook` at fork block 25244685
+([patch/runtime/](patch/runtime/0xa10de71ddb4e0d51938ef6e0118822e157a62888.hex)).
+[test/ATOHook_patch.sol](test/ATOHook_patch.sol) replays the historical attack contract
+(`attack(hook, 200)`, then `withdraw()`) against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-ATOHook_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsHook` (control, original code) | PASS: attacker profit 14.411518807585587 ETH, `ATOHook` loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker profit 15,749 wei; `rewards[attackContract]` ends at 0, the old slot is never written by the guard, the lock sits unlocked in `0x929eee…` |
+| `test_patched_earnerAccruesAndClaims` (rewards still work) | PASS: after a 7 ETH donation restarts the stream, an earner with 1,000 weight (out of 4,957) accrues 0.201734077663999 ETH in a day, claims exactly that, and a second claim pays 0 |
+| `test_patched_reentrantClaimReverts` (guard still guards) | PASS: a claimer whose ETH callback calls `getReward()` again hits `Reentrancy()`, and the outer claim reverts with `TransferFailed()` |
+
+The functionality tests give weight through the LP-manager path (`addWeight`) because the
+offline fork snapshot has no code for the `ATO` token that `stake()` pulls.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" jumps to the guard's entry `sstore`, which
+now writes the lock into Solady's own slot.
+
+---
+
 ## References
 
 - SlowMist TI Alert: https://x.com/SlowMist_Team/status/2063576945552462201

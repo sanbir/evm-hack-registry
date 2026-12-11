@@ -76,6 +76,60 @@ The fee recipient of the griefed vault receives no shares for that second of ass
 
 Write `feesUpdatedAt` only when a nonzero fee was minted, which is the report's recommendation not to update the clock when share value did not increase.
 
+## Fix
+
+**Move the management-fee clock only when a fee was minted.** `takeFees()` now writes
+`feesUpdatedAt` only when `fee > 0`. That is the only change: storage layout, the interface and
+the fee formula are untouched. This is the fix VaultCraft shipped in its later AsyncVault
+deployments ([verified OracleVault 0x4dfF…07d6](https://etherscan.io/address/0x4dfF3ABa0fbd61c332F38205ED4a8Ba42B4407d6#code)):
+`if (mgmtFee > 0) fees.feesUpdatedAt = uint64(block.timestamp);`.
+
+```diff
+             balanceOf[FEE_RECIPIENT] += shares;
+             feeMinted += shares;
+         }
+-        feesUpdatedAt = uint64(block.timestamp); // @> VULN: clock moves even when share value did not and no fee was minted
+-        // FIX: if (fee == 0) return; do not write feesUpdatedAt
++        if (fee > 0) feesUpdatedAt = uint64(block.timestamp); // FIX: the fee clock moves only when a fee was minted
++        // (VaultCraft's shipped AsyncVault: if (mgmtFee > 0) fees.feesUpdatedAt = uint64(block.timestamp);)
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack relies on the flat `takeFees` call moving
+`feesUpdatedAt` to the current block while minting nothing. With the fix that call computes a fee
+of 0 and leaves the clock at 0, so after the 1 ether of yield the second `takeFees` charges the
+full second: 1000.000000031688087814 ether of fee shares, exactly what the control vault mints.
+`Exploit.run()` then fails its own check and reverts with `grief still zero`. Time spent with a
+flat share value is not lost; it is charged at the next call that mints a fee.
+
+**Provenance.** Zokyo marked the finding Resolved and recommended not updating the timestamp when
+the share accrued no value, without linking a commit. VaultCraft's verified sources show the
+change: the OracleVault deployed on 2024-11-27
+([0x8724…c074](https://etherscan.io/address/0x872418226D8Dbd423084007f33B8e242D5C3c074#code))
+still ends `_takeFees` with an unconditional `fees.feesUpdatedAt = uint64(block.timestamp);`,
+the one deployed on 2024-12-29 writes it only `if (mgmtFee > 0)`. The PoC's `FeeVault` has a
+single fee value, the management fee, so the patch gates the write on `fee > 0`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol](patch/src/test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe.sol);
+[test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe_patch.sol](test/45888-attacker-can-grief-the-management-fee-to-be-lesser-than-expe_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zeroes_management_fee` (control, original code) | PASS: griefed vault mints 0 fee shares, control vault mints more than 1000 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `grief still zero`; replayed step by step, the flat call leaves `feesUpdatedAt` at 0 and the griefed vault mints 1000.000000031688087814 ether, equal to the control |
+| `test_patched_feeClockStillAccrues` (fee clock still works) | PASS: a minted fee advances the clock, an immediate repeat charges nothing, and 150 flat seconds are charged at the next mint |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the flat `takeFees` call, where the
+clock write is now skipped.
+
 ## How to reproduce
 
 ```bash

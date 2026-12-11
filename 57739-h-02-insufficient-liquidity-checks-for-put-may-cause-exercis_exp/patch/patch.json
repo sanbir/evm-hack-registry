@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check a PUT against its own payout token's balance, not only the total stablecoin value",
+  "summary": "OperationalTreasury now tracks the USD locked by open PUTs per payout token (`lockedPutUSD`), and `_checkEnoughLiquidity` also requires `lockedPutUSD[buyToken] + sizeUSD` to fit in the pool's `buyToken` balance. A USDC PUT can no longer open against a pool that holds 0 USDC, so no position exists whose payout would underflow `poolAmount[USDC]`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group recommends tracking per-buyToken locked amounts and validating them against the individual balances when PUTs are opened and on withdrawals. The report lists a fixes-review commit (Hyperhyperfi/protocol a4430e7), but that repository is private, so the shipped change could not be read. The patch implements the open-side check of the recommendation; the PoC models no LP withdrawal path (Scenario 2), so the matching withdrawal check has nothing to attach to here. The existing total-value check is kept; the new per-token lock is appended state and is increased alongside lockedUSD (the reduction never releases lockedUSD, so neither is the new lock released)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol",
+      "patched": "patch/src/test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol"
+    }
+  ],
+  "test": "test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotEnoughLiquidityPut",
+    "label": "Reverts with NotEnoughLiquidityPut(3500e18, 0, 0): the USDC PUT never opens, so no payout can be stranded"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 188,
+    "title": "Fix: the PUT must fit in its payout token's balance",
+    "text": "_checkEnoughLiquidity now also compares the USD already locked by PUTs paying out in pos.buyToken, plus this PUT's sizeUSD, with the pool's balance of that token. For the attacker's USDC PUT that is 0 + 3500e18 against 0 USDC, so it reverts NotEnoughLiquidityPut(3500e18, 0, 0) instead of opening a position the pool can never pay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "Same attack: 0 USDC, 3500 USDXL in the pool",
+      "text": "run() starts exactly as before: poolAmount[USDC] is set to 0 and poolAmount[USDXL] to 3500e18, then the Exploit opens a USDC PUT with sizeUSD 3500e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 185,
+      "title": "The total-value check still passes",
+      "text": "The original check is kept: lockedUSD 0 + sizeUSD 3500e18 is not above the 3500e18 of total stablecoin value (all of it USDXL). On its own this is the check that let the PUT open."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 188,
+      "title": "Fix: the payout token is checked on its own",
+      "text": "New check: lockedPutUSD[USDC] 0 + sizeUSD 3500e18 against the pool's USDC value, which is 0. The PUT pays out in USDC only, so USDXL cannot count toward it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 189,
+      "title": "openPut reverts: no unpayable PUT",
+      "text": "It reverts NotEnoughLiquidityPut(3500e18, 0, 0). The revert unwinds run(): no position is opened and nothing is locked, so there is no in-the-money PUT whose exercise would underflow poolAmount[USDC] and no 500e18 payout gets stranded."
+    }
+  ]
+}

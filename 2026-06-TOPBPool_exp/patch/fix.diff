@@ -1,0 +1,17 @@
+--- a/Voting.sol
++++ b/Voting.sol
+@@ -2149,10 +2149,10 @@
+             return false;
+         }
+ 
+-        // Voting is already decided
+-        if (_isValuePct(vote_.yea, vote_.votingPower, vote_.supportRequiredPct)) {
+-            return true;
+-        }
++        // No early execution: a vote becomes executable only after its voting period
++        // has ended (checked below), never in the transaction that first pushes yea
++        // past the support threshold. The voting period is the lock between the
++        // decision and the execution of its script.
+ 
+         // Vote ended?
+         if (_isVoteOpen(vote_)) {

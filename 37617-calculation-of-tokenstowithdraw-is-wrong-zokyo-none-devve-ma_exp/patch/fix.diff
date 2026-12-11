@@ -1,0 +1,19 @@
+--- a/test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol
++++ b/test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol
+@@ -36,13 +36,13 @@
+ 
+     function getCurrentAirdropBalance(address user) public view returns (uint256) {
+         uint256 elapsed = block.timestamp - lastWithdraw[user];
+-        return airdropTokensPerDay * (elapsed / 60);
++        return airdropTokensPerDay * (elapsed / 1 days); // FIX: whole days, not minutes
+     }
+ 
+     function withdrawAirdropTokens() external {
+         uint256 elapsed = block.timestamp - lastWithdraw[msg.sender];
+-        // @> VULN: tokensToWithdraw multiplies airdropTokensPerDay by minutes, not days
+-        tokensToWithdraw = airdropTokensPerDay * (elapsed / 60);
++        // FIX: tokensToWithdraw multiplies airdropTokensPerDay by whole days elapsed
++        tokensToWithdraw = airdropTokensPerDay * (elapsed / 1 days);
+         lastWithdraw[msg.sender] = block.timestamp;
+         token.transfer(msg.sender, tokensToWithdraw);
+     }

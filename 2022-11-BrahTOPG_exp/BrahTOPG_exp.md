@@ -387,6 +387,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only let zaps call the 1inch router as the swap target.** `zap()` now requires
+`zapCall.swapTarget` to be the 1inch AggregationRouterV4 (`0x1111111254fb6c44bAC0beD2854e76F90643097d`),
+held in a new `internal constant`. This is remediation item 1 above (a swap-target whitelist), and
+nothing more: no storage layout change, no constructor change, no new external function.
+
+```diff
+     address public constant weth = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
++    /// @dev FIX: the only swap target zaps may call (1inch AggregationRouterV4)
++    address internal constant oneInchRouter = 0x1111111254fb6c44bAC0beD2854e76F90643097d;
+```
+
+```diff
+     function zap(ZapData memory zapCall, bool deposit)
+         internal
+         returns (uint256 tokenOut)
+     {
+         if (zapCall.requiredToken == wantToken()) {
+             return zapCall.amountIn;
+         }
++        // FIX: never forward caller-chosen calldata to an arbitrary target from this
++        // contract, which holds users' standing allowances; only the router may be called.
++        require(zapCall.swapTarget == oneInchRouter, "INVALID_SWAP_TARGET");
+ 
+         address inputToken = deposit ? zapCall.requiredToken : wantToken();
+         address outputToken = deposit ? wantToken() : zapCall.requiredToken;
+```
+
+**Why it stops the exploit.** The theft is the Zapper calling `USDC.transferFrom(victim, attacker, balance)`
+as itself, because the attacker named USDC as `swapTarget`. The check sits before the input-token
+approval and before both low-level calls (the ETH branch and the ERC20 branch), and it covers `zapOut`
+too, since both go through `zap()`. USDC is not the router, so `zapIn` reverts with
+`INVALID_SWAP_TARGET`: the victim keeps all 79,679.661825 USDC and its allowance to the Zapper is
+never used. Calls to the router cannot reach those allowances, because the router acts as itself and
+users approved the Zapper, not the router. Zaps paid in FRAX, the want token, return before the check
+and are unaffected.
+
+**Provenance.** The [Neptune Mutual post-mortem](https://medium.com/neptune-mutual/decoding-brahma-brahtopg-smart-contract-vulnerability-7b7c364b79d8)
+names the unvalidated `swapTarget.call(callData)` as the cause. Brahma's response was operational, not
+a code fix: the vault's `zapper()` now returns the Zapper's deployer EOA `0x5262…04d8` (no code), so
+`isRelevant` reverts with `DEPRECATED` on every call, and no fixed Zapper source was published. The
+code change is ours. The router address comes from the Zapper's own history: every one of the 9
+successful swapping zaps sent to it directly before the hack (6 `zapIn`, 3 `zapOut`) used it as both
+`swapTarget` and `allowanceTarget`; the other 14 `zapIn` calls paid in FRAX. A governance-managed
+whitelist mapping would be more flexible but adds state and a setter; a constant keeps the patch to the
+cause.
+
+**Verified with Foundry.** The patched source ([patch/src/src/Zapper.sol](patch/src/src/Zapper.sol)) is
+compiled with the on-chain contract's exact compiler settings (the original bytecode is reproduced)
+and etched over the live Zapper at the fork block
+([patch/runtime/](patch/runtime/0xd248b30a3207a766d318c7a87f5cf334a439446d.hex)).
+[test/BrahTOPG_patch.sol](test/BrahTOPG_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-BrahTOPG_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApproverUsdc` (control, original code) | PASS: attacker takes 79,679.661825 USDC, the victim's whole balance |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `INVALID_SWAP_TARGET`; victim keeps 79,679.661825 USDC, attacker gets 0, allowance unchanged |
+| `test_patched_honestZapThroughRouterStillWorks` (functionality) | PASS: a 100 USDC zap through the router address (a mock router etched there, since the fork state has no 1inch code) pulls exactly 100 USDC and mints 99.6989 vault shares |
+| `test_patched_wantTokenZapStillWorks` (functionality) | PASS: a 50 FRAX zap deposits and mints shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Zapper. "Go to the fix" stops on the swap-target check that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

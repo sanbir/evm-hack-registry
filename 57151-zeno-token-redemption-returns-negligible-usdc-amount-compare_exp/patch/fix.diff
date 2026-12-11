@@ -1,0 +1,17 @@
+--- a/test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol
++++ b/test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol
+@@ -82,10 +82,10 @@
+     function redeem(uint256 amount) external {
+         if (block.timestamp < maturity) revert BondNotRedeemable();
+         _burn(msg.sender, amount);
+-        uint256 usdcBalance = USDC.balanceOf(address(this));
+-        if (usdcBalance < amount) revert InsufficientBalance();
+-        // @> VULN: pays `amount` USDC base units instead of amount * 10**6, so 100 ZENO returns 0.0001 USDC
+-        USDC.safeTransfer(msg.sender, amount);
++        uint256 usdcAmount = amount * (10 ** 6); // FIX: each bond pays 1 USDC = 10**6 base units
++        if (USDC.balanceOf(address(this)) < usdcAmount) revert InsufficientBalance(); // FIX: check the reserve against the scaled payout
++        // pays usdcAmount (amount * 10**6), so 100 ZENO returns 100 USDC
++        USDC.safeTransfer(msg.sender, usdcAmount);
+     }
+ }
+ 

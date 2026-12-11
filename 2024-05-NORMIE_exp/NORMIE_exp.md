@@ -400,6 +400,87 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Remove the premarket_user phantom mint and the flag that unlocks it.** `_transfer` no longer
+adds `amount` to the token contract's own balance when a `premarket_user` buys from the pair, and
+no longer promotes a recipient to `premarket_user` when it receives exactly the team wallet's
+balance (the `_get_premarket_user` helper is deleted). Nothing else changes: the `premarket_user`
+mapping stays in place (unused) so the storage layout is identical, the external interface is the
+same, and the fee / auto-liquify engine is untouched. This is the part of NORMIE's own response
+that addresses this bug: after the exploit NORMIE migrated to a new token contract
+([`0x47b464eD…845bD`](https://basescan.org/address/0x47b464eDB8Dc9BC67b5CD4C9310BB87b773845bD#code)),
+a plain OpenZeppelin ERC20 with no premarket mechanism at all.
+
+```diff
+-    function _get_premarket_user(address _address, uint256 amount) internal {
+-        premarket_user[_address] = !premarket_user[_address]
+-            ? (amount == balanceOf(teamWalletAddress))
+-            : premarket_user[_address];
+-    }
+-
+     function setMarketPairStatus(
+ ...
+                 !isMarketPair[sender],
+                 swapAndLiquifyEnabled
+             );
+-            if (
+-                isMarketPair[sender] &&
+-                !isExcludedFromFee[recipient] &&
+-                premarket_user[recipient]
+-            ) {
+-                _balances[address(this)] = _balances[address(this)].add(amount);
+-            }
+             if (
+                 overMinimumTokenBalance &&
+                 !inSwapAndLiquify &&
+ ...
+             _balances[recipient] = _balances[recipient].add(finalAmount);
+-            _get_premarket_user(recipient, amount);
+             emit Transfer(sender, recipient, finalAmount);
+             return true;
+```
+
+**Why it stops the exploit.** The attack needs NORMIE that costs nothing: every `skim()` buy by
+the flagged attacker used to credit the token contract with the same amount again, and
+`swapAndLiquify` sold that phantom balance into the pair, draining its WETH. Without the mint, the
+5,000,000-NORMIE flash swap is an ordinary transfer, the 50 skim iterations only move the same
+2.27M NORMIE back and forth, the contract's balance never reaches the 4.5M–5M swap threshold, and
+the pool still holds 109.48 WETH after the 65.56 WETH cash-out sell. The final 2-ETH buy then
+returns 432,191 NORMIE instead of 12.13M, so the attacker holds 2.70M NORMIE but owes the Uniswap
+V3 pool 11.45M. The repayment reverts with `Insufficient Balance`, the whole transaction unwinds,
+and the pool keeps its 173.04 WETH.
+
+**Provenance.** NORMIE did not patch the old token; it migrated holders to a new contract
+(CoinGecko lists `0x47b464eD…845bD` as NORMIE on Base and `0x7F12…F200` as the old contract). The
+new contract's verified source has no `premarket_user`, no balance credit to the contract and no
+auto-swap. We adopt only the part of that rewrite that removes this bug (remediation items 1 and 2
+above) and keep the rest of the old token so the patched code can run over the deployed one.
+
+**Verified with Foundry.** The patched source ([patch/src/NORMIE.sol](patch/src/NORMIE.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and etched
+over the live `NORMIE` token at the fork block
+([patch/runtime/](patch/runtime/0x7f12d13b34f5f4f0a9449c16bcd42f0da47af200.hex)).
+[test/NORMIE_patch.sol](test/NORMIE_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-NORMIE_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolDrained` (control, original code) | PASS: pool WETH reserve 173.04 → 21.14; attacker 4 → 65.56 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Insufficient Balance`; pool reserve stays 173.04 WETH, attacker keeps its 4 ETH, the token contract's NORMIE balance is unchanged |
+| `test_patched_teamBalanceMatchMintsNothing` | PASS: an address that receives exactly the team wallet's 5,000,000 NORMIE and then buys adds nothing to the contract's balance |
+| `test_patched_buyTransferSellStillWork` (token still trades) | PASS: 1 ETH buys 86,470.43 NORMIE, a transfer moves half, selling the rest returns 0.498 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the first `skim()` buy of the loop,
+right where the phantom-mint branch used to be; the walkthrough follows the attack to the failed
+flash-loan repayment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

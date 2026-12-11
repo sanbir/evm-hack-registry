@@ -425,6 +425,66 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Delete the win record before paying out and minting the reward NFT.** `claimReward()` now runs
+`delete winners[_ID][_player]` immediately after the `winners[_ID][_player] == _amount` check,
+before the `2×` transfer and the `sendReward()` mint (Checks-Effects-Interactions). This is
+remediation item 1 above and nothing more: the existing `delete` line moves up four lines; no
+storage layout, interface or constructor change, no new modifier.
+
+```diff
+         if (checkValidity == true) {
+             if (winners[_ID][_player] == _amount) {
++                delete winners[_ID][_player];
+                 _player.transfer(_amount * 2);
+                 if (_rewardStatus == true) {
+                     sendReward();
+                 }
+-                delete winners[_ID][_player];
+             } else {
+                 if (_rewardStatus == true) {
+                     sendRewardDys();
+```
+
+**Why it stops the exploit.** The attack needs the win record to still hold `0.30828 BNB` when the
+`_safeMint` callback re-enters `claimReward()`. With the fix the record is already `0` by then, so
+the win can be paid at most once. The PoC's callback does not stop on its own: it re-reads the
+record (`0`), re-enters with `_amount = 0` (which pays 0 BNB and mints another NFT), and keeps
+recursing until the nested calls run out of gas. The innermost mint then reverts with
+`ERC721: transfer to non ERC721Receiver implementer`, which unwinds the whole attack, including
+the first payout: `House_Wallet` keeps all 3.339 BNB and the attacker gets nothing. An attacker
+whose callback simply returned would be paid the one `2×` payout its win is worth, as any winner is.
+
+**Provenance.** No Thunder Brawl post-mortem, fix commit or patched `House_Wallet` redeploy was
+found (web search; the only source cited for the incident is the SlowMist Hacked entry). The patch is our minimal
+Checks-Effects-Interactions reorder of `claimReward()`. A `nonReentrant` guard (item 2) would also
+work but adds a storage slot; locking down `THB_Roulette.reward()` (item 3) does not remove the
+callback, since `House_Wallet` itself must still be allowed to mint. The public preimage gates
+(item 5) are a separate weakness this patch does not address.
+
+**Verified with Foundry.** The patched source ([patch/src/House_Wallet.sol](patch/src/House_Wallet.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `House_Wallet` at the fork block
+([patch/runtime/](patch/runtime/0xae191ca19f0f8e21d754c6cab99107ed62b6fe53.hex)).
+[test/THB_patch.sol](test/THB_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-09-THB_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsHouse` (control, original code) | PASS: 5 claims, attacker 0.32 → 3.0829 BNB and 5 THBR NFTs; `House_Wallet` 3.3392 → 0.5763 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC721: transfer to non ERC721Receiver implementer`; `House_Wallet` stays at 3.3392 BNB, attacker gets 0 BNB and 0 NFTs |
+| `test_patched_winnerPaidOnce` (game still works) | PASS: an honest winner is paid 2 × 0.30828 = 0.61657 BNB once and gets the NFT; a repeat claim pays nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `claimReward()`. "Go to the fix" stops on the `delete` that now runs
+before the payout.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

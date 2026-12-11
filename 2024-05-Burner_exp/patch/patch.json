@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make convertAndBurn() callable only by the owner",
+  "summary": "`convertAndBurn()` gets the `onlyOwner` modifier the Burner already uses for its setters and `withdraw()`. An outsider can no longer force the Burner's slippage-free Kyber buy of PNT inside their own sandwich, so the attacker's call reverts and the fees stay in the Burner.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs entry (20240522 Burner) lists its reference as Pending, pNetwork's GitHub organisation has no Burner repository, and every other verified Burner deployment found has the same public convertAndBurn() with minConversionRate = 1. The fix adds the contract's existing onlyOwner modifier to convertAndBurn() (remediation item 2 of the write-up), which takes the timing of the price-insensitive buy away from outsiders and with it the atomic, flash-loanable sandwich. A caller-supplied minimum rate (item 1) would need a new function signature and an off-chain price, and it only helps when a trusted caller supplies it; with a public trigger the attacker would pass 1. No storage, constructor or interface change; burn() stays public."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4d4d05e1205e3a412ae1469c99e0d954113aa76f",
+      "chainId": 1,
+      "contractName": "Burner",
+      "files": ["Burner.sol"]
+    }
+  ],
+  "test": "test/Burner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with Ownable: caller is not the owner: no profit, the Burner keeps its 1.55 ETH, 0.0072 WBTC and 331 USDT of fees"
+  },
+  "fix": {
+    "contract": "0x4d4d05e1205e3a412ae1469c99e0d954113aa76f",
+    "file": "Burner.sol",
+    "line": 1333,
+    "title": "Fix: only the owner may trigger the fee conversion",
+    "text": "convertAndBurn() now carries onlyOwner. The attacker's contract is not the owner, so the call reverts with \"Ownable: caller is not the owner\" before _convert() runs. The Burner never makes its minConversionRate = 1 buy into the pool the attacker just skewed, and the revert unwinds the front-run as well."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: wrap the 70 ETH",
+      "text": "run() receives 70 ETH of simulated flash-loan capital and wraps it to WETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Front-run: crash PNT's price",
+      "text": "The attacker swaps all 70 WETH for PNT in the thin PNT/WETH pool. The pool and the router are not patched, so this still succeeds and the pool's WETH reserve jumps to ~77 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The attacker calls convertAndBurn()",
+      "text": "In the vulnerable run this public call made the Burner convert its ETH, WBTC and USDT fees into PNT at the skewed price."
+    },
+    {
+      "contract": "0x4d4d05e1205e3a412ae1469c99e0d954113aa76f",
+      "file": "Burner.sol",
+      "line": 1333,
+      "title": "Fix: convertAndBurn() reverts for non-owners",
+      "text": "onlyOwner checks the caller against the Burner's owner and reverts with \"Ownable: caller is not the owner\". No Kyber trade runs, so there is no forced buy to sandwich. The revert unwinds the whole transaction: the front-run swap, and the attacker never reaches the back-run."
+    }
+  ]
+}

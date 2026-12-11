@@ -1,0 +1,15 @@
+--- a/test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol
++++ b/test/58065-c-01-rebasereward-fails-because-of-incorrect-token-handling.sol
+@@ -114,9 +114,10 @@
+         balanceOfAt[PERIOD][tokenId] += amount;
+     }
+ 
+-    /// @dev Anyone can incentivize with ANY token — not overridden in RebaseReward.
+-    ///      Real code also checks a whitelist; for the bug any non-Kitten token suffices.
++    /// @dev Anyone can incentivize, but only with Kitten — overridden like notifyRewardAmount,
++    ///      because _getReward pays every reward out as Kitten through deposit_for.
+     function incentivize(address token, uint256 amount) external {
++        require(token == address(kitten), "only kitten");
+         require(amount > 0, "zero");
+         _addReward(token);
+         MockERC20(token).transferFrom(msg.sender, address(this), amount);

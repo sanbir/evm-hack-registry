@@ -83,6 +83,63 @@ The caller receives **100 ASSET** using a proof that does not authorize hook B. 
 
 Include the hook address in the leaf preimage, and reject a proof whose leaf was built for a different hook.
 
+## Fix
+
+**Hash the hook address into the merkle leaf.** `execute()` now builds the leaf from
+`abi.encode(hook, args)` instead of the arguments alone. This is the leaf schema Superform shipped
+([v2-periphery PR #10](https://github.com/superform-xyz/v2-periphery/pull/10)). The storage layout
+and the external interface are unchanged, and the public `leafFor(bytes)` helper keeps its
+signature.
+
+```diff
+     function leafFor(bytes memory args) public pure returns (bytes32) {
+-        // @> VULN: the leaf is the args only, so two hooks with the same args share a proof
++        // FIX: execute() passes abi.encode(hook, args), so each leaf is bound to one hook
+         return keccak256(bytes.concat(keccak256(args)));
+     }
+ 
+     function execute(address hook, uint256 amount, bytes32[] calldata proof) external {
+-        bytes32 leaf = leafFor(abi.encode(amount));
++        bytes32 leaf = leafFor(abi.encode(hook, abi.encode(amount))); // FIX: hash the hook address into the leaf
+         bytes32 computed = leaf;
+```
+
+**Why it stops the exploit.** The attack relies on hook B producing the same leaf as the root
+that never named it. With the fix, `execute(HOOK_B, 100 ASSET, [])` hashes hook B's address into
+the leaf. That leaf does not equal the stored root, so `require(computed == root, "proof")`
+reverts. `run()` reverts with `proof`, nothing is transferred, `moved` stays 0 and the attacker
+ends with 0 ASSET. Built the patched way, a root authorizing hook A for 100 ASSET also rejects
+hook B with the same arguments and the same empty proof. The aggregator keeps its 100 ASSET.
+
+**Provenance.** Spearbit (MiloTruck) recommended
+`_createLeaf(address hookAddress, bytes hookArgs)` returning
+`keccak256(bytes.concat(keccak256(abi.encode(hookAddress, hookArgs))))`. Superform shipped exactly
+that in PR #10 ("introduce hook address in merkle tree"), passing the hook address in from
+`_validateSingleHook`. The PoC's `Exploit` calls the public `leafFor(bytes)` helper, so the patch
+keeps that helper and adds the hook to its preimage at the call site in `execute()`.
+`leafFor(abi.encode(hook, abi.encode(amount)))` is byte-for-byte Superform's fixed leaf, and the
+patch test asserts this.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol](patch/src/test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol).
+[test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre_patch.sol](test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_hook_b_reuses_hook_a_proof` (control, original code) | PASS: hook B reuses the args-only root, 100 ASSET moved to the attacker, aggregator empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `proof`; attacker holds 0 ASSET, `moved` is 0 |
+| `test_patched_hookAProofRejectedForHookB` (cross-hook replay, patched root) | PASS: root for hook A and 100 ASSET; hook B with the same args and empty proof reverts with `proof`, aggregator keeps 100 ASSET |
+| `test_patched_authorizedHooksStillExecute` (functionality) | PASS: two-leaf tree; hook A moves 100 and hook B moves 40 with their own proofs; leaf equals Superform's fixed schema; hook A's proof for hook B reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed aggregator. "Go to the fix" stops on the leaf computation in
+`execute()`, which now hashes hook B's address. The proof check right after it reverts.
+
 ## Sources
 
 - [AuditVault finding 63080](https://github.com/Auditware/AuditVault/blob/main/findings/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.md)

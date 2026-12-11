@@ -69,6 +69,64 @@ flowchart TD
 
 The user is paid 0. The fair claim is 1600. The unpaid rewards stay in the staking contract. The control pays the user 1600.
 
+## Fix
+
+**Run updateReward once per full claim, not once per lock and reward.** `_claimReward` loses the
+`updateReward` modifier and `fullyClaimReward` gains it, so the bookkeeping pass over all locks and
+rewards runs once per claim. The modifier body, the storage layout and the external interface are
+unchanged; the PoC's control `StakingKoFixed` is left as it was.
+
+```diff
+-    function _claimReward(uint256 lockId, uint256 rewardId) internal updateReward {
++    function _claimReward(uint256 lockId, uint256 rewardId) internal { // FIX: no updateReward per cell
+         uint256 rwAmount = owed[lockId][rewardId];
+         if (rwAmount != 0) {
+             owed[lockId][rewardId] = 0;
+@@
+-    function fullyClaimReward() external {
++    function fullyClaimReward() external updateReward { // FIX: one updateReward pass per claim
+         uint256 n = COUNT;
+         for (uint256 i; i < n; i++) {
+             for (uint256 j; j < n; j++) {
+```
+
+**Why it stops the exploit.** The harm is the nested walk: 16 `_claimReward` calls, each running
+`updateReward` over all 16 cells, cannot finish inside the 250000 gas stipend, so the claim
+reverts and pays 0 of the 1600 owed. With the fix the claim does 16 hash steps once, then pays the
+16 cells; it uses about 225700 gas measured from the caller and pays the full 1600, leaving 0 in
+the staking contract. The run's own check that the nested claim paid less than 1600
+(`require(paidBuggy < FAIR)`) then reverts with `nested claim paid the fair amount`, and the whole
+run is rolled back.
+
+**Provenance.** Shieldify's recommendation for H-02 in the
+[Beraji KO review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md):
+remove `updateReward()` from `_claimReward()`. The team marked it Fixed, but the report has no
+fixes-review commit and the `Beraji-Labs/staking-ko` repository is not public, so the shipped code
+could not be checked. In the reviewed contract `fullyClaimReward()` already carries
+`updateReward()` (the report's L-01 lists it), so after the removal one pass per claim remains.
+This reduction's `fullyClaimReward()` had no modifier, so the patch moves it there instead of only
+deleting it; that keeps the bookkeeping pass the real contract runs.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol](patch/src/test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol);
+[test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b_patch.sol](test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_nestedClaimPaysLessThanFair` (control, original code) | PASS: nested claim pays 0 of 1600, 1600 stays; the flat control pays 1600 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `nested claim paid the fair amount`; the same 250000 gas claim pays the user 1600 and leaves 0 in the contract (about 225700 gas) |
+| `test_patched_updateRewardRunsOncePerClaim` (functionality) | PASS: `scratch` equals exactly one 16-step pass per claim; a second claim pays nothing more |
+| `test_patched_sameBudgetAsControl` (functionality) | PASS: patched and control claims both finish in 250000 gas and pay 1600 each |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops in `_claimReward`, which now reads the
+first cell straight after the single `updateReward` pass.
+
 ## How to reproduce
 
 ```bash

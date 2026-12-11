@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make transfer() a plain ERC-20 transfer",
+  "summary": "`transfer(to, value)` no longer reads a value of 50 or less as an ERC-721 id. It always runs the ERC-20 `_transfer`, so when the UniV3 pool pays out 1..21 wei, exactly that many wei leave the pool, not a whole `units` (1e18) plus an NFT.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2098300936720695573",
+    "note": "SlowMist's alert names the cause: transfer(to, valueOrId) treats a value <= 50 as an NFT id and moves 1e18 O404. No OMNI404 post-mortem, fix commit or patched redeploy was found; trading simply stopped. The code fix is ours. It follows the write-up's first remediation item and the ERC404 v2 reference implementation (Pandora Labs, https://github.com/Pandora-Labs-Org/erc404), where transfer() is ERC-20 only and NFT transfers go through transferFrom/safeTransferFrom. Only transfer() changes, the function UniV3 uses to pay out a swap. transferFrom keeps its id branch, where moving an id requires the caller to own it or be approved for it. No storage, immutables or external interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd5c02bb3e40494d4674778306da43a56138a383e",
+      "chainId": 1,
+      "contractName": "OMNI404",
+      "files": [
+        "src/O404.sol"
+      ]
+    }
+  ],
+  "test": "test/OMNI404Erc404Rounding_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the 1..21 wei buys deliver only wei, so there is nothing to sell and the 5 WETH Balancer loan cannot be repaid. The pool keeps its 3.295 WETH and 21.035 O404"
+  },
+  "fix": {
+    "contract": "0xd5c02bb3e40494d4674778306da43a56138a383e",
+    "file": "src/O404.sol",
+    "line": 308,
+    "occurrence": 19,
+    "title": "Fix: the pool pays out exactly 1 wei",
+    "text": "The first exact-output buy asks the pool for 1 wei of O404, and the pool calls `transfer(attacker, 1)`. In the original code, 1 <= 50 sent the pool's NFT #1 together with a whole 1e18 O404. Now `transfer()` has no id branch: it calls the ERC-20 `_transfer` with the amount as given, so exactly 1 wei leaves the pool and UniV3's accounting is right."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: flash 5 WETH from Balancer",
+      "text": "attack() borrows 5 WETH from the Balancer Vault at zero fee, exactly as in the vulnerable run, and buys 0.2 O404 for 0.032 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Flash 15 O404 from the pool",
+      "text": "The pool sends 15 O404. It is whitelisted, so it burns nothing, and the attacker still gets 15 NFTs (14 from the bank plus a new id 16). The fix does not touch this part."
+    },
+    {
+      "contract": "0xd5c02bb3e40494d4674778306da43a56138a383e",
+      "file": "src/O404.sol",
+      "line": 308,
+      "occurrence": 3,
+      "title": "Seeding the pool now moves only wei",
+      "text": "`_seedNftsToPool()` calls `transfer(pool, id)` for each id it holds. On the patched token that is an ERC-20 transfer of `id` wei: no NFT and no 1e18 reach the pool. The 15 calls move 130 wei in total."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "The flash is repaid out of the attacker's own balance",
+      "text": "Since seeding returned nothing, the callback pays back the full 15.15 O404 (15 + 1% fee). That burns the attacker's 15 NFTs back to the bank and leaves it with about 0.05 O404."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "Exact-output buys of 1..21 wei",
+      "text": "The attacker asks the pool for 1, 2, ..., 21 wei of O404, as before. This time every buy succeeds."
+    },
+    {
+      "contract": "0xd5c02bb3e40494d4674778306da43a56138a383e",
+      "file": "src/O404.sol",
+      "line": 308,
+      "occurrence": 19,
+      "title": "Fix: the pool pays exactly what it accounts",
+      "text": "The pool's `transfer(attacker, 1)` moves 1 wei, not an NFT plus 1e18. Each buy delivers i wei for a few wei of WETH, so the attacker never gets the whole O404 units the drain depended on."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Nothing to sell, and the loan cannot be repaid",
+      "text": "With only about 0.05 O404 there is nothing to dump, and the exploit holds about 4.968 WETH against a 5 WETH loan. WETH's transfer reverts, so the whole transaction reverts and the pool keeps its 3.295 WETH."
+    }
+  ]
+}

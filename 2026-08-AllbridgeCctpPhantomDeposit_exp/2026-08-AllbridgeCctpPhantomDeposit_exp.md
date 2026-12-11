@@ -137,6 +137,70 @@ Credit must be conditional on an **observed** balance increase across `receiveMe
 
 ---
 
+## Fix
+
+**Only credit CCTP messages addressed to Circle's TokenMessengerV2.** `receiveCctpMessage()` now
+requires the CCTP header recipient (`message[76:108]`) to be the messenger's existing
+`TOKEN_MESSENGER` immutable, Circle's TokenMessengerV2 on Base. That is the one-line change: no
+new state, no storage layout change, no interface change, and no line numbers shift (the check
+replaces a blank line).
+
+```diff
+         bytes32 sourceSender = bytes32(message[248:280]);
+         // hookData: bytes 228.. in body -> 376.. in message
+         bytes32 messageHash = bytes32(message[376:408]);
+-
++        require(bytes32(message[76:108]) == bytes32(uint256(uint160(TOKEN_MESSENGER))), "Invalid message recipient");
+         require(destCaller == bytes32(uint256(uint160(address(this)))), "Invalid destination caller");
+ 
+         uint32 sourceChainId = domainToChainId[sourceDomain];
+```
+
+**Why it stops the exploit.** `MessageTransmitterV2.receiveMessage` hands a message to its header
+recipient. Only when that recipient is TokenMessengerV2 is the body processed as a burn, with USDC
+minted to `mintRecipient`. The forged Polygon message was a generic `sendMessage` addressed to the
+attacker's harness (`0xb6fb…16c0`), so it minted nothing. With the check, the harness's initcode
+call to `receiveCctpMessage` reverts with `Invalid message recipient` before `receiveMessage` runs.
+No credit is written to `receivedMessages[0xe15a…c52e]` and the whole attack transaction reverts:
+the router keeps its 191,155.976393 USDC and the harness gains 0. Once the recipient is
+TokenMessengerV2, the existing `sourceSender == remoteTokenMessengers[...]` check also means
+something. TokenMessengerV2 fills the body's `messageSender` with the actual depositor, and only
+Allbridge's remote messenger can produce that value.
+
+**Provenance.** Allbridge's incident response was operational: it deregistered its CCTP and
+LayerZero messengers. The [Defimon analysis](https://defimon.xyz/blog/allbridge-hack-august-2026)
+reports `receiveCctpMessage` unchanged and proposes two fixes. One measures the router's balance
+across `receiveMessage`. The other requires `message[76:108]` to name Circle's TokenMessengerV2.
+The code change here is ours and implements the second option. It uses an immutable the contract
+already has, so the patched code can be etched over the deployed messenger. The balance-delta
+option would hand control to the recipient's callback while the balance is being measured, so it
+would need more care with nested calls.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/CCTPTokenMessenger.sol](patch/src/src/CCTPTokenMessenger.sol)) is compiled with
+the on-chain contract's exact compiler settings (0.8.25, via-IR, cancun), with its immutables
+carried over, and etched over the live messenger at the PoC's fork block
+([patch/runtime/](patch/runtime/0xf9b710e427bf4d93598e0f80a84de22c7ad9b577.hex)).
+[test/2026-08-AllbridgeCctpPhantomDeposit_patch.sol](test/2026-08-AllbridgeCctpPhantomDeposit_patch.sol)
+replays the historical attack transaction against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-AllbridgeCctpPhantomDeposit_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_routerDrained` (control, original code) | PASS: router 191,155.976393 → 1,000 USDC, harness +189,751.554381 USDC, phantom 1,000,000 USDC credit booked |
+| `test_patched_exploitBlocked` (same attack tx, patched code) | PASS: reverts with `Invalid message recipient`; router stays at 191,155.976393 USDC, harness +0, no credit |
+| `test_patched_genericMessageRejected` | PASS: the attested forged message, submitted directly, reverts before any credit |
+| `test_patched_honestMessageCreditedAndRedeemed` (functionality) | PASS: a burn message addressed to TokenMessengerV2 (Circle's attestation check mocked) is credited 100 USDC; `Router.receiveToken` pays the recipient 99.9 USDC (10 bp fee) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed messenger. "Go to the fix" jumps to the new recipient check, where
+the forged message is rejected.
+
+---
+
 ## References
 
 - https://x.com/SlowMist_Team/status/2090994186346790999 (@SlowMist_Team secondary analysis)

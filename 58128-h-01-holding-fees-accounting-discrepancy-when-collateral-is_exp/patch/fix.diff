@@ -1,0 +1,50 @@
+--- a/test/58128-h-01-holding-fees-accounting-discrepancy-when-collateral-is.sol
++++ b/test/58128-h-01-holding-fees-accounting-discrepancy-when-collateral-is.sol
+@@ -205,6 +205,7 @@
+         Store.Data storage s = Store.get();
+         ITradingStorage.Trade memory trade = trades[msg.sender][_index];
+         returnedToTrader = getTradeAvailableCollateralInDiamond(trade);
++        _sendUnsentHoldingFeesToVault(trade, returnedToTrader); // FIX: deliver the fees recorded as realized but never sent
+         trades[msg.sender][_index].collateralAmount = 0;
+         s.token.transfer(msg.sender, returnedToTrader);
+     }
+@@ -236,8 +237,9 @@
+             }
+ 
+             uint128 newRealizedTradingFeesCollateral = tradeFeesData.realizedTradingFeesCollateral +
+-                uint128(holdingFeesCollateral); // @> VULN: records the FULL holdingFeesCollateral as realized even though only the capped amountSentToVaultCollateral was transferred to the vault -> vault under-collects (holdingFeesCollateral - amountSentToVaultCollateral)
++                uint128(holdingFeesCollateral); // the FULL fee is still recorded as realized (the trader owes it); the unsent part is tracked below
+             tradeFeesData.realizedTradingFeesCollateral = newRealizedTradingFeesCollateral;
++            unsentHoldingFeesCollateral[_trader][_index] += holdingFeesCollateral - amountSentToVaultCollateral; // FIX: remember what the vault did not receive
+ 
+             // settle the accrual so realized fees are not double-counted (faithful)
+             initialHoldingFeeIndex[_trader][_index] = holdingFeeIndex;
+@@ -258,6 +260,28 @@
+             int256(manuallyRealizedNegativePnlCollateral);
+ 
+         return availableCollateralInDiamondRaw > 0 ? uint256(availableCollateralInDiamondRaw) : 0;
++    }
++
++    // FIX: holding fees recorded as realized but not sent to the vault, because the trade had
++    // less collateral in the diamond than the fees when they were realized (appended state).
++    mapping(address => mapping(uint32 => uint256)) internal unsentHoldingFeesCollateral;
++
++    /// @notice FIX: on close, send the vault the unsent holding fees that the diamond now
++    ///         holds for this trade (e.g. collateral the trader added after the realization).
++    function _sendUnsentHoldingFeesToVault(ITradingStorage.Trade memory _trade, uint256 _returnedToTrader) internal {
++        uint256 unsentFeesCollateral = unsentHoldingFeesCollateral[_trade.user][_trade.index];
++        if (unsentFeesCollateral == 0) return;
++        unsentHoldingFeesCollateral[_trade.user][_trade.index] = 0;
++
++        // collateral the diamond holds for the trade = collateral - fees actually sent - negative pnl
++        TradeFeesData memory tradeFeesData = _tradeFeesData[_trade.user][_trade.index];
++        int256 heldInDiamondRaw = int256(uint256(_trade.collateralAmount)) -
++            int256(uint256(tradeFeesData.realizedTradingFeesCollateral) - unsentFeesCollateral) -
++            int256(uint256(tradeFeesData.manuallyRealizedNegativePnlCollateral));
++
++        // what is held beyond the trader's share goes to the vault (never more than the unsent fees)
++        if (heldInDiamondRaw > int256(_returnedToTrader))
++            TradingCommonUtils.transferFeeToVault(_trade.collateralIndex, uint256(heldInDiamondRaw) - _returnedToTrader, _trade.user);
+     }
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol
++++ b/test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol
+@@ -48,7 +48,7 @@
+ 
+ contract Lending {
+     uint256 public constant PRECISION = 10000;
+-    uint256 public constant MAX_REPAY_GRACE_FEE = 4 * PRECISION;
++    uint256 public constant MAX_REPAY_GRACE_FEE = 400; // FIX: 4% in basis points (PRECISION = 100%)
+ 
+     Asset public token;
+     address public feeTo;

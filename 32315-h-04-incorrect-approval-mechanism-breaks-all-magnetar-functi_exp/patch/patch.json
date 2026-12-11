@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Grant Singularity a pearlmit approval before Magnetar lends into it",
+  "summary": "`depositYBLendSGL()` now grants Singularity a pearlmit (permitC) approval for the lent amount and lets pearlmit move Magnetar's tokens, then revokes both after the call, as Tapioca's fix does across the Magnetar modules. Singularity pulls only through pearlmit, so the lend now goes through instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/tredesboi/tapioca-periph/commit/0a03bbbd04b30bcac183f1bae24d7f9fe9fd4103",
+    "note": "The warden recommended refactoring Magnetar to give approvals via permitC throughout; the sponsor confirmed. Tapioca's fix (commit 0a03bbbd in tapioca-periph, linked by the sponsor team on duplicate issue #160; the upstream Tapioca-DAO repository is no longer public, the link is a fork that holds the same commit) adds `pearlmit.approve(yieldBox, id, market, share, block.timestamp + 1)` and `_setApprovalForYieldBox(address(pearlmit), yieldBox)` before each market call in the Magnetar asset, collateral, mint and option modules, keeps the existing YieldBox approval of the market, and calls `_revertYieldBoxApproval(address(pearlmit), yieldBox)` afterwards. The reduction has no YieldBox share layer between Magnetar and pearlmit, so the same three steps become: a pearlmit grant to Singularity for the lent amount, an ERC20 approval of pearlmit for that amount, and revoking both after the call (the reduction's pearlmit has no expiry, so the revoke also covers a lend that failed). The quoted _depositYBLendSGL itself pulls from the user, not from Magnetar, in Tapioca's code; the reduction lends Magnetar-held tokens, which is the case the fix commit covers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol",
+      "patched": "patch/src/test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol"
+    }
+  ],
+  "test": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: Magnetar deposit must fail without pearlmit approval",
+    "maxProfitWei": "0",
+    "label": "Reverts with the run's own check: the Magnetar lend now succeeds, so the asserted failure never happens"
+  },
+  "fix": {
+    "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+    "file": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol",
+    "line": 113,
+    "title": "Fix: Magnetar grants Singularity a pearlmit approval",
+    "text": "Before calling addAsset, depositYBLendSGL() now approves Singularity on pearlmit for the 100-token lend and approves pearlmit on the asset for the same 100 tokens. The YieldBox approval on the line above is kept, as in Tapioca's fix, but Singularity never uses it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Same run: Magnetar lends 100 tokens into SGL",
+      "text": "run() calls depositYBLendSGL exactly as before. Magnetar holds the 100 tokens to lend."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol",
+      "line": 113,
+      "title": "Fix: the pearlmit grant is made",
+      "text": "Besides the YieldBox approval, Magnetar now grants Singularity a pearlmit approval for 100 tokens and lets pearlmit move them."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol",
+      "line": 115,
+      "title": "addAsset pulls through pearlmit",
+      "text": "Singularity pulls the 100 tokens from Magnetar with pearlmit.transferFrom. The grant covers it, so the pull succeeds and Singularity credits the 100 tokens."
+    },
+    {
+      "contract": "0xb34a68b10d93ca157c0e4c5ceaeb758fb8831b1d",
+      "file": "test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol",
+      "line": 116,
+      "title": "The lend reports success",
+      "text": "ok is true: the deposit/lend path that was bricked now works."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The asserted failure never happens",
+      "text": "The run requires the lend to fail. It succeeded, so require(!ok) reverts with \"harm: Magnetar deposit must fail without pearlmit approval\" and the run is rolled back. Replayed on its own, the same call credits the 100 tokens in Singularity and leaves nothing stuck on Magnetar."
+    }
+  ]
+}

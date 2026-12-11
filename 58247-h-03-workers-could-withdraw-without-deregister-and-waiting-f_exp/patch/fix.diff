@@ -1,0 +1,11 @@
+--- a/test/58247-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol
++++ b/test/58247-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol
+@@ -200,7 +200,7 @@
+         Worker storage worker = workers[workerId];
+         require(!isWorkerActive(worker), "Worker is active");
+         require(worker.creator == msg.sender, "Not worker creator");
+-        require(block.number >= worker.deregisteredAt + lockPeriod(), "Worker is locked"); // @> VULN: deregisteredAt==0 when deregister was skipped, so the lock check is trivially satisfied and the worker is never removed from activeWorkerIds
++        require(worker.deregisteredAt > 0 && block.number >= worker.deregisteredAt + lockPeriod(), "Worker is locked"); // FIX: only a deregistered worker that served the lock period can withdraw
+ 
+         uint256 bond = worker.bond;
+         delete workers[workerId];

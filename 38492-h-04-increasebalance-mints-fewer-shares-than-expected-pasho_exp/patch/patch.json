@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price and mint the shares before adding the deposit to totalAssets",
+  "summary": "`_increaseBalance` now calls `convertToShares` and `_mint` first and only then does `totalAssets += assets`. The deposit is priced at the pre-deposit rate, so Alice's 32 ETH mints 32 shares instead of 16 and nothing is shifted to the existing shareholder.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/53eb78ebda718d752023db4faff4ab1567327db4/src/NativeVault.sol#L497-L505",
+    "note": "Pashov's recommendation (H-04) is to move `self.totalAssets += assets` below `_mint`. Karak shipped exactly that order: the NativeVault in the July 2024 Code4rena contest codebase (linked; the Pashov report's fixes-review commit is 0d59567 of karak-restaking) has convertToShares, _mint, then totalAssets += assets. The patch applies the same reorder to the PoC's NativeVault. The PoC's helper `increaseBalanceFixed` (not called by run()) now delegates to the fixed `_increaseBalance`: with via-IR the optimizer otherwise merges the two identical bodies and the Playground attributes the patched deposit to increaseBalanceFixed's lines. Behaviour is unchanged; storage layout and interface are unchanged; Exploit lines shift by 4."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38492-h-04-increasebalance-mints-fewer-shares-than-expected-pasho.sol",
+      "patched": "patch/src/test/38492-h-04-increasebalance-mints-fewer-shares-than-expected-pasho.sol"
+    }
+  ],
+  "test": "test/38492-h-04-increasebalance-mints-fewer-shares-than-expected-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice got 16 shares",
+    "label": "Reverts with alice got 16 shares: Alice is minted the full 32 shares, so there is no mispricing to redeem and the shareholder gains 0 ETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: shares are priced before the deposit is counted",
+    "text": "convertToShares now runs while totalAssets is still 32 ETH against 32 shares, so Alice's 32 ETH is priced at 32 * 32 / 32 = 32 shares. totalAssets += assets moved below the mint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: Alice deposits 32 ETH",
+      "text": "run() starts as before. The vault holds 32 ETH against 32 shares (1:1) and pulls Alice's 32 ETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: priced at the pre-deposit rate",
+      "text": "convertToShares divides by the 32 ETH already in the vault, not by 64. 32 ETH buys 32 shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Alice is minted 32 shares",
+      "text": "_mint writes 32 shares. Supply becomes 64.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Only now is the deposit counted",
+      "text": "totalAssets becomes 64 ETH. The rate stays 1:1, so each side's shares are worth exactly what it put in."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The 16-share mispricing never appears",
+      "text": "The run requires Alice to hold only 16 shares. She holds 32, so require reverts with alice got 16 shares and the whole run is rolled back: the shareholder redeems nothing above principal and gains 0 ETH."
+    }
+  ]
+}

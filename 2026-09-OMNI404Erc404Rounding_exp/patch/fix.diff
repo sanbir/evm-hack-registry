@@ -1,0 +1,43 @@
+--- a/src/O404.sol
++++ b/src/O404.sol
+@@ -295,34 +295,18 @@
+         return true;
+     }
+ 
+-    /// @notice Function for mixed transfers.
+-    /// @dev This function assumes the operator is attempting to transfer an ERC-721 if valueOrId is lte the highest minted ERC-721 id.
+-    function transfer(address to_, uint256 valueOrId_) public virtual returns (bool) {
++    /// @notice Function for ERC-20 transfers.
++    /// @dev Always an ERC-20 transfer, even for amounts <= maxTotalSupplyERC721: an amount is never read as an
++    ///      ERC-721 id (as in ERC404 v2). Move a specific ERC-721 with transferFrom / safeTransferFrom.
++    function transfer(address to_, uint256 value_) public virtual returns (bool) {
+         // Prevent burning tokens to the 0 address.
+         if (to_ == address(0)) {
+             revert InvalidRecipient();
+         }
+ 
+-        if (valueOrId_ <= maxTotalSupplyERC721) {
+-            // Intention is to transfer as ERC-721 token (id).
+-            uint256 id = valueOrId_;
+-
+-            if (msg.sender != _ownerOf[id]) {
+-                revert Unauthorized();
+-            }
++        // Transferring ERC-20s directly requires the _transfer function.
++        _transfer(msg.sender, to_, value_);
+ 
+-            // Transfer 1 * units ERC-20 and 1 ERC-721 token.
+-            // This this path is used to ensure the exact ERC-721 specified is transferred.
+-            _transferERC20(msg.sender, to_, units);
+-            _transferERC721(msg.sender, to_, id);
+-        } else {
+-            // Intention is to transfer as ERC-20 token (value).
+-            uint256 value = valueOrId_;
+-
+-            // Transferring ERC-20s directly requires the _transfer function.
+-            _transfer(msg.sender, to_, value);
+-        }
+-
+         return true;
+     }
+ 

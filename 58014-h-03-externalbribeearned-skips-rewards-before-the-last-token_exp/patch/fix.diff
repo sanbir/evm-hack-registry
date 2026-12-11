@@ -1,0 +1,13 @@
+--- a/test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol
++++ b/test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol
+@@ -134,8 +134,8 @@
+         _prev._prevSupply = 1;
+ 
+         if (_endIndex > 0) {
+-            // @> VULN: stops at _endIndex - 1, so the reward parked for that checkpoint is never added
+-            for (uint256 i = _startIndex; i <= _endIndex - 1; i++) {
++            // FIX: run through _endIndex, so the reward parked for checkpoint _endIndex - 1 is added
++            for (uint256 i = _startIndex; i <= _endIndex; i++) {
+                 _prev._prevTs = checkpoints[tokenId][i].timestamp;
+                 _prev._prevBal = checkpoints[tokenId][i].balanceOf;
+                 uint256 _nextEpochStart = _bribeStart(_prev._prevTs);

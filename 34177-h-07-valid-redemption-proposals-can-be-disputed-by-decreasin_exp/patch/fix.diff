@@ -1,0 +1,21 @@
+--- a/test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol
++++ b/test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol
+@@ -103,12 +103,12 @@
+ 
+         if (_cr(sr, price) < INITIAL_CR) revert CRLowerThanMin();
+ 
+-        // ============ VULNERABLE OMISSION (matches ShortRecordFacet.sol#L81-L104) ============
+-        // @> VULN: unlike increaseCollateral(), decreaseCollateral() never writes
+-        //          `sr.updatedAt = clock`. The Short Record's last-modified
+-        //          timestamp is left stale even though its collateral (and thus its
+-        //          CR) just changed.
+-        // FIX: sr.updatedAt = clock; // (a.k.a. LibOrders.getOffsetTime())
++        // ============ FIX (DittoETH's shipped ShortRecordFacet.decreaseCollateral) ============
++        // A collateral decrease changes the Short Record's CR, so it refreshes
++        // `updatedAt` like increaseCollateral() does. disputeRedemption()'s buffer
++        // check then treats the lowered CR as new and rejects it as evidence
++        // against a proposal made before the change.
++        sr.updatedAt = clock; // FIX: short.updatedAt = LibOrders.getOffsetTime();
+         // =======================================================================================
+     }
+ 

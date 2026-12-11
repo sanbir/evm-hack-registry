@@ -1,0 +1,58 @@
+--- a/contracts/protocol/lendingpool/LendingPool.sol
++++ b/contracts/protocol/lendingpool/LendingPool.sol
+@@ -166,6 +166,7 @@
+       _reservesCount,
+       _addressesProvider.getPriceOracle()
+     );
++    _validateZeroLtvCollateral(asset, msg.sender);
+ 
+     reserve.updateState();
+ 
+@@ -401,6 +402,7 @@
+       _reservesCount,
+       _addressesProvider.getPriceOracle()
+     );
++    if (!useAsCollateral) _validateZeroLtvCollateral(asset, msg.sender);
+ 
+     _usersConfig[msg.sender].setUsingAsCollateral(reserve.id, useAsCollateral);
+ 
+@@ -754,6 +756,7 @@
+       _reservesCount,
+       _addressesProvider.getPriceOracle()
+     );
++    if (from != to) _validateZeroLtvCollateral(asset, from);
+ 
+     uint256 reserveId = _reserves[asset].id;
+ 
+@@ -941,6 +944,31 @@
+       _reservesList[reservesCount] = asset;
+ 
+       _reservesCount = reservesCount + 1;
++    }
++  }
++
++  /**
++   * @dev A reserve with LTV 0 but a non-zero liquidation threshold gives no borrowing power, yet still
++   * counts toward the health factor. While `user` has debt and holds such collateral, it may only
++   * remove (withdraw, transfer, disable) collateral whose LTV is 0 too (Aave v3 `validateHFAndLtv`).
++   **/
++  function _validateZeroLtvCollateral(address asset, address user) internal view {
++    DataTypes.UserConfigurationMap memory userConfig = _usersConfig[user];
++    DataTypes.ReserveData storage reserve = _reserves[asset];
++    if (
++      !userConfig.isBorrowingAny() ||
++      !userConfig.isUsingAsCollateral(reserve.id) ||
++      reserve.configuration.getLtv() == 0
++    ) {
++      return;
+     }
++    for (uint256 i = 0; i < _reservesCount; i++) {
++      if (!userConfig.isUsingAsCollateral(i)) {
++        continue;
++      }
++      (uint256 ltv, uint256 liquidationThreshold, , , ) =
++        _reserves[_reservesList[i]].configuration.getParams();
++      require(ltv != 0 || liquidationThreshold == 0, Errors.VL_TRANSFER_NOT_ALLOWED);
++    }
+   }
+ }

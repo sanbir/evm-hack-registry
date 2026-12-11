@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn 1000 dead shares on the strategy's first deposit",
+  "summary": "The first `deposit()` into an empty strategy must mint more than `MIN_DEAD_SHARES` (1000) shares and those 1000 are burned: they count in `totalSupply` but no account holds them. The empty vault can no longer be priced by a 1-wei share, so a donation cannot round the first honest depositor down to 1 share.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-yearn-ybold-judging/issues/154",
+    "note": "The finding (Sherlock 2025-05 Yearn yBOLD, H-1) recommends a small initial deposit (>1000 wei) when a strategy is deployed, with the minted shares burned. The issue is labelled 'Sponsor Confirmed' and 'Won't Fix', and yearn/yBOLD's StrategyFactory still makes no seed deposit, so there is no protocol fix to adopt. This PoC's vault has no factory and is deployed with no funds, so the patch applies the same burned seed inside deposit(): the first deposit pays for 1000 shares that nobody can redeem (Uniswap V2's MINIMUM_LIQUIDITY pattern). The dead shares are added to totalSupply without crediting any balance because this model's redeem() does not check the caller, so shares parked at address(0) could be redeemed back."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57686-h-1-a-malicious-attacker-can-steal-25-of-the-funds-of-the-fi.sol",
+      "patched": "patch/src/test/57686-h-1-a-malicious-attacker-can-steal-25-of-the-funds-of-the-fi.sol"
+    }
+  ],
+  "test": "test/57686-h-1-a-malicious-attacker-can-steal-25-of-the-funds-of-the-fi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MIN_FIRST_DEPOSIT",
+    "label": "Reverts with MIN_FIRST_DEPOSIT: the 1-wei first deposit is refused, the victim keeps its 1e23 BOLD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 86,
+    "title": "Fix: a 1-wei first deposit is refused",
+    "text": "The strategy is empty, so this deposit must mint more than MIN_DEAD_SHARES (1000) shares, of which 1000 are burned. The attacker's 1 wei converts to 1 share, the require fails with MIN_FIRST_DEPOSIT and the whole run is rolled back. A first deposit that passes leaves at least 1000 burned shares in the supply, and they take 1000/1001 or more of any later donation, so inflating the share price costs the attacker almost everything it donates."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same attack: deposit 1 wei into the empty strategy",
+      "text": "run() starts exactly as before: the attacker's first step is a 1-wei deposit, to own the only share of a fresh strategy."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "1 wei converts to 1 share (unchanged)",
+      "text": "convertToShares is unchanged: with totalSupply == 0 it returns the asset amount, 1 share for 1 wei."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "First deposit into an empty strategy",
+      "text": "totalSupply is 0, so the new first-deposit branch runs: 1000 of the minted shares are to be burned."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "Fix: the deposit cannot cover the burned shares",
+      "text": "1 share is not more than 1000, so require(shares > MIN_DEAD_SHARES) reverts with MIN_FIRST_DEPOSIT. Nothing is minted, no donation or victim deposit follows, and the victim keeps all 1e23 BOLD."
+    }
+  ]
+}

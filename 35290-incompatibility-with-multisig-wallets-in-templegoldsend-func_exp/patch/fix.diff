@@ -1,0 +1,23 @@
+--- a/test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol
++++ b/test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol
+@@ -81,13 +81,13 @@
+         /// cast bytes32 to address
+         address _to = address(uint160(uint256(_sendParam.to)));
+         /// @dev user can cross-chain transfer to self
+-        // @> VULN: hard-requires msg.sender == _to. A multisig wallet's address on the
+-        // destination chain almost never equals its address on the source chain, so this
+-        // reverts EVERY legitimate cross-chain send to a user's own multisig, permanently.
+-        // FIX: drop this check (OFT already restricts spending via balance/allowance) or
+-        // replace it with a signed-intent / allow-list check that doesn't assume address
+-        // equality across chains.
+-        if (msg.sender != _to) revert NonTransferrable(msg.sender, _to);
++        // FIX: the "same address on every chain" assumption holds only for an EOA (one key,
++        // one address everywhere). A contract wallet (Safe-style multisig) is deployed per
++        // chain and usually lands at a different address, so it may name its own wallet on
++        // the destination chain. EOAs are still held to bridging to themselves. Spending is
++        // still limited to msg.sender's own balance (debited below).
++        // Recommendation: "check if msg.sender is a multisig wallet" before reverting.
++        if (msg.sender != _to && msg.sender.code.length == 0) revert NonTransferrable(msg.sender, _to);
+ 
+         // @dev Applies the token transfers regarding this send() operation.
+         uint256 amountSentLD = _sendParam.amountLD;

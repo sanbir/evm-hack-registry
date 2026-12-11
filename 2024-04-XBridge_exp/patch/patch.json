@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to list a token that already belongs to another lister",
+  "summary": "`listToken()` now works out which token's `_tokenOwner` entry it is about to write and reverts with `TOKEN_ALREADY_OWNED` when that entry already holds a different address. A fresh chain-ID pair can no longer hand an outsider the owner slot of a token another lister deposited, so `withdrawTokens()` keeps rejecting them.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://etherscan.io/address/0xb8edd75957f0becaa211eb4b323a8172dfa43d60#code",
+    "note": "The hacked proxy was put into maintenance about 1,100 blocks after the attack and never upgraded (its implementation slot still points to 0x354cca…). On 2024-05-10 XBridge redeployed the bridge (proxy 0xd4e67d…ac86, implementation 0xb8edd7…3d60). The only change to listToken() there is a CHAIN_NOT_SUPPORTED check: one side of the pair must be the current chain and the other a supported chain. That blocks this transaction's made-up chain IDs (85936 / 95838), but listToken() still overwrites _tokenOwner[token] unconditionally, so anyone can still take over a token by listing it against a supported chain it is not yet listed for. This patch removes that root cause instead: a token's global owner slot can only be claimed while it is empty, or re-written by its current owner. No storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x354cca2f55dde182d36fe34d673430e226a3cb8c",
+      "chainId": 1,
+      "contractName": "XBridge",
+      "files": ["contracts/XBridge4.sol"]
+    }
+  ],
+  "test": "test/XBridge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TOKEN_ALREADY_OWNED",
+    "label": "Reverts with TOKEN_ALREADY_OWNED: the attacker never becomes STC's owner, the bridge keeps its 482.59M STC"
+  },
+  "fix": {
+    "contract": "0x354cca2f55dde182d36fe34d673430e226a3cb8c",
+    "file": "contracts/XBridge4.sol",
+    "line": 420,
+    "title": "Fix: the owner slot of STC is already taken",
+    "text": "Before writing anything, listToken() looks up the `_tokenOwner` entry it would overwrite: here `_tokenOwner[STC]`, which holds the real lister (0xfe6b…2fcd). It is neither empty nor the caller, so the call reverts with TOKEN_ALREADY_OWNED. The attacker never becomes STC's owner, and the withdrawTokens() call that drained the vault is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "Same attack: pay the 0.15 ETH listing fee",
+      "text": "attack() calls xbridge.listToken{value: 0.15 ether}(...) for STC under the same two unused chain IDs (85936 / 95838) as in the vulnerable run."
+    },
+    {
+      "contract": "0x354cca2f55dde182d36fe34d673430e226a3cb8c",
+      "file": "contracts/XBridge4.sol",
+      "line": 418,
+      "title": "The pair check still passes",
+      "text": "THIS_PAIR_ALREADY_LISTED is unchanged: STC was never listed under (85936, 95838), so this require passes exactly as before."
+    },
+    {
+      "contract": "0x354cca2f55dde182d36fe34d673430e226a3cb8c",
+      "file": "contracts/XBridge4.sol",
+      "line": 419,
+      "title": "Which owner slot would this listing claim?",
+      "text": "STC has code, so this listing would write `_tokenOwner[STC]`, the single global slot that withdrawTokens() checks."
+    },
+    {
+      "contract": "0x354cca2f55dde182d36fe34d673430e226a3cb8c",
+      "file": "contracts/XBridge4.sol",
+      "line": 420,
+      "title": "Fix: STC already has an owner",
+      "text": "`_tokenOwner[STC]` is the real lister, not empty and not the caller, so the call reverts with TOKEN_ALREADY_OWNED. The whole attack() reverts: no ownership change, no fee paid, and all 482.59M STC stay in the bridge."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+--- a/INcufi.sol
++++ b/INcufi.sol
+@@ -200,6 +200,7 @@
+      }
+      function STAKE (uint amout ,uint day,uint countryid) public {
+        require( isRegistered(msg.sender) == true);
++       require(ApyLock[day] > 0,"invalid lock period");
+        contractToken.transferFrom(msg.sender, address(this), amout);
+        uint APy = ApyLock[day];
+        address head = countryhead[countryid];
+@@ -220,7 +221,6 @@
+        commisionAmount[secondSponser]+=two;
+        commisionAmount[head]+=he;
+      }
+-
+      function Ownerwithdrwal(uint amount)public{
+      require (msg.sender == owner,"Not an Owner");
+      contractToken.transfer(owner,amount);
+@@ -387,11 +387,11 @@
+ }
+ function swapCommision (uint amount) public {
+      require( isRegistered(msg.sender) == true,"not registred");
++     require(amount <= commisionAmount[msg.sender],"exceeds earned commission");
++     commisionAmount[msg.sender] -= amount;
+       CommissionContractToken.transferFrom(msg.sender, address(this), amount);
+       uint swapamount = (amount);
+       contractToken.transfer(msg.sender,swapamount);
+-
+-
+ }
+ function Ownerregister(address _user, address referrer, uint time) public {
+     require (msg.sender == owner,"Not an owner");

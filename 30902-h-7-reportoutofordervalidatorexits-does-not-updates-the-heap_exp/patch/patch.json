@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-order and store the utilization heap when out-of-order exits are reported",
+  "summary": "reportOutOfOrderValidatorExits() now loads the utilization heap, records the exits, moves the operator to its new place with `updateUtilizationByID()` and stores the heap, as `deallocateETHDeposits()` already does. The stored order then matches the operators' real utilization, so `getMax()` can no longer pick a fully-exited operator and stall deallocation.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rio-org/rio-sherlock-audit/pull/10",
+    "note": "The Sherlock judging thread (issue #131) records the fix in rio-org/rio-sherlock-audit PR #10, signed off by the lead Watson: 'Heap is updated inside the reportOutOfOrderValidatorExits function'. That repo is private; the shipped code is public in rio-org/rio-monorepo (packages/protocol/contracts/restaking/RioLRTOperatorRegistry.sol, reportOutOfOrderValidatorExits): getOperatorUtilizationHeapForETH() before the exited update, then heap.updateUtilizationByID(operatorId, (deposited - exited).divWad(cap)) and heap.store(...). The patch applies those lines to this reduction; divWad is written as (x * 1e18) / cap, the same utilization formula the reduction uses everywhere else, and store() takes no max-count argument because the reduced heap library has none."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol",
+      "patched": "patch/src/test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol"
+    }
+  ],
+  "test": "test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VULN: heap still reports the fully-exited operator 2 as max",
+    "label": "Reverts: the re-ordered heap names operator 1 as max, so the Exploit's check that the fully-exited operator 2 is still max fails; withdrawals stay serviceable"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 454,
+    "title": "Fix: the exited operator is moved to its new place in the heap",
+    "text": "After recording operator 2's 15 exits, reportOutOfOrderValidatorExits() calls updateUtilizationByID(2, 0). Operator 2 drops from 15% to 0%, so the heap swaps it below operator 1 (5%), and heap.store() on the next line persists the new order. From now on getMax() returns operator 1, the operator that still has active deposits."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 514,
+      "title": "Same attack: baseline heap is correct",
+      "text": "run() starts exactly as before. Operator 1 is at 5% utilization and operator 2 at 15%, so the heap reports operator 2 as max and operator 1 as min."
+    },
+    {
+      "contract": "exploit",
+      "line": 520,
+      "title": "Operator 2 fully exits out of order",
+      "text": "The owner reports that all 15 of operator 2's validators exited outside the deallocation path, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 451,
+      "title": "The report now loads the utilization heap",
+      "text": "Before touching the exit count, the patched function loads the heap from its stored order, still holding the pre-exit utilizations (operator 1 at 5%, operator 2 at 15%)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 453,
+      "title": "The exits are recorded (unchanged)",
+      "text": "operator 2's exited count goes from 0 to 15, exactly as before. Its utilization is now 0%."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 454,
+      "title": "Fix: the heap is re-ordered and stored",
+      "text": "updateUtilizationByID(2, 0) bubbles operator 2 down below operator 1, and heap.store() saves the new order. The stored heap now matches the real utilizations."
+    },
+    {
+      "contract": "exploit",
+      "line": 525,
+      "title": "The stale-heap check fails: run() reverts",
+      "text": "The reloaded heap's getMax() is operator 1, not operator 2, so the Exploit's require reverts. Nothing can freeze deallocation: replayed outside the Exploit, a 3-deposit withdrawal is served in full from operator 1."
+    }
+  ]
+}

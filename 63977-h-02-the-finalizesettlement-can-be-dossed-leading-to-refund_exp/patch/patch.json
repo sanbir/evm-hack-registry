@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require at least the refund pool at settlement instead of an exact balance match",
+  "summary": "`finalizeSettlement` now checks `curBalance + safetyBuffer >= totalRefund` instead of `==`. Extra `purchaseToken` sent to the sale by anyone no longer breaks the check, so the owner can always finalize once the refund pool is funded and refunds become claimable.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-TokenSale-Hyperliquid-Security-Review.md",
+    "note": "Shieldify H-02 recommends replacing the strict equality with >=; the team answered \"Fixed.\" but no fix commit is linked and harmonixfi/core-contracts (audited 979b550, fix review 67d060f) is not publicly reachable (404). The report's sample diff writes curBalance >= totalRefund + safetyBuffer, which puts the buffer on the other side of the audited expression (curBalance + safetyBuffer == totalRefund) and would reject the exactly-funded sale the code accepts. The patch keeps the audited arrangement and changes only == to >=. One line; layout and interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63977-h-02-the-finalizesettlement-can-be-dossed-leading-to-refund.sol",
+      "patched": "patch/src/test/63977-h-02-the-finalizesettlement-can-be-dossed-leading-to-refund.sol"
+    }
+  ],
+  "test": "test/63977-h-02-the-finalizesettlement-can-be-dossed-leading-to-refund_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected finalizeSettlement DoS",
+    "label": "Reverts with expected finalizeSettlement DoS: the 1-wei donation no longer blocks settlement, so nothing is frozen and 0 LOCKED-PUR is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 128,
+    "title": "Fix: the balance only has to cover the refund pool",
+    "text": "The check is now curBalance + safetyBuffer >= totalRefund. The sale holds 600,000 PUR - 1000 wei plus the attacker's 1 wei, so 600,000 PUR + 1 wei >= 600,000 PUR holds and finalizeSettlement completes with settlementFinalized = true."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "Same run: the sale is funded for refunds",
+      "text": "run() starts as before: 1,000,000 PUR committed, 400,000 accepted, and the sale funded with the 600,000 PUR refund pool minus the 1000-wei buffer."
+    },
+    {
+      "contract": "exploit",
+      "line": 262,
+      "title": "The attacker donates 1 wei",
+      "text": "The attacker transfers 1 wei of PUR straight to the sale, front-running finalizeSettlement exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 125,
+      "title": "The live balance is read (unchanged)",
+      "text": "curBalance is the sale's live PUR balance, including the attacker's 1 wei: 600,000 PUR - 999 wei."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 128,
+      "title": "Fix: surplus is accepted",
+      "text": "curBalance + 1000 is 600,000 PUR + 1 wei, which is >= the 600,000 PUR refund pool. The check passes and settlement is finalized."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "finalizeSettlement succeeded",
+      "text": "The owner's call did not revert, so the run records finalizeReverted = false; settlementFinalized is true and claimRefund is open."
+    },
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "No DoS, nothing frozen",
+      "text": "The run requires finalizeSettlement to have been DoSed. It was not, so require reverts with expected finalizeSettlement DoS and the whole run is rolled back: 0 LOCKED-PUR is marked to the sink."
+    }
+  ]
+}

@@ -368,6 +368,63 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning PLTD out of the liquidity pair and calling `sync()`.** In the plain-transfer branch
+`_tokenTransfer()`, a pending `_bron` is still cleared, but PLTD is no longer moved from
+`uniswapV2Pair` to the dead address and `pair.sync()` is no longer called. Nothing else changes:
+the sell-side `_bron` accrual, the fees, the storage layout and the external interface are as
+deployed.
+
+```diff
+         uint256 brone = _bron;
+         if(brone > 0){
+-           _bron = 0 ;
+-           _bronTransfer(uniswapV2Pair,_destroyAddress,brone, currentRate);
+-           IPancakePair(uniswapV2Pair).sync();
++           _bron = 0 ; // FIX: drop the pending burn; PLTD held by the pair is never destroyed
++           // FIX: removed _bronTransfer(uniswapV2Pair, _destroyAddress, brone, currentRate)
++           // FIX: removed IPancakePair(uniswapV2Pair).sync(): the token must not rewrite the pool's reserves
+         }
+```
+
+**Why it stops the exploit.** The attack only pays because the 1-PLTD trigger transfer deletes
+58,529.94 PLTD from the pair and syncs its PLTD reserve down to 1 wei while the 684,497.86 USDT
+stays. With the fix the sell-back still loads `_bron`, but the trigger transfer only resets it:
+the pool stays at 58,529.94 PLTD / 684,497.86 USDT. The final dump of 48,784.25 PLTD then returns
+310,742.98 USDT instead of 684,497.86, the exploit cannot repay the 440,000 USDT DODO loan, and the
+whole transaction reverts with `BEP20: transfer amount exceeds balance`. The pool keeps its
+24,497.86 USDT.
+
+**Provenance.** Beosin's analysis ([@BeosinAlert](https://twitter.com/BeosinAlert/status/1582181583343484928))
+names the cause: a transfer reduces the Cake-LP's PLTD balance by `_bron` and then calls the
+pair's `sync()`. No fix commit or patched redeploy of PLTD was published, so the code change is
+ours: it removes exactly that burn-from-pair and `sync()` (remediation item 1 above). The `_bron`
+counter is kept so the `bron()` view and the sell path behave as before; once nothing spends it
+on the pool it has no effect on reserves.
+
+**Verified with Foundry.** The patched source ([patch/src/PLTD.sol](patch/src/PLTD.sol)) is
+compiled with the on-chain contract's exact compiler settings (the builder reproduces the
+deployed bytecode first) and etched over the live `PLTD` at the fork block
+([patch/runtime/](patch/runtime/0x29b2525e11bc0b0e9e59f705f318601ea6756645.hex)).
+[test/PLTD_patch.sol](test/PLTD_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-PLTD_exp --match-path test/PLTD_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker keeps 24,497.86 USDT; the pair's USDT goes from 24,497.86 to 15 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BEP20: transfer amount exceeds balance`; reserves stay 1,631,450.36 PLTD / 24,497.86 USDT, attacker has 0 USDT |
+| `test_patched_plainTransferLeavesPoolReserves` (token still works) | PASS: buy and sell through the router work, the sell accrues `_bron`, the next plain transfer clears it without changing the pair's PLTD balance or reserves, and the recipient gets the amount minus the on-chain transfer fee (0%) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `PLTD`. "Go to the fix" stops on the plain transfer that now only
+clears `_bron`; the walkthrough follows the attack until the flash-loan repayment reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

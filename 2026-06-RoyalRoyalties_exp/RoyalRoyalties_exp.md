@@ -495,6 +495,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Skip the per-tier bookkeeping for zero-amount transfer items.** In
+`Royal1155LDA._beforeTokenTransfer()` a batch item whose `amounts[i]` is 0 now takes the same
+early `continue` as a self-transfer, so it no longer touches `_BALANCES_`, `_OWNED_TOKENS_` or
+`_OWNERS_`. Real transfers (amount 1) run exactly as before, and the `Royalties` hook is still
+called for every item. This is remediation item 1 above and nothing more: one changed condition
+(plus its comment), no storage layout change, no interface change, same line numbers.
+
+```diff
+                 ILdaTransferHook(_ROYALTIES_CONTRACT_).beforeLdaTransfer(from, to, tierId);
+             }
+ 
+-            // Self-transfer: skip everything that follows.
+-            if (from == to) {
++            // Self-transfer or zero-amount item (nothing changes hands): skip everything that follows.
++            if (from == to || amounts[i] == 0) {
+                 continue;
+             }
+```
+
+**Why it stops the exploit.** The attack needs the receiver's `tierBalanceOf(42)` to reach 100
+from a batch of 100 items that each move 0 tokens. With the fix every one of those items skips
+the receiver-side `+1`, so the receiver stays at 0 and the 100x pro-rata claim has nothing to
+stand on. In the replay the exploit's own check `tierBalanceOf(receiver) == 100` fails
+(`Panic(0x01)`), the flash swap unwinds, nothing is deposited or claimed, and the `Royalties`
+proxy keeps its 261,170.864398 USDC. A non-zero amount cannot be faked instead: the base
+ERC-1155 transfer still requires `balanceOf(from, id) >= amount`, and the attacker owns no LDA.
+
+**Provenance.** Royal published no post-mortem and no fixed implementation: both proxies still
+point at the exploited implementations (`0xd5b297…5c78` for the LDA, `0x1e0598…9074` for
+`Royalties`, read from the EIP-1967 slot). TenArmor's
+[alert](https://x.com/TenArmorAlert/status/2069596801725002121) and press coverage name the 100
+zero-value transfers that inflate the per-tier balance as the cause, so the patch is ours: the
+smallest change that removes that cause. The backfill-mode sender bypass and the missing
+`balance <= supply` cap in `Royalties` (items 2 and 3) are left unchanged; they are hardening,
+and with zero-amount items ignored the bypass only lets a real holder whose balance was never
+backfilled move a token they actually own.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ldas/Royal1155LDA.sol](patch/src/contracts/ldas/Royal1155LDA.sol)) is
+compiled with the implementation's exact compiler settings (solc 0.8.4, 200 runs) and etched over
+the live `Royal1155LDA` implementation at the fork block
+([patch/runtime/](patch/runtime/0xd5b297c08d890376b6cbdba6023a39ffbdf65c78.hex)).
+[test/RoyalRoyalties_patch.sol](test/RoyalRoyalties_patch.sol) runs the PoC's
+`RoyalRoyaltiesAttacker` against both versions (deployed with CREATE2, because the fork state
+already has code at the test's CREATE address):
+
+```bash
+_shared/run_poc.sh 2026-06-RoyalRoyalties_exp --match-path test/RoyalRoyalties_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_zeroAmountBatchDrainsRoyalties` (control, original code) | PASS: attacker profit 261,162.926278 USDC; `Royalties` float 261,170.864398 → 0.000037 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Panic(0x01)`; `Royalties` float stays 261,170.864398 USDC, attacker holds 0 USDC |
+| `test_patched_zeroAmountBatchAddsNoTierBalance` (root cause) | PASS: 100 zero-amount items give the receiver `tierBalanceOf(42)` = 100 on the original code, 0 on the patched code |
+| `test_patched_royaltiesStillPaidProRataAfterTransfers` (functionality) | PASS: a new 2-LDA tier pays 500 / 500 USDC per 1,000 USDC deposit; a sale in a batch that also carries a zero-amount item moves exactly one LDA, and the buyer then claims 500 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Royal1155LDA`. "Go to the fix" jumps to the changed condition in
+`_beforeTokenTransfer()` as the first zero-amount item is skipped.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a pinned Polygon fork served from the bundled

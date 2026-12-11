@@ -1,0 +1,23 @@
+--- a/contracts/P2Controller.sol
++++ b/contracts/P2Controller.sol
+@@ -60,6 +60,10 @@
+         require(poolStates[xToken].isListed, "token not listed");
+ 
+         orderAllowed(orderId, borrower);
++        {
++            (, , , , bool _isWithdraw) = xNFT.allOrders(orderId);
++            require(!_isWithdraw, "order has been withdrawn");
++        }
+ 
+         (address _collection , , ) = xNFT.getOrderDetail(orderId);
+ 
+--- a/contracts/interface/IXNFT.sol
++++ b/contracts/interface/IXNFT.sol
+@@ -8,6 +8,7 @@
+     function pledge721(address _collection, uint256 _tokenId) external;
+     function pledge1155(address _collection, uint256 _tokenId) external;
+     function getOrderDetail(uint256 orderId) external view returns(address collection, uint256 tokenId, address pledger);
++    function allOrders(uint256 orderId) external view returns(address pledger, address collection, uint256 tokenId, uint256 nftType, bool isWithdraw);
+     function isOrderLiquidated(uint256 orderId) external view returns(bool);
+     function withdrawNFT(uint256 orderId) external;
+ 

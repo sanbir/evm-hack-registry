@@ -87,6 +87,70 @@ Permanent inability to graduate (and endRewards failures) for that token pair.
 
 ---
 
+## Fix
+
+**Hash launchpadLp and feeDistributor into the pairFor salt, as the factory does.** `pairFor` now
+builds the CREATE2 salt from `token0`, `token1`, `launchpadLp` and `feeDistributor`, the four
+values `GTELaunchpadV2PairFactory.createPair` hashes for pairs the launchpad creates. One code line
+and its comment change; the storage layout and the interface are as before.
+
+```diff
+     function pairFor(address factory, address tokenA, address tokenB) internal view returns (address pair) {
+         (address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+-        // @> VULN: salt omits launchpadLp + launchpadFeeDistributor used by factory
++        // FIX: salt = (token0, token1, launchpadLp, feeDistributor), the same as the factory
+         pair = address(
+             uint160(
+                 uint256(
+@@
+                         abi.encodePacked(
+                             hex"ff",
+                             factory,
+-                            keccak256(abi.encodePacked(token0, token1)),
++                            keccak256(abi.encodePacked(token0, token1, launchpadLp, feeDistributor)),
+                             uniV2InitCodeHash // init code hash
+                         )
+                     )
+```
+
+**Why it stops the exploit.** The harm needs `graduate` to fall back to a `pairFor` address with no
+code after `createPair` reverts with `PAIR_EXISTS`. With the fix, `pairFor` returns the address the
+factory deployed the pair at (`0x12Bf71BE98F44D0bD5B332085484dcA5Fa0E3975` in the test), so the
+run's check that the prediction differs from the real pair (`require(wrongPredicted != realPair)`)
+reverts with `addresses unexpectedly match` and the run is rolled back. In the same state,
+`graduate(TOKEN)` then succeeds through the existing pair: `graduated[TOKEN]` is `true` and
+`graduationReverted` stays `false`.
+
+**Provenance.** Code4rena's recommendation for H-08: refactor `Launchpad::pairFor` so it returns the
+address the factory uses. The published report shows no sponsor fix commit, and GTE's contracts are
+not public beyond the audit repository, so the patch implements the recommendation directly: the
+factory's `launchpadLp` and `launchpadFeeDistributor` (held by the reduced `Launchpad` as
+`launchpadLp` and `feeDistributor`) go into the salt. One limit: the factory salts a pair created by
+any caller other than the launchpad with zero addresses, so such a pair sits at a different address
+and still occupies `getPair`. Matching the salt does not cover that case; it needs a change on the
+factory side.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64856-h-08-create2-address-of-the-uniswap-pair-used-by-launchpad-d.sol](patch/src/test/64856-h-08-create2-address-of-the-uniswap-pair-used-by-launchpad-d.sol);
+[test/64856-h-08-create2-address-of-the-uniswap-pair-used-by-launchpad-d_patch.sol](test/64856-h-08-create2-address-of-the-uniswap-pair-used-by-launchpad-d_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `createPair` reverts with `PAIR_EXISTS`, `graduate` reverts with `graduation: pair is not a contract (wrong CREATE2)`; `stuck` is `true`, the prediction differs from the real pair |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `addresses unexpectedly match`; prediction = factory pair = `0x12Bf71BE98F44D0bD5B332085484dcA5Fa0E3975`; `graduate(TOKEN)` then succeeds |
+| `test_patched_predictionMatchesPairCreatedByLaunchpad` (functionality) | PASS: with no pair yet, `graduate` creates it at the address `pairFor` predicted, carrying the LP and distributor; prediction is the same for either token order |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Launchpad. "Go to the fix" stops on the salt that now includes
+`launchpadLp` and `feeDistributor`.
+
+---
+
 ## Sources
 
 - AuditVault: https://github.com/Auditware/AuditVault/blob/main/findings/64856-h-08-create2-address-of-the-uniswap-pair-used-by-launchpad-d.md

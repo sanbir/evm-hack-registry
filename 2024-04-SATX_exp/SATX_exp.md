@@ -449,6 +449,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop after redirecting a 'bot' pair outflow to the token owner.** In `_transfer`, the `bot`
+branch (SATX leaving the pair while no WBNB moved, which is what `skim()` does) now returns right
+after sending the tokens to `_tokenOwner`, as the neighbouring `ldxDel` branch already does. One
+added line; no storage layout, constructor or interface change.
+
+```diff
+             (bool ldxDel, bool bot, uint256 usdtAmount) = _isDelLiquidityV2();
+             if(bot){
+                 super._transfer(from, _tokenOwner, amount);
++                return;
+             }else if(ldxDel){
+                 require(startTime.add(300) < block.timestamp, "swap not start");
+                 (uint256 lpDelAmount,) = getLpBalanceByUsdt(usdtAmount);
+```
+
+**Why it stops the exploit.** The trace shows where the pair's SATX goes. When the attacker
+calls `skim()`, the pair asks SATX to move its surplus (the SATX the attacker just sent in) to the
+attacker. No WBNB moved, so `_isDelLiquidityV2()` reports `bot`, and the branch sends the whole
+surplus to `_tokenOwner`. Without a `return`, execution then fell through to the normal sell/buy
+path, which took the 2.99% fee from the pair and sent the rest of the surplus to the attacker.
+The pair paid twice, and after the following `sync()` its SATX reserve was 3,465e18 raw units
+instead of 343,018e18. Selling the skimmed SATX into that pool is what pulled out 101.49 WBNB.
+With the fix the pair pays the surplus once, to `_tokenOwner`. The attacker receives no SATX and
+holds only 1,639 raw units of rounding dust. Selling that buys 0 WBNB, the pair's swap reverts with
+`Pancake: INSUFFICIENT_OUTPUT_AMOUNT`, the flash-swap unwinds, and the pair keeps its 50.56 WBNB.
+`destroyPoolToken()` still runs and still burns 2% of the pair every four hours; it is the token's
+designed deflation and only removes 2%, so the patch leaves it alone.
+
+**Provenance.** Derived. The only public reference, the DeFiHackLabs entry (which links
+[this post](https://x.com/bbbb/status/1780341239801393479)), classes the incident as a logic flaw;
+no post-mortem text, fixed redeploy or fix commit was reachable. The fix is the missing early
+return that the trace points to. Note that the sections above attribute the drain to
+`destroyPoolToken()` and to `skim()` returning the attacker's transfer. The trace instead shows the
+pair debited twice inside `skim()` (a 339,553e18-unit transfer to `_tokenOwner` and another
+339,553e18 units, fee plus transfer, to the attacker); the 2% burn alone (7,000e18 units) does not
+empty the reserve. The SATX amounts above count raw units divided by 1e18, as the rest of this
+write-up does, although `SATX.decimals()` returns 10.
+
+**Verified with Foundry.** The patched source ([patch/src/SATX.sol](patch/src/SATX.sol)) is
+compiled with the on-chain contract's compiler settings and etched over the live SATX at the fork
+block ([patch/runtime/](patch/runtime/0xfd80a436da2f4f4c42a5dbfa397064cfeb7d9508.hex)).
+[test/SATX_patch.sol](test/SATX_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-SATX_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 50.2396 BNB from a 0.9 BNB seed; the pair's WBNB reserve falls from 50.5606 to 1.0704 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Pancake: INSUFFICIENT_OUTPUT_AMOUNT`; attacker holds 0 BNB; both pair reserves and the pair's WBNB balance unchanged (50.5606 WBNB) |
+| `test_patched_skimDebitsPairOnce` (the decisive step in isolation) | PASS: after a holder sends SATX to the pair, `skim()` sends the surplus once, to `_tokenOwner`; the skimmer gets nothing and the pair keeps exactly its reserve |
+| `test_patched_buyAndSellStillWork` (trading still works) | PASS: 1 WBNB buys SATX through the router and selling it back returns 0.9563 WBNB (fees and the pool burn) |
+
+The PoC's own `testExploit` also still passes in the same run.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed SATX. "Go to the fix" stops in `_transfer` on the redirect to
+`_tokenOwner` during `skim()`, right above the added `return;`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

@@ -1,0 +1,45 @@
+--- a/contracts/demo/RLLpIncentive.sol
++++ b/contracts/demo/RLLpIncentive.sol
+@@ -71,7 +71,7 @@
+         if (userIndex >= newIndex || userIndex == 0) {
+             return userUnclaimedRewards[user];
+         } else {
+-            return userUnclaimedRewards[user] + (newIndex - userIndex) * lpToken.balanceOf(user) / PRECISION;
++            return userUnclaimedRewards[user] + (newIndex - userIndex) * userStaked[user] / PRECISION; // FIX: escrowed LP, not a live wallet balance
+         }
+     }
+ 
+@@ -83,7 +83,7 @@
+     }
+ 
+     function getNewIndex() public view returns (uint256, uint256) {
+-        uint totalSupply = lpToken.totalSupply();
++        uint totalSupply = totalStaked; // FIX: emissions are shared among escrowed LP only
+         if (globalAirdropInfo.lastUpdateTimestamp >= block.timestamp ||
+         hasDistributed >= LP_MINT_TOTAL || totalSupply == 0 || globalAirdropInfo.lastUpdateTimestamp == 0) {
+             if (globalAirdropInfo.index == 0) {
+@@ -95,4 +95,24 @@
+         uint256 emissions = initEmissionsPerSecond * uint256(block.timestamp - globalAirdropInfo.lastUpdateTimestamp);
+         return (globalAirdropInfo.index + emissions * PRECISION / totalSupply, emissions);
+     }
++
++    // FIX: escrow the LP. Rewards accrue only on LP held by this contract, so one LP
++    // position earns for one address at a time. New state is appended after the
++    // existing variables, so the storage layout of the deployed contract is kept.
++    mapping(address => uint256) public userStaked;
++    uint256 public totalStaked;
++
++    function stake(uint256 amount) external {
++        distributeAirdrop(msg.sender); // settle rewards on the old stake first
++        lpToken.transferFrom(msg.sender, address(this), amount);
++        userStaked[msg.sender] += amount;
++        totalStaked += amount;
++    }
++
++    function withdraw(uint256 amount) external {
++        distributeAirdrop(msg.sender); // settle rewards on the old stake first
++        userStaked[msg.sender] -= amount;
++        totalStaked -= amount;
++        lpToken.transfer(msg.sender, amount);
++    }
+ }

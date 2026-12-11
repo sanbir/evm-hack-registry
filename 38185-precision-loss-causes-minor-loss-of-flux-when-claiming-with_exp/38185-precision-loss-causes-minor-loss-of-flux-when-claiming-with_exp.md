@@ -130,6 +130,62 @@ Remove the redundant division/multiplication round-trip:
 + claimableFlux = (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul;
 ```
 
+## Fix
+
+**Drop the redundant / veMax * veMax round-trip from claimableFlux.** `getClaimableFlux` now
+computes `(bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul`, the same formula without the
+division by `veMax` and the multiplication back. That assignment is the only code change: the
+storage layout, the interface and the other functions are as before (the `veMax` local is still
+read but no longer used, so the line numbers stay the same).
+
+```diff
+-        // @> VULN: unnecessary "/ veMax" immediately followed by "* veMax" —
+-        // integer division truncates (bpt * veMul) before scaling back up,
+-        // silently discarding the remainder as dust every single claim.
+-        claimableFlux = (((bpt * veMul) / veMax) * veMax * (fluxPerVe + BPS)) / BPS / fluxMul;
+-        // FIX: claimableFlux = (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul;
++        // FIX: the redundant "/ veMax" and "* veMax" are removed, so no
++        // remainder of (bpt * veMul) % veMax is truncated away; the only
++        // rounding left is the final division, as in the real-number formula.
++        claimableFlux = (bpt * veMul * (fluxPerVe + BPS)) / BPS / fluxMul;
++        // (veMax cancels out of the formula; it is no longer used here.)
+     }
+```
+
+**Why it stops the exploit.** For 10 ether of `tokenData`, `bpt * veMul` is 8e16, which leaves a
+remainder of 22,112,000 when divided by `veMax` (31,536,000). The vulnerable formula drops that
+remainder and mints 29,999,999,991,708,000 wei of FLUX; the patched formula keeps it and mints
+exactly 30,000,000,000,000,000 (3e16), the round-trip-free amount. The PoC's `run()` requires the
+claimant to have received less than that amount, so on the patched code it reverts with
+`harm not demonstrated: dust loss must occur` and the claim is rolled back. Making the same claim
+directly credits the full 3e16: the 8,292,000 wei shortfall is gone.
+
+**Provenance.** The Immunefi report
+([#31326, Alchemix boost, marchev](https://reports.immunefi.com/alchemix/31326-sc-high-precision-loss-causes-minor-loss-of-flux-when-c...))
+names the division by `veMax` followed by the multiplication by `veMax` as unnecessary; it gives
+no code, and the fix is to remove both operations, as in the Remediation above. No protocol fix
+was found: the line is unchanged on `alchemix-v2-dao` `main` (last `FluxToken.sol` commit
+`9e14da8`, 2024-04-19) and on every other branch that still has this formula.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol](patch/src/test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with.sol);
+[test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with_patch.sol](test/38185-precision-loss-causes-minor-loss-of-flux-when-claiming-with_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_claimant_loses_dust_flux` (control, original code) | PASS: claim credits 29,999,999,991,708,000 wei, 8,292,000 short of the round-trip-free amount |
+| `test_patched_exploitBlocked` (same claim, patched code) | PASS: `run()` reverts with `harm not demonstrated: dust loss must occur`; the direct claim credits the full 30,000,000,000,000,000 wei |
+| `test_patched_claimableFluxAndClaimStillWork` (functionality) | PASS: matches the round-trip-free formula for four amounts, unchanged when there is no remainder; claim credits in full, a repeat or non-owner claim reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same claim against the fixed FluxToken. "Go to the fix" stops on the `claimableFlux` assignment
+that no longer goes through `veMax`.
+
 ## How to reproduce
 
 ```bash

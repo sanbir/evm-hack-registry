@@ -1,0 +1,11 @@
+--- a/contracts/CToken.sol
++++ b/contracts/CToken.sol
+@@ -637,6 +637,8 @@
+              *  redeemAmount = redeemAmountIn
+              */
+             redeemTokens = div_(redeemAmountIn, exchangeRate);
++            uint256 _redeemAmount = mul_(redeemTokens, exchangeRate);
++            if (_redeemAmount != 0 && _redeemAmount != redeemAmountIn) redeemTokens++; // round up
+             redeemAmount = redeemAmountIn;
+         }
+ 

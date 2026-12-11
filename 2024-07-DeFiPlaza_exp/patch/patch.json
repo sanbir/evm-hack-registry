@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round (1-R)^16 up in removeLiquidity so a withdrawal can never empty a reserve",
+  "summary": "removeLiquidity() rounds the two truncating `>> 192` steps of `F_ = (1-R)^16` up instead of down. `F_` can then never reach 0, so a single-sided withdrawal always leaves part of the output token in the pool and is never larger than the formula allows; `swap()` is never priced against an empty reserve.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://dex-website.pages.dev/blog/post-mortem-of-defiplaza-ethereum-exploit",
+    "note": "DeFiPlaza's post-mortem (Jazzer, 23 Aug 2024) names the cause: for an LPamount above 15/16 of the LP supply, F_ is rounded down to zero at line 322, the whole balance of the output token is withdrawn, and the contract is not built for a token with zero holdings. The response was operational (the Ethereum DEX was retired, no code fix was published). The code fix is ours: round F_ up at the two truncating steps (lines 320 and 322), which keeps the output an underestimate, as addLiquidity() already does for safety."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe68c1d72340aeefe5be76eda63ae2f4bc7514110",
+      "chainId": 1,
+      "contractName": "DeFiPlaza",
+      "files": [
+        "/Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol"
+      ]
+    }
+  ],
+  "test": "test/DeFiPlaza_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DFP: No deal",
+    "label": "Reverts with DFP: No deal: the ETH reserve is never emptied, so the 1-wei swap chain gets nothing"
+  },
+  "fix": {
+    "contract": "0xe68c1d72340aeefe5be76eda63ae2f4bc7514110",
+    "file": "/Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol",
+    "line": 322,
+    "title": "Fix: (1-R)^16 is rounded up, so it can never be 0",
+    "text": "The attacker burns 230,755 of 243,720 LP (R = 94.7%, above 15/16). The true (1-R)^16 is about 4e-21; in 0.64 fixed point the original code truncated it to 0 here and paid out the whole ETH balance. The patched line rounds up, so F_ is 1 and removeLiquidity() pays 34,263.78 ETH but leaves 1,858 wei in the pool: the ETH reserve is never empty."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: borrow the working capital",
+      "text": "run() takes the same Balancer flash loan (and, inside it, the Aave one) as in the vulnerable run. The patched DeFiPlaza treats every call the same until the withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "addMultiple still inflates every reserve ~18x",
+      "text": "addMultiple() takes ~18x of each of the 16 reserves and mints 230,755 LP on top of the existing 12,965 LP. Nothing in this step changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "Burn all 230,755 LP for ETH alone",
+      "text": "removeLiquidity(amount, ETH, 0) is the step that broke the pool: a single-sided withdrawal of 94.7% of the LP supply."
+    },
+    {
+      "contract": "0xe68c1d72340aeefe5be76eda63ae2f4bc7514110",
+      "file": "/Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol",
+      "line": 322,
+      "title": "Fix: (1-R)^16 rounds up to 1, not down to 0",
+      "text": "F_ = (1-R)^16 is now rounded up at both truncating steps. Here it ends at 1 (in units of 2^-64) instead of 0, so the payout is computed as slightly less than the whole balance."
+    },
+    {
+      "contract": "0xe68c1d72340aeefe5be76eda63ae2f4bc7514110",
+      "file": "/Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol",
+      "line": 323,
+      "title": "1,858 wei of ETH stay in the pool",
+      "text": "actualOutput is 34,263.78 ETH, 1,858 wei less than the pool holds. In the vulnerable run this was the entire balance and the ETH reserve fell to exactly 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "1 wei of ETH now buys 12,493 SPELL, not 23.3M",
+      "text": "With 1,858 wei as the input reserve, the x*y=k quote is about 1/1,859 of the SPELL reserve: 12,493.44 SPELL instead of the whole 23,295,148.97 SPELL. The SPELL reserve stays almost full."
+    },
+    {
+      "contract": "0xe68c1d72340aeefe5be76eda63ae2f4bc7514110",
+      "file": "/Users/jasper/Documents/GitHub/DEX/contracts/DeFiPlaza.sol",
+      "line": 141,
+      "occurrence": 10,
+      "title": "The next hop gets nothing: DFP: No deal",
+      "text": "swap(SPELL -> YFI, 1 wei) prices 1 wei against a full 23.28M SPELL reserve, so outputAmount is 0 and require(outputAmount > minOutputAmount) reverts. The whole transaction reverts; every reserve of the pool is unchanged."
+    }
+  ]
+}

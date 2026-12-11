@@ -77,6 +77,58 @@ The staker receives 200 ether. Half of that was the other gauge's allocation. Af
 
 Do not copy `getRewardRate` from the distributor over the rate stored when this gauge was notified. Pay `notifiedRate`.
 
+## Fix
+
+**Pay the gauge's notified rate instead of the distributor-wide rate.** In
+`_calculatePendingRewards` the assignment that copied the shared distributor's `getRewardRate`
+into `currentRate` now assigns `notifiedRate`, the rate this gauge was funded for. That is the
+only change: the storage layout, the interface and the rest of the reward formula are as before.
+
+```diff
+         if (rd.distributor != address(0) && rd.distributor != controller) {
+             try IGaugeRewardsDistributor(rd.distributor).getRewardRate(token) returns (uint256 rate) {
+                 if (rate > 0) {
+-                    currentRate = rate; // @> VULN: distributor-wide rate replaces this gauge's notified rate
++                    currentRate = notifiedRate; // FIX: the distributor-wide rate no longer replaces this gauge's notified rate
+                     // FIX: keep the rate stored when this gauge was notified
+                 }
+             } catch {}
+```
+
+**Why it stops the exploit.** The distributor still answers 200 ether per second, because it
+also funds a second gauge, but that answer no longer becomes this gauge's rate. One second of one
+full share pays 100 ether, the same as `fairPayout` and `claimFixed`. The run's check that it was
+paid 200 ether (`require(claimed == 200 ether, "claimed")`) reverts with `claimed`, the whole run
+is rolled back, the staker holds 0 RWD and the gauge keeps its 200 ether pot. Repeating the same
+stake and claim without the exploit's check pays 100 ether and leaves the other gauge's 100 ether
+in the pot.
+
+**Provenance.** Pashov Audit Group's recommendation for H-14: calculate the reward rate from the
+actual notified reward amount. In this model the notified amount is held as `notifiedRate`, so
+the patch assigns it at the line that took the distributor rate. No fix commit could be checked:
+the report the finding links is no longer in `pashov/audits` (the Regnum Aurum reports published
+there start at 2025-08-12 and do not cover `BaseGauge`), and the protocol's repository is not
+public.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol](patch/src/test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol);
+[test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol](test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66355-h-14-incorrect-reward-calculation-in-calculatependingreward_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_distributor_rate` (control, original code) | PASS: fair 100 ether, claimed 200 ether, gauge pot 0, `currentRate` overwritten to 200 ether |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claimed`; staker 0 RWD, pot 200 ether; the same claim outside the exploit pays 100 ether and leaves 100 ether |
+| `test_patched_claimPaysNotifiedRateProRata` (functionality) | PASS: 3:1 stakers paid 75 ether and 50 ether at 100 ether per second; `claim` equals `claimFixed`; a gauge with no distributor pays 600 ether for 6 seconds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the line that now keeps `notifiedRate`.
+
 ## How to reproduce
 
 ```bash

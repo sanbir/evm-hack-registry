@@ -391,6 +391,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Debit the sender on every pair transfer, not only when a fee is taken.** `_transfer` gets an
+`else` on the fee check: when the PancakeSwap pair is on either side of a transfer and no fee is
+charged (`takeFee` off or the sender fee-exempt), `_balance[from]` is now reduced by `amount`
+before the recipient is credited. This is remediation item 1 above and nothing more: the fee
+logic, the storage layout and the external interface are unchanged.
+
+```diff
+             if (takeFee && !exclusiveFromFee[from]) {
+                 fee = amount.mul(rate).div(1000);
+                 _balance[from] = _balance[from].sub(amount).sub(fee);
+                 _balance[destroyAddress] = _balance[destroyAddress].add(fee);
+                 emit Transfer(from, destroyAddress, fee);
++            } else {
++                _balance[from] = _balance[from].sub(amount);
+             }
+         } else {
+             _balance[from] = _balance[from].sub(amount);
+```
+
+**Why it stops the exploit.** At the fork block `takeFee` is `true` and the DFS/USDT pair is in
+`exclusiveFromFee`, so every transfer *from* the pair skipped the fee branch and with it the only
+sender debit. With the fix, `skim(pair)` debits the pair by the 97.23 DFS excess and credits it the
+same 97.23 DFS, so all 12 self-skims leave the excess at 97.23 DFS instead of doubling it to
+~398,000 DFS. The same branch now also debits the pair when it sells DFS (the 99.22 DFS buy takes
+the pair's DFS balance from 198.83 to 99.61). `skim(this)` hands the attacker back only its own
+97.23 DFS, and the final swap for 2,922.17 USDT against ~94 DFS of input fails the pair's
+constant-product check with `Diffusion: K`. That reverts the whole flash-swap: the pair keeps its
+1,462.55 USDT and the attacker ends with 0 USDT.
+
+**Provenance.** No DFS post-mortem, fix commit or patched redeploy was found; the incident's only
+public reference is the [CertiK alert](https://twitter.com/CertiKAlert/status/1608788290785665024)
+linked from the DeFiHackLabs entry ("Insufficient validation + flashloan"). The patch is the
+minimal code change that removes the root cause named above: the missing sender debit on the
+pair path when no fee is taken. (Two small corrections to the sections above, checked against
+[output.txt](output.txt) and [sources/DFS_2B806e/_meta.json](sources/DFS_2B806e/_meta.json):
+in the vulnerable run the 99.22 DFS buy does not debit the pair either, so its DFS balance stays
+at 198.83 rather than 99.61; and DFS was compiled with Solidity v0.8.17, not v0.8.0.)
+
+**Verified with Foundry.** The patched source ([patch/src/DFS.sol](patch/src/DFS.sol)) is compiled
+with the on-chain contract's exact compiler settings and etched over the live DFS token at the
+fork block ([patch/runtime/](patch/runtime/0x2b806e6d78d8111dd09c58943b9855910bade005.hex)).
+[test/DFS_patch.sol](test/DFS_patch.sol) runs the same attack against both versions (deployed
+with CREATE2, because the fork state already has code at the test contract's first CREATE
+address):
+
+```bash
+_shared/run_poc.sh 2022-12-DFS_exp --match-path test/DFS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimLoopDrainsPair` (control, original code) | PASS: attacker keeps 1,452.309 USDT; pair USDT 1,462.547 → 2.925 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Diffusion: K`; attacker 0 USDT; pair keeps 1,462.547 USDT and its DFS |
+| `test_patched_selfSkimIsNoop` (functionality) | PASS: a 6.3475 DFS donation excess is still 6.3475 DFS after 12 × `skim(pair)` |
+| `test_patched_buyAndSellStillWork` (functionality) | PASS: 100 USDT buys 12.695 DFS and the pair is debited exactly that; selling half returns 51.40 USDT; wallet transfers unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer`. "Go to the fix" jumps to the new debit as the first
+`skim(pair)` runs through it.
+
+---
+
 ## How to reproduce
 
 ```bash

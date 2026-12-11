@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep lastEthPrice in the shared omnichain data next to cumulativeValue",
+  "summary": "Every CDS chain now reads and writes one `lastEthPrice` stored in `Omni`, the same shared data that holds `cumulativeValue`. Once OP has booked the 3500 to 4000 move and stored 4000, Mode measures Dean's deposit from 4000, so the same move cannot be booked twice.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/533",
+    "note": "The report's mitigation is \"sync the lastEthPrice with the other chain\". Autonomint confirmed the issue and Sherlock lists the fix as Autonomint/Blockchain PR 15, but that repository is private, so the shipped code could not be inspected. The patch implements the recommendation in this model by moving the checkpoint into `Omni` (the model's omniChainData, which already carries the shared cumulativeValue); CdsChain keeps its own `lastEthPrice` slot as a mirror, so the storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol",
+      "patched": "patch/src/test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl.sol"
+    }
+  ],
+  "test": "test/45459-h-6-lack-of-lastethprice-sync-between-different-chains-sherl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mode repeated the 500 move",
+    "label": "Reverts with \"mode repeated the 500 move\": Mode's leg is 0, Alice would be paid 4000 USDA, not 6000, and the run's own check of the bug fails"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 206,
+    "title": "Fix: Mode measures the move from the shared 4000",
+    "text": "Dean's deposit on Mode reads `omni.lastEthPrice()`, which OP set to 4000 when Cathy deposited. The price difference is 0, so Mode adds nothing to the shared cumulative index instead of booking the 3500 to 4000 move a second time."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "Same attack: Cathy deposits on OP at 4000",
+      "text": "run() starts as before. Alice deposited on OP at 3500 and Bob's 1000 USDA is in the omnichain total; Cathy's deposit is the first one that sees a price change."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 130,
+      "title": "OP books the gain from 3500 to 4000",
+      "text": "OP measures the move from the shared checkpoint, 3500. 500 USD over the 2000 USDA omnichain total raises the cumulative index by 3e11, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 199,
+      "title": "The new price goes into the shared data",
+      "text": "updateLastEthPrice still sets OP's own lastEthPrice, and now also writes 4000 into Omni, the data both chains read."
+    },
+    {
+      "contract": "exploit",
+      "line": 280,
+      "title": "Dean deposits on Mode at 4000",
+      "text": "Mode was never told about Cathy's deposit directly. Without the fix it would still measure from 3500."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 206,
+      "title": "Fix: Mode reads the shared 4000",
+      "text": "calculateCumulativeValue gets omni.lastEthPrice(), which is 4000. The price difference is 0, so Mode's leg adds nothing to the cumulative index instead of 2e11."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 178,
+      "title": "Alice is paid her fair share",
+      "text": "Her deposit index was 0 and the index is 3e11, so the profit is 1000 x 3e11 / 1e11 = 3000 USDA and she would receive 4000 USDA, not 6000."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "The bug check fails and the run reverts",
+      "text": "run() requires the 2e11 second leg it got on the original code. The leg is 0, so it reverts with \"mode repeated the 500 move\" and nothing leaves the treasury."
+    }
+  ]
+}

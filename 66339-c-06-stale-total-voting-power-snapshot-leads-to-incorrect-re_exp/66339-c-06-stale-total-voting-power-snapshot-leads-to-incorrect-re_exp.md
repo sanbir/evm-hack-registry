@@ -81,6 +81,107 @@ A 100000000 unit reward is accounted as almost 200000000 of claims. Bob, who loc
 
 Divide by the current `totalVotingPower` inside `rewardPerToken`, or refresh `totalVotingPowerAtNotify` on every lock that happens during a live reward period. The fixed contract in the forge control uses the live supply.
 
+## Fix
+
+**Divide the reward index by the live voting power and checkpoint it on every lock.**
+`rewardPerToken()` takes the current `totalVotingPower` as its denominator instead of
+`rData.totalVotingPowerAtNotify`, and `lock()` first calls a new `_updateReward()` that accrues the
+index at the old supply and settles the locker's earnings into an appended `rewards` mapping.
+`notifyRewardAmount()` records each reward token in an appended `rewardTokens` list so the
+checkpoint can reach it. The snapshot field is still written but no longer read; the existing
+state variables and the external interface are unchanged.
+
+```diff
+     function lock(uint256 amount, uint256 duration) external {
++        _updateReward(msg.sender); // FIX: checkpoint the index before the voting power changes
+         require(stakeToken.transferFrom(msg.sender, address(this), amount), "lock");
+@@
+         RewardData storage r = rewardData[rewardToken];
++        if (r.periodFinish == 0) rewardTokens.push(rewardToken); // FIX: lock() checkpoints every reward token
+         r.rewardRate = amount * PRECISION / DURATION;
+@@
+-        uint256 totalVeSupply = rData.totalVotingPowerAtNotify;
++        uint256 totalVeSupply = totalVotingPower; // FIX: live voting power, not the notify-time snapshot
+@@
+-        // Use total supply from notification time
+-        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply; // @> VULN: denominator is the notify-time snapshot, not the voting power that actually accrued
+-        // FIX: divide by the current totalVotingPower so later lockers dilute the index
++        // Use the current total voting power; lock() checkpoints the index before it changes
++        uint256 rewardPerTokenDelta = (rewardDelta * PRECISION) / totalVeSupply;
+         return rData.rewardPerTokenStored + rewardPerTokenDelta;
+@@
+-        return (votingPower[user] * (rpt - userRewardPerTokenPaid[rewardToken][user])) / PRECISION;
++        return (votingPower[user] * (rpt - userRewardPerTokenPaid[rewardToken][user])) / PRECISION
++            + rewards[rewardToken][user]; // FIX: plus the accrual settled at the last checkpoint
+@@
+         userRewardPerTokenPaid[rewardToken][msg.sender] = rewardPerToken(rewardToken);
++        rewards[rewardToken][msg.sender] = 0; // FIX: the settled accrual is paid out now
+         require(ERC20Mini(rewardToken).transfer(msg.sender, amt), "transfer");
+@@
++    // FIX: appended state and checkpoint (Synthetix updateReward): accrue the index at the old
++    // supply and settle the user's earnings before lock() changes the voting power.
++    address[] public rewardTokens;
++    mapping(address => mapping(address => uint256)) public rewards;
++
++    function _updateReward(address user) internal {
++        for (uint256 i = 0; i < rewardTokens.length; i++) {
++            address token = rewardTokens[i];
++            RewardData storage r = rewardData[token];
++            uint256 rpt = rewardPerToken(token);
++            rewards[token][user] = earned(user, token);
++            userRewardPerTokenPaid[token][user] = rpt;
++            r.rewardPerTokenStored = rpt;
++            r.lastUpdateTime = _lastTimeRewardApplicable(r.periodFinish);
++        }
++    }
+```
+
+**Why it stops the exploit.** The over-accounting comes from dividing the full 7-day reward by
+Bob's 100 of voting power while Alice's later lock has raised the supply to 200. With the fix the
+99999999 accrued units are divided by 200, so Bob and Alice are each owed 49999900, together
+99999800 of the 100000000 notified. The run's check that the claims exceed the notified reward
+(`require(owed > NOTIFIED)`) reverts with `not over-accounted`: Bob takes no inflated share and
+all 100000000 units stay in `veRAACToken`. Called directly, both claims pay 49999900 and 200
+units of rounding dust remain. The checkpoint matters when time passes between a claim and a
+later lock: Bob alone for 5 days, a claim, then Alice's lock pays Bob 85714200 and Alice 14285700
+in total, with 100 units left.
+
+**Provenance.** Pashov Audit Group's recommendation for C-06 is to use the current total voting
+power in `rewardPerToken()` instead of the snapshot; as filed in AuditVault it adds "not sure
+about this fix, recheck". No protocol fix commit is public: the May 2025 report is no longer in
+`pashov/audits`, the Regnum Aurum contracts repository is private, and the later veRAAC reviews
+in `pashov/audits` (for example 2026-03-21) describe a redesigned per-distribution reward system
+that reads each user's and the total voting power at the distribution block, not a patch of this
+code. Taken alone, the recommendation re-prices time that has already elapsed at the new supply.
+Run against the recommendation-only contract, the 5-day-claim-then-lock sequence above pays Bob
+71428500 on day 5, then owes Alice 49999900 with only 28571500 left (her claim reverts) and
+makes Bob's next `earned()` underflow. The patch therefore adds the standard Synthetix-style
+checkpoint before the supply changes (the audited contract has an `updateReward()`, which the
+report's test calls). New state is appended after the existing variables. Like the original,
+the reduction's `notifyRewardAmount()` restarts the index on each notification; that is
+unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol](patch/src/test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol);
+[test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re_patch.sol](test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_snapshot_overpays_bob_and_bricks_alice` (control, original code) | PASS: Bob paid 99999900, Alice's claim reverts, 100 units left |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: each locker owed 49999900; `run()` reverts with `not over-accounted`; Bob and Alice hold 0, `veRAACToken` keeps 100000000 |
+| `test_patched_bothLockersClaimTheirShare` (functionality) | PASS: Bob and Alice each claim 49999900, 200 units of dust remain, a repeat claim reverts with `zero` |
+| `test_patched_claimThenLaterLockStaysSolvent` (functionality) | PASS: Bob claims 71428500 on day 5, Alice locks; at day 7 Bob has 85714200, Alice 14285700, 100 left |
+| `test_patched_loneLockerEarnsWholeReward` (functionality) | PASS: with no later lock a lone locker is paid 99999900, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `veRAACToken`. "Go to the fix" stops on the division that now uses the
+live voting power.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Raise COLLATERAL_THRESHOLD to 125% so the redeem curve has no cliff",
+  "summary": "`COLLATERAL_THRESHOLD` becomes 1_250_000. At 125% collateral, 80% of TVL is exactly the bond target price of 100, so the proportional branch and the target-price branch give the same value at the switch. TVL 1210 (121%) stays on the 20% leverage curve and pays 242 instead of 210.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-12-plaza-finance-judging/issues/895",
+    "note": "Sherlock issue 895 recommends using 125% instead of 120% for COLLATERAL_THRESHOLD. The sponsor confirmed the issue but labelled it Won't Fix; no fix commit is linked and the audited Pool.sol still has 1200000. The patch changes the constant only (no layout or interface change); getRedeemAmount's comparison on line 73 is unchanged apart from its comment."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49238-h-9-collateral-threshold-should-be-set-to-125-instead-of-120.sol",
+      "patched": "patch/src/test/49238-h-9-collateral-threshold-should-be-set-to-125-instead-of-120.sol"
+    }
+  ],
+  "test": "test/49238-h-9-collateral-threshold-should-be-set-to-125-instead-of-120_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): leverage is quoted 238 at TVL 1190 and 242 at TVL 1210, so there is no loss and loss = 238 - 242 cannot be computed"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 73,
+    "occurrence": 5,
+    "title": "Fix: 121% is still under the 125% threshold",
+    "text": "On the second quote the collateral level is 1_210_000. Compared against the new 1_250_000 threshold it is still below, so the proportional branch runs again instead of the residual branch. 125% is the level where 80% of TVL is exactly 100 per bond, so the two branches give the same value at the switch and there is no cliff to fall off."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same run: quote leverage at TVL 1190",
+      "text": "run() starts as before. Bond supply is 10, leverage supply is 10, and the full leverage supply is quoted at reserves 1190 (collateral level 119%)."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 73,
+      "title": "119% selects the proportional branch (unchanged)",
+      "text": "collateralLevel is 1_190_000, below the threshold, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 74,
+      "title": "Leverage is 20% of TVL: 238",
+      "text": "redeemRate = 1190 * 200_000 / 10. The return formula pays 238 of the 1190 reserve to leverage."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "TVL rises to 1210 and leverage is quoted again",
+      "text": "The reserve grew by 20. The collateral level is now 121%: above the old 120% threshold, below the new 125% one."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 73,
+      "occurrence": 5,
+      "title": "Fix: 121% is still under the 125% threshold",
+      "text": "1_210_000 <= 1_250_000, so the comparison is true. The vulnerable code took the residual branch here and paid leverage only tvl - 1000 = 210."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 74,
+      "occurrence": 10,
+      "title": "Leverage stays on the 20% curve: 242",
+      "text": "redeemRate = 1210 * 200_000 / 10 = 24_200_000, so the quote is 242. The 20 of new collateral adds 4 to the leverage claim instead of taking 28 away."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "occurrence": 2,
+      "title": "No loss: 238 - 242 underflows",
+      "text": "levAfter is 242. The run then computes loss = levBefore - levAfter = 238 - 242, which underflows, so run() reverts with Panic(0x11) and nothing is recorded. (via-IR attributes the subtraction to this line.)"
+    }
+  ]
+}

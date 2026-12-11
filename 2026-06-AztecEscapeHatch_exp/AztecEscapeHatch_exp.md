@@ -472,6 +472,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop accepting rollup-size-0 proofs from the unsound escape hatch circuit.** A rollup size of 0
+in the proof header is what makes the `TurboVerifier` check a proof against the standalone escape
+hatch circuit's key (`EscapeHatchVk`, key id 0). `validateMerkleRoots()` now rejects that size
+before the verifier is called. Nothing else changes: no storage, no interface, and `escapeHatch()`
+stays open to anyone in its block window for proofs from the regular rollup circuits (sizes 1, 2,
+4, 32, 64, 128).
+
+```diff
+         ) = decodeProof(proofData, numberOfAssets);
+ 
+-        // Escape hatch denominated by a rollup size of 0, which means inserting 2 new entries.
+-        nums[3] = nums[1] == 0 ? 1 : nums[1];
++        // Rollup size 0 selects the standalone escape hatch circuit (EscapeHatchVk), which is unsound. Reject it.
++        require(nums[1] != 0, 'Rollup Processor: ESCAPE_HATCH_CIRCUIT_DISABLED');
++        nums[3] = nums[1];
+ 
+         // Ensure we are inserting at the next subtree boundary.
+         uint256 toInsert = nums[3].mul(2);
+```
+
+**Why it stops the exploit.** All three attack proofs declare rollup size 0 (the second word of
+`proofData`), so the verifier checked them against `EscapeHatchVk`. Aztec Labs traced the theft to
+the circuit behind that key: it uses `old_data_root` twice, once as the root for note membership
+and once as the public input the contract compares with `dataRoot`, and never checks that the two
+agree. The attacker could prove ownership of notes in a fabricated tree while presenting the real
+on-chain root, so a proof with deposit 0 and withdrawal 1,158 ETH verified. With the patch the
+ETH-leg call reverts with `ESCAPE_HATCH_CIRCUIT_DISABLED` before the verifier runs. No roots are
+committed, `nextRollupId` stays 4487, and the rollup keeps its 1,158.7598 ETH.
+
+**Provenance.** From Aztec Labs' incident report
+([Aztec 2.0 Rollup Incident](https://aztec-labs.com/blog/aztec-2-incident.html)), which puts the
+root cause in the escape hatch circuit behind the verifier's escape-hatch key, not in the verifier
+itself. Aztec shipped no code fix: the contract is immutable and admin control was renounced in
+April 2024. The code change is ours and follows Aztec's own removal of that circuit in
+aztec-connect PR #402
+([commit 8c3953a](https://github.com/AztecProtocol/aztec-connect/commit/8c3953a4d79e3130508389ff4a55a5dfd2fb3c49)).
+That commit deleted `EscapeHatchVk` from `VerificationKeys` (key id 0 then fails with
+`UNKNOWN_KEY_ID`) and dropped the size-0 special case in `RollupProcessor`. It was never deployed to
+this V1 contract. `VerificationKeys` is a separately linked library that the Playground has no
+source for, so the patch enforces the same rule in `RollupProcessor` with an explicit `require`.
+Note that the root cause above (an unsound circuit key) is narrower than this write-up's
+"no on-chain value-conservation check" framing. The ETH paid out was pooled ETH that existed, and
+the fix does not add on-chain accounting.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/RollupProcessor.sol](patch/src/contracts/RollupProcessor.sol)) is compiled
+with the on-chain compiler settings, immutables carried over, and etched over the live
+`RollupProcessor` at the ETH-leg block
+([patch/runtime/](patch/runtime/0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba.hex)).
+[test/AztecEscapeHatch_patch.sol](test/AztecEscapeHatch_patch.sol) runs the same proof against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-AztecEscapeHatch_exp --match-path test/AztecEscapeHatch_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_escapeHatchDrainsEth` (control, original code) | PASS: attacker +1,158 ETH, rollup −1,158 ETH, `nextRollupId` 4487 → 4488 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ESCAPE_HATCH_CIRCUIT_DISABLED`; rollup stays at 1,158.7598 ETH, attacker +0, `nextRollupId` and `dataRoot` unchanged |
+| `test_patched_escapeHatchStillVerifiesRollupCircuitProofs` (functionality) | PASS: the same proof relabelled as rollup size 1 passes the header checks and reaches the verifier, which rejects it (`proof verification failed`) because it is not a valid 1-tx rollup proof |
+| `test_patched_escapeHatchWindowUnchanged` (functionality) | PASS: the hatch is closed at the start of each 4,800-block cycle and open again from block 4,560 of the cycle, as before |
+
+Only the ETH leg can run here: the local snapshot holds block 25,339,093, so the DAI and renBTC
+tests fail at `createSelectFork` with or without the patch.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `require` in
+`validateMerkleRoots()` where the size-0 proof is turned away.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil snapshot (`anvil_state.json` in this folder). The fork URL

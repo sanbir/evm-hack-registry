@@ -513,6 +513,99 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only let the pre-bridge swap call and approve whitelisted DEXs.** Every `SwapData` leg now
+passes through `_executeSwaps()`, which requires both `approveTo` and `callTo` to be on the
+diamond's DEX whitelist before `LibSwap.swap()` runs the leg; otherwise the whole call reverts
+with `Contract call not allowed!`. The whitelist is the `LibStorage` struct at slot 0 of the
+diamond (filled by the owner through `DexManagerFacet.addDex()`). Nothing else changes: the
+facet's namespaced storage, its external interface and `LibSwap` are untouched. This is the fix
+LI.FI shipped after the exploit ([`Swapper.sol`](https://github.com/code-423n4/2022-03-lifinance/blob/main/src/Facets/Swapper.sol)).
+
+```diff
++// The DEX allow list in the diamond's app storage (slot 0), managed by DexManagerFacet.addDex().
++struct LibStorage {
++    mapping(address => bool) dexWhitelist;
++    address[] dexs;
++}
++
+ contract CBridgeFacet is ILiFi {
+ ...
++    LibStorage internal ls;
++
+     ...
+             // Swap
+-            for (uint8 i; i < _swapData.length; i++) {
+-                LibSwap.swap(_lifiData.transactionId, _swapData[i]);
+-            }
++            _executeSwaps(_lifiData, _swapData);
+ 
+             uint256 _postSwapBalance = LibAsset.getOwnBalance(_cBridgeData.token) - _fromTokenBalance;
+     ... (the same change in the native-asset branch) ...
+     /* ========== Internal Functions ========== */
+ 
++    function _executeSwaps(LiFiData memory _lifiData, LibSwap.SwapData[] calldata _swapData) internal {
++        // Swap
++        for (uint8 i; i < _swapData.length; i++) {
++            require(
++                ls.dexWhitelist[_swapData[i].approveTo] == true && ls.dexWhitelist[_swapData[i].callTo] == true,
++                "Contract call not allowed!"
++            );
++
++            LibSwap.swap(_lifiData.transactionId, _swapData[i]);
++        }
++    }
++
+```
+
+**Why it stops the exploit.** Each of the drain legs sets `callTo` to an ERC20 token contract and
+`approveTo` to `address(0)`, and neither can be a whitelisted DEX, so the facet never makes the
+`transferFrom(victim, 0x8780…b177E, amount)` calls. The first leg that fails the check reverts the
+whole transaction, including the legitimate 0x swap and the cBridge send. In the fork state the
+whitelist is empty (the verified source of this release has no `DexManagerFacet` or `LibStorage`), so the patched attack already
+stops at leg 0. With the 0x Exchange Proxy whitelisted, as LI.FI configured it, leg 0 swaps
+50,000,000 USDT units for 49,863,998 USDC units and leg 1 reverts. Either way the receiver gets
+0 USDT, 0 USDC and 0 DAI, against 368,745.289642 USDT, 202,012.28458 USDC and 8,421.49 DAI on
+the original code.
+
+**Provenance.** LI.FI's post-mortem ([20th March — The Exploit](https://blog.li.fi/20th-march-the-exploit-e9e1c5c03eb9))
+says they implemented a whitelist so that only approved DEXs can be called, and upgraded the
+contract with it. The code is the LI.FI release audited in the Code4rena contest that began four
+days later: `CBridgeFacet` inherits `Swapper`, whose `_executeSwaps()` has exactly this check, with
+`LibStorage` and `DexManagerFacet` added to hold the whitelist. `Swapper.sol` and
+`LibStorage.sol` are not files of the verified facet source, so the patch inlines the same struct,
+state variable and function into `CBridgeFacet.sol`; the check and its revert string are verbatim.
+This is item 1 of the Remediation list above. Two corrections to the sections above: the facet
+`0x73a4…1fC8E` is verified on Etherscan (`CBridgeFacet`, solc 0.8.7), so its real code is the
+`LibSwap.swap()` loop shown in the diff rather than a reconstruction; and LI.FI's other response
+was to turn off infinite approvals by default in its app, not a permit/signature flow.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/Facets/CBridgeFacet.sol](patch/src/src/Facets/CBridgeFacet.sol)) is compiled with
+the on-chain facet's exact compiler settings (the original source reproduces the deployed
+bytecode) and etched over the facet at the fork block
+([patch/runtime/](patch/runtime/0x73a499e043b03fc047189ab1ba72eb595ff1fc8e.hex)).
+[test/LiFi_patch.sol](test/LiFi_patch.sol) reuses `testExploit()` from
+[test/LiFi_exp.sol](test/LiFi_exp.sol) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-03-LiFi_exp --match-path test/LiFi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovers` (control, original code) | PASS: receiver gets 368,745.289642 USDT, 202,012.28458 USDC, 8,421.49 DAI; the two sampled approvers lose 181,399.79973 USDT and 5,359.46 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Contract call not allowed!`; receiver gets 0 USDT / USDC / DAI, approvers keep their balances |
+| `test_patched_drainLegBlockedWithDexWhitelisted` (0x whitelisted) | PASS: leg 0 swaps through 0x, leg 1 (`callTo` = token) reverts; nothing drained |
+| `test_patched_swapAndBridgeViaWhitelistedDex` (honest user) | PASS: 200 USDT pulled from the user, swapped on 0x and 199.454735 USDC sent into cBridge; the diamond keeps nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed facet. "Go to the fix" stops on the whitelist check in
+`_executeSwaps()` that reverts the call.
+
+---
+
 ## How to reproduce
 
 ```bash

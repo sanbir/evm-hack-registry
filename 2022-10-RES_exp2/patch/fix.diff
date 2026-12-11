@@ -1,0 +1,13 @@
+--- a/BEP20TokenA.sol
++++ b/BEP20TokenA.sol
+@@ -686,8 +686,8 @@
+                 _pathAToB,
+                 address(this),
+                 block.timestamp);
+-            _burn(_swapV2Pair, burnNumber);
+-            IPancakePair(_swapV2Pair).sync();
++            // Fix: no _burn(_swapV2Pair, burnNumber) + sync() here. The pair paid USDT for the RES just sold;
++            // burning that RES back out of the pair and syncing would shrink one reserve with nothing in return.
+         }
+     }
+     

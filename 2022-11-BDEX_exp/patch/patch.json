@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict convertDustToEarned() to the strategist or operator",
+  "summary": "`convertDustToEarned()` now carries the contract's existing `onlyStrategist` modifier, so only the strategist or operator can make the strategy swap its dust. An outsider can no longer fire the strategy's slippage-free WBNB→BDEX swap in the middle of a sandwich they set up.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1588579143830343683",
+    "note": "No Bvaults post-mortem, fix commit or patched redeploy was found (the BeosinAlert alert and Coinspect's learn-evm-attacks entry describe the attack; web searches found no code fix). The patch is remediation item 1 of the write-up: gate the public trigger with the strategy's own onlyStrategist modifier (strategist or operator). earn()'s notPublic || isAuthorised check is not used because it only applies when the operator sets notPublic. A price-checked minimum output would need a price source the attacker cannot move (the contract's exchangeRate() reads the same spot pool), so it is left as further hardening. One modifier added; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb2b1dc3204ee8899d6575f419e72b53e370f6b20",
+      "chainId": 56,
+      "contractName": "BvaultsStrategy",
+      "files": [
+        "BvaultsStrategy.sol"
+      ]
+    }
+  ],
+  "test": "test/BDEX_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BvaultsStrategy: caller is not the strategist",
+    "label": "Reverts with \"caller is not the strategist\": the strategy keeps its 18.92 WBNB dust, no profit"
+  },
+  "fix": {
+    "contract": "0xb2b1dc3204ee8899d6575f419e72b53e370f6b20",
+    "file": "BvaultsStrategy.sol",
+    "line": 883,
+    "title": "Fix: only the strategist or operator may convert dust",
+    "text": "convertDustToEarned() now runs the onlyStrategist check first. The caller is the attacker's contract, neither the strategist nor the operator, so the call reverts before the strategy swaps any WBNB. The revert unwinds the attacker's whole transaction, including the pool skew."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: skew the pool",
+      "text": "run() wraps 34 BNB, sends the WBNB to the BDEX/WBNB pair and swaps out BDEX, exactly as in the vulnerable run. The pair is not patched; this step still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "The attacker calls convertDustToEarned()",
+      "text": "In the vulnerable run this public call made the strategy sell its ~18.92 WBNB of dust into the skewed pool with amountOutMin = 1."
+    },
+    {
+      "contract": "0xb2b1dc3204ee8899d6575f419e72b53e370f6b20",
+      "file": "BvaultsStrategy.sol",
+      "line": 1077,
+      "title": "convertDustToEarned() now has onlyStrategist",
+      "text": "The function signature carries the strategy's existing onlyStrategist modifier, the same one its other keeper functions could use. Its check runs before any of the function body."
+    },
+    {
+      "contract": "0xb2b1dc3204ee8899d6575f419e72b53e370f6b20",
+      "file": "BvaultsStrategy.sol",
+      "line": 883,
+      "title": "Fix: the caller is not the strategist",
+      "text": "require(strategist == msg.sender || operator == msg.sender) fails for the attacker's contract. The strategy never swaps its WBNB, and the revert unwinds the whole run(): the 34 WBNB skew is undone and the strategy keeps its 18.92 WBNB."
+    }
+  ]
+}

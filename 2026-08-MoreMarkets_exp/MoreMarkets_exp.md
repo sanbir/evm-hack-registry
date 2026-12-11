@@ -192,6 +192,82 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make `stakeBondsWithCode()` respect the bond-staking pause.** The referral entry point
+`stakeBondsWithCode()` in Ankr's `FlowStakingPool` gets the `bondStakingUnpaused` modifier that
+`stakeBonds()` already carries. Nothing else changes: no storage, no interface, no change to the
+certificate path, the bonded token, the More Markets pool or its oracle.
+
+```diff
+     function stakeBondsWithCode(bytes32 code)
+         external
+         payable
+         override
+         nonReentrant
++        bondStakingUnpaused
+     {
+         _stakeBonds(msg.sender, msg.value);
+         emit ReferralCode(code);
+     }
+```
+
+**Why it stops the exploit.** The trace shows where the helper's 13.31M ANKRFLOW of collateral
+comes from: 54 calls to `FlowStakingPool.stakeBondsWithCode()`, each followed by
+`aFLOWEVMb.unlockShares()`. `_stakeBonds()` converts the staked FLOW into shares with
+`aFLOWEVMb.bondsToShares()`, and the ratio feed returns **1e18** for the bonded token (which had
+zero supply before the attack) against **~0.8355e18** for ANKRFLOW. So 1 FLOW mints 1 ANKRFLOW,
+while ANKRFLOW's own `sharesToBonds()`, Ankr's unstake and the More Markets oracle all value
+that share at ~1.2 FLOW. The helper recycles that 20% through the UniV3 pool, then posts freshly
+minted ANKRFLOW in E-mode and borrows the whole WFLOW reserve. Ankr governance had already paused
+bond staking (`EarnConfig.isBondStakingPaused()` is `true` at the fork block, and `stakeBonds()`
+reverts), but `stakeBondsWithCode()`, documented as `stakeBonds()` with a referral code, skipped
+the check. With the modifier, the helper's first `stakeBondsWithCode()` call, inside the UniV3
+flash callback, reverts with `LiquidTokenStakingPool: bond staking is paused`. The whole
+transaction unwinds: the `mFlowWFLOW` reserve keeps its 15,488,124.145 WFLOW, the helper gains no
+FLOW, and no ANKRFLOW or aFLOWEVMb is minted.
+
+**Provenance.** Derived. No Ankr or More Markets post-mortem, fix commit or patched redeploy
+could be found (Blockaid's [alert](https://x.com/blockaid_/status/2094317778719142172) is the
+only public analysis linked here). The fix follows from the verified Blockscout sources and the
+trace. It differs from this write-up's Root cause and Remediation sections, which blame the
+ANKRFLOW oracle: the ~20% "premium" (3,290,659 vs 2,742,558) is ANKRFLOW's actual redemption
+value at Ankr's ratio (1 / 0.8355 ≈ 1.197 FLOW per share), and the bonded wrap is where the mint
+goes wrong: `stakeBondsWithCode()` mints shares at the bonded token's 1e18 ratio, and
+`unlockShares()` hands them out 1:1 as ANKRFLOW. Making `BearingToken.ratio()` read the
+certificate's ratio would also stop the cheap mint, but it would re-enable a bond product
+governance had switched off, on a ratio we cannot confirm Ankr intended; we treat it as
+hardening, not as the fix.
+
+**Verified with Foundry.** The patched source
+([patch/src/@ankr.com/contracts/earn/extension/ReferralLiquidTokenStakingPool.sol](patch/src/@ankr.com/contracts/earn/extension/ReferralLiquidTokenStakingPool.sol))
+is compiled by [patch/build-runtime.mjs](patch/build-runtime.mjs) with the verified settings
+(solc 0.8.16, optimizer 200 runs), after it checks that the unmodified sources reproduce the
+on-chain `FlowStakingPool` implementation; the result
+([patch/runtime/](patch/runtime/0x213a1525c30b86b9668a0c98fd177b3d3af1f5a6.hex)) is etched over
+the implementation `0x213A…F5A6` behind the `FlowStakingPool` proxy.
+[test/MoreMarkets_patch.sol](test/MoreMarkets_patch.sol) replays the live helper calldata against
+both versions:
+
+```bash
+node patch/build-runtime.mjs <crypto-training site checkout>
+_shared/run_poc.sh 2026-08-MoreMarkets_exp --match-path test/MoreMarkets_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsWflowReserve` (control, original code) | PASS: `mFlowWFLOW` reserve 15,488,124.145 → 0 WFLOW; helper +9,819,641.048 FLOW |
+| `test_vulnerable_pausedBondStakeMintsUnderpricedShares` (control, original code) | PASS: `stakeBonds()` reverts as paused, yet `stakeBondsWithCode()` turns 1,000 FLOW into 1,000 ANKRFLOW worth 1,199.85 FLOW |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the helper call reverts (at `stakeBondsWithCode`: bond staking is paused); reserve stays 15,488,124.145 WFLOW, helper FLOW, ANKRFLOW and aFLOWEVMb supply unchanged |
+| `test_patched_stakeBondsWithCodeHonorsPause` (functionality) | PASS: both bond entry points revert while bond staking is paused; the user keeps their FLOW |
+| `test_patched_stakeCertsWithCodeStillWorks` (functionality) | PASS: 1,000 FLOW via `stakeCertsWithCode()` mints 833.437 ANKRFLOW, worth exactly 1,000 FLOW |
+
+The EVM Playground above has no **Patched** mode for this page: its bundle carries no verified
+source for any Flow EVM contract, so the patched `FlowStakingPool` can only be checked with the
+Foundry test.
+
+---
+
 ## How to reproduce
 
 ```bash

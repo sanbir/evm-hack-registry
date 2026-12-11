@@ -413,6 +413,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price the Discover bonus at the stored price, not the pair's live balances.** `team()` and
+`ETHreceive()` no longer start by overwriting `_swapprice` with `getprice()`, the raw `balanceOf`
+ratio of the BUSD/Discover pair. Every Discover payout is then divided by the stored `_swapprice`,
+which only the existing `set_bl()` setter can change. The two statements become comments, so no
+other line moves; storage layout, the external interface and `getprice()` itself are unchanged.
+
+```diff
+         uint256 rate;
+         uint256[10] memory yjl;
+-        _swapprice=getprice();
++        // keep the owner-set _swapprice (set_bl); do not re-read the manipulable spot getprice()
+         for (int256 i = 0; i < 99; i++) {
+@@
+         bool B1 =  pledgeamount[msg.sender] > 0 ;
+         require(B1,"pledgeamount  is zero.");
+-        _swapprice=getprice();
++        // keep the owner-set _swapprice (set_bl); do not re-read the manipulable spot getprice()
+ 
+         uint256 bltt12=_bl1.sub(income[msg.sender]);
+```
+
+**Why it stops the exploit.** The attack flash-swaps 19,810.78 BUSD out of the pair that
+`getprice()` reads (`_lpaddr` = `0x92f961…`) and calls `pledgein` from inside the callback, while
+the pair holds only 0.777 BUSD against 12,147.77 Discover. On the original code `team()` reads that
+state as a price of 0.000064 BUSD per Discover, and the inviter's 4-BUSD bonus becomes 62,536.76
+Discover. On the patched code the pair is still drained during the callback, but `team()` never
+reads it: the divisor stays at the stored 1.6309 BUSD per Discover, so the same bonus is
+2.4527 Discover and the treasury keeps 603,641.55 of its 603,644.01 Discover. `ETHreceive()` pays
+the staker's Discover yield with the same divisor, so it no longer offers a second spot-priced
+drain.
+
+**Provenance.** Derived. DeFiHackLabs
+([entry](https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main/past/2022#20220606-discover---flashloan--price-oracle-manipulation))
+and the Beosin alert it links class the incident as flash loan plus price oracle manipulation;
+no post-mortem, fix commit or patched redeploy of `ETHpledge` was found, and its owner is
+`address(0)` at the fork block, so `set_bl()` can no longer move the stored price in this
+deployment. The fix removes the spot read from the payout math and keeps the contract's own
+stored-price variable. A Uniswap-V2 TWAP would keep a live price but needs new state and
+bootstrapping; reading `getReserves()` instead of `balanceOf()` would defeat this flash-swap read
+but not a swap sandwich inside one transaction. Two details in the sections above do not match the
+fork state: the inviter `0xAb21…` is at level 0 before the pledge and reaches level 1 with it, so
+the rate is `_team[1] = 2` (a 4-BUSD bonus), not level 8 / rate 25 (a 50-BUSD bonus); and
+`_lpaddr` is `0x92f961…`, the flash-swap pair itself, not `0x7EFaEf62…`. The implied price for the
+62,536.76 payout is therefore 6.4e13 (0.000064 BUSD per Discover), not 7.995e14.
+
+**Verified with Foundry.** The patched source ([patch/src/ETHpledge.sol](patch/src/ETHpledge.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`ETHpledge` at the fork block
+([patch/runtime/](patch/runtime/0xe732a7bd6706cbd6834b300d7c56a8d2096723a7.hex)).
+[test/Discover_patch.sol](test/Discover_patch.sol) runs the PoC's flash-swap attack (with the swap
+repaid) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-06-Discover_exp --match-path test/Discover_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsDiscoverTreasury` (control, original code) | PASS: spot price in the callback 0.000064 BUSD/Discover; inviter gains 62,536.76 Discover, the treasury loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: spot price still 0.000064 in the callback but unused; stored price 1.6309 kept; inviter gains 2.4527 Discover |
+| `test_patched_pledgeAndReceiveStillWork` (functionality) | PASS: an honest 2,000 BUSD pledge pays the inviter's team bonus at the stored price; after the lock `ETHreceive()` returns 1,660 BUSD principal and 294.32 Discover yield |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same pledge against the fixed code. "Go to the fix" jumps to the payout line in `team()`, which now
+divides by the stored price.
+
+---
+
 ## How to reproduce
 
 The PoC is a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that

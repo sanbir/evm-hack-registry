@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle worthless or expired options and unlock their collateral",
+  "summary": "`exerciseOrLiquidate` no longer returns 0 when `isPayoffAvailable` is false: from maturity on, a worthless or expired option is settled, `_unlockLiquidity` (the missing counterpart of `_lockLiquidity`) removes the caller's collateral from `lockedToken`, and the 1000 underlying go back to the writer instead of staying locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group C-01 recommends an unlock mechanism for options that expire worthless or are not exercised in the window. The report lists a fixes-review commit (a4430e7) in Hyperhyperfi/protocol, but that repository is not public and the report gives no fix detail for C-01, so the code is ours. The patch adds a per-writer lock record (a mapping appended after the last state variable), an _unlockLiquidity counterpart, and a settle branch in the existing exit; exercise of a profitable option is unchanged apart from clearing the exerciser's record."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol",
+      "patched": "patch/src/test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti.sol"
+    }
+  ],
+  "test": "test/57735-c-01-permanent-lock-due-to-missing-unlock-mechanism-for-opti_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw succeeded",
+    "label": "Reverts with withdraw succeeded: the worthless option is settled and its 1000 underlying come back, so nothing stays locked in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: the worthless option is settled, not left locked",
+    "text": "isPayoffAvailable(0) is still false, but the timestamp is at maturity, so exerciseOrLiquidate settles the option instead of returning 0. It takes the caller's recorded 1000, clears the record and calls _unlockLiquidity, which subtracts the 1000 from lockedToken. The tokens are then transferred back to the writer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same run: open a call with 1000 underlying",
+      "text": "run() starts as before. The depositor approves the pool and openCall pulls 1000 tokens in as call collateral."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "The lock now records whose collateral it is",
+      "text": "lockedToken grows by 1000 as before, and the new lockedTokenOf[depositor] grows by 1000 too, so the lock can later be released to the right writer."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Take the only exit with a zero payoff",
+      "text": "isPayoffAvailable(0) is still false: payoff 0 is not profitable. The run calls exerciseOrLiquidate(0) as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: the worthless option is settled",
+      "text": "From maturity on, a worthless or expired option is settled instead of returning 0: the caller's 1000 is taken from lockedTokenOf and _unlockLiquidity subtracts it from lockedToken, which is now 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The 1000 go back to the writer",
+      "text": "The pool transfers the 1000 underlying back, and exerciseOrLiquidate returns 1000 instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The pool holds 0",
+      "text": "The run reads the pool's balance: nothing is stuck, the depositor holds its 1000 again."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The run's checks revert: withdraw succeeded",
+      "text": "run() ends by requiring that the tokens stayed locked. released is 1000, so require(released == 0) reverts with withdraw succeeded and the whole run is rolled back; no tokens are locked in the pool."
+    }
+  ]
+}

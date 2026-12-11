@@ -1,0 +1,11 @@
+--- a/test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol
++++ b/test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol
+@@ -65,7 +65,7 @@
+         providerStake[provider] -= totalDeduct;
+ 
+         // FIX: (bool ok, ) = bidder.call{value: residualAmt}("");
+-        (bool ok, ) = bidder.call{value: amt}(""); // @> VULN: pays full `amt` to bidder instead of the decayed `residualAmt`
++        (bool ok, ) = bidder.call{value: residualAmt}(""); // FIX: pay the decayed `residualAmt` that was debited, not the full `amt`
+         require(ok, "send bidder");
+ 
+         emit Slashed(provider, bidder, amt, residualAmt);

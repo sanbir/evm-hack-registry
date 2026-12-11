@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Guard Withdraw() with nonReentrant and delete the stake before returning the NFT",
+  "summary": "`Withdraw()` now carries OpenZeppelin's `nonReentrant` (the contract inherits `ReentrancyGuardUpgradeable`, which it already imported) and calls `_removeStake()` before the NFT and the carry leave the contract. A re-entrant `Withdraw()` from the `onERC721Received` callback reverts, and the stake it would need no longer exists.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://polygonscan.com/address/0x05de44913d2a728a2c80729ecd406b82f14d4201#code",
+    "note": "After the attack the owner upgraded the proxy 0x757c2d1e…41a3c with upgradeToAndCall (tx 0x744c86ead106d3efc1fe22e4d6c37e6e0cbe614172e8a69588c6b14411b25a3a, Polygon block 54,839,801) to the verified SMOOFSStakingV2 at 0x05de4491…4201. V2's Withdraw() fixes this bug with three changes: the contract inherits ReentrancyGuardUpgradeable (v1 only imported it), Withdraw() is nonReentrant, and _removeStake() runs before the NFT and the carry are sent. The patch applies exactly those three changes to the verified v1 source. V2's other changes (a per-stake carry amount, a usersDeposits counter, SafeERC20, custom errors, events, an extra unbondingAt == 0 check) do not address this bug and are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6",
+      "chainId": 137,
+      "contractName": "SMOOFSStaking",
+      "files": [
+        "contracts/MOOVEStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/SMOOFSStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuardReentrantCall()",
+    "label": "Reverts with ReentrancyGuardReentrantCall(): no carry refund is paid twice, the staking contract keeps its MOOVE"
+  },
+  "fix": {
+    "contract": "0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6",
+    "file": "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol",
+    "line": 83,
+    "occurrence": 1,
+    "title": "Fix: the re-entrant Withdraw() is refused",
+    "text": "`Withdraw()` is now `nonReentrant`. The outer call still holds the lock while the NFT is being sent out, so when the `onERC721Received` callback calls `Withdraw()` again, `_nonReentrantBefore()` finds the status `ENTERED` and reverts with `ReentrancyGuardReentrantCall()` before any check or transfer runs. The revert unwinds the callback, the NFT transfer and the outer `Withdraw()`, so no carry refund is paid at all."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: one honest Stake",
+      "text": "attack() approves the NFT and the MOOVE carry and stakes tokenId 2062, exactly as in the vulnerable run. The staking contract pulls 500 MOOVE and the NFT."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Withdraw() takes the lock",
+      "text": "attack() calls Withdraw(2062, true). The new nonReentrant modifier marks the contract as entered; the owner check, the early-unstake tax (150 MOOVE) and the reward claim run as before."
+    },
+    {
+      "contract": "0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6",
+      "file": "contracts/MOOVEStaking.sol",
+      "line": 161,
+      "title": "Fix: the stake is deleted first",
+      "text": "_removeStake(_tokenId) now runs before anything leaves the contract: stakes[2062] is deleted and the stake lists are updated while no outside code can run."
+    },
+    {
+      "contract": "0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6",
+      "file": "contracts/MOOVEStaking.sol",
+      "line": 163,
+      "title": "The NFT still goes out through the callback",
+      "text": "safeTransferFrom() hands control to the attacker's onERC721Received, as before. This time the stake no longer exists and the lock is still held."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "The callback pushes the NFT back",
+      "text": "onERC721Received() sends the NFT back into the staking contract, the same move as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Withdraw() again from inside the callback",
+      "text": "The callback calls Withdraw(2062, true) a second time to start the recursion that used to pay the 500 MOOVE carry once per level."
+    },
+    {
+      "contract": "0x9d6cb01fb91f8c6616e822cf90a4b3d8eb0569c6",
+      "file": "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol",
+      "line": 83,
+      "title": "Fix: the guard reverts the re-entry",
+      "text": "_nonReentrantBefore() sees the lock held by the outer Withdraw() and reverts with ReentrancyGuardReentrantCall(). The revert unwinds the whole attack: no carry is refunded twice and the staking contract keeps its MOOVE."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the SAFE-management helpers of GebProxyActions delegatecall-only",
+  "summary": "The 13 helpers that act on `GebSafeManager` / `SAFEEngine` with the authority of `address(this)` (`quitSystem`, `transferCollateral`, `transferSAFEOwnership`, `openSAFE`, …) now require `address(this) != GebProxyActions`. Through a user's DSProxy they work as before; called directly on the shared library they revert, so the library can no longer act as the owner of the SAFEs registered to it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/exvulsec/status/2094819509031117198",
+    "note": "No Reflexer post-mortem, fix commit or redeploy was found (the system has been in Global Settlement since 2021; the exvulsec alert only names the cause; the latest reflexer-labs/geb-proxy-actions source still has an unguarded quitSystem). The fix is ours: a delegatecall-only guard on every helper that forwards an owner-gated manager/SAFEEngine call, including openSAFE, through which composite actions called directly registered SAFEs to the library. A redeploy would store `self = address(this)` in an immutable; an etched runtime cannot run a constructor, so the guard compares against the library's deployed address as a constant. No storage (the library has none) or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x84fe452d9fb495a335c74a225e6ad52c35eb8616",
+      "chainId": 1,
+      "contractName": "GebProxyActions",
+      "files": [
+        "GebProxyActions.sol"
+      ]
+    }
+  ],
+  "test": "test/ReflexerGEB_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GebProxyActions/delegatecall-only",
+    "label": "Reverts with GebProxyActions/delegatecall-only: SAFEs 3, 5, 8 and 18 keep their 6.7 ETH-A collateral and the exploit gains 0 ETH"
+  },
+  "fix": {
+    "contract": "0x84fe452d9fb495a335c74a225e6ad52c35eb8616",
+    "file": "GebProxyActions.sol",
+    "line": 923,
+    "title": "Fix: a direct call on the library reverts",
+    "text": "quitSystem now runs the onlyDelegateCall guard first. The exploit CALLs the library itself, so address(this) is the library's own address and the require fails with GebProxyActions/delegatecall-only before GebSafeManager.quitSystem is reached. Through a DSProxy, address(this) is the proxy and the guard passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: allow the manager to move collateral",
+      "text": "approveSAFEModification(manager) and allowHandler(library, 1), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "SAFE 3 is still owned by the library",
+      "text": "ownsSAFE[3] == GebProxyActions. The patch does not touch the manager's registry; it stops the library from acting on it."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "processSAFE still clears the debt",
+      "text": "GlobalSettlement.processSAFE(ETH-A, handler) is permissionless and runs as before, leaving free collateral in SAFE 3's handler."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "The direct CALL to quitSystem",
+      "text": "The exploit calls GebProxyActions.quitSystem(manager, 3, this) on the library itself, not through a proxy."
+    },
+    {
+      "contract": "0x84fe452d9fb495a335c74a225e6ad52c35eb8616",
+      "file": "GebProxyActions.sol",
+      "line": 923,
+      "title": "Fix: the guard reverts, nothing is migrated",
+      "text": "address(this) == GebProxyActions, so onlyDelegateCall reverts with GebProxyActions/delegatecall-only. The whole run() unwinds, including processSAFE; the four SAFEs keep their collateral and the exploit ends with 0 ETH."
+    }
+  ]
+}

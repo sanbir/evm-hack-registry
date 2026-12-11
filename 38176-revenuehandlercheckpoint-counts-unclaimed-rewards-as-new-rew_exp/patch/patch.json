@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record only the balance not yet accounted for as new epoch revenue",
+  "summary": "RevenueHandler now tracks `accountedBalance`, the revenue already recorded but not yet claimed. `checkpoint()` records `thisBalance - accountedBalance` instead of the whole balance, and `claim()` lowers `accountedBalance` by what it pays, so a late claimer's unclaimed share is never recorded a second time.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31263-sc-critical-revenuehandlercheckpoint-counts-unclaimed-rewar...",
+    "note": "The reporter's fix is 'record the balance as a reward instead of using all the balance directly' (no code). The public alchemix-v2-dao repo has no later fix (RevenueHandler.sol on main is still the reported f1007439 code), so the code here is ours: a running total of recorded-but-unclaimed revenue, raised at checkpoint and lowered at claim. A plain last-checkpoint balance, as the write-up's Remediation sketches, would under-record new revenue after any claim."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol",
+      "patched": "patch/src/test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol"
+    }
+  ],
+  "test": "test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: epoch 2 should double-count user2's unclaimed share",
+    "label": "Reverts: epoch 2 records the 100 BAL that arrived, not 150, so user1 cannot over-claim and user2's share stays covered"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "occurrence": 3,
+    "title": "Fix: epoch 2 records only the new 100 BAL",
+    "text": "The balance is 150 BAL, but 50 of it is user2's epoch-1 share, already recorded and still in accountedBalance. amountReceived = 150 - 50 = 100 BAL, so epochRevenues[2] is 100, not 150."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: epoch 1 is checkpointed",
+      "text": "run() starts as before: 100 BAL arrives and checkpoint() records it. accountedBalance goes from 0 to 100 BAL."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 109,
+      "title": "user1's claim is taken off the books",
+      "text": "user1 claims their 50 BAL; claim() lowers accountedBalance to 50 BAL. The 50 BAL left is user2's unclaimed epoch-1 share, and the handler now knows it is already recorded."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Epoch 2: another 100 BAL arrives",
+      "text": "The balance is now 150 BAL (user2's 50 + the new 100) when checkpoint() runs again, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "occurrence": 3,
+      "title": "Fix: only the 100 new BAL is new revenue",
+      "text": "amountReceived = 150 - 50 = 100 BAL. epochRevenues[2] is 100, so the total recorded is 200 BAL, the same as what really came in: user1 is owed 50 more and user2 100, both covered."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The double count never happens: run() reverts",
+      "text": "run() requires epochRevenues(2) == 150 BAL to go on to the over-claim. It is 100, so the check fails and the whole run reverts: user1 never takes the extra 25 BAL and user2's 100 BAL share stays in the contract."
+    }
+  ]
+}

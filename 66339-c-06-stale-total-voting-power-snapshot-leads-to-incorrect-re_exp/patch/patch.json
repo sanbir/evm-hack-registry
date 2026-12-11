@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the reward index by the live voting power and checkpoint it on every lock",
+  "summary": "`rewardPerToken()` now divides by the current `totalVotingPower` instead of `totalVotingPowerAtNotify`, and `lock()` first settles the index and the locker's accrual at the old supply (a Synthetix-style `updateReward`). Alice's lock after notification dilutes the index, so Bob and Alice are each owed 49999900 and the two claims fit in the 100000000 notified units.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.md",
+    "note": "Pashov Audit Group (Regnum Aurum review, 6 May 2025, C-06) recommends using the current total voting power in rewardPerToken() instead of the snapshot, flagged 'not sure about this fix, recheck'. No fix commit is public: the May 2025 report is no longer in pashov/audits and RegnumAurumAcquisitionCorp/contracts is private; the later veRAAC reviews (e.g. 2026-03-21) show a redesigned per-distribution snapshot system, not a C-06 patch. The recommendation alone re-prices already-elapsed time at the new supply (a claim before a later lock makes the next earned() underflow and over-commits the reward), so the patch also adds the standard checkpoint in lock(): an appended rewardTokens list, an appended per-user rewards mapping and _updateReward(). The snapshot field is still written but no longer read."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol",
+      "patched": "patch/src/test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re.sol"
+    }
+  ],
+  "test": "test/66339-c-06-stale-total-voting-power-snapshot-leads-to-incorrect-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not over-accounted",
+    "label": "Reverts with not over-accounted: each locker is owed 49999900, Bob gets no inflated share and the 100000000 units stay in veRAACToken"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "title": "Fix: the index divides by the live voting power",
+    "text": "totalVeSupply now holds totalVotingPower (line 87), which is 200 after Alice's lock, instead of the snapshot of 100 taken in notifyRewardAmount. The division spreads the 99999999 units accrued over 7 days across both locks, so each locker is owed 49999900."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Same run: Bob locks 100 voting power",
+      "text": "setupPositions() starts as before. Bob locks 100 tokens for a year and is the only voter, so total voting power is 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "100 USDT of rewards are notified",
+      "text": "notifyRewardAmount pulls 100000000 units into veRAACToken, starts a 7-day reward period and records USDT as a reward token for the lock checkpoint."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "The snapshot is still written (unchanged)",
+      "text": "totalVotingPowerAtNotify is set to 100 as before. The patched rewardPerToken no longer reads it."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Alice locks the same amount",
+      "text": "Alice's lock first checkpoints the index at the old supply. No time has passed since the notification, so nothing has accrued yet. Live voting power is now 200."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "Fix: the index divides by the live supply",
+      "text": "After 7 days, rewardPerToken divides the accrued reward by totalVotingPower, 200, not the snapshot. Bob and Alice are each owed 49999900, together 99999800 of the 100000000 notified."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "No over-accounting, the run reverts",
+      "text": "The run requires the two claims to exceed the notified reward. 99999800 does not, so require(owed > NOTIFIED) reverts with not over-accounted: Bob claims nothing extra and all 100000000 units stay in veRAACToken."
+    }
+  ]
+}

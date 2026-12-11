@@ -1,0 +1,27 @@
+--- a/test/45671-users-would-lose-rewards-if-a-huge-majority-bets-on-the-winn.sol
++++ b/test/45671-users-would-lose-rewards-if-a-huge-majority-bets-on-the-winn.sol
+@@ -43,6 +43,7 @@
+ 
+ contract Treasury {
+     uint256 public constant FEE_DENOMINATOR = 10_000;
++    uint256 public constant RATE_PRECISION_AMPLIFIER = 1e9; // FIX: precision of the reward rate (Xyro Treasury)
+     uint256 public fee = 100; // 1%
+     Token public token;
+     uint256 public totalDepositsUp;
+@@ -80,14 +81,13 @@
+         uint256 lostTeamFee = (lostTeamTotal * updownFee) / FEE_DENOMINATOR;
+         uint256 wonTeamFee = (wonTeamTotal * updownFee) / FEE_DENOMINATOR;
+         collectedFee += lostTeamFee + wonTeamFee;
+-        rate = ((lostTeamTotal - lostTeamFee) * FEE_DENOMINATOR) / (wonTeamTotal - wonTeamFee); // @> VULN: rounds to 0
+-        // FIX: scale the numerator by an extra 1e18 before dividing, and divide the payout by that same 1e18
++        rate = ((lostTeamTotal - lostTeamFee) * RATE_PRECISION_AMPLIFIER) / (wonTeamTotal - wonTeamFee); // FIX: rate in 1e9 units, not 1e4
+     }
+ 
+     function distributeWithoutFee(uint256 rate, address to, uint256 initialDeposit) public {
+         initialDeposit *= 10 ** token.decimals();
+         uint256 withdrawnFees = (initialDeposit * fee) / FEE_DENOMINATOR;
+-        uint256 wonAmount = (initialDeposit - withdrawnFees) + ((initialDeposit - withdrawnFees) * rate) / FEE_DENOMINATOR; // STORY6
++        uint256 wonAmount = (initialDeposit - withdrawnFees) + ((initialDeposit - withdrawnFees) * rate) / RATE_PRECISION_AMPLIFIER; // STORY6
+         lastPayout = wonAmount;
+         require(token.transfer(to, wonAmount), "pay");
+     }

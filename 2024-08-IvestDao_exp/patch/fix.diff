@@ -1,0 +1,10 @@
+--- a/iVESTDAO.sol
++++ b/iVESTDAO.sol
+@@ -1461,6 +1461,7 @@
+         //Transfers directly to the burn address will be considered a Burn donation
+         if (to == address(0)){
+             __MakeDonation(from,amount,3);
++            return;
+         }
+         
+ 

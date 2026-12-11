@@ -195,6 +195,88 @@ sequenceDiagram
     }
 ```
 
+## Fix
+
+**Restrict Well upgrades to the Well's owner.** `_authorizeUpgrade` gets the `onlyOwner`
+modifier, the fix Basin shipped
+([PR #138, commit 4eca74c](https://github.com/BeanstalkFarms/Basin/commit/4eca74c1e15e08e15b3d30a44f82368fb8df53f0)).
+The four checks on the new implementation are unchanged. The PoC's reduced `WellUpgradeable`
+has no `OwnableUpgradeable` base, so the patch adds a small `onlyOwner` with OpenZeppelin
+4.9.3's revert string. It adds no storage, and the external interface gains only an `owner()`
+view.
+
+```diff
+-    // @> VULN: missing `onlyOwner` (or any caller restriction at all). OpenZeppelin's
+-    // UUPSUpgradeable docs require `_authorizeUpgrade` to restrict WHO may upgrade;
+-    // every check below verifies WHAT is being upgraded (a legitimately-bored well),
+-    // never WHO is calling. Anyone can invoke upgradeTo/upgradeToAndCall.
+-    // FIX: add `onlyOwner` to the function signature below.
+-    function _authorizeUpgrade(address newImplmentation) internal view /* @> VULN: missing onlyOwner */ {
++    // FIX (Basin PR #138): `onlyOwner` restricts WHO may upgrade the Well, as OpenZeppelin's
++    // UUPSUpgradeable docs require. The checks below still verify WHAT is being upgraded to
++    // (a legitimately-bored well); a caller that is not the Well's owner now reverts before
++    // any of them run. `onlyOwner` and the owner record are declared at the end of this
++    // contract.
++    function _authorizeUpgrade(address newImplmentation) internal view onlyOwner {
+         // verify the function is called through a delegatecall.
+         require(address(this) != ___self, "Function must be called through delegatecall");
+@@
+     function proxiableUUID() external pure returns (bytes32) {
+         return _IMPLEMENTATION_SLOT;
+     }
++
++    // FIX (Basin PR #138): OwnableUpgradeable's `onlyOwner` (OpenZeppelin 4.9.3). The real
++    // Well records its owner in `init` (`__Ownable_init()`: the account that initializes the
++    // proxy). This reduction has no initializer, so the owner is the account that deployed
++    // the implementation, which is also the account that deployed the proxy.
++    address private immutable ___owner = msg.sender;
++
++    function owner() public view returns (address) {
++        return ___owner;
++    }
++
++    modifier onlyOwner() {
++        require(owner() == msg.sender, "Ownable: caller is not the owner");
++        _;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs an account with no role to get through
+`upgradeTo`. The proxy and the clone forward the call by `delegatecall`, so `_authorizeUpgrade`
+sees `msg.sender` = `RandomAttacker`. The Well's owner is the `Exploit` contract that deployed
+it, so `onlyOwner` reverts with `Ownable: caller is not the owner` before the implementation slot
+is written. `run()` reverts with it, and the proxy keeps running `well1Clone`. The owner can
+still upgrade to a well bored by the Aquifer, and the existing checks still reject anything else.
+
+**Provenance.** Basin added `onlyOwner` to `_authorizeUpgrade` in commit 4eca74c ("Add access
+control to `authorizeUpgrade`", PR #138, merged 2024-08-21). This is the same change the warden
+recommended, and the sponsor confirmed that "the modifier was mistakenly omitted". In the real
+contract the owner sits in the proxy's storage and is set by `init` (`__Ownable_init()`). The
+reduced contract has no initializer, so the patch records the owner at deployment instead. In
+this PoC that is the `Exploit` contract, which deployed both the implementation and the proxy.
+The attacker is a separate contract (`RandomAttacker`), so the owner check applies in this model
+exactly as it does on the real Well.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol](patch/src/test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol);
+[test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas_patch.sol](test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_anyone_can_upgrade_the_well_proxy` (control, original code) | PASS: the proxy's implementation changes from `well1Clone` to the third party's `well2Clone` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; the proxy still runs `well1Clone` |
+| `test_patched_ownerCanStillUpgrade` (functionality) | PASS: a non-owner is rejected; the owner cannot upgrade to an implementation the Aquifer did not bore; the owner upgrades to a bored well |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Well. "Go to the fix" stops on the `onlyOwner` check that rejects
+the third party's `upgradeTo`.
+
 ## How to reproduce
 
 ```bash

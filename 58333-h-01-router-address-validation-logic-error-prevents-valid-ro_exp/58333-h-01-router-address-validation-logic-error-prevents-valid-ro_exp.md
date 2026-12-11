@@ -86,6 +86,58 @@ flowchart TD
 
 Admin cannot repair a misconfigured or upgraded router. Clearing the router (the only successful `setRouter` path) bricks every subsequent pool launch and can permanently lock depositors' funds until a contract upgrade fixes the setter.
 
+## Fix
+
+**Reject the zero address in setRouter instead of requiring it.** The `require` in
+`setRouter` flips from `== address(0)` to `!= address(0)`; the doc comment above it is
+updated to match. Nothing else changes: same storage, same interface, same `"ZA"` message.
+This is the fix Blackhole shipped: its deployed `GenesisPoolManager`
+([BlackHoleDEX/Contracts](https://github.com/BlackHoleDEX/Contracts/blob/0aa8e51483c147e03bfa0cbf62c2cfed2ac85083/contracts/GenesisPoolManager.sol#L424-L427))
+has `require(_router != address(0), "ZA")`.
+
+```diff
+-    /// @notice Intended: set a non-zero router. Actual: only address(0) is accepted.
++    /// @notice Sets a new non-zero router; address(0) is rejected.
+     function setRouter(address _router) external onlyOwner {
+-        require(_router == address(0), "ZA"); // @> VULN: inverted zero-address check — only address(0) accepted; valid routers always revert "ZA"
++        require(_router != address(0), "ZA"); // FIX: reject the zero address instead of requiring it
+         // FIX: require(_router != address(0), "ZA");
+         router = _router;
+     }
+```
+
+**Why it stops the exploit.** The harm needs two things from the setter: a valid router must be
+refused, and `address(0)` must be accepted so that `launchPool` passes a zero router to
+`GenesisPool.launch`. With the fix both are reversed. In the same run, `setRouter(newValidRouter)`
+succeeds, so the PoC's check that a valid router is rejected fails and `run()` reverts with
+`valid router should have been rejected`. The router is never cleared, no launch is bricked, and
+the 1 ETH sent to the pool is rolled back. A later `setRouter(address(0))` would revert with `"ZA"`.
+
+**Provenance.** Code4rena's recommended mitigation is the same one-character change. Blackhole
+fixed it in commit `9ee840a` of its SmartContracts repo, listed for this issue in the
+[mitigation review](https://github.com/code-423n4/2025-06-blackhole-mitigation) (status:
+mitigation confirmed). That repo is not public; the public deployment repo linked above contains
+the fixed line. The patch applies it to the PoC's reduced `GenesisPoolManager`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol](patch/src/test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.sol);
+[test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro_patch.sol](test/58333-h-01-router-address-validation-logic-error-prevents-valid-ro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_validRouterRejected_zeroRouterBricksLaunch` (control, original code) | PASS: valid router rejected, router cleared to `address(0)`, launch bricked, 1 ETH locked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `valid router should have been rejected`; router still the initial one, pool holds 0 ETH, nothing bricked |
+| `test_patched_ownerCanSetValidRouterAndLaunch` (functionality) | PASS: owner sets a new router, `setRouter(address(0))` reverts `ZA`, non-owner refused; a 1 ETH pool launches through the new router and releases its liquidity |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the corrected check, which the new
+router now passes.
+
 ## Sources
 
 - [AuditVault finding #58333](https://github.com/Auditware/AuditVault/blob/main/findings/58333-h-01-router-address-validation-logic-error-prevents-valid-ro.md)

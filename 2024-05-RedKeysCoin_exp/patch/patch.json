@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Commit the bet now, roll it in a later block from the bet block's hash",
+  "summary": "`playGame()` no longer rolls and pays in the same call: it takes the stake and records the bet with its block number. The new `settleGame(id)` rolls in a later block from `blockhash(betBlock)` and the bet id, a value nobody can read while the bet executes, so a calling contract can no longer compute the result before it picks `choice`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/1794975336192438494",
+    "note": "No post-mortem, fix commit or patched redeploy of RedKeysGame was found: the DeFiHackLabs entry (20240527 RedKeysCoin - Weak RNG) links only SlowMist's alert, which names the predictable random number as the cause. The fix is the write-up's Remediation items 3 and 4 in their smallest form: a commit-reveal against the hash of the bet's block (Chainlink VRF would need a coordinator, a subscription and constructor wiring that an etched runtime cannot carry). Bets not settled within 256 blocks (blockhash returns zero) count as lost; refunding them would give the player a free option to skip a losing settlement. Storage layout is unchanged (one mapping appended after `ratios`); the only interface change is the added `settleGame(uint256)` and the public `betBlocks` getter. Residual risk: the validator that builds the bet's block can still bias its hash."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x71e3056aa4985de9f5441f079e6c74454a3c95f0",
+      "chainId": 56,
+      "contractName": "RedKeysGame",
+      "files": [
+        "RedKeysGame.sol"
+      ]
+    }
+  ],
+  "test": "test/RedKeysCoin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with ERC20: transfer amount exceeds balance: the first bet pays nothing, so the 100,000 REDKEYS bankroll cannot fund the second, and the house keeps its funds"
+  },
+  "fix": {
+    "contract": "0x71e3056aa4985de9f5441f079e6c74454a3c95f0",
+    "file": "RedKeysGame.sol",
+    "line": 184,
+    "title": "Fix: the bet is only recorded",
+    "text": "playGame() stores block.number in betBlocks[counter] and returns. There is no roll and no payout in this transaction any more, so the predicted `choice` buys nothing here: the result is drawn later by settleGame() from blockhash(betBlock), a value that does not exist yet while the bet runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: approve the game",
+      "text": "run() approves RedKeysGame for unlimited REDKEYS, exactly as in the vulnerable run. It holds a 100,000 REDKEYS (1e9 raw) bankroll."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Predict the old formula",
+      "text": "The exploit still recomputes the old seed from counter + 1, block fields and its own address. The patched game no longer uses that formula, so the prediction means nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Bet 1e9 on the prediction",
+      "text": "playGame(choice, 2, 1e9) stakes the whole bankroll, as before."
+    },
+    {
+      "contract": "0x71e3056aa4985de9f5441f079e6c74454a3c95f0",
+      "file": "RedKeysGame.sol",
+      "line": 184,
+      "title": "Fix: commit only, no payout",
+      "text": "The game pulls the 1e9 stake and records the bet with its block number. No result is drawn and no 3e9 payout is sent: the bet can only be settled from the next block, from that block's hash."
+    },
+    {
+      "contract": "exploit",
+      "line": 49,
+      "occurrence": 7,
+      "title": "The second bet has nothing to stake",
+      "text": "The loop goes on to bet 1e9 again, but the first bet returned nothing, so the exploit's REDKEYS balance is 0."
+    },
+    {
+      "contract": "0x71e3056aa4985de9f5441f079e6c74454a3c95f0",
+      "file": "RedKeysGame.sol",
+      "line": 177,
+      "occurrence": 4,
+      "title": "transferFrom reverts",
+      "text": "REDKEYS.transferFrom reverts with \"ERC20: transfer amount exceeds balance\" and the whole attack unwinds. The house keeps its bankroll; even a funded attacker would only get fair 50/50 bets settled in later blocks."
+    }
+  ]
+}

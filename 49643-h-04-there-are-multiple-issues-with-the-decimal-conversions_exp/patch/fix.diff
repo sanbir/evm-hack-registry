@@ -1,0 +1,11 @@
+--- a/test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol
++++ b/test/49643-h-04-there-are-multiple-issues-with-the-decimal-conversions.sol
+@@ -51,7 +51,7 @@
+     }
+ 
+     function _undeploy(uint256 amount) internal returns (uint256) {
+-        // @> VULN: withdrawAmount is 18-decimal and _undeploy spends it as raw USDC (6 decimals)
++        amount = amount / 10 ** (18 - usdc.decimals()); // FIX: 18-decimal withdrawAmount -> raw USDC units
+         require(usdc.transfer(msg.sender, amount), "pull");
+         return amount;
+     }

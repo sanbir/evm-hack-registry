@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Put every Pool entry point behind one shared reentrancy guard",
+  "summary": "Every user entry point of the Omni `Pool` (supply, withdraw, borrow, repay, collateral toggles, both liquidations, `flashClaim`, `mintToTreasury`) gets a single `nonReentrant` lock kept in its own storage slot. The `onERC721Received` hook fired by `withdrawERC721` can then no longer re-enter `liquidationERC721`, `supplyERC721` or `borrow` while the withdrawal is half done.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/parallel-finance/paraspace-core/commit/003de864bf36010729cf1ee887ba4047b74f8d88",
+    "note": "Omni was Parallel Finance's NFT money market; its codebase continued as paraspace-core (same Pool/SupplyLogic/LiquidationLogic layout). The initial paraspace-core commit (1e43ee4, 2022-08-18) has Omni's unguarded Pool; commit 777a606 (2022-08-23) added a shared OpenZeppelin ReentrancyGuard (`nonReentrant`) to supply/withdraw/borrow/repay and commit 003de86 ('fix: add missing re-entrancy guard') extended it to the collateral toggles, both liquidations, flashClaim and mintToTreasury. The Immunefi post-mortem (https://immunefi.com/blog/bug-fix-reviews/hack-analysis-omni-protocol-july-2022/) names the cause: two Pool functions without reentrancy locks that ran the NFT transfer before clearing the collateral flag. The patch applies that guard set to the verified Omni Pool. Deviation: ParaSpace's first guard kept `_status` in a new inherited state variable (slot 0, a layout shift); here the status sits in a fixed hashed slot, as ParaSpace's later ParaReentrancyGuard does, so the deployed proxy's storage layout is untouched. The two stable-rate functions (removed in ParaSpace) are guarded too."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x50c7a557d408a5f5a7fdbe1091831728ae7eba45",
+      "chainId": 1,
+      "contractName": "Pool",
+      "files": [
+        "contracts/protocol/pool/Pool.sol"
+      ]
+    }
+  ],
+  "test": "test/Omni_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with ReentrancyGuard: reentrant call: no self-liquidation, no second borrow, the pool keeps its WETH"
+  },
+  "fix": {
+    "contract": "0x50c7a557d408a5f5a7fdbe1091831728ae7eba45",
+    "file": "contracts/protocol/pool/Pool.sol",
+    "line": 752,
+    "occurrence": 7,
+    "title": "Fix: liquidationERC721 cannot re-enter a running withdrawERC721",
+    "text": "withdrawERC721 took the Pool's shared lock on entry and still holds it while NToken.burn safeTransferFroms the NFTs out. When the attacker's onERC721Received calls liquidationERC721 from inside that transfer, the lock check finds the Pool already entered and reverts with `ReentrancyGuard: reentrant call`. The revert unwinds the withdrawal, the borrow and both flash loans: no self-liquidation, no re-pledge of the 20 Doodles, no 81-WETH borrow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Same attack: flash-loan 1,000 WETH",
+      "text": "run() starts exactly as in the vulnerable run: a Balancer flash loan of 1,000 WETH, then a nested NFTX flash loan of 20 DOODLE."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Redeem the 20 Doodles",
+      "text": "The flash-borrowed DOODLE is redeemed for 20 specific Doodles NFTs, the collateral the attacker plans to use twice."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Honest-looking calls still work",
+      "text": "The NFTs go to Lib, which supplies 3 Doodles (40.5 ETH of collateral), borrows 12.15 WETH and then withdraws 2 of them. Each of these patched Pool calls takes the lock on entry and releases it on return, so a normal sequence of calls is unaffected."
+    },
+    {
+      "contract": "0x50c7a557d408a5f5a7fdbe1091831728ae7eba45",
+      "file": "contracts/protocol/pool/Pool.sol",
+      "line": 205,
+      "title": "withdrawERC721 holds the lock",
+      "text": "The withdrawal enters the Pool and takes the lock. It is still held while NToken.burn safeTransferFroms Doodles 720 and 5251 to the attacker, which fires onERC721Received."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The callback tries to self-liquidate",
+      "text": "On the second NFT (nonce == 21) the callback calls liquidationERC721 on its own position, the same re-entrant call that worked against the original Pool."
+    },
+    {
+      "contract": "0x50c7a557d408a5f5a7fdbe1091831728ae7eba45",
+      "file": "contracts/protocol/pool/Pool.sol",
+      "line": 752,
+      "occurrence": 7,
+      "title": "Fix: the re-entrant call reverts",
+      "text": "liquidationERC721 runs the same lock check, sees the Pool already entered by withdrawERC721, and reverts with `ReentrancyGuard: reentrant call`. The whole transaction unwinds: the attacker ends with 0 ETH and oWETH keeps all 1,839.26 WETH."
+    }
+  ]
+}

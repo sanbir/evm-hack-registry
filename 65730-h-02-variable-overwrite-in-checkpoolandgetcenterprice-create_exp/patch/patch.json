@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Take the instant price from the spot, not from the TWAP-overwritten center",
+  "summary": "`check` now derives `instant` from `spot` instead of from `center`, which the TWAP has already overwritten. The deviation becomes `|spot - twap|`, so spot 100 against TWAP 200 reports 100 and is not accepted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/valory-xyz/autonolas-tokenomics/commit/c8ca1d80a459bea23a66efca7555b1922dd4523d",
+    "note": "Olas fixed C4R 2026-01 #17/#18 in commit c8ca1d8: checkPoolAndGetCenterPrice decodes the TWAP into a separate twapSqrtPriceX96, computes instantPrice from the preserved slot0 value, and sets the return value to the TWAP only after the deviation check. The audit recommendation (cache the spot before the overwrite, compute instantPrice from it) is the same idea. In this model the spot is already kept in the `spot` parameter, so the one-line equivalent is `instant = spot`; `center` still ends at the TWAP, as the return value does in the shipped fix. The finding's second root cause (early returns that skip the TWAP check for stale or new pools) has no counterpart in this PoC and is not modelled."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol",
+      "patched": "patch/src/test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create.sol"
+    }
+  ],
+  "test": "test/65730-h-02-variable-overwrite-in-checkpoolandgetcenterprice-create_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "deviation is 0",
+    "label": "Reverts with deviation is 0: the check reports the real gap of 100, so no MISSED-GAP is marked to the probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 26,
+    "title": "Fix: the instant price is the spot",
+    "text": "Line 25 now takes instant from spot, not from center, which line 23 has already overwritten with the TWAP. The optimizer folds those stack-only lines into this store, so this is the first step where the fix shows: instantStored is 100 ether (the spot), not 200 ether (the TWAP)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same run: spot 100 against TWAP 200",
+      "text": "run() deploys the checker and calls check(100 ether, 200 ether), exactly as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 26,
+      "title": "Fix: the instant price is the spot",
+      "text": "instant = spot = 100 ether. center is still overwritten with the TWAP on line 23 (unchanged), but it no longer feeds the instant side."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "title": "The TWAP is 200",
+      "text": "twapStored is 200 ether. The two sides of the comparison now differ."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 28,
+      "title": "The deviation is the real gap",
+      "text": "|100 - 200| = 100 ether, not 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 30,
+      "title": "The gap is not accepted",
+      "text": "100 ether is above the limit of 10, so accepted is false."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "The zero deviation never appears",
+      "text": "The run requires the check to return 0. It got 100 ether, so require(gap == 0) reverts with deviation is 0 and the whole run is rolled back: the probe holds 0 MISSED-GAP."
+    }
+  ]
+}

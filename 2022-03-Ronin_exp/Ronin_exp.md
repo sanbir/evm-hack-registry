@@ -107,6 +107,73 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Require signatures from at least 8 of the 9 validators before a withdrawal is honoured.**
+`MainchainValidator.checkThreshold()` keeps its stored `num`/`denom` check and adds a floor in
+code: the signer count must also reach 8/9 of `validatorCount`. The two floor values are internal
+constants, so the storage layout, the constructor and the external interface do not change, and the
+gateway (`MainchainGatewayManager`) is not touched.
+
+```diff
+     view
+     returns (bool)
+   {
+-    return _voteCount.mul(denom) >= num.mul(validatorCount);
++    return _voteCount.mul(denom) >= num.mul(validatorCount)
++      && _voteCount.mul(MIN_QUORUM_DENOMINATOR) >= MIN_QUORUM_NUMERATOR.mul(validatorCount);
+   }
+ 
++  // Quorum floor: at least 8 of every 9 validators must sign, whatever num/denom are set to.
++  uint256 constant MIN_QUORUM_NUMERATOR = 8;
++  uint256 constant MIN_QUORUM_DENOMINATOR = 9;
++
+```
+
+**Why it stops the exploit.** The attacker replays the same two `withdrawERC20For` requests with
+the same 5 signatures from the compromised keys. `verifySignatures` still recovers 5 registered
+validators, and the stored ratio still passes (5 × 9 ≥ 5 × 9), but the floor needs
+`_voteCount × 9 ≥ 8 × validatorCount`: 45 < 72, so `checkThreshold(5)` returns false and
+`require(verifySignatures(_hash, _signatures))` reverts with empty data, for the WETH request and
+again for the USDC request. The bridge keeps its 173,612.98 WETH and 25,506,430.20 USDC; the
+attacker gains 0 ETH and 0 USDC instead of 173,600 ETH and 25.5M USDC.
+
+**Provenance.** Ronin's
+[community alert](https://roninchain.com/blog/posts/community-alert-ronin-validators-6513cc78a5edc1001b03c366)
+says the attacker held 5 of the 9 validator keys, that 5-of-9 had been chosen because some nodes
+were stuck syncing, and that the team "increased the validator threshold from 5 to 8", with eight
+out of nine as the threshold going forward. That response was a parameter change on the validator
+contract plus replacing the compromised validators; the bridge got no code fix until the later V2
+gateway with daily withdrawal limits. This patch is ours: the code form of that threshold change, a
+fixed 8-of-9 floor that the stored quorum can no longer go below. It raises the number of keys an
+attacker must steal from 5 to 8; it does not make key theft harmless. Key custody, more independent
+validators and withdrawal caps or timelocks (remediation items 2–4 above) remain the defence against
+an attacker who holds 8 keys.
+
+**Verified with Foundry.** The patched source
+([patch/src/MainchainValidator.sol](patch/src/MainchainValidator.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.5.17, optimizer 200 runs) and etched over the
+live `MainchainValidator` at the fork block
+([patch/runtime/](patch/runtime/0x42b19dca30fd612b1757682c074497847f2b57e0.hex)).
+[test/Ronin_patch.sol](test/Ronin_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-03-Ronin_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedWithdrawalsDrainBridge` (control, original code) | PASS: stored quorum 5/9 with 9 validators; attacker gains 173,600 ETH and 25,500,000 USDC, the bridge loses 173,600 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: both requests revert; attacker gains 0 ETH and 0 USDC, the bridge keeps 173,612.98 WETH and 25,506,430.20 USDC |
+| `test_patched_quorumFloorIsEightOfNine` (floor) | PASS: with 9 validators, `checkThreshold` refuses 5 and 7 signatures and accepts 8 and 9; stored `num`/`denom` unchanged |
+| `test_patched_honestWithdrawalWithEightSignatures` (bridge still works) | PASS: after the 5 compromised signers are swapped for 9 new keys, 7 signatures are refused, 8 signatures pay out 1,000 USDC and 10 ETH to a user, and a reused withdrawal ID is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed validator contract. "Go to the fix" jumps to the floor check in
+`checkThreshold`, where 5 signatures fall short of 8-of-9 and the withdrawal reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

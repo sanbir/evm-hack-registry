@@ -82,6 +82,63 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Deploy the token with CREATE2 and a salt only the owner supplies.** `DaosLive.finalize` now takes a
+`bytes32 salt`, may only be called by the owner (the deployer in this reduction), and deploys the token
+with `new DaosToken{salt: salt}()`, as the [Shieldify report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md)
+recommends for H-03. The `token` storage slot is unchanged; the owner is an immutable, not storage.
+
+```diff
+-contract DaosLive { address public token; function finalize() external returns(address){ token=address(uint160(uint256(keccak256(abi.encodePacked(msg.sender,uint256(1)))))); return token; } }
++contract DaosLive { address public token; address public immutable owner = msg.sender; function finalize(bytes32 salt) external returns(address){ require(msg.sender==owner,"not owner"); token=address(new DaosToken{salt: salt}()); return token; } } // FIX: CREATE2 with the owner's salt
+```
+
+The patched copy of the PoC's `Exploit` still sends the same no-salt `finalize()` calldata. It goes
+through a one-function interface, because the patched contract no longer declares that function:
+
+```diff
+-        address deployed=live.finalize(); harmed=seeded&&deployed==predicted; emit Proof(harmed); require(harmed,"address unpredictable"); }
++        address deployed=IDaosLiveV1(address(live)).finalize(); harmed=seeded&&deployed==predicted; emit Proof(harmed); require(harmed,"address unpredictable"); }
+```
+
+**Why it stops the exploit.** The attack needs the token address before finalization, so the attacker
+can create and seed a pool for it. With the fix the address is the CREATE2 address of DaosLive, the
+owner's salt and the token's init code. Without the salt it cannot be computed, and only the owner can
+pick the salt. In the replayed attack the no-salt `finalize()` matches no function and there is no
+fallback, so the call reverts with empty data and `run()` reverts with it: no token is produced at the
+precomputed address (`0xB2Db8153bEFb9d8380Df70c26c8A16dc2C227F21` in the vulnerable run) and `harmed`
+stays `false`.
+
+**Provenance.** The report's recommendation is CREATE2 with a salt the DaosLive owner controls; the
+team response is "Fixed" and the report names a fixes-review commit (`f65c39d`) in the private
+`ED3N-Ventures/daoslive-sc` repository, so the shipped code could not be checked. The patch implements
+the recommendation. The reduction's `finalize()` has no access control, so the patch adds an owner
+check: a salt that any caller can choose would be as predictable as the CREATE nonce. The owner should
+pick a salt that is not public before the finalization transaction. If that transaction goes through
+the public mempool, the salt is visible there and a front-runner can still create the pool in the same
+block, so a private submission is still advisable.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57870-h-03-predictable-token-deployment-address-enables-liquidity.sol](patch/src/test/57870-h-03-predictable-token-deployment-address-enables-liquidity.sol);
+[test/57870-h-03-predictable-token-deployment-address-enables-liquidity_patch.sol](test/57870-h-03-predictable-token-deployment-address-enables-liquidity_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `finalize()` returns the precomputed address `0xB2Db…7F21`, `Proof(frontRun: true)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data on the no-salt `finalize()` call; `harmed` and `seeded` stay `false` |
+| `test_patched_ownerFinalizeDeploysTokenAtSaltedAddress` | PASS: the owner's `finalize(salt)` deploys the token at the CREATE2 address for that salt, which differs from the nonce-based CREATE address and from the old prediction |
+| `test_patched_nonOwnerCannotPickSalt` | PASS: another account's `finalize(salt)` reverts with `not owner`; no token is deployed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed DaosLive. "Go to the fix" stops on the `finalize()` call, which now
+reverts.
+
 ## How to reproduce
 
 ```bash

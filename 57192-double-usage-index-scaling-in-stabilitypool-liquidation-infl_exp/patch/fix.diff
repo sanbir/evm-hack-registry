@@ -1,0 +1,13 @@
+--- a/test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol
++++ b/test/57192-double-usage-index-scaling-in-stabilitypool-liquidation-infl.sol
+@@ -88,8 +88,8 @@
+ 
+     function liquidateBorrower(address userAddress) external {
+         uint256 userDebt = lendingPool.getUserDebt(userAddress);
+-        // @> VULN: getUserDebt is already scaled by the usage index, and rayMul scales it again
+-        uint256 scaledUserDebt = WadRayMath.rayMul(userDebt, lendingPool.getNormalizedDebt());
++        // FIX: getUserDebt already includes the usage index, so it is not scaled a second time
++        uint256 scaledUserDebt = userDebt;
+         lastUserDebt = userDebt;
+         lastScaled = scaledUserDebt;
+         uint256 crvUSDBalance = crv.balanceOf(address(this));

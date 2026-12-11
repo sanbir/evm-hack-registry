@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the interest quote to the collateral's decimals",
+  "summary": "`outstandingInterestOf` now multiplies the price-converted TCAP interest by `10 ** assetDecimals` and divides by `10 ** 18`. 0.1 TCAP of interest is charged as 0.1e6 USDC instead of 0.1e18, so `collateralOf` no longer underflows and the 100 USDC deposit can be withdrawn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cryptexfinance/tcapv2.0/pull/9",
+    "note": "Cantina recommended `interestAmount * TCAPV2.latestPrice() * 10 ** assetDecimals / latestPrice() / 10 ** 18`. Cryptex fixed it in tcapv2.0 PR 9 (merged 2024-09-23) with `interestAmount * TCAPV2.latestPrice() / latestPrice() * 10 ** COLLATERAL_DECIMALS / 10 ** Constants.TCAP_DECIMALS`, which is still the formula on main. The patch applies the shipped formula to the PoC's Vault, with its `assetDecimals` constant (6) for COLLATERAL_DECIMALS and 18 for TCAP_DECIMALS. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40211-calculating-interest-without-considering-the-collateral-deci.sol",
+      "patched": "patch/src/test/40211-calculating-interest-without-considering-the-collateral-deci.sol"
+    }
+  ],
+  "test": "test/40211-calculating-interest-without-considering-the-collateral-deci_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quotes 0.1e18",
+    "label": "Reverts with quotes 0.1e18: the interest is quoted as 0.1 USDC, not 0.1e18, so there is no underflow to show; the deposit stays withdrawable"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "occurrence": 3,
+    "title": "Fix: outstandingInterestOf returns 0.1e6, a 0.1 USDC charge",
+    "text": "Line 61 now multiplies the price-converted interest by 10 ** assetDecimals (10 ** 6) and divides by 10 ** 18: 0.1e18 * 1e18 / 1e18 * 10 ** 6 / 10 ** 18 = 0.1e6. The compiler (via IR) folds that constant arithmetic into code mapped to the constants, so the run stops here, as the function returns the scaled quote, instead of on line 61 itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same run: the pocket is asked for outstanding interest",
+      "text": "100 USDC is deposited and 0.1 TCAP (0.1e18) of interest is stored, exactly as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The stored interest is read (unchanged)",
+      "text": "interestAmount is 0.1e18 in 18-decimal TCAP units."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "occurrence": 3,
+      "title": "Fix: the quote comes back in collateral units",
+      "text": "The patched line 61 scales the TCAP amount to the collateral's 6 decimals: 0.1e18 * 1e18 / 1e18 * 10 ** 6 / 10 ** 18 = 0.1e6. The charge is 0.1 USDC, far below the 100e6 deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The unscaled 0.1e18 quote never appears",
+      "text": "The run requires the quote to equal the raw 0.1e18. It got 0.1e6, so require reverts with quotes 0.1e18 and nothing is attempted. On this vault collateralOf is 99.9e6 and withdraw pays the borrower 99.9 USDC (checked in the forge patch test)."
+    }
+  ]
+}

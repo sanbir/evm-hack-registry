@@ -1,0 +1,11 @@
+--- a/test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol
++++ b/test/58543-h-01-incorrect-vesting-interest-calculation-enables-mev-atta.sol
+@@ -105,7 +105,7 @@
+     function _vestingInterest() internal view returns (uint256) {
+         if (block.timestamp - lastUpdate >= vestingDuration) return 0;
+ 
+-        uint256 __vestingInterest = (block.timestamp - lastUpdate) * vestingInterest / vestingDuration; // @> VULN: inverted vesting — returns 0 right after an update (dt=0) instead of the full interest, so freshly harvested interest is counted in totalAssets() immediately and is MEV-extractable
++        uint256 __vestingInterest = (vestingDuration - (block.timestamp - lastUpdate)) * vestingInterest / vestingDuration; // FIX: still-locked interest = the REMAINING share of the window, full amount right after an update, 0 at vestingDuration
+         return __vestingInterest;
+     }
+ 

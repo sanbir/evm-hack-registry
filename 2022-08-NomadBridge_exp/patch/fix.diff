@@ -1,0 +1,21 @@
+--- a/packages/contracts-core/contracts/Replica.sol
++++ b/packages/contracts-core/contracts/Replica.sol
+@@ -112,7 +112,7 @@
+         remoteDomain = _remoteDomain;
+         committedRoot = _committedRoot;
+         // pre-approve the committed root.
+-        confirmAt[_committedRoot] = 1;
++        if (_committedRoot != bytes32(0)) confirmAt[_committedRoot] = 1;
+         _setOptimisticTimeout(_optimisticSeconds);
+     }
+ 
+@@ -256,7 +256,8 @@
+         // this is backwards-compatibility for messages proven/processed
+         // under previous versions
+         if (_root == LEGACY_STATUS_PROVEN) return true;
+-        if (_root == LEGACY_STATUS_PROCESSED) return false;
++        if (_root == LEGACY_STATUS_PROCESSED || _root == LEGACY_STATUS_NONE)
++            return false;
+ 
+         uint256 _time = confirmAt[_root];
+         if (_time == 0) {

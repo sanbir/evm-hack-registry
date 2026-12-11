@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mint the bootstrap LP to the protocol owner, not to the caller",
+  "summary": "`addLiquidity()` now passes `owner` instead of `msg.sender` as the LP recipient, the recipient the commented-out line already named. The pool is still seeded with the protocol's 700,000 U, but the claim on it stays with the protocol, so the caller of `newProduct()` has no LP to burn.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/BeosinAlert/status/1555439220474642432",
+    "note": "No ETN post-mortem, fix commit or patched redeploy of EtnProduct was found (searched the web for the incident; the only analysis is BeosinAlert's alert). The fix follows the contract's own intent: the line above the LP recipient is the commented-out `// owner,`. One argument changes; no storage, constructor or interface change. The self-grantable shop-NFT gate (canUploadProduct) is left as is: listing a product stays open to shop owners, it just no longer pays them the protocol's seed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1292267f726e6f313972ec4e14578735473e1649",
+      "chainId": 56,
+      "contractName": "EtnProduct",
+      "files": ["EtnProduct.sol"]
+    }
+  ],
+  "test": "test/EtnProduct_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ds-math-sub-underflow",
+    "label": "Reverts with ds-math-sub-underflow: the attacker holds no LP to burn, EtnProduct's U seed stays in a pool owned by the protocol"
+  },
+  "fix": {
+    "contract": "0x1292267f726e6f313972ec4e14578735473e1649",
+    "file": "EtnProduct.sol",
+    "line": 133,
+    "title": "Fix: the LP goes to the owner",
+    "text": "router.addLiquidity() is now told to mint the LP to `owner`, not to `msg.sender`. The pool is still seeded with 700,000 of EtnProduct's U and 700,000 product token, but the LP token, the only claim on that U, is credited to the protocol. The caller who listed the product gets nothing it could redeem."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same attack: flash-loan 9,400 BUSDT",
+      "text": "run() borrows 9,400 BUSDT from the DODO DVM pool exactly as in the vulnerable run, with 24.15 BNB attached for the NFT mint."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The shop role is still self-granted",
+      "text": "The attacker swaps 7,380 BUSDT to WBNB, mints community NFT 11, invites itself and mints shop NFT 1100 for 1,998 BUSDT. The patch does not touch this role chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "newProduct() still lists the product",
+      "text": "canUploadProduct passes, the product token is created and addLiquidity seeds a new pair with 700,000 of EtnProduct's U plus 700,000 product token."
+    },
+    {
+      "contract": "0x1292267f726e6f313972ec4e14578735473e1649",
+      "file": "EtnProduct.sol",
+      "line": 133,
+      "title": "Fix: the LP is minted to the owner",
+      "text": "The router mints the LP to `owner`. The attacker contract that called newProduct() receives 0 LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The burn step has nothing to send",
+      "text": "Pair.transfer(Pair, 600,000 LP) reverts with ds-math-sub-underflow: the attacker's LP balance is 0. The whole transaction unwinds, the flash loan included, and EtnProduct's U stays in a pool only the protocol can redeem."
+    }
+  ]
+}

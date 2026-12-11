@@ -1,0 +1,11 @@
+--- a/test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol
++++ b/test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol
+@@ -56,7 +56,7 @@
+     function claimProtocolFees(uint256 campaignId) external {
+         CampaignData storage _campaignData = campaignIdToData[campaignId];
+         uint256 lastUpdated = feeRewardsLastClaimed[campaignId];
+-        // @> VULN: lastUpdated is 0 on the first claim, so elapsed is campaign.end instead of end minus start
++        if (lastUpdated == 0) lastUpdated = _campaignData.start; // FIX: the first claim starts at the campaign start
+         uint256 elapsed = (_campaignData.end - lastUpdated);
+         uint256 owed = (elapsed * _campaignData.protocolFeeRate);
+         elapsedSeen = elapsed;

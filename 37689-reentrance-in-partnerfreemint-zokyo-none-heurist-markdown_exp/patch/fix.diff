@@ -1,0 +1,14 @@
+--- a/test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol
++++ b/test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol
+@@ -53,9 +53,9 @@
+     function partnerFreeMint(address to) external {
+         require(partner.balanceOf(msg.sender) > 0, "partner");
+         require(lastMinted[msg.sender] == 0 || block.timestamp >= lastMinted[msg.sender] + 1 days, "24h");
+-        _safeMint(to);
+-        // @> VULN: lastMinted is written after _safeMint, so the receiver reenters inside the 24h window
++        // FIX: write lastMinted before _safeMint (checks-effects-interactions), so a reentrant call fails the 24h check
+         lastMinted[msg.sender] = block.timestamp == 0 ? 1 : block.timestamp;
++        _safeMint(to);
+     }
+ 
+     function _safeMint(address to) internal {

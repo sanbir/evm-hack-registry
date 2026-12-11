@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value the trader's position at its close-out price, not at a price that includes its own skew",
+  "summary": "`fillOrder`'s margin check and `marginBalanceUsd()` now value the existing position at `markPrice(skew - size)`, the price without the trader's own position, instead of the mark price this order (and earlier ones) pushed up. Self-inflicted price impact no longer counts as margin, so order 2 of the attack fails the margin check and nothing can be withdrawn beyond real collateral.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Cyfrin/2024-07-zaros/blob/main/src/perpetuals/leaves/TradingAccount.sol#L277-L278",
+    "note": "The finding (fyamf, Codehawks 2024-07-zaros) recommends separating unrealized profit from the collateral used for margin validation and not letting a liquidatable account grow its position; it links no fix commit, and the Codehawks submission page was rate-limited (HTTP 429), so no sponsor fix linked to this finding was found. Zaros's 2025-01 part-2 code (Cyfrin/2025-01-zaros-part-2, SettlementBranch.sol L530-L548) adds a post-fill 'prevent liquidatable accounts from trading' check that values every position at its close-out price (getAccountMarginRequirementUsdAndUnrealizedPnlUsd(0, 0)). The patch applies that close-out valuation ('price impact as if trader were to close the entire position', getMarkPrice(-position.size)) to this model's margin check and marginBalanceUsd(); a post-fill check alone would not fire here because the model's marginBalanceUsd() values the position at markPrice(skew), which includes the trader's own skew. The write-up's own Remediation (value PnL at the pre-order mark price) is not enough in this model: the pre-order mark still includes the trader's earlier orders, and a simulation of the PoC's arithmetic with 10,000-unit steps kept compounding through all 1,000 simulated orders."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol",
+      "patched": "patch/src/test/38003-draining-the-protocol-fully-codehawks-zaros-git.sol"
+    }
+  ],
+  "test": "test/38003-draining-the-protocol-fully-codehawks-zaros-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient margin",
+    "label": "Reverts with insufficient margin on order 2: nothing withdrawn, the attacker keeps only its own 1,000,000 and the 500,000 pool is untouched"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 97,
+    "occurrence": 6,
+    "title": "Fix: the existing position is valued at its close-out price",
+    "text": "unrealizedPnl now uses markPrice(skew - size): the price with the trader's own 92,000 removed from the skew, 1000. The position cost 92,828,000, so its PnL is -828,000 instead of the +552,000 the vulnerable code credited at the post-order price 1015. The margin balance is 172,000, far below the 1,542,800 the grown position needs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Same attack: the attacker deposits 1,000,000",
+      "text": "run() starts exactly as before. This real deposit is the only capital the attacker puts in."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Order 1 still opens a 92,000 long",
+      "text": "There is no existing position yet, so the fix changes nothing here: 1,000,000 of collateral covers the 928,280 required at the fill price 1009."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Order 2 tries to grow the position to 152,000",
+      "text": "In the vulnerable run this order paid for itself: its own price impact (mark 1009 -> 1015) inflated the existing position's paper profit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "occurrence": 6,
+      "title": "Fix: PnL at the close-out price",
+      "text": "The existing 92,000 is valued at markPrice(skew - size) = 1000, the price without the trader's own skew. PnL is -828,000 (the cost of its own price impact), not +552,000, so the margin balance is 172,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 103,
+      "occurrence": 2,
+      "title": "The margin check fails",
+      "text": "172,000 < 1,542,800 required for 152,000 at 1015, so fillOrder reverts with insufficient margin. The revert unwinds the whole run, deposit included: the attacker holds only its own 1,000,000 and the market keeps the other depositors' 500,000."
+    }
+  ]
+}

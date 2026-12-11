@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sign a per-investor nonce into the BuyToken hash and use it up on each purchase",
+  "summary": "TokenBank now keeps `nonces[investor]`, the `BuyToken` type and struct hash include it, and `verifySignature` increments it when it builds the digest. Each off-chain-payment signature is therefore valid for exactly one `buyTokenOCP` call; the same bytes submitted again no longer recover to the signer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/remora-projects/remora-dynamic-tokens/commit/4f73c1de5e9b0beea6cdc0af3eb43bc4546ea203",
+    "note": "Cyfrin's report (Remora Dynamic Tokens v2.1, finding #63777) recommends adding a nonce to the signed hash; Remora answered 'Fixed at commit 4f73c1d' and Cyfrin verified that 'a nonce has been added to the digestHash'. The remora-dynamic-tokens repository is not public (the commit URL returns 404) and Cyfrin's public PDF is an abbreviated summary without finding detail, so the shipped code could not be read. The patch applies the described fix to this PoC's reduced TokenBank in the OpenZeppelin `_useNonce` style: a `nonces` mapping appended after the last state variable, `uint256 nonce` added to the BuyToken type, and `nonces[investor]++` in the struct hash (verifySignature loses `view`). The finding's AllowList half is not modelled by this PoC (its SimpleAllowlist has no signature path), so it is not patched here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63777-signatures-on-tokenbank-and-allowlist-can-be-reused-in-perpe.sol",
+      "patched": "patch/src/test/63777-signatures-on-tokenbank-and-allowlist-can-be-reused-in-perpe.sol"
+    }
+  ],
+  "test": "test/63777-signatures-on-tokenbank-and-allowlist-can-be-reused-in-perpe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidSignature()",
+    "label": "Reverts with InvalidSignature() on the first purchase: the investor gets 0 CTR and the bank keeps all 5"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 99,
+    "title": "Fix: the signed hash carries the investor's nonce",
+    "text": "The struct hash now includes `nonces[investor]` and increments it, so a BuyToken signature is good for one purchase only. The Exploit's baked signature was made over (investor, token, amount) with no nonce, so the digest built here does not recover to the signer: verifySignature returns false and buyTokenOCP reverts with InvalidSignature(), undoing the increment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same attack: submit the signature",
+      "text": "run() starts as before: the bank holds 5 CTR of inventory and the exploit submits the one precomputed BuyToken signature for 1 token, meaning to repeat it five times."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "buyTokenOCP checks the signature",
+      "text": "As before, there is no on-chain payment: the purchase is paid for only by a valid signature from an allowlisted signer. The signer is on the allowlist, so the check continues to the hash."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "Fix: the hash includes the nonce",
+      "text": "structHash now covers (investor, token, amount, nonces[investor]) and bumps the nonce, so every signature is single-use. The baked signature covers no nonce at all."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "The signature does not match",
+      "text": "ecrecover over the new digest returns an address other than the signer, so verifySignature returns false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "The purchase reverts",
+      "text": "buyTokenOCP reverts with InvalidSignature() and run() reverts with it. The investor receives 0 CTR, the bank keeps all 5, and no replay is ever reached."
+    }
+  ]
+}

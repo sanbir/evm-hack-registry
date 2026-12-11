@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the grace-fee cap in basis points: 400 for 4%",
+  "summary": "`MAX_REPAY_GRACE_FEE` becomes 400 instead of `4 * PRECISION`, so with `PRECISION` = 10,000 = 100% the grace fee is 4% of the debt. `repay` keeps its formula `totalPayable * repayGraceFee / PRECISION` and now charges 40 on a 1,000 debt instead of 4,000.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/lucidao-developer/altr-lending-smart-contracts/commit/34a671ebe036ab208f49628c2f41fbe967d882ea",
+    "note": "Quantstamp (ALT-1) recommended treating PRECISION as 100% and lowering every fee cap accordingly. Altr's fix commit 34a671e did exactly that: MAX_REPAY_GRACE_FEE = 400 // 4% (also MAX_PROTOCOL_FEE 400, MAX_BASE_ORIGINATION_FEE 300, MAX_LIQUIDATION_FEE 1500, MAX_INTEREST_RATE 2000, and dropped the extra / 100 in the interest and origination-fee formulas). This PoC's Lending only has the grace-fee cap, so the patch takes that one line of the commit; the repay formula is unchanged, as in the commit."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol",
+      "patched": "patch/src/test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu.sol"
+    }
+  ],
+  "test": "test/60243-inconsistent-use-of-basis-points-leading-to-enormous-fees-qu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee",
+    "label": "Reverts with fee: the grace fee on the 1,000 debt is 40, not 4,000, so the run's 4,000 check fails and nothing is paid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "title": "Fix: fee = 1,000 * 400 / 10,000 = 40",
+    "text": "repayGraceFee is now MAX_REPAY_GRACE_FEE = 400, a 4% rate in basis points. The unchanged formula totalPayable * repayGraceFee / PRECISION gives 1,000 * 400 / 10,000 = 40, a 4% grace fee instead of 4,000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same run: the borrower is funded with 5,000",
+      "text": "run() starts as before: 1,000 for the debt plus the 4,000 the vulnerable contract would pull as the grace fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The borrower repays 1,000 during the grace period",
+      "text": "repayGraceFee is still the constant MAX_REPAY_GRACE_FEE, which is now 400."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "title": "Fix: fee = 1,000 * 400 / 10,000 = 40",
+      "text": "The same formula with the basis-point cap: 4% of the debt, 40 instead of 4,000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "40 is pulled to the fee recipient",
+      "text": "The borrower pays a 4% penalty, not four times the debt."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "The 1,000 principal is paid to the lender (unchanged)",
+      "text": "The lender is paid exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The 4,000 fee never appears",
+      "text": "The run requires the fee recipient to hold 4,000. It holds 40, so require(charged == 4_000 ether) reverts with fee and the whole run is rolled back."
+    }
+  ]
+}

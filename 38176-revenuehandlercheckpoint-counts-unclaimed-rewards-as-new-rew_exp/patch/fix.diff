@@ -1,0 +1,38 @@
+--- a/test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol
++++ b/test/38176-revenuehandlercheckpoint-counts-unclaimed-rewards-as-new-rew.sol
+@@ -55,7 +55,7 @@
+ 
+     mapping(uint256 => uint256) public epochRevenues; // epoch -> total recorded revenue
+     mapping(address => uint256) public claimed; // user -> total ever claimed
+-
++    uint256 public accountedBalance; // FIX: revenue already recorded but not yet claimed
+     constructor(MockBAL bal) {
+         BAL_TOKEN = bal;
+     }
+@@ -78,13 +78,12 @@
+             uint256 thisBalance = BAL_TOKEN.balanceOf(address(this));
+ 
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
+-
+-            // @> VULN: thisBalance is the WHOLE current balance -- it still contains
+-            //          any revenue recorded (but unclaimed) by users who haven't
+-            //          claimed yet, so it gets recorded AGAIN as if freshly-arrived.
++            uint256 amountReceived = thisBalance - accountedBalance;
++            accountedBalance = thisBalance;
++            // FIX: only the part of the balance that was not recorded before is new
++            //      revenue. Revenue recorded in an earlier epoch but not yet claimed
++            //      stays in accountedBalance and is no longer recorded a second time.
+             epochRevenues[currentEpoch] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance; lastCheckpointedBalance = thisBalance;
+         }
+     }
+ 
+@@ -107,6 +106,7 @@
+         require(amt > 0, "nothing to claim");
+         require(BAL_TOKEN.balanceOf(address(this)) >= amt, "Not enough revenue to claim");
+         claimed[user] += amt;
++        accountedBalance -= amt; // FIX: claimed revenue leaves the recorded-but-unclaimed balance
+         BAL_TOKEN.transfer(user, amt);
+     }
+ }

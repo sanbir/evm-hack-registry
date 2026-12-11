@@ -76,6 +76,55 @@ The maker cannot withdraw the 1000 WETH refund. It sits in the capital pool unti
 
 Change `ICapitalPool(_capitalPoolAddr).approve(address(this))` to `approve(_token)`, which is the patch in the CodeHawks report.
 
+## Fix
+
+**Ask the capital pool to approve the token, not the token manager.** In `TokenManager._transfer`
+the argument to `CapitalPool.approve` changes from `address(this)` to `_token`. That is the only
+change: the storage layout, the interface, `CapitalPool` and the allowance check are as before.
+
+```diff
+         if (_from == _capitalPoolAddr && Token(_token).allowance(_from, address(this)) == 0) {
+-            // @> VULN: CapitalPool.approve is given the token manager, not the token, so the inner approve reverts
+-            CapitalPool(_capitalPoolAddr).approve(address(this));
++            // FIX: CapitalPool.approve is given the token, so the pool approves the manager on that token
++            CapitalPool(_capitalPoolAddr).approve(_token);
+         }
+```
+
+**Why it stops the exploit.** The harm is a withdrawal that cannot pay: the pool's allowance to
+the manager is 0, the manager asks the pool to approve itself, and the pool calls `approve` on the
+manager, which reverts `ApproveFailed` and leaves the 1000 WETH refund in the pool. With the fix
+the pool calls `approve(manager, max)` on WETH, the call succeeds and `transferFrom` pays the 1000
+WETH to the maker. The run's check that the withdrawal reverted (`require(withdrawReverted)`) fails
+with `paid` and the whole run is rolled back. Repeating the same steps outside the run's check,
+the maker receives 1000 WETH and the pool is left with 0.
+
+**Provenance.** The recommendation of the CodeHawks report
+([submission 252](https://codehawks.cyfrin.io/c/2024-08-tadle/s/252), AuditVault #38064): change
+`ICapitalPool(_capitalPoolAddr).approve(address(this))` to `approve(_token)` at `TokenManager.sol`
+line 247. No Tadle fix commit is public: the contest repository
+([Cyfrin/2024-08-tadle](https://github.com/Cyfrin/2024-08-tadle/blob/main/src/core/TokenManager.sol))
+still has the original call. The patch makes the recommended change on line 80 of this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol](patch/src/test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol);
+[test/38064-native-token-withdrawal-fails-until-manually-approved-codeha_patch.sol](test/38064-native-token-withdrawal-fails-until-manually-approved-codeha_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_approve_target_locks_maker_refund` (control, original code) | PASS: withdraw reverts `ApproveFailed`, 1000 WETH stuck in the pool, maker holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; the same steps pay the maker 1000 WETH and leave the pool at 0 |
+| `test_patched_withdrawalsPayEveryMaker` (functionality) | PASS: two makers withdraw 100 and 200 WETH, the pool approves once on the token, a second withdrawal with no refund reverts `none` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the `approve(_token)` call, where the
+pool is now asked to approve WETH.
+
 ## How to reproduce
 
 ```bash

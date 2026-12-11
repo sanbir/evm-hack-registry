@@ -1,0 +1,17 @@
+--- a/test/66159-c-05-double-counting-stored-rewards-causes-reward-inflation.sol
++++ b/test/66159-c-05-double-counting-stored-rewards-causes-reward-inflation.sol
+@@ -53,10 +53,10 @@
+     }
+ 
+     function _calculatePendingRewards(address token, address user) internal view returns (uint256) {
+-        uint256 storedRewards = rewards[token][user];
+-        uint256 userShare = _pendingShare(token, user);
+-        // @> VULN: pending already contains storedRewards, and the caller adds it onto rewards again
+-        return storedRewards + userShare;
++        // FIX: return only the newly accrued share (a delta). The stored balance
++        // rewards[token][user] is not read here: every caller adds the result onto it,
++        // so including it would count it twice.
++        return _pendingShare(token, user);
+     }
+ 
+     function updateUserRewards() external {

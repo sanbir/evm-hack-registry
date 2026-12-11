@@ -62,6 +62,68 @@ The fee recipient is paid 0 instead of 100 USDC. The depositor redeems 2000 USDC
 
 Pass `10 ** 18`, or the vault's own share decimals, into `convertToAssets`. Keep the high-water mark in that same unit.
 
+## Fix
+
+**Price one 18-decimal share in the performance fee.** `_accruedPerformanceFee` now calls
+`convertToAssets(10 ** 18)`, one whole share, and scales the fee by the same 1e18 share unit,
+instead of using `10 ** asset.decimals()` (1e6 for USDC) in both places. Storage layout, the
+interface and the control vault's branch are unchanged.
+
+```diff
+     function _accruedPerformanceFee() public view returns (uint256) {
+         uint256 shareValue;
+         if (!shareUnit) {
+-            // @> VULN: 10**asset.decimals() shares are priced, not one 18-decimal share
+-            shareValue = convertToAssets(10 ** uint256(asset.decimals()));
++            // FIX: price one 18-decimal share, the unit highWaterMark is kept in
++            shareValue = convertToAssets(10 ** uint256(18));
+         } else {
+             shareValue = convertToAssets(10 ** uint256(18));
+         }
+         if (shareValue <= highWaterMark) return 0;
+         uint256 profit = shareValue - highWaterMark;
+-        uint256 unit = shareUnit ? uint256(1e18) : 10 ** uint256(asset.decimals());
++        uint256 unit = 1e18; // FIX: shareValue is per 1e18 shares in both branches
+         return profit * totalSupply / unit * PERF_BPS / 10_000;
+     }
+```
+
+**Why it stops the exploit.** The bug made the share value 0: `convertToAssets(1e6)` on 2000 USDC
+and 1000e18 shares rounds down to 0, which is under the 1 USDC high-water mark, so `takeFee`
+charged nothing and the depositor redeemed the unpaid fee. With the fix one share is worth 2 USDC,
+1 USDC of profit per share, and the fee is 1 USDC x 1000e18 / 1e18 x 10 percent = 100 USDC, paid
+to the fee recipient. The PoC's `run()` requires the buggy fee of 0, so it now reverts with
+`buggy fee was not zero` and the vault keeps its 2000 USDC.
+
+**Provenance.** Zokyo recommends passing one share instead of one asset to `convertToAssets()`
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-12-31-VaultCraft.md)).
+The finding is marked Acknowledged and the report records no fix commit. VaultCraft's earlier
+Popcorn vaults (`Popcorn-Limited/monorepo`, `src/vault/Vault.sol`) already priced
+`convertToAssets(1e18)` and kept the profit per 1e18 shares. Changing only the `convertToAssets`
+argument is not enough in this model: the fee line also divided by `10 ** asset.decimals()`, so it
+would charge 100e18 USDC wei and underflow `totalAssets`. Both lines move to the share unit, as the
+write-up's Remediation also asks.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol](patch/src/test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol);
+[test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar_patch.sol](test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: fee 0, depositor redeems 2000 USDC; control vault pays 100 USDC and redeems 1900 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: accrued fee is 100 USDC, `run()` reverts with `buggy fee was not zero`; vault keeps 2000 USDC, fee recipient and depositor get nothing |
+| `test_patched_feeTakenThenRedeem` (functionality) | PASS: `takeFee` pays 100 USDC, the same as the control vault; the depositor redeems 1900 USDC |
+| `test_patched_noFeeAtOrBelowHighWaterMark` (functionality) | PASS: at 1 USDC per share no fee is taken; at 1.1 USDC per share the fee is 10 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the fee line that now scales by one
+18-decimal share, right after `convertToAssets(1e18)` returned 2 USDC.
+
 ## How to reproduce
 
 ```bash

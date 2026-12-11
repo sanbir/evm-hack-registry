@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Take the swap and liquify helpers out of the public interface",
+  "summary": "`swapTokensForOther` and `swapAndLiquify` become `private` (they are only meant to run inside the auto-liquify step of `_transfer`), and `swapAndLiquifyStepv1` becomes `onlyOwner`. An outside caller can no longer make the token contract sell its SGZ or add its whole SGZ + USDT balance to the pair, so the attack reverts on its first call.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.panewslab.com/zh_hk/articledetails/u25j5p3kdvu9.html",
+    "note": "Numen Cyber Labs' analysis (also at https://medium.com/numen-cyber-labs/spacegodzilla-attack-event-analysis-d29a061b17e1) names swapAndLiquifyStepv1(), which anyone could call to add all of the contract's USDT and SGZ to the pair at an unbalanced ratio, as the cause; it gives no code fix and the project shipped none (the token was not redeployed). The code fix is ours: it closes the anyone-can-call access to all three helpers in the verified source. swapAndLiquify() is changed too because, public, it gives the same on-demand sell + add-liquidity power. No storage, constructor or other function changes; _isAddLiquidityV1 and the zero slippage bounds are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2287c04a15bb11ad1358ba5702c1c95e2d13a5e0",
+      "chainId": 56,
+      "contractName": "SpaceGodzilla",
+      "files": ["SpaceGodzilla.sol"]
+    }
+  ],
+  "test": "test/SpaceGodzilla_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first call (swapTokensForOther is no longer public): the token contract keeps its 30,378.84 USDT, the pair its 90,560.73 USDT, and the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 47,
+    "title": "Fix: the public sell helper is gone",
+    "text": "The exploit sends the same `swapTokensForOther(69.13e9 SGZ)` call as before, but in the patched SpaceGodzilla that function is `private`. No public function matches the selector and the contract has only a `receive()`, so the call reverts with empty data and `run()` reverts with it. The later `swapAndLiquifyStepv1()` step would fail too: it is now `onlyOwner`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 44,
+      "title": "Same attack: the exploit holds 2.95M USDT",
+      "text": "run() starts exactly as in the vulnerable run, with the 2,952,797.73 USDT of flash-loaned capital seeded into the exploit contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Step 1: try to force the token contract to sell",
+      "text": "The exploit calls SpaceGodzilla.swapTokensForOther(69.13e9 SGZ), the call that made the token contract sell its own SGZ into the pair in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "Fix: the call reverts",
+      "text": "swapTokensForOther is now private, so the token has no function for that selector and reverts. Nothing is sold, no USDT is donated, the token contract keeps its 30,378.84 USDT and the pair keeps its 90,560.73 USDT reserve."
+    }
+  ]
+}

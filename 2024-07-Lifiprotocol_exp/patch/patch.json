@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the swap target, spender and selector against the allow-list before the swap",
+  "summary": "`depositToGasZipERC20()` now runs the same `LibAllowList` check as `SwapperV2._executeSwaps()` before `LibSwap.swap()`: `approveTo` (for ERC20 inputs) and `callTo` must be allow-listed contracts and the `callData` selector an allow-listed function, else it reverts with `ContractCallNotAllowed`. USDT is not an allow-listed DEX and `transferFrom` is not an allow-listed selector, so the injected `transferFrom(victim, attacker, …)` is never sent.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://li.fi/knowledge-hub/incident-report-16th-july",
+    "note": "LI.FI's incident report names the cause: calls made through LibSwap are validated against a whitelist of approved contracts and functions in the other facets, but the new facet skipped that check, so callers could make arbitrary calls. LI.FI's response was operational (the facet was disabled on all chains); the in-place code fix is ours: it adds the exact allow-list check SwapperV2._executeSwaps() already uses. LI.FI's later rewrite (GasZipFacet v2.0.0, lifinance/contracts#807) moved depositToGasZipERC20 out of the Diamond into a GasZipPeriphery contract whose v1.0.0 only calls LI.FI's own DEX aggregator (fixed at deploy); the current GasZipPeriphery v1.0.2 checks callTo+selector and approveTo against the Diamond's whitelist and reverts with ContractCallNotAllowed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf28a352377663ca134bd27b582b1a9a4dad7e534",
+      "chainId": 1,
+      "contractName": "GasZipFacet",
+      "files": ["src/Facets/GasZipFacet.sol"]
+    }
+  ],
+  "test": "test/Lifiprotocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ContractCallNotAllowed",
+    "label": "Reverts with ContractCallNotAllowed: no transferFrom is sent, the victim keeps all 2,276,295.88 USDT"
+  },
+  "fix": {
+    "contract": "0xf28a352377663ca134bd27b582b1a9a4dad7e534",
+    "file": "src/Facets/GasZipFacet.sol",
+    "line": 127,
+    "title": "Fix: the swap call is checked against the allow-list first",
+    "text": "Before `LibSwap.swap()` runs, `depositToGasZipERC20()` now requires `approveTo` and `callTo` to be allow-listed contracts and the first four bytes of `callData` to be an allow-listed selector, the same gate every other swap path uses. The attacker's `approveTo` (its own contract) and `callTo` (USDT) are not on the list, so the call reverts with `ContractCallNotAllowed` and the injected `transferFrom` is never executed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Same attack: deploy the fake ERC20",
+      "text": "`run()` deploys `Money`, the fake token whose `balanceOf` always returns 1, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The same injected transferFrom calldata",
+      "text": "`callTo` is USDT and `callData` is `transferFrom(victim, attacker, 2,276,295.880553 USDT)`, unchanged from the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Call the protocol step through the Diamond",
+      "text": "The exploit calls `LiFiDiamond.depositToGasZipERC20(swapData, 0, attacker)`. The Diamond still delegatecalls the GasZip facet, now the patched one."
+    },
+    {
+      "contract": "0xf28a352377663ca134bd27b582b1a9a4dad7e534",
+      "file": "src/Facets/GasZipFacet.sol",
+      "line": 124,
+      "title": "The spender is looked up in the allow-list",
+      "text": "The input asset is not native, so `approveTo` must be allow-listed. It is the attacker's own contract, which LI.FI never added, so `contractIsAllowed` returns false."
+    },
+    {
+      "contract": "0xf28a352377663ca134bd27b582b1a9a4dad7e534",
+      "file": "src/Facets/GasZipFacet.sol",
+      "line": 127,
+      "title": "Fix: revert before any external call",
+      "text": "The check fails and the facet reverts with `ContractCallNotAllowed`. `LibSwap.swap()` never runs, so USDT is never called; the victim keeps all 2,276,295.880553 USDT and the attacker gets nothing."
+    }
+  ]
+}

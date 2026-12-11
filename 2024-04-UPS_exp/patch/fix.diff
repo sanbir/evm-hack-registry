@@ -1,0 +1,12 @@
+--- a/UPS.sol
++++ b/UPS.sol
+@@ -892,9 +892,6 @@
+             super._update(from, to, amount);
+         } else if (to == pairAddress) { // 卖
+             uint256 fee = amount * 5 / 100;
+-            if (!inSwapAndLiquify) {
+-                _swapBurn(amount - fee);
+-            }
+             if (nodeList.length > 0) {
+                 uint256 every = fee / nodeList.length;
+                 for (uint256 i = 0; i < nodeList.length; i++) {

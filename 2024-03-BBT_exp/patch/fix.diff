@@ -1,0 +1,10 @@
+--- a/contracts/token/BBTOKENv2.sol
++++ b/contracts/token/BBTOKENv2.sol
+@@ -50,6 +50,7 @@
+     //                            SETTERS
+     // =============================================================
+     function setRegistry(address _registry) external {
++        require(msg.sender == 0xb0Ab5d6F8e99C07Fa4965524bbe9C57D9eD35a38, "Not authorized");
+         registry = Registry(_registry);
+     }
+ 

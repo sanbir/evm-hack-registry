@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict depositFromOtherContract() to the bank contract with onlyBank",
+  "summary": "`depositFromOtherContract()` gets the contract's existing `onlyBank` modifier, so only `vaultContractAddress` can book a deposit through `_autoDeposit()`. An arbitrary caller can no longer credit itself an unbacked stake, so there is nothing to withdraw from the pool's reserves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://www.certik.com/blog/gym-network-exploit-analysis",
+    "note": "After the incident Gym Network redeployed the GymSinglePool logic (verified implementation 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b on BSC, linked from CertiK's analysis). Its contracts/GymSinglePool.sol differs from the exploited 0x0288fba0… source only on line 291: `external` became `external onlyBank`. The patched file here is byte-identical to that redeploy. The team did not change `_autoDeposit()` itself (no inbound transfer added, self-approval kept); the trusted bank contract is expected to fund the deposit."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0288fba0bf19072d30490a0f3c81cd9b0634258a",
+      "chainId": 56,
+      "contractName": "GymSinglePool",
+      "files": [
+        "contracts/GymSinglePool.sol"
+      ]
+    }
+  ],
+  "test": "test/Gym_2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GymFarming:: Only bank",
+    "label": "Reverts with \"GymFarming:: Only bank\": no stake is booked and the pool keeps its 40,181,847 GYMNET"
+  },
+  "fix": {
+    "contract": "0x0288fba0bf19072d30490a0f3c81cd9b0634258a",
+    "file": "contracts/GymSinglePool.sol",
+    "line": 151,
+    "title": "Fix: only the bank may auto-deposit",
+    "text": "depositFromOtherContract() now runs the onlyBank modifier first. It requires msg.sender == vaultContractAddress; the exploit contract is not the bank, so the call reverts with \"GymFarming:: Only bank\" before _autoDeposit() can self-approve or book the 8,000,000-GYMNET stake."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: call the auto-deposit entry point",
+      "text": "run() calls depositFromOtherContract(8,000,000e18+666, periodId=0, isUnlocked=true, _from=this) on the GymSinglePool proxy, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x0288fba0bf19072d30490a0f3c81cd9b0634258a",
+      "file": "contracts/GymSinglePool.sol",
+      "line": 286,
+      "title": "The proxy forwards to depositFromOtherContract()",
+      "text": "The proxy delegatecalls into the patched GymSinglePool logic. depositFromOtherContract() is now declared `external onlyBank`, so its modifier runs before the isPoolActive check and before _autoDeposit()."
+    },
+    {
+      "contract": "0x0288fba0bf19072d30490a0f3c81cd9b0634258a",
+      "file": "contracts/GymSinglePool.sol",
+      "line": 151,
+      "title": "Fix: the caller is not the bank",
+      "text": "The new onlyBank modifier checks msg.sender against vaultContractAddress. The exploit contract fails the check and the call reverts with \"GymFarming:: Only bank\". No self-approval, no stake, and withdraw(0) never runs: the pool keeps all 40,181,847 GYMNET."
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reuse the option token already stored for the option instead of deploying a new one",
+  "summary": "`joinDuel` first reads `optionIndexToOptionToken[_duelId][_optionsIndex]` and deploys a new `OptionToken` only when none is stored yet. Every bettor on the same option is minted the same token, so the payout's balance/supply split covers all of them and a later joiner can no longer replace the first winner's token.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-11-21-Filament.md",
+    "note": "Zokyo (Filament, 2024-11-21) recommends: if the option token is already deployed for an option, do not redeploy it and do not overwrite the mapping. The finding is marked Resolved, but the report gives no fix commit and no Filament source with the fix could be found, so the patch implements the recommendation: look up the stored token, deploy and store only when it is empty, mint the token found. Layout and interface are unchanged; the PoC's existing joinDuelFixed is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol",
+      "patched": "patch/src/test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th.sol"
+    }
+  ],
+  "test": "test/45831-users-can-lose-all-their-rewards-even-if-their-option-won-th_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice share is 0",
+    "label": "Reverts with alice share is 0: Bob is minted on Alice's token, each share is 1/2, Bob cannot take Alice's 1000 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: Alice's token is already stored, so no new token is deployed",
+    "text": "joinDuel now reads optionIndexToOptionToken[\"1\"][0] first and deploys only if it is empty. Alice's join already stored her OptionToken there, so the check fails: no new token is deployed and the mapping is not overwritten. Bob's 1000 is minted on the same token that holds Alice's 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same attack: Bob joins Alice's option",
+      "text": "run() starts as before. Alice already deposited 1000 USDC on duel 1, option 0. Bob joins the same duel, the same option string and the same index with another 1000 USDC."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: the stored token is reused",
+      "text": "joinDuel reads the token already stored for duel 1, option 0: Alice's. It is not zero, so the deploy-and-store branch is skipped and the mapping keeps pointing at Alice's token."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Bob is minted on Alice's token",
+      "text": "Bob's 1000 is minted on the same OptionToken. It now has a supply of 2000: 1000 for Alice, 1000 for Bob."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 103,
+      "title": "Alice's share is 1/2",
+      "text": "distribute reads the stored token. Alice's balance is 1000 of a 2000 supply, so her share is 5e17, not 0. Bob's is also 5e17.",
+      "occurrence": 1
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 115,
+      "title": "Alice is paid her half of the pot",
+      "text": "The 2000 USDC pot is split by share: Alice receives 1000 and Bob 1000. Bob gets back only his own stake.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The theft does not happen",
+      "text": "run() requires Alice's share to be 0. It is 5e17, so the require reverts with alice share is 0 and the whole run is rolled back: Bob keeps his 1000 USDC and Alice's 1000 stays in the duel."
+    }
+  ]
+}

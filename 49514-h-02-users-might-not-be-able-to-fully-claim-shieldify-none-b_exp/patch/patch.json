@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Run updateReward once per full claim, not once per lock and reward",
+  "summary": "`_claimReward` no longer carries the `updateReward` modifier; `fullyClaimReward` runs it once before walking the cells. The full claim does 16 bookkeeping steps instead of 16 + 16 × 16, fits in the 250000 gas stipend and pays the fair 1600.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md",
+    "note": "Shieldify H-02 recommends removing updateReward() from _claimReward(); the team marked it Fixed, but the report lists no fixes-review commit and the Beraji-Labs/staking-ko repository is not public, so the shipped code could not be checked. In the reviewed code fullyClaimReward() already carries updateReward(); this reduction's fullyClaimReward() did not, so the patch moves the modifier there to keep one bookkeeping pass per claim, as the reviewed contract has after the recommended removal."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol",
+      "patched": "patch/src/test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol"
+    }
+  ],
+  "test": "test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "nested claim paid the fair amount",
+    "label": "Reverts with nested claim paid the fair amount: the patched claim fits the 250000 gas stipend and pays all 1600, so the run's check for a short claim fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "occurrence": 1,
+    "title": "Fix: _claimReward goes straight to the cell",
+    "text": "_claimReward no longer carries updateReward. fullyClaimReward ran the bookkeeping pass once before its loop, so each of the 16 cells is read and paid without another walk over all 16 cells. The claim fits in the 250000 gas stipend."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same run: fund 1600 of rewards",
+      "text": "Sixteen cells owe 100 each. That is the fair claim."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Claim inside the same 250000 gas stipend",
+      "text": "run() forwards the same stipend that made the nested claim revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "updateReward runs once, before the loop",
+      "text": "fullyClaimReward now carries updateReward: 16 hash steps for the whole claim, instead of 16 more inside every one of the 16 _claimReward calls."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "occurrence": 1,
+      "title": "Fix: _claimReward reads the cell directly",
+      "text": "No modifier runs first. The cell's 100 is read, zeroed and paid."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Each cell pays 100",
+      "text": "The stipend reaches this transfer for all 16 cells."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "The claim paid the fair 1600",
+      "text": "paidBuggy is 1600. Nothing is left in the staking contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The short claim never happens",
+      "text": "The run requires the claim to pay less than 1600. It paid 1600, so the require reverts with nested claim paid the fair amount and the whole run is rolled back."
+    }
+  ]
+}

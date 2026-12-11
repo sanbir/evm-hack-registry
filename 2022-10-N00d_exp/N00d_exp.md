@@ -355,6 +355,82 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Lock enter() and leave() against reentry from the ERC777 transfer hooks.** `SushiBar` gets a
+`nonReentrant` modifier on `enter()` and `leave()`, backed by one new `bool` appended after the
+last state variable (it packs into the free upper bytes of `sushi`'s slot, which are zero
+on-chain). This is remediation item 1 above and nothing more: no existing variable moves, the
+share formula and the external interface are unchanged.
+
+```diff
+ contract SushiBar is ERC20("n00d with X", "Xn00d"){
+     using SafeMath for uint256;
+     IERC20 public sushi;
++    bool private _entered; // FIX: reentrancy lock (packs into sushi's slot, after the address)
+ 
+     constructor(IERC20 _sushi) public {
+         sushi = _sushi;
+     }
++
++    // FIX: no enter()/leave() may start while another one is still running
++    // (an ERC777 tokensToSend/tokensReceived hook fires inside the transfer).
++    modifier nonReentrant() {
++        require(!_entered, "SushiBar: reentrant call");
++        _entered = true;
++        _;
++        _entered = false;
++    }
+ 
+     // Enter the bar. Pay some SUSHIs. Earn some shares.
+-    function enter(uint256 _amount) public {
++    function enter(uint256 _amount) public nonReentrant {
+@@
+     // Leave the bar. Claim back your SUSHIs.
+-    function leave(uint256 _share) public {
++    function leave(uint256 _share) public nonReentrant {
+```
+
+**Why it stops the exploit.** The attack needs a second `enter()` to run while the first is still
+inside `sushi.transferFrom`, where n00d's `tokensToSend` hook hands control to the attacker before
+the deposit lands. With the lock, the outer `enter()` holds `_entered` for its whole body, so the
+hook's nested `enter()` reverts with `SushiBar: reentrant call` before it can price shares against
+the stale `totalSushi`. The revert unwinds the hook, the transfer, the outer `enter()` and the
+flash swap: no xn00d is minted, the attacker ends with 0 WETH and the pair keeps its 75.40 WETH.
+A plain deposit is unaffected; the hook itself still fires, it just cannot re-enter the bar.
+Moving `transferFrom` before the mint (item 2) would not be enough on its own: `tokensToSend` runs
+before the token balances move, so a nested `enter()` would still see the old `totalSushi`.
+
+**Provenance.** No n00d post-mortem, fix commit or fixed redeploy of the xn00d `SushiBar` was
+found; the incident analyses (BlockSec, Ancilia, SlowMist) describe the cause, not a fix. The
+patch is the reentrancy lock this write-up recommends and that
+[Dedaub's ERC777 analysis](https://dedaub.com/blog/erc777-tokens-latent-bugs-in-billion-plus-dollar-code/)
+recommends for code that moves ERC777 tokens. It uses a zero-means-unlocked `bool` instead of
+OpenZeppelin's `ReentrancyGuard` because the patched code replaces the deployed runtime and its
+constructor never runs.
+
+**Verified with Foundry.** The patched source ([patch/src/SushiBar.sol](patch/src/SushiBar.sol))
+is compiled with the on-chain contract's exact compiler settings (the original source reproduces
+the deployed bytecode) and etched over the live `SushiBar` at the fork block
+([patch/runtime/](patch/runtime/0x3561081260186e69369e6c32f280836554292e08.hex)).
+[test/N00d_patch.sol](test/N00d_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-N00d_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPairWeth` (control, original code) | PASS: attacker gains 20.668267027908465821 WETH, the pair loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SushiBar: reentrant call`; 0 WETH profit, the pair keeps 75.400440702963015319 WETH, no xn00d minted |
+| `test_patched_enterAndLeaveAtFairPrice` (bar still works) | PASS: an honest user enters 1,000 n00d twice at the pre-deposit price, leaves, and gets 1,999.999999999999999999 n00d back (1 wei rounding) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the locked `SushiBar`. "Go to the fix" stops on the lock check in the nested
+`enter()` that the `tokensToSend` hook calls.
+
+---
+
 ## How to reproduce
 
 ```bash

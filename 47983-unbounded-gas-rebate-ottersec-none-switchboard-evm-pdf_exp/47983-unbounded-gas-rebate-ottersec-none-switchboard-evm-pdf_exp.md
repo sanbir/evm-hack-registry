@@ -76,6 +76,63 @@ The caller receives more wei than the gas costs at 1 gwei. In the playground tha
 
 Cap the gas counted in the rebate at a constant, as in the patched `saveResult`. A 20000 gas cap pays `1 + 20000 * 100 gwei` instead of the uncapped product.
 
+## Fix
+
+**Cap the gas a saveResult rebate counts at a constant.** `saveResult` clamps the measured gas
+to a new constant `MAX_REBATE_GAS` (20000) before multiplying it by the gas price. The constant
+takes no storage slot, so the layout is unchanged; it adds one getter and no existing function
+changes its signature. The payment condition and the transfer are untouched.
+
+```diff
+     int256 public lastResult;
+-
++    uint256 public constant MAX_REBATE_GAS = 20_000; // FIX: constant bound on the gas a rebate counts
+     event Rebate(uint256 fullReward, uint256 gasUsed);
+ 
+         uint256 price = _price();
+-        // @> VULN: uncapped gas delta times the builder gas price, paid from the pot
+-        uint256 fullReward = reward + (remainingGas - gasleft()) * price;
+-        // FIX: uint256 spent = remainingGas - gasleft(); if (spent > MAX) spent = MAX; fullReward = reward + spent * price;
++        uint256 spent = remainingGas - gasleft();
++        if (spent > MAX_REBATE_GAS) spent = MAX_REBATE_GAS; // FIX: cap the counted gas
++        uint256 fullReward = reward + spent * price;
+         gasUsed = (fullReward - reward) / price;
+```
+
+**Why it stops the exploit.** The attack is paid for all 36357 gas its window measures, at the
+100 gwei builder price: 3635700000000001 wei. With the cap the same call counts 20000 gas and
+pays 2000000000000001 wei, the bound the PoC's own control applies. `run()` then reads
+`gasUsed == 20000`, its `require(gasUsed > 20_000, "gas above the cap")` fails, and the revert
+unwinds the transfer and the funding: the caller gets nothing and the 1 ether seed comes back.
+A call that measures less than 20000 gas is paid exactly as before.
+
+**Provenance.** OtterSec recommended a constant boundary on spent gas, and the report lists the
+issue as fixed in Switchboard commits `ee13d95` and `168ec96`. Those commits are not in any
+public Switchboard repository, so the shipped code and its cap value could not be checked; the
+patch implements the recommendation with the 20000 gas cap of this PoC's control. The cap
+bounds the gas units counted, so each rebate is at most `reward + 20000 * gasprice`; it does not
+bound the gas price a builder sets.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol](patch/src/test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol);
+[test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf_patch.sol](test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_rebate_exceeds_gas_spent` (control, original code) | PASS: 36357 gas counted, rebate 3635700000000001 wei taken from the pot |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `gas above the cap`; no rebate paid, interval balance 1 ether, seed returned |
+| `test_patched_rebateBoundedByConstantGas` (same call on a funded pot) | PASS: 20000 gas counted, rebate 2000000000000001 wei instead of 3635700000000001 |
+| `test_patched_honestOracleStillPaid` (functionality, 1 gwei gas price) | PASS: a 15035 gas save is paid 15035000000001 wei, the uncapped formula; result stored |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed aggregator. "Go to the fix" stops on the line that caps the counted
+gas at 20000.
+
 ## How to reproduce
 
 ```bash

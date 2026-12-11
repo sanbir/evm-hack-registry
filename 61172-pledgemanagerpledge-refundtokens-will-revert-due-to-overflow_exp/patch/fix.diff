@@ -1,0 +1,19 @@
+--- a/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol
++++ b/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.sol
+@@ -52,14 +52,14 @@
+     }
+ 
+     function pledge(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 stablecoinAmount = pricePerToken * numTokens; // @> VULN: S3 uint32 product reverts above 4294967295
++        uint256 stablecoinAmount = uint256(pricePerToken) * numTokens; // FIX: widen before multiplying, no uint32 cap
+         stablecoin.transferFrom(pledger, address(this), stablecoinAmount);
+         pledgedOf[pledger] += stablecoinAmount;
+         return stablecoinAmount;
+     }
+ 
+     function refundTokens(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 refundAmount = numTokens * pricePerToken; // @> VULN: S5 TODO overflow check, same uint32 product
++        uint256 refundAmount = uint256(numTokens) * pricePerToken; // FIX: same widening in the refund
+         pledgedOf[pledger] -= refundAmount;
+         stablecoin.transfer(pledger, refundAmount);
+         return refundAmount;

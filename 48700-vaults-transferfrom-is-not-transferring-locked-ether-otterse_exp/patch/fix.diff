@@ -1,0 +1,20 @@
+--- a/test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol
++++ b/test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol
+@@ -75,7 +75,7 @@
+             // FIX: the locked ETH that backs the moved tickets moves with them
+             lockedMoved = trader[from].ethLocked;
+         } else {
+-            lockedMoved = totalTransferRequested * 0.001 ether / 100; // @> VULN: totalTransferRequested was never computed, so this is 0
++            lockedMoved = trader[from].ethLocked; // FIX: the whole position moves, so its locked ETH moves with the tickets
+         }
+         trader[from].ethLocked -= lockedMoved;
+         _createNewPosition(to, totalTransferRequested * 0.001 ether / 1e18, lockedMoved);
+@@ -85,7 +85,7 @@
+         if (fixedMode) {
+             trader[to].ethLocked += lockedMoved;
+         } else {
+-            trader[to].ethLocked += reported;
++            trader[to].ethLocked += lockedMoved; // FIX: the recipient is credited the locked ETH it now backs
+         }
+     }
+ 

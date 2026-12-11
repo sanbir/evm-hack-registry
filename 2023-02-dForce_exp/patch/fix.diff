@@ -1,0 +1,20 @@
+--- a/contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol
++++ b/contracts/aggregatorModelV2/LPCurveBaseAggregatorModel.sol
+@@ -79,6 +79,17 @@
+         IiToken _coin = IiToken(_pool.coins(0));
+         if (_coin == ETH) _coin = iETH;
+ 
++        // Read-only reentrancy guard: get_virtual_price() is only consistent while
++        // the pool's @nonreentrant('lock') is free. dForce reads prices through
++        // STATICCALL, so probe a locked function by STATICCALL: with the lock free
++        // it reaches the lock write, which a static call forbids, and burns all the
++        // probe's gas; with the lock held it reverts at the lock check and does not.
++        uint256 _gasBefore = gasleft();
++        (bool _ok, ) = address(_pool).staticcall{gas: 10000}(
++            abi.encodeWithSignature("remove_liquidity(uint256,uint256[2])", 0, [uint256(0), 0])
++        );
++        require(!_ok && _gasBefore - gasleft() >= 10000, "LPCurve: pool is locked");
++
+         return
+             _priceOracle.getUnderlyingPrice(_coin).mul(
+                 _pool.get_virtual_price()

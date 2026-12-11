@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject unknown staking durations and stop reusing the last staker's reward",
+  "summary": "`invest()` now reverts with `invalid duration` when `end_date` is not 3, 6, 12 or 24, so no stake can be created with `end_staking == 0` (instantly withdrawable). `_Check_reward()` clears `total_percent` before computing, so a stake that matches no reward tier earns 0 instead of whatever the previous staker's calculation left in storage.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1615232012834705408",
+    "note": "BlockSec's alert (linked from the DeFiHackLabs entry, which labels the cause \"No Input Parameter Check\") attributes the exploit to invest() not validating end_date. OmniEstate shipped no code fix: the proxy 0x6f40A3… still points at the same StakingPool implementation 0x26bc12… (EIP-1967 implementation slot read on BSC, Dec 2026). The code fix is ours: an else-revert on the existing end_date if-chain (the named cause), plus resetting the total_percent storage scratchpad at the top of _Check_reward, because with only the input check a 1-wei stake for a valid duration (e.g. invest(3, 1)) would still record the stale 6,000 ORT reward and mint it after the lock. No storage layout, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x26bc1245b8476086e85553e60ee5e3e59fed9be0",
+      "chainId": 56,
+      "contractName": "StakingPool",
+      "files": ["contracts/staking/StakingPool.sol"]
+    }
+  ],
+  "test": "test/OmniEstate_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid duration",
+    "label": "Reverts with invalid duration: invest(0, 1) is refused, no ORT is minted and the attacker gets no WBNB profit"
+  },
+  "fix": {
+    "contract": "0x26bc1245b8476086e85553e60ee5e3e59fed9be0",
+    "file": "contracts/staking/StakingPool.sol",
+    "line": 110,
+    "title": "Fix: an unknown staking duration is rejected",
+    "text": "`end_date = 0` matches none of the 3/6/12/24 branches. The patched if-chain ends in `else { revert(\"invalid duration\"); }`, so invest() stops here instead of creating a stake with `duration = 0` and `end_staking = 0` whose reward is the stale `total_percent` left by an earlier staker. The revert unwinds the whole attack, including the 1 BNB → ORT swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: wrap 1 BNB",
+      "text": "run() wraps 1 BNB into WBNB exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Swap WBNB for ORT",
+      "text": "The WBNB is swapped through PancakeRouter for about 47,488 ORT, the token the staking pool accepts."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Invest 1 wei with end_date = 0",
+      "text": "invest(0, 1) is called as before. The pool pulls the 1 wei of ORT and walks its end_date if-chain."
+    },
+    {
+      "contract": "0x26bc1245b8476086e85553e60ee5e3e59fed9be0",
+      "file": "contracts/staking/StakingPool.sol",
+      "line": 110,
+      "title": "Fix: invalid duration",
+      "text": "0 is not 3, 6, 12 or 24, so the new else branch reverts with \"invalid duration\". No stake is pushed, no stale reward is recorded, and there is nothing to withdraw or claim. The revert rolls back the whole run(): the attacker ends with no WBNB profit and no ORT is minted."
+    }
+  ]
+}

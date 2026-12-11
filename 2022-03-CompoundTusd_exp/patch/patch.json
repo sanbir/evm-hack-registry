@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the admin call sweepToken",
+  "summary": "`sweepToken()` now starts with `require(msg.sender == admin, ...)`, the check Compound added to `CErc20`. A caller other than the admin (the Timelock) can no longer move the market's balance of a second TUSD entry point out of cTUSD.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/compound-finance/compound-protocol/commit/a3214f67b73310d547e00fc578e8355911c9d376",
+    "note": "ChainSecurity reported the TUSD double-entry-point issue (https://www.chainsecurity.com/blog/trueusd---compound-vulnerability) and recommended restricting sweepToken to the admin. The immediate mitigation was on the TrueUSD side (the legacy entry point was disabled). Compound then added `require(msg.sender == admin, \"CErc20::sweepToken: only admin can sweep tokens\")` to CErc20.sweepToken in compound-protocol PR #152 (commit a3214f6), and the later cTUSD delegate 0x3363bae2fc44da742df13cd3ee94b6bb868ea376 ships it. Only that line is adopted here; the rest of that commit (0.8 upgrade, cleanup) is not part of this bug."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa035b9e130f2b1aedc733eefb1c67ba4c503491f",
+      "chainId": 1,
+      "contractName": "CErc20Delegate",
+      "files": ["contracts/CErc20.sol"]
+    }
+  ],
+  "test": "test/CompoundTusd_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CErc20::sweepToken: only admin can sweep tokens",
+    "label": "Reverts with \"only admin can sweep tokens\": cTUSD keeps its 39,961,358 TUSD"
+  },
+  "fix": {
+    "contract": "0xa035b9e130f2b1aedc733eefb1c67ba4c503491f",
+    "file": "contracts/CErc20.sol",
+    "line": 121,
+    "title": "Fix: only the admin may sweep",
+    "text": "sweepToken now checks `msg.sender == admin` before anything else. Through the cTUSD proxy's delegatecall, `msg.sender` is the outside caller and `admin` is the market's Timelock (0x6d903f…3925). The caller is not the admin, so the call reverts before the legacy TUSD balance is read or transferred."
+  },
+  "story": [
+    {
+      "contract": "0xa035b9e130f2b1aedc733eefb1c67ba4c503491f",
+      "file": "contracts/CErc20.sol",
+      "line": 120,
+      "title": "Same call: anyone calls sweepToken(legacyTUSD)",
+      "text": "The caller sends `cTUSD.sweepToken(0x8dd5fb…)` exactly as in the vulnerable run. The cTUSD proxy has no `sweepToken`, so its fallback delegatecalls the CErc20Delegate implementation."
+    },
+    {
+      "contract": "0xa035b9e130f2b1aedc733eefb1c67ba4c503491f",
+      "file": "contracts/CErc20.sol",
+      "line": 121,
+      "title": "Fix: the admin check fails",
+      "text": "`require(msg.sender == admin)` reverts with \"CErc20::sweepToken: only admin can sweep tokens\". The `token != underlying` check, the balanceOf read and the transfer never run, so the market's 39,961,358 TUSD stay in cTUSD."
+    }
+  ]
+}

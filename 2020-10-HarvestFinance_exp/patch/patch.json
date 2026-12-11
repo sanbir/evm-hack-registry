@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the strategy's yCRV at the price recorded by doHardWork(), not the live Curve quote",
+  "summary": "`investedUnderlyingBalance()` now prices the strategy's yCRV with `curvePriceCheckpoint`, the per-yCRV price the strategy already records in the trusted `doHardWork()`, instead of calling Curve's `calc_withdraw_one_coin` on the live pool. Swapping through the Curve y-pool no longer moves the vault's share price, so deposit-low / withdraw-high returns nothing.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/harvest-finance/harvest-flashloan-economic-attack-post-mortem-3cf900d65217",
+    "note": "Harvest's post-mortem names the cause: fUSDC/fUSDT priced shares off the Curve y-pool's live quote and the 3% depositArbCheck did not trip. Harvest's shipped code fix was the vault redesign of Nov 2020 (https://github.com/harvest-finance/harvest/commit/bae8b4abc69e9d993b3d13cb2f9016381b27b88f, VaultRedesign.MD: the vault records its share price at the trusted doHardWork() and mints at max / redeems at min of recorded and live price). That code is in the Vault implementation, which has no verified source in this PoC's bundle. This patch applies the same idea in the verified CRVStrategyStableMainnet: the invested balance uses the price recorded at doHardWork() (the existing curvePriceCheckpoint) instead of the live quote. The code change is ours; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd55ada00494d96ce1029c201425249f9dfd216cc",
+      "chainId": 1,
+      "contractName": "CRVStrategyStableMainnet",
+      "files": [
+        "CRVStrategyStableMainnet.sol"
+      ]
+    }
+  ],
+  "test": "test/HarvestFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts: with no share-price swing the six loops lose USDC to Curve fees, the 50M USDC flash loan cannot be repaid, and the vault keeps its funds"
+  },
+  "fix": {
+    "contract": "0xd55ada00494d96ce1029c201425249f9dfd216cc",
+    "file": "CRVStrategyStableMainnet.sol",
+    "line": 1012,
+    "occurrence": 1,
+    "title": "Fix: the vault's yCRV is valued at the recorded price",
+    "text": "When the vault prices the attacker's 49M USDC deposit it asks the strategy for `investedUnderlyingBalance()`. The patched line multiplies the strategy's yCRV by `curvePriceCheckpoint`, the per-yCRV price recorded at the last `doHardWork()`, instead of calling Curve's `calc_withdraw_one_coin` on the pool the attacker has just flooded with USDC. The answer is 52,231,859.99 USDC whatever the pool looks like (the original code returned 51,107,191 here), so the deposit mints 49,991,790 fUSDC, a fair amount, instead of 50,445,459."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: flash-borrow 50M USDC",
+      "text": "The test contract borrows 50,000,000 USDC from the Uniswap ETH/USDC pair and, inside that callback, 17,300,000 USDT from the ETH/USDT pair, exactly as in the vulnerable run. Neither loan touches the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The Curve pool is still pushed USDC-heavy",
+      "text": "Each loop opens with `exchange_underlying(USDT→USDC, 17.2M)`. Curve is not patched: the pool becomes USDC-heavy and its live `calc_withdraw_one_coin` quote for the strategy's yCRV drops by about 2%. The strategy's 3% `depositArbCheck` still lets the deposit through."
+    },
+    {
+      "contract": "0xd55ada00494d96ce1029c201425249f9dfd216cc",
+      "file": "CRVStrategyStableMainnet.sol",
+      "line": 1012,
+      "occurrence": 1,
+      "title": "Fix: the deposit is priced at the recorded value",
+      "text": "`investedUnderlyingBalance()` now returns yCRV × `curvePriceCheckpoint` = 52,231,859.99 USDC, the same value it returns in an undisturbed pool. The vault mints 49,991,790 fUSDC for the 49,000,000 USDC deposit instead of the 50,445,459 the depressed quote gave."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Swap back and withdraw",
+      "text": "The reverse `exchange_underlying(USDC→USDT, 17.31M)` restores the pool, then `withdraw` redeems all 49,991,790 fUSDC. Before the fix this is where the inflated quote paid out 49,313,741 USDC."
+    },
+    {
+      "contract": "0xd55ada00494d96ce1029c201425249f9dfd216cc",
+      "file": "CRVStrategyStableMainnet.sol",
+      "line": 1012,
+      "occurrence": 4,
+      "title": "The withdrawal sees the same value",
+      "text": "The vault asks the strategy again and gets the same 52,231,859.99 USDC: the swap moved Curve's live quote, not the recorded price. The shares redeem for 48,999,999.999999 USDC, the deposit minus rounding."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "The 50M USDC loan cannot be repaid",
+      "text": "After six loops the attacker has only paid Curve fees and slippage: it can repay the 17.3M USDT loan but holds less than the 50,150,500 USDC it owes the ETH/USDC pair. `usdc.transfer` reverts with \"ERC20: transfer amount exceeds balance\" and the whole transaction unwinds. The vault keeps its 72,825,240 idle USDC and its yCRV position."
+    }
+  ]
+}

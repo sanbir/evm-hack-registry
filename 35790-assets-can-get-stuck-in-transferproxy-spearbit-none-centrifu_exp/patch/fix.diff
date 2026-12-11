@@ -1,0 +1,11 @@
+--- a/test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol
++++ b/test/35790-assets-can-get-stuck-in-transferproxy-spearbit-none-centrifu.sol
+@@ -65,7 +65,7 @@
+     }
+ 
+     function transferAssets(address asset, uint256 amount) external virtual returns (bool pulled) {
+-        // @> VULN: the proxy has no allowance for PoolManager, so the pull cannot succeed
++        if (Asset(asset).allowance(address(proxy), address(this)) == 0) proxy.approve(asset, address(this), type(uint256).max); // FIX: proxy approves the manager first
+         pulled = Asset(asset).transferFrom(address(proxy), address(escrow), amount);
+     }
+ }

@@ -1,0 +1,27 @@
+--- a/test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol
++++ b/test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol
+@@ -36,6 +36,14 @@
+     function submitCheckpoint(address[] memory signatories, bytes[] memory /*signatures*/) external {
+         uint256 n = signatories.length;
+         require(n > 0, "empty");
++        // FIX: signatories must be strictly ascending, so no validator can appear twice
++        for (uint256 i = 1; i < n; ) {
++            require(signatories[i] >= signatories[i - 1], "SignatureAddressesNotSorted");
++            require(signatories[i] != signatories[i - 1], "DuplicateValidatorSignaturesFound");
++            unchecked {
++                ++i;
++            }
++        }
+         // getTotalPowerOfValidators — reverts if any signatory not active
+         uint256[] memory weights = new uint256[](n);
+         for (uint256 i; i < n; ) {
+@@ -52,8 +60,7 @@
+         uint256 weight;
+         for (uint256 i; i < n; ) {
+             // signature would be recovered to signatories[i] here
+-            weight = weight + weights[i]; // @> VULN: no dedup — same validator weight can be summed many times
+-            // FIX: require sorted unique signatories (or seen[signatory] set) before adding weight
++            weight = weight + weights[i]; // each validator counted once: duplicates rejected above
+             unchecked {
+                 ++i;
+             }

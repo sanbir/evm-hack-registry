@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay LP rewards only on LP escrowed in the incentive contract",
+  "summary": "Rewards are now sized from `userStaked[user]`, LP the user has deposited into `RLLpIncentive` with `stake()`, and emissions are shared over `totalStaked` instead of the LP token's total supply. A wallet LP balance earns nothing, so one LP position passed through 100 fresh addresses earns no reward for any of them.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/CertiKAlert/status/1576195971003858944",
+    "note": "CertiK's alert and the DeFiHackLabs entry name the cause (incorrect reward calculation from a live LP balance); no post-mortem, fix commit or fixed redeploy of RLLpIncentive was found. The patch is the write-up's remediation 1: escrow the LP (stake/withdraw) and accrue on the escrowed amount. A checkpointed wallet balance would not be enough, because LP transfers never call the incentive contract, so the same LP could still be registered by many addresses over time."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x335ddce3f07b0bdafc03f56c1b30d3b269366666",
+      "chainId": 56,
+      "contractName": "RLLpIncentive",
+      "files": [
+        "contracts/demo/RLLpIncentive.sol"
+      ]
+    }
+  ],
+  "test": "test/RL_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts repaying the flash loan: no RL is paid to the helpers, so the round trip leaves less than 450,000 USDT"
+  },
+  "fix": {
+    "contract": "0x335ddce3f07b0bdafc03f56c1b30d3b269366666",
+    "file": "contracts/demo/RLLpIncentive.sol",
+    "line": 86,
+    "title": "Fix: emissions are shared among escrowed LP only",
+    "text": "getNewIndex() now divides emissions by `totalStaked`, the LP deposited into the incentive contract, and getUserUnclaimedRewards() multiplies by `userStaked[user]` instead of `lpToken.balanceOf(user)`. The attacker's LP sits in a wallet, so it is not staked: nothing is staked at all, the index does not move, and every helper's claim is 0 RL.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: flash-borrow 450,000 USDT",
+      "text": "run() takes the same 450,000 USDT DODO flash loan as in the vulnerable run. The 100 CREATE2 helpers were already registered with the incentive contract when the exploit was deployed."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "Mint the LP position",
+      "text": "buyRLAndAddLiquidity() swaps 150,000 USDT for RL and adds liquidity with the rest, minting the LP the attacker wants to reuse. The LP stays in the attacker's wallet; it is never staked."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Route the LP to helper #1",
+      "text": "The loop transfers the whole LP balance to the first helper and asks it to claim, exactly as before."
+    },
+    {
+      "contract": "0x335ddce3f07b0bdafc03f56c1b30d3b269366666",
+      "file": "contracts/demo/RLLpIncentive.sol",
+      "line": 86,
+      "occurrence": 5,
+      "title": "Fix: emissions are shared among staked LP only",
+      "text": "The helper's distributeAirdrop() runs getNewIndex(), which now divides by `totalStaked`. No LP has been deposited with stake(), so the index does not move and there is nothing to accrue."
+    },
+    {
+      "contract": "0x335ddce3f07b0bdafc03f56c1b30d3b269366666",
+      "file": "contracts/demo/RLLpIncentive.sol",
+      "line": 72,
+      "occurrence": 3,
+      "title": "The helper's claim is 0 RL",
+      "text": "With no index growth since its registration, getUserUnclaimedRewards() returns the helper's stored unclaimed balance, 0. Even with index growth it would multiply by `userStaked[helper]`, which is 0: LP sitting in a wallet earns nothing. The same happens for all 100 helpers."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Only the attacker's own RL is sold",
+      "text": "removeLiquidityAndSellRL() unwinds the LP and sells the RL it gets back. There is no harvested RL to dump, so the round trip loses swap fees, RL's transfer burns and price impact."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "The flash loan cannot be repaid",
+      "text": "The attacker holds less than 450,000 USDT, so USDT.transfer reverts with \"BEP20: transfer amount exceeds balance\". The whole transaction rolls back and RLLpIncentive keeps its 7,860,007 RL."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol
++++ b/test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol
+@@ -33,8 +33,8 @@
+     }
+ 
+     function rebase(uint256 apr) external {
+-        // @> VULN: burnAmount = totalShares * apr / 100, not totalShares * apr / (100 + apr)
+-        uint256 burnAmount = totalShares * apr / 100;
++        // FIX: burn apr / (100 + apr) of the shares, so the share price rises by exactly apr percent
++        uint256 burnAmount = totalShares * apr / (100 + apr);
+         lastBurn = burnAmount;
+         totalShares -= burnAmount;
+     }

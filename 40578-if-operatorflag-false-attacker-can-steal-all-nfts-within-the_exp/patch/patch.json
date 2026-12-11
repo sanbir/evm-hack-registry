@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the operator flag up so only operators can rebalance",
+  "summary": "Core now starts with `operatorFlag = true`, so `rebalance` always runs `require(isOperator[msg.sender])`. The attacker is not an operator, so they can no longer send the positions' NFTs to their own callback and have it return the ids swapped.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_mellow_apr2024.pdf",
+    "note": "Cantina recommended keeping the operator flag up, adding nonReentrant to withdraw and rejecting empty callbackParams. Mellow's fix (commit 736eef90, a merge of its internal-audit fixes) gives withdraw and rebalance the nonReentrant modifier but keeps the gate optional (`if (operatorFlag) _requireAtLeastOperator()`). The report's attack needs an ERC777 hook to re-enter withdraw mid-rebalance; this PoC's reduction has no reentrancy (the attacker withdraws after rebalance returns), so a reentrancy guard would not change this run. The patch adopts the recommendation's first part: the flag defaults to on, as in the PoC's own CoreGuarded control. One line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol",
+      "patched": "patch/src/test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the.sol"
+    }
+  ],
+  "test": "test/40578-if-operatorflag-false-attacker-can-steal-all-nfts-within-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "operator",
+    "maxProfitWei": "0",
+    "label": "Reverts with operator: no NFT leaves the core, the victim's NFT keeps backing its 1000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 92,
+    "title": "Fix: rebalance requires an operator and reverts",
+    "text": "operatorFlag is now true from deployment, so the operator check runs. The attacker's contract is not an operator, so rebalance reverts with \"operator\" before any NFT is sent to the callback. The revert unwinds the whole run: the victim position still points at NFT 1 and its 1000 USDC stays in custody."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same attack: raise the attacker's NFT liquidity",
+      "text": "run() starts exactly as before. The attacker's NFT now reports liquidity 1000, enough for the victim position's minLiquidity, while its USDC value stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Rebalance both positions",
+      "text": "The attacker asks the core to rebalance the victim position and their own, with their contract as the callback."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 91,
+      "title": "The operator flag is up",
+      "text": "On the original code operatorFlag was false and this branch was skipped. The patched core sets it to true at deployment, so the operator check runs."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 92,
+      "title": "Fix: the caller is not an operator",
+      "text": "require(isOperator[msg.sender]) fails with \"operator\". No NFT is sent to the callback, no ids are swapped, and the run reverts: the attacker redeems nothing and NFT 1 still backs the victim's 1000 USDC."
+    }
+  ]
+}

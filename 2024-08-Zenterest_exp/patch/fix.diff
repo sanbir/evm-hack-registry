@@ -1,0 +1,18 @@
+--- a//home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol
++++ b//home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol
+@@ -10,6 +10,7 @@
+     using AttoDecimalLib for AttoDecimal;
+ 
+     bytes32 internal constant CORROBORATIVE_ETH_SYMBOL_COMPORATOR = keccak256(abi.encodePacked("zenETH"));
++    uint256 internal constant MAX_PRICE_AGE = 1 days; // FIX: oldest price the read path will serve
+ 
+     struct Price {
+         AttoDecimal value;
+@@ -47,6 +48,7 @@
+     }
+ 
+     function assetPrices(address token) public view returns (uint256 price) {
++        require(block.timestamp - _prices[token].updatedAt <= MAX_PRICE_AGE, "Price is stale"); // FIX
+         return _prices[token].value.mantissa;
+     }
+ 

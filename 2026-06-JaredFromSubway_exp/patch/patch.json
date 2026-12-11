@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revoke the bait wrapper's unspent allowance after every hop",
+  "summary": "After the baited hop the bot calls `approve(bait, 0)`, so a wrapper that skipped `transferFrom` keeps no residual WETH allowance. The coordinator's sweep then fails WETH's allowance check and the whole attack reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/jaredfromsubway-mev-bot-incident-analysis",
+    "note": "CertiK names the cause as approvals that were never verified as consumed or revoked after execution; Beosin (https://beosin.com/resources/over-75-million-lost-analysis-of-a-honeypot-attack-on-mev-bot-and-stolen-funds-tracing) recommends mandatory checks on post-transaction allowance changes. The real bot is unverified and no fixed bot was published, so the code fix (revoke after the hop) is ours, applied to the Playground's MockMEVBot model. The patched bot runtime installed at the victim address (patch/codeoverride/*.hex, via extraCodeOverrides) is the patched MockMEVBot compiled with solc 0.8.24, optimizer on (200 runs), evm cancun: the settings that reproduce the config's original MOCK_BOT_RUNTIME apart from the metadata hash."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-06-JaredFromSubway.sol",
+      "patched": "patch/src/test/2026-06-JaredFromSubway.sol"
+    }
+  ],
+  "extraCodeOverrides": {
+    "0x1f2f10d1c40777ae1da742455c65828ff36df387": "patch/codeoverride/0x1f2f10d1c40777ae1da742455c65828ff36df387.hex"
+  },
+  "test": "test/JaredFromSubway_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in WETH's allowance check on the first sweep pull: the bot keeps all 1,474.58 WETH"
+  },
+  "fix": {
+    "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "file": "WETH9.sol",
+    "line": 50,
+    "occurrence": 2,
+    "title": "Fix: the bot revokes the unspent allowance",
+    "text": "Right after the baited hop returns, the patched bot calls WETH.approve(bait, 0): allowance[bot][bait] goes back to 0. The bait skipped transferFrom, so without this line the full approval would have stayed live for the sweep."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "STAGE: deploy the fake-pool bait wrappers",
+      "text": "The attack starts as before: the attacker deploys 5 bait wrappers dressed up as profitable arb routes (~66 in the real campaign)."
+    },
+    {
+      "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "file": "WETH9.sol",
+      "line": 50,
+      "title": "LURE: the bot approves a bait wrapper",
+      "text": "The bot's strategy still approves the bait for its whole WETH inventory and runs the baited hop, which spends none of it."
+    },
+    {
+      "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "file": "WETH9.sol",
+      "line": 50,
+      "occurrence": 2,
+      "title": "Fix: the unspent allowance is revoked",
+      "text": "The patched bot follows the hop with approve(bait, 0). The same happens for every bait, so no residual allowance is left standing."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "SWEEP: the coordinator pulls the first bait",
+      "text": "The sweep calls baits[0].pull(), which asks WETH to transferFrom(bot, profit, share) with the bait as msg.sender."
+    },
+    {
+      "contract": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+      "file": "WETH9.sol",
+      "line": 66,
+      "title": "SWEEP fails: no allowance left",
+      "text": "allowance[bot][bait] is 0, so require(allowance >= wad) reverts. The revert unwinds the whole attack: the bot keeps all 1,474.58 WETH and the attacker gets nothing."
+    }
+  ]
+}

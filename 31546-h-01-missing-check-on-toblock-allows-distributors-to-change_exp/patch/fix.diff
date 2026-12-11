@@ -1,0 +1,11 @@
+--- a/test/31546-h-01-missing-check-on-toblock-allows-distributors-to-change.sol
++++ b/test/31546-h-01-missing-check-on-toblock-allows-distributors-to-change.sol
+@@ -54,7 +54,7 @@
+         require(recipients.length == workerRewards.length, "Recipients and worker amounts length mismatch");
+         require(recipients.length == stakerRewards.length, "Recipients and staker amounts length mismatch");
+         require(currentDistributor() == msg.sender, "Not a distributor");
+-        // @audit missing check on block span: toBlock > fromBlock
++        require(toBlock >= fromBlock, "toBlock before fromBlock"); // FIX: a span cannot end before it starts
+         require(toBlock < block.number, "Future block");
+ 
+         bytes32 commitment = keccak256(abi.encode(fromBlock, toBlock, recipients, workerRewards, stakerRewards));

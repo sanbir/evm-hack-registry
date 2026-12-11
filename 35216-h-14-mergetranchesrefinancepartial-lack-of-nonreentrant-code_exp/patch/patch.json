@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make mergeTranches take the same nonReentrant lock as refinance",
+  "summary": "`mergeTranches` now carries the `nonReentrant` modifier that `refinanceFromLoanExecutionData` already uses, as Gondi shipped for H-14. An offer validator called back in the middle of a refinance can no longer write a second loan for the escrowed NFT: the reentrant call reverts with `Reentered` and the whole refinance rolls back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/92",
+    "note": "Gondi's fix is florida-contracts PR #383 (private repo; listed for H-14 in the 2024-05 mitigation review README as 'Added nonReentrant'). The mitigation reviews by oakcobalt (#92), minhquanym (#62) and bin2chen (#15), all MitigationConfirmed, quote the diff: `nonReentrant` on `mergeTranches()` and `refinancePartial()`. This is also the C4 recommendation. The PoC's reduced MultiSourceLoan has no `refinancePartial`, so the patch adds the modifier to `mergeTranches` only, using the contract's existing `nonReentrant`. The `// @> VULN` comment above the merge write is reworded; no other code changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol",
+      "patched": "patch/src/test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol"
+    }
+  ],
+  "test": "test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Reentered()",
+    "label": "Reverts with Reentered(): no duplicate loan, the victim keeps its 1,000 CASH and the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "occurrence": 4,
+    "title": "Fix: the reentrant mergeTranches hits the lock refinance holds",
+    "text": "`mergeTranches` now runs the `nonReentrant` check first. `refinanceFromLoanExecutionData` set `locked = 1` before calling the validator, so when the validator calls `mergeTranches` the check sees the lock and reverts with `Reentered`. No second loan is written. The revert unwinds the validator call and the refinance itself, so loan 1 is never replaced and nothing can be repaid twice."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Same attack: the victim lender holds 1,000 CASH",
+      "text": "run() starts exactly as before. The victim's 1,000 CASH is approved to MultiSourceLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "NFT 1 is escrowed on a zero-principal loan",
+      "text": "The attacker is both borrower and lender of loan 1. This step is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 227,
+      "title": "Attacker refinances and names themselves as the validator",
+      "text": "refinanceFromLoanExecutionData takes the reentrancy lock, reserves the next loan id and calls the validator before writing the new loan, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 134,
+      "title": "The offer validator runs while the lock is held",
+      "text": "The callback is unchanged. What changes is that mergeTranches now checks the same lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Validator reenters mergeTranches",
+      "text": "The same call as in the vulnerable run: mergeTranches on loan 1, to write a second loan for NFT 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "occurrence": 4,
+      "title": "Fix: mergeTranches reverts with Reentered",
+      "text": "The lock is still set by the outer refinance, so the check reverts. The revert unwinds the validator call and the refinance: no duplicate loan, no repay, no borrow. The victim keeps all 1,000 CASH."
+    }
+  ]
+}

@@ -79,6 +79,71 @@ sequenceDiagram
 
 Weakens Superfluid's intended buy-pressure; large LP positions can be opened while protocol fee/swap flow from pumponomics is nearly zero.
 
+## Fix
+
+**Size the LP from the ETH sent in the call, not the locker's WETH balance.** `provideLiquidity`
+computes the pump slice once (`ethPumpAmount`) and passes `ethAmount - ethPumpAmount` to the
+position instead of `WETH.balanceOf(address(this))`. Nothing else changes: same storage layout,
+same interface, same `_pump`. This is the fix Superfluid shipped
+([superfluid-finance/fluid#27](https://github.com/superfluid-finance/fluid/pull/27)).
+
+```diff
+         // Wrap ETH into WETH
+         MockWETH(payable(weth)).deposit{value: ethAmount}();
+ 
+-        // Pumponomics (market buy SUP with 1% of the provided paired asset)
+-        _pump(weth, ethAmount * BP_PUMP_RATIO / BP_DENOMINATOR); // @> VULN: only pumps msg.value*1%; position uses full WETH balance
+-        // FIX: pump against the full inventory that will be LPd, or size the LP from
+-        //      (msg.value - pump) only — never mix pre-funded WETH without pumping it.
++        uint256 ethPumpAmount = ethAmount * BP_PUMP_RATIO / BP_DENOMINATOR;
+ 
+-        // Get the amount of paired asset tokens in the locker (ALL WETH, including pre-funded)
+-        uint256 ethLPAmount = MockWETH(payable(weth)).balanceOf(address(this));
++        // Pumponomics (market buy SUP with 1% of the provided paired asset)
++        _pump(weth, ethPumpAmount);
+ 
+-        // Approve + create position with ALL available WETH + supAmount FLUID
++        // FIX: LP only the ETH sent in this call minus the pumped slice, not WETH.balanceOf(this)
++        uint256 ethLPAmount = ethAmount - ethPumpAmount;
++
++        // Approve + create position with this call's unpumped WETH + supAmount FLUID
+         MockWETH(payable(weth)).approve(address(NONFUNGIBLE_POSITION_MANAGER), ethLPAmount);
+         FLUID.approve(address(NONFUNGIBLE_POSITION_MANAGER), supAmount);
+```
+
+**Why it stops the exploit.** The attack relies on the position picking up WETH that was
+transferred to the locker outside `provideLiquidity`. With the fix the dust call
+`provideLiquidity{value: 100 wei}(100e18)` still pumps 1 wei, but the position gets only the
+call's other 99 wei; the 1 ETH of pre-funded WETH stays in the locker. Every wei that enters a
+position has paid the 1% pump (99 wei LP for 1 wei pumped). The exploit's check that the full
+preload went into the position (`require(wethInPosition > PRELOAD_ETH * 99 / 100)`) reverts with
+`full weth in position`, and the run is rolled back.
+
+**Provenance.** The Sherlock judging thread records the fix in superfluid-finance/fluid PR #27
+(merge commit `358737f`), which makes exactly these three changes to `FluidLocker.provideLiquidity`.
+The PR's other change (test assumptions in `EPProgramManager.t.sol`) does not concern this bug.
+The finding itself proposed no mitigation. The patch applies the shipped change to the PoC's
+reduced `FluidLocker`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide.sol](patch/src/test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide.sol);
+[test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide_patch.sol](test/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_skipPumponomics` (control, original code) | PASS: 1 wei pumped, more than 0.99 ETH of WETH in the position |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `full weth in position`; replaying the same steps pumps 1 wei, puts 99 wei in the position and leaves the 1 ETH preload in the locker |
+| `test_patched_provideLiquidityPumpsOnePercent` (functionality) | PASS: `provideLiquidity{value: 1 ether}` pumps 0.01 ETH and puts 0.99 ETH plus 100 SUP in the position; non-owners still revert with `NOT_OWNER` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed locker. "Go to the fix" stops on the line that now sizes the LP
+from the call's own ETH.
+
 ## Sources
 
 - [AuditVault #58282](https://github.com/Auditware/AuditVault/blob/main/findings/58282-h-2-pumponomics-can-be-skipped-when-using-fluidlockerprovide.md)

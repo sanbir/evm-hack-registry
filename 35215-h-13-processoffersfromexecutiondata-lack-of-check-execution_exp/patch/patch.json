@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject an execution duration longer than the signed offer duration",
+  "summary": "`_validateOfferExecution` now receives the execution duration and reverts with `invalid duration` when `offer.duration == 0 || _duration > offer.duration`. A 365-day signature can no longer be filled for 730 days, so no extra interest is booked and no WETH moves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/91",
+    "note": "Gondi's mitigation (florida-contracts PR #382, a private repo; branch fix/28 in the C4 mitigation scope) changed the zero-duration check in _validateOfferExecution to `if (offer.duration == 0 || _duration > offer.duration) revert InvalidDurationError();` and passed executionData.duration in. The C4 mitigation review (issues #91, #61, #14) quotes that code and confirms it. The patch applies the same check; the synthetic uses string reverts, so InvalidDurationError becomes \"invalid duration\". Layout and the emitLoan interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol",
+      "patched": "patch/src/test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution.sol"
+    }
+  ],
+  "test": "test/35215-h-13-processoffersfromexecutiondata-lack-of-check-execution_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid duration",
+    "label": "Reverts with invalid duration: the 730-day fill of a 365-day offer is rejected, no WETH moves and the loan escrows nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 167,
+    "title": "Fix: the execution duration must fit the signed duration",
+    "text": "_validateOfferExecution now also gets executionDuration. offer.duration is 365 days, executionDuration is 730 days, so _duration > offer.duration is true and the call reverts with invalid duration. This happens before getInterest is booked and before the lender's 1,000 WETH is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "Same attack: the lender posts 1,000 WETH",
+      "text": "run() starts as before. The lender holds 1,000 WETH and approves the loan for that amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "The signed term is 365 days",
+      "text": "previewOffer.duration is 365 days, the value inside the EIP-712 offer hash the lender signed."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The borrower fills the offer for 730 days",
+      "text": "emitLoan is called with executionDuration of 730 days and the 365-day signature, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 167,
+      "title": "Fix: 730 days is compared with 365 days",
+      "text": "The signature checks out, but the duration check now has a second condition: executionDuration must not exceed offer.duration. 730 days > 365 days."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 168,
+      "title": "The fill reverts with invalid duration",
+      "text": "The revert unwinds emitLoan and run(): no 200 WETH of interest is booked, the lender's 1,000 WETH stays put and the loan escrows 0 WETH instead of 100."
+    }
+  ]
+}

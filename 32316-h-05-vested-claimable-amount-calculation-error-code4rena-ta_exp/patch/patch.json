@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the initial unlock offset from the fully-vested bound",
+  "summary": "`_vested` now returns `_totalAmount` once `block.timestamp >= _start - __initialUnlockTimeOffset + _duration`, the same shifted start the linear term uses. The schedule is capped where the linear product reaches the total, so the claim at timestamp 1999 pays 500 instead of 549.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/hats-finance/Tapioca-0xe0b920d38a0900af3bab7ff0ca0af554129f54ad/commit/4651c7df6f262716b179bdc33a2c04955439391d",
+    "note": "Tapioca confirmed the finding and linked tap-token PR #175 (https://github.com/Tapioca-DAO/tap-token/pull/175, not publicly reachable). The shipped change is commit 4651c7d \"fix(C4#111): vested amount calculation\", visible in the tap-token snapshot Tapioca published for its Hats audit: it changes only the fully-vested check in contracts/tokens/Vesting.sol to `_start - __initialUnlockTimeOffset + _duration`, which is also the warden's recommended mitigation. The patch applies that one-line change to this PoC's Vesting; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol",
+      "patched": "patch/src/test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol"
+    }
+  ],
+  "test": "test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claimed",
+    "label": "Reverts with claimed: the claim pays the 500 cap, not 549, so the run is rolled back and the claimant holds 0 TAP"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 76,
+    "title": "Fix: the fully-vested check uses the shifted start",
+    "text": "The bound is now start - offset + duration = 1000 - 100 + 1000 = 1900. At timestamp 1999 the check 1999 >= 1900 is true, so _vested returns the 500 total and never reaches the linear product that gave 549."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Same run: the vesting contract is funded with 549 TAP",
+      "text": "run() starts as before. The allocation is 500; 549 is minted so an over-cap transfer could complete."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The user claims at timestamp 1999",
+      "text": "claim calls _vested(500). start is 1000, duration is 1000 and the initial unlock offset is 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 76,
+      "title": "Fix: the fully-vested check includes the offset",
+      "text": "1999 >= 1000 - 100 + 1000 = 1900 is true, so _vested returns the 500 total. The linear product (500 * 1099 / 1000 = 549) is never computed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "500 TAP is transferred",
+      "text": "claim pays the capped amount. 49 TAP stays in the vesting contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The fair amount is read",
+      "text": "fairAmount uses the same corrected bound and also returns 500."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The over-claim never happened",
+      "text": "The run requires the claim to have paid 549. It paid 500, so require(claimed == CLAIMED) reverts with claimed and the whole run is rolled back: no TAP minted, the claimant holds 0."
+    }
+  ]
+}

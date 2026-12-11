@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the fee from the old stakeBegin before resetting the timer",
+  "summary": "`stake` now reads `getDivisorByTime(stakeBegin[msg.sender])` first and calls `setTimer` only after the divisor is known. A year-old stake is priced with divisor 100 (a 10 MYR fee on 1,000 MYR) instead of the maximum-fee divisor 10.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-08-17-Magic%20Yearn.md",
+    "note": "Zokyo's recommendation: update stakeBegin after the rewards are calculated. The re-audit marks the issue Verified but the report names no fix commit, and Magic Yearn's MyStaking source is not public, so the shipped change could not be checked. The patch swaps the two lines in place: the divisor is read from the old stakeBegin, then setTimer resets it. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57531-stake-begin-time-updated-before-reward-calculation-in-mystak.sol",
+      "patched": "patch/src/test/57531-stake-begin-time-updated-before-reward-calculation-in-mystak.sol"
+    }
+  ],
+  "test": "test/57531-stake-begin-time-updated-before-reward-calculation-in-mystak_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "max fee",
+    "label": "Reverts with max fee: the year-old stake is charged 10 MYR, not 100, so the run's check for the maximum fee fails and the sink gets nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "title": "Fix: the divisor is read before the timer reset",
+    "text": "getDivisorByTime reads the stake's old stakeBegin of 1. A full year has elapsed at this block, so the divisor is 100 and the fee on the 1,000 MYR reward is 10 MYR."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same run: fund the 1,000 MYR pending reward",
+      "text": "run() starts as before. The staking contract holds the reward that the fee is taken from."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Seed a long stake whose stakeBegin is 1",
+      "text": "The position began a year before this block, which prices the long-stake divisor of 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Call stake",
+      "text": "stake() both resets the timer and charges the fee, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Fix: the divisor comes from the old stakeBegin",
+      "text": "getDivisorByTime runs before setTimer. Elapsed time is a full year, so the divisor is 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Only now is the timer reset",
+      "text": "setTimer writes stakeBegin = block.timestamp after the divisor is known. The fee is 10 MYR and the staker's net is 990 MYR."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "The maximum fee never appears",
+      "text": "The run requires the 100 MYR maximum fee. It got 10 MYR, so require(feeTaken == 100 ether) reverts with max fee and the whole run is rolled back: the sink holds 0 MYR."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol
++++ b/test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol
+@@ -234,10 +234,10 @@
+         TradingCommonUtils.handleTradeValueTransfer(
+             _existingTrade,
+             _values.collateralSentToTrader,
+-            // pre-fee availableCollateralInDiamond; the closing fee was already realized above
+-            int256(_values.availableCollateralInDiamond)
++            // FIX: the closing fee realized above has left the diamond, so subtract it
++            int256(_values.availableCollateralInDiamond - _values.closingFeeCollateral)
+         );
+-        availablePassed = _values.availableCollateralInDiamond;
++        availablePassed = _values.availableCollateralInDiamond - _values.closingFeeCollateral;
+         _finish(_values.collateralSentToTrader, _values.availableCollateralInDiamond, _values.closingFeeCollateral);
+     }
+ }

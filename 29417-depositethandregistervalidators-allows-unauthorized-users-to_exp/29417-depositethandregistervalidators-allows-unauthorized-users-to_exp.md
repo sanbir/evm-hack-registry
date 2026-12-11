@@ -76,6 +76,65 @@ flowchart TD
 
 Cap `SsvPayload.tokenAmount` on `depositEthAndRegisterValidators` the way a later revision checks a per-validator maximum, or require the same ETH coverage `_checkEthValue` already applies to `registerValidators`.
 
+## Fix
+
+**Cap the SSV tokenAmount per validator in depositEthAndRegisterValidators.** The function now
+calls `_checkTokenAmount` before the beacon deposit and reverts when `tokenAmount` exceeds the
+maximum SSV per validator times the validators being deposited. Nothing else changes: same storage
+layout, same external interface; the transfer line and `depositCapped` are unchanged.
+This is the fix P2P shipped ([p2p-ssv-proxy commit 67086f6](https://github.com/p2p-org/p2p-ssv-proxy/commit/67086f60eae25eeb5abfec43920c4b8346a2fe09)).
+
+```diff
+     {
++        _checkTokenAmount(_ssvPayload.tokenAmount, msg.value / COLLATERAL); // FIX: cap SSV per deposited validator
+         _makeBeaconDeposits(withdrawalCredentialsAddress);
+         p2pSsvProxy = _registerValidators(_ssvPayload);
+     }
+ 
++    function _checkTokenAmount(uint256 _tokenAmount, uint256 _validatorCount) private pure {
++        if (_tokenAmount > MAX_SSV * _validatorCount) {
++            revert P2pSsvProxyFactory__TokenAmountTooHigh(_tokenAmount, MAX_SSV * _validatorCount);
++        }
++    }
++
+```
+
+**Why it stops the exploit.** The attack is one 32 ETH deposit that asks for `tokenAmount` 1000000,
+the whole reserve. 32 ETH is one validator, so the patched factory allows at most 1 x 1000 SSV and
+reverts `TokenAmountTooHigh(1000000, 1000)` before the beacon deposit and before any proxy is
+created. The revert unwinds `run()`: no SSV leaves the factory (it keeps all 1000000), no deposit is
+locked, and the caller keeps the 32 ETH. An honest client asking for up to 1000 SSV per validator
+still registers.
+
+**Provenance.** MixBytes recommended limiting the SSV transferred to a reasonable amount; its report
+marks the finding fixed in commit 67086f6. That commit adds
+`_checkTokenAmount(_ssvPayload.tokenAmount, _ssvPayload.ssvValidators.length)` at the top of
+`depositEthAndRegisterValidators`, against an owner-set `s_maxSsvTokenAmountPerValidator` that must
+be non-zero. This reduction has no owner (the exploit deploys the factory) and no validator list, so
+the patch uses the file's existing `MAX_SSV` constant (1000) as the per-validator maximum and counts
+validators from the ETH sent (one per 32 ETH). The commit's setter, getter, new errors and `uint112`
+storage repacking are left out; the existing `TokenAmountTooHigh` error is reused.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol](patch/src/test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol);
+[test/29417-depositethandregistervalidators-allows-unauthorized-users-to_patch.sol](test/29417-depositethandregistervalidators-allows-unauthorized-users-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_caller_drains_the_ssv_reserve` (control, original code) | PASS: 1000000 SSV drained to the caller's proxy, factory left 0, 32 ETH returned |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts `TokenAmountTooHigh(1000000, 1000)`; factory keeps 1000000 SSV, no proxy, no deposit |
+| `test_patched_honestDepositStillRegisters` (functionality) | PASS: 32 ETH + 1000 SSV registers; proxy holds 1000, factory 999000, deposit under the client's credentials |
+| `test_patched_capIsPerValidator` (functionality) | PASS: 1001 SSV for one validator reverts `TokenAmountTooHigh(1001, 1000)` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops on the `TokenAmountTooHigh` revert in
+`_checkTokenAmount`.
+
 ## How to reproduce
 
 ```bash

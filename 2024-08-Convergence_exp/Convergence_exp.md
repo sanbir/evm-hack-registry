@@ -354,6 +354,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only call registered staking services in `claimMultipleStaking()`.** Before the distributor calls
+`claimCvgCvxMultiple()` on an entry of the caller-supplied `claimContracts` array, it now requires
+`cvgControlTower.isStakingContract(address(cvxStaking))` — the same registry check `claimCvgCvxSimple()`
+already applies to `msg.sender`. This is Remediation item 1 above and nothing more: the new line
+replaces a blank line, so no other line number moves, and the storage layout and external interface
+are unchanged.
+
+```diff
+         for (uint256 stakingIndex; stakingIndex < claimContracts.length; ) {
+             ICvxStakingPositionService cvxStaking = claimContracts[stakingIndex];
+-
++            require(cvgControlTower.isStakingContract(address(cvxStaking)), "NOT_STAKING");
+             /** @dev Claims Cvg & Cvx
+              *       Returns the amount of CVG claimed on the position.
+              *       Returns the array of all CVX rewards claimed on the position.
+```
+
+**Why it stops the exploit.** The attack depends on the distributor believing the `cvgClaimable`
+value returned by a contract the caller picked. With the fix, the attacker's freshly deployed `Mock`
+is rejected before it is ever called: it is not in the control tower's staking registry, so
+`claimMultipleStaking()` reverts with `NOT_STAKING`. `CVG.mintStaking()` never runs, the attacker
+receives 0 CVG, and `mintedStaking` stays at 1,281,604.94 CVG instead of jumping to the 60M cap
+(58,718,395.06 CVG stolen on the original code). One unregistered entry anywhere in the list rejects
+the whole batch, so a fake service cannot ride along with a genuine one.
+
+**Provenance.** No official post-mortem could be retrieved for this write-up. After the incident
+Convergence upgraded the distributor proxy to `CvxRewardDistributorV2`
+([`0x394f61d6a6198746abe784590218b4835279a5c9`](https://etherscan.io/address/0x394f61d6a6198746abe784590218b4835279a5c9#code)),
+which deletes `claimMultipleStaking()` and all CVG minting from the distributor — the staking
+allocation had already been minted out, so that upgrade retires the feature rather than repairing it.
+The audited version of the same contract
+([Cvg-Finance/hats-audit](https://github.com/Cvg-Finance/hats-audit/blob/main/contracts/Staking/Convex/CvxRewardDistributor.sol))
+validated the claim contracts through `cvxStakingPositionManager.checkMultipleClaimCompliance()`
+before calling them; the deployed refactor dropped that validation. This patch is our own minimal
+code fix that restores a check on the callee, using the registry the protocol already relies on.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Staking/Convex/CvxRewardDistributor.sol](patch/src/contracts/Staking/Convex/CvxRewardDistributor.sol))
+is compiled with the on-chain implementation's exact compiler settings and etched over the
+implementation the proxy delegates to
+([patch/runtime/](patch/runtime/0x47c69e8c909ce626af73c955a5e34a20b7c71f19.hex)).
+[test/Convergence_patch.sol](test/Convergence_patch.sol) runs the same attack against both versions
+(helpers are deployed with CREATE2 because the fork state already has code at the test contract's
+first CREATE address):
+
+```bash
+_shared/run_poc.sh 2024-08-Convergence_exp --match-path test/Convergence_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fakeServiceMintsStakingAllocation` (control, original code) | PASS: attacker receives 58,718,395.06 CVG; `mintedStaking` reaches the 60M cap |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `NOT_STAKING`; attacker 0 CVG; `mintedStaking` unchanged at 1,281,604.94 CVG; total supply unchanged |
+| `test_patched_registeredServiceClaimStillMints` (functionality) | PASS: a user claiming through a registered staking service receives its 1,234 CVG reward, minted from the staking allocation |
+| `test_patched_unregisteredEntryInBatchRejected` (functionality) | PASS: a batch mixing a registered service with a fake one reverts with `NOT_STAKING`; nothing minted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed distributor. "Go to the fix" jumps to the new `isStakingContract`
+check, where the transaction reverts before the fake service is called.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

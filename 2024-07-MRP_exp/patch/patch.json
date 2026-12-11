@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay out the BNB only after the LP's WMRP share has left the pool",
+  "summary": "`_removeLiquidity()` now moves the redeemed WMRP out of the pool (`_transfer` + `_withdraw`) before it sends the BNB share with a raw call, instead of after. When the payout hands control to the receiver, both reserves are already settled, so a re-entrant buy is priced fairly and the round trip loses money.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/mrp-token-exploit-analysis",
+    "note": "Verichains' analysis attributes the drain to re-entrancy in WMRP._removeLiquidity (the attacker's fallback re-enters receive() while liquidity is being removed). No fix commit, fixed redeploy or remediation from the MRP team was found; the code fix is ours: the Checks-Effects-Interactions reorder of _removeLiquidity, with no storage, interface or other function changed."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x35f5cef517317694df8c50c894080caa8c92af7d",
+      "chainId": 56,
+      "contractName": "WMRP",
+      "files": ["contracts/WMRP.sol"]
+    }
+  ],
+  "test": "test/MRP_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "The attack runs to the end but loses ~84.98 BNB of its 200 BNB working capital: no profit"
+  },
+  "fix": {
+    "contract": "0x35f5cef517317694df8c50c894080caa8c92af7d",
+    "file": "contracts/WMRP.sol",
+    "line": 217,
+    "title": "Fix: the BNB payout is the last step of removeLiquidity",
+    "text": "`_removeLiquidity()` first moves the 2,316.44 WMRP share out of the pool and unwraps it to MRP, and only then sends the ~58 BNB share with `_safeEthTransfer`. When that call re-enters WMRP, `getReserves()` no longer counts WMRP that is already owed to the remover, so the re-entrant buy is priced against the real pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Same attack: buy 5,119.48 MRP for 43.14 BNB",
+      "text": "attack() starts exactly as in the vulnerable run: the 43.14 BNB buy nets 5,119.48 MRP after the 7% fee. The patch does not touch buying."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Add liquidity: 58 BNB + 2,316.44 WMRP",
+      "text": "With the trigger open, 58 BNB goes to _addLiquidity and mints 1,385.40 LP, the same amount as before. Minting is unchanged too."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Remove the liquidity again",
+      "text": "WMRP.transfer(attacker, 0) calls _removeLiquidity, which burns the 1,385.40 LP and computes a ~58 BNB + 2,316.44 WMRP payout."
+    },
+    {
+      "contract": "0x35f5cef517317694df8c50c894080caa8c92af7d",
+      "file": "contracts/WMRP.sol",
+      "line": 215,
+      "title": "The WMRP share leaves the pool first",
+      "text": "The patched _removeLiquidity transfers the 2,316.44 WMRP out of the pool and unwraps it to MRP before any BNB moves. The pool's token reserve drops before the attacker gets control."
+    },
+    {
+      "contract": "0x35f5cef517317694df8c50c894080caa8c92af7d",
+      "file": "contracts/WMRP.sol",
+      "line": 217,
+      "title": "Fix: the BNB is sent last",
+      "text": "_safeEthTransfer pays the BNB share only now. Both reserves are settled when the raw call hands control to the attacker's fallback."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The re-entrant buy gets a fair price",
+      "text": "The fallback re-enters with the same 58 BNB buy (53.94 BNB after fee). It now gets 1,119.89 MRP instead of the 2,232.15 MRP the stale reserves gave in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Liquidation: the attacker ends 84.98 BNB down",
+      "text": "Selling the 1,268 MRP now returns 57.43 BNB instead of 104.11 BNB, and its payout triggers one more 58 BNB buy. After the 20 MRP sales the exploit holds 115.02 of its 200 BNB, and WMRP's tradeable BNB reserve has grown from 18.28 to 108.85 BNB."
+    }
+  ]
+}

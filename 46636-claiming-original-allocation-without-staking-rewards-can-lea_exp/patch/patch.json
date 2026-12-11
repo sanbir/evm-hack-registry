@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint rewards before the vested allocation leaves the staking balance",
+  "summary": "`claimOriginalAllocation` now calls `_updateReward(msg.sender)` before it clears the vested balance, so the accrued 100 USUAL is copied into `rewards[user]`. `claimReward` drops its `balanceOf == 0` revert, so that snapshotted reward can still be claimed once the vest is gone.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_usual_phase2_october2024.pdf",
+    "note": "Cantina (Usual phase 2, October 2024) recommends calling _updateReward(msg.sender) in claimOriginalAllocation() before the vested tokens are transferred, and removing the balance check from claimReward(). Usual answered \"Fixed in commit b84ef3f2\" (and c2af66ad for removeOriginalAllocation, which this PoC does not model); Usual's contracts repository is not public, so the shipped diff could not be inspected. The patch applies both parts of the recommendation to the PoC's UsualSP, at the same position as the report's sample code (right after the NotAuthorized check). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46636-claiming-original-allocation-without-staking-rewards-can-lea.sol",
+      "patched": "patch/src/test/46636-claiming-original-allocation-without-staking-rewards-can-lea.sol"
+    }
+  ],
+  "test": "test/46636-claiming-original-allocation-without-staking-rewards-can-lea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wiped",
+    "label": "Reverts with wiped: earned() is still 100 after the vest is claimed and claimReward pays it, so no USUAL is stuck in UsualSP"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 76,
+    "title": "Fix: the reward is snapshotted before the vest is paid out",
+    "text": "claimOriginalAllocation now calls _updateReward(msg.sender) while balanceOf is still 100 usualS. earned() is 100 * 1e24 / 1e24 = 100 USUAL, which is written to rewards[user] and survives the balance being cleared two lines later."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: 100 USUAL is already earned on the 100 usualS vest",
+      "text": "run() starts as before. rewardPerTokenStored is 1e24 and userRewardPerTokenPaid is 0, so earned() is the full 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "claimOriginalAllocation still runs before claimReward",
+      "text": "After 100 USUAL is funded into UsualSP, the vester takes the usualS first, the order that lost the reward on the original code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "Fix: the reward is snapshotted first",
+      "text": "_updateReward(msg.sender) runs while balanceOf is still 100 usualS. rewards[user] becomes 100 and userRewardPerTokenPaid becomes 1e24."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "The 100 usualS is transferred as before",
+      "text": "balanceOf is now 0, but the 100 USUAL is already stored in rewards[user]."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "earned() is still 100",
+      "text": "A zero balance times the unpaid rewardPerToken is 0, plus the stored rewards[user] of 100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "claimReward pays the 100 USUAL",
+      "text": "With the zero-balance revert removed, claimReward reaches the transfer and pays the snapshotted 100 USUAL. UsualSP is left with 0.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The reward was not wiped, so the run reverts",
+      "text": "The run ends by requiring that earned() dropped to 0 after the vest claim (via-IR attributes this block of checks to this line). earnedAfter is 100, so require(earnedAfter == 0) reverts with wiped and the whole run is rolled back: nothing is stuck in UsualSP.",
+      "occurrence": 10
+    }
+  ]
+}

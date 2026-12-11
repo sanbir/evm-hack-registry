@@ -414,6 +414,63 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner()` modifier, which
+`excludeAccount()`, `includeAccount()`, `setTaxFeePercent()` and the other admin functions already
+carry. This is remediation item 2 above (restrict `deliver()` to a trusted role), and nothing more:
+no storage layout change, no interface change.
+
+```diff
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner() {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The attack needs a stranger to shrink `_rTotal` on demand: that is
+what lifts the pair's FDP `balanceOf` from ~50,071 to ~11.12 million FDP while its cached
+`reserve0` stays put, so the following `swap()` can take the WBNB with no FDP actually sent in.
+With the fix the attacker's `deliver()` reverts with `Ownable: caller is not the owner`, and the
+revert unwinds `DPPFlashLoanCall()`, the FDP buy and the DODO flash loan. The FDP/WBNB pair keeps
+its 16.3267 WBNB, its reserves and its FDP reflection balance are unchanged, and the attacker gets
+nothing. On the original code the same attack leaves the attacker with 16.1767 WBNB and the pair
+with 0.15 WBNB. Buying, transferring and selling FDP are untouched.
+
+**Provenance.** No FireDrake team post-mortem, fix commit or patched redeploy was found; the only
+incident reference is the [Beosin alert](https://twitter.com/BeosinAlert/status/1622806011269771266)
+(the DeFiHackLabs entry cites nothing else). The code change is ours, the same one applied to the
+BEVO, TINU and SHOCO copies of this reflection-token template: it gates the permissionless
+`deliver()` with the modifier the contract already defines. FDP's ownership is not renounced
+(`owner()` on BSC today is `0xef309cbab1667b11962b5243931173a46a262586`), so the owner keeps
+`deliver()`; the PoC's offline state snapshot does not record the owner slot, so there `owner()`
+reads `address(0)`. Excluding the pair from reflections (remediation item 3) is an owner
+transaction on live state, not a code change, and is not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/FIREDRAKE.sol](patch/src/FIREDRAKE.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.6.12, optimizer off; the
+original reproduces the deployed bytecode) and etched over the live `FIREDRAKE` at the fork block
+([patch/runtime/](patch/runtime/0x1954b6bd198c29c3ecf2d6f6bc70a4d41ea1cc07.hex)).
+[test/FDP_patch.sol](test/FDP_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-02-FDP_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 16.176701609462839506 WBNB; the pair's WBNB falls from 16.3267 to 0.15 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WBNB (16.3267), reserves, the pair's `_rOwned` and `totalFees()` unchanged, attacker gets 0 WBNB |
+| `test_patched_deliverOnlyForOwner` (gate works) | PASS: a holder's `deliver()` is rejected; with an owner set in storage, the owner can still deliver and other holders receive the reflection |
+| `test_patched_buyTransferSellStillWork` (token still works) | PASS: a user buys FDP through PancakeSwap, transfers it, and the recipient sells it back for WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the exploit's `deliver()` call, which
+now reverts; "View the fix" shows the one-line diff in `FIREDRAKE.sol`.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness, which serves the fork from a local `anvil_state.json`

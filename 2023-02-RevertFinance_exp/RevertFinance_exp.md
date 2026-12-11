@@ -455,6 +455,80 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pin the swap router to the 0x Exchange Proxy instead of reading it from swapData.**
+`_swap()` no longer takes the call target from the caller: it decodes `swapData` as
+`(allowanceTarget, data)` only and always calls `swapRouter`, a constant holding the 0x Exchange
+Proxy address. The two `swapData` comments are updated to the new format. No storage changes and
+no external function changes, apart from the public `swapRouter()` getter that Revert's fixed
+contract also has. This is the fix Revert shipped in its redeployed V3Utils
+([revert-finance/v3utils, first commit](https://github.com/revert-finance/v3utils/blob/32835ed36d02eec0e7a5ee3a791844d9914c3216/src/V3Utils.sol)).
+
+```diff
+     /// @notice Uniswap v3 position manager
+     INonfungiblePositionManager immutable public nonfungiblePositionManager;
+ 
++    /// @notice 0x swap router (0x Exchange Proxy) - the only contract swaps are executed with
++    address constant public swapRouter = 0xDef1C0ded9bec7F1a1670819833240f027b25EfF;
++
+     ...
+             uint balanceOutBefore = tokenOut.balanceOf(address(this));
+ 
+             // get router specific swap data
+-            (address swapRouter, address allowanceTarget, bytes memory data) = abi.decode(swapData, (address, address, bytes));
++            (address allowanceTarget, bytes memory data) = abi.decode(swapData, (address, bytes));
+ 
+             // approve needed amount
+             tokenIn.approve(allowanceTarget, amountIn);
+ 
+             // execute swap
+             (bool success,) = swapRouter.call(data);
+```
+
+**Why it stops the exploit.** The attack needs V3Utils to call USDC itself, so that
+`USDC.transferFrom(victim, attacker, amount)` runs with `msg.sender == V3Utils` and spends the
+victims' allowances. With the fix the caller only supplies the calldata; the target is always the
+0x Exchange Proxy, never a token. The unchanged attack payload still uses the old
+`(USDC, allowanceTarget, data)` layout, so the patched decoder reads the exploit's own address as
+the offset of `data`, which is out of range: `abi.decode` reverts with empty data, `swap()` reverts
+on the first victim, and both victims keep their 19,805.581627 USDC (19,914.511174 USDC between
+them at the fork block). An attacker who re-encodes the payload in the new layout only sends the
+`transferFrom` calldata to the 0x Exchange Proxy address; USDC is never called and nothing moves.
+
+**Provenance.** The source of Revert's redeployed V3Utils (first commit of `revert-finance/v3utils`,
+22 Feb 2023, days after the attack): the new contract stores the router as
+`address immutable public swapRouter`, a constructor argument documented as the 0x swap router
+("0x Exchange Proxy" in later versions), and decodes `swapData` as `(address, bytes)`. The patch here is etched over the
+deployed runtime, which cannot gain an immutable or a new constructor, so the router is a
+`constant` with the 0x Exchange Proxy's mainnet address instead. The `swapData` comment update
+matches a later Revert commit. Of the Remediation items above, this is item 1 in its strictest
+form (one fixed router, chosen by the contract); items 2-4 are not needed to stop this attack.
+
+**Verified with Foundry.** The patched source ([patch/src/src/V3Utils.sol](patch/src/src/V3Utils.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.15, 200 runs),
+immutables carried over, and etched over V3Utils at the fork block
+([patch/runtime/](patch/runtime/0x531110418d8591c92e9cbbfc722db8ffb604fafd.hex)).
+[test/RevertFinance_patch.sol](test/RevertFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-02-RevertFinance_exp --match-path test/RevertFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovers` (control, original code) | PASS: attacker takes 19,805.581627 USDC, victims lose 19,805.581627 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `swap()` reverts with empty data; attacker 0 USDC, victims keep 19,914.511174 USDC |
+| `test_patched_reencodedAttackCannotReachUsdc` (payload re-encoded for the new layout) | PASS: the calldata goes to the 0x Exchange Proxy address, not USDC; attacker 0 USDC, victims unchanged |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: with a mock router etched at the 0x Exchange Proxy address, a user swaps 100 A for 99 B through `swap()`; V3Utils keeps no tokens, the router allowance is reset, and the slippage check still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed V3Utils. "Go to the fix" jumps to the new `abi.decode` in `_swap()`,
+where the attacker's payload now reverts before any call is made.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

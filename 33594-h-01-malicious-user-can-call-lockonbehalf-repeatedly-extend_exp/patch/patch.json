@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict lockOnBehalf to the MigrationManager",
+  "summary": "`lockOnBehalf` now reverts `UnauthorisedError` unless the caller is the MigrationManager, as Munchables shipped (`onlyConfiguredContract(StorageKey.MigrationManager)`). A stranger can no longer write another user's `unlockTime`, so Alice's slot stays empty and her `setLockDuration(1 hours)` keeps working.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-munchables/blob/main/src/managers/LockManager.sol#L278-L294",
+    "note": "Sponsor 0xinsanity on the duplicate issue (https://github.com/code-423n4/2024-05-munchables-findings/issues/115#issuecomment-2140973480): 'We locked the lockOnBehalf function to only be called by the MigrationManager' (fix PR munchables-common-core-latest#16, private). The shipped code, as audited again in code-423n4/2024-07-munchables, adds `onlyConfiguredContract(StorageKey.MigrationManager)` to lockOnBehalf. The reduction has no ConfigStorage, and the Exploit deploys the LockManager itself (a deployer-set role would make the attacker the MigrationManager), so the configured MigrationManager address is modelled as a constant standing in for configStorage.getAddress(StorageKey.MigrationManager); the guard is inlined with the modifier's revert name. The report's alternatives (do not touch the recipient's lockDuration/unlockTime, or a two-step accept) were not what the protocol shipped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol",
+      "patched": "patch/src/test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol"
+    }
+  ],
+  "test": "test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnauthorisedError",
+    "maxProfitWei": "0",
+    "label": "Reverts with UnauthorisedError: the stranger cannot write Alice's unlockTime, so she can still shorten her lock duration"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 55,
+    "title": "Fix: only the MigrationManager may lock on behalf of others",
+    "text": "lockOnBehalf now first checks that msg.sender is the MigrationManager. The attacker's Exploit is not, so the 1-quantity donation reverts with UnauthorisedError before lockedTokens[alice] is touched: her unlockTime stays 0 and nothing can block her setLockDuration."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Same attack: Alice lowers her preferred lock duration",
+      "text": "run() starts exactly as before. With a clean slate Alice calls setLockDuration(1 hour) and it succeeds."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 72,
+      "title": "The duration guard passes (unchanged)",
+      "text": "block.timestamp + 1 hour is not below an unlockTime of 0, so the reduction is allowed. The fix does not touch setLockDuration."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The stranger tries the 1-quantity donation",
+      "text": "The attacker calls lockOnBehalf(token, 1, alice) to push Alice's unlockTime 30 days out, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 55,
+      "title": "Fix: the caller is not the MigrationManager",
+      "text": "msg.sender is the attacker's Exploit, not the MigrationManager, so lockOnBehalf reverts with UnauthorisedError. lockedTokens[alice] is never written and the whole run() is rolled back; Alice keeps the right to shorten her lock."
+    }
+  ]
+}

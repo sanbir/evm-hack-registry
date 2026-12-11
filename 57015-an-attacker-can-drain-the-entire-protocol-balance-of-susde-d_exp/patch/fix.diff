@@ -1,0 +1,24 @@
+--- a/test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol
++++ b/test/57015-an-attacker-can-drain-the-entire-protocol-balance-of-susde-d.sol
+@@ -100,9 +100,9 @@
+         virtual
+     {
+         if (PreDepositPhase.YieldPhase == currentPhase()) {
+-            // @> VULN: yield is added into assets, and depositedBase is later decreased by that sum.
+-            assets += previewYield(caller, shares);
+-            uint256 sUSDeAssets = susde.previewWithdraw(assets);
++            // @> FIX: yield is kept out of assets, so depositedBase falls only by the principal.
++            uint256 yield = previewYield(caller, shares);
++            uint256 sUSDeAssets = susde.previewWithdraw(assets + yield);
+             _settle(caller, receiver, owner, assets, sUSDeAssets, shares);
+         }
+     }
+@@ -121,7 +121,7 @@
+     ) internal {
+         caller;
+         owner;
+-        // @> VULN: baseAssets includes previewYield, so depositedBase falls by more than principal.
++        // @> FIX: baseAssets is the principal only; the yield leaves through tokenAssets.
+         depositedBase -= baseAssets;
+         balanceOf[msg.sender] -= shares;
+         totalSupply -= shares;

@@ -241,6 +241,70 @@ _transfer(userOrAccount.user, -int128(amt));
 
 ---
 
+## Fix
+
+**Reject give amounts above `type(int128).max` before the signed cast.** `_give()` now starts
+with `require(amt <= uint128(type(int128).max), "Given amount too high")`. Every amount that
+passes fits in `int128`, so `-int128(amt)` is always zero or negative and `_transfer` can only
+take the deposit branch for a give. The check sits in the internal `_give`, so it covers both
+`give()` overloads and `giveAndPermit()`. Nothing else changes: same storage layout, same
+interface, same `_transfer`.
+
+```diff
+         address receiver,
+         uint128 amt
+     ) internal {
++        require(amt <= uint128(type(int128).max), "Given amount too high");
+         _storage().receiverStates[receiver].collectable += amt;
+         if (userOrAccount.isAccount) {
+             emit Given(userOrAccount.user, userOrAccount.account, receiver, amt);
+```
+
+**Why it stops the exploit.** The attack needs `amt = 2^128 − R`
+(`340282366920938438580379185484100353741` for `R` = 24,882.995421947667857715 DAI), which is
+only representable because it is above `2^127 − 1`; that is exactly what makes `int128(amt)`
+wrap to `−R`. The patched `_give` rejects it before the receiver is credited and before the cast
+runs, so the call reverts with `Given amount too high`, the revert unwinds the exploit's
+`attack()`, and DaiReserve keeps all 24,882.995421947667857715 DAI. The smallest wrapping
+amount, `type(int128).max + 1`, is rejected the same way, while any real DAI amount is many
+orders of magnitude below the bound.
+
+**Provenance.** Verichains' post-mortem
+([Drips Network: When Giving Became Receiving](https://blog.verichains.io/p/drips-network-when-giving-became))
+names the cause, an unchecked `uint128 → int128` conversion whose sign picks the transfer
+direction, and recommends checking that the value fits the signed range before the cast. It
+reports no pause, upgrade or fix of the legacy hub, and none was found, so the code change is
+ours and follows that recommendation (remediation item 1 above). For comparison, upstream Drips
+had already removed the signed path from `give` in its 2022 rewrite (drips-network/contracts
+commit [`ab4fafe2e5`](https://github.com/drips-network/contracts/commit/ab4fafe2e5): `give()`
+calls `reserve.deposit(erc20, msg.sender, amt)` with the unsigned amount) and later capped every
+balance at `MAX_TOTAL_BALANCE`, which equals the `int128` maximum. Neither change reached this
+`DaiDripsHub` deployment; a one-line bound keeps the deployed contract's structure.
+
+**Verified with Foundry.** The patched source ([patch/src/DaiDripsHub.sol](patch/src/DaiDripsHub.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.7; the original source reproduces
+the deployed bytecode) and is etched over the implementation `0x8d32…f697` that the hub proxy
+delegatecalls into ([patch/runtime/](patch/runtime/0x8d321e80487356c846f34456d31ce761776ef697.hex)).
+[test/DripsDaiHub_patch.sol](test/DripsDaiHub_patch.sol) runs the Playground's exploit contract
+against both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2026-07-DripsDaiHub_exp --match-path test/DripsDaiHub_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_giveCastDrainsReserve` (control, original code) | PASS: attacker receives 24,882.995421947667857715 DAI; reserve left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `Given amount too high`; attacker 0 DAI, reserve keeps 24,882.995421947667857715 DAI |
+| `test_patched_directGiveAboveInt128MaxReverts` | PASS: a direct `hub.give` with the crafted amount and with `type(int128).max + 1` both revert; nothing leaves the reserve |
+| `test_patched_giveAndCollectStillWork` (functionality) | PASS: a 100 DAI give is pulled from the giver into the reserve, and the receiver collects exactly 100 DAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" jumps to the new range check at
+the top of `_give`, where the crafted amount reverts before the cast.
+
+---
+
 ## How to reproduce
 
 ```bash

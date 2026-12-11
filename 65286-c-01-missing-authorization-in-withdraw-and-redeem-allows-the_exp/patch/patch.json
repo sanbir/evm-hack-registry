@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the share owner or an approved spender in redeem() and withdraw()",
+  "summary": "redeem() and withdraw() now call `_spendAllowance(owner, msg.sender, shares)` whenever `msg.sender` is not the share owner, as the Shieldify review recommended. Passing a victim as `user`/`owner` no longer bypasses ERC4626 authorization, so a caller without allowance reverts before any share is burned.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/PearProtocol-Vault-Security-Review.md",
+    "note": "Shieldify's Pear Vault review (C-01) recommended an `if (msg.sender != owner) _spendAllowance(owner, msg.sender, shares)` check at the start of withdraw() and redeem(), or passing msg.sender as the caller to super._withdraw(). Pear answered 'Fixed' at fixes-review commit 5d154f0, but the pear-vault-smartcontracts repository is private, so the exact fix could not be read. The later Shieldify V2 review still shows _withdrawWithFee() passing `user` as caller to super._withdraw(), which points to the first option (a check in the entry points). The patch applies that option. The second option was not used: _withdrawWithFee() is also the admin's path for settling queued withdrawals (_withdrawWithFee(request.shares, request.user, request.user)), where msg.sender is not the share owner. The check is written on one line in each function; in redeem() it replaces a blank line, so redeem's line numbers do not move."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65286-c-01-missing-authorization-in-withdraw-and-redeem-allows-the.sol",
+      "patched": "patch/src/test/65286-c-01-missing-authorization-in-withdraw-and-redeem-allows-the.sol"
+    }
+  ],
+  "test": "test/65286-c-01-missing-authorization-in-withdraw-and-redeem-allows-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: insufficient allowance",
+    "maxProfitWei": "0",
+    "label": "Reverts with ERC20: insufficient allowance: no shares burned, the attacker gets 0 of the victim's 1000e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 227,
+    "title": "Fix: redeem() checks that the caller may spend the victim's shares",
+    "text": "The caller is the exploit contract, not the victim, so redeem() now spends the victim's share allowance to it. The victim never approved anyone, so the allowance is 0 and the call reverts with `ERC20: insufficient allowance` before `_withdrawWithFee` runs. No shares are burned and no underlying leaves the vault."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 160,
+      "title": "Same attack: the victim's 1000e18 deposit",
+      "text": "run() starts exactly as before: 1000e18 of the underlying is deposited into the vault and the 1000e18 shares are credited to the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 395,
+      "occurrence": 3,
+      "title": "The attacker redeems the victim's shares",
+      "text": "The exploit contract calls `redeem(1000e18, ATTACKER, VICTIM)`. The victim never gave it any allowance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 219,
+      "occurrence": 3,
+      "title": "redeem() still takes an arbitrary owner",
+      "text": "The interface is unchanged: the caller still names the share owner (`user`) and the `receiver`."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 226,
+      "title": "The balance check still passes",
+      "text": "The victim does hold 1000e18 shares, so this check passes, as in the vulnerable run. It never asked who is calling."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 227,
+      "title": "Fix: no allowance, the redeem reverts",
+      "text": "`msg.sender` is the exploit contract, not the victim, so redeem() spends the victim's share allowance to it. That allowance is 0, below 1000e18, so the call reverts with `ERC20: insufficient allowance`. The whole run() is rolled back: no shares are burned and the attacker gets nothing."
+    }
+  ]
+}

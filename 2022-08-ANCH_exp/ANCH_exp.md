@@ -392,6 +392,92 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay the trade reward only on real swap buys.** The buy reward in `_tokenBuyTransferReward()` now
+also requires `_isSwapBuy()`: the transfer must take ANCH out of the pair's reserve while the
+USDT input already sits above the USDT reserve, which is what a swap looks like when the pair pays
+out. Transfers *into* the pair no longer pay a reward and go through the plain transfer path. No
+storage, constructor, immutable or interface change; `_tokenSellTransferReward()` is left in place,
+now unused.
+
+```diff
+         if(sender == uniswapV2Pair) {
+             _tokenBuyTransferReward(sender, recipient, tAmount);
+-        } else if(recipient == uniswapV2Pair) {
+-            _tokenSellTransferReward(sender, recipient, tAmount);
++            // No reward on transfers INTO the pair: a plain transfer in cannot be told apart
++            // from the first leg of a sell, and skim() hands it straight back to the sender.
+         } else{
+@@ _tokenBuyTransferReward @@
+         emit Transfer(sender, recipient, tAmount);
+ 
+-         if(tAmount >= minTxnAmount) {
++         if(tAmount >= minTxnAmount && _isSwapBuy()) {
+             uint256 rewardAmount = tAmount.mul(rewardRate).div(percent);
+@@ new helper @@
++    // A transfer out of the pair is a real buy only if it takes ANCH out of the reserve
++    // while the quote token's input already sits above its reserve (a swap). skim() only
++    // sends the balance above the reserve, and burn() pays the quote token out first.
++    function _isSwapBuy() private view returns (bool) {
++        IUniswapV2Pair pair = IUniswapV2Pair(uniswapV2Pair);
++        (uint112 reserve0, uint112 reserve1, ) = pair.getReserves();
++        address quote = pair.token0();
++        (uint256 reserveThis, uint256 reserveQuote) = (uint256(reserve1), uint256(reserve0));
++        if (quote == address(this)) {
++            quote = pair.token1();
++            (reserveThis, reserveQuote) = (uint256(reserve0), uint256(reserve1));
++        }
++        return balanceOf(uniswapV2Pair) < reserveThis
++            && IERC20(quote).balanceOf(uniswapV2Pair) > reserveQuote;
++    }
+```
+
+**Why it stops the exploit.** `skim(to)` sends only the pair's balance *above* its reserve, and no
+USDT comes in with it, so `_isSwapBuy()` is false for every one of the 61 skims: the surplus stays
+at exactly 247,991.31 ANCH and `skim(attacker)` returns exactly what the attacker dumped in. The
+dump itself no longer earns the ~124 ANCH sell reward either. The genuine buy at the start still
+earns its 0.05% reward, but buying and selling 247,991 ANCH back through the pool returns only
+49,910.14 USDT, so repaying the 50,000 USDT flash loan reverts with
+`BEP20: transfer amount exceeds balance` and the whole transaction unwinds. The pair keeps its
+USDT and the token's reward pool keeps its ANCH (the original code paid out 8,054.14 ANCH from it
+in this attack).
+
+**Provenance.** No ANCH post-mortem, fix commit or patched redeploy was found (the AnciliaInc
+disclosure linked above, SlowMist Hacked, weekly security roundups), so this code fix is ours.
+It removes the cause named in Root cause and in Remediation items 1 and 3: the reward is keyed on
+which side of the transfer the pair is on, not on a real trade. Excluding only pair-to-self
+transfers (the minimum in item 3) is not enough: a transfer into the pair followed by
+`skim(attacker)` would still pay the 0.05% sell reward every round. A transfer into the pair
+cannot be told apart from the first leg of a sell inside the token, so the sell-side reward is
+dropped, and the buy-side reward is kept only for transfers that are part of a swap (a burn pays
+USDT out before ANCH, so removing liquidity does not qualify either). A real swap still pays the
+reward, but costs the 0.25% pool fee, more than the 0.05% it earns.
+
+**Verified with Foundry.** The patched source ([patch/src/ANCHToken.sol](patch/src/ANCHToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.15, 200 runs; the
+original bytecode is reproduced), the `uniswapV2Router` immutable carried over, and etched over the
+live `ANCHToken` at the fork block
+([patch/runtime/](patch/runtime/0xa4f5d4afd6b9226b3004dd276a9f778eb75f2e9e.hex)).
+[test/ANCH_patch.sol](test/ANCH_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-08-ANCH_exp --match-path test/ANCH_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker keeps 526.171498 USDT, the pair loses the same 526.171498 USDT, the reward pool pays out 8,054.14 ANCH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; pair USDT, pair ANCH and reward pool unchanged, attacker holds 0 USDT |
+| `test_patched_skimMintsNoReward` (the attack steps without the repayment) | PASS: 60× `skim(pair)` leaves the pair balance unchanged, `skim(attacker)` returns exactly the 247,991.31 ANCH sent in, selling it back gives 49,910.14 USDT |
+| `test_patched_realBuyStillRewarded` (token still works) | PASS: a 5,000 USDT buy (53,964.68 ANCH out) still earns the 26.98 ANCH (0.05%) reward from the pool; plain transfers and a router sell work, with no sell reward |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the first `skim(pair)`, where the
+reward condition now fails.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

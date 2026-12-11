@@ -65,6 +65,64 @@ The up player, who won on the price at `endTime`, receives none of the 200 pot. 
 
 Require the report timestamp to be the game end, not any timestamp inside a 10 minute band around it.
 
+## Fix
+
+**Accept only a final report from at most 1 minute after endTime.** `finalizeGame` now requires
+`priceTimestamp - endTime <= 1 minutes` and drops the `block.timestamp - priceTimestamp <= 10 minutes`
+alternative. Nothing else changes: same state variables, same functions, same arguments. This is
+the check Xyro ships in `contracts/UpDown.sol` on main
+([commit b6cdf10](https://github.com/xyro-io/smart-contracts/commit/b6cdf101d9)).
+
+```diff
+         if (windowed) {
+-            // @> VULN: a report up to 10 minutes after endTime is accepted
++            // FIX: only a report from endTime to 1 minute after it is accepted (Xyro's fix)
+             require(
+-                priceTimestamp - endTime <= 10 minutes || block.timestamp - priceTimestamp <= 10 minutes,
++                priceTimestamp - endTime <= 1 minutes,
+                 "Old chainlink report"
+             );
+```
+
+**Why it stops the exploit.** The attack settles the game on the report from `endTime + 9 minutes`
+(price 900, below the 1000 start). With the fix, `priceTimestamp - endTime` is 540 seconds, above the
+60 second limit, and there is no second clause to let it through, so `finalizeGame` reverts with
+`Old chainlink report`. The revert rolls back the whole run: down is paid nothing, up is paid
+nothing, and the 400 tokens stay with the players' account. Removing the second clause also closes
+the other path: a report taken long after the end but less than 10 minutes before the
+finalize call is no longer accepted.
+
+**Provenance.** Zokyo recommended evaluating the price at the exact end time. Xyro first cut both
+windows from 10 minutes to 1 minute
+([commit b19109f](https://github.com/xyro-io/smart-contracts/commit/b19109fc83), August 2024), then
+removed the `block.timestamp` clause
+([commit b6cdf10](https://github.com/xyro-io/smart-contracts/commit/b6cdf101d9), November 2024,
+"finalize game only on endTime"). The patch applies the resulting check. It keeps the protocol's
+1 minute tolerance rather than exact equality: a report up to 60 seconds after `endTime` is still
+accepted, as on main.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol](patch/src/test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l.sol);
+[test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l_patch.sol](test/45673-final-prices-within-a-threshold-of-10-minutes-are-accepted-l_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: down paid 200 on the late report; the end-time control pays up 200 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Old chainlink report`; down and up get 0, no stake locked, the 400 tokens stay with the players |
+| `test_patched_endTimeReportPaysTrueWinner` (functionality) | PASS: the end-time report (1100) pays up 200 |
+| `test_patched_lateFinalizeWithEndTimeReport` (functionality) | PASS: finalized two hours late with the end-time report, up is still paid 200 |
+| `test_patched_recentReportLongAfterEndRejected` | PASS: a report 30 s old but two hours after the end reverts; the pot stays locked |
+| `test_patched_reportPastOneMinuteRejected` | PASS: a report from `endTime + 61 s` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed game. "Go to the fix" stops on the freshness `require` that now
+rejects the 9 minute late report.
+
 ## How to reproduce
 
 ```bash

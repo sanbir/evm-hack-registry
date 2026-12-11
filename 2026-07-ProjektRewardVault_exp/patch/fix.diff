@@ -1,0 +1,14 @@
+--- a/test/2026-07-ProjektRewardVault.sol
++++ b/test/2026-07-ProjektRewardVault.sol
+@@ -48,9 +48,9 @@
+ 
+     constructor(IERC20 _weth, IERC20 _memecoin) { weth = _weth; memecoin = _memecoin; }
+ 
+-    // @> VULN: permissionless. Credits an ETH allocation from the buyer's memecoin
+-    // balance DELTA with NO proof that any ETH was ever paid to acquire the tokens.
++    // FIX: no longer permissionless. Only the memecoin's own purchase path may report a buy.
+     function trackPurchase(address buyer) external {
++        require(msg.sender == address(memecoin), "only token"); // FIX: callers cannot report their own balance as a purchase
+         uint256 bal = memecoin.balanceOf(buyer);
+         uint256 delta = bal - lastSeen[buyer]; // @> VULN: allocation sized from an unverified balance delta
+         allocation[buyer] += delta;            // 1 token delta == 1 wei of ETH reward allocation

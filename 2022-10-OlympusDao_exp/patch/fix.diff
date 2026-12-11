@@ -1,0 +1,24 @@
+--- a/src/BondFixedExpiryTeller.sol
++++ b/src/BondFixedExpiryTeller.sol
+@@ -135,10 +135,18 @@
+ 
+     /// @inheritdoc IBondFixedExpiryTeller
+     function redeem(ERC20BondToken token_, uint256 amount_) external override nonReentrant {
+-        if (uint48(block.timestamp) < token_.expiry())
+-            revert Teller_TokenNotMatured(token_.expiry());
++        // Validate token is issued by this teller
++        ERC20 underlying = token_.underlying();
++        uint48 expiry = token_.expiry();
++
++        if (token_ != bondTokens[underlying][expiry]) revert Teller_UnsupportedToken();
++
++        // Validate token expiry has passed
++        if (uint48(block.timestamp) < expiry) revert Teller_TokenNotMatured(expiry);
++
++        // Burn bond token and transfer underlying
+         token_.burn(msg.sender, amount_);
+-        token_.underlying().transfer(msg.sender, amount_);
++        underlying.transfer(msg.sender, amount_);
+     }
+ 
+     /* ========== TOKENIZATION ========== */

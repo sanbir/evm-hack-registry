@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count tokens already withdrawn when checking that the milestone is fully deposited",
+  "summary": "`onlyDeposited` now compares `totalWithdrawnAmount + balance` with `allocation * recipients.length`. Tokens paid out to a recipient still count as deposited, so after Alice withdraws her 100 the check sees 100 + 100 = 200 and Bob's `setComplete` succeeds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://osec.io/reports/94ef4919-b1c2-4ccf-bfda-24c7ba805505",
+    "note": "OtterSec OS-VTVL-ADV-05. The report recommends dropping the constant and checking balance - numTokensReservedForVesting against the single milestone's allocation; VTVL instead fixed it in commit cdfa29d by introducing totalWithdrawnAmount to track withdrawn tokens, which is then subtracted from numTokensReservedForVesting, the locked-token total (the commit itself is not public; the report's Patch section describes it). The PoC's BaseMilestone has no numTokensReservedForVesting, so the shipped fix maps to adding totalWithdrawnAmount (already tracked by withdraw()) to the live balance in onlyDeposited. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol",
+      "patched": "patch/src/test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol"
+    }
+  ],
+  "test": "test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob was not locked",
+    "label": "Reverts with bob was not locked: Bob's setComplete now passes, so the run's lock-out check fails and nothing is stuck"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 63,
+    "occurrence": 5,
+    "title": "Fix: withdrawn tokens still count as deposited",
+    "text": "Bob's setComplete runs the same modifier after Alice has withdrawn. totalWithdrawnAmount is 100 and the balance is 100, so the sum is 200, which covers allocation * recipients.length = 200. The check passes and Bob is marked complete."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Same run: deposit the full 200",
+      "text": "run() mints 200 VTVL and sends it to the milestone, 100 for each of the two recipients."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Complete Alice",
+      "text": "onlyDeposited sees balance 200 and totalWithdrawnAmount 0: 200 >= 200, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Alice withdraws 100",
+      "text": "The balance falls to 100 and withdraw() adds 100 to totalWithdrawnAmount."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Bob's setComplete is attempted",
+      "text": "The vulnerable check reverted NOT_DEPOSITED here because 100 < 200."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 63,
+      "occurrence": 5,
+      "title": "Fix: 100 + 100 covers the 200 allocation",
+      "text": "The patched check adds back the 100 Alice already took. It passes and Bob is marked complete, so his 100 can be withdrawn."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The lock-out check fails",
+      "text": "run() reads the milestone's balance (100, Bob's allocation, now withdrawable) and Alice's 100, then requires that Bob was locked out. bobOpened is true, so require(bobOpened == false) reverts with bob was not locked (via-IR attributes that check to these reads) and the whole run is rolled back."
+    }
+  ]
+}

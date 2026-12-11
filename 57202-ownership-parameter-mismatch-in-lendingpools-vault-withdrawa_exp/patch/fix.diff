@@ -1,0 +1,13 @@
+--- a/test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol
++++ b/test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol
+@@ -85,8 +85,8 @@
+     }
+ 
+     function _withdrawFromVault(uint256 amount) internal {
+-        // @> VULN: owner is msg.sender, but the vault shares were minted to address(this)
+-        curveVault.withdraw(amount, address(this), msg.sender, 0, new address[](0));
++        // FIX: owner is address(this), the account deposit minted the vault shares to
++        curveVault.withdraw(amount, address(this), address(this), 0, new address[](0));
+         totalVaultDeposits -= amount;
+     }
+ 

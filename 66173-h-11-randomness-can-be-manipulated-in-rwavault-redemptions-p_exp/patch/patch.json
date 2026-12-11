@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start a re-deposit cooldown on every redeemed NFT",
+  "summary": "`redeemNFT()` now records `redepositUnlockAt[id] = block.timestamp + REDEPOSIT_COOLDOWN` (1 day) and `depositAsset()` rejects that id until then. Bob can no longer put the draw he rejected straight back to roll the next VRF word, so his redeposit of NFT 1 reverts and the whole run is rolled back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.md",
+    "note": "Pashov Audit Group's recommendation for H-11: a cooldown on NFT re-deposits after redemption. The original 2025-05-06 report is no longer in pashov/audits (later Regnum Aurum reports are), so no fix log or fix commit could be checked. A later public copy of RWAVault (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) still has no re-deposit cooldown; it charges a mint fee, burns shares on redeem and makes redeemNFT take the expected adapter and tokenId, which is not this model's fix. The cooldown is stored as an unlock time (not a redeem time) so an id redeemed at timestamp 0 is still covered and never-redeemed ids pass unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol",
+      "patched": "patch/src/test/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol"
+    }
+  ],
+  "test": "test/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "redeposit cooldown",
+    "label": "Reverts with \"redeposit cooldown\": Bob cannot put NFT 1 back to re-roll, so Alice's NFT 2 never reaches him"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 65,
+    "occurrence": 3,
+    "title": "Fix: the redeposit of the NFT Bob just redeemed reverts",
+    "text": "This is the third deposit the vault sees. Bob's NFT 1 and Alice's NFT 2 passed the check because neither had been redeemed. NFT 1 was redeemed a moment ago, so redepositUnlockAt[1] is one day ahead and the require fails with \"redeposit cooldown\". The revert unwinds run(): no second VRF word is drawn and NFT 2 is never redeemed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: Bob deposits NFT 1",
+      "text": "run() starts as before. NFT 1 has never been redeemed, so redepositUnlockAt[1] is 0 and the new check passes."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 89,
+      "title": "Alice deposits NFT 2",
+      "text": "Her deposit also passes the check. The vault array is [1, 2] and the pending word 0 selects index 0, NFT 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "Bob redeems the current random NFT",
+      "text": "The draw is his own NFT 1. He does not want it and plans to deposit it again."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 80,
+      "title": "The redeem starts the cooldown",
+      "text": "Before NFT 1 leaves the vault, redepositUnlockAt[1] is set to now + 1 day."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Bob tries to put NFT 1 back",
+      "text": "He approves the vault and calls depositAsset(1) to sample the next VRF word, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 65,
+      "occurrence": 3,
+      "title": "Fix: the redeposit reverts",
+      "text": "block.timestamp is below redepositUnlockAt[1], so depositAsset reverts with \"redeposit cooldown\". The whole run() is rolled back: Bob never re-rolls and Alice's NFT 2 is never his."
+    }
+  ]
+}

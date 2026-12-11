@@ -1,0 +1,11 @@
+--- a/test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol
++++ b/test/65372-depositmanager-refundentryfee-doesnt-deduct-referral-rewards.sol
+@@ -175,7 +175,7 @@
+         require(!hasRefunded[gameId][player], AlreadyRefunded(player, gameId));
+         hasRefunded[gameId][player] = true;
+         pool.totalCollectedAmount -= pool.ticketPrice;
+-        // @> VULN: _refundEntryFee never decrements referralRewards (missing: referralRewards[gameId][Registry(registry).referrers(player)] -= pool.ticketPrice * REFERRER_FEE;)
++        referralRewards[gameId][Registry(registry).referrers(player)] -= pool.ticketPrice * REFERRER_FEE; // FIX: reverse the join-time credit
+         SafeERC20.safeTransfer(IERC20(pool.token), player, pool.ticketPrice);
+     }
+ 

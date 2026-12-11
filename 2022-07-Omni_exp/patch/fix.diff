@@ -1,0 +1,197 @@
+--- a/contracts/protocol/pool/Pool.sol
++++ b/contracts/protocol/pool/Pool.sol
+@@ -108,7 +108,7 @@
+         uint256 amount,
+         address onBehalfOf,
+         uint16 referralCode
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         SupplyLogic.executeSupply(
+             _reserves,
+             _reservesList,
+@@ -128,7 +128,7 @@
+         DataTypes.ERC721SupplyParams[] calldata tokenData,
+         address onBehalfOf,
+         uint16 referralCode
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         SupplyLogic.executeSupplyERC721(
+             _reserves,
+             _reservesList,
+@@ -152,7 +152,7 @@
+         uint8 permitV,
+         bytes32 permitR,
+         bytes32 permitS
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         // Need to accomodate ERC721 and ERC1155 here
+         IERC20WithPermit(asset).permit(
+             msg.sender,
+@@ -181,7 +181,7 @@
+         address asset,
+         uint256 amount,
+         address to
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+         return
+             SupplyLogic.executeWithdraw(
+                 _reserves,
+@@ -202,7 +202,7 @@
+         address asset,
+         uint256[] calldata tokenIds,
+         address to
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+         return
+             SupplyLogic.executeWithdrawERC721(
+                 _reserves,
+@@ -225,7 +225,7 @@
+         uint256 interestRateMode,
+         uint16 referralCode,
+         address onBehalfOf
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         BorrowLogic.executeBorrow(
+             _reserves,
+             _reservesList,
+@@ -252,7 +252,7 @@
+         uint256 amount,
+         uint256 interestRateMode,
+         address onBehalfOf
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+         return
+             BorrowLogic.executeRepay(
+                 _reserves,
+@@ -280,7 +280,7 @@
+         uint8 permitV,
+         bytes32 permitR,
+         bytes32 permitS
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+         {
+             IERC20WithPermit(asset).permit(
+                 msg.sender,
+@@ -318,7 +318,7 @@
+         address asset,
+         uint256 amount,
+         uint256 interestRateMode
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+         return
+             BorrowLogic.executeRepay(
+                 _reserves,
+@@ -340,7 +340,7 @@
+     function swapBorrowRateMode(address asset, uint256 interestRateMode)
+         public
+         virtual
+-        override
++        override nonReentrant
+     {
+         BorrowLogic.executeSwapBorrowRateMode(
+             _reserves[asset],
+@@ -354,7 +354,7 @@
+     function rebalanceStableBorrowRate(address asset, address user)
+         public
+         virtual
+-        override
++        override nonReentrant
+     {
+         BorrowLogic.executeRebalanceStableBorrowRate(
+             _reserves[asset],
+@@ -367,7 +367,7 @@
+     function setUserUseReserveAsCollateral(address asset, bool useAsCollateral)
+         public
+         virtual
+-        override
++        override nonReentrant
+     {
+         SupplyLogic.executeUseReserveAsCollateral(
+             _reserves,
+@@ -384,7 +384,7 @@
+         address asset,
+         uint256 tokenId,
+         bool useAsCollateral
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         SupplyLogic.executeUseERC721AsCollateral(
+             _reserves,
+             _reservesList,
+@@ -404,7 +404,7 @@
+         address user,
+         uint256 debtToCover,
+         bool receiveOToken
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         LiquidationLogic.executeLiquidationCall(
+             _reserves,
+             _reservesList,
+@@ -431,7 +431,7 @@
+         uint256 collateralTokenId,
+         uint256 liquidationAmount,
+         bool receiveNToken
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+         LiquidationLogic.executeERC721LiquidationCall(
+             _reserves,
+             _reservesList,
+@@ -456,7 +456,7 @@
+         address nftAsset,
+         uint256[] calldata nftTokenIds,
+         bytes calldata params
+-    ) external virtual override {
++    ) external virtual override nonReentrant {
+         FlashClaimLogic.executeFlashClaim(
+             _reserves,
+             DataTypes.ExecuteFlashClaimParams({
+@@ -472,7 +472,7 @@
+     function mintToTreasury(address[] calldata assets)
+         external
+         virtual
+-        override
++        override nonReentrant
+     {
+         PoolLogic.executeMintToTreasury(_reserves, assets);
+     }
+@@ -719,5 +719,41 @@
+         uint256 amount
+     ) external virtual override onlyPoolAdmin {
+         PoolLogic.executeRescueTokens(token, to, amount);
++    }
++
++    // Reentrancy guard shared by every user entry point above (supply, withdraw,
++    // borrow, repay, collateral toggles, liquidations, flash claim): a callback fired
++    // by one of them (e.g. the ERC-721 onERC721Received hook) cannot re-enter any other.
++    // The status lives in its own storage slot, so the PoolStorage layout is unchanged.
++    uint256 private constant _NOT_ENTERED = 1;
++    uint256 private constant _ENTERED = 2;
++    bytes32 private constant RG_STORAGE_POSITION =
++        bytes32(uint256(keccak256("omni.proxy.rg.storage")) - 1);
++
++    struct RGStorage {
++        uint256 _status;
+     }
++
++    function rgStorage() private pure returns (RGStorage storage rgs) {
++        bytes32 position = RG_STORAGE_POSITION;
++        assembly {
++            rgs.slot := position
++        }
++    }
++
++    modifier nonReentrant() {
++        _nonReentrantBefore();
++        _;
++        _nonReentrantAfter();
++    }
++
++    function _nonReentrantBefore() private {
++        RGStorage storage rgs = rgStorage();
++        require(rgs._status != _ENTERED, "ReentrancyGuard: reentrant call");
++        rgs._status = _ENTERED;
++    }
++
++    function _nonReentrantAfter() private {
++        rgStorage()._status = _NOT_ENTERED;
++    }
+ }

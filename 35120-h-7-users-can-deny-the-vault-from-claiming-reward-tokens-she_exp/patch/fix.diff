@@ -1,0 +1,15 @@
+--- a/test/35120-h-7-users-can-deny-the-vault-from-claiming-reward-tokens-she.sol
++++ b/test/35120-h-7-users-can-deny-the-vault-from-claiming-reward-tokens-she.sol
+@@ -125,9 +125,9 @@
+             _accumulateSecondaryRewardViaClaim(
+                 i,
+                 state[i],
+-                // @> VULN: front-running getReward makes this difference 0, so tokens already in the vault are never credited
+-                // balanceAfter should never be less than balanceBefore
+-                balanceAfter - balancesBefore[i],
++                // FIX: credit the vault's entire reward-token balance, so tokens a public getReward delivered early count too.
++                // accountedReward is overwritten with this amount and payDepositors pays it out, so nothing is counted twice.
++                balanceAfter,
+                 totalVaultSharesBefore
+             );
+         }

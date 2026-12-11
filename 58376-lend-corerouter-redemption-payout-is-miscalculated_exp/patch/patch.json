@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the redeemer the underlying LToken.redeem() actually sent",
+  "summary": "`CoreRouter.redeem` reads its underlying balance before `LToken.redeem()`, measures the balance after, and pays the user exactly that difference instead of an amount precomputed from `exchangeRateStored()`. A redemption fee or a rate change inside the LToken now changes only what the redeemer receives, never CoreRouter's reserve.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/464",
+    "note": "Issue #464 (H-7) has no mitigation of its own; its duplicates (#129, #138, #619) recommend the balance-delta payout adopted here. LEND confirmed the issue (Will Fix) and Sherlock lists fix commit tenfinance/Lend-V2@6eea827, but that repository is private (GitHub returns 404), so the shipped code could not be checked. The patch replaces the exchangeRateStored() estimate with a balance read before the redeem and the balance delta after it, renames the payout variable, and keeps the function's line count, the storage layout and the interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58376-lend-corerouter-redemption-payout-is-miscalculated.sol",
+      "patched": "patch/src/test/58376-lend-corerouter-redemption-payout-is-miscalculated.sol"
+    }
+  ],
+  "test": "test/58376-lend-corerouter-redemption-payout-is-miscalculated_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "user not overpaid at stored rate",
+    "label": "Reverts with user not overpaid at stored rate: the redeemer is paid the 180e18 net, CoreRouter's 1000e18 reserve is untouched"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 184,
+    "title": "Fix: the payout is the amount actually received",
+    "text": "CoreRouter transfers receivedUnderlying, the growth of its own underlying balance across LToken.redeem(): 180e18 after the 10% fee. The 200e18 estimate from exchangeRateStored() is no longer computed, so the 20e18 shortfall can no longer come out of the 1000e18 reserve of other depositors' funds."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 167,
+      "title": "Same attack: redeem 100e18 lTokens",
+      "text": "run() calls CoreRouter.redeem(100e18, lToken) exactly as before. The balance check passes; CoreRouter holds 1000e18 of other depositors' underlying."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 175,
+      "title": "Balance read replaces the rate estimate",
+      "text": "Instead of pricing the redeem at exchangeRateStored() (2e18 per lToken, 200e18 in total), CoreRouter records its own underlying balance: 1000e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 181,
+      "title": "CoreRouter measures what LToken.redeem() sent",
+      "text": "The LToken still computes 200e18 gross, keeps its 10% fee and sends 180e18. receivedUnderlying = 1180e18 - 1000e18 = 180e18."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 184,
+      "title": "Fix: the user is paid 180e18",
+      "text": "The transfer sends receivedUnderlying, not a precomputed 200e18. CoreRouter's balance is back at 1000e18: the fee is borne by the redeemer, not by other depositors."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 195,
+      "title": "No overpayment, so the run reverts",
+      "text": "RedeemSuccess now reports the 180e18 actually paid. Back in run(), the PoC requires the user to have been paid the 200e18 stored-rate amount; it got 180e18, so require reverts with user not overpaid at stored rate and the whole run rolls back. The reserve keeps its 1000e18."
+    }
+  ]
+}

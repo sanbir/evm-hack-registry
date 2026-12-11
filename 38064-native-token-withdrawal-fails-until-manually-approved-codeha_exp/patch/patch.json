@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ask the capital pool to approve the token, not the token manager",
+  "summary": "`TokenManager._transfer` now calls `CapitalPool.approve(_token)` instead of `approve(address(this))`. The pool calls `approve` on WETH and grants the manager the allowance it needs, so the `transferFrom` out of the pool pays the 1000 WETH maker refund instead of reverting `ApproveFailed`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2024-08-tadle/s/252",
+    "note": "The CodeHawks report (AuditVault #38064) recommends changing ICapitalPool(_capitalPoolAddr).approve(address(this)) to approve(_token) at TokenManager.sol line 247. No Tadle fix commit is public: Cyfrin/2024-08-tadle still holds the contest code and Tadle's public repos carry no TokenManager source. The patch makes the recommended one-argument change on line 80 of this model; layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol",
+      "patched": "patch/src/test/38064-native-token-withdrawal-fails-until-manually-approved-codeha.sol"
+    }
+  ],
+  "test": "test/38064-native-token-withdrawal-fails-until-manually-approved-codeha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the withdrawal now pays the maker the 1000 WETH, so the run's check that it reverted fails and nothing stays stuck in the pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 80,
+    "title": "Fix: the pool is told to approve the token",
+    "text": "The allowance from the pool to the manager is 0, so _transfer asks the pool to approve. It now passes _token, the WETH address, which is what CapitalPool.approve expects: the pool calls WETH.approve(manager, max) instead of calling approve on the manager."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: a 1000 WETH maker refund is credited",
+      "text": "run() starts as before. The maker approves the manager and credit moves 1000 WETH into the capital pool and sets makerRefund to 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "The pool holds the refund (unchanged)",
+      "text": "transferFrom pulls 1000 WETH from the maker into the pool. The pool has not yet approved the manager on WETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 80,
+      "title": "Fix: the pool is told to approve WETH",
+      "text": "withdraw reaches _transfer with a zero allowance. The patched call passes _token, not address(this)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 51,
+      "title": "CapitalPool.approve calls approve on WETH",
+      "text": "The low-level call now targets the token. It succeeds and gives the manager a max allowance, so ApproveFailed is not hit."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "The refund is paid out",
+      "text": "transferFrom moves 1000 WETH from the pool to the maker. The withdrawal returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Nothing is stuck",
+      "text": "withdrawReverted is false and the pool now holds 0 WETH. The run requires a reverted withdrawal, so require(withdrawReverted) reverts with paid and the whole run is rolled back."
+    }
+  ]
+}

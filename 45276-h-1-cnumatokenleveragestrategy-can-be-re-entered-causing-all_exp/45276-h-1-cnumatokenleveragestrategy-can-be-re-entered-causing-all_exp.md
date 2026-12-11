@@ -76,6 +76,74 @@ cNuma holds 10 LST that the vault no longer counts. The vault price, which track
 
 Reject reentry in `leverageStrategy` before the collateral transfer, and accumulate `leverageDebt` instead of replacing it. The guard alone rolls the flash borrow back.
 
+## Fix
+
+**Accept only the market's own cToken pair as leverageStrategy collateral.** `leverageStrategy`
+now starts with a `require` that `_collateral` is the counterpart cToken registered on the vault:
+cLst when called on cNuma, cNuma when called on cLst. The model's `Vault` had no cLst slot, so it
+gains `cLst` and `setCLst`, appended after its last variable. Nothing else changes. This is the
+fix Numa shipped ([NumaMoney/Numa PR #3](https://github.com/NumaMoney/Numa/pull/3)).
+
+```diff
+     uint256 public lastRepaid;
++    address public cLst; // FIX: the market's cLst is registered on the vault next to cNuma
++
++    function setCLst(address _cLst) external {
++        cLst = _cLst;
++    }
+ }
+ ...
+     function leverageStrategy(uint256 _suppliedAmount, uint256 _borrowAmount, address _collateral, uint256 _strategyIndex)
+         external
+     {
++        // FIX: only the market's own cToken pair may be the collateral, so no caller-supplied callback can reenter
++        require(
++            ((address(this) == vault.cLst()) && (_collateral == vault.cNuma()))
++                || ((address(this) == vault.cNuma()) && (_collateral == vault.cLst())),
++            "invalid collateral"
++        );
+         _strategyIndex;
+         vault.borrowLeverage(_borrowAmount, false);
+```
+
+**Why it stops the exploit.** The attack needs its own token as collateral, so that its
+`transfer` can reenter `leverageStrategy` between the outer borrow and the outer repay. With the
+fix, `FakeCollateral` is not the vault's registered cLst, so the first `leverageStrategy` call
+reverts with `invalid collateral` before `borrowLeverage` moves any LST. The fake token never gets
+control. The vault keeps all 11 LST, cNuma holds 0 and `leverageDebt` stays 0.
+
+**Provenance.** The Sherlock issue gave no mitigation. Numa's fix, PR #3, validates `_collateral`
+against `vault.getcLstAddress()` / `vault.getcNumaAddress()` at the top of
+`CNumaToken.leverageStrategy`. A follow-up commit
+([fff3e39](https://github.com/NumaMoney/Numa/commit/fff3e39dacd6f033721432c0780c9549b202dec7))
+adds the same check to `closeLeverage`, which this model does not have. The patch reads the
+model's `vault.cLst()` / `vault.cNuma()` getters instead. In the model `setCLst` is unrestricted
+like `setCNuma`; the real NumaVault setters are owner-only. Numa did not change
+`leverageDebt = _amount`, and neither does the patch: once nothing can reenter, no second borrow
+can overwrite the outer debt. The Remediation above suggests a reentrancy guard plus an
+accumulated `leverageDebt`; the shipped fix closes the reentry at the collateral argument instead.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol](patch/src/test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol);
+[test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all_patch.sol](test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reentered_leverage_sticks_10_lst_in_cnuma` (control, original code) | PASS: 10 LST stuck in cNuma, vault left with 1 LST, `leverageDebt` 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `invalid collateral`; vault keeps 11 LST, cNuma holds 0, no debt, the fake collateral never reentered |
+| `test_patched_leverageWithRegisteredCollateralRepaysVault` (functionality) | PASS: a 10 LST leverage with the registered cLst repays the vault in full (11 LST, `lastRepaid` 10 LST) and the user receives the collateral |
+| `test_patched_unregisteredCollateralRejected` (functionality) | PASS: any other collateral token reverts with `invalid collateral`; the vault is untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the collateral check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

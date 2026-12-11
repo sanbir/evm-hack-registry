@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Scale the oracle price by the underlying's decimals before valuing balances",
+  "summary": "The Comptroller now reads prices through `getNormalizedUnderlyingPrice()`, which multiplies the oracle's 18-decimal USD price by `10**(18 - underlyingDecimals)`, the Compound convention its liquidity and seize math assume. A 9-decimal OHM borrow is then valued at its real ~$110k, not ~$0.00011, so the first borrow fails the liquidity check.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/Blueberryfi/blueberry-core/pull/178",
+    "note": "Blueberry's post-mortem (https://medium.com/@blueberryprotocol/2-22-24-exploit-post-mortem-6f6be7c1dcc3) blames a faulty oracle deployment: the money market was wired to an oracle returning 18-decimal prices for every asset. PR #178 fixes it by pricing the money market with PriceOracleProxyUSD, whose getUnderlyingPrice() returns `mul_(price, 10**(18 - underlyingDecimals))`. The vulnerable wrapper (PriceOracleProxy at 0x16D43cAC\u2026) is unverified on Etherscan, so it cannot be patched here; this patch applies the same scaling expression inside the verified Comptroller at the two places it consumes oracle prices. The placement is ours, the scaling is the protocol's."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xffadb0bba4379dfabfb20ca6823f6ec439429ec2",
+      "chainId": 1,
+      "contractName": "Comptroller",
+      "files": [
+        "lib/blueberry-core/contracts/money-market/Comptroller.sol"
+      ]
+    }
+  ],
+  "test": "test/BlueberryProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient liquidity",
+    "label": "Reverts with \"insufficient liquidity\" on the first borrow: no OHM, USDC or WBTC leaves the markets"
+  },
+  "fix": {
+    "contract": "0xffadb0bba4379dfabfb20ca6823f6ec439429ec2",
+    "file": "lib/blueberry-core/contracts/money-market/Comptroller.sol",
+    "line": 1586,
+    "occurrence": 2,
+    "title": "Fix: the OHM price is scaled by 10^9",
+    "text": "getNormalizedUnderlyingPrice() multiplies the oracle's 18-decimal USD price by 10**(18 - decimals) of the underlying, so the liquidity check values 8,616 OHM (9 decimals) at ~$110k of debt instead of ~$0.00011. DRAFT: not verified in the Playground (see notes); occurrence 2 = the bOHM entry of the first borrowAllowed check."
+  },
+  "story": []
+}

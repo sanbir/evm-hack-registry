@@ -1,0 +1,48 @@
+--- a/test/58609-h-01-addrebalancerequest-may-use-outdated-balance-for-deleg.sol
++++ b/test/58609-h-01-addrebalancerequest-may-use-outdated-balance-for-deleg.sol
+@@ -171,7 +171,7 @@
+     mapping(address => RebalanceRequest) public validatorRebalanceRequests;
+ 
+     StakingL1 internal L1;
+-
++    mapping(address => bool) private _fullWithdrawal; // FIX: request covers the whole balance -> close withdraws the latest balance
+     event RebalanceRequestAdded(address validator, uint256 amount);
+ 
+     constructor(StakingL1 l1_) {
+@@ -208,26 +208,26 @@
+ 
+         validatorRebalanceRequests[validator] = RebalanceRequest({validator: validator, amount: withdrawalAmount}); // @> VULN: persists a FIXED amount validated against the balance at REQUEST time; closeRebalanceRequest reuses this stale amount and never re-reads the live balance
+         _validatorsWithPendingRebalance.add(validator);
+-
++        _fullWithdrawal[validator] = withdrawalAmount == _validators[index].balance; // FIX: remember a full-balance request
+         emit RebalanceRequestAdded(validator, withdrawalAmount);
+     }
+     // ─── end verbatim ───
+ 
+-    /// @notice Faithful double of `closeRebalanceRequest`: withdraws the STORED
+-    ///         (stale) request amount from L1 to the manager. It never re-reads
+-    ///         the validator's live balance, so surplus above the stale amount
+-    ///         stays stuck in the validator.
++    /// @notice Faithful double of `closeRebalanceRequest`, PATCHED: re-reads the
++    ///         validator's up-to-date balance at close. A full-balance request
++    ///         withdraws all of it (rewards included); any request is capped at it,
++    ///         so a slashed balance no longer makes the undelegation revert.
+     function closeRebalanceRequest(address validator, address to) external {
+         require(_validatorsWithPendingRebalance.contains(validator), "No pending rebalance");
+         (bool exists, uint256 index) = _validatorIndexes.tryGet(validator);
+         require(exists, "Validator does not exist");
+ 
+         RebalanceRequest memory request = validatorRebalanceRequests[validator];
+-
+-        // undelegate exactly the stale stored amount (NOT the live balance)
+-        L1.undelegate(validator, to, request.amount);
+-        _validators[index].balance -= request.amount;
+-
++        uint256 live = _validators[index].balance; // FIX: the latest reported balance, not the one at request time
++        uint256 amount = (_fullWithdrawal[validator] || request.amount > live) ? live : request.amount; // FIX: full request -> all of it; never more than there is
++        L1.undelegate(validator, to, amount);
++        _validators[index].balance -= amount;
++        delete _fullWithdrawal[validator];
+         _validatorsWithPendingRebalance.remove(validator);
+         delete validatorRebalanceRequests[validator];
+     }

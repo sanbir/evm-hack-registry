@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to unstake a stake that is already unstaked",
+  "summary": "unstake() now requires `!currentStake.unstaked`, the flag it already sets on every withdrawal but never read. A stake pays its principal back once; the second `unstake(0)` reverts with \"Already unstaked!\", so the replay loop stops after one payout.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem or fixed redeploy was found: the DeFiHackLabs entry's reference is 'Pending', and the staking contract's deployer (0x9d438a53…1a0a) has deployed no verified contract since the attack (Etherscan txlist). The fix is the write-up's Remediation item 1: check the `unstaked` flag the function already writes. It takes the place of a blank line, so no other line moves; no storage, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+      "chainId": 1,
+      "contractName": "JokInTheBoxStaking",
+      "files": [
+        "JokInTheBoxStaking (1).sol"
+      ]
+    }
+  ],
+  "test": "test/JokInTheBox_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (empty data): one payout of 366,060,210 JOK sells for 0.1755 WETH, so the 0.2 ETH float cannot be repaid; staking and the pool keep their funds"
+  },
+  "fix": {
+    "contract": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+    "file": "JokInTheBoxStaking (1).sol",
+    "line": 420,
+    "occurrence": 2,
+    "title": "Fix: the second unstake(0) is refused",
+    "text": "unstake() now checks the stake's own `unstaked` flag before anything else. The first call found it false and paid the principal back, setting it to true. On the second call the check fails with \"Already unstaked!\", so the same stake cannot be paid out again and the loop's `catch` ends it after one payout instead of 295."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: replay unstake(0)",
+      "text": "As before, the exploit bought 366,060,210 JOK with 0.2 ETH and staked it in setup (lock period 1, `stakedDay` backdated). run() calls unstake(0) in a loop until a call reverts."
+    },
+    {
+      "contract": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+      "file": "JokInTheBoxStaking (1).sol",
+      "line": 420,
+      "title": "First call: the stake is not unstaked yet",
+      "text": "The new `require(!currentStake.unstaked)` passes: this stake has never been withdrawn."
+    },
+    {
+      "contract": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+      "file": "JokInTheBoxStaking (1).sol",
+      "line": 424,
+      "title": "The stake is marked unstaked",
+      "text": "`stakes[msg.sender][stakeIndex].unstaked = true` is the same write as in the original contract. It is no longer dead: the check at line 420 reads it on the next call."
+    },
+    {
+      "contract": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+      "file": "JokInTheBoxStaking (1).sol",
+      "line": 429,
+      "title": "The principal is paid back once",
+      "text": "The exploit gets its own 366,060,210 JOK back, as any staker would."
+    },
+    {
+      "contract": "0xa6447f6156effd23ec3b57d5edd978349e4e192d",
+      "file": "JokInTheBoxStaking (1).sol",
+      "line": 420,
+      "occurrence": 2,
+      "title": "Fix: the second call reverts",
+      "text": "The loop calls unstake(0) again. The flag is now true, so the call reverts with \"Already unstaked!\" before any JOK moves. The exploit's `catch` breaks out of the loop after a single payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Sell what it has: one stake's worth",
+      "text": "run() sells its 366,060,210 JOK, the same bag it bought, back into the pool. After the token's transfer fees this returns about 0.1755 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The 0.2 ETH float cannot be repaid",
+      "text": "Repaying 0.2 WETH fails WETH9's balance check, which reverts with no message. The whole run() is rolled back: no profit, the staking contract keeps its ~108.1B JOK and the pool keeps its WETH."
+    }
+  ]
+}

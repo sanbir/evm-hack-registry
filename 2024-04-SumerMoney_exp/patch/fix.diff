@@ -1,0 +1,19 @@
+--- a/contracts/CToken/CEther.sol
++++ b/contracts/CToken/CEther.sol
+@@ -106,13 +106,13 @@
+   function repayBorrowBehalf(address borrower) external payable {
+     uint256 received = msg.value;
+     uint256 borrows = CEther(payable(this)).borrowBalanceCurrent(borrower);
++    (uint256 err, ) = repayBorrowBehalfInternal(borrower, borrows);
++    requireNoError(err, 'repayBorrowBehalf failed');
+     if (received > borrows) {
+       // payable(msg.sender).transfer(received - borrows);
+-      (bool success, ) = msg.sender.call{value: received - borrows}('');
++      (bool success, ) = msg.sender.call{gas: 5300, value: received - borrows}('');
+       require(success, 'Address: unable to send value, recipient may have reverted');
+     }
+-    (uint256 err, ) = repayBorrowBehalfInternal(borrower, borrows);
+-    requireNoError(err, 'repayBorrowBehalf failed');
+   }
+ 
+   /**

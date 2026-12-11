@@ -234,6 +234,78 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to burn shares in the block they were minted.** `ArrakisVaultV1` records the block in
+which an account receives freshly minted shares (also when such shares are passed on by
+transfer), and its ERC-20 `_beforeTokenTransfer` hook rejects a burn of those shares in that same
+block. `mint()`, `burn()` and the external interface are unchanged; the only new state is one
+mapping placed after the last existing state variable.
+
+```diff
++    /// @dev block in which an account last received freshly minted shares
++    mapping(address => uint256) private _mintBlock;
++
++    /// @dev shares minted (or passed on) in a block cannot be burned in that block,
++    /// so mint and burn can never be sandwiched around a price move in one transaction
++    function _beforeTokenTransfer(
++        address from,
++        address to,
++        uint256
++    ) internal override {
++        if (to == address(0)) {
++            require(_mintBlock[from] != block.number, "burn in mint block");
++        } else if (from == address(0) || _mintBlock[from] == block.number) {
++            _mintBlock[to] = block.number;
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack only pays if `mint()` and `burn()` run in the same
+flash-loan transaction, around the dump and the restoring swap. With the patch, `mint()` still
+issues the 4,486.62 shares at the skewed price, but the hook marks the exploit contract with the
+current block. When the exploit calls `burn()` after swapping the ENS back, `_burn` runs the hook
+with `to == address(0)` and it reverts with `burn in mint block`. That revert unwinds the burn,
+the swap, the mint, the WETH dump and the Morpho flash loan: the attacker gets 0 WETH and the
+vault keeps its 6.233955217024577008 WETH and 924.325242674023187320 ENS idle balances (in the
+unpatched run its idle WETH falls to 0.744208051862832701 and the attacker keeps 2.941 WETH). Handing the fresh
+shares to another address does not help, because the recipient inherits the mint block.
+
+**Provenance.** Derived. The vault's manager and upgrade roles were renounced, so Arrakis could
+not patch this contract; its public response was that only this deprecated 2021 G-UNI vault was
+affected, and no code fix was shipped. The patch implements item 1 of the Remediation section
+above (no burn of shares minted in the same transaction, enforced per block, since Solidity
+0.8.4 has no transient storage). Item 2, running the vault's own `_checkSlippage` TWAP guard in
+`mint()`, is also a sound fix, but it cannot be replayed in this offline fork: the bundled state
+holds only 2 of the pool's 150 oracle observations, so `pool.observe(300)` runs out of gas
+instead of returning a TWAP.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/ArrakisVaultV1.sol](patch/src/contracts/ArrakisVaultV1.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over
+the `ArrakisVaultV1` implementation that the vault proxy delegates to
+([patch/runtime/](patch/runtime/0xd68b055fb444d136e3ac4df023f4c42334f06395.hex)).
+[test/ArrakisFinance_patch.sol](test/ArrakisFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-08-ArrakisFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichDrainsVault` (control, original code) | PASS: attacker profit 2.941350352900037140 WETH; vault idle WETH 6.233955217024577008 → 0.744208051862832701 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `burn in mint block`; attacker profit 0, vault balances, underlying and total supply unchanged |
+| `test_patched_honestMintThenBurnNextBlock` (functionality) | PASS: mint of 34.94 shares for 0.663 WETH + 1,000 ENS, burn in the next block returns the same amounts up to 2 wei of rounding |
+| `test_patched_freshSharesCannotBeBurnedViaTransfer` (functionality) | PASS: a same-block burn reverts for the minter and for a recipient of the fresh shares; the recipient burns normally one block later |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" jumps to the hook's check, which reverts the
+exploit's `burn()`.
+
+---
+
 ## How to reproduce
 
 ```bash

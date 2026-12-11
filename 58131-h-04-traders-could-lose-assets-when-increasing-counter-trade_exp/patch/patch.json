@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund the set-aside counter-trade collateral when an increase is canceled",
+  "summary": "`handleCanceled` now sends back `collateralAmount + counterTradeCollateralToReturn` instead of only the reduced `collateralAmount`. The 400 DAI the skew cap set aside for return leaves the book with the other 600, so a canceled increase refunds all 1,000 DAI.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md",
+    "note": "Pashov Audit Group H-04 recommends adding values.counterTradeCollateralToReturn to the collateral returned in handleCanceled. The report lists a fixes review commit (6af8860) in GainsNetwork-org/gTrade-contracts, but that repository is private (GitHub 404), so the shipped change could not be checked. The patch applies the recommendation on the refund line of this PoC's model; the refundCounter flag and its branch are left in place (now redundant) so the storage layout and line numbers stay unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol",
+      "patched": "patch/src/test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade.sol"
+    }
+  ],
+  "test": "test/58131-h-04-traders-could-lose-assets-when-increasing-counter-trade_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "refunded only 600",
+    "label": "Reverts with refunded only 600: the canceled increase returns all 1,000 DAI, so the book keeps 0 and the run's check for the short refund fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: the refund includes the set-aside collateral",
+    "text": "sent is collateralAmount + counterTradeCollateralToReturn: the reduced 600 DAI add plus the 400 DAI the skew cap set aside, 1,000 DAI. The refund no longer depends on the refundCounter flag."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same run: the trader escrows 1,000 DAI",
+      "text": "run() starts as before. The increase will be canceled after the skew cap sets 400 DAI aside for return."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The book pulls the full 1,000 DAI (unchanged)",
+      "text": "transferFrom takes the order collateral before the skew adjustment, then the add is cut to 600 and 400 is stored as counterTradeCollateralToReturn."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: the refund adds the 400 back",
+      "text": "sent = 600 + 400 = 1,000 DAI. The vulnerable code set sent to the reduced 600 only."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "All 1,000 DAI goes back to the trader",
+      "text": "The transfer sends the full escrow. The book's DAI balance returns to 0.",
+      "occurrence": 4
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Nothing is stuck in the book",
+      "text": "balanceOf(book) is 0, not the 400e18 of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The short refund never happens",
+      "text": "The run requires the book to have refunded only 600 DAI. It refunded 1,000, so require reverts with refunded only 600 and the whole run is rolled back."
+    }
+  ]
+}

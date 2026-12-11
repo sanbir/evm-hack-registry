@@ -1,0 +1,18 @@
+--- a/test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol
++++ b/test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol
+@@ -77,6 +77,7 @@
+     }
+ 
+     function updateUserBoost(address user, address pool) public {
++        require(msg.sender == user, "auth"); // FIX: only the user can set her own boost and delegated pool
+         require(supportedPools[pool], "pool");
+         uint256 newBoost = _calculateBoost(user, pool);
+         uint256 oldBoost = userBoost[pool][user];
+@@ -85,7 +86,6 @@
+         } else {
+             poolBoost[pool].totalBoost -= (oldBoost - newBoost);
+         }
+-        // @> VULN: updateUserBoost has no caller check, so this write redirects any user's boost to any pool
+         userBoost[pool][user] = newBoost;
+         if (newBoost > 0) {
+             delegatedPool[user] = pool;

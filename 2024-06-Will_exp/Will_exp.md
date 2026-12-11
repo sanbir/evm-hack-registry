@@ -337,6 +337,74 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make `settleExpiredPositions()` callable only by the owner.** `settleExpiredPositions()` gets
+the `onlyOwner` modifier that `trading` already uses for `withdrawToken()` and its setters. That
+one modifier is the whole patch: no storage layout change, no constructor change, no interface
+change, and `updateExpiredOrders()` and `placeSellOrder()` stay public.
+
+```diff
+     //公共调用结算平仓
+-    function settleExpiredPositions(uint256 minTokensToReceive) public nonReentrant {
++    function settleExpiredPositions(uint256 minTokensToReceive) public onlyOwner nonReentrant {
+         require(expiredNotClosedUSDT > 0, "No funds to settle positions");
+ 
+         uint256 usdtAvailable = IERC20(USDT).balanceOf(address(this));
+```
+
+**Why it stops the exploit.** The sandwich works because the attacker decides when `trading`
+makes its 127,800 USDT buy of WILL and with what minimum (`0`), and places that buy between its
+own cheap WILL purchase and its exit sale in one transaction. With the fix the attacker can still
+open the `margin = 0` short and buy WILL, but its `settleExpiredPositions(0)` call reverts in
+`onlyOwner` (`require(msg.sender == owner)`, empty revert data) before any USDT is approved or
+swapped. In the Foundry test the attacker's 180,000 USDT becomes 108,119.62 USDT once it sells
+the WILL it bought anyway (a 71,880.38 USDT loss instead of a 52,434.57 USDT profit), and
+`trading` keeps the 127,800 USDT the buy-back would have spent: it ends with 141,630.29 USDT
+instead of 13,830.29 USDT. When the owner settles an honest expired short (1,000 USDT, 1 USDT
+margin) on the untouched pool with a minimum quoted off-chain, the 1,800 USDT buy-back returns
+20,081.79 WILL.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found: searches for the June
+2024 WILL / `trading` incident return only incident listings without a root-cause write-up, and
+the DeFiHackLabs PoC links only the two attack transactions. The patch is ours and implements
+item 4 of the Remediation above with the contract's existing `onlyOwner`. `trading` has no
+oracle or TWAP, so a minimum it computed inside the transaction would reflect the attacker's
+skewed pool, and a caller-supplied minimum (item 2) only protects the buy when the caller is
+trusted, which again means restricting the caller. The owner can already move every token with
+`withdrawToken()`, so no new trust is added. The 1.8× sizing and the instant expiry (items 1
+and 3) are left as they are: without an outside trigger they no longer let anyone pick the price
+of the buy-back. The owner should still settle with a minimum computed off-chain and submit
+privately, since a public-mempool settlement can be sandwiched across a block. One correction to
+the sections above: the PoC's profit does not come out of `trading`'s USDT balance, which rises
+from 40.50 to 13,830.29 USDT in the vulnerable run (the attacker's 71,000 USDT and the short's
+sale proceeds flow in). `trading` pays in WILL: its balance falls from 3,252,083.77 to
+533,890.43 WILL, sold cheaply when the short opens and bought back at the pumped price.
+
+**Verified with Foundry.** The patched source ([patch/src/trading.sol](patch/src/trading.sol))
+recompiles to the on-chain bytecode when unpatched and is compiled with the same settings
+(Solidity 0.8.24, optimizer 200 runs), then etched over the live `trading` at the fork block
+([patch/runtime/](patch/runtime/0x566777ed780dbbe17c130ae97b9fbc0a3ab829df.hex)).
+[test/Will_patch.sol](test/Will_patch.sol) runs the same attack against both versions (the
+owner slot is not in the offline state dump, so the functionality test writes the owner read
+from BSC into slot 1):
+
+```bash
+_shared/run_poc.sh 2024-06-Will_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sandwichDrainsTreasury` (control, original code) | PASS: attacker 180,000 → 232,434.57 USDT (+52,434.57); `trading`'s WILL falls from 3,252,083.77 to 533,890.43 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `settleExpiredPositions(0)` reverts with empty data; no USDT leaves `trading` in settlement; after unwinding its WILL the attacker holds 108,119.62 USDT (−71,880.38) |
+| `test_patched_ownerSettlesExpiredShort` (functionality) | PASS: an honest short expires, `updateExpiredOrders()` arms 1,800 USDT, an outsider's settle reverts, the owner's settle spends 1,800 USDT for 20,081.79 WILL above its minimum |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `trading`. "Go to the fix" stops on the exploit's
+`settleExpiredPositions(0)` call, which now reverts; the diff marks `onlyOwner` on line 529.
+
+---
+
 ## How to reproduce
 
 ```bash

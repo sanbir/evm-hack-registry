@@ -1,0 +1,20 @@
+--- a/test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol
++++ b/test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol
+@@ -76,7 +76,7 @@
+         tickLower;
+         tickUpper;
+         liquidity;
+-        _claimRewards(posKey, ownerAddr);
++        _claimRewards(posKey, subscriber[posKey]); // FIX: pay the LP recorded at subscribe, not ownerAddr
+         delete subscriber[posKey];
+     }
+ 
+@@ -84,7 +84,7 @@
+         amount = positionRewards[posKey].claim();
+ 
+         if (amount > 0) {
+-            // @> VULN: recipient is the NFT owner after transferFrom, so the buyer is paid
++            // recipient is the subscriber recorded at subscribe, never the post-transfer owner
+             BMX.transfer(recipient, amount);
+         }
+     }

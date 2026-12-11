@@ -105,6 +105,101 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Put Revest's existing nonReentrant guard on every FNFT entry point.** `Revest` already
+inherits OpenZeppelin's `ReentrancyGuard` (through `RevestReentrancyGuard`) but never used its
+`nonReentrant` modifier. The patch adds it to `mintTimeLock`, `mintValueLock`, `mintAddressLock`,
+`withdrawFNFT` (replacing the per-id `revestNonReentrant(fnftId)`), `unlockFNFT`, `splitFNFT`,
+`extendFNFTMaturity` and `depositAdditionalToFNFT`. Nothing else changes: the guard's `_status`
+slot already exists, so the storage layout and the external interface are the same. This is the
+reentrancy part of the fix Revest shipped in v1.3.1
+([commit 42f86b7](https://github.com/Revest-Finance/RevestContracts/commit/42f86b70ea91874354fa2dbccf061e8dd8014540)).
+
+```diff
+     function mintTimeLock(
+         ...
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+
+     function mintValueLock(
+         ...
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+
+     function mintAddressLock(
+         ...
+-    ) external payable override returns (uint) {
++    ) external payable override nonReentrant returns (uint) {
+
+-    function withdrawFNFT(uint fnftId, uint quantity) external override revestNonReentrant(fnftId) {
++    function withdrawFNFT(uint fnftId, uint quantity) external override nonReentrant {
+
+-    function unlockFNFT(uint fnftId) external override {
++    function unlockFNFT(uint fnftId) external override nonReentrant {
+
+     function splitFNFT(
+         ...
+-    ) external override returns (uint[] memory) {
++    ) external override nonReentrant returns (uint[] memory) {
+
+     function extendFNFTMaturity(
+         ...
+-    ) external returns (uint) {
++    ) external nonReentrant returns (uint) {
+
+     function depositAdditionalToFNFT(
+         uint fnftId,
+         uint amount,
+         uint quantity
+-    ) external override returns (uint) {
++    ) external override nonReentrant returns (uint) {
+```
+
+(`...` stands for the unchanged parameter lists; [patch/fix.diff](patch/fix.diff) has the full hunks.)
+
+**Why it stops the exploit.** `FNFTHandler.mint` calls `_mint` (and with it the attacker's
+`onERC1155Received` hook) before it increments `fnftsCreated`. Inside the hook,
+`depositAdditionalToFNFT(fnftId, 1e18, 1)` on the 2-unit bait FNFT splits off a new series at
+`getNextId()`, which is still the id of the 360,000-unit FNFT being minted, and books 1e18 RENA
+per unit on it. With the patch, the outer `mintAddressLock` holds Revest's reentrancy lock for the
+whole mint, so the hook's `depositAdditionalToFNFT` reverts with
+`ReentrancyGuard: reentrant call` before it reads the id. The revert bubbles up through the
+ERC-1155 mint and the flash swap: the attack transaction fails, the attacker gains 0 RENA and the
+`TokenVault` keeps its 364,710 RENA (the unpatched run leaves it 4,709.99).
+
+**Provenance.** Four days after the exploit Revest published v1.3.1, which redeployed the `Revest`
+entry contract with `nonReentrant` on all of these functions. The same release also disabled
+`splitFNFT` and ERC-20 `depositAdditionalToFNFT`, and the repository moved `fnftsCreated += 1`
+before `_mint` in `FNFTHandler`. Only the guard is adopted here: it is the part that removes this
+exploit's re-entry, and it keeps every function usable. BlockSec's analysis
+([Revest Finance Vulnerabilities: More than Re-entrancy](https://blocksec.com/blog/revest-finance-vulnerabilities-more-than-re-entrancy))
+reports that `FNFTHandler` and `TokenVault` were not redeployed, and that `TokenVault.handleMultipleDeposits`
+has a separate bug (it also overwrites the old series' `depositAmount`) that this guard does not
+address.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Revest.sol](patch/src/contracts/Revest.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode), immutables carried over, and etched over the live `Revest` at the fork
+block ([patch/runtime/](patch/runtime/0x2320a28f52334d62622cc2eafa15de55f9987ed9.hex)).
+[test/Revest_patch.sol](test/Revest_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-03-Revest_exp --match-path test/Revest_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker profit 352,835.87 RENA; `TokenVault` 364,710 → 4,709.99 RENA |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReentrancyGuard: reentrant call`; `TokenVault` keeps 364,710 RENA, no FNFT minted, attacker gains 0 |
+| `test_patched_mintDepositWithdrawStillWorks` (honest flow) | PASS: mint 2 units at 100 RENA, top up 10 RENA per unit, withdraw: 217.80 RENA back on both versions (RENA takes a transfer fee) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Revest`. "Go to the fix" jumps to `depositAdditionalToFNFT`, where
+the re-entrant call from the receiver hook now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

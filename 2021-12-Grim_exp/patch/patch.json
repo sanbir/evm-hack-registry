@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "GrimBoostVault 0x660184ce8af80e0b1e5a1172a16168b15f4136bf is verified on FtmScan (2021-08-31, solc v0.6.12, optimizer 200 runs), but FtmScan is offline and the Etherscan V2 API does not serve Fantom (chain 250), so the Playground bundle has no source for the vault (contractSources is empty) and build-poc-patch.mjs cannot fetch or match it. The verified source was taken from a public GitHub copy of the FtmScan file (https://github.com/smartcontract-detect-yzu/ReDataset/blob/main/dataset_I/9/GrimBoostVault.sol, which keeps the 'Submitted for verification at FtmScan.com on 2021-08-31' header); compiled with the verified settings it reproduces the deployed runtime byte-for-byte apart from the CBOR metadata hash (approvalDelay immutable = 86400 at both sites). patch/build-runtime.py compiles the patched copy into patch/runtime/<vault>.hex, which the Foundry test etches over the vault.",
+  "title": "Pin depositFor() to the vault's want token and guard it with nonReentrant",
+  "summary": "`depositFor()` now carries the vault's own `nonReentrant` modifier (as `deposit()` already does) and requires `token == address(want())` before pulling funds. The caller can no longer name its own contract as `token`, so the vault never hands it a callback between the `_pool` snapshot and the share mint, and nested deposits cannot mint shares against a stale balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/grim-finance-rekt",
+    "note": "rekt.news names the cause (Halborn's analysis describes the same reentrancy): depositFor() was not protected against reentrancy and pulled funds from an attacker-supplied token contract, which re-entered it to repeat deposits. Grim Finance published no fixed GrimBoostVault that we could find (its Medium update was unreachable), so the code change is ours: it applies the two measures the post-mortems and this write-up's Remediation name, using the vault's own pattern — deposit() already has nonReentrant and pulls want(). The token argument is kept (and checked) so the external interface does not change; storage layout is unchanged (nonReentrant uses the existing _guardCounter)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x660184ce8af80e0b1e5a1172a16168b15f4136bf",
+      "chainId": 250,
+      "contractName": "GrimBoostVault",
+      "files": [
+        "GrimBoostVault.sol"
+      ]
+    }
+  ],
+  "test": "test/Grim_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!token",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"!token\" on the first depositFor(attacker, ...): no shares minted, the vault keeps its 0.0187 LP"
+  }
+}

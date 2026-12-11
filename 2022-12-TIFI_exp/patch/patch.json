@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price collateral from TiFi DEX reserves that moved in the same block",
+  "summary": "`getPriceWBNB()` now looks up the token/WBNB pair that `GetPrice` reads and reverts if its reserves were updated in the current block, before taking `getTokenToBNBPrice()`. Every health check, borrow, withdraw and liquidation can then only value a position at a price that stood across a block boundary, so a swap earlier in the same transaction can no longer inflate the collateral.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/peckshield/status/1601492605535399936",
+    "note": "PeckShield's alert (and the DeFiHackLabs entry it is listed under, 'FlashLoan price manipulation') names the cause: LendingPool valued collateral with GetPrice.getTokenToBNBPrice(), the spot reserve ratio of a thin TiFi DEX pair the attacker had just moved. No TiFi post-mortem, fix commit or patched redeploy was found; the web search budget ran out during this session, so the search was limited to the DeFiHackLabs 2022 index and the PeckShield alert. GetPrice (0x9D1FC5…) is unverified, so the fix sits in the verified LendingPool: getPriceWBNB() recomputes the pair GetPrice reads (TiFiLibrary.pairFor: CREATE2 over GetPrice.factory() with the init code hash 0xc31ec15b… found in GetPrice's bytecode; it yields exactly the WBNB/BUSD pair 0x76Fc4931… and the TIFI/WBNB pair 0x707B6F02… that GetPrice calls in the trace) and rejects reserves updated in the current block, the same atomic-manipulation guard as the 2021-05 JulSwap and 2021-11 Ploutoz patches. A Chainlink or TWAP oracle (the write-up's remediation item 1) would also stop a multi-block manipulation but needs new feeds or stored observations that an etched contract cannot initialize. No storage, immutable, constructor or external-interface change: one constant, one internal helper and two interface declarations appended at the end of the file."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8a6f7834a9d60090668f5db33fec353a7fb4704b",
+      "chainId": 56,
+      "contractName": "LendingPool",
+      "files": [
+        "LendingPool.sol"
+      ]
+    }
+  ],
+  "test": "test/TIFI_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TIFI: PRICE_MOVED_THIS_BLOCK",
+    "label": "Reverts with \"TIFI: PRICE_MOVED_THIS_BLOCK\" on the borrow: no TIFI leaves the pool and the flash swap unwinds, so the attacker ends with 0 WBNB"
+  },
+  "fix": {
+    "contract": "0x8a6f7834a9d60090668f5db33fec353a7fb4704b",
+    "file": "LendingPool.sol",
+    "line": 1429,
+    "title": "Fix: the BUSD price is refused because its pair moved in this block",
+    "text": "The health check after `borrow()` prices the attacker's BUSD collateral. `getPriceWBNB()` reads the WBNB/BUSD pair that `GetPrice` uses; the attacker's 5 WBNB swap a moment earlier set its `blockTimestampLast` to this block, so the require fails before the inflated price is used. The borrow reverts and unwinds the swap, the deposit and the flash swap.",
+    "occurrence": 2
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: flash-swap 5 WBNB + 500 BUSD",
+      "text": "run() approves the routers and the LendingPool, then flash-swaps 5 WBNB and 500 BUSD from the PancakeSwap WBNB/BUSD pair, exactly as in the vulnerable run. The pair calls back pancakeCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Deposit 500 BUSD as collateral",
+      "text": "The 500 BUSD go into the TiFi LendingPool as collateral. At the honest price they are worth about 1.45 BNB of collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Pump BUSD's BNB price on the TiFi DEX",
+      "text": "The 5 WBNB swap into the thin TiFi DEX WBNB/BUSD pair still goes through: its reserves go from 0.64 WBNB / 186 BUSD to 5.64 WBNB / 21.16 BUSD, and the pair records this block's timestamp as `blockTimestampLast`."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Try to borrow the entire TIFI reserve",
+      "text": "borrow(TIFI, 529,570,181,341 TIFI). In the vulnerable run the health check valued the 500 BUSD at about 108 BNB and let the whole reserve go."
+    },
+    {
+      "contract": "0x8a6f7834a9d60090668f5db33fec353a7fb4704b",
+      "file": "LendingPool.sol",
+      "line": 1931,
+      "title": "The borrow's health check",
+      "text": "After the transfer, `borrow()` checks `isAccountHealthy()`, which prices each of the attacker's positions with `getPriceWBNB()`: first the TIFI debt (that pair did not move this block, so it prices normally), then the BUSD collateral."
+    },
+    {
+      "contract": "0x8a6f7834a9d60090668f5db33fec353a7fb4704b",
+      "file": "LendingPool.sol",
+      "line": 1428,
+      "occurrence": 6,
+      "title": "getPriceWBNB reads the WBNB/BUSD pair",
+      "text": "For BUSD the patched `getPriceWBNB()` recomputes the pair `GetPrice` reads (the TiFi DEX WBNB/BUSD pair) and calls its `getReserves()`. `blockTimestampLast` is the current block: the attacker's swap a moment earlier set it."
+    },
+    {
+      "contract": "0x8a6f7834a9d60090668f5db33fec353a7fb4704b",
+      "file": "LendingPool.sol",
+      "line": 1429,
+      "occurrence": 2,
+      "title": "Fix: the borrow reverts",
+      "text": "The reserves moved in this block, so the require fails with \"TIFI: PRICE_MOVED_THIS_BLOCK\" and the pumped 0.254 BNB/BUSD price is never used. The revert unwinds the borrow, the swap, the deposit and the flash swap: no TIFI leaves the pool and the attacker ends with 0 WBNB."
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lock supply, withdraw, borrow, repay and liquidate against re-entry",
+  "summary": "A `nonReentrant` modifier (one new `bool` packed into the free bytes of `paused`'s slot) now guards the five entry points that move tokens. When imBTC's `tokensToSend` hook re-enters `withdraw()` from inside `supply()`'s transfer-in, the lock is still held, so the nested call reverts with `re-entered` and the stale `principal` write never gets a withdrawal to erase.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://peckshield.medium.com/uniswap-lendf-me-hacks-root-cause-and-loss-analysis-50f3263dcc09",
+    "note": "PeckShield's root-cause analysis names the cause: ERC777 sender-hook re-entrancy into a MoneyMarket that has no re-entrancy guard and writes balances after the token transfer. dForce's response was operational: the Lendf.Me contract was disabled and permanently deprecated (https://medium.com/dforcenet/lendf-me-update-and-action-plan-5fb2b44d7bdb); no fixed MoneyMarket was redeployed. The code fix is ours: the re-entrancy lock that Compound v2 (the successor of the Compound v1 code Lendf.Me forked) puts on every token-moving entry point, with Compound's `re-entered` message. A plain CEI reorder of supply() was not chosen because supply()/withdraw() return error codes after a failed transfer instead of reverting, so writing balances first would credit a failed transfer."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea",
+      "chainId": 1,
+      "contractName": "MoneyMarket",
+      "files": [
+        "MoneyMarket.sol"
+      ]
+    }
+  ],
+  "test": "test/LendfMe_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "re-entered",
+    "label": "Reverts with re-entered: the nested withdraw() is refused, nothing is paid twice and MoneyMarket keeps its 29,134,710,218 imBTC units"
+  },
+  "fix": {
+    "contract": "0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea",
+    "file": "MoneyMarket.sol",
+    "line": 2677,
+    "occurrence": 5,
+    "title": "Fix: the nested withdraw() hits the lock",
+    "text": "The outer supply(1) still holds `reentrancyLock` when imBTC's `tokensToSend` hook calls withdraw(max). `require(!reentrancyLock, \"re-entered\")` fails, the revert bubbles up through imBTC's transferFrom and supply(1), and the whole attack transaction reverts. The early payout of 21,594 units and the stale `principal` overwrite that erased it never happen."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Same attack: register the ERC777 sender hook",
+      "text": "The exploit registers itself in the ERC1820 registry as its own `tokensToSend` implementer, exactly as in the vulnerable run. The patch does not touch imBTC or the registry, so the hook is armed."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Honest deposit: supply(imBTC, 21594)",
+      "text": "The first supply goes through the patched `supply()` unchanged: it takes the lock, pulls 21,594 units in (the hook fires but does nothing for amount != 1), records `principal` = 21,594 and releases the lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "supply(imBTC, 1): the trap call",
+      "text": "The exploit supplies 1 unit, the call whose transfer-in hands control back to it mid-`supply()`."
+    },
+    {
+      "contract": "0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea",
+      "file": "MoneyMarket.sol",
+      "line": 2678,
+      "occurrence": 3,
+      "title": "supply(1) takes the re-entrancy lock",
+      "text": "Before any of `supply()`'s own code runs, the `nonReentrant` modifier sets `reentrancyLock = true`. It stays set until `supply()` has written `principal`."
+    },
+    {
+      "contract": "0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea",
+      "file": "MoneyMarket.sol",
+      "line": 1579,
+      "occurrence": 3,
+      "title": "The transfer-in still fires the hook",
+      "text": "`doTransferIn` calls imBTC's `transferFrom`, which calls the exploit's `tokensToSend` before moving the unit. The bug's re-entry point is still there; the lock is what changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 47,
+      "title": "The hook calls withdraw(max) again",
+      "text": "`tokensToSend` sees amount == 1 and calls `withdraw(imBTC, max)` while the outer `supply(1)` is unfinished, the call that paid out 21,594 units early in the vulnerable run."
+    },
+    {
+      "contract": "0x0eee3e3828a45f7601d5f54bf49bb01d1a9df5ea",
+      "file": "MoneyMarket.sol",
+      "line": 2677,
+      "occurrence": 5,
+      "title": "Fix: withdraw() refuses to run inside supply()",
+      "text": "`require(!reentrancyLock, \"re-entered\")` fails. The revert unwinds through the hook, imBTC's `transferFrom` and `supply(1)`, and the whole attack reverts: MoneyMarket keeps its 29,134,710,218 units and nothing is paid twice."
+    }
+  ]
+}

@@ -82,6 +82,75 @@ The assigned prover loses 495 TKO. TaikoL1 holds 500 TKO that the prover approve
 
 Reject a hook address that already ran in this `proposeBlock`. Require the TKO balance to increase by exactly `livenessBond`, not by at least that amount. Invalidate the prover signature with a nonce inside the assignment hook so the same signature cannot authorize a second pull.
 
+## Fix
+
+**Reject a repeated hook and require exactly one liveness bond.** `proposeBlock` now requires
+the hook addresses to be strictly ascending, so the same assignment hook cannot run twice in one
+proposal, and requires TaikoL1's TKO balance to rise by exactly `livenessBond` rather than by at
+least that much. This is the fix Taiko shipped, in two PRs: [taiko-mono#15492](https://github.com/taikoxyz/taiko-mono/pull/15492)
+(duplicate hooks, `L1_INVALID_HOOK`) and [taiko-mono#15486](https://github.com/taikoxyz/taiko-mono/pull/15486)
+(strict `!=` balance check). The `AssignmentHook`, the storage layout and the function signatures
+are unchanged; the only addition to the interface is the new error.
+
+```diff
+ contract TaikoL1 {
++    error L1_INVALID_HOOK();
+     error L1_LIVENESS_BOND_NOT_RECEIVED();
+@@
+     function proposeBlock(HookCall[] calldata params, uint8 v, bytes32 r, bytes32 s) external {
+         uint256 tkoBalance = tko.balanceOf(address(this));
++        address prevHook;
+         for (uint256 i; i < params.length; ++i) {
++            // FIX: hooks must be strictly ascending, so the same hook cannot run twice
++            if (uint160(prevHook) >= uint160(params[i].hook)) {
++                revert L1_INVALID_HOOK();
++            }
+             IHook(params[i].hook).onBlockProposed(msg.sender, v, r, s);
++            prevHook = params[i].hook;
+         }
+-        // @> VULN: any pull of at least one bond is accepted, so repeated hooks over-charge the prover
+-        if (tko.balanceOf(address(this)) < tkoBalance + livenessBond) {
++        // FIX: the TKO balance must rise by exactly one liveness bond, not by at least one
++        if (tko.balanceOf(address(this)) != tkoBalance + livenessBond) {
+             revert L1_LIVENESS_BOND_NOT_RECEIVED();
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack lists the same hook five times. The first entry passes
+the ascending check (`prevHook` starts at `address(0)`) and pulls one 100 TKO bond. On the second
+entry `prevHook` equals the hook address, so `proposeBlock` reverts with `L1_INVALID_HOOK`. The
+revert undoes the first pull as well: the prover keeps all 500 TKO, the proposer keeps its 5 TKO
+and TaikoL1 holds 0. The strict equality is a second line of defence: two *different* hooks that
+each pull a bond deliver 200 TKO and are rejected with `L1_LIVENESS_BOND_NOT_RECEIVED`.
+
+**Provenance.** Sigma Prime's resolution note cites both PRs; the patch applies their two checks
+verbatim to this PoC's `TaikoL1.proposeBlock` (Taiko's code sits in `LibProposing`). The report
+also suggested a per-signature nonce in `AssignmentHook`; Taiko did not ship that part (PR #15486
+instead bound the assignment hash to the chain id and the hook address), so the hook is left as it
+was. The Remediation section above lists the nonce as a fix; it is a report recommendation, not
+part of the shipped fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol](patch/src/test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol);
+[test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo_patch.sol](test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repeated_hook_drains_prover_tko` (control, original code) | PASS: TaikoL1 takes 500 TKO, the prover is left with 5 TKO (495 lost) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `L1_INVALID_HOOK`; the prover keeps 500 TKO, TaikoL1 holds 0, the proposer keeps 5 TKO |
+| `test_patched_singleHookPullsOneBond` (honest proposal) | PASS: one hook pulls exactly 100 TKO; the prover ends with 401 TKO, the proposer with 4 |
+| `test_patched_overpaymentByDistinctHooksRejected` (strict balance check) | PASS: two distinct hooks would deliver 200 TKO; reverts with `L1_LIVENESS_BOND_NOT_RECEIVED`, the prover keeps 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed TaikoL1. "Go to the fix" stops on the `L1_INVALID_HOOK` revert for
+the second copy of the hook, after the first copy has pulled its single bond.
+
 ## How to reproduce
 
 ```bash

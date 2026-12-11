@@ -81,6 +81,58 @@ The attacker deposits 2010 underlying and receives 2020.05. The 10.05 difference
 
 Read `exchangeRateCurrent` before computing `mintTokens`, which is the diff in the Sherlock report. That accrues interest first so the booked share count matches what `mint` issues.
 
+## Fix
+
+**Price the supply with exchangeRateCurrent so pending interest is accrued first.** One call in
+`CoreRouter.supply` changes: the router reads `lToken.exchangeRateCurrent()` instead of
+`exchangeRateStored()`. That is the only change; the storage layout, the interface and `redeem`
+are as before.
+
+```diff
+         token.approve(address(lToken), _amount);
+-        // @> VULN: exchangeRateStored ignores pending interest, so mintTokens exceeds the lTokens mint() actually issues
+-        uint256 exchangeRateBefore = lToken.exchangeRateStored();
++        // FIX: accrue pending interest first, so mintTokens uses the same rate mint() issues shares at
++        uint256 exchangeRateBefore = lToken.exchangeRateCurrent();
+         require(lToken.mint(_amount) == 0, "Mint failed");
+         uint256 mintTokens = (_amount * 1e18) / exchangeRateBefore;
+         totalInvestment[msg.sender] += mintTokens;
+```
+
+**Why it stops the exploit.** The attack needs the router to divide the deposit by the stale 2e18
+while `mint` issues shares at 2.01e18. `exchangeRateCurrent` accrues the pending 1 percent first
+(`totalBorrows` 10000 to 10100), so the router prices the 2010 deposit at 2.01e18 and books 1000
+lTokens, exactly what `mint` issued. Redeeming the booking returns 2010, not 2020.05. The run's
+check that it was booked 1005 (`require(booked == 1005 ether)`) reverts with `booked`, the run is
+rolled back, the attacker holds its 2010 and the router keeps the other supplier's 10000 lTokens.
+
+**Provenance.** The mitigation in the Sherlock report
+([issue 628](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/628)):
+replace `exchangeRateStored()` with `exchangeRateCurrent()` at `CoreRouter.sol#L74`. The issue is
+labelled Sponsor Confirmed / Will Fix and Sherlock lists a fix commit in `tenfinance/Lend-V2`
+(49140a3), but that repository is not public, so the shipped change could not be checked; the
+patch applies the report's one-line diff. The report also notes that `redeem` reads the stored
+rate. In this PoC `redeem` runs after the supply has accrued interest, so it is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol](patch/src/test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol);
+[test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git_patch.sol](test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_exchange_rate_mints_extra_ltokens` (control, original code) | PASS: booked 1005, profit 10.05, other supplier short 5 lTokens |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `booked`; attacker keeps 2010, router keeps 10000 lTokens; the same supply books 1000 and redeems for 2010 |
+| `test_patched_supplyBooksMintedLTokens` (functionality) | PASS: suppliers before and after accrual are booked 1000 and 2000, the router's lTokens equal the sum of bookings, both redeem their deposits in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the supply's call to
+`exchangeRateCurrent`, which accrues the interest before the rate is read.
+
 ## How to reproduce
 
 ```bash

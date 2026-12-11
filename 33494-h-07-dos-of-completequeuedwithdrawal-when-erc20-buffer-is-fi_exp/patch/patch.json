@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let anyone fill the ERC20 withdraw buffer",
+  "summary": "`fillERC20withdrawBuffer` drops the `onlyRestakeManager` modifier, as Renzo did in its H-07 fix. The OperatorDelegator can now fill the buffer while completing an EigenLayer withdrawal, so the completion goes through and the 100 ezETH reach the withdraw queue instead of being rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Renzo-Protocol/Contracts/pull/87/commits/647bc4ca9fa181bf87f1b885e09a887bd0eb6c7c",
+    "note": "Renzo's mitigation (PR 87, commit 647bc4c, listed for H-07 in code-423n4/2024-06-renzo-mitigation) removes onlyRestakeManager from DepositQueue.fillERC20withdrawBuffer; the mitigation review confirmed it (e.g. https://github.com/code-423n4/2024-06-renzo-mitigation-findings/issues/11, which quotes the fixed function). The commit's repository is not public, so the change is taken from that quote. It matches the warden's recommendation. The patch removes the modifier from the PoC's fillERC20withdrawBuffer; the modifier definition, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol",
+      "patched": "patch/src/test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol"
+    }
+  ],
+  "test": "test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "completion did not revert",
+    "label": "Reverts with completion did not revert: the withdrawal now completes and pays the queue, so the run's check for the DoS fails"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 124,
+    "title": "Fix: the buffer fill accepts the OperatorDelegator",
+    "text": "fillERC20withdrawBuffer no longer has onlyRestakeManager, so the call from OperatorDelegator is not rejected. It pulls the 100 ezETH the delegator just approved and sends them to the withdraw queue."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "Same run: 100 ezETH sit in the EigenLayer withdrawal",
+      "text": "run() starts as before. The delegation manager holds 100 ezETH for the queued withdrawal, and the buffer target is 100 with nothing filled."
+    },
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "The admin calls completeQueuedWithdrawal",
+      "text": "One strategy, 100 ezETH, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 185,
+      "title": "Completion calls fillERC20withdrawBuffer (unchanged)",
+      "text": "The delegator reads a deficit of 100 ezETH, approves the deposit queue for it and asks it to fill the buffer, exactly as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "Fix: the fill goes through",
+      "text": "Without onlyRestakeManager the call from OperatorDelegator is accepted. The 100 ezETH move from the delegator to the withdraw queue."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 125,
+      "title": "The buffer is credited with 100 ezETH",
+      "text": "bufferFilled goes from 0 to 100, so the deficit is gone and the completion returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "The queue was paid 100 ezETH, so the DoS check fails",
+      "text": "The completion did not revert: queuePaid reads 100 ezETH and EigenLayer holds 0. The run's next check, require(completionReverted), fails with completion did not revert and the run is rolled back."
+    }
+  ]
+}

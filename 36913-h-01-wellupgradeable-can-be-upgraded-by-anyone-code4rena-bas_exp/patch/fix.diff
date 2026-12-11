@@ -1,0 +1,43 @@
+--- a/test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol
++++ b/test/36913-h-01-wellupgradeable-can-be-upgraded-by-anyone-code4rena-bas.sol
+@@ -120,12 +120,12 @@
+     /// @dev Verbatim from `code-423n4/2024-07-basin@bbe3caf`, `src/WellUpgradeable.sol`.
+     /// @notice Check that the execution is being performed through a delegatecall call and that the execution context is
+     /// a proxy contract with an ERC1167 minimal proxy from an aquifier, pointing to a well implmentation.
+-    // @> VULN: missing `onlyOwner` (or any caller restriction at all). OpenZeppelin's
+-    // UUPSUpgradeable docs require `_authorizeUpgrade` to restrict WHO may upgrade;
+-    // every check below verifies WHAT is being upgraded (a legitimately-bored well),
+-    // never WHO is calling. Anyone can invoke upgradeTo/upgradeToAndCall.
+-    // FIX: add `onlyOwner` to the function signature below.
+-    function _authorizeUpgrade(address newImplmentation) internal view /* @> VULN: missing onlyOwner */ {
++    // FIX (Basin PR #138): `onlyOwner` restricts WHO may upgrade the Well, as OpenZeppelin's
++    // UUPSUpgradeable docs require. The checks below still verify WHAT is being upgraded to
++    // (a legitimately-bored well); a caller that is not the Well's owner now reverts before
++    // any of them run. `onlyOwner` and the owner record are declared at the end of this
++    // contract.
++    function _authorizeUpgrade(address newImplmentation) internal view onlyOwner {
+         // verify the function is called through a delegatecall.
+         require(address(this) != ___self, "Function must be called through delegatecall");
+ 
+@@ -158,6 +158,21 @@
+     function proxiableUUID() external pure returns (bytes32) {
+         return _IMPLEMENTATION_SLOT;
+     }
++
++    // FIX (Basin PR #138): OwnableUpgradeable's `onlyOwner` (OpenZeppelin 4.9.3). The real
++    // Well records its owner in `init` (`__Ownable_init()`: the account that initializes the
++    // proxy). This reduction has no initializer, so the owner is the account that deployed
++    // the implementation, which is also the account that deployed the proxy.
++    address private immutable ___owner = msg.sender;
++
++    function owner() public view returns (address) {
++        return ___owner;
++    }
++
++    modifier onlyOwner() {
++        require(owner() == msg.sender, "Ownable: caller is not the owner");
++        _;
++    }
+ }
+ 
+ /// @dev A completely unrelated third party with no role, no tokens, and no

@@ -419,6 +419,94 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Keep the v3 storage slots and stop reading assetDecimal from a reused slot.** The patched
+`EFVault` puts `maxDeposit`, `maxWithdraw` and `paused` back in the slots the previous (v3)
+logic used, appends the v4 addition `whiteList` after them, and prices shares in
+`assetsPerShare()` with a fixed `1e24` precision instead of a stored `assetDecimal`. Nothing
+else changes: same functions, same `initialize()` signature (its `_assetDecimal` argument is
+ignored), and every slot keeps the meaning the v3 logic gave it.
+
+```diff
+     address public controller;
+ 
+-    uint256 private assetDecimal;
++    uint256 public maxDeposit;
+ 
+     uint256 public maxWithdraw;
+ 
+-    uint256 public maxDeposit;
++    bool public paused;
+ 
++    // v4 additions go after the v3 slots (maxDeposit, maxWithdraw, paused) so no stored
++    // value changes meaning on upgrade; assetDecimal is no longer stored (see assetsPerShare).
+     address public whiteList;
+ 
+-    bool public paused;
+-
+@@
+         asset = _asset;
+-        assetDecimal = _assetDecimal;
++        // _assetDecimal is ignored: assetsPerShare() uses a fixed 1e24 precision.
+         maxDeposit = type(uint256).max;
+@@
+     function assetsPerShare() internal view returns (uint256) {
+-        return (IController(controller).totalAssets(false) * assetDecimal * 1e18) / totalSupply();
++        return (IController(controller).totalAssets(false) * 1e24) / totalSupply();
+     }
+```
+
+**Why it stops the exploit.** The `5e12` that `assetsPerShare()` multiplied by was never set
+as `assetDecimal`: it is the v3 logic's `maxDeposit` (5,000,000 USDC), left in slot 204 when the
+proxy was switched to the v4 logic, which declares `assetDecimal` in that slot. v4 also reads
+v3's `paused` slot (206, `false`) as `maxDeposit = 0` and moves `paused` to slot 207. In the
+patched logic slot 204 is `maxDeposit` again, and `assetsPerShare()` returns
+`totalAssets * 1e24 / totalSupply`, which `redeem()` divides by `1e24`: the same ratio
+`withdraw()` and `convertToAssets()` use. The same `redeem(676562, exploiter)` now values the
+dust shares at 688,090 raw USDC (0.688090 USDC) instead of 3,440,452,523,738; the exploiter
+receives 0.687381 USDC after the 0.1% fee and slippage, and the vault's reported assets go from
+6,880,910.594692 to 6,880,909.906602 USDC instead of losing 3.44M.
+
+**Provenance.** DeFiHackLabs files this incident as a storage collision
+(<https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main/past/2023#20230224---efvault---storage-collision>).
+We confirmed it on-chain: at block 16,695,296 the ENF proxy pointed to the v3 `EFVault` logic
+[`0x582010c2…`](https://etherscan.io/address/0x582010c270ef877031e6b16554e51ca5bbda882e#code)
+(verified, `version = "3.0"`, slots 204-206 = `maxDeposit`, `maxWithdraw`, `paused`), and at the
+attack block 16,696,239 to the v4 logic `0x80cB73…`. The fork state holds `5e12` in both slot
+204 and slot 205. So `assetDecimal` was not mis-initialized, as the Root cause section above
+says: v4's `initialize()` cannot run on an already-initialized proxy, and the value came from
+v3's `maxDeposit`. (The same section's per-share figure `≈ 5.085e33` should read `≈ 5.085e30`.)
+We found no fixed implementation (Etherscan's proxy view still shows `0x80cB73…` as the
+implementation), so the code is ours. Appending `assetDecimal` after the v3 slots would leave
+it at 0 on this proxy and make `redeem()` pay nothing until the owner sets it; since `redeem()`
+divides by `1e24`, its only correct value is `1e6` for any asset, so the patch uses that constant
+instead (Remediation item 1).
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/core/Vault.sol](patch/src/contracts/core/Vault.sol)) is compiled with the
+on-chain contract's exact compiler settings and etched over the `EFVault` logic at the fork
+block ([patch/runtime/](patch/runtime/0x80cb73074a6965f60df59bf8fa3ce398ffa2702c.hex)); the ENF
+proxy delegatecalls into it. [test/EFVault_patch.sol](test/EFVault_patch.sol) runs the PoC's
+`redeem()` against both versions:
+
+```bash
+_shared/run_poc.sh 2023-02-EFVault_exp --match-path test/EFVault_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_redeemDrainsVault` (control, original code) | PASS: exploiter receives 3,436,919.309773 USDC; vault assets 6,880,910.59 → 3,440,454.82 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: exploiter receives 0.687381 USDC (honest value 0.688090); vault assets 6,880,910.594692 → 6,880,909.906602 USDC |
+| `test_patched_redeemMatchesWithdraw` (functionality) | PASS: redeeming 1% of the supply pays 68,127.83 USDC (68,057.70 received after fee); `withdraw(68,127.83 USDC)` from the same state burns the same shares (±1 wei) |
+| `test_patched_v3SlotsReadBackCorrectly` (layout) | PASS: `maxDeposit()` reads 0 on the vulnerable layout, the v3 5,000,000 USDC cap once patched; `maxWithdraw()` 5,000,000 USDC; `paused()` false |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same `redeem()` against the fixed logic. "Go to the fix" lands on `assetsPerShare()`, where the
+share price is now `totalAssets / totalSupply`.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness, which serves the fork from a local

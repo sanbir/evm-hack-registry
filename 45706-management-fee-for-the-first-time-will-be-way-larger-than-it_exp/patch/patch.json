@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Collect the management fee before every deposit mints shares",
+  "summary": "`deposit()` now calls `collect()` before `_mint`, as Teahouse's shipped `TeaVaultAmbient.deposit()` calls `_collectManagementFee()` first. On an empty vault that first collection multiplies by `totalSupply = 0`, mints nothing and sets `lastCollectManagementFee` to the deposit's timestamp, so the clock never measures from unix time 0 against real shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TeahouseFinance/TeaVaultAmbient/commit/bae68d68e3080471f1d6e1d516c27a0f2cd2c1eb",
+    "note": "Teahouse resolved the finding with commit bae68d6, which only adds the comment 'Charge 0 management fee and initialize lastCollectManagementFee in the first deposit' above the clock update: the audited deposit() (commit 63a4cc6, L240) already calls _collectManagementFee() before minting, and the function is documented 'must be called every time before totalSupply changed'. The PoC's reduced deposit() minted without that call; the patch restores it (collect() goes from external to public so deposit() can call it; same ABI). Zokyo's recommendation (set lastCollectManagementFee = block.timestamp when the vault opens) would also block this run; it is not what shipped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45706-management-fee-for-the-first-time-will-be-way-larger-than-it.sol",
+      "patched": "patch/src/test/45706-management-fee-for-the-first-time-will-be-way-larger-than-it.sol"
+    }
+  ],
+  "test": "test/45706-management-fee-for-the-first-time-will-be-way-larger-than-it_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee exceeds the deposit",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"fee exceeds the deposit\": the first collection mints 0 fee shares, so the manager gets no TEA"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 37,
+    "title": "Fix: deposit collects the fee before it mints",
+    "text": "deposit() now runs collect() first, while the vault is still empty. The fee formula still sees lastCollectManagementFee = 0, so timeDiff is the whole unix time, but it multiplies totalSupply = 0 and mints nothing. collect() then sets the clock to this block, so the 1000 shares minted next are only charged from now on."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Same attack: deposit into a vault whose clock is 0",
+      "text": "run() starts exactly as before. The vault was built with initClock = false, so lastCollectManagementFee is still 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 37,
+      "title": "Fix: the fee is collected before any share exists",
+      "text": "The patched deposit() calls collect() before _mint, as Teahouse's real deposit() does. totalSupply is still 0."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 54,
+      "occurrence": 1,
+      "title": "The unix-time fee is charged on zero shares",
+      "text": "timeDiff is still 1784893842, but _mulDivUp(0, 10000 * 1784893842, denominator) is 0. No fee shares are minted to the manager."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 44,
+      "occurrence": 1,
+      "title": "The clock starts at the first deposit",
+      "text": "collect() sets lastCollectManagementFee = block.timestamp. Only then are the depositor's 1000 shares minted."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 48,
+      "occurrence": 4,
+      "title": "The attacker's collection sees zero elapsed time",
+      "text": "The exploit's own collect() runs in the same block: timeDiff is 0, so the fee is 0 and the manager's TEA balance stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The exploit's check fails",
+      "text": "feeMinted is 0, not more than 1000 TEA, so require(feeMinted > 1000 ether) reverts with \"fee exceeds the deposit\". The depositor keeps the whole 1000-share supply."
+    }
+  ]
+}

@@ -86,6 +86,78 @@ Existing LPs lose **181.818181818181818181** of the **1000** reserve to a caller
 
 End the token loop before `uint256 _delta = 0`, as in the review diff and in yETH `_calc_supply`.
 
+## Fix
+
+**End the token loop before delta so convergence is checked once per Newton step.** In
+`Pool._calculateSupply` the per-token `for` now closes right after the `_r` update; the `_delta`
+computation, the relative-error check, `lastDelta` and `_s = _sp` move out of it and run once per
+outer iteration. The `_r` update itself, the storage layout and the interface are unchanged.
+
+```diff
+             for (uint256 t = 0; t < 32; t++) {
+                 if (t == numTokens_) break;
+                 _r = FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_s, _sp), _s);
+-                uint256 _delta;
+-                if (_sp >= _s) _delta = _sp - _s;
+-                else _delta = _s - _sp;
+-                // @> VULN: delta is inside the token loop; yETH ends that loop before delta = 0
+-                if (FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_delta, PRECISION), _s) <= MAX_POW_REL_ERR) {
+-                    return (_sp, _r);
+-                }
+-                lastDelta = _delta;
+-                _s = _sp;
+             }
++            uint256 _delta;
++            if (_sp >= _s) _delta = _sp - _s;
++            else _delta = _s - _sp;
++            // FIX: the token loop ends before delta, as in yETH: one convergence check per Newton step
++            if (FixedPointMathLib.rawDiv(FixedPointMathLib.rawMul(_delta, PRECISION), _s) <= MAX_POW_REL_ERR) {
++                return (_sp, _r);
++            }
++            lastDelta = _delta;
++            _s = _sp;
+         }
+         return (_s, _r);
+```
+
+**Why it stops the exploit.** The attack relies on the second token seeing `s` already set to
+`sp`, a delta of 0 and an early return of supply **1100**. With the fix, delta is computed once
+after both tokens, against `s = 900`: 1100 − 900 = **200**, far above `MAX_POW_REL_ERR`, so the
+function does not return. The next Newton step computes `l - s * r` with `s = r = 1100` (the
+quoted `_r` update sets `r` to `sp`), which underflows and reverts with `Panic(0x11)`. The whole
+`run()` is rolled back: no LP is minted, the pool keeps its **1000** token0 and the caller receives
+nothing. For a balanced pool (supply 1000, sum 1000, product 1) the patched calculation still
+returns the unchanged supply in the first step.
+
+**Provenance.** Pashov Audit Group's recommendation for this finding
+([report](https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md)): close
+the token loop after the `_r` line so `uint256 _delta = 0` and the check sit outside it, as in
+yETH `Pool.vy` `_calc_supply`. The report lists a fixes commit in `lucidlyfi/lucidly-core-v1`
+(`f36389e4`), but that repository is not public, so the shipped code could not be checked. The
+patch only moves the brace (and de-indents the moved block). The quoted `_r` update
+`rawMul(_s, _sp)` is a separate finding in the same review (C-01, which should use `_r`); this PoC
+keeps it as quoted and the patch does not change it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol](patch/src/test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol);
+[test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow_patch.sol](test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_early_return_mints_unbacked_lp` (control, original code) | PASS: supply 900 → 1100, 200 LP minted, 181.818181818181818181 token0 paid out of 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` and a direct `syncAndWithdraw` revert with `Panic(0x11)`; supply stays 900, reserve and pool balance stay 1000, LP supply stays 900, caller gets 0 |
+| `test_patched_balancedPoolSupplyUnchanged` (functionality) | PASS: balanced inputs return supply 1000 for two tokens and for one token |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the convergence check, which now sees
+delta 200 after both tokens and does not return 1100.
+
 ## How to reproduce
 
 ```bash

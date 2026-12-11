@@ -1,0 +1,20 @@
+--- a/test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol
++++ b/test/45889-converttoassets-is-receiving-assets-decimals-instead-of-shar.sol
+@@ -54,14 +54,14 @@
+     function _accruedPerformanceFee() public view returns (uint256) {
+         uint256 shareValue;
+         if (!shareUnit) {
+-            // @> VULN: 10**asset.decimals() shares are priced, not one 18-decimal share
+-            shareValue = convertToAssets(10 ** uint256(asset.decimals()));
++            // FIX: price one 18-decimal share, the unit highWaterMark is kept in
++            shareValue = convertToAssets(10 ** uint256(18));
+         } else {
+             shareValue = convertToAssets(10 ** uint256(18));
+         }
+         if (shareValue <= highWaterMark) return 0;
+         uint256 profit = shareValue - highWaterMark;
+-        uint256 unit = shareUnit ? uint256(1e18) : 10 ** uint256(asset.decimals());
++        uint256 unit = 1e18; // FIX: shareValue is per 1e18 shares in both branches
+         return profit * totalSupply / unit * PERF_BPS / 10_000;
+     }
+ 

@@ -370,6 +370,88 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Put one reentrancy lock on every function that prices JAY.** `buyJay`, `sell`, `buyJayNoNFT`
+and `buyNFTs` get a shared `nonReentrant` modifier backed by one new `bool`, declared after every
+existing state variable so it takes a fresh storage slot (slot 14). This is remediation item 1
+above. No existing storage slot, function signature or pricing formula changes.
+
+```diff
+-    ) public payable {
++    ) public payable nonReentrant {
+         require(start, "Not started!");
+         uint256 total = erc721TokenAddress.length;
+         if (total != 0) buyJayWithERC721(erc721TokenAddress, erc721Ids);
+@@
+     // Sell Jay
+-    function sell(uint256 value) public {
++    function sell(uint256 value) public nonReentrant {
+         require(value > MIN, "Dude tf");
+@@
+     // Buy Jay (No NFT)
+-    function buyJayNoNFT() public payable {
++    function buyJayNoNFT() public payable nonReentrant {
+         require(msg.value > MIN, "must trade over min");
+@@
+         return IERC1155Receiver.onERC1155Received.selector;
++    }
++
++    // Reentrancy lock shared by every function that prices JAY (appended slot)
++    bool private locked;
++
++    modifier nonReentrant() {
++        require(!locked, "ReentrancyGuard: reentrant call");
++        locked = true;
++        _;
++        locked = false;
+     }
+ }
+```
+
+(`buyNFTs` gets the same one-word change on its `) public payable {` line; the full diff is in
+[patch/fix.diff](patch/fix.diff).)
+
+**Why it stops the exploit.** The attack needs `sell()` to run *inside* `buyJay`: the fake
+"ERC721" `transferFrom` sells the attacker's JAY so that `_mint` then prices the 50.5 ETH buy
+against a shrunken `totalSupply()`. With the patch, `buyJay` holds the lock while it calls
+`transferFrom`, so the nested `sell()` reverts with `ReentrancyGuard: reentrant call`. The revert
+unwinds `buyJay`, the attacker's `receiveFlashLoan` and the Balancer flash loan. On the fork, JAY
+keeps all of its 21.867269094328377172 ETH, `totalSupply()` is unchanged and the attacker ends
+with 0 ETH (vs. 15.324469731061671907 ETH on the original code). The fake NFT address itself is
+still accepted; the patch only removes the reentrancy that made it profitable (items 2 and 6
+above would further harden the NFT path).
+
+**Provenance.** The [Hypernative post-mortem](https://www.hypernative.io/blog/jaypeggers-exploit)
+names the cause: `buyJay` called `transferFrom` on an unvalidated, attacker-supplied "ERC-721"
+address, and the attacker used it to re-enter JAY and sell at a miscalculated price. The
+post-mortem describes no code fix, and no fixed redeploy of JAY was found. The patch is ours: the
+smallest change that removes the re-entry into the pricing functions, written as an
+OpenZeppelin-style guard inside the contract (no new import, no constructor change, so it can be
+placed over the deployed code).
+
+**Verified with Foundry.** The patched source ([patch/src/JAY.sol](patch/src/JAY.sol)) is compiled
+with the on-chain contract's exact compiler settings (v0.8.7, optimizer off) and etched over the
+live `JAY` at the fork block
+([patch/runtime/](patch/runtime/0xf2919d1d80aff2940274014bef534f7791906ff2.hex)).
+[test/JAY_patch.sol](test/JAY_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-JAY_exp --match-path test/JAY_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker profit 15.324469731061671907 ETH; JAY 21.867 → 0.728 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ReentrancyGuard: reentrant call`; attacker 0 ETH, JAY keeps 21.867 ETH, `totalSupply()` unchanged |
+| `test_patched_buySellStillWork` (functionality) | PASS: `buyJayNoNFT`, `buyJay` with a real ERC721 transfer, and `sell` all pay out at the unchanged curve price, and the lock is free again after each call |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `JAY`. "Go to the fix" jumps to the `nonReentrant` check that
+rejects the nested `sell()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo mixes many

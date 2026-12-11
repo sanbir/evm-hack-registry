@@ -69,6 +69,62 @@ The staker who calls the normal exit cannot retrieve the 50 RDNT still locked. L
 
 In `exit`, set `unlocked` and `earned` to 0 and reduce `total` by those two fields before the token transfer, which is what the later Radiant commit does.
 
+## Fix
+
+**Reset unlocked and earned in exit and take them out of total.** `exit` now subtracts
+`bal.unlocked + bal.earned` from `total` and sets both fields to 0. Nothing else changes: the
+storage layout, the interface, `withdrawableBalance`, `withdrawLock` and the PoC's `exitFixed`
+are as before. This is the fix Radiant shipped: OpenZeppelin marks the finding resolved in
+v2-core PR #66 (commit `1830760`), and the verified Radiant `MultiFeeDistribution`
+implementation on Arbitrum (`0xf8c0cf497bf140aa362e65e3252dd9cb6e61e0e7`, behind the proxy
+`0x76ba3eC5f5adBf1C58c91e86502232317EEA72dE`) has this `exit`.
+
+```diff
+         delete userEarnings[onBehalfOf];
+         Balances storage bal = balances[onBehalfOf];
+-        // @> VULN: total is reduced but unlocked and earned are left unchanged
+-        bal.total = bal.total - amount - penaltyAmount;
++        bal.total = bal.total - (bal.unlocked + bal.earned); // FIX: exit empties unlocked and earned
++        bal.unlocked = 0; // FIX: reset, as the fixed Radiant exit does
++        bal.earned = 0; // FIX: reset, so withdrawableBalance reads 0
+         _withdrawTokens(onBehalfOf, amount, penaltyAmount, burnAmount, claimRewards);
+     }
+```
+
+**Why it stops the exploit.** The freeze comes from `withdrawLock` subtracting the stale
+withdrawable amount (40 unlocked + 60 earned) from a `total` that `exit` already reduced to 50.
+With the fix, `exit` still pays 100 RDNT and `total` is still 50, but `unlocked` and `earned` are
+0, so `withdrawableBalance` returns 0 and `withdrawLock` computes 50 - 50 = 0 and transfers the
+50 RDNT lock. The PoC's run requires the lock call to have reverted; it does not, so the run
+reverts with `lock moved` and is rolled back. Making the same two calls directly, the staker
+ends with all 150 RDNT and the contract holds 0.
+
+**Provenance.** Radiant's shipped fix, from the deployed source above (the v2-core repository the
+audit links is no longer public). Radiant writes the subtraction as
+`bal.total - bal.unlocked - bal.earned`; the patch writes it as one subtraction of the sum, with
+the same result. With Radiant's exact text, `exit` would be identical to the PoC's `exitFixed`
+and the via-IR optimizer merges identical functions, so the Playground would attribute `exit`'s
+steps to `exitFixed`'s lines.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol](patch/src/test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m.sol);
+[test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m_patch.sol](test/32846-incorrect-accounting-of-earned-and-unlocked-tokens-on-exit-m_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attack` (control, original code) | PASS: exit pays 100 RDNT, `withdrawLock` reverts, 50 RDNT frozen, `unlocked` 40 and `earned` 60 left set |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `lock moved`; called directly, exit pays 100 RDNT, `unlocked` and `earned` are 0, `withdrawLock` pays the 50 RDNT lock, staker holds 150 RDNT, contract 0 |
+| `test_patched_exitWithVestingPenalty` (functionality) | PASS: with the 60 earned still vesting, exit pays the 40 unlocked and charges the 60 as penalty + burn, both fields are reset, `withdrawableBalance` then reads 0, and the 50 RDNT lock still withdraws |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the line in `exit` that takes
+`unlocked` and `earned` out of `total`.
+
 ## How to reproduce
 
 ```bash

@@ -414,6 +414,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Value the strategy's yCRV at the price recorded by `doHardWork()`, not the live Curve quote.**
+`CRVStrategyStableMainnet.investedUnderlyingBalance()` now multiplies the strategy's yCRV by
+`curvePriceCheckpoint`, the per-yCRV price the strategy already records in the trusted
+`doHardWork()` (and already uses for `depositArbCheck`), instead of asking Curve's
+`calc_withdraw_one_coin` what the yCRV is worth in the pool as it is right now. One line of code
+and its comments change. Storage layout, constructor and interface stay the same, and the Vault
+is untouched.
+
+```diff
+   /**
+   * Returns the underlying invested balance. This is the amount of yCRV that we are entitled to
+-  * from the yCRV vault (based on the number of shares we currently have), converted to the
+-  * underlying assets by the Curve protocol, plus the current balance of the underlying assets.
++  * from the yCRV vault (based on the number of shares we currently have), valued at the
++  * yCRV price checkpoint recorded in doHardWork(), plus the current balance of the underlying assets.
+   */
+   function investedUnderlyingBalance() public view returns (uint256) {
+     uint256 shares = IERC20(ycrvVault).balanceOf(address(this));
+@@
+     uint256 ycrvBalance = shares.mul(price).div(precision);
+-    // now we can convert the balance to the token amount
+-    uint256 ycrvValue = underlyingValueFromYCrv(ycrvBalance);
++    // value it at the yCRV price recorded by the last doHardWork(), not the live Curve quote
++    uint256 ycrvValue = ycrvBalance.mul(curvePriceCheckpoint).div(ycrvUnit);
+     return ycrvValue.add(IERC20(underlying).balanceOf(address(this)));
+   }
+```
+
+**Why it stops the exploit.** The attack works because the vault prices the deposit after the
+USDT→USDC swap and the withdrawal after the swap back, and each time the strategy re-reads the
+Curve pool. With the patch the swaps still move Curve's quote, but the vault's valuation no
+longer depends on it. In the replay the strategy reports 52,231,859.99 USDC at the deposit and
+again at the withdrawal, the same value it reports in an undisturbed pool. The original code
+reported 51,107,191 and then 52,214,459. The 49,000,000 USDC deposit now mints 49,991,790 fUSDC
+(the original code minted 50,445,459) and redeems for 48,999,999.999999 USDC (originally
+49,313,741). With no share-price swing, the six loops only pay Curve fees and slippage. The
+attacker can still repay the USDT loan but cannot repay the 50,150,500 USDC it owes the ETH/USDC
+pair, so `usdc.transfer` reverts with `ERC20: transfer amount exceeds balance` and the whole
+transaction unwinds. The vault keeps its 72,825,240 idle USDC and its yCRV position.
+
+**Provenance.** Harvest's [post-mortem](https://medium.com/harvest-finance/harvest-flashloan-economic-attack-post-mortem-3cf900d65217)
+names the cause: the fUSDC/fUSDT share price came from the Curve y-pool's live quote, and the
+3% arbitrage check did not trip. Harvest's code response was the
+[vault redesign](https://github.com/harvest-finance/harvest/blob/bae8b4abc69e9d993b3d13cb2f9016381b27b88f/VaultRedesign.MD)
+of November 2020 (commit [`bae8b4a`](https://github.com/harvest-finance/harvest/commit/bae8b4abc69e9d993b3d13cb2f9016381b27b88f)).
+After it, the Vault records its share price at the trusted `doHardWork()` and mints at the
+higher, redeems at the lower, of that recorded price and the live one. That change is in the
+Vault implementation, whose source this page's Playground does not have. This patch applies the
+same idea one level down, in the verified strategy, using the price the strategy already records
+at `doHardWork()`. The code change is ours, not Harvest's. One trade-off: between two
+`doHardWork()` calls the valuation does not follow yield or Curve's price, and Harvest's vault
+design accepted the same kind of staleness. Two corrections to the sections above:
+`CRVStrategyStableMainnet` is verified on Etherscan (the Playground shows its source), and
+`depositArbCheck()` does not use Curve's virtual price. It compares
+`calc_withdraw_one_coin(1 yCRV)` with that same `curvePriceCheckpoint`, within `arbTolerance` = 3%.
+
+**Verified with Foundry.** The patched source
+([patch/src/CRVStrategyStableMainnet.sol](patch/src/CRVStrategyStableMainnet.sol)) compiles with
+the on-chain contract's exact settings (solc 0.5.16) and is etched over the strategy at
+`0xD55a…16cc` ([patch/runtime/](patch/runtime/0xd55ada00494d96ce1029c201425249f9dfd216cc.hex)).
+[test/HarvestFinance_patch.sol](test/HarvestFinance_patch.sol) runs the PoC's attack against both
+versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2020-10-HarvestFinance_exp --match-path test/HarvestFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashLoanLoopDrainsVault` (control, original code) | PASS: attacker ends with 839,318.696021 USDC + 554,532.809165 USDT |
+| `test_vulnerable_oneLoopWithdrawsMoreThanDeposited` (control, one loop with own capital) | PASS: valuation 51,107,191 → 52,214,459 USDC; 50,445,459 fUSDC minted; 49,313,741.77 USDC withdrawn for 49,000,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; vault USDC, fUSDC supply and the strategy's valuation unchanged |
+| `test_patched_curveSwapsDoNotMoveSharePrice` (one loop with own capital) | PASS: valuation 52,231,859.99 USDC at deposit and at withdrawal; 49,991,790 fUSDC minted; 48,999,999.999999 USDC withdrawn |
+| `test_patched_honestDepositWithdrawStillWork` (functionality) | PASS: valuation = yCRV × checkpoint, within 0.04% of the live quote (52,212,225.60); a 1,000,000 USDC deposit mints 1,020,240.63 fUSDC and withdraws 999,999.999999 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the patched valuation line during
+the first deposit, where it returns 52,231,859.99 USDC even though the Curve pool has just been
+pushed USDC-heavy.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

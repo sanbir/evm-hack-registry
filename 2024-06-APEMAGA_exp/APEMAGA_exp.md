@@ -354,6 +354,63 @@ generalizable lessons are:
 
 ---
 
+## Fix
+
+**Let `family()` burn only the caller's own APEMAGA.** `family(address account)` gets one new
+first line, `require(account == _msgSender(), "ERC20: can only burn your own tokens")`. This is
+Remediation item 1 above (a burn may only destroy tokens the caller owns) and nothing more: the
+selector, `_approve_`, the storage layout and the constructor are unchanged.
+
+```diff
+     receive() external payable {}
+-    function family(address account) external {super._approve_(account,account,0);}
++    function family(address account) external {
++        require(account == _msgSender(), "ERC20: can only burn your own tokens");
++        super._approve_(account,account,0);
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack depends on burning the pair's APEMAGA: `family(pair)`
+three times, then `sync()` so the pair adopts the gutted reserve. With the fix the first
+`family(pair)` reverts, because the account is the pair and the caller is the attacker. The
+revert unwinds the whole attack transaction, including the 0.1 ETH buy, so the pair keeps its
+54.7656 APEMAGA and 9.1463 WETH and the attacker gets no WETH. A holder can still call
+`family()` on its own address, which burns 99.9% of its own balance and nobody else's.
+
+**Provenance.** APEMAGA is a backdoored memecoin: there is no project post-mortem, fix commit or
+fixed redeploy. The only public reference is ChainAegis's alert
+(https://x.com/ChainAegis/status/1806297556852601282), which could not be retrieved for this
+fix; DeFiHackLabs lists the incident as a business logic flaw. The guard is ours, the same
+caller-only rule as `burn()`, which already burns from `_msgSender()`. A correction to the
+sections above: at the fork block `trading()` evaluates to 0, not `2²⁵⁶ − 1` (with Solidity
+0.8's checked arithmetic `balance + (2²⁵⁶ − 1)` would revert), so each call burns
+`balance × 999 / 1000`. The patch test asserts this exact amount, and it matches the trace's
+burn amounts.
+
+**Verified with Foundry.** The patched source ([patch/src/Tonken.sol](patch/src/Tonken.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0x56ff4afd909aa66a1530fe69bf94c74e6d44500c.hex)).
+[test/APEMAGA_patch.sol](test/APEMAGA_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-06-APEMAGA_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker receives 9.246306107867500219 WETH; the pair's WETH drops from 9.1463 to 0.00000085 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ERC20: can only burn your own tokens`; pair keeps 54.7656 APEMAGA and 9.1463 WETH, total supply unchanged, attacker keeps its 0.1 ETH and gets 0 WETH |
+| `test_patched_tradingWorksAndFamilyOnlyBurnsOwnBalance` (token still works) | PASS: buy, transfer and sell work (half of a 0.1 ETH buy sells back for 0.04997 WETH); `family(pair)` from a holder reverts; `family(self)` burns exactly 99.9% of the caller's own balance |
+
+`test/APEMAGA_exp.sol` (`testExploit`, the original PoC) still passes as well.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new check in `family()`, where
+the first `family(pair)` call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

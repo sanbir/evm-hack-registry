@@ -1,0 +1,11 @@
+--- a/test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol
++++ b/test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol
+@@ -49,7 +49,7 @@
+     }
+ 
+     function buy(address to, uint256 amount) external {
+-        // @> VULN: buy credits the Uniswap V3 pool even though transfer() to the pool is blocked
++        if (to == pool) revert("buy to pool"); // FIX: no buying for the pool address (it would bypass the transfer block)
+         balanceOf[INVENTORY] -= amount;
+         balanceOf[to] += amount;
+     }

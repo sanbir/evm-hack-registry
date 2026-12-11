@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the hardcoded backdoor address from the owner check",
+  "summary": "`_checkOwner()` goes back to the stock OpenZeppelin check `if (owner() != _msgSender()) revert OwnableUnauthorizedAccount(...)`. With the second, hardcoded address gone, only the real `owner()` (burned to `0x…dEaD`) passes `onlyOwner`, so the attacker can no longer change the lock period, mint stakes with `stakeOwner` or sweep the contract with `withdrawalTokens`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/Defi_Nerd_sec/status/2054425936746148148",
+    "note": "This was a planted backdoor (the hardcoded address is the attacker's own EOA), not a coding mistake the team later fixed: no post-mortem, fix commit or fixed redeploy of Staking was found (web search; the linked X analysis could not be fetched). The fix is ours: restore the canonical OpenZeppelin Ownable._checkOwner() by deleting the extra address clause. One line changes; storage layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "chainId": 56,
+      "contractName": "Staking",
+      "files": [
+        "Staking.sol"
+      ]
+    }
+  ],
+  "test": "test/SQTokenStaking_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OwnableUnauthorizedAccount(0xE746c9043Aa0106853c5e4380A9A307Fe385378e)",
+    "label": "Every owner-only call reverts with OwnableUnauthorizedAccount: no fake stakes, no sweep, the attacker gains 0 USDT"
+  },
+  "fix": {
+    "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+    "file": "Staking.sol",
+    "line": 96,
+    "occurrence": 1,
+    "title": "Fix: only the real owner passes onlyOwner",
+    "text": "_checkOwner() now compares the caller with owner() and nothing else. owner() is 0x…dEaD, so the attacker's transferOwnership(attacker) reverts with OwnableUnauthorizedAccount(attacker) instead of handing it the contract."
+  },
+  "story": [
+    {
+      "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "file": "Staking.sol",
+      "line": 116,
+      "occurrence": 1,
+      "title": "Same attack: transferOwnership(attacker)",
+      "text": "The attacker EOA calls transferOwnership(attacker) on Staking, exactly as in the vulnerable run. The function is onlyOwner, so it first runs _checkOwner()."
+    },
+    {
+      "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "file": "Staking.sol",
+      "line": 96,
+      "occurrence": 1,
+      "title": "Fix: the backdoor clause is gone",
+      "text": "owner() is 0x…dEaD and the caller is 0xE746…378e. With no hardcoded second address to fall back on, the check fails and the call reverts with OwnableUnauthorizedAccount. Ownership stays with 0x…dEaD."
+    },
+    {
+      "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "file": "Staking.sol",
+      "line": 96,
+      "occurrence": 2,
+      "title": "setUintArray(1, [0]) is rejected",
+      "text": "The attacker's next owner-only call tries to set stakeDays to [0]. It hits the same check and reverts, so the lock period is unchanged."
+    },
+    {
+      "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "file": "Staking.sol",
+      "line": 96,
+      "occurrence": 3,
+      "title": "No fake stakes: stakeOwner reverts 12 times",
+      "text": "Each of the 12 stakeOwner(attacker, amount, …) calls reverts in _checkOwner() before mint() runs. The attacker gets no stake records, so the 10 unstake() calls that follow revert with \"Insufficient stake count\" and buy no USDT."
+    },
+    {
+      "contract": "0x404404a845fff0201f3a4d419b4839fc419c99f7",
+      "file": "Staking.sol",
+      "line": 96,
+      "occurrence": 15,
+      "title": "The sweep fails too: the attacker gains 0 USDT",
+      "text": "withdrawalTokens(SQi, attacker, …) is owner-only and reverts here, so the contract's ~2,000,039 SQi stay put. The final swap has no SQi to sell and reverts; the attacker's USDT balance does not change."
+    }
+  ]
+}

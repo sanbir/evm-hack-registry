@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert the collateral toggle only when the collateral does not exist",
+  "summary": "`toggleCollateralActiveState` now reverts with `DoesntExist` when `precision == 0` (an empty slot) instead of when `precision > 0`. Every added collateral can be toggled, so governance's call clears `isActive` and the 1000-unit `openTrade` is refused.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review-February.md",
+    "note": "Pashov Audit Group H-06 recommends changing the check to collateral.precision == 0. The report lists a fixes review commit (7de396938464d6d5e9e3d92ffa717d574e73be33) in GainsNetwork-org/gTrade-contracts, but that repository is private, and the live gTrade diamond facet that holds toggleCollateralActiveState on Arbitrum (0xafbd02cf04baac6726ae017ac446e3ae5e1190d9) is not verified, so the shipped code could not be read. The patch is the recommended one-line change at the same line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol",
+      "patched": "patch/src/test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol"
+    }
+  ],
+  "test": "test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "toggle should revert",
+    "label": "Reverts with toggle should revert: the toggle clears isActive, no trade opens and trading storage holds 0 of the collateral"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 54,
+    "title": "Fix: only an empty slot reverts with DoesntExist",
+    "text": "The check is now precision == 0. Collateral index 1 was added with precision 1e18, so the check passes and the toggle goes on to flip isActive from true to false. Only an index that was never added still reverts with DoesntExist."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same run: a collateral is added with precision 1e18",
+      "text": "run() starts as before. Collateral index 1 is listed with precision 1e18 and isActive true."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 48,
+      "title": "The collateral record is written (unchanged)",
+      "text": "Index 1 now has precision 1e18 and isActive true. This is an existing collateral, not an empty slot."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Governance calls the emergency toggle",
+      "text": "The intended effect is to flip isActive so new trades in this collateral stop. The run expects this call to revert, as it did on the vulnerable code."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "Fix: the existence check passes for an added collateral",
+      "text": "precision is 1e18, not 0, so DoesntExist is not raised. Before the fix this same line reverted for every added collateral."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "isActive is flipped to false",
+      "text": "The toggle computes !isActive and writes it back: isActive goes from true to false. From now on openTrade on index 1 would fail its require(isActive) check with inactive."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "occurrence": 9,
+      "title": "The toggle returned, so the run stops before any trade opens",
+      "text": "The try branch records toggleReverted = false, and require(toggleReverted) on the next line reverts with toggle should revert (the compiler maps these steps to the try line). The whole run is rolled back: openTrade is never reached and trading storage holds 0 of the collateral."
+    }
+  ]
+}

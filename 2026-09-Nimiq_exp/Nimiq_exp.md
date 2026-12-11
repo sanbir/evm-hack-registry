@@ -166,6 +166,86 @@ flowchart TD
 3. **Do not take `request.from` from unsigned calldata.** The ERC-20 `from` of `transferFrom` must be the address that produced the EIP-712 signature (`ecrecover`), and the nonce in storage must equal `request.nonce` before it is incremented.
 4. **Stop giving the liquidity wallet an unlimited allowance to a forwarder.** A per-swap permit, or moving liquidity into the handler only inside a checked `open()`, removes the standing approval this drain spends. That is defence in depth; it does not fix `execute()`.
 
+## Fix
+
+**Let execute() run only a request this handler's own preRelayedCall verified.** `preRelayedCall()`
+stores the hash of the relay request right after `verifyCallPrivate()` has checked its EIP-712
+signature, nonce and HTLC preconditions; `execute()` requires that hash and clears it. The same change
+goes into both deployed handlers (`ERC20PermitHTLCHandler` and `ERC20MetaHTLCHandler`). The only
+new state is one `bytes32` declared after the last existing variable (`htlcs`, slot 15), so it takes
+the unused slot 16; no existing variable moves and the external interface is unchanged.
+
+```diff
+         (OpenRequestData memory openRequestData, CloseRequestData memory closeRequestData, FeeInformation memory feeInformation, PermitRequestData memory permitRequestData, bytes32 secret) = verifyCallPrivate(relayRequest.request, relayRequest.relayData, signature, approvalData);
++        verifiedRequestHash = keccak256(abi.encode(relayRequest.request));
+         (closeRequestData);
+ ...
+     function execute(ForwardRequest calldata request, bytes32 domainSeparator, bytes32 requestTypeHash, bytes calldata suffixData, bytes calldata signature) public override payable onlyRelayHub returns (bool success, bytes memory ret) {
+         (request, domainSeparator, requestTypeHash, suffixData, signature);
++        require(verifiedRequestHash == keccak256(abi.encode(request)), "Meta: request not verified");
++        delete verifiedRequestHash;
+ 
+         bytes4 methodId = GsnUtils.getMethodSig(request.data);
+ ...
+         registerDomainSeparatorInternal("GSN Relayed Transaction", "2");
+     }
++
++    // Hash of the relay request this contract's preRelayedCall() has verified; execute() consumes it.
++    bytes32 private verifiedRequestHash;
+ }
+```
+
+(`ERC20PermitHTLCHandler.sol` shown; the `ERC20MetaHTLCHandler.sol` hunks are identical apart from
+`ApprovalRequestData` in the first line.)
+
+**Why it stops the exploit.** RelayHub calls `preRelayedCall()` on whichever paymaster the relay names
+and then `execute()` on the forwarder, in the same transaction. The attacker named its own
+always-accept paymaster, so the handler's `preRelayedCall()` never ran and `verifiedRequestHash` is
+still zero when the hub reaches the handler's `execute()`. `execute()` now reverts with
+"Meta: request not verified" before `openPrivate()` can `transferFrom` the victim; RelayHub records the
+call as `RejectedByForwarder` and moves nothing. All three forged `open()` relays fail this way, no
+HTLC exists, and the attacker's `redeem()` reverts with "HTLC: Fee too high" (the HTLC amount is 0).
+The victim keeps its 26,130.641710 USDC, 24,332.489269 USDT0 and 0.661117 USDC.e. On the honest path
+the handler is its own paymaster: its `preRelayedCall()` verifies the request and records the hash, and
+the hub then passes exactly that request to `execute()`. Only re-checking the signature inside
+`execute()` would leave a gap: a relay could sign its own `refund()`/`redeem()` request and close
+someone else's HTLC, because `execute()` also skips `checkRefund`/`checkRedeem`. Binding `execute()` to
+the handler's own `preRelayedCall()` keeps every check `verifyCallPrivate()` already does.
+
+**Provenance.** Derived: Nimiq published no code fix for these handlers. Its response was operational:
+the Wallet put gas-abstraction actions under maintenance at the end of September, moved USDC/USDT0
+sends from OpenGSN to a new [GaslessTransfer](https://github.com/nimiq/gasless-transfer) contract that
+requires the sender's signature over every field, and then
+[removed the OpenGSN swap code and stopped offering stablecoin swaps](https://github.com/nimiq/wallet/commit/213d0ca6536f6289895c40be6029a00e81c1189b).
+The patch implements item 2 of the Remediation section above (a per-request commit from
+`preRelayedCall()` that `execute()` consumes).
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/ERC20PermitHTLCHandler.sol](patch/src/contracts/ERC20PermitHTLCHandler.sol),
+[patch/src/contracts/ERC20MetaHTLCHandler.sol](patch/src/contracts/ERC20MetaHTLCHandler.sol)) are
+compiled with the on-chain contracts' exact compiler settings (both originals recompile to the deployed
+bytecode) and etched over the live handlers at the fork block
+([patch/runtime/](patch/runtime/0x0cfd862be942846cebad797d7c1bc6e47714959b.hex)).
+[test/Nimiq_patch.sol](test/Nimiq_patch.sol) runs the PoC's attack against both versions. The offline
+state snapshot only holds the slots the exploit touches, so the two honest-flow tests first write the
+handlers' real configuration at block 93,930,783 (gas limits, wrapped chain token, registered pools,
+EIP-712 domain and type hash) with `vm.store`.
+
+```bash
+_shared/run_poc.sh 2026-09-Nimiq_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_victimDrained` (control, original code) | PASS: attacker receives 26,130.641710 USDC + 24,332.489269 USDT0 + 0.661117 USDC.e = 50,463.792096 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: victim keeps all three balances, no HTLC opened, victim nonce still 0, `redeem` reverts with "HTLC: Fee too high", attacker receives 0 |
+| `test_patched_gaslessOpenThenRedeem` (gasless path) | PASS: a signed `open()` relayed with the handler as its own paymaster locks 1,000 USDC in an HTLC, the replayed request is rejected, the recipient redeems 1,000 USDC |
+| `test_patched_directOpenAndRedeemStillWork` (direct path, USDT0 handler) | PASS: `open()` pulls 100 USDT0 from `msg.sender`, the recipient redeems it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
+attack against the fixed handlers. "Go to the fix" jumps to the new check in `execute()`, where the
+first forged `open()` is rejected.
+
 ## How to reproduce
 The PoC runs fully offline from the committed `anvil_state.json`. The harness loads that state, rewrites `http://127.0.0.1:8549` to the anvil port, and uses Polygon chain id 137:
 

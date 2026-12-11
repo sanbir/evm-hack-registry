@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the forwarder's owner open a route",
+  "summary": "route() now requires `msg.sender == owner`, the permission check SatsBridge shipped. An outsider can no longer bind the forwarder's tokens to a counterparty and hashlock of their choosing, so the admin sweep stays available and settle() has nothing to pay the attacker.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_satsbridge_january2025.pdf",
+    "note": "Cantina recommended access control on route() plus input checks (timelock cap, non-zero hashlock, token and amount checks). SatsBridge fixed it in commit 05ea0763 by making outgoing routes owner-only: require(msg.sender == owner(), \"Only owner can set outgoing transfers\"); the report records no timelock or hashlock bound, so none is added. The real contract pulls a deposit from the counterparty on incoming routes and applies the check only to outgoing ones. This reduction has no incoming deposit and settle() always pays the counterparty from the forwarder's own balance, so every route here is an outgoing payment in effect; the check is applied to every route, otherwise route(..., incoming = true, ...) would open the same theft. The SatsBridge repository is not public, so the commit itself could not be read; the check and its message are taken from the report's fix log."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46080-permissionless-route-creation-leads-to-contract-dos-and-toke.sol",
+      "patched": "patch/src/test/46080-permissionless-route-creation-leads-to-contract-dos-and-toke.sol"
+    }
+  ],
+  "test": "test/46080-permissionless-route-creation-leads-to-contract-dos-and-toke_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only owner can set outgoing transfers",
+    "label": "Reverts with \"Only owner can set outgoing transfers\": no route, the forwarder keeps its 100 tokens and the admin can still sweep them"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 42,
+    "title": "Fix: route() rejects a caller who is not the owner",
+    "text": "The forwarder's owner is the Admin contract. The caller here is the attacker's Exploit, so require(msg.sender == owner) fails before any route field is written. The revert unwinds the whole run: the forwarder stays in its initial state with 100 tokens, no counterparty and no timelock, and the admin sweep is not blocked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: a hashlock from a known preimage",
+      "text": "run() hashes a preimage the attacker already knows, exactly as in the vulnerable run. The forwarder still holds 100 tokens and has no route."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The attacker tries to open a route",
+      "text": "The same call as before: an outgoing route to the attacker's own contract, timelock uint256 max, amount 100 tokens."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 41,
+      "title": "The forwarder is in its initial state",
+      "text": "The state check passes, as in the vulnerable run. This is where the original code went straight on to write the attacker's counterparty."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 42,
+      "title": "Fix: only the owner may route",
+      "text": "msg.sender is the Exploit, not the Admin that owns the forwarder, so route() reverts with \"Only owner can set outgoing transfers\". Nothing is routed, the admin is never blocked, and settle() is never reached."
+    }
+  ]
+}

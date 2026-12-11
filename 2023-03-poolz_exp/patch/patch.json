@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Sum the deposit amounts with SafeMath so the total cannot wrap",
+  "summary": "`getArraySum()` now adds with `SafeMath.add` (and `CreatePoolsWrtTime` multiplies with `SafeMath.mul`), the checked math the rest of LockedDeal already uses. An amount array whose total exceeds 2^256 - 1 now reverts instead of wrapping to 1 wei, so `CreateMassPools` can never credit pools for more than it pulls from the caller.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/poolz-finance-hack-analysis-still-experiencing-overflow-fcf35ab8a6c5/",
+    "note": "Incident analyses (SolidityScan, Numen, Beosin) name the unchecked sum in getArraySum() called by CreateMassPools() as the cause and recommend checked arithmetic (Solidity >= 0.8 or SafeMath). Poolz's response was operational (attacker addresses flagged, bridge porting frozen, liquidity restored); no fix commit or patched redeploy of this LockedDeal was found (The-Poolz GitHub repos checked). The code fix is ours: SafeMath.add in getArraySum, plus SafeMath.mul on the same deposit total in CreatePoolsWrtTime, which multiplies the sum unchecked by the number of finish times."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8bfaa473a899439d8e07bf86a8c6ce5de42fe54b",
+      "chainId": 56,
+      "contractName": "LockedDeal",
+      "files": ["LockedDeal.sol"]
+    }
+  ],
+  "test": "test/poolz_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeMath: addition overflow",
+    "label": "Reverts with SafeMath: addition overflow: no pool is credited, LockedDeal keeps its ~61.86M MNZ and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x8bfaa473a899439d8e07bf86a8c6ce5de42fe54b",
+    "file": "LockedDeal.sol",
+    "line": 1193,
+    "occurrence": 3,
+    "title": "Fix: the deposit total is summed with SafeMath",
+    "text": "getArraySum() adds the amounts with SafeMath.add. The first element (overflow_data, about 1.16e77) is added to 0 without trouble; adding the second (the vault's 61.86M MNZ balance) would exceed 2^256 - 1, so the call reverts with \"SafeMath: addition overflow\" instead of wrapping to 1. CreateMassPools never pulls the 1 wei, never creates the two pools, and the whole flash-loan transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: flash-loan 1 WBNB",
+      "text": "run() flash-borrows 1 WBNB from the DODO DPPAdvanced pool, exactly as in the vulnerable run. DPPFlashLoanCall runs the rest of the attack."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Swap into MNZ",
+      "text": "The WBNB is unwrapped and swapped into MNZ through PancakeSwap to seed the attacker's balance. Nothing here touches the patched code."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "CreateMassPools with the crafted overflow array",
+      "text": "The attacker sends [overflow_data, pool_balance] with overflow_data = type(uint256).max - pool_balance + 2, the array whose raw sum wraps to 1."
+    },
+    {
+      "contract": "0x8bfaa473a899439d8e07bf86a8c6ce5de42fe54b",
+      "file": "LockedDeal.sol",
+      "line": 1157,
+      "title": "CreateMassPools sizes the deposit first",
+      "text": "Before creating any pool, CreateMassPools asks getArraySum() how much to pull from the caller. This line is unchanged."
+    },
+    {
+      "contract": "0x8bfaa473a899439d8e07bf86a8c6ce5de42fe54b",
+      "file": "LockedDeal.sol",
+      "line": 1193,
+      "occurrence": 3,
+      "title": "Fix: the sum overflows and reverts",
+      "text": "SafeMath.add(overflow_data, pool_balance) exceeds 2^256 - 1 and reverts with \"SafeMath: addition overflow\". No 1-wei deposit, no inflated pool, nothing to withdraw: the revert unwinds the whole transaction and LockedDeal keeps every user's vesting tokens."
+    }
+  ]
+}

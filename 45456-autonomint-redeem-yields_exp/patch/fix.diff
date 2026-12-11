@@ -1,0 +1,11 @@
+--- a/test/45456-autonomint-redeem-yields.sol
++++ b/test/45456-autonomint-redeem-yields.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 45456: Autonomint redeemYields accounting. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    mapping(address => uint256) public bond; function seed(address who) external { bond[who] = 100; } function redeemYields(address user, uint256 amount) external { bond[msg.sender] -= amount; bond[user] += amount; }
++    mapping(address => uint256) public bond; function seed(address who) external { bond[who] = 100; } function redeemYields(address user, uint256 amount) external { require(msg.sender == user, "caller is not user"); bond[msg.sender] -= amount; bond[user] += amount; }
+ }
+ 
+ contract Exploit {

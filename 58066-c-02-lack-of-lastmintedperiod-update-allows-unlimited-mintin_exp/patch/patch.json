@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record lastMintedPeriod after minting a period's emissions",
+  "summary": "`updatePeriod()` now writes `lastMintedPeriod = currentPeriod` after it mints. The `currentPeriod > lastMintedPeriod` guard becomes one-shot per period, so a repeat call in the same period mints nothing and Kitten supply grows by one week of emissions per period.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group's recommendation for C-02: add lastMintedPeriod = currentPeriod after the Mint event, before return true. The report lists a fixes-review commit (Kittenswap/contracts 83798b6), but that repository is private (GitHub 404), and both Minter proxies listed in Kittenswap's docs have unverified implementations on HyperEVM, so the shipped code could not be checked. The patch adds the recommended assignment at the same place in the reduced Minter (after the emit, before return true) and rewords the two comments that described the bug; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58066-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol",
+      "patched": "patch/src/test/58066-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol"
+    }
+  ],
+  "test": "test/58066-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "extra mint",
+    "label": "Reverts with extra mint: the second updatePeriod() mints nothing, so no Kitten beyond one week is ever minted (the whole run rolls back)"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 95,
+    "title": "Fix: the minted period is recorded",
+    "text": "After minting 1,000 KITTEN (500 to RebaseReward, 500 to the Voter) the Minter now stores lastMintedPeriod = currentPeriod = 1. The guard currentPeriod > lastMintedPeriod is false for every later call in period 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: first updatePeriod()",
+      "text": "run() starts as before: supply 0, lastMintedPeriod 0, currentPeriod 1. The first call is the legitimate mint for period 1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 86,
+      "title": "The guard passes once (1 > 0)",
+      "text": "currentPeriod (1) > lastMintedPeriod (0), so the Minter mints the weekly 1,000 KITTEN, half to RebaseReward and half to the Voter."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 95,
+      "title": "Fix: lastMintedPeriod = 1",
+      "text": "The new line records the minted period. This is the write the vulnerable Minter never made."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 86,
+      "occurrence": 2,
+      "title": "Second call: the guard is now false",
+      "text": "The loop calls updatePeriod() again in the same period. currentPeriod (1) > lastMintedPeriod (1) is false, so nothing is minted."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 99,
+      "title": "updatePeriod() returns false",
+      "text": "The Minter returns false. The exploit's require(minter.updatePeriod(), \"extra mint\") reverts, the whole run rolls back, and supply never goes past one week of emissions."
+    }
+  ]
+}

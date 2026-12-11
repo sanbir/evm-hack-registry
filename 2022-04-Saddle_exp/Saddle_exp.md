@@ -403,6 +403,108 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the base LP token by its virtual price in `MetaSwapUtils._calculateSwap`.** The metapool
+runs `swap()` in the external library `MetaSwapUtils` at `0x88cc4a…` (a delegatecall). That
+library's `_calculateSwap` builds `xp` with the saddleUSDV2 balance multiplied by the base pool's
+virtual price, but it added `dx` and paid out `dy` for that token in raw LP units. The fix
+multiplies `dx` by the virtual price when the LP token is sold and divides `dy` by it when the LP
+token is bought. Nothing else changes: the library has no storage of its own, and every function
+signature stays the same. This is the `_calculateSwap` part of the fix Saddle shipped in
+[saddle-contract PR #469](https://github.com/saddle-finance/saddle-contract/pull/469).
+
+```diff
+         uint256[] memory xp = _xp(self, baseVirtualPrice);
+         require(
+             tokenIndexFrom < xp.length && tokenIndexTo < xp.length,
+             "Token index out of range"
+         );
+-        uint256 x =
+-            dx.mul(self.tokenPrecisionMultipliers[tokenIndexFrom]).add(
+-                xp[tokenIndexFrom]
+-            );
++        uint256 baseLPTokenIndex = xp.length.sub(1);
++
++        uint256 x = dx.mul(self.tokenPrecisionMultipliers[tokenIndexFrom]);
++        if (tokenIndexFrom == baseLPTokenIndex) {
++            // When swapping from a base Swap token, scale up dx by its virtual price
++            x = x.mul(baseVirtualPrice).div(BASE_VIRTUAL_PRICE_PRECISION);
++        }
++        x = x.add(xp[tokenIndexFrom]);
+         uint256 y =
+             SwapUtils.getY(
+                 self._getAPrecise(),
+                 tokenIndexFrom,
+                 tokenIndexTo,
+                 x,
+                 xp
+             );
+         dy = xp[tokenIndexTo].sub(y).sub(1);
++        if (tokenIndexTo == baseLPTokenIndex) {
++            // When swapping to a base Swap token, scale down dy by its virtual price
++            dy = dy.mul(BASE_VIRTUAL_PRICE_PRECISION).div(baseVirtualPrice);
++        }
+         dyFee = dy.mul(self.swapFee).div(FEE_DENOMINATOR);
+         dy = dy.sub(dyFee).div(self.tokenPrecisionMultipliers[tokenIndexTo]);
+```
+
+**Why it stops the exploit.** The profit comes from the two Saddle legs. In the original library the
+LP leg is priced in raw LP units while the pool's invariant counts LP at `balance × virtual price`,
+so the sUSD → LP → sUSD round trip at this block returns 16,860,043.91 sUSD for 14,800,272.15 sUSD
+put in. With the fix both legs use the same units: the same round trip returns 14,702,320.30 sUSD,
+less than it put in, and the Curve leg gives back 14,889,889.06 USDC. That is not enough to repay
+the 15,000,000 USDC flash loan, so Euler's pull of the repayment fails (`ERC20: transfer amount
+exceeds balance`) and the whole attack reverts. The metapool keeps its 8,133,884.48 sUSD and
+9,710,063.53 saddleUSDV2, and the attacker ends with 0 USDC (2,048,923.77 USDC on the original code).
+
+**Provenance.** Saddle fixed this in December 2021 (PR #469, "Fix incorrect fee math in
+MetaSwapUtils", merged 2021-12-09) after the same bug was used against Nerve. The sUSD V2 metapool
+still linked the old library and was drained on Apr 30 2022
+([Immunefi](https://immunefi.com/blog/bug-fix-reviews/hack-analysis-saddle-finance-april-2022/),
+[BlockSec](https://blocksec.com/blog/how-to-exploit-the-same-vulnerability-of-meta-pool-in-two-different-ways-nerve-bridge-saddle-finance-what-you-see-is-not-what-you-get)).
+The patch adopts only the PR's `_calculateSwap` hunk, the code `swap()` and `calculateSwap()` run.
+The PR's other hunks fix sibling paths this attack does not use (withdrawing one token as the LP
+token, `swapUnderlying`). They are left out. The PR file was also reformatted by a newer prettier;
+the patch keeps the deployed file's formatting and its one-statement last line. Two corrections to
+the sections above:
+- The bug is this unit mismatch. It is not a stale cached virtual price or the `.sub(1)` rounding:
+  in this run, leg 2 refreshes the cache from the base pool (`getVirtualPrice()` on `0xaCb83E…`,
+  the Saddle USD V2 pool, which is saddleUSDV2's base pool, not the Curve sUSD pool).
+- `sources/MetaSwap_824dcD/contracts_meta_MetaSwapUtils.sol` is the copy verified with the
+  metapool, and it already has the fixed `_calculateSwap`. The code that runs is the separately
+  deployed library `0x88cc4a…`, verified on its own with the old code. Etherscan lists that library
+  as the metapool's "implementation", but it is a linked library.
+
+Also, the reproduction's profit is 2,048,923.77 USDC: the raw `2048923767697` has 6 decimals. It is
+not ≈2,048.92 USDC.
+
+**Verified with Foundry.** The patched library is
+[patch/src/contracts/meta/MetaSwapUtils.sol](patch/src/contracts/meta/MetaSwapUtils.sol).
+[patch/build-runtime.py](patch/build-runtime.py) fetches the library's verified source and
+compiles it with solc 0.6.12. It checks that the unpatched source reproduces the deployed runtime
+byte for byte, then compiles the patched file and writes
+[patch/runtime/0x88cc4aa0dd6cf126b00c012dda9f6f4fd9388b17.hex](patch/runtime/0x88cc4aa0dd6cf126b00c012dda9f6f4fd9388b17.hex).
+[test/Saddle_patch.sol](test/Saddle_patch.sol) etches that runtime over the library and runs the
+same attack at the same block:
+
+```bash
+ETHERSCAN_API_KEY=... python3 patch/build-runtime.py   # from the PoC folder
+_shared/run_poc.sh 2022-04-Saddle_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_roundTripDrainsPool` (control, original code) | PASS: 14,800,272.15 sUSD in, 16,860,043.91 sUSD out; attacker keeps 2,048,923.77 USDC; metapool loses 2,059,771.77 sUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the flash-loaned attack reverts; metapool sUSD and saddleUSDV2 balances unchanged, attacker 0 USDC |
+| `test_patched_roundTripLosesValue` (attack legs with 15M USDC pre-funded, no loan) | PASS: 14,800,272.15 sUSD in, 14,702,320.30 sUSD out; 14,889,889.06 USDC left of 15,000,000 |
+| `test_patched_honestSwapsPriceLpAtVirtualPrice` (functionality) | PASS: 9,978.08 sUSD buys 9,958.82 saddleUSDV2 (equals `calculateSwap`), worth 9,991.86 at virtual price 1.00332; swapping back returns 9,970.10 sUSD |
+
+The Playground on this page has no Patched mode: the bundle has no source view for the metapool or
+its `MetaSwapUtils` library, so there is no patched source to replay or mark.
+
+---
+
 ## How to reproduce
 
 ```bash

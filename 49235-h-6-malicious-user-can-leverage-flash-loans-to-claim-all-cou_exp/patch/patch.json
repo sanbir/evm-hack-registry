@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Freeze bond mints and burns for 3 blocks after a coupon period is turned",
+  "summary": "Turning the period (`increaseIndexedAssetPeriod`, called by `startAuction`) now sets `transfersResumeBlock = block.number + 3`, and `mint` / `burn` revert with `AuctionRecentlyStarted` until then. This is Plaza's shipped flash-loan protection: bonds minted in the auction-start transaction cannot be burned in it, so a flash loan that claims coupons cannot be repaid and the whole transaction reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://basescan.org/address/0x51c5d0648648f789ab0dfcf91325332bf91069f1#code",
+    "note": "Sherlock issue 725 says the team fixed it in Convexity-Research/plaza-evm PR 162, which is private. The verified bondETH implementation Plaza deployed on Base (BondToken behind beacon 0x5cda2de13a990a4fc5e71c291242951643d174e0) contains the protection: Pool.startAuction calls bondToken.setAuctionStartBlock(block.number), and BondToken._update reverts with AuctionRecentlyStarted while auctionStartBlock + auctionStartTransfersPause (initialised to 3) > block.number. The model's BondToken has no _update, so the same check guards its only balance-changing functions, mint and burn; the start block is recorded in increaseIndexedAssetPeriod, the call startAuction already makes, instead of a separate pool-only setter (the model leaves out roles); and the check is stored as the block where transfers resume, because the model runs at block 0, where Plaza's form (default start block 0) would also block the deployment's own mints."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol",
+      "patched": "patch/src/test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol"
+    }
+  ],
+  "test": "test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "callback",
+    "label": "Reverts: the flash-minted bonds cannot be burned in the auction-start block, so the loan fails with \"callback\" and the 1000 coupons stay in the pool"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 63,
+    "title": "Fix: the flash-minted bonds cannot be burned in the auction-start block",
+    "text": "startAuction turned the period in this block, so transfersResumeBlock is block 3 and burn reverts with AuctionRecentlyStarted. The flash loan cannot be repaid; FlashBond reports the failed callback as \"callback\" and the whole transaction is rolled back: the period turn, the distribution and the 1000-coupon claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Same attack: a flash loan mints 1000 bonds",
+      "text": "No period has been turned yet, so the mint is allowed. The existing holder already has 100 bonds."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "startAuction turns the period",
+      "text": "distributionPeriod is 0, so the timestamp checks pass in this block, as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 74,
+      "title": "The period turn starts a 3-block pause",
+      "text": "increaseIndexedAssetPeriod stores 1e18 shares per bond, increments currentPeriod and sets transfersResumeBlock to block.number + 3. Until then no bonds can be minted or burned."
+    },
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "The claim still pays 1000 coupons for now",
+      "text": "distribute funds the distributor and the claim indexes the live 1000-bond balance. The coupons are only kept if the flash loan can be repaid."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "The attacker tries to burn the bonds to repay",
+      "text": "The flash loan requires the 1000 bonds back in the same transaction."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 63,
+      "title": "Fix: the burn reverts",
+      "text": "block.number is below transfersResumeBlock, so burn reverts with AuctionRecentlyStarted. FlashBond fails with \"callback\", everything is rolled back and the pool keeps all 1000 coupons for the bond holders."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/contracts/Chamber2.sol
++++ b/contracts/Chamber2.sol
+@@ -384,7 +384,7 @@
+             callData = abi.encodePacked(callData, value1, value2);
+         }
+ 
+-        require(!blacklisted[callee], "Chamber: can't call");
++        require(!blacklisted[callee] && bytes4(callData) != IERC20.transferFrom.selector, "Chamber: can't call");
+ 
+         (bool success, bytes memory returnData) = callee.call{value: value}(callData);
+         require(success, "Chamber: call failed");

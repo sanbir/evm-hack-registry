@@ -82,6 +82,62 @@ The perpetual lock never receives its rewards. **100** ether stays in the distri
 
 Accept `perpetuallyLocked` in `deposit_for`, and add the deposited value to `perpetuallyLockedBalance` when the lock is perpetual.
 
+## Fix
+
+**Let deposit_for accept a perpetual lock.** The require in `deposit_for` becomes
+`_locked.end > block.timestamp || _locked.perpetuallyLocked`. A perpetual lock stores `end = 0`
+but is live, so it now takes deposits like an unexpired lock. The PoC's ve already adds the
+deposited value to `perpetuallyLockedBalance` for perpetual locks, the second half of the
+recommendation, so that line is unchanged. Nothing else changes: the storage layout and the
+interface are as before (`allowPerpetual`, the synthetic's switch for the control test, is kept
+but no longer read).
+
+```diff
+     function deposit_for(uint256 tokenId, uint256 value) external {
+         LockedBalance memory _locked = locked[tokenId];
+-        // @> VULN: perpetual locks keep end at 0, so this require rejects the reward deposit.
+-        require(_locked.end > block.timestamp || (allowPerpetual && _locked.perpetuallyLocked), "Cannot add to expired lock. Withdraw");
++        // FIX: a perpetual lock (end = 0) is live, so it accepts deposits like an unexpired lock.
++        require(_locked.end > block.timestamp || _locked.perpetuallyLocked, "Cannot add to expired lock. Withdraw");
+         if (_locked.perpetuallyLocked) perpetuallyLockedBalance += value;
+         locked[tokenId].amount = _locked.amount + value;
+         require(token.transferFrom(msg.sender, address(this), value), "pull");
+```
+
+**Why it stops the exploit.** The harm is the reverting claim: `claim` routes the perpetual lock
+into `deposit_for`, and the old require rejects `end = 0`, so the 100 RWD stays in the
+distributor and the lock is credited 0. With the fix the require passes, the lock goes from 10 to
+110 and `perpetuallyLockedBalance` grows by 100. The run's own check that the claim reverted
+(`require(claimReverted)`) then fails with `claim reverts` and the run is rolled back. Replaying
+the same fund and claim on the same contracts credits the lock with 100 and leaves 0 in the
+distributor.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01: accept `perpetuallyLocked` in the
+`deposit_for` require and add the value to `perpetuallyLockedBalance`. 0x52's review of the same
+Hyperstable code ([report](https://github.com/IAm0x52/audit-portfolio/blob/main/reports/25-03-20-hyperstable.md))
+reports this check as fixed as recommended in commit `fa26780` of `hyperstable/contracts`; that
+repository is not public, so the shipped diff could not be read and the patch follows the
+recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol](patch/src/test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol);
+[test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers_patch.sol](test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_perpetual_lock_is_credited_zero` (control, original code) | PASS: claim reverts, lock credited 0, 100 RWD still pending and held by the distributor |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `claim reverts`; the same claim then pays 100, lock amount 110, `perpetuallyLockedBalance` 100, distributor holds 0 |
+| `test_patched_timedLocksUnchanged` (functionality) | PASS: a live timed lock is credited (10 → 15 → 35); an expired timed lock is still rejected and its 7 RWD reward is paid to the owner |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed ve. "Go to the fix" stops on the require that now lets the perpetual
+lock through.
+
 ## Sources
 
 - [AuditVault finding 57822](https://github.com/Auditware/AuditVault/blob/main/findings/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.md)

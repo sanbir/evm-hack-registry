@@ -1,0 +1,28 @@
+--- a/test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol
++++ b/test/36346-h-06-impossible-to-addremove-liquidity-if-numtokens-max-num.sol
+@@ -25,14 +25,14 @@
+         lpOf[lp] = amount;
+     }
+ 
+-    function removeLiquidity(uint256[MAX_NUM_TOKENS] calldata amounts, address receiver) external returns (uint256 out) {
++    function removeLiquidity(uint256[] calldata amounts, address receiver) external returns (uint256 out) { // FIX: one amount per pool token
+         uint256 given = amounts.length;
+         lastLen = given;
+         uint256 expected = numTokens;
+         lastExpected = expected;
+         if (given != expected) {
+             rejected = true;
+-            lastOut = 0; // @> VULN: a uint256[32] always reports length 32, so a 2-token pool never pays
++            lastOut = 0; // only an array whose length really differs from numTokens is rejected now
+             stuckLp = lpOf[receiver];
+             stuckReserves = liquidity;
+             return 0;
+@@ -82,7 +82,7 @@
+         pool = new Pool();
+         marker = new StuckMarker();
+         pool.seed(address(this), LP);
+-        uint256[32] memory amounts;
++        uint256[] memory amounts = new uint256[](2); // the patched ABI takes one amount per pool token
+         amounts[0] = 100 ether;
+         amounts[1] = 100 ether;
+         uint256 out = pool.removeLiquidity(amounts, address(this));

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject buying sale tokens for the Uniswap V3 pool address",
+  "summary": "`buy()` now reverts when `to` is the pool, as Pashov's H-03 recommends. The mint callback can no longer push sale inventory into the pool, so the `M0` balance check fails to be met without the minter's own tokens and no LP is minted.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md",
+    "note": "Pashov's recommendation for H-03 is to not allow buying tokens for the pool's address. The report lists a fixes-review commit (7759b78) in g8keep/audit-v2, but that repository is not public and the H-03 section has no fix note, so the shipped code could not be checked. The patch implements the recommendation as one guard on the first line of buy()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol",
+      "patched": "patch/src/test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol"
+    }
+  ],
+  "test": "test/65000-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buy to pool",
+    "label": "Reverts with \"buy to pool\": no LP minted, the sale inventory keeps its 1000000 tokens and the attacker ends with 0"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 52,
+    "title": "Fix: buy() refuses the pool as recipient",
+    "text": "The mint callback calls `buy(pool, 1000000)` as before, but `buy()` now checks `to == pool` first and reverts with \"buy to pool\". The inventory is never debited, the pool's balance never rises, and the revert unwinds the callback, `pool.mint` and `run()`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: attacker token balance is 0",
+      "text": "run() starts exactly as before. The caller holds none of the sale token; the 1000000 tokens sit in the sale inventory."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Mint LP for 1000000 tokens",
+      "text": "pool.mint asks the callback to deliver 1000000 token0. amount1 is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "Snapshot the pool balance",
+      "text": "balance0Before is 0. The pool's mint check is unchanged: the balance must rise by amount0 during the callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Callback calls buy(pool)",
+      "text": "The callback still tries to buy the tokens directly into the pool instead of paying with its own (it has none)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 52,
+      "title": "Fix: buy(pool) reverts",
+      "text": "`to == pool`, so buy() reverts with \"buy to pool\" before touching any balance. The whole mint reverts: no LP, the inventory keeps 1000000 and the attacker still holds 0."
+    }
+  ]
+}

@@ -346,6 +346,82 @@ migrator only.
 
 ---
 
+## Fix
+
+**Only migrate stakes from the owner-registered predecessor contract.** `migrateStake()` now
+requires `oldStaking` to be the staking contract the owner registered in a new
+`oldStakingContract` slot, set by a new owner-only `setOldStakingContract()`. The function's own
+NatSpec already speaks of "the `oldStakingContract`"; the patch makes that a checked fact instead
+of a caller-supplied argument. The new address is appended after `migrator`, so the existing
+storage layout is unchanged; the only interface change is the setter and its getter.
+
+```diff
+     /// @dev For use when migrating to a new staking contract.
+     address public migrator;
++    /// @dev FIX: the only staking contract stakes may be migrated from (set by the owner).
++    address public oldStakingContract;
+ 
+@@
+         emit MigratorSet(_migrator);
+     }
+ 
++    function setOldStakingContract(address _oldStaking) external onlyOwner {
++        oldStakingContract = _oldStaking;
++    }
++
+@@
+     function migrateStake(address oldStaking, uint256 amount) external {
++        require(oldStaking != address(0) && oldStaking == oldStakingContract, "invalid oldStaking"); // FIX
+         StaxLPStaking(oldStaking).migrateWithdraw(msg.sender, amount);
+         _applyStake(msg.sender, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack names its own contract as `oldStaking`, so the
+"withdrawal" from the old contract is an empty function and `_applyStake()` credits stake that
+was never paid for. With the fix, `migrateStake()` calls only the registered predecessor, a real
+`StaxLPStaking` whose `migrateWithdraw()` is `onlyMigrator` and moves the caller's actual stake
+(and tokens) across. Any other address reverts with `invalid oldStaking` before the callback
+runs. In the replay, `migrateStake(exploit, 321,154.865…)` reverts, the attacker gets 0 LP and 0
+stake, `totalSupply` is unchanged, and the pool keeps all 321,154.865567124596801893
+xFraxTempleLP.
+
+**Provenance.** STAX's [incident report](https://docs.google.com/document/d/1-chBi1Yqdmz8h81Arg4PIRbSXYFd2nqOKUXCy2c3kZk)
+names the root cause as missing access control/validation on the public `migrateStake()`: the
+caller chose the contract it migrated from. The response it lists was operational (the dApp was
+taken down, reward harvesting was redirected to the multisig, affected users were repaid by the
+DAO); no fixed `StaxLPStaking` redeploy or fix commit was found. The code fix is ours, following
+remediation item 1. The closing remark of the Remediation section above ("the TempleDAO team
+patched by removing the unauthenticated path and gating migration to the registered migrator
+only") is not supported by the incident report or any code we found. Remediation item 2 alone
+(a balance check around the callback) was not used: a malicious `oldStaking` could call
+`stake()` from inside the callback, so the received tokens would be credited twice unless a
+reentrancy guard were added as well.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/StaxLPStaking.sol](patch/src/contracts/StaxLPStaking.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.4; the original source
+reproduces the deployed bytecode) and etched over `StaxLPStaking` at the fork block
+([patch/runtime/](patch/runtime/0xd2869042e12a3506100af1d192b5b04d65137941.hex)).
+[test/Templedao_patch.sol](test/Templedao_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-Templedao_exp --match-path test/Templedao_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: the exploit takes 321,154.865567124596801893 xFraxTempleLP, the pool is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `invalid oldStaking`; pool keeps 321,154.865567124596801893 LP, attacker 0 LP and 0 stake, `totalSupply` unchanged; still reverts once a different predecessor is registered |
+| `test_patched_migrationFromRegisteredPredecessorWorks` (functionality) | PASS: 1,000 LP staked in a predecessor running the original code move across, are credited 1:1, and are withdrawn; migrating more than the old balance reverts |
+| `test_patched_stakeAndWithdrawStillWork` (functionality) | PASS: stake 50 LP, withdraw 20, 30 stay staked |
+| `test_patched_onlyOwnerSetsOldStaking` (functionality) | PASS: a non-owner cannot register a predecessor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `migrateStake()`. "Go to the fix" stops on the new check, where the
+exploit's own address is rejected before the fake callback runs.
+
+---
+
 ## How to reproduce
 
 ```bash

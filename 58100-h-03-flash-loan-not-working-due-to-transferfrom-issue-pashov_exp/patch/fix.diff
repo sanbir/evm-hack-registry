@@ -1,0 +1,32 @@
+--- a/test/58100-h-03-flash-loan-not-working-due-to-transferfrom-issue-pashov.sol
++++ b/test/58100-h-03-flash-loan-not-working-due-to-transferfrom-issue-pashov.sol
+@@ -117,17 +117,16 @@
+         if (amount > available || amount > maxLoan) revert AmountTooHigh(amount);
+ 
+         uint256 fee = exemptionList[msg.sender] ? 0 : amount.bp(fees.flash);
+-        uint256 toRepay = amount + fee;
+ 
+         uint256 balanceBefore = asset.balanceOf(address(this));
+         totalLent += amount;
+ 
+-        // viaIR inlines the line below into SafeERC20.safeTransferFrom; the executing transferFrom is marked @> VULN
+-        asset.safeTransferFrom(address(this), address(receiver), amount);
+-        // FIX: asset.safeTransfer(address(receiver), amount);
++        // FIX: the vault sends its own USDC with transfer; transferFrom would need allowance[vault][vault]
++        asset.safeTransfer(address(receiver), amount);
+         receiver.executeOperation(address(asset), amount, fee, msg.sender, params);
+ 
+-        if ((asset.balanceOf(address(this)) - balanceBefore) < toRepay) revert FlashLoanDefault(msg.sender, amount);
++        // FIX: balanceBefore includes the principal, so repaying amount + fee raises the balance by fee
++        if ((asset.balanceOf(address(this)) - balanceBefore) < fee) revert FlashLoanDefault(msg.sender, amount);
+ 
+         emit FlashLoan(msg.sender, amount, fee);
+     }
+@@ -238,6 +237,7 @@
+ 
+     function run() external {
+         asset.mint(address(lender), LOAN);
++        asset.mint(address(receiver), FEE); // the borrower holds the 1% fee, like the control borrower below
+         selfAllowance = asset.allowance(address(lender), address(lender));
+ 
+         try lender.flashLoanSimple(receiver, LOAN, "") {

@@ -79,6 +79,66 @@ The winning player is underpaid by `5000 ether - 11800000` wei of MONT. The repo
 
 Remove the cap, which is the report's first recommendation. If a cap is kept, scale the USDT amount to 18 decimals before comparing it with `reward`.
 
+## Fix
+
+**Remove the cap that compares the MONT reward with the USDT total.** `transferPlayerRewards`
+no longer replaces `reward` with `totalAmount`; the computed MONT reward is credited and minted
+as is. Nothing else changes: the storage layout and the interface are the same, and the
+`totalAmount` parameter is kept (now unused).
+
+```diff
+         uint256 houseFeeFixedPoint = houseFee * 1e18;
+         reward = ((houseFeeFixedPoint * 8) / 10) / price;
+         uncapped = reward;
+-        if (reward > totalAmount) {
+-            reward = totalAmount; // @> VULN: 18-decimal MONT is replaced by the 6-decimal USDT total
+-            // FIX: delete the cap, or scale totalAmount by 1e12 before comparing
+-        }
++        // FIX: the cap is removed. reward is an 18-decimal MONT amount and totalAmount
++        // is a 6-decimal USDT amount, so `reward > totalAmount` compared different units
++        // and replaced the MONT reward with the USDT figure. The computed reward is
++        // credited in full, as the report's first recommendation says.
+         balances[player] += reward;
+         mont.mint(player, reward);
+         paid = reward;
+```
+
+**Why it stops the exploit.** The harm is the comparison: 5000 ether of MONT is larger than the
+11800000 USDT units, so the player was credited 11800000 wei. With the comparison gone the same
+reveal (bet 1000000, won 11800000, house fee 50000) credits and mints 5000 ether, the amount
+`transferUncapped` pays. The run's check that the player was paid the capped figure
+(`require(paid == 11_800_000, "capped")`) reverts with `capped` and the run is rolled back.
+Made directly, the same reveal leaves the player with 5000 ether of MONT.
+
+**Provenance.** Pashov's first recommendation for C-01: remove the cap
+([report](https://github.com/pashov/audits/blob/master/team/md/Dumont-security-review.md)).
+Dumont shipped the second recommendation instead, in commit
+[c0b65f1](https://github.com/matinkaboli/dumont-contract-v1/commit/c0b65f115436bca5ab9435ec2b17fe51da85509e)
+(part of the fixes-review commit `8bb7d87`; the original `dumontgg` repository is no longer public,
+this is a public copy): it keeps the cap but compares `reward` with `_totalAmount * 1e12`, and
+reworks the price quote. That corrects the decimals but still compares a MONT amount with a USDT
+value. With this PoC's price of 8 it would cap the 5000e18 reward at 11.8e18, so the player
+would still be underpaid; the patch therefore removes the comparison.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol](patch/src/test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou.sol);
+[test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou_patch.sol](test/38014-c-01-the-house-fee-cap-mechanism-is-flawed-pashov-audit-grou_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_caps_mont_at_usdt_amount` (control, original code) | PASS: formula 5000 ether, player paid 11800000 wei |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `capped`, nothing minted; the same reveal then pays the player 5000 ether of MONT |
+| `test_patched_rewardsFollowHouseFee` (functionality) | PASS: win 5000 ether (equal to `transferUncapped`), loss 10000 ether, small win 0.8 ether; balances and supply add up |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed reward manager. "Go to the fix" stops where the full 5000 ether is
+credited to the player.
+
 ## How to reproduce
 
 ```bash

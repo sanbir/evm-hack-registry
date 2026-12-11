@@ -1,0 +1,37 @@
+--- a/test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol
++++ b/test/58379-lend-malicious-liquidator-can-liquidate-without-providing-collateral.sol
+@@ -267,7 +267,8 @@
+         });
+ 
+         _validateAndPrepareLiquidation(params);
+-        _executeLiquidation(params); // @> VULN: liquidation is executed (collateral-seize dispatched to the source chain) with NO transfer/escrow of the repayment token from the liquidator (msg.sender)
++        MiniToken(borrowedAsset).transferFrom(msg.sender, address(this), repayAmount); // FIX: escrow the repayment before the seize is dispatched
++        _executeLiquidation(params);
+     }
+ 
+     // ═══════════════════ VERBATIM: CrossChainRouter.sol L197-233 ═══════════════
+@@ -384,17 +385,17 @@
+     }
+ 
+     // ── Faithful reduction of _handleLiquidationSuccess -> repayCrossChain...
+-    //    -> repayBorrowInternal: the repayment PULLS tokens from the liquidator.
+-    //    With no approval this transferFrom reverts, so this independent Chain-B
+-    //    message reverts forever and the debt is never deducted. ─────────────
++    //    -> repayBorrowInternal. FIX: the repayment is the amount escrowed in
++    //    liquidateCrossChain, so this message no longer depends on the
++    //    liquidator's approval and the debt is deducted. ─────────────────────
+     function deliverLiquidationSuccess(bytes calldata payload) external {
+-        (uint256 amount,,, address sender,, address liquidator,,) =
++        (uint256 amount,,, address sender,,,,) =
+             abi.decode(payload, (uint256, uint256, uint256, address, address, address, address, uint8));
+ 
+-        // Transfer tokens from the liquidator to the contract (repayment).
+-        borrowToken.transferFrom(liquidator, address(this), amount);
++        // FIX: the repayment was escrowed in liquidateCrossChain; repay from it
++        // instead of pulling it from the liquidator a second time.
+ 
+-        // Only reached on a successful pull: deduct the borrower's debt.
++        // Deduct the borrower's debt (the escrow already holds the repayment).
+         borrowerDebt[sender] -= amount;
+     }
+ }

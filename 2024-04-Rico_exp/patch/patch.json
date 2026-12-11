@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove the arbitrary-call flash() from the Vat facet",
+  "summary": "The patched `Vat` no longer has `flash(address code, bytes data)`, the only place where the bank made a low-level `call` to a caller-chosen address with caller-chosen calldata. `BankDiamond.flash(...)` now reaches a facet with no matching function and reverts, so the bank can no longer be made to `transfer` its own reserves.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ricobank/ricobank/commit/c2e2b04408195e2a0c1e5f533c68c68b0b50c3bb",
+    "note": "Ricobank's response was commit c2e2b04 \"rm flash (#25)\" (2 May 2024), which deletes Vat.flash() and drops its selector from the diamond setup. The patch applies the vat.sol part verbatim. The same commit also deletes the now-unused `flock` field (the last member of VatStorage) in bank.sol; the patch keeps that field so the storage struct is untouched, which changes no behaviour."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc6d7b37fe18a3dd007f9b1c3b339b8c6043b3ccf",
+      "chainId": 42161,
+      "contractName": "Vat",
+      "files": [
+        "src/vat.sol"
+      ]
+    }
+  ],
+  "test": "test/Rico_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the first flash() call: the bank keeps its 10,375.58 USDC and every other token"
+  },
+  "fix": {
+    "contract": "0xc6d7b37fe18a3dd007f9b1c3b339b8c6043b3ccf",
+    "file": "src/vat.sol",
+    "line": 26,
+    "title": "Fix: the Vat facet has no flash() any more",
+    "text": "BankDiamond still routes the `flash` selector to this Vat facet, but the patched Vat no longer defines `flash(address code, bytes data)`. Its function dispatcher finds no match, and Vat has no fallback, so the delegatecall reverts with empty data. The bank never mints RICO to the token, never makes the `code.call(data)` that sent its USDC to the attacker, and `run()` reverts on its first flash() call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: start with USDC",
+      "text": "`run()` begins exactly as in the vulnerable run: `transferTokens(USDC)` will ask the bank to call the USDC contract on the attacker's behalf."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Read the bank's USDC balance",
+      "text": "`_getTransferData` reads `balanceOf(BankDiamond)`, 10,375.584869 USDC, and encodes `transfer(attacker, 10375584869)` as the calldata to forward."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Call flash(USDC, transfer(...)) on the bank",
+      "text": "The same `BankDiamond.flash(code = USDC, data = transfer(...))` call as before. The diamond looks up the `flash` selector and delegatecalls the Vat facet.",
+      "occurrence": 2
+    },
+    {
+      "contract": "0xc6d7b37fe18a3dd007f9b1c3b339b8c6043b3ccf",
+      "file": "src/vat.sol",
+      "line": 26,
+      "title": "Fix: no flash() to run",
+      "text": "The patched Vat has no `flash` function and no fallback, so the call reverts with empty data before any RICO is minted or any token is called. The revert ends `run()`: the bank keeps its 10,375.584869 USDC, 2,478.24 ARB and every other token, and the attacker gets nothing."
+    }
+  ]
+}

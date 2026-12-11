@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the reacted-to question to belong to the game the caller joined",
+  "summary": "`SessionManager.commitReaction()` now checks `gameOfQuestion[_questionId] == _gameId` before forwarding the commit to the prompt strategy, as Majority shipped in commit 62cafca. Joining the free game no longer lets a player answer the paid game's question, so the free-rider never gets a reaction into the paid game and the paid prize pool stays with the players who paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Majority-Protocol/majority-protocol/commit/62cafcafd1bfbdb73809d0cd01c746e3586183b9",
+    "note": "Cyfrin recommended validating, on every game action, that the caller joined the game and that the questionId belongs to the gameId. Majority fixed it in 62cafca (questionCommitment stores a sessionId; commitReaction and revealReactions require it to equal _gameId, error InvalidSessionIdForQuestion), 01d5cc2 (an onlyJoined modifier, also on claimRewards) and f0e77f9 (revealReactions checks every question, not only the first). The reduction has no reveal step and keys the question-to-game link in its existing gameOfQuestion mapping, so the patch applies the commitReaction check from 62cafca with that mapping; the error is declared on a blank line so no line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65374-users-can-participate-in-an-infinite-number-of-games-they-ha.sol",
+      "patched": "patch/src/test/65374-users-can-participate-in-an-infinite-number-of-games-they-ha.sol"
+    }
+  ],
+  "test": "test/65374-users-can-participate-in-an-infinite-number-of-games-they-ha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidSessionIdForQuestion",
+    "maxProfitWei": "0",
+    "label": "Reverts with InvalidSessionIdForQuestion: the free-rider gets no reaction into the paid game and claims 0 of its 10 USDC pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 169,
+    "title": "Fix: the paid game's question is rejected for a free-game player",
+    "text": "commitReaction now checks that the question belongs to the game whose membership it just verified. Question 2 belongs to game 2, but the caller passed game 1, so it reverts InvalidSessionIdForQuestion(2, 2, 1) before the prompt strategy stores anything. The revert unwinds the whole run: no reaction on the paid question, no winner, no claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Same run: the victim pays the 10 USDC entry fee",
+      "text": "run() starts exactly as before. The victim joins the paid game 2 and its 10 USDC goes into the SessionManager's pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 267,
+      "title": "Attacker joins the free game only",
+      "text": "The FreeRider joins game 1, which has a ticket price of 0. It never joins or pays for game 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 272,
+      "title": "Cross-game commitReaction",
+      "text": "The FreeRider calls commitReaction(1, 2, commit): its free game id, the paid game's question id."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 168,
+      "title": "The join check still passes",
+      "text": "contestants[1][FreeRider] is true, so the membership check alone is satisfied, exactly as on the original code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 169,
+      "title": "Fix: question 2 is not in game 1, the commit reverts",
+      "text": "gameOfQuestion[2] is 2, not 1, so commitReaction reverts InvalidSessionIdForQuestion(2, 2, 1). The FreeRider never gets a reaction on the paid question, cannot be ranked in the paid game, and claims nothing; the whole run is rolled back."
+    }
+  ]
+}

@@ -386,6 +386,86 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Refuse to mint vUSD when the VOW rate is above the vUSD/VOW market price.** Before minting,
+`tokensReceivedVOW()` reads the reserves of the protocol's own vUSD/VOW pool and requires
+`numVSC / numVOW <= vUSD reserve / VOW reserve`. Nothing else changes: no storage, constructor or
+interface change; one private constant (the pool address) and a one-function interface are added
+at the end of the file. The registered-merchant lock path is unchanged.
+
+```diff
+     VOWToken(vowContract).burn(_amount, "");
+     (uint256 numVOW, uint256 numVSC) = getVOWVSCRate();
++    // FIX: never mint vUSD for VOW above the market rate of the protocol's own vUSD/VOW pool
++    (uint112 poolVSC, uint112 poolVOW,) = IUniswapV2PairReserves(VSC_VOW_PAIR).getReserves();
++    require(numVSC.mul(poolVOW) <= numVOW.mul(poolVSC), "VOW rate above market");
+     uint256 vscAmount = _amount.mul(numVSC).div(numVOW);
+     VSCToken(token).mint(_from, vscAmount);
+ 
+@@
+     delete merchantVOWToVSCLock[_merchant];
+   }
++
++  // FIX: market reference for tokensReceivedVOW (token0 = vUSD, token1 = VOW)
++  address constant private VSC_VOW_PAIR = 0x97BE09f2523B39B835Da9EA3857CfA1D3C660cBb;
++}
++
++// FIX: the one Uniswap V2 pair function the market check reads
++interface IUniswapV2PairReserves {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }
+```
+
+**Why it stops the exploit.** The attack needs the manager to mint 100 vUSD per VOW while the
+vUSD/VOW pool pays only about 0.83 vUSD per VOW (74.0M vUSD against 89.7M VOW at the fork block).
+With the fix the mint compares the two: `100 × 89.7M > 1 × 74.0M`, so the first call into
+`tokensReceivedVOW()` reverts with `VOW rate above market`. The revert unwinds the VOW burn, the
+transfer, the flash-swap callback and the flash swap itself: no vUSD is minted, and the VOW/WETH
+and VOW/USDT pools keep their 185.53 WETH and 640,706.57 USDT. Because a mint can never value VOW
+above the pool, selling the minted vUSD back into that pool returns less VOW than was burned, so
+the burn-mint-sell loop cannot pay. A conversion at a rate at or below the market (for example a
+correct $0.33 per VOW) mints exactly as before.
+
+**Provenance.** DeFiHackLabs classifies the incident as a misconfiguration and links
+[Vow's statement on X](https://x.com/Vowcurrency/status/1823407231658025300); the statement could
+not be retrieved for this write-up, and no fix commit or patched redeploy of `VSCTokenManager` was
+found. The on-chain cause is the one described above: VOW's `usdRate` was `[1, 100]` (1 VOW = $100)
+while the pools priced VOW at about $0.33 (VOW/USDT) or 0.83 vUSD (vUSD/VOW), and the public
+burn-and-mint path minted at whatever that rate said. The code fix is ours. It implements
+remediation items 1 and 4 above in their smallest form: a one-sided check of the rate against the
+vUSD/VOW pool, the only market where minted vUSD can be sold. It uses the pool's stored reserves
+(not a TWAP), so it is a sanity bound against a wrong rate, not a price oracle; with a correct rate
+the mint amount still comes from `usdRate`, and moving the pool cannot raise it. If vUSD traded
+above its peg in the pool, conversions at the true USD price would be refused until it returns,
+which is the case where they would be arbitrage anyway.
+
+**Verified with Foundry.** The patched source ([patch/src/VSCTokenManager.sol](patch/src/VSCTokenManager.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.7, optimizer off),
+immutables carried over, and etched over the live `VSCTokenManager` at the fork block
+([patch/runtime/](patch/runtime/0x184497031808f2b6a2126886c712cc41f146e5dc.hex)).
+[test/VOW_patch.sol](test/VOW_patch.sol) runs the same attack against both versions. `anvil_state.json`
+stores the attacker EOA with code `0x00`, which makes the ERC777 tokens refuse to mint to it (this is
+why the original `testExploit` currently fails with `Must be registered with ERC1820`); the patch
+test clears that byte in `setUp()`, as the Playground bundle does.
+
+```bash
+_shared/run_poc.sh 2024-08-VOW_exp --match-path test/VOW_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker takes 595,970.517680 USDT, 175.4778 ETH and 5,801,632.71 VOW; the pools lose 175.4778 WETH and 595,970.52 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `VOW rate above market`; pools keep 185.5302 WETH and 640,706.567594 USDT, no vUSD minted, attacker gets nothing |
+| `test_patched_overMarketRateRejectedForAnyAmount` | PASS: with the 100× rate even a 1 VOW conversion is refused |
+| `test_patched_fairRateConversionStillMints` (conversion still works) | PASS: at `usdRate = [100, 33]` ($0.33), 1,000 VOW is burned and 330 vUSD minted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `VSCTokenManager`. "Go to the fix" stops on the market check that
+reverts the first mint.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

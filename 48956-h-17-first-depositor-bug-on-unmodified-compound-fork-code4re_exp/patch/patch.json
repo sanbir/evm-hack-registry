@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock 1000 dead shares on the first mint",
+  "summary": "On the first mint, `CToken.mint` sets `totalSupply` to 1000, credits those shares to `address(0)` and takes them out of the first minter's shares (Uniswap V2's `MINIMUM_LIQUIDITY`). A 1-share first mint can no longer pay for them, and an attacker who mints enough to cover them donates almost everything to the unredeemable dead shares.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-04-rubicon",
+    "note": "The Code4rena report (H-17, Recommended mitigation steps) gives this mintFresh change: on the first mint set totalSupply = 1000, accountTokens[address(0)] = 1000 and mintTokens -= 1000. Rubicon marked the issue 'sponsor acknowledged' (duplicate #1156) and linked no fix commit, so no shipped fix exists. The patch applies the recommendation verbatim to the PoC's reduced CToken.mint; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol",
+      "patched": "patch/src/test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol"
+    }
+  ],
+  "test": "test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with Panic(0x11): Alice's 1-share first mint cannot cover the 1000 dead shares, nothing is minted and Bob keeps his 100e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 105,
+    "title": "Fix: the first minter must pay for 1000 dead shares",
+    "text": "The first mint sets totalSupply to 1000, credits them to address(0) and subtracts them from the minter's shares. Alice's 2e8 mint is worth only 1 share, so 1 - 1000 underflows and the run reverts with Panic(0x11). An attacker who mints at least 1000 shares gets the inflation, but the dead shares then own almost all of any donation, so the attack costs far more than it can take."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: fresh market at the initial rate",
+      "text": "run() starts as before: totalSupply is 0 and exchangeRateStored() returns the initial 2e26."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "Alice mints the minimum",
+      "text": "Alice mints 2e8 underlying, the amount worth exactly 1 share at 2e26, as in the vulnerable run, and expects to hold 1 share."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "The share formula is unchanged: 1 share",
+      "text": "mintTokens = 2e8 * 1e18 / 2e26 = 1. The fix does not touch the pricing; it adds a floor after it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 104,
+      "title": "First mint: 1000 dead shares are locked",
+      "text": "totalSupply is 0, so the market sets totalSupply to 1000 and credits those shares to address(0), which can never redeem them."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 105,
+      "title": "Fix: 1 - 1000 underflows",
+      "text": "The first minter pays for the dead shares out of its own. Alice's 1 share cannot cover 1000, so the subtraction reverts with Panic(0x11). The donation and Bob's deposit never happen: Bob keeps his 100e18 and the market stays empty."
+    }
+  ]
+}

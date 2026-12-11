@@ -1,0 +1,49 @@
+--- a/contracts/lending/tokenization/AToken.sol
++++ b/contracts/lending/tokenization/AToken.sol
+@@ -115,7 +115,10 @@
+ 		uint256 amount,
+ 		uint256 index
+ 	) external override onlyLendingPool {
+-		uint256 amountScaled = amount.rayDiv(index);
++		uint256 amountScaled = amount.rayDivCeil(index); // round up: burn at least `amount` worth of shares
++		// a full withdrawal (amount == balanceOf, which rounds half up) burns exactly the user's shares
++		uint256 scaledBalance = super.balanceOf(user);
++		if (amountScaled > scaledBalance) amountScaled = scaledBalance;
+ 		require(amountScaled != 0, Errors.CT_INVALID_BURN_AMOUNT);
+ 		_burn(user, amountScaled);
+ 
+@@ -136,7 +139,7 @@
+ 	function mint(address user, uint256 amount, uint256 index) external override onlyLendingPool returns (bool) {
+ 		uint256 previousBalance = super.balanceOf(user);
+ 
+-		uint256 amountScaled = amount.rayDiv(index);
++		uint256 amountScaled = amount.rayDivFloor(index); // round down: mint at most `amount` worth of shares
+ 		require(amountScaled != 0, Errors.CT_INVALID_MINT_AMOUNT);
+ 		_mint(user, amountScaled);
+ 
+--- a/contracts/lending/libraries/math/WadRayMath.sol
++++ b/contracts/lending/libraries/math/WadRayMath.sol
+@@ -110,6 +110,23 @@
+ 	}
+ 
+ 	/**
++	 * @dev Divides two ray, rounding down (used for the shares minted on deposit)
++	 **/
++	function rayDivFloor(uint256 a, uint256 b) internal pure returns (uint256) {
++		require(b != 0, Errors.MATH_DIVISION_BY_ZERO);
++		return (a * RAY) / b;
++	}
++
++	/**
++	 * @dev Divides two ray, rounding up (used for the shares burned on withdraw)
++	 **/
++	function rayDivCeil(uint256 a, uint256 b) internal pure returns (uint256) {
++		require(b != 0, Errors.MATH_DIVISION_BY_ZERO);
++		uint256 product = a * RAY;
++		return product / b + (product % b == 0 ? 0 : 1);
++	}
++
++	/**
+ 	 * @dev Casts ray down to wad
+ 	 * @param a Ray
+ 	 * @return a casted to wad, rounded half up to the nearest wad

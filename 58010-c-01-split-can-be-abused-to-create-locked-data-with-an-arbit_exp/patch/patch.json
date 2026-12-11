@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a split amount larger than the token's locked balance",
+  "summary": "split() now requires `_amount <= uint(uint128(value))` before it computes `value - _splitAmount`. A split can then only divide the existing lock, so the result is never negative and token2 can never be credited more than was locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group recommended validating that `_amount` does not exceed the locked amount of the split token. The report names a fixes-review commit (Kittenswap/contracts bb528db), but the Kittenswap/contracts repository is not public and no verified KittenSwap VotingEscrow source was found, so the shipped change could not be read. The check is done on the uint256 `_amount` before the int128 cast, so an amount that the cast would truncate (e.g. 2**128 + 1) is rejected too. It replaces the `@audit` comment line, so no other line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol",
+      "patched": "patch/src/test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol"
+    }
+  ],
+  "test": "test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Split amount exceeds locked",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"Split amount exceeds locked\": no inflated veNFT is minted and nothing reaches the harm sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 194,
+    "title": "Fix: the split amount is capped at the locked balance",
+    "text": "split() now checks `_amount <= value` before the subtraction. The attacker locked 100e18 and asks to split off 10000e18, so the check fails and split() reverts with \"Split amount exceeds locked\". The revert unwinds the whole run, including the lock it created: no veNFT with an inflated locked.amount exists and 0 is recorded at the sink."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "Same attack: lock 100 KITTEN",
+      "text": "run() locks its 100e18 KITTEN with create_lock(), exactly as in the vulnerable run. The patched escrow mints a veNFT with locked.amount = 100e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 171,
+      "title": "Split with 100x the lock",
+      "text": "The attacker calls split(id, 10000e18) on its own veNFT, asking to split off 100 times what it holds."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 184,
+      "title": "split() loads the real lock",
+      "text": "The ownership, attachment and zero-amount checks pass as before, and split() reads the lock: value is the 100e18 actually locked."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 194,
+      "title": "Fix: the split amount must fit in the lock",
+      "text": "require(_amount <= uint(uint128(value))) compares 10000e18 with 100e18 and fails. split() reverts with \"Split amount exceeds locked\" before value - _splitAmount can go negative, so neither split veNFT is minted and the run rolls back."
+    }
+  ]
+}

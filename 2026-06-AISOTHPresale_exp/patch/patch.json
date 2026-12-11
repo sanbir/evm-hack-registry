@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Close the fixed-price sale once claims are enabled",
+  "summary": "`buy()` now reverts with `sale closed` once `claimEnabled` is true. The presale can no longer sell AIS at its fixed `$0.035` while claimed AIS already trades on PancakeSwap, so there is no below-market inventory to buy, claim and dump.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem, fix commit or patched redeploy of the AISOTH Presale was found (the only public analysis is the audit_911 X post, https://x.com/audit_911/status/2063565495073415618). The root cause is that the fixed-price sale stayed open after claims (and with them trading of the claimed AIS) were enabled, so the presale price stood next to a far higher market price. The patch adds one guard at the top of buy() and changes nothing else: no storage layout change, no interface change. A same-block buy/claim lock would only stop the flash-loan form of the attack; a funded buyer could still buy below market in one block and dump in the next."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x796c5e8ca10010654dafaef096bd1f4a7ad87672",
+      "chainId": 56,
+      "contractName": "Presale",
+      "files": [
+        "Presale.sol"
+      ]
+    }
+  ],
+  "test": "test/AISOTHPresale_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sale closed",
+    "label": "Reverts with \"sale closed\": no AIS leaves the Presale, the AIS/USDT pool keeps its 59,531 USDT"
+  },
+  "fix": {
+    "contract": "0x796c5e8ca10010654dafaef096bd1f4a7ad87672",
+    "file": "Presale.sol",
+    "line": 152,
+    "title": "Fix: buy() refuses once claims are open",
+    "text": "The first check in buy() is now `require(!claimEnabled, \"sale closed\")`. Claims were enabled before the attack, so the claimed AIS was already trading at about $0.58 on the AIS/USDT pair. The presale no longer sells at its fixed $0.035 next to that market: the buy reverts, and the revert unwinds the flash swap and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: price the whole inventory",
+      "text": "attack() reads the Presale's 164,187.76 AIS and its fixed `price` (35e15, $0.035) and sizes the loan at 5,746.57 USDT, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Flash-borrow the USDT",
+      "text": "The attacker flash-swaps 5,746.57 USDT out of the USDT/WBNB pair. The rest of the attack runs inside the pair's `pancakeCall` callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Try to buy the whole presale",
+      "text": "pancakeCall approves the Presale and calls `buy(5,746.57 USDT)`, the call that credited 164,187.76 AIS in the vulnerable run."
+    },
+    {
+      "contract": "0x796c5e8ca10010654dafaef096bd1f4a7ad87672",
+      "file": "Presale.sol",
+      "line": 152,
+      "title": "Fix: the sale is closed",
+      "text": "`claimEnabled` is already true, so `require(!claimEnabled)` fails with \"sale closed\". The revert unwinds pancakeCall and the flash swap: the Presale keeps its 164,187.76 AIS, the AIS/USDT pool keeps its 59,531 USDT and the attacker gets nothing."
+    }
+  ]
+}

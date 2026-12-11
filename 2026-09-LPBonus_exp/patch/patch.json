@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accrue and pay LP rewards per LP token instead of per live MSN reserve",
+  "summary": "`AddFistFee`/`AddMSNFee` now divide the FIST they buy by the LP token's `totalSupply()` instead of the pair's live MSN reserve, and `CalcPendingUser` weighs a position by its LP balance (capped at the MSN the user added, converted to LP at the pair's current MSN balance). The reserve no longer scales the index at accrual or the weight at payout, so crushing it before an accrual and restoring it before a payout gains nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://coinfomania.com/mcnlabs-hit-by-92-6k-loss-from-lpbonus-contract-flaw/",
+    "note": "Reports of the incident (this article, citing a SlowMist alert) describe the cause as inconsistent reserve values in LPBonus's reward accounting, used to over-claim rewards from a freshly registered LP position. No fix commit, patched redeploy or post-incident code change was found. The fix is ours: express the reward index per LP token, the one unit in which accrual and payout cannot disagree. Storage layout, interface and constructor are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x52272524a22f941f5489c1233732797314bb054b",
+      "chainId": 56,
+      "contractName": "LPBonus",
+      "files": ["LPBonus.sol"]
+    }
+  ],
+  "test": "test/LPBonus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the dust burn pays 262,491 FIST (the attacker's 27.9% LP share) instead of 1,442,166, the 13.52M FIST flash loan cannot be repaid, and LPBonus keeps its 564,901 FIST"
+  },
+  "fix": {
+    "contract": "0x52272524a22f941f5489c1233732797314bb054b",
+    "file": "LPBonus.sol",
+    "line": 478,
+    "occurrence": 152,
+    "title": "Fix: the accrual is spread per LP token",
+    "text": "AddFistFee still sells the 6.057 MSN fee into the crushed pool and buys 940,041.61 FIST, but the index now grows by that amount divided by the LP token's totalSupply(), not by the 89.33 MSN reserve. Every LP token earns the same FIST whatever the reserve is at this moment or later."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-borrow 13.48M FIST",
+      "text": "attack() borrows 13,481,395.30 FIST from the USDT/FIST FstSwap pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Register an LP position",
+      "text": "The attacker adds 140 MSN of liquidity. MSN's hook fires userAddLP, which records the attacker at the current index; the mint gives it 27.9% of the LP supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Crush the MSN reserve",
+      "text": "Dumping 12,200,000 FIST drives the pair's MSN reserve down to 89.33, as before."
+    },
+    {
+      "contract": "0x52272524a22f941f5489c1233732797314bb054b",
+      "file": "LPBonus.sol",
+      "line": 478,
+      "occurrence": 152,
+      "title": "Fix: the accrual is per LP token",
+      "text": "Selling the MSN back fires AddFistFee. The fee swap still buys 940,041.61 FIST, but the index is bumped by that amount per LP token. The crushed 89.33 reserve no longer enters the index."
+    },
+    {
+      "contract": "0x52272524a22f941f5489c1233732797314bb054b",
+      "file": "LPBonus.sol",
+      "line": 386,
+      "occurrence": 301,
+      "title": "The dust burn is paid its LP share only",
+      "text": "With the reserve restored to 491.11, the 40,372-wei LP burn fires UserRemoveLp. CalcPendingUser multiplies the index by the attacker's LP balance (9.91e15 of 3.55e16 LP), paying 262,490.84 FIST: its 27.9% share of the accrual, not the 1,442,165.71 FIST of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The flash loan cannot be repaid",
+      "text": "Without the over-claim the round trip leaves the attacker with less FIST than it borrowed, so it cannot return 13,521,961.19 FIST to FstSwap. The FIST transfer reverts with BEP20: transfer amount exceeds balance and the whole attack is undone."
+    }
+  ]
+}

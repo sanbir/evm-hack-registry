@@ -74,6 +74,68 @@ Bob cannot withdraw his 100 VTVL. Those tokens sit in the milestone contract. De
 
 Do not compare the live balance to the original full allocation. Subtract tokens already withdrawn, or compare the balance minus tokens reserved for still-incomplete milestones with the single milestone's allocation, and track `totalWithdrawnAmount` as the later patch does.
 
+## Fix
+
+**Count tokens already withdrawn when checking that the milestone is fully deposited.**
+`onlyDeposited` adds `totalWithdrawnAmount` (which `withdraw()` already maintains) to the live
+balance before comparing it with `allocation * recipients.length`. Nothing else changes: no new
+state, same storage layout and interface. This is the approach VTVL shipped: per OtterSec's
+[VTVL report](https://osec.io/reports/94ef4919-b1c2-4ccf-bfda-24c7ba805505) (OS-VTVL-ADV-05),
+commit `cdfa29d` introduced `totalWithdrawnAmount` to track withdrawn tokens and subtracted it
+from the locked-token total (`numTokensReservedForVesting`) used by the deposit check.
+
+```diff
+     modifier onlyDeposited() {
+         uint256 balance = tokenAddress.balanceOf(address(this));
+-        // @> VULN: live balance is compared to the original full allocation, which ignores withdrawals
+-        require(balance >= allocation * recipients.length, "NOT_DEPOSITED");
+-        // FIX: require(balance + totalWithdrawnAmount >= allocation * recipients.length, "NOT_DEPOSITED");
++        // FIX: tokens already withdrawn still count as deposited (VTVL's totalWithdrawnAmount fix)
++        require(totalWithdrawnAmount + balance >= allocation * recipients.length, "NOT_DEPOSITED");
++        // was: require(balance >= allocation * recipients.length), which ignored withdrawals
+         _;
+     }
+```
+
+**Why it stops the exploit.** After Alice withdraws, the milestone holds 100 VTVL and
+`totalWithdrawnAmount` is 100. Bob's `setComplete` now sees 100 + 100 = 200, which covers the
+200 owed to two recipients, so it passes and Bob can withdraw his 100. In the PoC's `run()` Bob is
+no longer locked out, so its `require(bobOpened == false, "bob was not locked")` reverts and the
+whole run is rolled back. Replaying the same steps on the patched milestone, Bob completes and
+withdraws 100 and the milestone ends with 0 VTVL stuck. A milestone that is not fully funded is
+still rejected: 150 deposited for 200 owed reverts `NOT_DEPOSITED`, and so does Bob's completion
+if the remaining balance drops to 1 wei below his allocation.
+
+**Provenance.** OtterSec recommended removing the constant and checking
+`balance - numTokensReservedForVesting >= milestone.allocation` inside `setComplete`. VTVL instead
+fixed it in commit `cdfa29d` by tracking withdrawn tokens in `totalWithdrawnAmount` (the report's
+Patch section; the commit itself is not public). The PoC's `BaseMilestone` has no
+`numTokensReservedForVesting`, so the shipped fix maps to counting `totalWithdrawnAmount` in
+`onlyDeposited`, the check the PoC's `setCompleteFixed` control already uses. The operands are
+written `totalWithdrawnAmount + balance` so that via-IR does not merge the patched `setComplete`
+with the byte-identical `setCompleteFixed` (which would attribute the check to that function's
+lines in the Playground); the sum is the same.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol](patch/src/test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.sol);
+[test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf_patch.sol](test/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_remaining_allocation_cannot_be_withdrawn` (control, original code) | PASS: 100 VTVL stuck in the milestone, Alice paid 100, Bob not complete and paid 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `bob was not locked`; replaying the steps, Bob completes and receives 100, 0 left in the milestone |
+| `test_patched_underfundedMilestoneStillRejected` (guard still works) | PASS: 150 of 200 deposited reverts `NOT_DEPOSITED`; after Alice is paid, 1 wei short for Bob also reverts |
+| `test_patched_bothRecipientsPaidInAnyOrder` (functionality) | PASS: Bob then Alice each receive 100 once; the milestone is emptied |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed milestone. "Go to the fix" stops on Bob's `onlyDeposited` check,
+which now passes with 100 + 100.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/47910-locked-tokens-in-milestone-contract-ottersec-none-vtvl-pdf.md

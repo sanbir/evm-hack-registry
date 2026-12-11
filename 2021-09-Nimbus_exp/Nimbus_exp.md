@@ -370,6 +370,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Scale the reserve side of the K check by 10000² to match the balances.** `swap()` already
+multiplies each balance by `10000` (the 0.15% pair fee is `amountIn * 15` out of `10000`), so the
+reserve product on the right of the inequality must be multiplied by `10000**2`, not Uniswap's
+`1000**2`. That one constant is the whole patch: the fee, the referral cut, the storage layout and
+the interface stay as they are.
+
+```diff
+         { // scope for reserve{0,1}Adjusted, avoids stack too deep errors
+         uint balance0Adjusted = balance0.mul(10000).sub(amount0In.mul(15));
+         uint balance1Adjusted = balance1.mul(10000).sub(amount1In.mul(15));
+-        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(1000**2), 'Nimbus: K');
++        require(balance0Adjusted.mul(balance1Adjusted) >= uint(_reserve0).mul(_reserve1).mul(10000**2), 'Nimbus: K');
+         }
+```
+
+**Why it stops the exploit.** The attack takes 81,778,909 USDT units (99% of the pool) through the
+flash-swap callback and repays only a tenth of them, 8,177,890. The old check compared a product
+scaled by 10⁸ with one scaled by 10⁶ and passed with ~10.9× headroom. With both sides scaled by
+10⁸ the same balances give a left side of about 0.109 of the right, so `swap()` reverts with
+`Nimbus: K`. The revert also undoes the optimistic transfer: the pair keeps its 82.604959 USDT and
+the attacker ends with nothing. The products stay far below `2**256` (a `uint112` reserve
+squared times 10⁸ is under 2²⁵²), so the larger constant cannot overflow.
+
+**Provenance.** No Nimbus post-mortem, fix commit or patched redeploy was found; the DeFiHackLabs
+entry ([Nimbus_exp.sol](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-09/Nimbus_exp.sol))
+names the cause as the `10000` vs `1000` mismatch. The patch is our derived fix and is item 1 of
+the Remediation section above: it keeps the 0.15% fee the balance side encodes and makes the
+reserve side consistent with it. Note that the pair also deducts a referral cut of
+`amountIn * 3 / 1994` (~0.15%) from the balance before the check, so a swap must be quoted with a
+total input fee just over 0.30%; the functionality test quotes 0.31%.
+
+**Verified with Foundry.** The patched source ([patch/src/NimbusPair.sol](patch/src/NimbusPair.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.0, 999,999 runs) and etched
+over the live pair at the fork block ([patch/runtime/](patch/runtime/0xc0a6b8c534fad86df8fa1abb17084a70f86eddc1.hex)).
+[test/Nimbus_patch.sol](test/Nimbus_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-09-Nimbus_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsUsdt` (control, original code) | PASS: pair USDT 82.604959 → 8.991637, attacker keeps 73.601019 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Nimbus: K`; pair keeps 82.604959 USDT, reserves unchanged, attacker 0 USDT |
+| `test_patched_honestSwapStillWorks` (functionality) | PASS: a 10 USDT → NBU swap quoted at a 0.31% fee pays out 30.249389537413018800 NBU and does not lower `reserve0·reserve1`; a fee-free quote reverts with `Nimbus: K` |
+| `test_patched_flashSwapRepaidWithFeeStillWorks` (functionality) | PASS: a flash swap of half the pool's USDT repaid at 100.4% (0.165209 USDT fee) succeeds and the constant product does not drop |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `swap()`. "Go to the fix" jumps to the corrected `require`, where the
+flash swap now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

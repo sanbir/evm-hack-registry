@@ -1,0 +1,23 @@
+--- a/test/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan.sol
++++ b/test/35001-a-malicious-staker-can-force-validator-withdrawals-by-instan.sol
+@@ -100,13 +100,19 @@
+     }
+ 
+     function requestUnstake(uint256 amount) external nonReentrant {
++        require(block.number > depositBlock[msg.sender], "unstake locked"); // FIX: no unstake in the deposit block
+         unstakeQueueAmount += amount;
+         uint256 expectedWithdrawableBalance =
+             getWithdrawableBalance() + requestedExits * VALIDATOR_CAPACITY + delayedEffectiveBalance;
+         if (unstakeQueueAmount > expectedWithdrawableBalance) {
+             uint256 requiredAmount = unstakeQueueAmount - expectedWithdrawableBalance;
+             uint256 requiredExits = this.exitsForShortfall(requiredAmount);
+-            exitValidators(requiredExits);
++            // FIX: take the shortfall from ready (not yet active) validators before exiting an active one
++            uint256 readyReleases = readyValidatorStake / VALIDATOR_CAPACITY;
++            if (readyReleases > requiredExits) readyReleases = requiredExits;
++            readyValidatorStake -= readyReleases * VALIDATOR_CAPACITY;
++            unassignedBalance += readyReleases * VALIDATOR_CAPACITY;
++            if (requiredExits > readyReleases) exitValidators(requiredExits - readyReleases);
+         }
+     }
+ 

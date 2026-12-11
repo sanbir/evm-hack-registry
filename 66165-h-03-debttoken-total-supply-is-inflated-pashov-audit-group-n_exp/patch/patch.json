@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track borrowed principal separately and scale only that in totalSupply",
+  "summary": "`mint` adds the new scaled principal (`amountScaled`) to a separate `scaledPrincipalSupply`, and `totalSupply` multiplies only that by the usage index. The interest `mint` credits to the borrower's own balance no longer enters the supply view, so it is not scaled a second time: the view reads the true 250, not 450.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.md",
+    "note": "Pashov H-03 recommends tracking the amount of DebtToken minted by borrowed amounts separately and normalizing that amount by the usage index in totalSupply. No protocol fix could be checked: the original report (pashov/audits team/md/RegnumAurum-security-review_2025-05-06.md) is no longer in the pashov/audits repository and the Regnum Aurum contracts repository is private. The patch implements the recommendation in place: one new state variable declared last (appended slot), one added line in mint, one changed line in totalSupply. The per-user balance, the interface and the existing slots are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply",
+    "maxProfitWei": "0",
+    "label": "Reverts with supply: the view supply is the true 250, not 450, so Bob's 40 borrow fits under the 300 cap"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 66,
+    "occurrence": 19,
+    "title": "Fix: totalSupply scales only the borrowed principal",
+    "text": "exploit reads debt.totalSupply() after the second borrow. totalSupply now multiplies scaledPrincipalSupply by the usage index: 100 from the first borrow plus 25 from the second, 125, times the doubled index is 250, the true debt. The 100 of interest credited to Alice's own balance is not in it, so it is not scaled a second time. The vulnerable token returned 450 here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: Alice borrows 100 at index 1",
+      "text": "run() starts exactly as before. The patched mint adds 100 of scaled principal to scaledPrincipalSupply as well as to Alice's balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The usage index doubles",
+      "text": "True debt on the 100 principal becomes 200. Both the vulnerable and the patched supply view read 200 at this point."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Alice borrows 50 more",
+      "text": "The pool checks the cap against totalSupply (200 + 50 is under 300) and mints."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 81,
+      "occurrence": 4,
+      "title": "Only the new principal joins the supply",
+      "text": "mint still credits Alice 25 of new scaled principal plus the 100 of interest (scaledBalance and scaledSupply grow by 125, as before). scaledPrincipalSupply grows by only the 25, to 125."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 66,
+      "occurrence": 19,
+      "title": "Fix: the view supply reads 250",
+      "text": "125 rayMul the doubled index is 250, the true debt. The vulnerable token read 450 here."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "occurrence": 3,
+      "title": "Bob's 40 borrow is accepted",
+      "text": "250 plus 40 is 290, under the 300 cap, so the pool lends it. On the vulnerable token 450 plus 40 was rejected."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The run's check for 450 reverts",
+      "text": "The run requires the inflated 450. It got 250, so require(inflated == 450e18) reverts with supply and the whole run is rolled back."
+    }
+  ]
+}

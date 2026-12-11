@@ -77,6 +77,63 @@ The staker receives 200 ether. Half of that was the other gauge's allocation. Af
 
 Do not copy `getRewardRate` from the distributor over the rate stored when this gauge was notified. Pay `notifiedRate`.
 
+## Fix
+
+**Pay the gauge's own notified rate instead of the distributor's getRewardRate.**
+`_calculatePendingRewards` no longer calls `getRewardRate` on the shared distributor and sets
+`currentRate` from `notifiedRate`. Nothing else changes: the state variables (`rd`, `controller`
+included) keep their layout and the external interface is the same.
+
+```diff
+     function _calculatePendingRewards(address token, address user) internal returns (uint256) {
+-        if (rd.distributor != address(0) && rd.distributor != controller) {
+-            try IGaugeRewardsDistributor(rd.distributor).getRewardRate(token) returns (uint256 rate) {
+-                if (rate > 0) {
+-                    currentRate = rate; // @> VULN: distributor-wide rate replaces this gauge's notified rate
+-                    // FIX: keep the rate stored when this gauge was notified
+-                }
+-            } catch {}
+-        }
++        // FIX: no getRewardRate lookup. The distributor's rate covers every gauge it funds.
++        currentRate = notifiedRate; // FIX: pay the rate notified to this gauge
+         uint256 elapsed = block.timestamp - lastUpdate;
+         uint256 pending;
+         if (totalSupply > 0 && elapsed > 0) {
+```
+
+**Why it stops the exploit.** The overpayment came from one step: the distributor's 200 ether
+per second, which covers every gauge it funds, replaced this gauge's 100 ether per second before
+the pending-reward multiplication. With the fix the distributor's rate never reaches the payout,
+so one second at full supply pays 100 ether. The run's `require(claimed == 200 ether)` fails with
+`claimed` and everything rolls back: the staker holds 0 RWD and the gauge keeps its 200 ether pot.
+Outside the reverting run the same claim pays 100 ether and leaves the other gauge's 100 ether in
+the pot.
+
+**Provenance.** Pashov's recommendation for H-14 is to calculate the reward rate from the actual
+notified reward amount; the patch does that in this model. No protocol fix could be checked: the
+May 2025 Regnum Aurum report is no longer in `pashov/audits` (the Pashov link under Sources now
+returns 404; only the later Regnum Aurum reviews are listed), and the
+`RegnumAurumAcquisitionCorp/contracts` repository is private.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol](patch/src/test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol);
+[test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol](test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_distributor_rate` (control, original code) | PASS: claim pays 200 ether, gauge pot 0, `currentRate` 200 ether |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `claimed`; pot keeps 200 ether; the same claim then pays 100 ether and leaves 100 ether |
+| `test_patched_claimPaysNotifiedRateProRata` (functionality) | PASS: 3:1 stakers paid 375 and 50 ether at 100 ether per second, pot debited exactly, `claim` equals `claimFixed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gauge. "Go to the fix" stops on the line that sets `currentRate` to
+the notified rate.
+
 ## How to reproduce
 
 ```bash

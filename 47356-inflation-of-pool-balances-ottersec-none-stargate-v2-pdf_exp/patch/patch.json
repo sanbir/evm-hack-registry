@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price LP shares against an internal pool balance, not the token's balanceOf",
+  "summary": "`_getPoolBalance()` now returns the internal `accounted` balance that `deposit` raises, and `redeem` subtracts each payout from it, the way Stargate V2 keeps `poolBalanceSD`. Tokens sent straight to the pool no longer change the pool balance, so a redeem pays only the deposited value.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stargate-protocol/stargate-v2/blob/main/packages/stg-evm-v2/src/StargatePool.sol",
+    "note": "OtterSec recommends an internal record of the pool balance distinct from balanceOf and reports the bug fixed in commit 13edc95 (that commit is not in the public repository history). The published StargatePool keeps uint64 poolBalanceSD: _postInflow adds deposits, _postOutflow subtracts redeems, poolBalance() returns it, and balanceOf is read only to cap recoverToken. The patch applies the same model to the PoC's pool using its existing, so far write-only, accounted variable: the view returns it and redeem now decrements it. No storage, interface or other change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47356-inflation-of-pool-balances-ottersec-none-stargate-v2-pdf.sol",
+      "patched": "patch/src/test/47356-inflation-of-pool-balances-ottersec-none-stargate-v2-pdf.sol"
+    }
+  ],
+  "test": "test/47356-inflation-of-pool-balances-ottersec-none-stargate-v2-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "balance not inflated",
+    "label": "Reverts with balance not inflated: the pool balance stays 1000 after the 1000 gift, so no redeem pays the extra 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: the pool balance is the internal record",
+    "text": "_getPoolBalance returns accounted, which only deposit and redeem change. The 1000 deposit set it to 1000; the 1000 sent straight to the pool did not touch it. So poolBalance() returns 1000 although balanceOf(pool) is 2000, and a redeem of 1000 LP would pay 1000 * 1000 / 1000 = 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Same attack: deposit 1000 and mint 1000 LP",
+      "text": "run() starts as before. The deposit pulls 1000 into the pool and mints 1000 shares one for one."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The deposit is recorded in accounted (unchanged)",
+      "text": "deposit raises the internal pool balance by the 1000 it pulled. In the patched pool this is the balance LP shares are priced against."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Send another 1000 straight to the pool",
+      "text": "DirectSender transfers 1000 to the pool address. balanceOf(pool) becomes 2000; no shares are minted and accounted stays 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 170,
+      "title": "Read the pool balance after the gift",
+      "text": "poolBalance calls _getPoolBalance, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: the gift is not part of the pool balance",
+      "text": "_getPoolBalance returns accounted, 1000, instead of the raw token balance of 2000."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "The inflated balance never appears",
+      "text": "The run requires the pool balance to be 2000. It is 1000, so require reverts with balance not inflated and the whole run is rolled back: no redeem pays the gifted 1000."
+    }
+  ]
+}

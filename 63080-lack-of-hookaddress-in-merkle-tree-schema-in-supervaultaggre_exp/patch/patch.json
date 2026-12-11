@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hash the hook address into the merkle leaf",
+  "summary": "`execute()` now builds the leaf from `abi.encode(hook, args)` instead of the arguments alone, the leaf schema Superform shipped in v2-periphery PR #10. A proof can only authorize the hook it was built for, so hook B can no longer reuse a root that never named it and the 100 ASSET stays put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superform-xyz/v2-periphery/pull/10",
+    "note": "Spearbit (MiloTruck) recommended `_createLeaf(address hookAddress, bytes hookArgs)` returning keccak256(bytes.concat(keccak256(abi.encode(hookAddress, hookArgs)))); Superform shipped exactly that in v2-periphery PR #10 ('introduce hook address in merkle tree'), passing the hook address from `_validateSingleHook`. The PoC's public helper `leafFor(bytes)` is kept (the Exploit calls it), and the hook is folded into its preimage at the call site in `execute()`: `leafFor(abi.encode(hook, abi.encode(amount)))` is byte-for-byte Superform's fixed leaf. No storage or interface change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol",
+      "patched": "patch/src/test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre.sol"
+    }
+  ],
+  "test": "test/63080-lack-of-hookaddress-in-merkle-tree-schema-in-supervaultaggre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "proof",
+    "label": "Reverts with proof: hook B's leaf no longer matches the root, the attacker gets 0 ASSET and the aggregator pays nothing"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 49,
+    "occurrence": 4,
+    "title": "Fix: the leaf now includes the hook address",
+    "text": "execute() hashes abi.encode(hook, args) instead of the args alone, as Superform's fixed _createLeaf(hookAddress, hookArgs) does. Called with hook B, the leaf is keccak256 over hook B plus 100 ASSET, which is not the root the attacker stored, so the empty proof fails the root check below."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same attack: fund the aggregator with 100 ASSET",
+      "text": "run() starts exactly as before. N is 100 ASSET, the amount the authorized arguments describe."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Build the leaf from the amount alone",
+      "text": "The caller asks for the leaf of abi.encode(100 ASSET). No hook address goes into this hash."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "That leaf becomes the merkle root",
+      "text": "A one-leaf tree: the proof is empty and the leaf execute() computes must equal this root."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Submit hook B with the empty proof",
+      "text": "execute is called with hook B and the same 100 ASSET arguments, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "occurrence": 4,
+      "title": "Fix: the leaf now includes the hook address",
+      "text": "execute() hashes abi.encode(hook B, args). That is a different leaf from the args-only root, and it would differ from a leaf built for hook A too."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "The proof check fails",
+      "text": "computed is hook B's leaf, not the root, so require(computed == root, \"proof\") reverts. moved stays 0, nothing is transferred, and the whole run rolls back: the attacker ends with 0 ASSET."
+    }
+  ]
+}

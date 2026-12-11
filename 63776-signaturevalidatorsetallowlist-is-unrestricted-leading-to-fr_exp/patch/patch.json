@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the allowlist setter internal and expose it only through a restricted wrapper",
+  "summary": "SignatureValidator's setter becomes the internal `_setAllowlist`, and TokenBank's external `setAllowlist` is a `restricted` wrapper around it, as Remora fixed it. Only the Remora admin can choose which allowlist vouches for `buyTokenOCP` signers, so the attacker's call reverts with `AccessManagedUnauthorized` and its self-signed coupon is never accepted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr.md",
+    "note": "Cyfrin recommended making SignatureValidator.setAllowlist internal (_setAllowlist) and having TokenBank expose an external setAllowlist with the `restricted` (OpenZeppelin AccessManaged) modifier. Remora fixed it in commit cc447da (https://github.com/remora-projects/remora-dynamic-tokens/commit/cc447da9fca1a997ffbb34f4d099be8f7dce7133) and Cyfrin verified that setAllowlist is now restricted. The repository is not public (GitHub returns 404), so the commit's code could not be read; the patch applies the recommended shape that the fix review confirms. In this PoC the Exploit deploys TokenBank itself and the reduced TokenBank has no AccessManager authority, so `restricted` is reduced to a check against a constant REMORA_ADMIN (standing for the account the AccessManager authorizes) that reverts with AccessManaged's AccessManagedUnauthorized(caller). A deployer-set owner would be the attacker in this model. No storage variable is added (a constant takes no slot); the constructor and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr.sol",
+      "patched": "patch/src/test/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr.sol"
+    }
+  ],
+  "test": "test/63776-signaturevalidatorsetallowlist-is-unrestricted-leading-to-fr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AccessManagedUnauthorized",
+    "label": "Reverts with AccessManagedUnauthorized: the allowlist is not replaced, the investor gets 0 tokens and the bank keeps its 10_000 CTR"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 80,
+    "title": "Fix: only the Remora admin may set the allowlist",
+    "text": "setAllowlist now runs the `restricted` check first. The caller is the attacker's Exploit contract, not the admin the AccessManager authorizes, so the call reverts with AccessManagedUnauthorized(Exploit) before `_setAllowlist` runs. The bank keeps no allowlist, so the self-signed buyTokenOCP coupon could not pass the isSigner check either."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Same attack: the attacker calls setAllowlist",
+      "text": "run() starts exactly as before: it asks TokenBank to use MaliciousAllowlist, which trusts the attacker's signer key."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 89,
+      "title": "The external setter is now a restricted wrapper",
+      "text": "TokenBank's setAllowlist only forwards to the internal `_setAllowlist`, and only after the `restricted` modifier has checked the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Fix: the caller is not the Remora admin",
+      "text": "msg.sender is the Exploit contract, so `restricted` reverts with AccessManagedUnauthorized. The allowlist stays unset, the self-signed buyTokenOCP is never sent, and all 10_000 CTR stay in the bank."
+    }
+  ]
+}

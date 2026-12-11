@@ -1,0 +1,44 @@
+--- a/contracts/Sodium.sol
++++ b/contracts/Sodium.sol
+@@ -161,7 +161,8 @@
+             assembly {
+                 sessionKey := mload(add(addressBytes, 20))
+             }
+-            return sessionKey == signer ? 0 : 1;
++            (Recover memory recover, bytes memory authProof) = abi.decode(userOp.callData[4:], (Recover, bytes));
++            return sessionKey == signer && _isRecoverProofValid(recover, authProof) ? 0 : 1;
+         }
+ 
+         if (methodId == this.executeWithSodiumAuthSession.selector) {
+@@ -178,7 +179,8 @@
+                 // Allow session access if safe
+                 isSafe = validator.validateUserOp(userOp) < 2;
+             }
+-            return sessionKey == signer && isSafe ? 0 : 1;
++            (AddSession memory addSession, bytes memory authProof) = abi.decode(userOp.callData[4:], (AddSession, bytes));
++            return sessionKey == signer && isSafe && _isAddSessionProofValid(addSession, authProof) ? 0 : 1;
+         }
+ 
+         if (methodId == this.executeWithModule.selector) {
+--- a/contracts/base/SecurityManager.sol
++++ b/contracts/base/SecurityManager.sol
+@@ -130,6 +130,19 @@
+         _writeRecoverNonce(_recover.recoverNonce + 1);
+     }
+ 
++    // The checks of validateAddSessionProof / validateRecoverProof as a bool, for the 4337 validation phase.
++    function _isAddSessionProofValid(AddSession memory _addSession, bytes memory _authProof) internal view returns (bool) {
++        if (_addSession.sessionExpires <= block.timestamp) return false;
++        bytes32 messageHash = _hashTypedData(keccak256(abi.encode(_ADD_SESSION_TYPEHASH, _addSession)));
++        return _readSodiumNetworkAuth().verifyProof(messageHash, _authProof);
++    }
++
++    function _isRecoverProofValid(Recover memory _recover, bytes memory _authProof) internal view returns (bool) {
++        if (_recover.recoverNonce < _readRecoverNonce()) return false;
++        bytes32 messageHash = _hashTypedData(keccak256(abi.encode(_RECOVER_TYPEHASH, _recover)));
++        return _readSodiumNetworkAuth().verifyProof(messageHash, _authProof);
++    }
++
+     /// ***** auth *****
+     function _writeSodiumNetworkAuth(address _auth) private {
+         bytes32 slot = NETWORK_AUTH_KEY;

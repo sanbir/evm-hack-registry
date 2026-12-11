@@ -1,0 +1,10 @@
+--- a/DVM.sol
++++ b/DVM.sol
+@@ -1422,6 +1422,7 @@
+         uint256 k,
+         bool isOpenTWAP
+     ) external {
++        require(address(_BASE_TOKEN_) == address(0), "DVM_INITIALIZED");
+         require(baseTokenAddress != quoteTokenAddress, "BASE_QUOTE_CAN_NOT_BE_SAME");
+         _BASE_TOKEN_ = IERC20(baseTokenAddress);
+         _QUOTE_TOKEN_ = IERC20(quoteTokenAddress);

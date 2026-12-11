@@ -1,0 +1,15 @@
+--- a/test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol
++++ b/test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol
+@@ -72,9 +72,9 @@
+                 refund = msg.value - input.tip;
+             }
+             // Paying ERC20 tokens
+-            // @> VULN: transferFrom sender is msg.sender (TaikoL1), not the proposer
+-            IERC20(assignment.feeToken).transferFrom(msg.sender, blk.assignedProver, proverFee);
+-            // FIX: IERC20(assignment.feeToken).transferFrom(proposer, blk.assignedProver, proverFee);
++            // FIX: the fee is pulled from the block proposer, who holds it and approved the hook.
++            IERC20(assignment.feeToken).transferFrom(proposer, blk.assignedProver, proverFee);
++            // TaikoL1 (msg.sender) holds no FEE and gave no approval, so it is not the source.
+         }
+     }
+ }

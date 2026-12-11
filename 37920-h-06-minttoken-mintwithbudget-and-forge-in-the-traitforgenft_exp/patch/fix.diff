@@ -1,0 +1,20 @@
+--- a/test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol
++++ b/test/37920-h-06-minttoken-mintwithbudget-and-forge-in-the-traitforgenft.sol
+@@ -20,7 +20,7 @@
+     bool public fixedInitialized;
+ 
+     modifier onlyOwner() {
+-        require(msg.sender == owner, "onlyOwner"); // @> VULN: initializeAlphaIndices is onlyOwner, so TraitForgeNft cannot call it
++        require(msg.sender == owner, "onlyOwner"); // FIX: initializeAlphaIndices no longer uses this modifier
+         _;
+     }
+ 
+@@ -42,7 +42,7 @@
+         allowedCaller = caller;
+     }
+ 
+-    function initializeAlphaIndices() public whenNotPaused onlyOwner {
++    function initializeAlphaIndices() public whenNotPaused onlyAllowedCaller { // FIX: the NFT contract (allowedCaller) may call it
+         initialized = true;
+     }
+ 

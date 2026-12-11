@@ -89,6 +89,55 @@ The bid taker receives **0.001** USDC more than they deposited. That premium is 
 
 Revert in `closeBidTaker` when `offerInfo.abortOfferStatus` is `Aborted`, which is the diff in the finding.
 
+## Fix
+
+**Refuse to close a bid against an aborted offer.** `closeBidTaker()` now reverts with
+`Pre offer aborted` when the offer's `abortOfferStatus` is `Aborted`, before the `Settled` check.
+The check replaces the comment line, so no other line moves; storage layout and the external
+interface are unchanged.
+
+```diff
+         uint256 userRemainingPoints = PreMarkets(address(pre)).USED();
+         PreMarkets.OfferStatus status = pre.offerStatus();
+-        // @> VULN: aborted offers are Settled, and abortOfferStatus is never checked
++        if (pre.abortOfferStatus() == PreMarkets.AbortOfferStatus.Aborted) revert("Pre offer aborted"); // FIX
+         if (status != PreMarkets.OfferStatus.Settled) {
+             revert("InvalidOfferStatus");
+         }
+```
+
+**Why it stops the exploit.** The attack needs `closeBidTaker` to treat the aborted ask as a real
+settlement and pay the 0.006 collateral fee on a 0.005 deposit. After `abortAskOffer` the offer is
+`Aborted`, so the close reverts with `Pre offer aborted` before the fee is computed. The revert
+unwinds `run()`: the taker is credited nothing, nothing is withdrawn, and the pool keeps all
+1.017 USDC. An offer settled without an abort still closes and pays the fee as before.
+
+**Provenance.** This is the finding's recommendation: revert in `DeliveryPlace::closeBidTaker`
+when `offerInfo.abortOfferStatus` is `Aborted` ([AuditVault finding 38089](https://github.com/Auditware/AuditVault/blob/main/findings/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.md)).
+No Tadle fix commit or patched redeploy was found; the `Cyfrin/2024-08-tadle` contest repository
+has no commits after the contest. In Tadle the taker of an aborted offer recovers the deposit
+through `abortBidTaker`, which the synthetic does not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol](patch/src/test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f.sol);
+[test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f_patch.sol](test/38089-missing-abort-status-check-allows-bid-taker-to-steal-users-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_aborted_offer_pays_the_collateral_premium` (control, original code) | PASS: taker credited 0.006 on a 0.005 deposit; pool residual 1.004 instead of 1.005 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Pre offer aborted`; taker gets 0, pool keeps 1.017 |
+| `test_patched_settledOfferStillCloses` (functionality) | PASS: a settled, non-aborted offer closes; taker paid the 0.006 fee once, the other user withdraws 1 in full |
+| `test_patched_unsettledOfferStillRejected` (functionality) | PASS: an offer that is neither settled nor aborted still reverts with `InvalidOfferStatus` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the abort check in `closeBidTaker`,
+where the call now reverts.
+
 ## How to reproduce
 
 ```bash

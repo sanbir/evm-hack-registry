@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Roll each node's subtree borrow up from its own borrow and its children's subtree borrows",
+  "summary": "`addTakerBorrow` now books a taker borrow only on the node's own `ownBorrowedX/Y`, then recomputes `subtreeBorrowedX/Y` bottom-up (leaf = own borrow, parent = own + child's subtree), the way `subtreeTLiq` is already maintained. A fee charge at the parent then bills the child's 20561e18 borrow too, so the base is 20979e18 instead of 418e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/69d545a5bc9c0cdae25e4299b3b765b7195abaa2",
+    "note": "The Sherlock finding (issue 426) recommends tracking a node's own borrow and updating subtreeBorrowX/Y from it and the children's subtreeBorrow, like subtreeMLiq/subtreeTLiq. Ammplify did exactly that in commit 69d545a (\"Switching to tracking borrows exactly\"): LiqNode gains borrowedX/Y, the taker modify step writes borrowedX/Y instead of subtreeBorrowedX/Y, and the walker's up step sets subtreeBorrowedX = l.subtreeBorrowedX + r.subtreeBorrowedX + borrowedX (leaf: = borrowedX). The same commit also reworks how fees are split among takers; only the roll-up is adopted here. The PoC's tree already has ownBorrowedX/Y (the model's borrowedX/Y) and one child under the parent, so the roll-up is own + child's subtree. The Sherlock judging thread was not reachable (404), so the commit is matched to the finding by its content. No storage or interface change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63176-h-10-takers-can-pay-significantly-less-fees-with-makers-losi.sol",
+      "patched": "patch/src/test/63176-h-10-takers-can-pay-significantly-less-fees-with-makers-losi.sol"
+    }
+  ],
+  "test": "test/63176-h-10-takers-can-pay-significantly-less-fees-with-makers-losi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy charges only parent own",
+    "label": "Reverts with buggy charges only parent own: the parent charge is 20979e18 (own 418 + child 20561), nothing is underpaid"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 46,
+    "occurrence": 3,
+    "title": "Fix: the child's borrow is rolled up into the parent",
+    "text": "After the child's 20561e18 borrow is booked on child.ownBorrowedX, addTakerBorrow recomputes the subtree sums bottom-up: child.subtreeBorrowedX = 20561e18, then parent.subtreeBorrowedX = parent.ownBorrowedX + child.subtreeBorrowedX = 418e18 + 20561e18 = 20979e18. The parent's subtree borrow is now a true subtree sum."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same run: small borrow on the wide parent",
+      "text": "run() starts as before and books a 418e18 borrow on the parent node."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "title": "Parent subtree = own borrow (no child yet)",
+      "text": "The borrow goes to parent.ownBorrowedX; the roll-up sets parent.subtreeBorrowedX = 418e18 + child's 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Large borrow on the child",
+      "text": "The run books 20561e18 on the narrower child node, as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "occurrence": 3,
+      "title": "Fix: the child's borrow reaches the parent",
+      "text": "The roll-up now runs after every borrow: parent.subtreeBorrowedX = 418e18 + 20561e18 = 20979e18. In the vulnerable code the parent stayed at 418e18."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 57,
+      "title": "Charging at the parent bills the whole subtree",
+      "text": "chargeFeesOnParent adds parent.subtreeBorrowedX to the fee base: 20979e18. At a 100% rate the takers pay 20979e18, the same as correctChargeOnParent."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The short charge never appears",
+      "text": "The run requires the parent charge to be the short 418e18. It got 20979e18, so require reverts with buggy charges only parent own and the whole run is rolled back: no fees are underpaid."
+    }
+  ]
+}

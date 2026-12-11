@@ -67,6 +67,89 @@ The EVM Playground pins each step to the exact executed source line in `IPSeedTr
 7. **L250** — High-trust trustee that never signs: Setup: PROTOCOL_TRUSTEE is the high-trust wallet the 2/2 gate is supposed to require, yet it signs and approves nothing throughout the attack.
 8. **L252** — Full project escrow at stake: Setup: COLLATERAL is the 100e18 of escrowed collateral and fees the attacker drains once the bypassed trust check lets the withdrawal through.
 
+## Fix
+
+**Require the beneficiary Safe proxy to run the canonical Safe singleton.** `checkIfBeneficiaryIsATrustedSafe()`
+now also asks the beneficiary proxy for its singleton with `masterCopy()` and requires it to equal
+`SAFE_SINGLETON_130`, the canonical Safe v1.3.0 singleton the contract is configured with. The new
+value is an immutable set in the constructor next to `SAFE_PROXY_130_CODEHASH`; storage layout and
+the external functions are otherwise unchanged. The `Exploit`, which plays the protocol deployer in
+this reproduction, passes the honest singleton to the constructor; its attack is unchanged.
+
+```diff
+-    bytes32 public immutable SAFE_PROXY_130_CODEHASH;
++    bytes32 public immutable SAFE_PROXY_130_CODEHASH; address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
+ 
+-    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_) {
++    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_, address safeSingleton130_) {
+         token = token_;
+         protocolTrustee = protocolTrustee_;
+-        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
++        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_; SAFE_SINGLETON_130 = safeSingleton130_; // FIX
+     }
+ ...
+         if (
+-            beneficiary.codehash != SAFE_PROXY_130_CODEHASH || ownerManager.getThreshold() != 2 // @> VULN: only compares the Safe PROXY codehash — never validates the singleton behind it — so a genuine proxy pointing at a malicious singleton passes
+-                || ownerManager.getOwners().length != 2 || !ownerManager.isOwner(protocolTrustee)
++            beneficiary.codehash != SAFE_PROXY_130_CODEHASH || ISafeProxy130(beneficiary).masterCopy() != SAFE_SINGLETON_130 // FIX: the verified proxy code itself (no delegatecall) reports its singleton; only the canonical one is trusted
++                || ownerManager.getThreshold() != 2 || ownerManager.getOwners().length != 2 || !ownerManager.isOwner(protocolTrustee)
+         ) {
+             revert BeneficiaryIsNotTrustful();
+         }
+ ...
+-        vuln = new IPSeedTrust(token, PROTOCOL_TRUSTEE, address(refProxy).codehash); // child nonce 4 (VULN)
++        vuln = new IPSeedTrust(token, PROTOCOL_TRUSTEE, address(refProxy).codehash, address(legitSingleton)); // child nonce 4 (VULN)
+ ...
++interface ISafeProxy130 {
++    function masterCopy() external view returns (address);
++}
+```
+
+**Why it stops the exploit.** The attack relies on the beneficiary being a genuine v1.3.0 proxy
+(so its codehash matches) wired to a malicious singleton that answers `getThreshold()`,
+`getOwners()` and `isOwner()` with the values the gate wants. The v1.3.0 proxy answers
+`masterCopy()` (`0xa619486e`) from its own code, reading storage slot 0, without delegatecalling the
+singleton, and the codehash comparison that runs first guarantees the beneficiary is running exactly
+that proxy code. So the singleton cannot lie about itself: the attacker's proxy reports
+`MaliciousSafeSingleton`, not `SAFE_SINGLETON_130`, and the check reverts with
+`BeneficiaryIsNotTrustful` before the faked owner data is ever read. `run()` reverts,
+`claimCollateral()` never pays out, the escrow keeps all 100e18 cCOL and the attacker receives 0.
+An honest 2/2 Safe over the canonical singleton still passes.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01 is to validate the singleton behind the
+proxy against the canonical Safe v1.3.0 singleton (and to warn users off-chain if it is not in an
+allowed list). The report lists a fixes-review commit (`57e66c9`) in
+`moleculeprotocol/desci-ecosystem`, but that repository is not public, so the code Catalyst shipped
+could not be checked; this patch follows the recommendation. One deviation: the recommendation's
+sample reads slot 0 with the Safe's `getStorageAt(0, 1)`, which the proxy delegatecalls to the
+singleton, so a malicious singleton could simply return the canonical address. The patch reads the
+singleton with `masterCopy()`, which the codehash-verified proxy code answers itself. The sample
+hardcodes the mainnet singleton address; this reproduction deploys its own honest singleton, so the
+address is a constructor argument, the same way the reproduction already passes
+`SAFE_PROXY_130_CODEHASH`. In a deployment that accepts both v1.3.0 singletons (`GnosisSafe` and
+`GnosisSafeL2`), both addresses would need to be allowed.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol](patch/src/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol);
+[test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_patch.sol](test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_patch.sol)
+runs the same `Exploit` against it. The control is the PoC's own test,
+[test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_exp.sol](test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_exp.sol).
+
+```bash
+cd 36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_maliciousSingletonBypassesTrust_drainsCollateral` (control, original code) | PASS: both proxies have codehash `0x821e…f5db`; 100e18 cCOL drained with 0 trustee approvals |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BeneficiaryIsNotTrustful`; the escrow keeps 100e18 cCOL, the attacker and its Safe get 0 |
+| `test_patched_honestSafeClaimsCollateral` (functionality) | PASS: an honest 2/2 Safe over the canonical singleton passes the check and `claimCollateral()` pays it 100e18 |
+| `test_patched_otherBeneficiariesStillRejected` (functionality) | PASS: a canonical Safe without the trustee, a non-proxy contract and an EOA are rejected; with no trustee configured the check is skipped as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `IPSeedTrust`. "Go to the fix" stops on the singleton comparison for
+the attacker's Safe, just before the revert.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

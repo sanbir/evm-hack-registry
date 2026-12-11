@@ -1,0 +1,13 @@
+--- a/test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol
++++ b/test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol
+@@ -184,8 +184,8 @@
+             if (taxFreeAllc >= s.share) {
+                 refundTaxAmount = s.taxAmount;
+             } else {
+-                // @> VULN: base is only left, so the 400 USDC tax-free allocation is omitted
+-                refundTaxAmount = (left * tax) / POINT_BASE;
++                // FIX: the refund base is the unused principal plus the tax-free allocation
++                refundTaxAmount = ((left + taxFreeAllc) * tax) / POINT_BASE;
+             }
+             usdc.safeTransferFrom(marketingWallet, msg.sender, refundTaxAmount);
+         }

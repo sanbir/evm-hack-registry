@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the LP fee only to escrowed LP, settled against a per-holder claim ledger",
+  "summary": "`swapAndSendLPFee()` no longer pays `amountLPFee * LP.balanceOf(caller) / totalSupply` to whoever holds LP at that moment. LP earns the fee only while it is escrowed in MICToken (`stakeLP` / `unstakeLP`), and each claim pays just what accrued since that holder's last claim (`accLPFeePerLP` and `lpFeeDebt`, MasterChef-style). The same LP tokens can no longer be moved to a fresh address and claimed again.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/MetaSec_xyz/status/1742484748239536173",
+    "note": "MetaSec's alert names the cause: an LP holder can claim the LP fee repeatedly. No code fix, fixed redeploy or project statement from MIC was found (searched the DeFiHackLabs entry, web search, the alert thread). The code fix is ours, following remediation items 1 and 2 of the write-up: a per-holder claim ledger, and eligibility from escrowed LP instead of a live, transferable LP balance. MICToken cannot see LP-token transfers, so no smaller change (a claimed flag, an epoch, a per-block limit) stops the same LP from being presented by fresh addresses. Storage is only appended (five variables after swapTokensAtAmount); no constructor, immutable or existing interface change. Fees that accrue while nothing is staked (including the 275.79 MIC already accrued at the fork block) are credited to no one, so the first staker cannot flash-stake the backlog."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb38c2d2d6a168d41aa8eb4cead47e01badbdcf57",
+      "chainId": 56,
+      "contractName": "MICToken",
+      "files": ["MICToken.sol"]
+    }
+  ],
+  "test": "test/MIC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": no LP fee is paid, the attacker holds 1,555.41 of the 1,700.17 BUSDT it owes, and amountLPFee keeps its 275.79 MIC"
+  },
+  "fix": {
+    "contract": "0xb38c2d2d6a168d41aa8eb4cead47e01badbdcf57",
+    "file": "MICToken.sol",
+    "line": 1378,
+    "occurrence": 2,
+    "title": "Fix: the payout is sized by escrowed LP, not by the LP the caller holds",
+    "text": "swapAndSendLPFee(msg.sender) now reads `lpStaked[_addr]`, the LP the caller has escrowed in the token, instead of `LP.balanceOf(_addr)`. The attacker's 10.01 LP sit in its own wallet, so `balance` is 0 and nothing is paid. Escrowed LP cannot be passed to a fresh address while it keeps earning, and `lpFeeDebt` means a staker who claims twice gets only what accrued in between."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: flash-loan 1,700 BUSDT",
+      "text": "The attack starts exactly as in the vulnerable run: a PancakeV3 flash loan of 1,700 BUSDT, to be repaid with a 0.17 BUSDT fee at the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Buy MIC and BNB, add liquidity",
+      "text": "Half the BUSDT buys MIC, the other half BNB, and both go into the MIC/WBNB pair. The attacker holds about 10.01 LP, around 9.07% of the pool, in its own wallet. The patched token does not stop any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "First claim: swapManual()",
+      "text": "MIC.swapManual() still pays the six fee addresses and then calls swapAndSendLPFee(msg.sender), the call that paid the attacker 25.03 MIC (452.01 BUSDT) in the vulnerable run."
+    },
+    {
+      "contract": "0xb38c2d2d6a168d41aa8eb4cead47e01badbdcf57",
+      "file": "MICToken.sol",
+      "line": 1378,
+      "occurrence": 2,
+      "title": "Fix: only escrowed LP earns",
+      "text": "The payout is now sized by `lpStaked[_addr]`. The attacker never escrowed its LP, so the balance is 0 and swapAndSendLPFee pays nothing. amountLPFee stays at 275.79 MIC."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Recycling the LP earns nothing either",
+      "text": "The attacker still moves the same 10.01 LP through 10 fresh LPFeeClaimer contracts and calls claim() from each. Holding LP is no longer what counts, so every claim pays 0 and no swapAndSendLPFeeEvent is emitted."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The flash loan cannot be repaid",
+      "text": "After removing the liquidity and swapping back, the attacker has 1,555.41 BUSDT: the buy taxes and swap fees it paid were supposed to be covered by the stolen LP fees. Repaying 1,700.17 BUSDT reverts with \"BEP20: transfer amount exceeds balance\" and the whole transaction is undone."
+    }
+  ]
+}

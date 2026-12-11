@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Have the taker pay the vault and check the vault's own balance",
+  "summary": "swap() no longer compares the maker's `takerToken` balance before and after the callback. The callback must pay the vault, swap() checks that the vault itself holds this order's amount and forwards it to the maker, as Barter shipped. A payment made for another order (or straight to the maker) can no longer count as this order's payment, so the re-entrant double fill reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Barter%20DAO/Superposition/README.md#1-double-order-attack-via-callback-mechanism",
+    "note": "MixBytes marks the finding \"Fixed in\" superposition-contract commit 700d532 (the repository is now deleted). That commit is deployed and verified on Ethereum as SuperpositionVault 0x8c649e9378fb6707b014714314d4e15ac297a6bf: after the callback it reads takerToken.balanceOf(address(this)), reverts ReceivedLessThanMinReturn if it is below actualTakerAmount, then safeTransfers the balance to the maker; the final version (0x69355223a0ce30aee41d353387c3082e5aafc4da) keeps this. MixBytes had recommended pulling both legs with safeTransferFrom at the end plus nonReentrant; Barter shipped the vault-balance check instead and added no reentrancy guard. The patch applies only that change to this reduction. Deviation: the shipped code forwards balance - 1 (keeping 1 wei in the vault as a gas optimization); the patch forwards the whole balance, which does not affect the fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63500-double-order-attack-via-callback-mechanism-mixbytes-none-bar.sol",
+      "patched": "patch/src/test/63500-double-order-attack-via-callback-mechanism-mixbytes-none-bar.sol"
+    }
+  ],
+  "test": "test/63500-double-order-attack-via-callback-mechanism-mixbytes-none-bar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReceivedLessThanMinReturn",
+    "maxProfitWei": "0",
+    "label": "Reverts with ReceivedLessThanMinReturn(0, 100e18): the attacker gets no STOLEN-MAKER, the maker keeps both orders' tokens"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 136,
+    "title": "Fix: order #2 is checked against the vault's own balance and reverts",
+    "text": "The inner swap() for order #2 now asks whether the vault holds 100 TAKER. The taker paid its 100 TAKER straight to the maker, so the vault holds 0 and swap() reverts ReceivedLessThanMinReturn(0, 100e18). The revert unwinds both swaps: neither order's maker token leaves the maker. Paying the vault instead would not help either: order #2's swap() would forward those 100 TAKER to the maker before returning, and order #1 would then find the vault empty."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 303,
+      "title": "Same attack: the taker fills order #1",
+      "text": "run() starts exactly as before: two open orders from the same maker, both paid in the same TAKER token, and a taker funded for only one of them."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 119,
+      "title": "Order #1's maker token goes out first (unchanged)",
+      "text": "swap() still sends the maker's 100 STOLEN-MAKER to the taker before the callback. The fix changes how the payment is checked, not this step."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 119,
+      "occurrence": 2,
+      "title": "The callback re-enters swap() for order #2",
+      "text": "Inside order #1's callback the taker fills order #2: the vault sends the maker's 100 MAKER2 to it, as in the vulnerable run. The taker then pays order #2's 100 TAKER straight to the maker."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 133,
+      "title": "swap() reads the vault's own TAKER balance",
+      "text": "The patched check reads takerToken.balanceOf(address(this)), not the maker's balance. Nothing was paid to the vault, so it is 0."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 136,
+      "title": "Fix: 0 < 100 TAKER, order #2 reverts",
+      "text": "ReceivedLessThanMinReturn(0, 100e18). The revert unwinds order #2, order #1's callback and order #1 itself: the attacker ends with 0 STOLEN-MAKER and the maker keeps both orders' tokens."
+    }
+  ]
+}

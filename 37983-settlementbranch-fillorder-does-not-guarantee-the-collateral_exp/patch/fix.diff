@@ -1,0 +1,15 @@
+--- a/test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol
++++ b/test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol
+@@ -50,9 +50,9 @@
+     function fillOrder(uint256 accountId, uint256 settlementFeeUsd, uint256 orderFeeUsd) external {
+         uint256 totalFee = settlementFeeUsd + orderFeeUsd;
+         uint256 balance = marginBalance[accountId];
+-        require(balance >= totalFee, "insufficient margin for opening fees");
+-        marginBalance[accountId] = balance - totalFee; // @> VULN: no check that this remainder covers LIQUIDATION_FEE_USD
+-        // FIX: require(marginBalance[accountId] >= LIQUIDATION_FEE_USD, "insufficient margin to cover future liquidation fee");
++        require(balance >= totalFee + LIQUIDATION_FEE_USD, "insufficient margin for opening and liquidation fees");
++        marginBalance[accountId] = balance - totalFee; // remainder now always covers LIQUIDATION_FEE_USD
++        // FIX: as in Zaros's fixed _fillOrder, the margin check above also reserves the fixed liquidation fee.
+     }
+ }
+ 

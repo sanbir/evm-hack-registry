@@ -70,6 +70,70 @@ flowchart TD
 
 The second depositor loses the full 100 assets. Their share balance is 0, so they cannot redeem. The attacker is repaid the donation and keeps the 100 as profit. A larger donation raises the minimum deposit that still mints one share, so later users either mint 0 and lose everything, or lose the rounding remainder.
 
+## Fix
+
+**Lock 1,000 dead shares at address(0) on the first deposit.** On an empty vault, `deposit()`
+now takes `MINIMUM_SHARES = 10**3` shares out of the first deposit and mints them to `address(0)`,
+and the first deposit must be larger than that. The price formula in `_updateNav`, `withdraw()`,
+the storage layout and the external interface are unchanged; the only addition is a constant.
+
+```diff
+     mapping(address => uint256) public balanceOf;
++    uint256 public constant MINIMUM_SHARES = 10 ** 3; // FIX: dead shares locked by the first deposit
+```
+
+```diff
+     function deposit(uint256 _amount, address _receiver) public returns (uint256 shares) {
+         asset.transferFrom(msg.sender, balanceContract, _amount);
+         if (_totalSupply == 0) {
+-            shares = _amount;
++            require(_amount > MINIMUM_SHARES, "first deposit too small"); // FIX
++            shares = _amount - MINIMUM_SHARES;
++            _totalSupply = MINIMUM_SHARES; // FIX: 10**3 shares minted to address(0), never redeemable
++            balanceOf[address(0)] = MINIMUM_SHARES;
+             pricePerShare = 10 ** decimals();
+         } else {
+             _updateNav();
+```
+
+**Why it stops the exploit.** The attack needs the whole supply to shrink to 1 share before the
+donation, so that `nav / totalSupply()` prices that share at about 1,000 USD. With the fix the
+1,000 dead shares can never be redeemed, so the supply never drops below 1,001 and a donation is
+spread over all of them. The PoC's 2-wei first deposit cannot even cover the dead shares: `run()`
+reverts with `first deposit too small`, no shares are minted, and the second depositor keeps its
+100 USD. Run with a first deposit that does pass the check (1,001 wei, 1 attacker share), the same
+1,000 USD donation gives the victim 90 shares instead of 0, and the attacker ends about 999 USD
+down, because the dead shares own most of the donation.
+
+**Provenance.** Shieldify recommended minting 10\*\*3 shares to the zero address after deployment,
+and Harmonix marked C-01 Fixed (fix-review commit `9fd411c` in the
+[report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md)).
+The `harmonixfi/core-contracts` repository is not public, so the shipped code could not be
+checked. The patch implements the recommendation inside `deposit()`, in the style of Uniswap V2's
+`MINIMUM_LIQUIDITY`: the first deposit pays for the dead shares, because in this PoC the attacker
+deploys the fund and there is no separate deployer seed deposit. This is a dead-share mint, not
+the virtual offset that the PoC's control contract `FundOffset` uses; both stop the attack.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol](patch/src/test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.sol);
+[test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds_patch.sol](test/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_depositor_gets_zero_shares` (control, original code) | PASS: second depositor has 0 shares, attacker profit 100 USD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `first deposit too small`; the second depositor keeps 100 USD, attacker profit 0, no shares minted |
+| `test_patched_donationAttackUnprofitable` | PASS: with a 1,001-wei first deposit and the same 1,000 USD donation, the second depositor gets 90 shares and the attacker loses 998.99 USD |
+| `test_patched_firstDepositorCanDepositAndWithdraw` | PASS: a 10 USD first deposit mints 10e18 - 1,000 shares at a 1:1 price and redeems them all; 1,000 wei stays behind the dead shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `FundContract`. "Go to the fix" stops on the new check in
+`deposit()`, where the attacker's 2-wei first deposit reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/57883-c-01-first-depositor-can-inflate-share-price-to-steal-funds.md

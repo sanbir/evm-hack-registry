@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Settle every transaction slot the rollup proof covers",
+  "summary": "`processDepositsAndWithdrawals()` now walks every decoded slot that `decodeProof()` hashed into the proof (whole inner-rollup chunks) instead of stopping after the caller-supplied `numRealTxs`. A deposit placed in slot 1 is then checked against its owner's L1 pending deposit like any other deposit, so it can no longer be minted on L2 without backing.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.halborn.com/blog/post/explained-the-aztec-connect-hack-june-2026",
+    "note": "Halborn's analysis (and CertiK's, quoted by rekt.news) name the cause: the transactions covered by the verified proof and the ones settled on L1 can differ because `numRealTxs` is not bound by the proof. There is no protocol fix: the deprecated RollupProcessorV3 has no admin keys and was never patched. The code change is ours. It implements the write-up's Remediation item 2 (settlement walks the same range the proof hashed) with a one-line change to the settlement bound; binding `numRealTxs` into the circuit (item 1) would need a new circuit and verifier."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "chainId": 1,
+      "contractName": "RollupProcessorV3",
+      "files": ["src/core/processors/RollupProcessorV3.sol"]
+    }
+  ],
+  "test": "test/AztecConnect_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INSUFFICIENT_DEPOSIT()",
+    "label": "Rollup 13277 reverts with INSUFFICIENT_DEPOSIT(); all 14 rollups are rejected and the vault keeps its 908.987 ETH"
+  },
+  "fix": {
+    "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+    "file": "src/core/processors/RollupProcessorV3.sol",
+    "line": 1186,
+    "title": "Fix: settlement covers the whole proven chunk",
+    "text": "The loop bound is now the end of the decoded proof data, i.e. every slot `decodeProof()` hashed (one full 32-slot inner rollup here), not `numRealTxs` (= 1) slots. Padding slots have `publicValue` 0 and are skipped, so honest rollups settle exactly as before. The attacker's DEPOSIT in slot 1 is now reached, and its 908.99 ETH must be backed by a pending L1 deposit."
+  },
+  "story": [
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/Decoder.sol",
+      "line": 342,
+      "title": "Same attack: numRealTxs = 1",
+      "text": "Rollup 13277 is the captured calldata, unchanged. `decodeProof()` reads `numTxs` = 1 from the unhashed field at proofData[0x11c0], exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/Decoder.sol",
+      "line": 461,
+      "title": "The proof still covers a whole 32-slot chunk",
+      "text": "ceil(1 / 32) = 1 inner rollup is hashed, so both encoded txs (slot-0 account tx, slot-1 908.99 ETH deposit) are part of the verified proof. The proof verifies and the rollup state is updated, as before."
+    },
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/processors/RollupProcessorV3.sol",
+      "line": 1186,
+      "title": "Fix: settle every proven slot",
+      "text": "`end` is now the end of the decoded proof data (32 slots), not `numRealTxs * 256` (1 slot). The loop no longer stops after slot 0."
+    },
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/processors/RollupProcessorV3.sol",
+      "line": 1245,
+      "title": "The slot-1 deposit is settled",
+      "text": "Slot 1 is a DEPOSIT (proofId 1) of 908.987304627963496632 ETH. Its shield signature is checked, then `decreasePendingDepositBalance()` is called for it: the step the vulnerable code skipped."
+    },
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/processors/RollupProcessorV3.sol",
+      "line": 985,
+      "title": "No L1 backing: INSUFFICIENT_DEPOSIT()",
+      "text": "The depositor's pending ETH balance is 0, less than 908.99 ETH, so the call reverts and the whole rollup, including its state update, is undone. No unbacked note is ever accepted."
+    },
+    {
+      "contract": "0x7d657ddcf7e2a5fd118dc8a6ddc3dc308adc2728",
+      "file": "src/core/processors/RollupProcessorV3.sol",
+      "line": 1145,
+      "title": "Every later rollup is rejected",
+      "text": "The other 13 rollups were built on the state 13277 would have produced. With 13277 rejected their old state hash no longer matches, so each reverts with INCORRECT_STATE_HASH, including the 908.99 ETH withdrawal (13290). The attacker gains 0 ETH."
+    }
+  ]
+}

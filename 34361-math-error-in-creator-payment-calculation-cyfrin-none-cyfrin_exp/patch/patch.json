@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Back out the creator payment with the offer's advertiser fee",
+  "summary": "`sendFunctionsRequest` now divides `(maxValueUsdc - flatFeeUsdc) * 10000` by `10000 + s_offers[offerId].advertiserFeePercentageBP`, the fee `maxValueUsdc` was grossed up with, instead of `10000 + s_config.creatorFeePercentageBP`. The relayed maximum is the 100000000 offer, so the creator is no longer paid 91666666.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2024-07-01-cyfrin-tunnl-v2.0.pdf",
+    "note": "Cyfrin's Recommended Mitigation: divide by 10000 + s_offers[offerId].advertiserFeePercentageBP (the offer's stored fee, not s_config, which also covers the team's related report about config fees changing after an offer is created). Tunnl reports the fix in PR 37 (tunnl-io/Tunnl-Contracts) and Cyfrin marked it Verified, but that repository is not public (GitHub returns 404), so the shipped diff could not be read; the patch applies the recommended one-line change. Line 76/78 comments are updated to describe the fix; line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin.sol",
+      "patched": "patch/src/test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin.sol"
+    }
+  ],
+  "test": "test/34361-math-error-in-creator-payment-calculation-cyfrin-none-cyfrin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "relayed maximum",
+    "label": "Reverts with relayed maximum: the patched quote is the fair 100000000, not the short 91666666, so the underpayment never happens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 77,
+    "title": "Fix: divide by the offer's advertiser fee",
+    "text": "maxValueUsdc (110000000) was grossed up with the offer's 1000 bp advertiser fee, so the payout now backs out that same fee: 110000000 * 10000 / 11000 = 100000000. The creator fee (2000 bp) no longer enters the formula."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same run: creator fee 2000 bp, advertiser fee 1000 bp",
+      "text": "run() starts as before. The two fees differ, which is what made the old formula pay the wrong amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The offer gross-up is 110000000 USDC",
+      "text": "flatFeeUsdc is 0 and the offer stores advertiserFeePercentageBP 1000, so maxValueUsdc is the 100000000 offer plus 10%."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Verification asks for the creator payment",
+      "text": "sendFunctionsRequest computes the maximum the oracle nodes relay and pay in full."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "Fix: the divisor is the offer's advertiser fee",
+      "text": "110000000 * 10000 / (10000 + 1000) = 100000000, the offer. The vulnerable divisor 12000 gave 91666666."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 95,
+      "title": "The creator is transferred 100000000 USDC",
+      "text": "100000000 equals the Exceeds max cap, so the full offer is paid and 10000000, the advertiser fee, stays in the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The short quote never appears",
+      "text": "The run requires the relayed maximum to be the short 91666666. It is 100000000, so require reverts with relayed maximum and the run is rolled back."
+    }
+  ]
+}

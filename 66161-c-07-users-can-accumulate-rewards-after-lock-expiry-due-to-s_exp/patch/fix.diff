@@ -1,0 +1,16 @@
+--- a/test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol
++++ b/test/66161-c-07-users-can-accumulate-rewards-after-lock-expiry-due-to-s.sol
+@@ -76,10 +76,10 @@
+ 
+     function getNewUserRewards(address user, address token) public view returns (uint256) {
+         UserRewardData memory uData = userRewardData[user][token];
+-        uint256 userPower = balanceOfAt(user, uData.lastUserBlock);
+-        // FIX: userPower = balanceOf(user);
++        uint256 userPower = balanceOf(user); // FIX: live power, 0 once the lock has expired
++        // (was balanceOfAt(user, uData.lastUserBlock), the stale checkpoint power)
+         uint256 stored = rewardPerToken(token);
+-        return userPower * (stored - uData.userRewardPerTokenPaid) / PRECISION; // @> VULN: checkpoint power is paid after expiry
++        return userPower * (stored - uData.userRewardPerTokenPaid) / PRECISION; // expired locks now earn 0
+     }
+ 
+     function currentRewards(address user) public view returns (uint256) {

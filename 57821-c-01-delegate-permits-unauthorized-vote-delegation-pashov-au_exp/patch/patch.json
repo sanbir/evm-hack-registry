@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to own the lock it delegates",
+  "summary": "`delegate` now starts with `require(ownerOf[_from] == msg.sender, \"not owner\")`, the owner check Pashov's C-01 recommends. A caller that does not own lock 1 can no longer move its 1,000 votes to their own lock, so there is nothing for them to harvest.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperstable-security-review_2025-03-19.md",
+    "note": "Pashov Audit Group recommended `require(_isApprovedOrOwner(msg.sender, _from))` in `delegate`. The report names a fixes-review commit (f2cfa5c) but gives no status line for C-01, and the hyperstable/contracts repository is not public, so the shipped code could not be checked. This reduction has no approval model, so `_isApprovedOrOwner` reduces to the owner check; the revert string matches the PoC's own control contract `VePegFixed`."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57821-c-01-delegate-permits-unauthorized-vote-delegation-pashov-au.sol",
+      "patched": "patch/src/test/57821-c-01-delegate-permits-unauthorized-vote-delegation-pashov-au.sol"
+    }
+  ],
+  "test": "test/57821-c-01-delegate-permits-unauthorized-vote-delegation-pashov-au_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not owner",
+    "label": "Reverts with \"not owner\": the victim keeps 1,000 votes and the caller harvests 0 PEG"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 45,
+    "title": "Fix: delegate checks that the caller owns lock 1",
+    "text": "`ownerOf[1]` is the victim, `msg.sender` is the caller's contract, so the require fails with \"not owner\" before `_delegate` runs. The victim's 1,000 votes are never subtracted and the revert unwinds the whole `run()`, so the caller harvests nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: the victim's lock is minted with 1,000 votes",
+      "text": "Token id 1 is owned by the victim. The caller does not own it."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The caller mints an empty lock",
+      "text": "Token id 2 starts at 0 voting weight. It is the destination the caller wants for the victim's votes."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "The gauge is funded with 1,000 PEG",
+      "text": "Emissions pay the address that holds the voting weight, which is still the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "The caller delegates token 1 to token 2",
+      "text": "The same `delegate(1, 2)` call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Fix: the owner check reverts",
+      "text": "The caller is not the owner of lock 1, so `delegate` reverts with \"not owner\". The victim keeps 1,000 votes, the gauge keeps its 1,000 PEG and `harvest` is never reached."
+    }
+  ]
+}

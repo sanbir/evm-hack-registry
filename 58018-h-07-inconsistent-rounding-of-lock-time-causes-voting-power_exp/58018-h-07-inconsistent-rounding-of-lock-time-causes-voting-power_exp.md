@@ -103,6 +103,59 @@ One deposit amount produces two voting powers, **62,899,199** and **63,072,000**
 
 Set the split end with the same expression as `create_lock`: `((block.timestamp + MAXTIME) / WEEK) * WEEK`.
 
+## Fix
+
+**Round the split lock end down to the week.** `split` now stores
+`((block.timestamp + MAXTIME) / WEEK) * WEEK`, the same week-aligned end `create_lock` uses,
+instead of the raw `block.timestamp + MAXTIME`. Nothing else changes: no storage layout change,
+no interface change.
+
+```diff
+         locked[_from] = LockedBalance(0, 0);
+         ownerOf[_from] = address(0);
+ 
+-        // FIX: _locked.end = ((block.timestamp + MAXTIME) / WEEK) * WEEK;
+-        _locked.end = block.timestamp + MAXTIME; // @> VULN: lock end is not rounded down to WEEK
++        // FIX: round the new lock end down to WEEK, as _create_lock and increase_unlock_time do
++        _locked.end = ((block.timestamp + MAXTIME) / WEEK) * WEEK;
+ 
+         int128 _splitAmount = int128(uint128(_amount));
+         _locked.amount = value - _splitAmount;
+```
+
+**Why it stops the exploit.** The attack relies on `split` giving the same deposit a later end
+than `create_lock`. With the fix, at timestamp 1 the split NFT's end is `62,899,200`, the honest
+lock's Thursday boundary, not `63,072,001`, so its power is **62,899,199**, exactly the honest
+lock's. The exploit's check that it got **63,072,000** reverts with `unrounded power` and the
+whole run is rolled back: no votes are counted and the governor keeps its **1,000 REWARD**. Run
+without that check, the yes vote only ties the no vote and `finalize` reverts with `not passed`.
+The split lock's slope change now sits on a week timestamp that the checkpoint visits.
+
+**Provenance.** This is Pashov Audit Group's H-07 recommendation, applied verbatim. The report
+lists a fixes-review commit in `Kittenswap/contracts`, but that repository is not public, the
+report gives no per-finding status, and the deployed veKITTEN implementation on HyperEVM is not
+verified, so the code KittenSwap shipped could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol](patch/src/test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol);
+[test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol](test/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_unrounded_power_outvotes` (control, original code) | PASS: split power 63,072,000 against 62,899,199, attacker takes 1,000 REWARD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `unrounded power`; 0 yes / 0 no votes, governor keeps 1,000 REWARD |
+| `test_patched_splitCannotOutvoteSameDeposit` (same steps, no exploit checks) | PASS: both ends 62,899,200, both powers 62,899,199, checkpoint reaches the split end, `finalize` reverts with `not passed` |
+| `test_patched_partialSplitKeepsAmountsAndAlignsEnd` (split still works) | PASS: 3/4 + 1/4 split conserves the amount, both NFTs get the week-aligned end, also at a later timestamp |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `split`. "Go to the fix" stops on the line that now stores the
+week-aligned end.
+
 ## Sources
 
 - [AuditVault finding 58018](https://github.com/Auditware/AuditVault/blob/main/findings/58018-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.md)

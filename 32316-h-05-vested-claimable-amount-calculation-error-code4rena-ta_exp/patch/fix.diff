@@ -1,0 +1,13 @@
+--- a/test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol
++++ b/test/32316-h-05-vested-claimable-amount-calculation-error-code4rena-ta.sol
+@@ -72,8 +72,8 @@
+             if (block.timestamp < _start) return 0;
+         }
+ 
+-        // @> VULN: fully-vested check ignores __initialUnlockTimeOffset, so the product can exceed _totalAmount
+-        if (block.timestamp >= _start + _duration) return _totalAmount;
++        // FIX: the fully-vested bound includes __initialUnlockTimeOffset, so the product never exceeds _totalAmount
++        if (block.timestamp >= _start - __initialUnlockTimeOffset + _duration) return _totalAmount;
+ 
+         _start = _start - __initialUnlockTimeOffset;
+         return (_totalAmount * (block.timestamp - _start)) / _duration;

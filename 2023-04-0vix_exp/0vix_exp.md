@@ -257,6 +257,96 @@ flowchart TD
 4. **Bound oracle movement per block.** Reject collateral-price changes exceeding a small per-block threshold; a +72% single-transaction jump should be impossible to act on within the same transaction.
 5. **Guard liquidation against price spikes.** Require oracle freshness/consistency at liquidation time and consider a liquidation cooldown after large reported price changes, so a price manipulated in-transaction cannot immediately be cashed out via self-liquidation.
 
+## Fix
+
+**Cap the vGHST exchange rate the price adapter reports.** 0VIX's price oracle
+(`OvixChainlinkOracleV2` at `0x1c312b…`) takes the ovGHST price from the feed adapter
+`VGHSTOracle` at [`0x738fe8…`](https://polygonscan.com/address/0x738fe8a918d5e43b705fc5127450e2300f7b08ab#code),
+whose `latestRoundData()` multiplies the GHST/USD Chainlink answer by `vGHST.convertVGHST(1e18)`.
+The patch routes that rate through `_capRate()`: it never reports more GHST per vGHST than the
+rate at the adapter's deployment grown by at most 5% a year. Below the cap the rate is passed
+through unchanged. Nothing else changes: the adapter has no storage, the cap parameters are
+constants, and the interface is the same.
+
+```diff
+         int256 price = int(
+-            (toUint256(data) * uint(answer)) / 10 ** vGHSTDecimals
++            (_capRate(toUint256(data)) * uint(answer)) / 10 ** vGHSTDecimals
+         );
+ 
+@@
++    // Exchange-rate cap. convertVGHST() is derived from live balances that anyone can
++    // inflate by donating GHST, so never report more GHST per vGHST than the rate at
++    // deployment grown by at most MAX_YEARLY_GROWTH_BPS a year (vGHST grew ~3% a year).
++    uint256 constant SNAPSHOT_RATIO = 1036711978692472868; // convertVGHST(1e18) at deployment, block 40442389
++    uint256 constant SNAPSHOT_TIMESTAMP = 1679037442; // timestamp of block 40442389
++    uint256 constant MAX_YEARLY_GROWTH_BPS = 500; // 5% a year
++
++    function _capRate(uint256 rate) internal view returns (uint256) {
++        uint256 maxRate = SNAPSHOT_RATIO +
++            (SNAPSHOT_RATIO * MAX_YEARLY_GROWTH_BPS * (block.timestamp - SNAPSHOT_TIMESTAMP)) /
++            (10000 * 365 days);
++        return rate > maxRate ? maxRate : rate;
++    }
+```
+
+**Why it stops the exploit.** The donation still inflates vGHST's own `convertVGHST(1e18)`
+(1.0383 → 1.7851 in the attack), but at the fork block the cap is about 1.0427, only 0.42%
+above the honest rate. The same donation made on the untouched fork state moves the ovGHST price
+0VIX lends against from 1.16937 to 2.13342 on the original adapter and only to 1.17428 on the
+patched one. At the capped price the attacker's `Exploiter` is not underwater: all 24 `ovGHST.liquidateBorrow()` calls
+return `Failure(COMPTROLLER_REJECTION, LIQUIDATE_COMPTROLLER_REJECTION, INSUFFICIENT_SHORTFALL)`
+and seize nothing. Without the seized USDC the attacker cannot repay the 4,700,000 USDC
+Balancer flash loan; the transaction reverts with `ERC20: transfer amount exceeds balance`,
+and with it every earlier borrow. oUSDC keeps its 471,478.20 USDC of cash (the vulnerable run
+leaves 15,050.54).
+
+**Provenance.** [PeckShield](https://twitter.com/peckshield/status/1651923235603361793),
+[BlockSec](https://twitter.com/BlockSecTeam/status/1651932529874853888) and 0VIX's own
+[post-mortem](https://0vixprotocol.medium.com/0vix-exploit-post-mortem-15c882dcf479) name the
+cause: the `VGHSTOracle` adapter deployed on 2023-03-17 reports a vGHST rate that can be inflated
+by donating GHST. 0VIX's response was operational (the markets were paused), and the follow-up
+the post-mortem describes is a change to liquidation incentives in the core contracts; no fixed
+adapter was published. The code fix here is ours: a capped exchange-rate adapter, the pattern
+Aave uses for correlated-asset price feeds. The snapshot is `convertVGHST(1e18)` at the
+adapter's own deployment block 40,442,389 (1.036711978692472868, read from a Polygon archive
+node). vGHST started at 1:1 in January 2022 and was at that rate 14 months later, about 3% a
+year, so 5% a year leaves headroom for honest growth. In production the snapshot and bound would
+be governance-updatable; an etched runtime cannot add constructor-set state, so here they are
+constants. Excluding only `GHST.balanceOf(vGHST)` from the rate was not enough:
+`convertVGHST()` also values vGHST's wapGHST position through `aGHST.balanceOf(wapGHST)`, which
+is balance-based too. Note on the sections above: the rate the lending market consumes comes
+from this adapter (`0x738fe8…`), which `OvixChainlinkOracleV2` uses as the ovGHST feed, and
+`convertVGHST()` adds GHST held, GHST staked and the wapGHST farm position (the ~2.30M figure in
+the trace excerpt is that wapGHST position converted to GHST, not `stakedInCurrentEpoch`).
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/oracles/vGHSTOracle.sol](patch/src/contracts/oracles/vGHSTOracle.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live adapter
+at the fork block
+([patch/runtime/](patch/runtime/0x738fe8a918d5e43b705fc5127450e2300f7b08ab.hex)).
+[test/0vix_patch.sol](test/0vix_patch.sol) runs the PoC's own attack contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-04-0vix_exp --match-path test/0vix_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 1,453,546.07 USDC; oUSDC cash 471,478.20 → 15,050.54 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 USDC, oUSDC and ovGHST cash unchanged |
+| `test_patched_donationDoesNotMovePrice` | PASS: after the 1,656,000 GHST donation the ovGHST price goes 1.16937 → 2.13342 on the original adapter, 1.16937 → 1.17428 on the patched one |
+| `test_patched_honestPriceAndBorrowStillWork` (functionality) | PASS: without a donation the patched adapter returns the same answer as the original; a user deposits 100,000 USDC and borrows 10,000 vGHST |
+
+The control runs the attack from a separately deployed copy of the PoC's contract, because the
+original `testExploit` fails at this fork state with `CreateCollision` when it deploys
+`Exploiter`.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the capped adapter. "Go to the fix" stops on the first price read after the
+donation, where `_capRate()` holds the vGHST rate near its honest value.
+
 ---
 
 ## How to reproduce

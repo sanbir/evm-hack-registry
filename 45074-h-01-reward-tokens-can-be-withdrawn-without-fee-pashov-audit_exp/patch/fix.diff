@@ -1,0 +1,19 @@
+--- a/test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol
++++ b/test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol
+@@ -98,12 +98,12 @@
+     }
+ 
+     function withdrawLPToken(address _LPToken, uint256 _amountOrId) external onlyUnblockedTokens(_LPToken) onlyOwnerOrOperator {
+-        // if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken();
+-        // if (expirations[_LPToken] == 0) revert HoneyLocker__HasToBeLPToken();
++        if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken(); // FIX: reward tokens must leave through withdrawERC20, which takes the fee
++        if (expirations[_LPToken] == 0) revert HoneyLocker__HasToBeLPToken(); // FIX: only tokens deposited as LP (expiration set) leave here
+         if (block.timestamp < expirations[_LPToken]) revert HoneyLocker__NotExpiredYet(); // [S2]
+         try Token(_LPToken).approve(address(this), _amountOrId) {} catch {} // [S5]
+-        Token(_LPToken).transferFrom(address(this), recipient(), _amountOrId); // @> VULN: [S3] reward-token check is commented out, so the full balance leaves with no fee.
+-        // FIX: restore `if (honeyQueen.isRewardToken(_LPToken)) revert HoneyLocker__HasToBeLPToken();`
++        Token(_LPToken).transferFrom(address(this), recipient(), _amountOrId); // [S3] only LP tokens reach this transfer now.
++        // FIX: both reward-token checks above are restored, as in the protocol's fix.
+     }
+ 
+     function withdrawERC20(address _token, uint256 _amount) external onlyUnblockedTokens(_token) onlyOwnerOrOperator {

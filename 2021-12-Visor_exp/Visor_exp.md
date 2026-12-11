@@ -341,6 +341,81 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pull the deposited VISR with transferFrom instead of trusting the `from` contract.**
+`deposit()` loses the `isContract(from)` branch that checked the caller-supplied contract's
+`owner()` and asked it to push the VISR through `delegatedTransferERC20`. Every deposit now goes
+through the `visr.safeTransferFrom(from, address(this), visrDeposit)` call that EOAs already used,
+so vVISR is minted only after the VISR has actually moved into the hypervisor. This is remediation
+item 2 above. Storage layout, the `deposit`/`withdraw` signatures and `withdraw()` are unchanged.
+
+```diff
+         shares = visrDeposit;
+         if (vvisr.totalSupply() != 0) {
+           uint256 visrBalance = visr.balanceOf(address(this));
+           shares = shares.mul(vvisr.totalSupply()).div(visrBalance);
+         }
+ 
+-        if(isContract(from)) {
+-          require(IVisor(from).owner() == msg.sender); 
+-          IVisor(from).delegatedTransferERC20(address(visr), address(this), visrDeposit);
+-        }
+-        else {
+-          visr.safeTransferFrom(from, address(this), visrDeposit);
+-        }
++        // FIX: the hypervisor pulls the VISR itself for every depositor; it no longer
++        // hands the transfer to a caller-chosen `from` contract that may do nothing.
++        visr.safeTransferFrom(from, address(this), visrDeposit);
+ 
+         vvisr.mint(to, shares);
+     }
+```
+
+**Why it stops the exploit.** The attack only works because the hypervisor lets the attacker's
+own contract "transfer" the deposit, and that contract's `delegatedTransferERC20` does nothing.
+With the fix the exploit's `owner()` and `delegatedTransferERC20` are never called. The hypervisor
+asks the VISR token to move 100,000,000 VISR from the exploit contract, which holds none, so the
+token reverts with `ERC20: transfer amount exceeds balance` and the whole `deposit()` unwinds
+before `vvisr.mint`. No vVISR is minted and the hypervisor keeps all 9,219,200.27 VISR. On the
+original code the same call mints 97,624,975.48 vVISR for nothing, and withdrawing those shares
+in the same test takes 8,441,006.93 VISR out of the pool.
+
+**Provenance.** Visor's
+[post-mortem](https://medium.com/visorfinance/post-mortem-for-vvisr-staking-contract-exploit-and-upcoming-migration-7920e1dee55a) names the `IVisor` `delegatedTransferERC20` path as the
+cause. Visor did not patch `RewardsHypervisor`; it retired the contract and on 26 December 2021
+(block 13,882,716) deployed a new staking contract,
+[xGamma](https://etherscan.io/address/0x26805021988F1a45dC708B5FB75Fc75F21747D8c#code), whose
+`enter()` pulls the staked token itself with `transferFrom` and has no delegated-transfer path.
+The patch applies that pattern to the original `deposit()`. xGamma also pulls only from
+`msg.sender`. That would additionally stop anyone from depositing VISR that a third party
+approved to the hypervisor, a separate weakness of the `from` parameter that this exploit does
+not use, so the patch keeps `from` as it was.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/RewardsHypervisor.sol](patch/src/contracts/RewardsHypervisor.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live
+`RewardsHypervisor` at the fork block
+([patch/runtime/](patch/runtime/0xc9f27a50f82571c1c8423a42970613b8dbda14ef.hex)).
+[test/Visor_patch.sol](test/Visor_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-12-Visor_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMint` (control, original code) | PASS: 97,624,975.48 vVISR minted for 0 VISR; withdrawing them takes 8,441,006.93 VISR |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; 0 vVISR minted, the hypervisor keeps 9,219,200.27 VISR |
+| `test_patched_depositAndWithdrawStillWork` (staking still works) | PASS: 1,000 VISR deposited mints 976.25 vVISR; withdrawing returns 999.999999999999999999 VISR |
+| `test_patched_contractWalletCanStillStake` (contract depositors) | PASS: a contract wallet that holds and approves 500 VISR deposits and receives its shares |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" stops on the `safeTransferFrom` call
+whose pull fails because the exploit holds no VISR.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

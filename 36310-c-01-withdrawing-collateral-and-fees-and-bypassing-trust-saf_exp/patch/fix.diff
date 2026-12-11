@@ -1,0 +1,52 @@
+--- a/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol
++++ b/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol
+@@ -190,16 +190,16 @@
+ 
+     MiniToken public token;
+     address public protocolTrustee;
+-    bytes32 public immutable SAFE_PROXY_130_CODEHASH;
++    bytes32 public immutable SAFE_PROXY_130_CODEHASH; address public immutable SAFE_SINGLETON_130; // FIX: the canonical Safe v1.3.0 singleton
+ 
+     // Project escrow (faithful double): the beneficiary safe + its locked collateral/fees.
+     address public projectBeneficiary;
+     uint256 public collateral;
+ 
+-    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_) {
++    constructor(MiniToken token_, address protocolTrustee_, bytes32 safeProxy130Codehash_, address safeSingleton130_) {
+         token = token_;
+         protocolTrustee = protocolTrustee_;
+-        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_;
++        SAFE_PROXY_130_CODEHASH = safeProxy130Codehash_; SAFE_SINGLETON_130 = safeSingleton130_; // FIX
+     }
+ 
+     /// @notice Faithful double: escrow a project's collateral/fees behind a beneficiary safe.
+@@ -216,8 +216,8 @@
+         IOwnerManager ownerManager = IOwnerManager(beneficiary);
+ 
+         if (
+-            beneficiary.codehash != SAFE_PROXY_130_CODEHASH || ownerManager.getThreshold() != 2 // @> VULN: only compares the Safe PROXY codehash — never validates the singleton behind it — so a genuine proxy pointing at a malicious singleton passes
+-                || ownerManager.getOwners().length != 2 || !ownerManager.isOwner(protocolTrustee)
++            beneficiary.codehash != SAFE_PROXY_130_CODEHASH || ISafeProxy130(beneficiary).masterCopy() != SAFE_SINGLETON_130 // FIX: the verified proxy code itself (no delegatecall) reports its singleton; only the canonical one is trusted
++                || ownerManager.getThreshold() != 2 || ownerManager.getOwners().length != 2 || !ownerManager.isOwner(protocolTrustee)
+         ) {
+             revert BeneficiaryIsNotTrustful();
+         }
+@@ -258,7 +258,7 @@
+         token = new MiniToken(); // child nonce 1  (collateral / profit token)
+         legitSingleton = new LegitSafeSingleton(SOURCER, PROTOCOL_TRUSTEE); // child nonce 2
+         refProxy = new GnosisSafeProxy(address(legitSingleton)); // child nonce 3 (honest reference)
+-        vuln = new IPSeedTrust(token, PROTOCOL_TRUSTEE, address(refProxy).codehash); // child nonce 4 (VULN)
++        vuln = new IPSeedTrust(token, PROTOCOL_TRUSTEE, address(refProxy).codehash, address(legitSingleton)); // child nonce 4 (VULN)
+         malSingleton = new MaliciousSafeSingleton(PROTOCOL_TRUSTEE, address(this)); // child nonce 5
+         beneficiary = new GnosisSafeProxy(address(malSingleton)); // child nonce 6 (attacker safe)
+ 
+@@ -300,3 +300,9 @@
+         require(profit == COLLATERAL, "attacker did not receive the collateral");
+     }
+ }
++
++/// @dev FIX: `masterCopy()` (0xa619486e) is answered by the v1.3.0 proxy's own code from
++///      storage slot 0, without delegatecalling the singleton, so the singleton cannot lie about it.
++interface ISafeProxy130 {
++    function masterCopy() external view returns (address);
++}

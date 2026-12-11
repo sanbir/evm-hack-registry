@@ -69,6 +69,55 @@ The trader receives 1 quote unit instead of 1e36. The pool retains 9999999999999
 
 Change `quote.toInt()` to `quote.fromInt()` in the return of `ammEquilibrium`. That is the patch in Vertex pull request 116.
 
+## Fix
+
+**Scale the equilibrium quote up with fromInt, like the base.** The return of `ammEquilibrium`
+calls `quote.fromInt()` instead of `quote.toInt()`, so the whole-unit quote is multiplied by 1e18
+back into X18 instead of divided by it. That is the only code change: the pool's storage layout,
+its interface and the base leg are as before.
+
+```diff
+         int256 quote = k / base;
+-        // @> VULN: quote.toInt divides by 1e18; the quote should be quote.fromInt
+-        return (base.fromInt(), quote.toInt());
++        // FIX: both legs are scaled back up to X18 with fromInt
++        return (base.fromInt(), quote.fromInt());
+         // FIX: return (base.fromInt(), quote.fromInt());
+     }
+```
+
+**Why it stops the exploit.** The harm is the quote leg coming back as 1 instead of 1e36, so the
+swap pays 1 unit and the pool keeps 1e36 - 1. With the fix `ammEquilibrium(1e36, 1e36, 1e18)`
+returns `(1e36, 1e36)` and the swap transfers the full 1e36. The run's check that the quote is 1
+(`require(pool.quoteOut() == 1, "quote toInt")`) reverts and the whole run is rolled back: no swap
+is recorded and the pool keeps nothing. Repeating the same funding and swap on the patched pool
+pays the trader 1e36 and leaves the pool at 0.
+
+**Provenance.** OtterSec's report recommends changing the call to `fromInt`, and its patch note
+records that Vertex made that change in pull request #116. That pull request is not public: the
+public [vertex-contracts](https://github.com/vertex-protocol/vertex-contracts) repository starts at
+release 0.0.1, where `ammEquilibrium` has already been rewritten on `int128` without PRBMath. The
+patch applies the recorded one-call change to the PoC's copy of the function.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver.sol](patch/src/test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver.sol);
+[test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver_patch.sol](test/48376-improper-unit-conversion-in-ammequilibrium-ottersec-none-ver_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_quote_off_by_1e36` (control, original code) | PASS: paid 1, fair 1e36, pool keeps 1e36 - 1 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `quote toInt`; then the same swap pays the trader 1e36 and the pool keeps 0 |
+| `test_patched_equilibriumAtOtherPrices` (functionality) | PASS: (4e36, 1e36) at price 0.25 and (1e36, 4e36) at price 4, quote/base equals the price, (0, 0) for an empty pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the return that now scales the quote with
+`fromInt`.
+
 ## How to reproduce
 
 ```bash

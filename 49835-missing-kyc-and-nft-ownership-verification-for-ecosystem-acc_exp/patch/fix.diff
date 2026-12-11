@@ -1,0 +1,20 @@
+--- a/test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol
++++ b/test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol
+@@ -86,6 +86,8 @@
+     }
+ 
+     function joinDAO(address daoMembershipAddress, uint256 tierIndex) external {
++        require(identity.isKYC(msg.sender), "KYC"); // FIX: only KYC-verified accounts may join
++        require(ecosystemNft.balanceOf(msg.sender) > 0, "ecosystem NFT"); // FIX: and only ecosystem NFT holders
+         require(daoMembershipAddress == dao, "dao");
+         require(noOfTiers > tierIndex, "Invalid tier.");
+         require(tierAmount > tierMinted, "Tier full.");
+@@ -94,7 +96,7 @@
+         tierMinted += 1;
+         currency.transferFrom(msg.sender, owpWallet, platformFees);
+         currency.transferFrom(msg.sender, daoMembershipAddress, price - platformFees);
+-        membership.mint(msg.sender, 1); // @> VULN: mint with no KYC check and no ecosystem-NFT ownership check
++        membership.mint(msg.sender, 1); // mint is reached only by KYC-verified ecosystem NFT holders
+     }
+ }
+ 

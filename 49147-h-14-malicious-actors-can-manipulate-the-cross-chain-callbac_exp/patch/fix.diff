@@ -1,0 +1,34 @@
+--- a/test/49147-h-14-malicious-actors-can-manipulate-the-cross-chain-callbac.sol
++++ b/test/49147-h-14-malicious-actors-can-manipulate-the-cross-chain-callbac.sol
+@@ -125,19 +125,20 @@
+         uint8 sign_type,
+         bytes calldata signatures
+     ) external {
+-        verifySignature(txid, from_handler, to_handler, status, sign_type, signatures);
++        verifySignature(txid, from_chain, from_handler, to_handler, status, sign_type, signatures); // FIX: pass from_chain
+         processCrossChainCallback(txid, from_chain, from_handler, to_handler, status, sign_type, signatures);
+     }
+ 
+     function verifySignature(
+         uint256 txid,
++        string memory from_chain, // FIX: from_chain is part of the signed message
+         uint256 from_handler,
+         address to_handler,
+         CrossChainMsgStatus status,
+         uint8 sign_type,
+         bytes calldata signatures
+     ) internal view {
+-        bytes32 message_hash = keccak256(abi.encodePacked(txid, from_handler, to_handler, status));
++        bytes32 message_hash = keccak256(abi.encodePacked(txid, from_chain, from_handler, to_handler, status)); // FIX: bind from_chain
+         require(signatureVerifier.verify(message_hash, signatures, sign_type), "Invalid signature");
+     }
+ 
+@@ -162,7 +163,7 @@
+             create_cross_txs[txid].amount = 0;
+             require(token.transfer(user, amount), "release");
+         } else {
+-            // @> VULN: from_chain was not signed, so a forged chain stores Failed and the escrow cannot be retried
++            // FIX: from_chain is signed now, so a forged chain fails verifySignature before it can reach this branch
+             create_cross_txs[txid].status = CrossChainMsgStatus.Failed;
+         }
+     }

@@ -1,0 +1,14 @@
+--- a/test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol
++++ b/test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol
+@@ -91,9 +91,9 @@
+             PoolLock storage lock = locks[lId];
+             if (lock.tokenFeeBalance != 0) {
+                 lock.tokenFeeClaimed += lock.tokenFeeBalance;
+-                // @> VULN: the fee is cleared before it is used as the transfer amount
++                uint256 fee = lock.tokenFeeBalance; // FIX: cache the fee before it is cleared
+                 lock.tokenFeeBalance = 0;
+-                pool.stakingToken.safeTransfer(msg.sender, lock.tokenFeeBalance);
++                pool.stakingToken.safeTransfer(msg.sender, fee); // FIX: transfer the cached fee
+             }
+         }
+     }

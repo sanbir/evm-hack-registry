@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Remove repayForAll, the only function that cuts totalBorrow.elastic without base",
+  "summary": "The patched CauldronV4 master no longer has `repayForAll()` (nor its `LogRepayForAll` event). Every remaining debt mutator moves `totalBorrow.elastic` and `totalBorrow.base` together, so nobody can push the debt-per-part ratio toward zero, reach `elastic = 0` with parts outstanding, and inflate `base` with the 1-wei borrow/repay loop.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/f257c00412cb762a4de4c9ec195fe7241006d31d",
+    "note": "Abracadabra's own CauldronV4 source dropped `repayForAll()` and `LogRepayForAll` in commit f257c00 (Gmx v2 #100, Oct 2023), and the function has not come back in any later version. The exploited cauldron was an older clone of master 0xc4113ae1 that still had it. The incident response on 30 Jan 2024 was operational (borrow limits of the affected cauldrons set to zero); no other rebase guard was added to CauldronV4 afterwards. Only the repayForAll removal from that commit is applied here; the rest of the commit is unrelated GMX work."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc4113ae18e0d3213c6a06947a2ffc70ad3517c77",
+      "chainId": 1,
+      "contractName": "CauldronV4",
+      "files": ["src/cauldrons/CauldronV4.sol"]
+    }
+  ],
+  "test": "test/MIMSpell2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (empty data): the cauldron has no repayForAll, so the flash loan unwinds and the cauldron keeps its 4,751,196.71 MIM"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 136,
+    "title": "Fix: repayForAll no longer exists",
+    "text": "The exploit's first move is `repayForAll(240,000 MIM, skim=true)`, which cut `totalBorrow.elastic` by 240,000 MIM (to about 8,851 MIM) while `base` stayed at about 232,358 parts. The patched master has no such function: the cauldron clone delegatecalls into it, the selector matches nothing and the call reverts with empty data. The revert unwinds the flash loan, so no debt is repaid, `base` is never inflated and nothing is borrowed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: flash-loan 300,000 MIM",
+      "text": "run() flash-borrows 300,000 MIM from DegenBox exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Read the cauldron's total debt",
+      "text": "onFlashLoan reads `totalBorrow()`: about 248,844 MIM of `elastic` against about 232,358 parts of `base`. Unchanged by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Send 240,000 MIM to the cauldron",
+      "text": "The attacker moves 240,000 MIM to the cauldron so `repayForAll(..., skim=true)` can sweep it, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Fix: repayForAll reverts",
+      "text": "The call that used to cut `elastic` without touching `base` finds no function in the patched master and reverts with empty data. The whole flash-loan transaction reverts: the cauldron's 4,751,196.71 MIM, its debt book (248,844.38 MIM over 232,357.69 parts) and its borrowers' positions are untouched."
+    }
+  ]
+}

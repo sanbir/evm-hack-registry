@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Collect only the claiming position's own fee share from the Uniswap pool",
+  "summary": "`claim()` now passes the position's own computed share (`amount0`/`amount1`) to `pool.collect()` instead of `type(uint128).max`, and pays the owner at most what was collected. The fees still owed to every other position stay in the shared Uniswap position, so nothing is swept to `feeTaker` and later claims can be paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0x539d1cb293f17ba3928021469776e9614efadd02#code",
+    "note": "The sponsor confirmed the finding on Code4rena; the report links no fix commit. The ILOPool deployer (0x04ff397401af494d68848fcaa4c78dca785d33fc), which deployed the contest version of ILOPool on Arbitrum (0xc65e3024ad51d0601a1c6aa7e35336c5cd053125, 2024-06-12, verbatim type(uint128).max), deployed rebuilt ILOPool versions after the contest ended on 2024-06-21 (0x3f06c94e... 2024-06-26, 0x539d1cb2... 2024-06-26, 0xe4e3883e... 2024-06-27) whose claim() collects amount0 + fees0 / amount1 + fees1 and caps the user's payout at the collected amount. The PoC's reduced claim() has no liquidity burn, so the requested amount is the fee share alone; the patch applies those two parts of the shipped fix and nothing else. Ryonen's recommendation (collect0/collect1) is the same idea."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol",
+      "patched": "patch/src/test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol"
+    }
+  ],
+  "test": "test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: feeTaker did not receive diverted fees",
+    "label": "Reverts with the PoC's own harm check: investor1 gets its 100, feeTaker gets 0, investor2's 100 stays in the pool"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 170,
+    "title": "Fix: claim() collects only investor1's own share",
+    "text": "pool.collect() is now asked for amount0/amount1, investor1's computed 100/100, instead of type(uint128).max. The pool pays out exactly 100/100 and keeps the other 100/100, investor2's share, in the shared position."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Same run: fees accrue, 100/100 owed to each investor",
+      "text": "run() starts as before. Investor1 and investor2 each hold 1024 of the 2048 liquidity in the same tick range, and 200 units of fees accrue in each token: 100/100 for each of them."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Investor1 claims first",
+      "text": "claim(1) computes investor1's own share from the feeGrowthInside delta: 100/100, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 170,
+      "title": "Fix: collect() asks for 100/100, not the whole pot",
+      "text": "The patched claim() passes amount0/amount1 (100/100) to pool.collect() instead of type(uint128).max. The pool hands over 100/100 and keeps investor2's 100/100 in the shared position."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 174,
+      "title": "Investor1 is paid its 100",
+      "text": "The collected 100 token0 and 100 token1 go to investor1. The cap on the line above does nothing here: the pool paid the full amount requested."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 178,
+      "title": "Nothing left over for feeTaker",
+      "text": "amountCollected0 - amount0 is now 100 - 100 = 0, so feeTaker receives 0 instead of investor2's 100. ILOPool's balance is back to 0 without having taken anyone else's fees."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "No diversion: the run reverts",
+      "text": "The run requires feeTaker to hold the 100 diverted fees. It holds 0, so the check reverts and the run is rolled back. Investor2's 100/100 would still be in the pool for its own claim (the patch test shows that claim paying 100/100)."
+    }
+  ]
+}

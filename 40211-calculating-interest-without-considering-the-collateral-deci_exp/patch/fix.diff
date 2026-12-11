@@ -1,0 +1,17 @@
+--- a/test/40211-calculating-interest-without-considering-the-collateral-deci.sol
++++ b/test/40211-calculating-interest-without-considering-the-collateral-deci.sol
+@@ -58,12 +58,12 @@
+ 
+     function outstandingInterestOf(address user, uint96 pocketId) public view returns (uint256) {
+         uint256 interestAmount = interestOf[_toMintId(user, pocketId)];
+-        uint256 quoted = interestAmount * tcapLatestPrice() / latestPrice();
++        uint256 quoted = interestAmount * tcapLatestPrice() / latestPrice() * 10 ** assetDecimals / 10 ** 18; // FIX: scale 18-decimal TCAP to collateral decimals
+         return quoted;
+     }
+ 
+     function collateralOf(address user, uint96 pocketId) public view returns (uint256) {
+-        // @> VULN: TCAP interest is converted without collateral decimals, so 0.1e18 is charged instead of 0.1e6
++        // outstandingInterestOf now returns collateral units, so 0.1 TCAP of interest is charged as 0.1e6
+         return deposits[_toMintId(user, pocketId)] - outstandingInterestOf(user, pocketId);
+     }
+ 

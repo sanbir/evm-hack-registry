@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert when the collateral id is below the range minimum or above its maximum",
+  "summary": "The range check in `validateOffer` uses `||` instead of `&&`: `_collateralTokenId < min || _collateralTokenId > max` reverts with `InvalidInputError`. Token 999 is outside 1-10, so it can no longer borrow with that range's principal factors.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.md",
+    "note": "Code4rena 2024-06 Gondi H-03 (oakcobalt) recommends changing the condition to `_collateralTokenId < min || _collateralTokenId > max`; Gondi (0xend) confirmed the finding. The findings issue (code-423n4/2024-06-gondi-findings#6) is not publicly reachable and no public Gondi fix commit was found, so the patch applies the recommendation. It is a one-operator change on the check line plus its comment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol",
+      "patched": "patch/src/test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol"
+    }
+  ],
+  "test": "test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidInputError()",
+    "label": "Reverts with InvalidInputError(): no loan opens on NFT 999 and the lender's 1,000 WETH is never pulled"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "title": "Fix: an id above the maximum fails the range check",
+    "text": "The check is now id < min OR id > max. 999 < 1 is false, but 999 > 10 is true, so validateOffer reverts with InvalidInputError before the 1-10 cap is computed. The revert unwinds emitLoan and run(): no loan is stored and no WETH moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: factors are set for token ids 1 to 10",
+      "text": "run() starts as before. The handler stores the 1-10 range, a 10,000 WETH floor and a 10% factor, a 1,000 WETH cap."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The lender posts 1,000 WETH",
+      "text": "The lender is funded with 1,000 WETH and approves the loan contract, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "A loan is requested against NFT 999",
+      "text": "The borrower asks for 1,000 WETH with collateral token id 999. emitLoan calls validateOffer first."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Fix: 999 > 10 is enough to revert",
+      "text": "With || either side of the check rejects the id. 999 is above the maximum, so InvalidInputError is thrown. The revert propagates through emitLoan and run(): the loan never records id 999 and the lender keeps its 1,000 WETH."
+    }
+  ]
+}

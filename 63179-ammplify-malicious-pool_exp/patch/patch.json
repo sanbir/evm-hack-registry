@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only pools deployed by the Uniswap V3 factory in newMaker",
+  "summary": "`newMaker` now requires the pool to be one the Uniswap V3 factory deployed before it records it and hands it the protocol's token accounting. The attacker's own address (0xBEEF here, a malicious pool contract in the report) is not a factory pool, so the call reverts with `UnrecognizedPool` and the 1000 protocol tokens stay put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/16626fcb0b8f340293dfd6d924e06ea9d77fda5d",
+    "note": "Sherlock issue #566 (H-13) recommends verifying that the pool was created by the Uniswap V3 factory; Sherlock lists the fix as itos-finance/Ammplify PR #43. That repository is private, but the public mirror AmmplifyPublic contains the merge (bd79e0f, 'Merge pull request #43 from itos-finance/566-ValidatePool') and its commit 16626fc: the diamond's constructor stores the factory address and MakerFacet.newMaker / TakerFacet.newTaker call PoolValidation.validate, which requires IUniswapV3Factory(factory).getPool(token0, token1, fee) == poolAddr (custom error UnrecognizedPool). The reduced model has no tokens or fee tiers, so the lookup is modelled as 'the factory deployed this address' (UniV3FactoryModel.isPool), and a require string stands for the custom error. The PoC deploys Vulnerable with no constructor arguments, so the patched Vulnerable creates its stand-in factory itself; the factory is permissionless and unowned, so being the deployer gives the attacker no way to register 0xBEEF."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63179-ammplify-malicious-pool.sol",
+      "patched": "patch/src/test/63179-ammplify-malicious-pool.sol"
+    }
+  ],
+  "test": "test/63179-ammplify-malicious-pool_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnrecognizedPool",
+    "label": "Reverts with UnrecognizedPool: 0xBEEF is not a factory pool, the protocol keeps its 1000 tokens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 3,
+    "title": "Fix: newMaker refuses a pool the factory did not deploy",
+    "text": "`bug.newMaker(target)` passed the attacker's address 0xBEEF as the pool. The patched `newMaker` first asked the Uniswap factory whether it deployed that address; it did not, so the call came back reverted with `UnrecognizedPool`. The pool is never recorded and the protocol's 1000 tokens are not handed to it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: open a maker position on the attacker's own pool",
+      "text": "`attack()` starts as before. The protocol holds 1000 tokens, and the exploit is about to name its own address 0xBEEF as the Uniswap pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "newMaker is called with 0xBEEF as the pool",
+      "text": "`bug.newMaker(0xBEEF)` is sent exactly as in the vulnerable run. In the original code this is where the pool was recorded and the protocol's token accounting handed to it."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Fix: the unrecognised pool is rejected",
+      "text": "Inside `newMaker`, `factory.isPool(0xBEEF)` returned false: the factory never deployed that address. The call reverts with `UnrecognizedPool`, so `attack()` is rolled back and `protocolTokens` stays 1000."
+    }
+  ]
+}

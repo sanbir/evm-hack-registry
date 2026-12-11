@@ -375,6 +375,98 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Price Curve LP collateral from the pool's cached `virtual_price`, not the live `get_virtual_price()`.**
+Market's Curve LP oracle (`CurvePoolOracle` at `0x75a06C8…`, the last hop of the price stack above)
+now multiplies the minimum underlying price by the pool's cached `virtual_price`. Pools that have
+no cached value keep the old live read. The interface file gains one getter; storage layout and the
+oracle's external interface are unchanged.
+
+```diff
+     require(
+       minPx != type(uint256).max,
+       "No minimum underlying token price found."
+     );
+ 
+-    return (minPx * ICurvePool(pool).get_virtual_price()) / 1e18;
++    // get_virtual_price() is recomputed from the pool's D and the LP totalSupply, and is
++    // inflated when read from a callback in the middle of remove_liquidity (read-only
++    // reentrancy). Use the cached virtual_price, which the pool only writes once its state is
++    // consistent; pools without it (plain stable pools) keep the live read.
++    uint256 virtualPrice;
++    try ICurvePool(pool).virtual_price() returns (uint256 cached) {
++      virtualPrice = cached;
++    } catch {
++      virtualPrice = ICurvePool(pool).get_virtual_price();
++    }
++    return (minPx * virtualPrice) / 1e18;
+   }
+ }
+```
+
+```diff
+ interface ICurvePool {
+   function get_virtual_price() external view returns (uint256);
+ 
++  function virtual_price() external view returns (uint256);
++
+   function coins(uint256 i) external view returns (address);
+```
+
+**Why it stops the exploit.** The crypto pool writes `virtual_price` only together with `D`
+(in `tweak_price`, `claim_admin_fees` and the first deposit, see
+[Vyper_contract.sol:506-508](sources/Vyper_contract_Fb6FE7/Vyper_contract.sol#L506-L508) and
+[:616-634](sources/Vyper_contract_Fb6FE7/Vyper_contract.sol#L616-L634)); `remove_liquidity` never
+touches it, and the pool's own `lp_price()` uses it
+([:1312](sources/Vyper_contract_Fb6FE7/Vyper_contract.sol#L1312)). Inside the attacker's
+`receive()`, `get_virtual_price()` returns 6.1214 while the cached `virtual_price` is 1.0019. With
+the patched oracle the master oracle prices the collateral cToken at 0.000664 inside the callback
+(0.000664 before the attack too) instead of 0.004059, so the reentrant `borrow(250,000 MAI)` returns
+error 1004 (comptroller rejection, insufficient liquidity) and sends nothing. The attacker's
+self-liquidation then has no debt to liquidate and reverts with `liquidate failed`, which unwinds
+the whole transaction: the mMAI market keeps its 250,027.8 MAI and the attacker ends with nothing.
+
+**Provenance.** QuickSwap and the published analyses
+([The Block](https://www.theblock.co/post/179333/decentralized-exchange-quickswap-exploited-for-220k-plans-to-close-lending-markets))
+attribute the loss to Market's Curve LP oracle reading `get_virtual_price()` during a Curve
+`remove_liquidity` callback. The response was operational (the Market lending markets were closed);
+no fixed oracle was published, so this code change is ours. Remediation item 1 above (probing the
+pool's reentrancy lock) cannot be done here: the oracle's `price()` is a `view` reached through the
+comptroller's `STATICCALL`, and a `@nonreentrant` pool function writes the lock. The cached value
+removes the inconsistent read without changing that interface. Plain stable pools have no cached
+`virtual_price` and still fall back to the live read, so an oracle serving such pools would need a
+separate guard.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/oracles/CurvePoolOracle.sol](patch/src/contracts/oracles/CurvePoolOracle.sol),
+[patch/src/contracts/external/curve/ICurvePool.sol](patch/src/contracts/external/curve/ICurvePool.sol))
+are compiled with the verified contract's declared compiler (solc 0.8.4, optimizer 999 runs) and
+etched over the live oracle at the fork block
+([patch/runtime/](patch/runtime/0x75a06c8e0e4a8c5b1677a3e5c4e57bfed1c21022.hex)).
+[test/Market_patch.sol](test/Market_patch.sol) runs the same attack against both versions. Its
+`setUp()` also trims spurious trailing zero bytes from two Vyper contracts in `anvil_state.json`
+(the Curve gauge and pool implementations; Vyper reads immutables relative to `CODESIZE`), without
+which `test/Market_exp.sol` itself fails under `run_poc.sh`:
+
+```bash
+_shared/run_poc.sh 2022-10-Market_exp --match-path test/Market_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker keeps 172,389.45 WMATIC; 179,580 MAI leaves the mMAI market |
+| `test_vulnerable_reentrantBorrowApproved` (control, original code) | PASS: collateral priced 0.004059 in the callback (0.000664 before); 250,000 MAI borrowed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `liquidate failed`; mMAI keeps its 250,027.8 MAI, attacker holds no WMATIC or MAI |
+| `test_patched_reentrantBorrowRejected` (same callback, patched code) | PASS: `get_virtual_price` 6.1214 vs cached 1.0019; collateral priced 0.000664; borrow returns 1004, 0 MAI |
+| `test_patched_honestBorrowStillWorks` (functionality) | PASS: same collateral price as the original oracle outside a callback; an honest user supplies LP collateral and borrows 1,000 MAI |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the cached-price read inside the
+reentrant borrow.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

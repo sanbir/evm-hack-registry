@@ -1,0 +1,29 @@
+--- a/test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol
++++ b/test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol
+@@ -50,7 +50,7 @@
+ 
+     uint128 public bufferEth;
+     uint128 public withdrawalQueueEth;
+-
++    uint256 internal constant MIN_SHARES = 1e3; // FIX: dead shares locked by the first deposit
+     error ZeroShares();
+ 
+     event Transfer(address indexed from, address indexed to, uint256 value);
+@@ -66,7 +66,7 @@
+ 
+     function previewDeposit(uint256 assets) public view virtual returns (uint256) {
+         uint256 supply = totalSupply;
+-        if (supply == 0) return assets;
++        if (supply == 0) return assets > MIN_SHARES ? assets - MIN_SHARES : 0; // FIX: first depositor pays MIN_SHARES
+         // @> VULN: rounds down against donation-inflated totalAssets(), so 10 ETH mints 1 share
+         return assets * supply / totalAssets();
+     }
+@@ -90,7 +90,7 @@
+ 
+         if (assets == 0) return (0, 0);
+         if (shares == 0) revert ZeroShares();
+-
++        if (totalSupply == 0) _mint(address(0xdead), MIN_SHARES); // FIX: lock dead shares (Uniswap V2 MINIMUM_LIQUIDITY)
+         _mint(msg.sender, shares);
+ 
+         uint256 availableEth = bufferEthCache + assets;

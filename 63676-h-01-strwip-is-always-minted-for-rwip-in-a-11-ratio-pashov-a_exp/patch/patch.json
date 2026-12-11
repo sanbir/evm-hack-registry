@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint stRWIP at the current exchange rate instead of 1:1",
+  "summary": "`burnTicket` now mints `amount * (supply + 1) / (assets + 1)` stRWIP, the rate `unstake` redeems at, with OpenZeppelin's virtual share and asset. RWIP held for unburned tickets is tracked in `pendingTicketRWIP` and kept out of that rate. A new staker's shares no longer claim a slice of rewards that were deposited before they staked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Aria-security-review_2025-05-12.md",
+    "note": "Pashov (H-01) recommends minting stRWIP at the current stRWIP/RWIP exchange rate and guarding the resulting first-depositor attack with virtual shares and a decimal offset. Aria fixed it in PR 51 (\"mint stRWIP according to dynamic ratio\", https://github.com/AriaProtocol/main-contracts/pull/51), but that repository is not public (GitHub API 404), so the shipped code could not be read. The patch implements the recommendation in the PoC's reduced RWIPStaking: rate-based mint with OpenZeppelin ERC4626's virtual share/asset (offset 0). Because the reduced model takes the RWIP in at stake() and only mints at burnTicket(), ticketed RWIP is kept out of the rate by one appended state variable, used by both burnTicket and unstake; without that the rate would count the burner's own deposit, and share holders could redeem RWIP that belongs to unburned tickets."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63676-h-01-strwip-is-always-minted-for-rwip-in-a-11-ratio-pashov-a.sol",
+      "patched": "patch/src/test/63676-h-01-strwip-is-always-minted-for-rwip-in-a-11-ratio-pashov-a.sol"
+    }
+  ],
+  "test": "test/63676-h-01-strwip-is-always-minted-for-rwip-in-a-11-ratio-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow: Bob ends 5 wei below his 1000 RWIP, so bobProfit cannot be computed; Alice keeps the 500 RWIP of rewards"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 122,
+    "occurrence": 13,
+    "title": "Fix: Bob's ticket is converted at the exchange rate",
+    "text": "burnTicket prices the ticket at the rate unstake pays out: 1500 RWIP back 1000 stRWIP, so Bob's 1000 RWIP ticket mints about 666.67 stRWIP instead of 1000. Those shares redeem for his 1000 RWIP and no more, so the 500 RWIP of rewards stay with Alice's shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same attack: Alice stakes and burns her ticket",
+      "text": "Alice is the first staker. With no shares and no assets yet, the virtual share and asset give her 1000 stRWIP for 1000 RWIP, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "500 RWIP rewards deposited",
+      "text": "The staking contract now holds 1500 RWIP against 1000 stRWIP: 1.5 RWIP per share."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "Bob stakes 1000 RWIP and burns the ticket",
+      "text": "The loop starts exactly as in the vulnerable run: stake, then burnTicket."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "occurrence": 13,
+      "title": "Fix: shares minted at 1.5 RWIP per stRWIP",
+      "text": "1000e18 * (1000e18 + 1) / (2500e18 - 1000e18 pending + 1) is about 666.67e18 stRWIP. The ticket's own 1000 RWIP is still pending, so it does not count toward the rate it is priced at."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 133,
+      "occurrence": 1,
+      "title": "Bob redeems his 1000 RWIP, not more",
+      "text": "unstake pays shares * (2500e18 + 1) / (1666.67e18 + 1): Bob gets back his 1000 RWIP less a wei of rounding. Each of the five loops does the same."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "No profit: the profit computation underflows",
+      "text": "Bob ends with 999.999999999999999995 RWIP, below his 1000 RWIP start, so balance - bobStart underflows and the whole run reverts. In the same steps replayed on the patched code Alice redeems 1500 RWIP: all 500 of rewards.",
+      "occurrence": 6
+    }
+  ]
+}

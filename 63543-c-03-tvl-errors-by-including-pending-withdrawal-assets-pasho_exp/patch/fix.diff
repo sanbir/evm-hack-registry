@@ -1,0 +1,48 @@
+--- a/test/63543-c-03-tvl-errors-by-including-pending-withdrawal-assets-pasho.sol
++++ b/test/63543-c-03-tvl-errors-by-including-pending-withdrawal-assets-pasho.sol
+@@ -123,14 +123,16 @@
+ ///      pool double-counts into TVL after the backing shares were already burned.
+ contract ElytraUnstakingVault {
+     mapping(address => uint256) public pendingOf; // account => assets it is owed
++    mapping(address => uint256) public pendingAssets; // FIX: asset => backing reserved for pending requests
+ 
+     function getClaimableAssets(address asset) external view returns (uint256) {
+         return IERC20(asset).balanceOf(address(this));
+     }
+ 
+     /// @notice Record that `account` is owed `amount` of `asset` after a request.
+-    function recordPending(address, /*asset*/ address account, uint256 amount) external {
++    function recordPending(address asset, address account, uint256 amount) external {
+         pendingOf[account] += amount;
++        pendingAssets[asset] += amount; // FIX: track the total backing of pending requests
+     }
+ 
+     /// @notice Move physical backing out of the vault (used when an inflated
+@@ -147,6 +149,7 @@
+         uint256 have = IERC20(asset).balanceOf(address(this));
+         paid = owed <= have ? owed : have;
+         pendingOf[account] -= paid;
++        pendingAssets[asset] -= paid; // FIX: released once the request is paid
+         if (paid > 0) MiniToken(asset).transfer(account, paid);
+     }
+ }
+@@ -174,7 +177,7 @@
+         uint256 strategyAllocated = assetsAllocatedToStrategies[asset];
+         uint256 unstakingVaultBalance = _getUnstakingVaultBalance(asset);
+ 
+-        return poolBalance + strategyAllocated + unstakingVaultBalance; // @> counts unstaking-vault backing of already-burned pending shares → inflates TVL/price
++        return poolBalance + strategyAllocated + unstakingVaultBalance; // FIX: unstakingVaultBalance no longer includes pending-withdrawal backing
+     }
+ 
+     function _getUnstakingVaultBalance(address asset) internal view returns (uint256 balance) {
+@@ -184,7 +187,9 @@
+         }
+ 
+         try IElytraUnstakingVault(unstakingVault).getClaimableAssets(asset) returns (uint256 claimableAmount) {
+-            return claimableAmount;
++            // FIX: subtract the backing of pending requests; their shares are already burned
++            uint256 reserved = ElytraUnstakingVault(unstakingVault).pendingAssets(asset);
++            return claimableAmount > reserved ? claimableAmount - reserved : 0;
+         } catch {
+             return 0;
+         }

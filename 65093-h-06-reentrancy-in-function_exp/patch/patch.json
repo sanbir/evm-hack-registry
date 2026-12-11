@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check bootstrapped again after the genesis refund in leave()",
+  "summary": "leave() closes the pre-bootstrap block after the genesis refund and checks `bootstrapped` again before refunding the collateral. If a re-entrant stake() bootstrapped the subnet during the refund, leave() takes the bootstrapped path (queue the withdrawal, no immediate refund), so the SubnetActor keeps the ETH backing the pending deposit and confirmDeposit no longer halts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/commit/9663c32af042acb426e04fe6c78f1b43d6e803fd",
+    "note": "IPC (the codebase Recall forks) shipped this in consensus-shipyard/ipc#1339, 'fix: be more conservative with checks leave': the genesis refund stays where it was and the withdrawWithConfirm + refund branch is guarded by a second `if (!s.bootstrapped)` with an `else LibPower.withdraw(...)`. The warden's recommendation is the same split (it also re-reads the collateral after the refund). stake() was left without a reentrancy guard upstream, so the patch does not add one. The synthetic's bootstrapped path (`collateral[msg.sender] = 0`, its stand-in for LibStaking.withdraw) is reused unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65093-h-06-reentrancy-in-function.sol",
+      "patched": "patch/src/test/65093-h-06-reentrancy-in-function.sol"
+    }
+  ],
+  "test": "test/65093-h-06-reentrancy-in-function_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "checkpoint must halt",
+    "label": "Reverts with checkpoint must halt: leave() makes no post-bootstrap refund, the 1 wei pending deposit stays funded and confirmDeposit succeeds"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 121,
+    "title": "Fix: leave() sees the subnet is now bootstrapped",
+    "text": "After the genesis refund, leave() checks bootstrapped again. The re-entrant stake() has just bootstrapped the subnet, so the withdrawWithConfirm + refund branch is skipped and leave() only queues the withdrawal. The 1 wei the attacker restaked stays in the SubnetActor to back its pending deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Same attack: honest helper stakes 40 ETH (threshold 50)",
+      "text": "run() starts as before. The subnet is one deposit away from bootstrap; the malicious validator then joins with 1 wei and prefunds 1 wei of genesis balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "Malicious validator calls leave()",
+      "text": "leave() is nonReentrant, but stake() is not."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 115,
+      "title": "The genesis refund still re-enters (unchanged)",
+      "text": "The 1 wei refund hands control to the attacker, who calls stake() with 10 ETH - 1 wei: the subnet bootstraps and 50 ETH move to the gateway. It then restakes 1 wei, which is recorded as a pending deposit."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 121,
+      "title": "Fix: bootstrapped is checked again",
+      "text": "The subnet is now bootstrapped, so leave() skips the withdrawWithConfirm + refund branch that used to send the collateral back after bootstrap."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 129,
+      "title": "Bootstrapped path: the withdrawal is only queued",
+      "text": "No ETH leaves the SubnetActor. It still holds the 1 wei that backs the pending deposit."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 143,
+      "title": "confirmDeposit moves the deposit to the gateway",
+      "text": "The bottom-up confirmation finds the 1 wei it needs and sends it to the gateway. Nothing halts."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The halt never happens",
+      "text": "run() requires confirmDeposit to have failed. It succeeded, so the require reverts with checkpoint must halt and the whole run is rolled back."
+    }
+  ]
+}

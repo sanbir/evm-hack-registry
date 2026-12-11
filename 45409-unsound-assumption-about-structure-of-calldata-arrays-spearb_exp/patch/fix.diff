@@ -1,0 +1,16 @@
+--- a/test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol
++++ b/test/45409-unsound-assumption-about-structure-of-calldata-arrays-spearb.sol
+@@ -49,10 +49,11 @@
+     function _release(bytes calldata data) internal returns (uint256 paid) {
+         address dest;
+         uint256 word;
+-        // @> VULN: calldatacopy reads the word before the slice and that word is later spent
++        // FIX (Solady PR 1237): write data.length itself, then copy only the bytes from data.offset
+         assembly {
+             let m := mload(0x40)
+-            calldatacopy(m, sub(data.offset, 0x20), add(0x20, data.length))
++            mstore(m, data.length)
++            calldatacopy(add(m, 0x20), data.offset, data.length)
+             word := mload(m)
+             dest := mload(add(m, 0x20))
+         }

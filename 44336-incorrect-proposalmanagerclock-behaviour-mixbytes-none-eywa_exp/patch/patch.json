@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make ProposalManager's clock return block.timestamp",
+  "summary": "`CLOCK()` now returns `uint48(block.timestamp)` instead of trying the escrow's missing `CLOCK()` and falling back to `block.number`. The 2-day voting delay is added to a timestamp, so `propose()` snapshots at 1700172800 and the proposal is Pending, not born Defeated at 172900.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xCd339e383CEa15a3762C2eb98B50F234f5a66B2b#code",
+    "note": "MixBytes marks the finding Fixed in EYWA commit 39fba4b (private GitLab). The re-audited ProposalManager deployed on Arbitrum (address listed in the MixBytes report) has clock() return uint48(block.timestamp) unconditionally and CLOCK_MODE() return \"mode=timestamp\". MixBytes recommended only changing the catch to block.timestamp; the patch follows the shipped code and drops the try/catch. The PoC's model has no CLOCK_MODE(), so that half is not modelled. Line count is kept with a comment block; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol",
+      "patched": "patch/src/test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa.sol"
+    }
+  ],
+  "test": "test/44336-incorrect-proposalmanagerclock-behaviour-mixbytes-none-eywa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "snapshot is block.number + 2 days",
+    "label": "Reverts with \"snapshot is block.number + 2 days\": the snapshot is 1700172800 and the proposal is Pending, not Defeated"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 33,
+    "title": "Fix: the clock is block.timestamp",
+    "text": "CLOCK() returns uint48(block.timestamp), 1700000000, without asking the escrow for a CLOCK() it does not have. The 2-day votingDelay is in seconds and is now added to a timestamp."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same run: the block number is 100",
+      "text": "run() starts as before, in one block with no warp."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "The timestamp is 1700000000",
+      "text": "The same timestamp as the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "propose reads CLOCK",
+      "text": "propose() asks the manager's clock for the current timepoint, as before."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 33,
+      "title": "Fix: the clock is block.timestamp",
+      "text": "CLOCK() returns 1700000000. There is no call to the escrow and no fallback to block.number 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The snapshot is 1700172800, not 172900",
+      "text": "1700000000 + 2 days. The deadline is 1700777600 and the proposal is Pending. The run's check for the buggy 172900 snapshot reverts with \"snapshot is block.number + 2 days\" and the whole run is rolled back."
+    }
+  ]
+}

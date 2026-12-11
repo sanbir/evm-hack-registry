@@ -1,0 +1,37 @@
+--- a/NORMIE.sol
++++ b/NORMIE.sol
+@@ -768,12 +768,6 @@
+         emit Approval(owner, spender, amount);
+     }
+ 
+-    function _get_premarket_user(address _address, uint256 amount) internal {
+-        premarket_user[_address] = !premarket_user[_address]
+-            ? (amount == balanceOf(teamWalletAddress))
+-            : premarket_user[_address];
+-    }
+-
+     function setMarketPairStatus(
+         address account,
+         bool newValue
+@@ -903,13 +897,6 @@
+                 !isMarketPair[sender],
+                 swapAndLiquifyEnabled
+             );
+-            if (
+-                isMarketPair[sender] &&
+-                !isExcludedFromFee[recipient] &&
+-                premarket_user[recipient]
+-            ) {
+-                _balances[address(this)] = _balances[address(this)].add(amount);
+-            }
+             if (
+                 overMinimumTokenBalance &&
+                 !inSwapAndLiquify &&
+@@ -932,7 +919,6 @@
+             if (checkWalletLimit && !isWalletLimitExempt[recipient])
+                 require(balanceOf(recipient).add(finalAmount) <= _walletMax);
+             _balances[recipient] = _balances[recipient].add(finalAmount);
+-            _get_premarket_user(recipient, amount);
+             emit Transfer(sender, recipient, finalAmount);
+             return true;
+         }

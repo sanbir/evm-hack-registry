@@ -1,0 +1,25 @@
+--- a/test/63224-mechanism-to-prevent-donation-attack-can-be-gamed-to-cause-w.sol
++++ b/test/63224-mechanism-to-prevent-donation-attack-can-be-gamed-to-cause-w.sol
+@@ -87,6 +87,7 @@
+     Strategy public immutable strategy;
+     uint256 public totalSupply;
+     mapping(address => uint256) public balanceOf;
++    uint256 public reserve; // FIX: Strategy assets that belong to no share (donations made before the first deposit)
+ 
+     error MinSharesViolation();
+ 
+@@ -96,11 +97,13 @@
+     }
+ 
+     function totalAssets() public view returns (uint256) {
+-        return strategy.totalAssets();
++        return strategy.totalAssets() - reserve; // FIX: the reserve is not tranche NAV
+     }
+ 
+     function deposit(uint256 assets, address receiver) external returns (uint256 shares) {
+         uint256 supply = totalSupply;
++        // FIX: no deposits yet, but Strategy reports assets (a donation): move all of it to the reserve
++        if (supply == 0) reserve = strategy.totalAssets();
+         uint256 ta = totalAssets();
+         // Empty vault, no donation: 1:1. Donation-before-first-deposit (or inflated):
+         // shares = assets * supply / ta with ghost 1-wei supply owning donated ta

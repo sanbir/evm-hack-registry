@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the lock's transfer approval when it is bridged out",
+  "summary": "`handleOutgoingRESDL` now also runs `delete tokenApprovals[id]` next to `delete ownerOf[id]`, as Stake.link did in its fix. An approval set before the lock leaves the chain no longer survives, so when the same lock ID comes back to a new owner nobody can move it with the old approval.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakedotlink/contracts/commit/dc86d4ae58024d844f875a23eba4a6d393c61b51",
+    "note": "The CodeHawks finding (innertia) recommends deleting tokenApprovals[_lockId] in handleOutgoingRESDL. Stake.link shipped exactly that in commit dc86d4a (\"bug fixes and improvements\", 2024-02-20) in both SDLPoolPrimary and SDLPoolSecondary. The PoC models only the primary pool, so the patch adds the one delete to its handleOutgoingRESDL on the same line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29738-a-user-can-steal-an-already-transfered-and-bridged-resdl-loc.sol",
+      "patched": "patch/src/test/29738-a-user-can-steal-an-already-transfered-and-bridged-resdl-loc.sol"
+    }
+  ],
+  "test": "test/29738-a-user-can-steal-an-already-transfered-and-bridged-resdl-loc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "approval cleared",
+    "label": "Reverts with approval cleared: the alt account's approval is gone after the bridge, so the returned lock stays with the victim"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 7,
+    "title": "Fix: bridging the lock out also deletes its approval",
+    "text": "handleOutgoingRESDL deletes the lock, its owner and now its tokenApprovals entry. The approval the seller gave his alt account is wiped when lock 2 leaves the chain, so it is not there when the same ID is restored for the victim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 12,
+      "title": "Same attack: the seller approves his alt account",
+      "text": "run() starts as before: lock 2 is minted to the seller (the exploit) and approved to the Alt contract he controls."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 6,
+      "title": "The approval is recorded (unchanged)",
+      "text": "approve() stores tokenApprovals[2] = Alt, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 7,
+      "title": "Fix: the bridge clears the approval",
+      "text": "The lock is bridged out to the victim. handleOutgoingRESDL deletes the lock and its owner and, with the fix, tokenApprovals[2] too."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 8,
+      "title": "The lock comes back to the victim",
+      "text": "handleIncomingRESDL restores lock 2 for 0xBEEF. Its approval slot is now empty instead of still naming Alt."
+    },
+    {
+      "contract": "exploit",
+      "line": 12,
+      "title": "No stale approval to use",
+      "text": "The run requires tokenApprovals(2) to still be Alt before it steals. It is address(0), so the check reverts with approval cleared and the whole run is rolled back. Without that check, Alt's transferFrom would fail its approval require anyway.",
+      "occurrence": 13
+    }
+  ]
+}

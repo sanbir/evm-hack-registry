@@ -1,0 +1,10 @@
+--- a/src/PredyPool.sol
++++ b/src/PredyPool.sol
+@@ -250,6 +250,7 @@
+      */
+     function trade(TradeParams memory tradeParams, bytes memory settlementData)
+         external
++        nonReentrant
+         returns (TradeResult memory tradeResult)
+     {
+         globalData.validate(tradeParams.pairId);

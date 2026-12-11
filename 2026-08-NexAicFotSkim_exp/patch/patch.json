@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Return after the router branch so a router transfer moves the amount once",
+  "summary": "`NEX._transfer` now returns right after the fee-free `super._transfer` of the `isRouter` branch instead of falling through into the final `super._transfer`. `pair.skim(router)` then sends the excess NEX once, so the pair keeps its NEX reserve and the leftover NEX cannot buy out the AIC side.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem, fix commit or patched redeploy of NEX was found; the only public analysis is the TenArmorAlert X post (https://x.com/TenArmorAlert/status/2084461507312857521), which could not be fetched from here. The fix is the one-line control-flow fix named in the write-up's Remediation: a `return;` after the router branch's transfer, so the router case is fee-free and single, as the branch intends. No storage layout change, no interface change, no constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xae04ae29bdb7ab7eb249d3afa7bc3d37564e8cf9",
+      "chainId": 56,
+      "contractName": "NEX",
+      "files": [
+        "contracts/flatten/nexus_nex.sol"
+      ]
+    }
+  ],
+  "test": "test/NexAicFotSkim_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cannot repay flash",
+    "label": "Reverts with \"cannot repay flash\": the NEX/AIC pair keeps its NEX reserve and its 40.28M AIC, the attacker gets no BNB"
+  },
+  "fix": {
+    "contract": "0xae04ae29bdb7ab7eb249d3afa7bc3d37564e8cf9",
+    "file": "contracts/flatten/nexus_nex.sol",
+    "line": 1725,
+    "occurrence": 3,
+    "title": "Fix: the router transfer returns after one send",
+    "text": "skim(router) makes the pair call NEX.transfer(router, excess). The isRouter branch sends the 31.74M NEX excess once and now returns, so the final super._transfer no longer sends it a second time. The pair keeps the 31.74M NEX it held before the donation instead of being left with 1 wei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same attack: flash-borrow AIC",
+      "text": "attack() flash-swaps 42.98M AIC, essentially the whole AIC side of the USDC/AIC pair, exactly as in the vulnerable run. The rest happens inside pancakeCall."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Buy NEX with the flash AIC",
+      "text": "The borrowed AIC buys 33.78M NEX through the router. The NEX/AIC pair is left with 31.74M NEX and 83.26M AIC, the same as before the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Donate NEX sized for a 2x skim",
+      "text": "The exploit sends 33.77M NEX to the pair; after the 6% sell fee the pair is credited 31.74M NEX, one wei less than its reserve. On the original code skim would now take twice that."
+    },
+    {
+      "contract": "0xae04ae29bdb7ab7eb249d3afa7bc3d37564e8cf9",
+      "file": "contracts/flatten/nexus_nex.sol",
+      "line": 1725,
+      "occurrence": 3,
+      "title": "Fix: skim(router) sends the excess once",
+      "text": "The pair's transfer to the router goes through the isRouter branch, sends 31.74M NEX and returns. Only the excess leaves; the pair still holds its 31.74M NEX reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "sync() changes nothing",
+      "text": "sync() writes reserve0 = 31.74M NEX and reserve1 = 83.26M AIC, the reserves the pair already had. There is no 1-wei NEX reserve to trade against."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "The leftover NEX buys almost nothing",
+      "text": "Only 19,354 NEX is left after the donation. Against a normal 31.74M NEX reserve it buys 47,579 AIC, not the 83M AIC of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The flash swap cannot be repaid",
+      "text": "Repaying the flash swap needs 43.09M AIC; the exploit holds 47,579. require fails with \"cannot repay flash\" and the revert unwinds the whole attack: both pairs keep their tokens and no BNB reaches the attacker."
+    }
+  ]
+}

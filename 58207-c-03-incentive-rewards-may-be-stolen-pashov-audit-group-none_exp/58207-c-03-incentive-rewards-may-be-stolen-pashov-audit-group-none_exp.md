@@ -88,3 +88,54 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **seed 500 USDC, vote into the still-open future period, claim 100% while sole voter, leaving an honest co-voter owed 250 USDC the drained pool cannot pay**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Reject reward claims for a period that has not started yet.** `getRewardForPeriod` now
+requires `_period <= getCurrentPeriod()` before it pays out, so the next period, into which
+`incentivize` and `_deposit` still book incentives and votes, cannot be claimed. Nothing else
+changes: no storage, no interface, no change to how rewards are booked or split.
+
+```diff
+         // Only owner or approved can get rewards.
+         if (!veKitten.isApprovedOrOwner(msg.sender, _tokenId))
+             revert NotApprovedOrOwner();
+-        _getReward(_period, _tokenId, _token, msg.sender); // @> VULN: no `_period <= getCurrentPeriod()` check — rewards of a still-open FUTURE period are claimable
++        require(_period <= getCurrentPeriod(), "future period"); // FIX: a period still collecting votes cannot be claimed
++        _getReward(_period, _tokenId, _token, msg.sender);
+     }
+```
+
+**Why it stops the exploit.** The attack claims period X = `getCurrentPeriod() + 1` right after
+voting into it, while it is still the only voter. With the fix that claim reverts with
+`future period` (X = 1, current period = 0), so the attacker gets 0 USDC instead of 500 and the
+500 USDC stays in the pool. Once period X starts its votes and incentives are final (both
+`incentivize` and `_deposit` write to the period after the current one), and the attacker and the
+honest co-voter each claim their fair 250 USDC.
+
+**Provenance.** Pashov Audit Group's recommendation for C-03: "Add one input parameter check,
+don't allow to get a reward from one future period"
+([report](https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md)).
+The report lists a fixes-review commit in `Kittenswap/contracts`, but that repository is not
+public, so the code KittenSwap shipped could not be checked; the patch implements the
+recommendation as a single `require`. The current period stays claimable because nothing can be
+added to it any more.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol](patch/src/test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol);
+[test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol](test/58207-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_futurePeriodReward_stolen` (control, original code) | PASS: claim of period 1 during period 0; attacker drains 500 USDC, honest voter owed 250 USDC gets 0, pool 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `future period`; replayed step by step, the attacker gets 0 USDC and the pool keeps 500 USDC |
+| `test_patched_votersSplitIncentiveOncePeriodStarts` (functionality) | PASS: claims before period 1 revert; from period 1 both voters get 250 USDC, the pool ends at 0, a second claim pays nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" shows the new `require` in
+`getRewardForPeriod`.

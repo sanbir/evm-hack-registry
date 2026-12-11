@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the sniped tokens to the DAO treasury instead of DaosLive",
+  "summary": "`finalize()` now always passes `address(treasury)` as the swap `recipient`. The 1000 sniped tokens land on a retrievable address, so nothing is left on `DaosLive`, which has no way to move an ERC-20 balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
+    "note": "Shieldify H-01 recommends either an authorized sweep or making the swap recipient a retrievable address. The team marked it Fixed in commit f65c39d8 of ED3N-Ventures/daoslive-sc, but that repository is not public, so the shipped code could not be checked. The patch applies the second recommendation: the recipient is the DAO treasury unconditionally (the PoC's own control models the same call with its toTreasury flag). The now-unused toTreasury variable stays for storage layout; interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol",
+      "patched": "patch/src/test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao.sol"
+    }
+  ],
+  "test": "test/57868-h-01-swapped-tokens-during-finalize-permanently-stuck-in-dao_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "N tokens sit on DaosLive",
+    "label": "Reverts with N tokens sit on DaosLive: the 1000 sniped tokens go to the treasury and 0 are stuck on DaosLive"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 70,
+    "title": "Fix: the recipient is the treasury",
+    "text": "finalize sets recipient to address(treasury) whatever the toTreasury flag says. The swap output can no longer be paid to DaosLive, which has no function that moves an ERC-20 balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same run: finalize the snipe",
+      "text": "run() calls finalize on the same deployment as before: snipeAmount is 1000 ether and toTreasury is false."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 70,
+      "title": "Fix: the recipient is the treasury",
+      "text": "recipient is address(treasury). The vulnerable code picked address(this) here because toTreasury is false; the patched line ignores the flag."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 72,
+      "title": "The router is called with the treasury as recipient",
+      "text": "exactInputSingle gets the same struct as before except recipient. The returned amount is still 1000 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 44,
+      "title": "1000 tokens are minted to the treasury",
+      "text": "The router mints amountIn tokens to params.recipient, which is now the DAO treasury."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "DaosLive holds 0",
+      "text": "stuck reads the token balance of DaosLive. It is 0, not 1000 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Nothing is stuck, so the run reverts",
+      "text": "require(stuck == N) fails with N tokens sit on DaosLive. The run is rolled back; replaying finalize on the patched code leaves 1000 ether on the treasury and 0 on DaosLive."
+    }
+  ]
+}

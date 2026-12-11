@@ -1,0 +1,21 @@
+--- a/test/63599-c-02-checkpoints-are-almost-always-outdated-due-to-missing.sol
++++ b/test/63599-c-02-checkpoints-are-almost-always-outdated-due-to-missing.sol
+@@ -162,9 +162,15 @@
+         underlying.transfer(msg.sender, amount);
+     }
+ 
+-    // NOTE: `_update` is intentionally NOT overridden here — this is the bug.
+-    // A plain `transfer` therefore moves `_balances` but never creates or moves
+-    // a checkpoint for the recipient.
++    /// @notice FIX: every transfer moves the checkpoint with the tokens. Mint and
++    ///         burn are checkpointed in deposit / redeem, so only transfers sync here.
++    function _update(address from, address to, uint256 value) internal override {
++        super._update(from, to, value);
++        if (from != address(0) && to != address(0)) {
++            userCheckpoints[from].balance -= value;
++            userCheckpoints[to].balance += value;
++        }
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

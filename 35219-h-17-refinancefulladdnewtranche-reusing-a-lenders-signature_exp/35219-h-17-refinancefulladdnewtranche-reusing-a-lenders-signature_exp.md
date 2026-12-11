@@ -83,6 +83,71 @@ The borrower is paid 1,000 WETH that the signed refinance would not have paid. T
 
 Add a type field to `RenegotiationOffer` so `refinanceFull` and `addNewTranche` hash different digests, and mark `renegotiationId` consumed on execution. Gondi's later `trancheIndex` length check does not separate the two functions on a one-tranche loan, which the mitigation review left unmitigated.
 
+## Fix
+
+**Give addNewTranche its own EIP-712 signature type.** `addNewTranche` now recovers the lender
+from the digest of `AddNewTranche(RenegotiationOffer offer)`, a wrapper type around the existing
+offer hash. `refinanceFull` keeps the plain `RenegotiationOffer` digest. The `RenegotiationOffer`
+struct, the storage layout and both function signatures are unchanged.
+
+```diff
+     bytes32 internal constant RENEGOTIATION_TYPEHASH =
+         0x986a160abc209a64a5b0786817ff0aa7a5f5737a4ee6a95197f86290598cd03d;
+-
++    bytes32 internal constant ADD_NEW_TRANCHE_TYPEHASH = keccak256("AddNewTranche(RenegotiationOffer offer)RenegotiationOffer(uint256 renegotiationId,uint256 loanId,address lender,uint256 fee,uint256[] trancheIndex,uint256 principalAmount,uint256 aprBps,uint256 expirationTime,uint256 duration)");
+     struct Tranche {
+@@
+         _baseLoanChecks(loanId, loan);
+         _baseRenegotiationChecks(offer, loan);
+-        // @> VULN: refinanceFull verifies this same offer hash. No function type, and renegotiationId is not consumed.
+-        this.checkSignature(offer.lender, hashOffer(offer), signature);
+-        // FIX: bind a type tag into the hash and set isRenegotiationOfferCancelled[lender][renegotiationId] = true.
++        // FIX: addNewTranche verifies its own EIP-712 type, so a signature made for refinanceFull does not recover here.
++        this.checkSignature(offer.lender, keccak256(abi.encode(ADD_NEW_TRANCHE_TYPEHASH, hashOffer(offer))), signature);
++        // refinanceFull keeps the plain RenegotiationOffer digest, so neither signature works in the other function.
+         require(loan.tranche.length != getMaxTranches, "max");
+```
+
+**Why it stops the exploit.** The attack sends the signature the lender made for a refinance to
+`addNewTranche`. That signature covers the `RenegotiationOffer` digest. `addNewTranche` now hashes
+a different type, so `ecrecover` does not return the lender and `checkSignature` reverts with
+`sig`. The whole `run()` rolls back: the lender keeps its 1,000 WETH and allowance, the borrower
+gets 0, and the loan stays one 1,000 WETH tranche. The same embedded signature still settles
+the refinance the lender signed. A signature made for `addNewTranche` is rejected by
+`refinanceFull`, so the two functions are separated in both directions.
+
+**Provenance.** The finding ([C4 #13](https://github.com/code-423n4/2024-04-gondi-findings/issues/13))
+recommends a type field in `RenegotiationOffer` so the two functions sign different digests.
+Gondi shipped a `trancheIndex` shape check instead (`addNewTranche` needs `trancheIndex == [tranche count]`,
+`refinanceFull` needs `trancheIndex.length == tranche count`). The mitigation review ruled that
+unmitigated: on a one-tranche loan an offer with `trancheIndex = [1]` passes both checks
+([mitigation #65](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/65)).
+The patch follows the recommendation's intent with a distinct EIP-712 type for `addNewTranche`
+instead of a new struct field. This keeps the struct and the `refinanceFull` digest unchanged, so
+existing refinance signatures stay valid. It does not consume `renegotiationId` on execution as
+the Remediation section also suggests. That is not needed for this bug: `offer.loanId` is signed,
+and every execution deletes that loan id, so the same offer cannot run twice.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol](patch/src/test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature.sol);
+[test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature_patch.sol](test/35219-h-17-refinancefulladdnewtranche-reusing-a-lenders-signature_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_second_tranche_pulls_signed_principal` (control, original code) | PASS: borrower receives 1,000 WETH, principal 2,000 WETH, 2 tranches, lender balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `sig`; a direct `addNewTranche` with the seeded loan also reverts; lender keeps 1,000 WETH and its allowance, borrower 0, no new loan id |
+| `test_patched_signedRefinanceStillWorks` (refinance with the embedded signature) | PASS: senior lender repaid 1,000 WETH, borrower paid 0, new loan id 2 |
+| `test_patched_addNewTrancheWithItsOwnSignature` (honest new tranche) | PASS: the `AddNewTranche` signature reverts in `refinanceFull` with `sig`, then funds a 1,000 WETH junior tranche (floor 1,000 WETH, principal 2,000 WETH) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed loan contract. "Go to the fix" stops on the `checkSignature` call
+in `addNewTranche` that now reverts.
+
 ## How to reproduce
 
 ```bash

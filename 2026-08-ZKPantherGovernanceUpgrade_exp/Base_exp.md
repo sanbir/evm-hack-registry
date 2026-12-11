@@ -227,6 +227,78 @@ flowchart TB
 
 ---
 
+## Fix
+
+**Keep the Reality module disabled unless governance has an active proposal.** The
+reproduction's `RealityModule` gets an `enabled` switch that only its avatar (the Safe, i.e.
+governance) can flip, and `executeProposalWithIndex` requires it. Proposing and answering stay
+permissionless and unchanged; the new `bool` is appended after the module's last state
+variable, so the existing layout and the rest of the interface are untouched. Each added line
+replaces a blank line, so no other line moves.
+
+```diff
+     mapping(bytes32 => bool) public executedProposalTransactions;
+-
++    bool public enabled; // FIX: off unless governance (the Safe) switches it on for an active proposal
+     constructor(address _avatar, IOracle _oracle, uint256 _minBond, uint32 _cooldown) {
+         avatar = _avatar;
+         oracle = _oracle;
+         minimumBond = _minBond;
+         questionCooldown = _cooldown;
+     }
+-
++    function setEnabled(bool on) external { require(msg.sender == avatar, "only avatar"); enabled = on; } // FIX
+     function buildQuestion(string memory proposalId, bytes32[] memory /*txHashes*/ )
+@@
+         bytes32 txHash = getTransactionHash(to, value, data, operation, txIndex);
+         require(txHashes[txIndex] == txHash, "Unexpected transaction hash");
+-
++        require(enabled, "module disabled"); // FIX: no execution while governance has no active proposal
+         // @> ROOT CAUSE: the ONLY approval gate is an unchallenged Reality "yes".
+```
+
+**Why it stops the exploit.** The attack still opens the `zkp-reexploit` proposal and posts an
+unopposed "yes" with a 0.5 ETH bond, and the proposal and transaction-hash checks still pass.
+But nobody in governance had switched the module on, because there was no active proposal, so
+`executeProposalWithIndex` reverts with `module disabled` before it reaches
+`execTransactionFromModule`. The Safe never calls `upgradeToAndCall`: the proxy keeps its
+implementation and all 5,124,773.626 ZKP, and the attacker gets nothing. The attacker cannot
+switch the module on itself: `setEnabled` only accepts calls from the avatar.
+
+**Provenance.** Panther's statement, relayed by
+[DefimonAlerts](https://x.com/DefimonAlerts/status/2085673531409400047) and described in the
+DeFiHackLabs write-up of the incident
+([PR #1205](https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1205)), names the cause: the Base
+Safe's Reality module lacked the safeguard, present on Panther's other deployments, that
+disables the module when there is no active governance proposal. The response was operational
+(the proxies were restored) and no code fix was published; the code form of that safeguard is
+ours. On a real Safe the same effect comes from the owners calling `disableModule` /
+`enableModule`; the reproduction's `Safe` has no owner path, so the switch lives in the module
+and only the avatar can flip it.
+
+**Verified with Foundry.** Patched source:
+[patch/src/test/2026-08-ZKPantherGovernanceUpgrade.sol](patch/src/test/2026-08-ZKPantherGovernanceUpgrade.sol);
+tests: [test/2026-08-ZKPantherGovernanceUpgrade_patch.sol](test/2026-08-ZKPantherGovernanceUpgrade_patch.sol)
+(control: [test/2026-08-ZKPantherGovernanceUpgrade_exp.sol](test/2026-08-ZKPantherGovernanceUpgrade_exp.sol)).
+
+```bash
+cd 2026-08-ZKPantherGovernanceUpgrade_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_governanceTakeover_drainsViaRealityModule` (control, original code) | PASS: 5,124,773.626 ZKP drained to the attacker, proxy left with 0, implementation swapped to the drainer |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `module disabled`; nothing is upgraded or drained |
+| `test_patched_attackerCannotEnableOrExecute` | PASS: the attacker's `setEnabled(true)` reverts `only avatar`, its execution reverts `module disabled`; the proxy keeps 5,124,773.626 ZKP and its implementation |
+| `test_patched_enabledGovernanceStillExecutes` (functionality) | PASS: after the Safe enables the module, an approved proposal upgrades the proxy as the Safe; once disabled again, execution is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the `require(enabled, "module
+disabled")` line in `executeProposalWithIndex`, where the run reverts.
+
+---
+
 ## How to reproduce
 
 The governance-takeover PoC is self-contained (local deploy, no fork or RPC needed):

@@ -1,0 +1,39 @@
+--- a/test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol
++++ b/test/63223-users-can-get-their-withdrawal-active-requests-dosed-by-mali.sol
+@@ -69,19 +69,33 @@
+     uint256 public cooldown = 7 days;
+     MockERC20 public immutable token;
+ 
++    /// @dev Strata fix: a receiver holds at most MAX_ACTIVE_REQUEST_SLOTS requests;
++    /// others (from != to) may only fill the first PUBLIC_REQUEST_SLOTS_CAP of them.
++    uint256 internal constant MAX_ACTIVE_REQUEST_SLOTS = 70;
++    uint256 internal constant PUBLIC_REQUEST_SLOTS_CAP = 40;
++
+     constructor(MockERC20 t) {
+         token = t;
+     }
+ 
+-    /// @notice Anyone can call; `to` receives the request — no access control.
++    /// @notice Anyone can call; `to` receives the request — the request queue per receiver is capped.
+     function transfer(address /*token_*/, address to, uint256 amount) external {
+         address from = msg.sender;
++        uint256 count = requestsOf[to].length;
++        // FIX: soft limit for requests created by an account other than the receiver
++        require(from == to || count < PUBLIC_REQUEST_SLOTS_CAP, "ExternalReceiverRequestLimitReached");
+         // Pull tokens (strategy/user pays)
+         token.transferFrom(from, address(this), amount);
+ 
+         uint64 unlockAt = uint64(block.timestamp + cooldown);
+-        // FIX: require(msg.sender == to || approved[to][msg.sender]); soft/hard limits
+-        requestsOf[to].push(TRequest(unlockAt, address(uint160(uint256(keccak256(abi.encode(to, requestsOf[to].length))))), amount)); // @> VULN: no access control — anyone pushes requests for any `to`, inflating finalize loop
++        // FIX: hard limit — once the receiver has MAX_ACTIVE_REQUEST_SLOTS requests, extend the last one
++        if (count >= MAX_ACTIVE_REQUEST_SLOTS) {
++            TRequest storage last = requestsOf[to][count - 1];
++            last.amount += amount;
++            last.unlockAt = unlockAt;
++            return;
++        }
++        requestsOf[to].push(TRequest(unlockAt, address(uint160(uint256(keccak256(abi.encode(to, requestsOf[to].length))))), amount));
+     }
+ 
+     function requestCount(address user) external view returns (uint256) {

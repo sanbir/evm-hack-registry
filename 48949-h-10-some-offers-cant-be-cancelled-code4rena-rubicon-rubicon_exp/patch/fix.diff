@@ -1,0 +1,96 @@
+--- a/test/48949-h-10-some-offers-cant-be-cancelled-code4rena-rubicon-rubicon.sol
++++ b/test/48949-h-10-some-offers-cant-be-cancelled-code4rena-rubicon-rubicon.sol
+@@ -71,8 +71,8 @@
+     event LogMake(uint256 id, address pay_gem, uint256 pay_amt, address buy_gem, uint256 buy_amt, address owner);
+     event LogKill(uint256 id);
+ 
+-    /// @notice SimpleMarket-style 6-arg offer — does NOT insert into _rank or _near.
+-    /// This is the un-overridden SimpleMarket API the finding blames.
++    /// @notice SimpleMarket-style 6-arg offer — FIX: now routed through the sorted path,
++    /// as RubiconMarket's override does (offer(..., 0, true, owner, recipient) -> _matcho -> _sort).
+     function offer(
+         uint256 pay_amt,
+         address pay_gem,
+@@ -93,8 +93,8 @@
+             owner: msg.sender,
+             timestamp: uint64(block.timestamp)
+         });
+-        // BUG: SimpleMarket.offer does NOT call _sort / _insert into _rank or _near.
+-        // Only RubiconMarket's longer offer(...) path would insert into the book.
++        _sort(id); // FIX: insert the new offer into the sorted book (_rank/_best)
++        // (matching is not modelled here; the sorted path's insertion is what cancel relies on)
+         emit LogMake(id, pay_gem, pay_amt, buy_gem, buy_amt, msg.sender);
+     }
+ 
+@@ -129,11 +129,8 @@
+     function cancel(uint256 id) external returns (bool success) {
+         require(offers[id].owner == msg.sender, "not owner");
+         if (isOfferSorted(id)) {
+-            // would unsort then hide — path not taken for SimpleMarket offers
+-            _rank[id] = 0;
+-            if (_best[offers[id].pay_gem][offers[id].buy_gem] == id) {
+-                _best[offers[id].pay_gem][offers[id].buy_gem] = 0;
+-            }
++            // FIX: this path is now taken, so unlink the offer properly (RubiconMarket._unsort)
++            require(_unsort(id));
+         } else {
+             // @> VULN: SimpleMarket offers are neither sorted nor on the unsorted list,
+             // so _hide returns false and cancel reverts — maker funds stay locked.
+@@ -151,6 +148,57 @@
+     function getOfferPayAmt(uint256 id) external view returns (uint256) {
+         return offers[id].pay_amt;
+     }
++
++    // FIX: the sorted book that the 6-arg offer now uses, modelled on RubiconMarket._sort/_find/_unsort.
++    // _rank[id] = next higher offer, _prev[id] = next lower offer, _best = highest offer of the pair.
++    mapping(uint256 => uint256) public _prev; // appended after all existing state: layout unchanged
++
++    function _isPricedLtOrEq(uint256 low, uint256 high) internal view returns (bool) {
++        return offers[low].buy_amt * offers[high].pay_amt >= offers[high].buy_amt * offers[low].pay_amt;
++    }
++
++    function _sort(uint256 id) internal {
++        OfferInfo memory o = offers[id];
++        // _find: the lowest offer priced at or above id (0 = id becomes the best offer)
++        uint256 top = _best[o.pay_gem][o.buy_gem];
++        uint256 pos = 0;
++        while (top != 0 && _isPricedLtOrEq(id, top)) {
++            pos = top;
++            top = _prev[top];
++        }
++        uint256 prevId;
++        if (pos != 0) {
++            prevId = _prev[pos];
++            _prev[pos] = id;
++            _rank[id] = pos;
++        } else {
++            prevId = _best[o.pay_gem][o.buy_gem];
++            _best[o.pay_gem][o.buy_gem] = id;
++        }
++        if (prevId != 0) {
++            _rank[prevId] = id;
++            _prev[id] = prevId;
++        }
++    }
++
++    function _unsort(uint256 id) internal returns (bool) {
++        OfferInfo memory o = offers[id];
++        uint256 next = _rank[id];
++        uint256 prevId = _prev[id];
++        if (id != _best[o.pay_gem][o.buy_gem]) {
++            require(_prev[next] == id);
++            _prev[next] = prevId;
++        } else {
++            _best[o.pay_gem][o.buy_gem] = prevId;
++        }
++        if (prevId != 0) {
++            require(_rank[prevId] == id);
++            _rank[prevId] = next;
++        }
++        _rank[id] = 0;
++        _prev[id] = 0;
++        return true;
++    }
+ }
+ 
+ /// @dev Maker that places an offer then tries (and fails) to cancel.

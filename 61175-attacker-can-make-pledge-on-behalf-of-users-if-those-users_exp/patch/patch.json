@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Always pledge from msg.sender instead of the caller-supplied signer",
+  "summary": "pledge() now sets `signer = msg.sender` and no longer reads `data.signer`, as Remora shipped. The token pull can only spend the caller's own approval, so naming a victim with an open approval pulls from the attacker instead and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/remora-projects/remora-smart-contracts/commit/e3bda7c78321febb0e2f37b29912ba24c9e04343",
+    "note": "Cyfrin recommended `else if (msg.sender != signer) revert MsgSenderNotSigner()` in the non-permit path, with 'always use msg.sender' as the alternative. Remora fixed it in commit e3bda7c by always using msg.sender and removing the permit method; Cyfrin verified the fix (AuditVault 61175 / Cyfrin Remora Pledge report). The repository is private, so the commit text was not read: the patch applies the described change to the PoC's pledge(). The synthetic's permit branch is an empty stub with no effect, so it is left in place rather than deleted, which keeps the PledgeData struct (and the exploit's call) and all line numbers unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users.sol",
+      "patched": "patch/src/test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users.sol"
+    }
+  ],
+  "test": "test/61175-attacker-can-make-pledge-on-behalf-of-users-if-those-users_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: insufficient allowance",
+    "maxProfitWei": "0",
+    "label": "Reverts with ERC20: insufficient allowance: the pull targets the attacker, the victim keeps its 1,000 USDX"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 99,
+    "title": "Fix: the pledger is the caller, not data.signer",
+    "text": "pledge() sets signer = msg.sender. The attacker still passes data.signer = victim, but that field is no longer read: the account whose tokens are pulled, and who gets the pledge credit, is the Exploit contract that made the call."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same setup: the victim leaves an open max approval",
+      "text": "run() starts exactly as before. The victim holds 1,000 USDX and approves the PledgeManager for type(uint256).max."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "The attacker calls pledge naming the victim",
+      "text": "PledgeData has signer = victim, stablecoinAmount = 1,000e6 and usePermit = false, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 99,
+      "title": "Fix: signer is msg.sender",
+      "text": "The patched line ignores data.signer. signer is now the Exploit contract, the caller of pledge()."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 110,
+      "occurrence": 7,
+      "title": "The pull now targets the attacker and reverts",
+      "text": "transferFrom(signer, ...) asks for 1,000 USDX from the Exploit, which has no balance and no approval to the manager. MiniToken reverts with ERC20: insufficient allowance, the whole run is rolled back and the victim keeps all 1,000 USDX."
+    }
+  ]
+}

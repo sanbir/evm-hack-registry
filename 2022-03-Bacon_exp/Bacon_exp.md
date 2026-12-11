@@ -115,6 +115,92 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Credit the deposit to poolLent before minting pool tokens in lend().** `lend()` now works out
+the new pool tokens with a view helper, adds the deposit to `poolLent`, and only then calls
+`_mint()`. `redeem()`, `borrow()`, `repay()`, the storage layout and the external interface are
+unchanged. This is the change Bacon shipped in Pool8, the first verified implementation after the
+hack ([Etherscan](https://etherscan.io/address/0xf53f00f844b381963a47fde3325011566870b31f#code)).
+
+```diff
++    /*
++    *   @dev Function getProportionalPoolTokens calculates how many new hc_pool tokens to mint when value is added to the pool based on proportional value
++    *   @param recepient The address of the wallet receiving the newly minted hc_pool tokens
++    *   @param amount The amount to be minted
++    */
++    function getProportionalPoolTokens(uint256 amount) private view returns (uint256) {
++        //check if this is first deposit
++        if (poolLent == 0) {
++            return amount;
++        } else {
++            //Calculate proportional to total value
++            uint256 new_hc_pool = amount.mul(super.totalSupply()).div(poolLent);
++            return new_hc_pool;
++        }
++    }
++
+     /**  
+     *   @dev Function lend moves assets on the (probably usdc) contract to our own balance
+@@
+     ) public returns (uint256) {
+         //USDC on Ropsten only right now
+         IERC20Upgradeable(ERCAddress).transferFrom(msg.sender, address(this), amount);
+-        uint256 newTokensMinted = mintProportionalPoolTokens(msg.sender, amount);
++        uint256 newTokensMinted = getProportionalPoolTokens(amount);
+         poolLent = poolLent.add(amount);
+ 
++        super._mint(msg.sender, newTokensMinted, "", "");
++
+         return newTokensMinted;
+     }
+```
+
+**Why it stops the exploit.** The pool token is ERC-777: `_mint()` raises `totalSupply`, then
+calls `tokensReceived` on the receiver's ERC-1820 `ERC777TokensRecipient` implementer. In the
+original `lend()` that mint ran before `poolLent += amount`, so the `lend()` the attacker re-entered
+from the hook was priced at `amount * totalSupply / poolLent` with `totalSupply` already raised and
+`poolLent` not. The three 2.12M lends (6.36M in) minted pool tokens that `redeem()` turned into
+7,336,924.997605 USDC. With the fix the hook still fires and the attacker still re-enters, but
+`poolLent` already includes every earlier deposit, so each lend is priced fairly. Redeeming returns
+about 6.36M USDC, less than the 6,379,138.412 USDC the flash swap must repay, so the USDC transfer
+to the pair reverts with `ERC20: transfer amount exceeds balance` and the whole attack unwinds. The
+pool keeps its 978,497.348951 USDC.
+
+**Provenance.** Bacon published no code post-mortem; the team and
+[CertiK](https://www.certik.com/blog/bacon-protocol-incident-anaylsis) name reentrancy in `lend()`.
+The logic contract that ran in the exploit (`0x781ad73f…D07D`) is not verified on Etherscan, but
+its source is `Pool4.sol` from Bacon's verified Pool8 source set: compiled with solc 0.8.4
+(optimizer off) it reproduces the deployed runtime apart from the metadata hash
+([build-runtime.py](patch/build-runtime.py) checks this). After the exploit the proxy was upgraded
+twice to unverified contracts and then to Pool8, whose `lend()` is the change above. The patch takes
+only that change, verbatim; Pool8's other edits (a new `daoAddress` variable and new fee splits in
+`borrow()`/`repay()`) do not concern the exploit. Two corrections to the sections above: the hook
+does not fire on the USDC transfer (USDC has no hooks) but on the pool's own ERC-777 mint of pool
+tokens, and its interface hash `0xb281fc8c…` is `keccak256("ERC777TokensRecipient")`. The verified
+`Pool16` source linked at the top is a later implementation (March 2023), not the code that ran.
+
+**Verified with Foundry.** Patched source: [Pool4.sol](patch/src/contracts/PoolCore/Pool4.sol),
+built into `patch/runtime/` by [build-runtime.py](patch/build-runtime.py); test:
+[Bacon_patch.sol](test/Bacon_patch.sol) (it etches the patched runtime over the logic contract).
+
+```bash
+python3 patch/build-runtime.py            # from the PoC folder
+_shared/run_poc.sh 2022-03-Bacon_exp -vv  # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantLendDrainsPool` (control, original code) | PASS: attacker keeps 957,786.585605 USDC; pool USDC 978,497.348951 → 1,572.351346 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker 0 USDC; pool keeps 978,497.348951 USDC, `poolLent` and pool token supply unchanged |
+| `test_patched_reentrantLendIsFairlyPriced` (functionality) | PASS: the same three re-entrant lends with 6.36M of own USDC redeem 7,336,924.997605 on the original code and 6,359,998.272116 on the patched code (no gain) |
+| `test_patched_lendAndRedeemStillWork` (functionality) | PASS: a 100,000 USDC lend mints `amount * totalSupply / poolLent` tokens, credits `poolLent`, and redeems 99,999.972831 USDC (the unchanged 6-digit price rounding in `redeem()`) |
+
+The Playground on this page has no Patched mode: the logic contract is unverified, so the page has
+no source view for it to patch.
+
+---
+
 ## How to reproduce
 
 ```bash

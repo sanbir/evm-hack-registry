@@ -1,0 +1,25 @@
+--- a/VSCTokenManager.sol
++++ b/VSCTokenManager.sol
+@@ -2760,6 +2760,9 @@
+ 
+     VOWToken(vowContract).burn(_amount, "");
+     (uint256 numVOW, uint256 numVSC) = getVOWVSCRate();
++    // FIX: never mint vUSD for VOW above the market rate of the protocol's own vUSD/VOW pool
++    (uint112 poolVSC, uint112 poolVOW,) = IUniswapV2PairReserves(VSC_VOW_PAIR).getReserves();
++    require(numVSC.mul(poolVOW) <= numVOW.mul(poolVSC), "VOW rate above market");
+     uint256 vscAmount = _amount.mul(numVSC).div(numVOW);
+     VSCToken(token).mint(_from, vscAmount);
+ 
+@@ -2805,4 +2808,12 @@
+     emit LogMerchantVOWUnlocked(_unlocker, _merchant, merchantVOWToVSCLock[_merchant][0], _vscAmount);
+     delete merchantVOWToVSCLock[_merchant];
+   }
++
++  // FIX: market reference for tokensReceivedVOW (token0 = vUSD, token1 = VOW)
++  address constant private VSC_VOW_PAIR = 0x97BE09f2523B39B835Da9EA3857CfA1D3C660cBb;
++}
++
++// FIX: the one Uniswap V2 pair function the market check reads
++interface IUniswapV2PairReserves {
++  function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

@@ -72,6 +72,64 @@ The depositor puts in 1000 BASE and takes out 1500 BASE. The extra 500 BASE is t
 
 Add the net open funding fee, across open positions, to `getPoolIntValue` before shares are minted or redeemed. Do not wait for a position update to copy it into `unsettledAmount`.
 
+## Fix
+
+**Count the open funding fee in the pool value.** The sum in `getPoolIntValue` gains one term,
+`openFundingFee`, so the value is `amount + unsettledAmount + unPnl + openFundingFee`. The two
+comment lines around it are reworded. That is the only change: the storage layout, the interface,
+`deposit`, `withdraw` and `realizeFunding` are as before.
+
+```diff
+         if (amount > 0 || unsettledAmount > 0) {
+             int256 unPnl = getMarketUnPnl();
+             int256 baseTokenPrice = oraclePrice();
+-            // @> VULN: openFundingFee is not in the sum, so the share price is 1e18 instead of 2e18
+-            value = tokenToUsdInt((amount + unsettledAmount + unPnl), 18, baseTokenPrice);
+-            // FIX: value = tokenToUsdInt(amount + unsettledAmount + unPnl + openFundingFee, 18, baseTokenPrice);
++            // FIX: openFundingFee is owed to the pool, so it is part of the pool value (share price 2e18)
++            value = tokenToUsdInt((amount + unsettledAmount + unPnl + openFundingFee), 18, baseTokenPrice);
++            // Funding no longer enters the value only when realizeFunding() copies it into unsettledAmount.
+         }
+```
+
+**Why it stops the exploit.** The attack needs a share price that leaves out the funding the
+pool is already owed. With the fix the pool's 1000 BASE of cash and 1000 BASE of open funding
+give a value of 2000 BASE, so the quoted price on 1000 shares is 2e18, not 1e18. The run's check
+that it got the low price (`require(quotedPrice == 1e18)`) reverts with `quoted price` and
+nothing moves: the exploit keeps its 1000 BASE, the pool keeps its cash and its 1000 BASE
+receivable. Doing the same deposit, `realizeFunding` and withdraw by hand on the patched pool
+mints 500 shares and returns exactly the 1000 BASE deposited. Realizing the funding moves it from
+`openFundingFee` to `unsettledAmount`, so the value stays 2000 BASE and the share price stays 2e18.
+There is no spike to capture.
+
+**Provenance.** The Sherlock finding
+([issue #33](https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/33))
+recommends adding the market's net funding fee, across all positions, to the pool value. ELFI
+disputed it ("the pool will bear the risk of timing differences in funding fee settlements") and
+labelled it Won't Fix; no fix PR is linked, so there is no shipped fix to adopt. The patch follows
+the recommendation. In this reduction `openFundingFee` stands for the net open funding, so the
+term is added at the sum, as in the PoC's own control. The `if (amount > 0 || unsettledAmount > 0)`
+guard is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol](patch/src/test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl.sol);
+[test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl_patch.sol](test/34765-h-3-pool-value-does-not-consider-the-open-funding-fees-sherl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdrawal_is_high_because_price_ignored_funding` (control, original code) | PASS: quoted price 1e18, fair 2e18; 1000 BASE in, 1500 BASE out, 500 BASE taken from the LP |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: quoted price 2e18; `run()` reverts with `quoted price`; no shares minted, pool keeps 1000 BASE and the 1000 BASE of funding; the same sandwich by hand mints 500 shares and withdraws 1000 BASE |
+| `test_patched_realizeFundingKeepsSharePrice` (functionality) | PASS: value 2000 BASE and price 2e18 before and after `realizeFunding`, funding counted once |
+| `test_patched_depositWithdrawWithoutFunding` (functionality) | PASS: with no open funding, a 400 BASE deposit mints 400 shares and redeems 400 BASE, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the sum that now adds `openFundingFee`.
+
 ## How to reproduce
 
 ```bash

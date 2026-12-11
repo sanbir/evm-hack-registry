@@ -362,6 +362,100 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Draw the lucky-buyer lottery in a later block, from the buy block's hash.** A buy from the
+pair now only records a ticket (`luckyTicketBlock`, `luckyTicketBNB`: the buy block and the
+buy's BNB value, computed as before). The ticket is drawn on the buyer's next buy, or by the new
+`claimLucky()`, in a later block, seeded with `blockhash(ticket block)`. The payout tiers, caps
+and `distributor` calls are unchanged; `luckyNum` now records the drawn numbers. Two mappings are
+appended after the last state variable; no existing variable moves.
+
+```diff
+         if(sender == pair){
+-            luckyNum[recipient].push(randMod(recipient,amount));
++            randMod(recipient,amount);
+         }
+...
+-    function randMod(address buyer,uint256 buyamount) internal  returns(uint){
++    mapping (address => uint256) public luckyTicketBlock;
++    mapping (address => uint256) public luckyTicketBNB;
+ 
+-        uint randnum = uint(keccak256(abi.encodePacked(block.number,block.timestamp,buyer,_balances[pair])));
+-        uint256 buyBNBamount = buyamount.div(10**_decimals).mul(getPrice());
++    // A buy only opens a ticket for its own block. The draw happens in a later block, seeded
++    // with that block's hash, which nobody knew when the buy was sent.
++    function randMod(address buyer,uint256 buyamount) internal {
++        drawLucky(buyer);
++        luckyTicketBlock[buyer] = block.number;
++        luckyTicketBNB[buyer] = luckyTicketBNB[buyer].add(buyamount.div(10**_decimals).mul(getPrice()));
++    }
++
++    function claimLucky() external {
++        drawLucky(msg.sender);
++    }
++
++    function drawLucky(address buyer) internal {
++        uint256 ticketBlock = luckyTicketBlock[buyer];
++        if(ticketBlock == 0 || ticketBlock >= block.number) return;
++        uint256 buyBNBamount = luckyTicketBNB[buyer];
++        delete luckyTicketBlock[buyer];
++        delete luckyTicketBNB[buyer];
++        bytes32 ticketHash = blockhash(ticketBlock);
++        if(ticketHash == bytes32(0)) return; // older than 256 blocks: the ticket expired
++        uint randnum = uint(keccak256(abi.encodePacked(ticketHash,buyer)));
++        luckyNum[buyer].push(randnum);
+         // increase nonce
+         if(randnum%(10000*luckyMultiplier) == 8888 && buyBNBamount > (0.1 ether)){
+...
+             try distributor.withdrawPlazz(marketingFeeReceiver, buyBNBamount.mul(10).div(100)){}catch {}
+         }
+-        return randnum;
+     }
+```
+
+**Why it stops the exploit.** The attack chooses its seed: each buy size gives a different
+`_balances[pair]`, so the old hash, and therefore the jackpot, was known inside the
+transaction, and `try/catch` threw away the losing round-trips. Now a buy pays nothing in its own
+block, and its result depends on the hash of that block, which does not exist while the block is
+being built. Every one of the 50 buy-then-sell round-trips just loses its swap and token fees,
+so `require(gain > 0)` reverts all of them, tickets included. The exploit repays the 20 WBNB loan
+with nothing left: profit 0 instead of 12.17 WBNB, and the `DividendDistributor` pool stays at
+20.8588 BNB. The ticket deletes come before the `distributor` calls, so a payout that re-enters
+`claimLucky()` finds no ticket.
+
+**Provenance.** Derived. No RFB post-mortem, fix commit or patched redeploy was found; the only
+analysis the PoC cites is BlockSec's X thread, which could not be retrieved here. The patch is the
+smallest form of Remediation items 1-2 above (commit to the draw before its seed is known; settle
+the reward in a later transaction) that needs no external oracle. Chainlink VRF would be stronger,
+since a BSC validator can still bias the hash of a block it produces, but it needs a coordinator,
+a subscription and constructor wiring, which a patch of the deployed contract cannot add.
+`claimLucky()` is the one interface addition: without it a buyer who buys only once would never
+be drawn.
+
+**Verified with Foundry.** The patched source ([patch/src/RFB.sol](patch/src/RFB.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `RFB` at
+the fork block ([patch/runtime/](patch/runtime/0x26f1457f067bf26881f311833391b52ca871a4b5.hex)).
+[test/RFB_patch.sol](test/RFB_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-RFB_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_jackpotBruteForced` (control, original code) | PASS: attacker keeps 12.171906 WBNB; the pool loses 17.7226 BNB net (two 9 + 1 BNB payouts, less the BNB the sells' `swapBack` adds) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker profit 0 WBNB and 0 BNB; pool unchanged at 20.8588 BNB; no ticket left behind |
+| `test_patched_honestBuyerTicketPaysLater` (lottery still works) | PASS: a 1 BNB buy opens a 0.9626 BNB ticket and pays nothing in its block; a same-block `claimLucky()` does nothing; in the next block a winning draw pays 0.8664 BNB (90%) to the buyer, once |
+| `test_patched_losingAndExpiredTicketsPayNothing` | PASS: a losing draw and a ticket more than 256 blocks old are cleared without a payout |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `randMod()`. "Go to the fix" stops where the buy records its
+ticket instead of rolling the lottery; the walkthrough follows the 50 round-trips until they all
+revert and the loan is repaid with nothing left.
+
+---
+
 ## How to reproduce
 
 ```bash

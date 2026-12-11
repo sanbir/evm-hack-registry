@@ -348,6 +348,59 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let burn() destroy only the caller's own SDF.** `burn(address account, uint256 _amount)` gets
+one new first line, `require(account == msg.sender, "Can only burn your own tokens.")`. Nothing else
+changes: same selector and signature, same storage layout, and `triggerBuyback()`, which calls
+`burn(msg.sender, amount)`, works as before.
+
+```diff
+     function burn(address account, uint256 _amount) public {
++        require(account == msg.sender, "Can only burn your own tokens.");
+         _transferFrom(account, DEAD, _amount);
+ 
+         emit burnTokens(account, _amount);
+```
+
+**Why it stops the exploit.** The attack depends on `burn(pair, balanceOf(pair) − 1)` deleting the
+pair's SDF so that `sync()` sets the SDF reserve to 1 wei. With the guard, the account is the pair
+and the caller is the attacker, so the call reverts with "Can only burn your own tokens." and no SDF
+reaches `DEAD`. `sync()` then rewrites the same reserves (about 10.35M SDF against 1,078.6 WBNB), and
+selling the ~90 SDF of dust back into a healthy pool returns 0.008792 WBNB for the 0.01 WBNB the
+attacker paid. The pool keeps all of its WBNB.
+
+**Provenance.** SolidityScan's [analysis](https://blog.solidityscan.com/?p=13), like PeckShield's
+and CertiK's alerts of 2 Sep 2022, names the cause: the public `burn()` lets anyone burn any
+account's SDF, including the pair's. No fix commit or fixed redeploy of this contract was published
+(the project later migrated to a new token contract, which is not part of this PoC), so the code fix
+is ours. It is Remediation item 1 above (burn only the caller's own tokens), written as a guard
+instead of a new `burn(uint256)` signature so the interface stays the same. SolidityScan suggests
+`onlyOwner` instead; we did not use it because the owner could still burn the pool's reserve, and
+`triggerBuyback()` would revert for Buyback-authorized addresses that are not the owner.
+
+**Verified with Foundry.** The patched source ([patch/src/ShadowFi.sol](patch/src/ShadowFi.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.8.4, optimizer 200 runs) and etched
+over SDF at the fork block
+([patch/runtime/](patch/runtime/0x10bc28d2810dd462e16facff18f78783e859351b.hex)).
+[test/Shadowfi_patch.sol](test/Shadowfi_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-09-Shadowfi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_burnDrainsPair` (control, original code) | PASS: attacker ends with 1,078.625699 WBNB, the pair is left with 0.0000000128 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `burn(pair, …)` reverts with "Can only burn your own tokens."; the SDF reserve stays at 10,354,935 SDF, the attacker gets back 0.008792 WBNB for 0.01, the pair's WBNB goes from 1,078.6157 to 1,078.6169 |
+| `test_patched_holderBurnsOwnTokensOnly` (functionality) | PASS: a holder buys 8,993.33 SDF and burns half of it to `DEAD`; a stranger's `burn(holder, …)` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `burn()`. "Go to the fix" jumps to the new `require`, where the burn
+of the pair's SDF reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

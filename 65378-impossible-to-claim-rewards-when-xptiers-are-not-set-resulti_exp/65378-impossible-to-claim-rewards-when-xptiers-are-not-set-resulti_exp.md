@@ -68,6 +68,59 @@ sequenceDiagram
 
 Prize funds permanently unclaimable for ProportionalToXP games started without tiers.
 
+## Fix
+
+**Refuse to start a game whose XP tiers are not set.** `startAndRevealGameQuestion()` now asks
+the game's session strategy for `getXPTiers(gameId)` and reverts with a new
+`XpTiersNotSet(gameId)` error while the array is empty. Nothing else changes: no storage, no
+function signatures, and `setXPTiers` keeps its Created-only rule. This is the fix Majority
+Games shipped ([engage-protocol commit 65727de](https://github.com/Engage-Protocol/engage-protocol/commit/65727de8b15027a8ac8b61b7203be692e60f34cb)).
+
+```diff
+     error NoRewardAvailable(uint256 gameId);
++    error XpTiersNotSet(uint256 gameId);
+ 
+     function startAndRevealGameQuestion(uint256 _gameId) external {
+         Game storage game = games[_gameId];
+         require(game.state == SessionState.Created, "created");
+-        // FIX: require(xpTiers configured on session strategy);
+-        game.state = SessionState.Ongoing; // @> VULN: starts without XP tiers set
++        require(DefaultSession(game.sessionStrategy).getXPTiers(_gameId).length != 0, XpTiersNotSet(_gameId)); // FIX
++        game.state = SessionState.Ongoing;
+     }
+```
+
+**Why it stops the exploit.** The lock needs the game to leave Created with no tiers: after that
+`setXPTiers` is closed for good, every winner is scored 0 XP, `getReward` returns 0 and the claim
+reverts `NoRewardAvailable`. With the fix the start itself reverts with `XpTiersNotSet(1)`, so the
+game stays in Created, where the creator can still set the tiers. In the PoC the whole `run()`
+reverts at that call; no game ever reaches Concluded with the 10 USDC pool stuck in it.
+
+**Provenance.** Cyfrin's recommendation was not to let the game start until the XP tiers are set;
+Majority Games implemented that check in commit 65727de and Cyfrin verified it. The same commit
+also makes `setXPTiers` one-shot (`XpTiersAlreadySet`) and renames its event; those parts answer a
+different issue and are not part of this patch. The real code calls `ISessionStrategy(...)`; the
+reduced `SessionManager` uses the file's `DefaultSession` type, as its other strategy calls do.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol](patch/src/test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.sol);
+[test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti_patch.sol](test/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: game concludes with the winner at 0 XP, claim fails, 10 USDC stays locked in `SessionManager` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `XpTiersNotSet(1)`; no game created, nothing held by `SessionManager` |
+| `test_patched_tiersStillSettableAndWinnerClaims` (functionality) | PASS: start without tiers is refused and the game stays Created; the creator sets tiers, the game runs, the winner gets 100 XP and claims the full 10 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the tiers check in
+`startAndRevealGameQuestion()` that now reverts.
+
 ## Sources
 
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/65378-impossible-to-claim-rewards-when-xptiers-are-not-set-resulti.md)

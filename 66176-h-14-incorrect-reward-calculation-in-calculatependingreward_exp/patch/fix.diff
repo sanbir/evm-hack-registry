@@ -1,0 +1,19 @@
+--- a/test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol
++++ b/test/66176-h-14-incorrect-reward-calculation-in-calculatependingreward.sol
+@@ -77,14 +77,8 @@
+     }
+ 
+     function _calculatePendingRewards(address token, address user) internal returns (uint256) {
+-        if (rd.distributor != address(0) && rd.distributor != controller) {
+-            try IGaugeRewardsDistributor(rd.distributor).getRewardRate(token) returns (uint256 rate) {
+-                if (rate > 0) {
+-                    currentRate = rate; // @> VULN: distributor-wide rate replaces this gauge's notified rate
+-                    // FIX: keep the rate stored when this gauge was notified
+-                }
+-            } catch {}
+-        }
++        // FIX: no getRewardRate lookup. The distributor's rate covers every gauge it funds.
++        currentRate = notifiedRate; // FIX: pay the rate notified to this gauge
+         uint256 elapsed = block.timestamp - lastUpdate;
+         uint256 pending;
+         if (totalSupply > 0 && elapsed > 0) {

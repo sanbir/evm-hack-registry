@@ -443,6 +443,72 @@ amount the AMM expects, the attacker can no longer use `skim`/`sync` to desync t
 
 ---
 
+## Fix
+
+**Return after the router transfer so it is not executed twice.** In `DIP._transfer()` the
+`isRouter` branch calls `super._transfer(from, to, amount)` and then falls through to the same
+call at the end of the function, so every transfer from or to the Pancake router moves `amount`
+twice. The patch adds the missing `return;` after the router transfer. Nothing else changes: the
+6% sell fee, the storage layout and the external interface are as before.
+
+```diff
+         if (isRouter){
+             super._transfer(from, to, amount);
++            return;
+         } else if (isSell){
+             uint256 feeAmt = amount.mul(sellFee).div(100);
+             amount = amount.sub(feeAmt);
+```
+
+**Why it stops the exploit.** The key step is `skim(router)`: the pair pays its surplus DIP to the
+router, which is a router transfer. On the original code that transfer debits the pair twice
+(the trace shows two `Transfer` events of 9,302,754.56 DIP each for one `transfer` call), so a
+pair holding 18,605,509.12 DIP is left with 1 wei and `sync()` makes that the reserve. On the
+patched code the router transfer runs once and returns: the pair keeps 9,302,754.56 DIP, exactly
+its reserve, and `sync()` changes nothing. Selling the attacker's 7,668,350.52 DIP into the intact
+pool returns only 12,659,165.94 AIC, short of the 19,047,619.05 AIC flash-swap repayment, so the
+AIC transfer reverts with `ERC20: transfer amount exceeds balance` and the whole attack unwinds.
+The pair keeps its 10,037,659.00 AIC and 26,867,652.48 DIP; the attacker gets no USDC.
+
+**Provenance.** SlowMist's incident alert, as reported by
+[GNcrypto](https://www.gncrypto.news/news/missing-return-attacker-drain-111098-dip-token/) and
+[Crypto Times](https://www.cryptotimes.io/2026/06/17/dip-token-bug-drains-111k-from-pancakeswap-pool/),
+names the cause: a missing `return` in the router branch of `_transfer()`, so router transfers run
+twice, and the attacker used `skim(router)` to trigger the double transfer and `sync()` to push the
+DIP reserve down. No fix commit or patched redeploy of DIP was found; the one-line code fix is ours,
+taken from that diagnosis. This corrects the root cause given in the sections above: the 6% fee on
+a direct transfer into the pair works as designed (it only lets the attacker size the pair's
+balance precisely), and router-mediated sells are not exempt from it (the router's `transferFrom`
+has the user as `from` and the pair as `to`, so the fee applies). The loss comes from the
+duplicated router transfer.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/flatten/nexus_dip.sol](patch/src/contracts/flatten/nexus_dip.sol)) is compiled
+with the on-chain contract's exact compiler settings and etched over the live `DIP` at the fork
+block ([patch/runtime/](patch/runtime/0x6c60bf5db0670ae94489d3dde2c60f271625db50.hex)).
+[test/DIP_patch.sol](test/DIP_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-DIP_exp --match-path test/DIP_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker profit 111,102.04 USDC; the pair's AIC reserve goes from 10,037,659.00 AIC to 5 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; pair reserves unchanged (10,037,659.00 AIC / 26,867,652.48 DIP); attacker gains no USDC |
+| `test_patched_skimMovesSurplusOnce` (the attack's middle step) | PASS: a 1,000,000 DIP direct transfer lands 940,000 DIP; `skim(router)` moves exactly that once and `sync()` leaves the DIP reserve unchanged |
+| `test_patched_routerTradingStillWorks` (functionality) | PASS: a router buy delivers DIP, a router sell is taxed 6%, and a transfer to the router debits the sender exactly once |
+
+The PoC's own `testExploit` currently fails on this state before the attack starts (`CreateCollision`:
+`anvil_state.json` already holds code at the test's first CREATE address), so the patch test deploys
+the same `DipExploit` with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DIP`. "Go to the fix" stops on the new `return` while `skim(router)`
+pays out the surplus once; the walkthrough follows the attack to the failed flash-swap repayment.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork served from the checked-in `anvil_state.json`; the

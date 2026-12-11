@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Replace the stored proportions only when the strategy is 1",
+  "summary": "`applySwapsAndPassiveRebal` now calls `applyRebalForProportions` and stores its result only when `strategy == 1` (was `strategy >= 1`). Strategy 1 is the only one that fills the array, so strategy 2 can no longer overwrite 6000 / 4000 with a zero array and the swap keeps its 6000 bps target.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-04-aarna.md",
+    "note": "Zokyo's recommendation: update uTokenProportions only when the strategy number is 1. The report marks the finding Resolved (\"fixed as recommended\") but links no fix commit, and the Aarna AFi sources are not in the report; no public fix commit was found. The patch changes the gate's comparison from >= 1 to == 1 in place (plus the comment above the assignment); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol",
+      "patched": "patch/src/test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere.sol"
+    }
+  ],
+  "test": "test/37166-unintended-tokens-proportion-reset-in-applyswapsandpassivere_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (arithmetic underflow): the 6000 bps target survives, so the vault tries to buy 200 token0 the counterparty never approved; it keeps its 1000 token0"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 95,
+    "title": "Fix: the gate requires strategy == 1",
+    "text": "Strategy is 2. The patched gate asks for strategy == 1, so applyRebalForProportions is not called and nothing is stored. uTokenProportions stays 6000 / 4000 instead of being replaced by the zero array strategy 2 returns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "Same attack: run the passive rebalance",
+      "text": "run() starts as before. Product type 2, rebalance enabled, period 0, strategy 2."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 95,
+      "title": "Fix: strategy 2 fails the gate",
+      "text": "The check is now strategy == 1. Strategy 2 fails it, so the rebalance contract is never asked for proportions and the stored array is left alone."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 100,
+      "title": "The stored target is still 6000",
+      "text": "applySwapsAndPassiveRebal returns uTokenProportions[0], which is still 6000 bps, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Swap toward the target",
+      "text": "The vault holds 1000 of each token. At 6000 bps it should hold 1200 token0, so it now wants to buy, not sell."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 107,
+      "title": "The wanted token0 amount is 1200",
+      "text": "2000 times 6000 bps divided by 10000 is 1200. The vault holds 1000, so nothing is dumped; it needs 200 more."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 115,
+      "title": "Buying 200 token0 reverts",
+      "text": "The vault pulls 200 token0 from the counterparty, which holds none and approved only token1. transferFrom underflows and the whole run is rolled back: the vault keeps 1000 token0 and 6000 / 4000."
+    }
+  ]
+}

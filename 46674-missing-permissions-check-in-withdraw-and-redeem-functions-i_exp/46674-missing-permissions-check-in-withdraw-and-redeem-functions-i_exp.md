@@ -95,6 +95,93 @@ sequenceDiagram
 
 Direct theft of any depositor's underlying assets by any external account.
 
+## Fix
+
+**Require the owner or an allowance before redeem and withdraw burn shares.** When the caller is
+not `owner`, `redeem` and `withdraw` now read `allowance[owner][msg.sender]`, revert with
+`NotOwnerOfVaultOrApproved()` if it is smaller than the shares to burn, and spend it unless it is
+unlimited. This is the check Royco shipped in `WrappedVault`, the rewrite that replaced `ERC4626i`
+([WrappedVault.sol](https://github.com/roycoprotocol/royco/blob/d55b71c27a7d3b290e7a8d66959f2c9fdb9e362b/src/WrappedVault.sol#L550-L583)).
+The storage layout and the external interface are unchanged; the vault only gains the error.
+
+```diff
+     mapping(address => mapping(address => uint256)) public allowance;
+-
++    error NotOwnerOfVaultOrApproved(); // FIX: Royco WrappedVault's error for an unapproved caller
+     constructor(MockERC20 asset_) {
+```
+
+```diff
+-    /// @notice Redeem shares from `owner` to `receiver`. MISSING owner/allowance check.
++    /// @notice Redeem shares from `owner` to `receiver`. The caller must be the owner or approved.
+     function redeem(uint256 shares, address receiver, address owner) public returns (uint256 assets) {
+-        // FIX (solmate ERC4626):
+-        //   if (msg.sender != owner) {
+-        //       uint256 allowed = allowance[owner][msg.sender];
+-        //       if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
+-        //   }
+-        balanceOf[owner] -= shares; // @> VULN: no msg.sender==owner / allowance check — anyone burns owner shares
++        if (msg.sender != owner) { // FIX: check the caller is the owner or has been approved by the owner
++            uint256 allowed = allowance[owner][msg.sender];
++            if (shares > allowed) revert NotOwnerOfVaultOrApproved();
++            if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
++        }
++        balanceOf[owner] -= shares; // burns only shares the caller owns or was approved for
+         totalSupply -= shares;
+         assets = shares; // 1:1
+         asset.transfer(receiver, assets);
+     }
+ 
+-    /// @notice Withdraw assets from `owner` to `receiver`. Same missing check.
++    /// @notice Withdraw assets from `owner` to `receiver`. Same owner/allowance check as redeem.
+     function withdraw(uint256 assets, address receiver, address owner) public returns (uint256 shares) {
+         shares = assets;
+-        balanceOf[owner] -= shares; // @> VULN: same missing permissions check as redeem
++        if (msg.sender != owner) { // FIX: same check as redeem
++            uint256 allowed = allowance[owner][msg.sender];
++            if (shares > allowed) revert NotOwnerOfVaultOrApproved();
++            if (allowed != type(uint256).max) allowance[owner][msg.sender] = allowed - shares;
++        }
++        balanceOf[owner] -= shares; // burns only shares the caller owns or was approved for
+         totalSupply -= shares;
+         asset.transfer(receiver, assets);
+     }
+```
+
+**Why it stops the exploit.** The attack is a single `redeem(1e18, alice, bob)` from an account Bob
+never approved. With the fix the caller is not the owner, `allowance[bob][alice]` is 0, and 1e18
+shares exceed it, so `redeem` reverts with `NotOwnerOfVaultOrApproved()` before any share is burned
+or any token moves. `run()` reverts with it: the attacker ends with 0 MOCK, Bob keeps his 1e18
+shares and the vault keeps his 1 ether deposit.
+
+**Provenance.** Cantina recommended solmate's allowance check for both functions. Royco
+acknowledged the finding as won't-fix because `ERC4626i` was being rewritten; the rewrite,
+`WrappedVault`, gates `withdraw` and `redeem` with that check plus an explicit
+`if (shares > allowed) revert NotOwnerOfVaultOrApproved();`. The patch applies that check to both
+functions of this PoC's reduced 1:1 vault (where `withdraw` burns `shares == assets`). Solmate's
+version, quoted in the PoC's comment and above, stops the attack too, through the checked
+subtraction underflowing (`Panic(0x11)`); the explicit check gives the clearer error.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol](patch/src/test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol);
+[test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i_patch.sol](test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker redeems Bob's 1e18 shares and receives 1 ether; Bob's shares 0, vault empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NotOwnerOfVaultOrApproved()`; attacker 0 MOCK, Bob keeps 1e18 shares, vault keeps 1 ether |
+| `test_patched_unapprovedCallersCannotBurnShares` | PASS: `withdraw` without allowance and `redeem` of 0.5 ether against a 0.4 ether allowance both revert; Bob's shares and the allowance unchanged |
+| `test_patched_ownerAndApprovedSpenderCanRedeem` | PASS: the owner redeems and withdraws his own shares; an approved spender redeems 1 ether (allowance 1.5 → 0.5) and withdraws 0.5 ether under an unlimited approval (not spent); the vault pays out exactly the 3 ether deposited |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the allowance check in `redeem` that
+now reverts.
+
 ## Sources
 
 - [AuditVault finding #46674](https://github.com/Auditware/AuditVault/blob/main/findings/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.md)

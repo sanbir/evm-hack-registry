@@ -1,0 +1,13 @@
+--- a/test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol
++++ b/test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol
+@@ -50,8 +50,8 @@
+ 
+     function toggleCollateralActiveState(uint8 _collateralIndex) external {
+         Collateral storage collateral = collaterals[_collateralIndex];
+-        // @> VULN: precision is > 0 for every collateral that was added, so the toggle always reverts
+-        if (collateral.precision > 0) revert DoesntExist();
++        // FIX: only an empty slot (precision 0) is missing; every added collateral can be toggled
++        if (collateral.precision == 0) revert DoesntExist();
+         bool toggled = !collateral.isActive;
+         collateral.isActive = toggled;
+     }

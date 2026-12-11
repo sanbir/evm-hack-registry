@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require claim() to name the session key that signed the userOp",
+  "summary": "`_validateSingleCall` now receives the signing session key from `validateUserOp` and, when the call is `claim()`, returns false unless the `sessionKey` argument equals that signer. A sibling session key can no longer validate a claim that spends another session's balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/modules/validators/CredibleAccountModule.sol#L812-L825",
+    "note": "Shieldify recommended checking that the claim's sessionKey matches the signer; the team marked H-01 Fixed and the report's fixes-review commit 4d4babe adds exactly that check: _validateSingleCall(_sessionKey, ...) with `if (_sessionKey != address(bytes20(execData[16:36]))) return false;` for the claim selector (and the same in _validateBatchCall). The patch ports the single-call version verbatim; this PoC has no batch path. The same commit's separate approve() spender check (another finding) is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol",
+      "patched": "patch/src/test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow.sol"
+    }
+  ],
+  "test": "test/62848-h-01-sessionkey-owner-can-impersonate-another-session-key-ow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SK2 validation passed",
+    "label": "SK2's userOp fails validation, so run() reverts on its own require: no CLAIM reaches 0x2222…2222"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 86,
+    "title": "Fix: the claim must name the signing session key",
+    "text": "The calldata is a claim() on the module, so the new check compares its sessionKey argument (SK1) with the session key that signed the userOp (SK2). They differ, so _validateSingleCall returns false and validateUserOp rejects the operation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Same attack: SK1 is funded with 1000 CLAIM",
+      "text": "run() starts exactly as before. Both session keys belong to the same smart wallet; only SK1 has a claimable balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "SK2 submits a userOp that calls claim(SK1)",
+      "text": "The signer is SK2. The calldata targets claim on the module and names SK1 as the session to consume, with 0x2222…2222 as the recipient."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "SK2 is still a session of the wallet",
+      "text": "sessionWallet[SK2] is the wallet, so the ownership check passes as before. validateUserOp now hands SK2 on to _validateSingleCall."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "Fix: claim(SK1) signed by SK2 is rejected",
+      "text": "The sessionKey argument (SK1) is not the signer (SK2), so _validateSingleCall returns false. This is the line that used to return true unconditionally."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "run() reverts before the wallet executes anything",
+      "text": "validated is false, so require(validated, \"SK2 validation passed\") reverts. wallet.execute is never reached: SK1 keeps its session and the recipient gets 0 CLAIM."
+    }
+  ]
+}

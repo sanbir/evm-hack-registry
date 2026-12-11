@@ -74,6 +74,55 @@ Stakers lose the **1000** reward tokens. The caller did not stake and is not the
 
 Require `msg.sender` to be the risk manager before writing `reward`.
 
+## Fix
+
+**Require the risk manager in RM_UpdateReward.** `RM_UpdateReward` now starts with
+`require(msg.sender == riskManager, "risk")`, so only the vault's stored risk manager can set the
+reward that `claim` pays. The function body, `claim`, the storage layout and the external
+interface are unchanged.
+
+```diff
+     function RM_UpdateReward(uint256 newReward) external {
+-        // @> VULN: RM_UpdateReward has no risk-manager check
++        require(msg.sender == riskManager, "risk"); // FIX: only the risk manager may set the reward
+         reward = newReward;
+     }
+```
+
+**Why it stops the exploit.** The attack needs an outside caller to write `reward = 1000 ether`
+before calling `claim`. With the fix, the Exploit's `RM_UpdateReward(1000 ether)` call compares
+`msg.sender` (the Exploit) with `riskManager` (`0xbeef`) and reverts with `"risk"`. `run()` reverts
+with it: `reward` stays 0, `claim` never runs, and the vault keeps all **1000** reward tokens.
+
+**Provenance.** Zokyo's [TRZN Finance report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-01-12-TRZN%20Finance.md)
+recommends checks so unexpected addresses cannot call `RM_UpdateReward`; a second finding in the
+same report ("Missing access control check") recommends `assert(hasRole(RISK_MANAGER, msg.sender));`.
+Both are marked Resolved, but the report links no fix commit and the TRZN source is not public, so
+this patch follows the recommendation. The PoC's vault models the risk manager as a single stored
+address, so the role check becomes `msg.sender == riskManager`, the same check as the PoC's own
+`VaultETH_V2Fixed` control. The Exploit deploys the vault with `riskManager = 0xbeef`, not
+itself, so the check holds in this model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol](patch/src/test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol);
+[test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro_patch.sol](test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_anyone_sets_reward_and_claims_the_vault` (control, original code) | PASS: the Exploit sets `reward` to 1000 and claims; vault balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"risk"`; `reward` 0, `claimed` 0, the vault keeps 1000 tokens, the Exploit holds 0 |
+| `test_patched_nonRiskManagerCannotSetReward` | PASS: a direct call from another account reverts with `"risk"`; `reward` unchanged |
+| `test_patched_riskManagerUpdatesRewardAndClaimPays` | PASS: `0xbeef` sets the reward to 100, a staker's `claim` receives 100, 900 stay in the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new risk-manager check in
+`RM_UpdateReward`, where the call reverts.
+
 ## How to reproduce
 
 ```bash

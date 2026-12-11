@@ -1,0 +1,13 @@
+--- a/test/64067-h-01-recipient-bytes-silent-burn-non-20-byte.sol
++++ b/test/64067-h-01-recipient-bytes-silent-burn-non-20-byte.sol
+@@ -11,8 +11,8 @@
+ 
+     function transfer(bytes calldata to, uint256 amount) external {
+         require(sourceBalance[msg.sender] >= amount, "balance");
+-        // @> VULN: non-empty, bounded bytes are accepted instead of 20-byte EVM address.
+-        require(to.length > 0 && to.length <= 1024, "recipient length");
++        // FIX: the destination decodes only 20-byte EVM addresses; reject any other length before debiting.
++        require(to.length == 20, "recipient length");
+         sourceBalance[msg.sender] -= amount;
+     }
+ 

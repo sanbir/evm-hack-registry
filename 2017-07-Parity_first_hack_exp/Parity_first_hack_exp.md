@@ -351,6 +351,86 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Let the wallet's init functions run only while it has no owners.** A new `only_uninitialized`
+modifier (`if (m_numOwners > 0) throw;`) is added to `initWallet`, `initMultiowned` and
+`initDaylimit`. Nothing else changes: same storage layout, same functions and selectors, and the
+`Wallet` proxy is untouched. This is the fix Parity shipped the day after the hack: the
+`WalletLibrary` it redeployed on July 20, 2017
+([`0x863DF6BF…907b4`](https://etherscan.io/address/0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4#code))
+differs from the vulnerable library only by these lines.
+
+```diff
+-  function initMultiowned(address[] _owners, uint _required) {
++  function initMultiowned(address[] _owners, uint _required) only_uninitialized {
+     m_numOwners = _owners.length + 1;
+     m_owners[1] = uint(msg.sender);
+     m_ownerIndex[uint(msg.sender)] = 1;
+```
+
+```diff
+-  function initDaylimit(uint _limit) {
++  function initDaylimit(uint _limit) only_uninitialized {
+     m_dailyLimit = _limit;
+     m_lastDay = today();
+   }
+```
+
+```diff
++  // throw unless the contract is not yet initialized.
++  modifier only_uninitialized { if (m_numOwners > 0) throw; _; }
++
+   // constructor - just pass on the owner array to the multiowned and
+   // the limit to daylimit
+-  function initWallet(address[] _owners, uint _required, uint _daylimit) {
++  function initWallet(address[] _owners, uint _required, uint _daylimit) only_uninitialized {
+     initDaylimit(_daylimit);
+     initMultiowned(_owners, _required);
+   }
+```
+
+**Why it stops the exploit.** The attack only works if `initWallet` can run again on a wallet that
+is already live. The modifier reads `m_numOwners` from the proxy's storage (the library runs via
+`delegatecall`); this wallet has 5 owners, so `initWallet([attacker], 0, balance)` throws before
+the owner table, the threshold (3) or the daily limit (1 ETH) is written. The deployed `Wallet`
+proxy checks the result of its fallback's `delegatecall` and hits an invalid opcode when it fails,
+so the whole re-initialization transaction reverts. The follow-up `execute(attacker, 82,189.93
+ETH, "")` still runs, but `onlyowner` finds `isOwner(attacker) == false` and skips the body: the
+attacker gains 0 and the wallet keeps all 82,189.93 ETH. A freshly deployed wallet has
+`m_numOwners == 0`, so its constructor's one `initWallet` call still works.
+
+**Provenance.** The patched file is byte-identical to the verified source of Parity's redeployed
+library. It is compiled here with the vulnerable library's own settings (solc 0.4.9, optimizer 200
+runs; the redeploy used 0.4.10) so it can replace the code at `0xa657…8bc3`. This is item 1 of the
+Remediation above, applied to all three init functions. The guard depends on the library being
+called through an initialized wallet: Parity left the redeployed library's own storage
+uninitialized (`m_numOwners == 0` there), which is what the November 2017 Parity kill exploited.
+
+**Verified with Foundry.** The patched source
+([patch/src/WalletLibrary.sol](patch/src/WalletLibrary.sol)) is compiled with the on-chain
+library's exact compiler settings and etched over the shared library at the fork block
+([patch/runtime/](patch/runtime/0xa657491c1e7f16adb39b9b60e87bbb8d93988bc3.hex)).
+[test/Parity_first_hack_patch.sol](test/Parity_first_hack_patch.sol) runs the same two calls
+against both versions:
+
+```bash
+_shared/run_poc.sh 2017-07-Parity_first_hack_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_walletDrained` (control, original code) | PASS: attacker gains 82,189.93 ETH; `m_required` 3 → 0, `m_numOwners` 5 → 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `initWallet` reverts; attacker gains 0; wallet keeps 82,189.93 ETH, `m_required` 3, `m_numOwners` 5, `m_dailyLimit` 1 ETH, owner table unchanged |
+| `test_patched_freshWalletInitializesOnce` (setup still works) | PASS: a new, empty wallet initializes (2-of-3, 1 ETH limit); a second `initWallet` reverts and changes nothing |
+| `test_patched_ownerCanStillSpendUnderLimit` (spending still works) | PASS: an owner of the new wallet pays 0.5 ETH under the daily limit; a non-owner's `execute` sends nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed library. "Go to the fix" stops on the `only_uninitialized` check
+that throws.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

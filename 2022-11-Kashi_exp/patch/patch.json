@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refresh the oracle rate before every solvency check",
+  "summary": "The `solvent` modifier (used by `borrow()` and `removeCollateral()`) and the end-of-`cook()` solvency check now call `updateExchangeRate()` and test the position against the fresh oracle rate instead of the cached `exchangeRate` slot. A borrow can then only pass under the same rate that `liquidate()` uses, so a position can no longer be solvent to borrow and insolvent to self-liquidate in the same transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://eigenphi.substack.com/p/casting-a-magic-spell-on-abracadabra",
+    "note": "EigenPhi/SlowMist name the cause: the Cauldron never refreshed its cached collateral price before borrowing. Abracadabra's response was operational (a bot that updates the exchange rate regularly), so the code fix is ours. It is the recommendation in the post-mortem (update the price on every borrow and liquidation) and matches what Abracadabra's later Cauldrons do: CauldronV4's `solvent` modifier and `cook()` call `updateExchangeRate()` before `_isSolvent` (https://github.com/Abracadabra-money/abracadabra-money-contracts/blob/main/src/cauldrons/CauldronV4.sol). Those two blocks are adopted verbatim; no storage, interface or other logic changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4a9cb5d0b755275fd188f87c0a8df531b0c7c7d2",
+      "chainId": 1,
+      "contractName": "CauldronMediumRiskV1",
+      "files": [
+        "CauldronMediumRiskV1.sol"
+      ]
+    }
+  ],
+  "test": "test/Kashi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Cauldron: user insolvent",
+    "label": "Reverts with \"Cauldron: user insolvent\": the 800,000 MIM borrow fails under the fresh rate, nothing is borrowed or liquidated"
+  },
+  "fix": {
+    "contract": "0x4a9cb5d0b755275fd188f87c0a8df531b0c7c7d2",
+    "file": "CauldronMediumRiskV1.sol",
+    "line": 1051,
+    "title": "Fix: borrow() is checked against the fresh oracle rate",
+    "text": "After `_borrow()` the `solvent` modifier first calls `updateExchangeRate()`, which moves `exchangeRate` from the stale 0.3880 to the oracle's 0.5335, and only then runs `_isSolvent`. Against the fresh rate the 800,000 MIM borrow needs about 427,044 of collateral budget but 420,000 xSUSHI only gives 315,000, so the check fails and the whole flash-loaned transaction reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same attack: flash-borrow 450,000 xSUSHI",
+      "text": "run() starts the same BentoBox batchFlashLoan of 450,000 xSUSHI; everything after happens inside the onBatchFlashLoan callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Post 420,000 xSUSHI as collateral",
+      "text": "The exploit approves the Cauldron master, deposits 420,000 xSUSHI shares into BentoBox and adds them as collateral, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Try to borrow 800,000 MIM",
+      "text": "borrow() mints the MIM inside its body as before; the solvency check runs in the `solvent` modifier after the body."
+    },
+    {
+      "contract": "0x4a9cb5d0b755275fd188f87c0a8df531b0c7c7d2",
+      "file": "CauldronMediumRiskV1.sol",
+      "line": 1050,
+      "title": "The rate is refreshed first",
+      "text": "The patched modifier calls updateExchangeRate(): the cached 0.3880 is replaced by the oracle's 0.5335 before solvency is judged, the same rate liquidate() would use."
+    },
+    {
+      "contract": "0x4a9cb5d0b755275fd188f87c0a8df531b0c7c7d2",
+      "file": "CauldronMediumRiskV1.sol",
+      "line": 1051,
+      "title": "Fix: the borrow is insolvent and reverts",
+      "text": "Under 0.5335 the 800,000 MIM debt needs about 427,044 of collateral budget against 315,000 available, so `require(_isSolvent(...))` reverts with \"Cauldron: user insolvent\". The flash loan unwinds and no MIM leaves the Cauldron."
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit the receiver's live balance instead of the pre-debit snapshot",
+  "summary": "`_update()` now credits `_balances[to] += amountAfterTax` instead of writing back the `toBalance` snapshot it read before the sender was debited. For a self-transfer the credit then lands on the already-debited balance, so `transfer(self, x)` leaves the balance unchanged instead of doubling it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://decrypt.co/222833/ethereum-game-blast-suffers-4-6-million-hack-white-hat",
+    "note": "Public analyses (Coffee's X thread quoted by Decrypt: transferring your entire balance to yourself doubles it; dot_pengun's analysis) name the cause. The SSS team's statements cover the white-hat fund return; we found no published post-mortem with a code fix, no fix commit and no fixed redeploy. The code change is ours: line 125 credits live storage, the pattern OpenZeppelin's ERC20 `_update` uses (`_balances[to] += value`). A `require(from != to)` guard would also stop the attack but would make ordinary self-transfers revert. No storage, constructor, immutable or interface change; the `toBalance` per-account limit check in `_postCheck` is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
+      "chainId": 81457,
+      "contractName": "SSS",
+      "files": [
+        "contracts/SSS.sol"
+      ]
+    }
+  ],
+  "test": "test/SSS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (out of gas): the self-transfers add nothing, the doubling loop never reaches its target, and the pair keeps its 1,423.30 WETH"
+  },
+  "fix": {
+    "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
+    "file": "contracts/SSS.sol",
+    "line": 125,
+    "occurrence": 2,
+    "title": "Fix: the self-transfer credits the debited balance",
+    "text": "Line 124 debits the sender, and line 125 now adds the amount to the live `_balances[to]` instead of writing the snapshot read before the debit. With `from == to` that is the already-debited balance, so `transfer(self, balance)` ends where it started: 71,467 SSS stays 71,467 SSS instead of doubling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: wrap the 1 ETH seed",
+      "text": "run() starts exactly as in the vulnerable run: it wraps the 1 ETH flash-loan stand-in and buys 71,467 SSS (after the 2% buy tax) through the Thruster router. Buying is not affected by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "The exploit self-transfers its whole balance",
+      "text": "transfer(self, balanceOf(self)) is the call that doubled the balance 17 times in the vulnerable run."
+    },
+    {
+      "contract": "0xdfdcdbc789b56f99b0d0692d14dbc61906d9deed",
+      "file": "contracts/SSS.sol",
+      "line": 125,
+      "occurrence": 2,
+      "title": "Fix: the credit lands on the debited balance",
+      "text": "_balances[to] += amountAfterTax adds the amount back to the balance line 124 just debited. Net change: zero. The balance never grows toward the ~4.94e33 SSS target, so the while loop keeps self-transferring until the attack runs out of gas and the whole call reverts; the pair keeps its WETH."
+    }
+  ]
+}

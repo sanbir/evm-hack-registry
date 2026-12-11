@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track normalized shares and scale them, not the raw principal, in totalSupply",
+  "summary": "RToken now keeps `_scaledSupply`, the sum of each principal divided by its entry index, and `totalSupply` returns `_scaledSupply.rayMul(getNormalizedIncome())`. Alice's 100 at index 1 and Bob's 100 at index 2 report 300 at index 2, equal to the fair claims, so there is no gap for the borrower to take.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.md",
+    "note": "Pashov Audit Group (Regnum Aurum review 2025-05-06, H-17) recommends normalizing the shares so totalSupply can be computed from them. The review records no fix commit; the original report is no longer in pashov/audits (later Regnum Aurum reviews there do not revisit H-17). The model's RToken stores principal plus a per-user entry index, and its fairClaims() and borrow path read that principal, so instead of rewriting balances the patch appends one normalized-share accumulator (principal * RAY / entry index, added at mint) and has totalSupply scale it by the current index. That equals the sum of principal * currentIndex / userIndex. No existing variable moves; the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol",
+      "patched": "patch/src/test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol"
+    }
+  ],
+  "test": "test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply",
+    "label": "Reverts with supply: totalSupply reports the fair 300 instead of 400, the borrow gap is 0 and the pool keeps its 300 AST"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 83,
+    "title": "Fix: totalSupply scales normalized shares",
+    "text": "totalSupply now multiplies _scaledSupply by the current index. Alice's 100 entered at index 1 counts as 100 shares and Bob's 100 at index 2 as 50, so 150 shares at index 2 report 300, the same as the fair claims. The vulnerable code multiplied the raw 200 by 2 and reported 400.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same attack: Alice's principal is 100 at index 1",
+      "text": "run() starts as before. Her fair claim at the later index of 2 is 200."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 89,
+      "occurrence": 5,
+      "title": "Bob's 100 at index 2 becomes 50 shares",
+      "text": "mintPrincipal now also adds amount * RAY / index to _scaledSupply. Alice's 100 at index 1 added 100 shares; Bob's 100 at index 2 adds 50. The supply is 150 normalized shares, not 200 raw principal."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Normalized income moves to 2 ray",
+      "text": "getNormalizedIncome becomes 2e27, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 110,
+      "title": "The borrower reads totalSupply",
+      "text": "The pool still treats reported supply minus fair claims as spare assets."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "Fix: 150 shares at index 2 report 300",
+      "text": "totalSupply scales _scaledSupply by the current index: 150 * 2 = 300, equal to the fair claims (Alice 200 + Bob 100). The vulnerable code reported 400.",
+      "occurrence": 5
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 113,
+      "title": "The pool transfers a gap of 0",
+      "text": "reported - fair is 300 - 300 = 0, so asset.transfer moves 0 AST and the pool keeps its 300."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The inflated supply never appears",
+      "text": "The run requires totalSupply to be the inflated 400e18. It is 300e18, so require reverts with supply and the whole run is rolled back: the borrower holds 0 AST."
+    }
+  ]
+}

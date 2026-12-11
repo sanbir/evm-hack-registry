@@ -376,6 +376,116 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Check that the callback's caller is the pool named in data before any branch runs.** The
+`InvalidCaller()` check in `uniswapV3SwapCallback()` (`msg.sender` must be the CREATE2 address of
+the canonical UniswapV3 pool for the `token0`, `token1` and `fee` in `data`) moves from the
+single-pool `else` branch to the top of the function, so it now also guards the multi-hop branch
+(`data.length > 160`). The check itself is unchanged; no storage, immutable, constructor or
+interface changes. This is the fix ParaSwap shipped in AugustusV6.1
+([verified source](https://etherscan.io/address/0x000db803a70511e09da650d4c0506d0000100000#code)).
+
+```diff
+         uint256 uniswapV3FactoryAndFF = UNISWAP_V3_FACTORY_AND_FF;
+         uint256 uniswapV3PoolInitCodeHash = UNISWAP_V3_POOL_INIT_CODE_HASH;
+         address permit2Address = PERMIT_2;
++        address poolAddress;
+         bool isPermit2 = data.length == 512;
++
++        // Check if the caller is a UniswapV3Pool deployed by the canonical UniswapV3Factory
++        //solhint-disable-next-line no-inline-assembly
++        assembly {
++            // Pool address
++            poolAddress := caller()
++
++            // Get free memory pointer
++            let ptr := mload(64)
++            ...                                   // same CREATE2 computation as before (moved, unchanged)
++            mstore(ptr, keccak256(ptr, 85)) // 21 + 32 + 32
++
++            // Get the first 20 bytes of the computed address
++            let computedAddress := and(mload(ptr), 0xffffffffffffffffffffffffffffffffffffffff)
++
++            // Check if the caller matches the computed address (and revert if not)
++            if xor(poolAddress, computedAddress) {
++                mstore(0, 0x48f5c3ed00000000000000000000000000000000000000000000000000000000) // store the selector
++                    // (error InvalidCaller())
++                revert(0, 4) // revert with error selector
++            }
++        }
++
+         // Check if data length is greater than 160 bytes (1 pool)
+         // We pass multiple pools in data when executing a multi-hop swapExactAmountOut
+         if (data.length > 160 && !isPermit2) {
+ ...
+                 let amount
+-                // Pool address
+-                let poolAddress := caller()
+ 
+                 // Get free memory pointer
+                 let ptr := mload(64)
+ 
+-                // We need make sure the caller is a UniswapV3Pool deployed by the canonical UniswapV3Factory
+-                ...                               // the same block, removed from the single-pool branch
+-                if xor(poolAddress, computedAddress) {
+-                    mstore(0, 0x48f5c3ed00000000000000000000000000000000000000000000000000000000) // store the selector
+-                        // (error InvalidCaller())
+-                    revert(0, 4) // revert with error selector
+-                }
+-
+                 // If the caller is the computed address, then we can safely assume that the caller is a UniswapV3Pool
+```
+
+The full diff is [patch/fix.diff](patch/fix.diff) (92 changed lines, almost all of them the same
+41-line block moving up).
+
+**Why it stops the exploit.** The attacker sends 256 bytes of `data`, so the original code took the
+multi-hop branch, which never checked the caller: it read the payer (the victim) from `data`, called
+`swap()` on the OPSEC/WETH 1% pool (`0x45f4…b8f`, the pool in `data` bytes 160–255) with the attacker
+as recipient, and when that real pool called back, the single-pool check passed and the victim's
+OPSEC paid for it. (The earlier sections call this the wTAO/WETH pool; it is the OPSEC/WETH pool. The
+wTAO/WETH/3000 words in `data` were never read by the original code.) With the check first, the
+attacker's own call is checked against the pool named in `data` bytes 64–159 (wTAO/WETH 0.3%), and the
+attacker is not that pool, so the call reverts with `InvalidCaller()` before any swap starts. The
+victim keeps all 37,415.57 OPSEC and the 24,000 OPSEC allowance; the attacker gets 0 WETH instead
+of 10. Only a genuine pool can now enter either branch, and a pool only calls back the contract that
+called its `swap()`.
+
+**Provenance.** ParaSwap paused the V6 API, rescued at-risk funds with a whitehat operation and
+went back to Augustus V5; AugustusV6.1 (deployed 2024-05-27, block 19,960,914) contains this fix in
+`src/util/UniswapV3Utils.sol`. The patch adopts only the moved check, verbatim. V6.1's other edits to
+the same function are left out: a `whenNotPaused` modifier (new pause state, not this bug) and a
+Permit2 refactor that removes the `PERMIT_2` immutable and changes the constructor, which cannot be
+applied to the deployed runtime and fixes an unrelated Permit2 field. Remediation item 1 above
+(an in-flight-swap flag) would also work but is not what ParaSwap shipped.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/util/UniswapV3Utils.sol](patch/src/src/util/UniswapV3Utils.sol)) is compiled
+together with the other 46 verified AugustusV6 files using the settings that reproduce the on-chain
+bytecode (solc 0.8.22, via-IR, 1,000,000 optimizer runs, `shanghai`, no metadata hash), with the
+immutables carried over from the deployed code
+([patch/runtime/](patch/runtime/0x00000000fdac7708d0d360bddc1bc7d097f47439.hex)).
+[test/Paraswap_patch.sol](test/Paraswap_patch.sol) etches it over AugustusV6 at the fork block and
+runs the same attack:
+
+```bash
+_shared/run_poc.sh 2024-03-Paraswap_exp --match-path test/Paraswap_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_callbackDrainsApprover` (control, original code) | PASS: attacker gets 10 WETH; victim loses 21,382.11 OPSEC of its 24,000 allowance |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `InvalidCaller()`; attacker 0 WETH, victim keeps 37,415.57 OPSEC and the full 24,000 allowance, pool untouched |
+| `test_patched_exactOutSwapStillWorks` (functionality) | PASS: `swapExactAmountOutOnUniswapV3` buys exactly 1 WETH for 1,845.92 of the caller's OPSEC through the same pool |
+| `test_patched_exactInSwapStillWorks` (functionality) | PASS: `swapExactAmountInOnUniswapV3` sells exactly 1,000 OPSEC for 0.5421 WETH |
+| `test_patched_singlePoolCallbackStillChecked` (functionality) | PASS: a direct call with single-pool `data` is still rejected with `InvalidCaller()` |
+
+The EVM Playground above has no **Patched** mode for this hack: it shows AugustusV6 as bytecode
+only (Etherscan flags it as a proxy, so the Playground has no source view to patch).
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

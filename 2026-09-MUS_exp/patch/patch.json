@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Book only the ETH paid as refundable deposit and lock the early-deposit bonus until the pack moves on",
+  "summary": "deposit() no longer adds the early-deposit bonus (`bonusAmount`) to the ETH it books as the caller's refundable deposit and first-deposit refund base, never refunds bonus tokens in ETH, and records the bonus tokens as locked for the current pack; withdraw() cannot redeem locked bonus tokens until the next pack. A same-pack deposit-withdraw now returns at most the ETH paid in.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2105167166639407447",
+    "note": "SlowMist's alert names the cause only as a deposit/withdraw flaw that let fresh addresses pull out ETH without limits; no post-mortem, fix commit or patched redeploy of MUSystem was found. The patch is ours, derived from the verified MUSystem source: the time bonus was booked as paid-in ETH (userAmtToStore, UserAmtDepositCurrentPackTRUE, UserFirstAmt), so the same-pack exit refunded it at the sellout price. Storage layout unchanged (one mapping appended)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9bdf81e6066d32764b7e75a1b5577237e06d9364",
+      "chainId": 1,
+      "contractName": "MUSystem",
+      "files": ["MUSystem.sol"]
+    }
+  ],
+  "test": "test/MUS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MUS: bonus tokens locked until next pack",
+    "label": "Reverts: withdraw() refuses the bonus tokens, nothing is drained and the flash loan unwinds"
+  },
+  "fix": {
+    "contract": "0x9bdf81e6066d32764b7e75a1b5577237e06d9364",
+    "file": "MUSystem.sol",
+    "line": 463,
+    "title": "Fix: the bonus tokens cannot be cashed in the pack they were granted",
+    "text": "withdraw() subtracts the caller's locked bonus tokens of the current pack from its balance. The exploit asks to redeem its whole balance, bonus included, so the call reverts and the flash-loaned cycle unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-borrow 53.3557 WETH",
+      "text": "testExploit() borrows the same 53.3557 WETH from Balancer as in the vulnerable run; the whole deposit-withdraw cycle runs inside receiveFlashLoan."
+    },
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Deposit from a fresh address",
+      "text": "MUS.deposit{value: 53.3557 ETH}() is called exactly as before. The pack is in its first day, so deposit() still grants the early-deposit bonus tokens."
+    },
+    {
+      "contract": "0x9bdf81e6066d32764b7e75a1b5577237e06d9364",
+      "file": "MUSystem.sol",
+      "line": 431,
+      "title": "Only the ETH paid is booked as refundable",
+      "text": "userAmtToStore is now the ETH actually paid. The bonus no longer inflates UserAmtDepositCurrentPackTRUE or the 60% first-deposit refund base, so the refund paid back here is 60% of the deposit, not of deposit plus bonus."
+    },
+    {
+      "contract": "0x9bdf81e6066d32764b7e75a1b5577237e06d9364",
+      "file": "MUSystem.sol",
+      "line": 449,
+      "title": "The bonus tokens are locked for this pack",
+      "text": "deposit() records the bonus tokens it just granted as locked until the pack moves on. They stay in the caller's balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "The exploit tries to redeem everything",
+      "text": "MUS.withdraw(0, minted, true) asks to return the whole balance, bonus tokens included, in the same pack."
+    },
+    {
+      "contract": "0x9bdf81e6066d32764b7e75a1b5577237e06d9364",
+      "file": "MUSystem.sol",
+      "line": 463,
+      "title": "Fix: withdraw() reverts",
+      "text": "The requested tokens exceed balance minus locked bonus, so withdraw() reverts with \"MUS: bonus tokens locked until next pack\". The revert unwinds the deposit and the flash loan: MUS keeps its 13.8546 ETH."
+    }
+  ]
+}

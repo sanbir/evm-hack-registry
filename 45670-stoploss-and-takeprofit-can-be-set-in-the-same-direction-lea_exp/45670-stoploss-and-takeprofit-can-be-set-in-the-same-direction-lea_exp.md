@@ -78,6 +78,61 @@ The take-profit staker loses 100 ether. The attacker who voted stop receives the
 
 Require both sides of the check with `&&`, which is the fix in the Zokyo report.
 
+## Fix
+
+**Require both the stop and the target on the correct side of the start.** `createSetup` joins
+the two price checks with `&&` instead of `||`, in the long branch and in the short branch. A long
+now needs its stop below the start and its target above it; a short needs its stop above and its
+target below. Nothing else changes: same storage layout, same interface, same revert message.
+
+```diff
+         if (isLong_) {
+             bool stopBelow = uint192(startingPrice) / 1e14 > stopLossPrice;
+             bool targetAbove = uint192(startingPrice) / 1e14 < takeProfitPrice;
+-            bool accepted = stopBelow || targetAbove; // @> VULN: OR accepts a long whose stop is above the start
++            bool accepted = stopBelow && targetAbove; // FIX: AND, the stop must be below the start and the target above it
+             // FIX: accepted = stopBelow && targetAbove
+             require(accepted, "Wrong tp or sl price");
+         } else {
+             bool stopAbove = uint192(startingPrice) / 1e14 < stopLossPrice;
+             bool targetBelow = uint192(startingPrice) / 1e14 > takeProfitPrice;
+-            require(stopAbove || targetBelow, "Wrong tp or sl price");
++            require(stopAbove && targetBelow, "Wrong tp or sl price"); // FIX: same AND for a short
+         }
+```
+
+**Why it stops the exploit.** The attack needs the game to accept a long with stop 15 and target
+20 at start 10, so that a rise to 25 crosses the stop first. With the fix, `stopBelow` (10 > 15)
+is false, so `accepted` is false whatever the target is, and `createSetup` reverts with
+`Wrong tp or sl price`. The revert unwinds `run()`: no setup is stored, nothing is staked, the
+attacker receives 0 instead of the 200 ether pot, and the exploit keeps its 200 ether of tokens.
+
+**Provenance.** Zokyo's recommendation: use `&&` instead of `||`. The report marks the finding
+Resolved but links no fix commit, and Xyro's contracts are not public, so the shipped code could
+not be checked. The report says the short branch has the same bug, so the patch applies the same
+change there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol](patch/src/test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol);
+[test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea_patch.sol](test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stop_takes_pot` (control, original code) | PASS: stop side wins, the attacker receives the 200 ether pot, the take-profit staker is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Wrong tp or sl price`; no setup, no pot paid, the attacker holds 0 and the exploit keeps its 200 ether |
+| `test_patched_validLongStillWorks` (functionality) | PASS: long with stop 5 and target 20 is accepted; resolving at 25 pays the take-profit voter the 200 ether pot |
+| `test_patched_shortChecksBothSides` (functionality) | PASS: short with target 12 and stop 15 is rejected; target 5 and stop 15 is accepted |
+| `test_patched_longTargetBelowStartRejected` | PASS: long with target 8 and stop 5 is rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed game. "Go to the fix" stops on the `&&` that is now false for
+stop 15, just before the require reverts.
+
 ## How to reproduce
 
 ```bash

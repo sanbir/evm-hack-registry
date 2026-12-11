@@ -351,6 +351,112 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Commit at mint, roll from the mint block's hash in a later reveal.** `publicMint()` and
+`freeMint()` keep their checks, payment and `_safeMint`, but no longer roll or pay in the same
+transaction: they record a ticket (minter, block number, free or paid mint). The new
+`revealLucky(tokenId)` resolves it in a later block from `blockhash(mintBlock)` and the token id,
+then pays the same amounts as before (1.9× / 0.95× of `price` to the minter, the 0.1× / 0.05× tax
+to `withdrawAddress`). Storage layout is unchanged apart from one mapping appended after
+`tokenId_luckys`; the only interface change is the added `revealLucky(uint256)`.
+
+```diff
+     mapping(uint256 => bool) tokenId_luckys;
++    // FIX: a mint only commits to a roll; revealLucky() resolves it from a later block
++    struct LuckyTicket { address minter; uint64 mintBlock; bool freeMint; }
++    mapping(uint256 => LuckyTicket) luckyTickets;
+     ...
+         whiteLists[_user] = false;
+-        bool randLucky = _getRandom();
+         uint256 tokenId = _totalMinted();
+-        emit NEWLucky(tokenId, randLucky);
+-        tokenId_luckys[tokenId] = lucky;
+-        if(tokenId_luckys[tokenId] == true){
+-        require(payable(msg.sender).send((price * 95) / 100));
+-        require(payable(withdrawAddress).send((price * 5) / 100));}
++        luckyTickets[tokenId] = LuckyTicket(msg.sender, uint64(block.number), true); // FIX: commit only, roll in revealLucky()
+     }
+     ...
+         _safeMint(msg.sender, 1);
+-        bool randLucky = _getRandom();
+         uint256 tokenId = _totalMinted();
++        luckyTickets[tokenId] = LuckyTicket(msg.sender, uint64(block.number), false); // FIX: commit only, no roll and no payout here
++    }
++    /**
++     * FIX: the roll is resolved in a later block, from the hash of the mint's block.
++     */
++    function revealLucky(uint256 tokenId) public {
++        LuckyTicket memory ticket = luckyTickets[tokenId];
++        require(ticket.mintBlock != 0, "No pending ticket");
++        require(block.number > ticket.mintBlock, "Reveal from the next block");
++        delete luckyTickets[tokenId];
++        bool randLucky = _getRandom(tokenId, ticket.mintBlock);
+         emit NEWLucky(tokenId, randLucky);
+         tokenId_luckys[tokenId] = lucky;
+         if(tokenId_luckys[tokenId] == true){
+-        require(payable(msg.sender).send((price * 190) / 100));
+-        require(payable(withdrawAddress).send((price * 10) / 100));}
++        require(payable(ticket.minter).send((price * (ticket.freeMint ? 95 : 190)) / 100));
++        require(payable(withdrawAddress).send((price * (ticket.freeMint ? 5 : 10)) / 100));}
+     }
+     ...
+-    function _getRandom() private returns(bool) {
+-        uint256 random = uint256(keccak256(abi.encodePacked(block.difficulty, block.timestamp)));
++    function _getRandom(uint256 tokenId, uint256 mintBlock) private returns(bool) {
++        bytes32 seed = blockhash(mintBlock); // FIX: hash of the mint's block, unknown while the mint executes
++        uint256 random = uint256(keccak256(abi.encodePacked(seed, tokenId)));
+         uint256 rand = random%2;
+-        if(rand == 0){return lucky = false;}
++        if(rand == 0 || seed == bytes32(0)){return lucky = false;} // older than 256 blocks: no prize
+         else         {return lucky = true;}
+     }
+```
+
+**Why it stops the exploit.** The attack works because the roll uses `block.difficulty` and
+`block.timestamp`, which the minter can read (or pick) before paying, and because the payout happens
+in the same transaction, so the attacker only ever mints in a "lucky" block. After the fix the mint
+transaction contains no roll and sends no ETH. The roll uses the hash of the mint's own block, which
+does not exist while the mint executes (`blockhash(block.number)` is 0), and `revealLucky` reverts
+with `Reveal from the next block` until it does. The same ten-mint attack now pays 0.1 ETH for ten
+tickets and gets nothing back in that transaction (the pool grows by 0.1 ETH instead of losing
+0.1 ETH); each ticket is a fair coin flip again, with the house keeping its edge. Tickets also mix in
+the token id, so mints in one block no longer all share one outcome, and a ticket revealed after the
+256-block `blockhash` window cannot win.
+
+**Provenance.** Derived. No post-mortem, fix commit or patched redeploy of `luckytiger` was found:
+the DeFiHackLabs entry only links the attack transaction and an
+[analyst tweet](https://twitter.com/1nf0s3cpt/status/1576117129589317633). The patch is the smallest
+form of Remediation items 1, 2 and 4 above (commit-reveal against a block that is mined after the
+commit, payout pulled in a separate call). Chainlink VRF would be stronger but needs a coordinator,
+a subscription and constructor wiring. A block producer can still bias the hash of a block it
+builds; that residual risk is out of reach of an ordinary minter or searcher, who could exploit the
+original contract.
+
+**Verified with Foundry.** The patched source ([patch/src/luckytiger.sol](patch/src/luckytiger.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.16, optimizer off) and etched
+over the live `luckytiger` at the fork block
+([patch/runtime/](patch/runtime/0x9c87a5726e98f2f404cdd8ac8968e9b2c80c0967.hex)).
+[test/LuckyTiger_patch.sol](test/LuckyTiger_patch.sol) runs the PoC's attack (warp to a lucky
+timestamp, refuse unlucky blocks, mint ten times) against both versions:
+
+```bash
+_shared/run_poc.sh 2022-08-LuckyTiger_exp --match-path test/LuckyTiger_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_luckyMintsDrainPool` (control, original code) | PASS: attacker pays 0.1 ETH and ends with 0.19 ETH; the pool loses 0.1 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: 10 NFTs minted, attacker ends with 0 ETH, the pool gains 0.1 ETH; `revealLucky` in the same block reverts with `Reveal from the next block` |
+| `test_patched_revealPaysWinnerFromLaterBlock` (lottery still works) | PASS: in the next block a winning ticket pays its minter 0.019 ETH and `withdrawAddress` 0.001 ETH, a losing one pays nothing, a ticket resolves only once |
+| `test_patched_expiredTicketCannotWin` | PASS: revealed 300 blocks later (`blockhash` = 0), the ticket pays nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same ten mints against the fixed contract. "Go to the fix" stops on the line where `publicMint()`
+now only records the ticket.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

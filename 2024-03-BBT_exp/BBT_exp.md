@@ -371,6 +371,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let only the BloomBeans admin repoint the token's registry.** `setRegistry()` gets one added
+line: it requires `msg.sender` to be the BloomBeans admin `0xb0Ab…5a38`, the same check
+`setMaxSupply()` in this contract already uses. This is remediation item 1 above, and nothing
+more: no storage-layout change, no interface change, no constructor or initializer change.
+`mint()` and the registry lookup are untouched.
+
+```diff
+     function setRegistry(address _registry) external {
++        require(msg.sender == 0xb0Ab5d6F8e99C07Fa4965524bbe9C57D9eD35a38, "Not authorized");
+         registry = Registry(_registry);
+     }
+```
+
+**Why it stops the exploit.** The whole attack depends on one step: pointing `registry` (storage
+slot 0) at the attacker's `Moneys`, whose `getContractAddress()` echoes its deployer. With the
+fix, `setRegistry()` reverts with `Not authorized` for any caller except the admin. The registry
+stays at the real BloomBeans registry `0xbbf4…7508`, `mint()` keeps asking it, and the attack
+contract is not a registered module. In the replay, the attack reverts at its `setRegistry()`
+call: `totalSupply` does not change and the pools keep their liquidity (the BBT/WETH pair still
+holds 1.949309415073704114 WETH). On the original code the same attack nets 5.063858067635448251
+ETH.
+
+**Provenance.** No post-mortem or fix commit for this incident was found, and the BBT proxy was
+never upgraded: it still delegates to implementation `0x7446…2f69`. The fix is derived. BloomBeans'
+later token (`Bean.sol`, in the [Softstack audit of April 2026](https://github.com/softstack/Smart-Contract-Security-Audits/blob/master/BloomBeans/softstack_bloombeans_smart_contracts_security_audit_report_04022026_3939.pdf),
+finding 6.2.11; the repository is private) restricts `setRegistry()` with `onlyOwner`. `BBToken`
+has no `Ownable` state, so the patch reuses the admin address this contract already trusts in
+`setMaxSupply()`; `0xb0Ab…5a38` is also the initial owner named in the proxy's constructor
+arguments. Correction to the sections above: the implementation's source *is* verified on
+Etherscan (`contracts/token/BBTOKENv2.sol`), so the code is not reconstructed. In that source
+`_isAuthorizedAddress()` checks the roles `Savings`, `Referral`, `Insurance`, `Income` and
+`LockedSavings`; there is no `Treasury` role.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/token/BBTOKENv2.sol](patch/src/contracts/token/BBTOKENv2.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.20, optimizer 200 runs, paris; the
+original source reproduces the deployed bytecode). The result is etched over the implementation
+`0x7446…2f69` that the BBT proxy delegatecalls into
+([patch/runtime/](patch/runtime/0x74463ed91bfa45bca06d59e8b383a89709842f69.hex)).
+[test/BBT_patch.sol](test/BBT_patch.sol) deploys the PoC's own `Money` attack contract against
+both versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2024-03-BBT_exp --match-path test/BBT_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_infiniteMintDrainsPools` (control, original code) | PASS: registry hijacked, `totalSupply` +1e37; attacker nets 5.063858067635448251 ETH (1.949309403185908788 WETH from BBT/WETH, 3.114548664449539463 WETH from USDC/WETH) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: deploying `Money` reverts with `Not authorized`; registry still `0xbbf4…7508`, `totalSupply` unchanged, the BBT/WETH, USDC/WETH and BLM/USDC pairs keep their balances |
+| `test_patched_adminSetsRegistryAndModulesMint` (functionality) | PASS: an outsider's `setRegistry()` reverts; the admin points the token at a test registry, its `Savings` module mints 100 BBT, an unregistered caller's `mint()` reverts with `BBToken: Not Registered`, transfers work, and the admin restores the real registry |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the new caller check in
+`setRegistry()`, where the attack reverts before the registry is written.
+
+---
+
 ## How to reproduce
 
 ```bash

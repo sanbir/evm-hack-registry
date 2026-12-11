@@ -1,0 +1,20 @@
+--- a/test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol
++++ b/test/49514-h-02-users-might-not-be-able-to-fully-claim-shieldify-none-b.sol
+@@ -54,7 +54,7 @@
+         _;
+     }
+ 
+-    function _claimReward(uint256 lockId, uint256 rewardId) internal updateReward {
++    function _claimReward(uint256 lockId, uint256 rewardId) internal { // FIX: no updateReward per cell
+         uint256 rwAmount = owed[lockId][rewardId];
+         if (rwAmount != 0) {
+             owed[lockId][rewardId] = 0;
+@@ -63,7 +63,7 @@
+         }
+     }
+ 
+-    function fullyClaimReward() external {
++    function fullyClaimReward() external updateReward { // FIX: one updateReward pass per claim
+         uint256 n = COUNT;
+         for (uint256 i; i < n; i++) {
+             for (uint256 j; j < n; j++) {

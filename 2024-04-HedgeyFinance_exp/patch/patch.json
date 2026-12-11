@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Grant the token locker an allowance only at claim time, for the amount claimed",
+  "summary": "`createLockedCampaign()` no longer approves `claimLockup.tokenLocker` for the whole campaign amount up front; `claimTokens()` approves the locker for exactly `claimAmount` right before the locker's `createPlan()` pulls it. Creating and cancelling a campaign therefore leaves no allowance behind, so the attacker's `transferFrom` on the shared escrow has nothing to spend.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/hedgey-finance/Locked_VestingTokenPlans/commit/de28fd48338ff80dba1312d9e97c680f6abe6b13",
+    "note": "Hedgey's own 'fix exploit' commit of 20 Apr 2024 (the day after the attack) to contracts/Periphery/ClaimCampaigns.sol, applied verbatim to the verified source: the safeIncreaseAllowance line moves from createLockedCampaign() into claimTokens(). Hedgey later also added a token-locker whitelist (commit 88cf517, 22 Apr 2024); that needs new state set in the constructor, so it is not part of this etch patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbc452fdc8f851d7c5b72e1fe74dfb63bb793d511",
+      "chainId": 1,
+      "contractName": "ClaimCampaigns",
+      "files": [
+        "contracts/Periphery/ClaimCampaigns.sol"
+      ]
+    }
+  ],
+  "test": "test/HedgeyFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds allowance",
+    "label": "Reverts: the escrow never approved the attacker, so the drain fails and ClaimCampaigns keeps its 1,303,910.12 USDC"
+  },
+  "fix": {
+    "contract": "0xbc452fdc8f851d7c5b72e1fe74dfb63bb793d511",
+    "file": "contracts/Periphery/ClaimCampaigns.sol",
+    "line": 193,
+    "title": "Fix: creating a campaign grants no allowance",
+    "text": "createLockedCampaign() goes straight from storing the campaign to emitting its events: the line that approved claimLockup.tokenLocker for the full campaign amount (it sat just above, between the two storage writes) is gone. The escrow's USDC allowance for the attack contract stays 0. The approval now happens in claimTokens(), for exactly the amount being claimed, just before the locker pulls it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: flash-loan 1,305,000 USDC",
+      "text": "attack() borrows 1,305,000 USDC from the Balancer Vault exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Open a locked campaign with tokenLocker = attacker",
+      "text": "The callback deposits the borrowed USDC into createLockedCampaign() with claimLockup.tokenLocker set to the attack contract. The patched contract still accepts the campaign."
+    },
+    {
+      "contract": "0xbc452fdc8f851d7c5b72e1fe74dfb63bb793d511",
+      "file": "contracts/Periphery/ClaimCampaigns.sol",
+      "line": 193,
+      "title": "Fix: no allowance is granted",
+      "text": "createLockedCampaign() stores the campaign and emits ClaimLockupCreated without approving the token locker. The escrow's allowance for the attack contract stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Cancel: the deposit comes back, nothing is left behind",
+      "text": "cancelCampaign() refunds the 1,305,000 USDC deposit. On the vulnerable code this left a 1,305,000 USDC allowance; now there is none."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Repay the flash loan",
+      "text": "The refunded 1,305,000 USDC goes back to Balancer."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The drain reverts",
+      "text": "USDC.transferFrom(ClaimCampaigns, attacker, 1,303,910.12 USDC) needs an allowance the escrow never gave. USDC reverts with 'ERC20: transfer amount exceeds allowance' and the whole transaction, flash loan included, is rolled back. Other campaigns' 1,303,910.12 USDC stay in ClaimCampaigns."
+    }
+  ]
+}

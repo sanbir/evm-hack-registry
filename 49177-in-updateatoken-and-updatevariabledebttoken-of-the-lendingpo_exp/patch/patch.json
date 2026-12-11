@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass reserveType after decimals in updateAToken, encoded with abi.encodeCall",
+  "summary": "`updateAToken` builds the aToken `initialize` payload with `abi.encodeCall` and passes `input.reserveType` after `decimals`. Word 4 of the payload is now the reserve type (1), not the name-string offset (224), so the upgraded aToken keeps reading the reserve the deposit is on.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/8bc4648c656d8088d5bf504d5a785358a8a11bb7",
+    "note": "Cod3x (now Astera) fixed the finding in commit 8bc4648c, verified by Spearbit: updateAToken and updateVariableDebtToken switch from abi.encodeWithSelector to abi.encodeCall(IInitializableAToken.initialize, (...)) and pass input.reserveType after decimals, as the Spearbit recommendation asked. The real UpdateATokenInput already has a reserveType field (right after asset); the PoC's reduced struct dropped it, so the patch restores that field and the Exploit's input sets it to 1, the reserve its deposit is on. The PoC models only updateAToken, so the matching updateVariableDebtToken change has no counterpart here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49177-in-updateatoken-and-updatevariabledebttoken-of-the-lendingpo.sol",
+      "patched": "patch/src/test/49177-in-updateatoken-and-updatevariabledebttoken-of-the-lendingpo.sol"
+    }
+  ],
+  "test": "test/49177-in-updateatoken-and-updatevariabledebttoken-of-the-lendingpo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "shifted index",
+    "label": "Reverts with shifted index: the aToken stores reserve type 1, not 224, and balanceOf reads the full 1000e18 deposit"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 75,
+    "title": "Fix: reserveType is encoded after decimals",
+    "text": "updateAToken now builds the payload with abi.encodeCall(IInitializableAToken.initialize, (...)), which checks every argument against initialize, and passes input.reserveType (1) after decimals. Word 4 of the payload is the reserve type instead of 224, the offset of the name string."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: updateAToken for the aToken",
+      "text": "The depositor has 1000e18 on reserve type 1. The update input now names that reserve, reserveType 1, as the real UpdateATokenInput does."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 75,
+      "title": "Fix: reserveType is encoded after decimals",
+      "text": "abi.encodeCall(IInitializableAToken.initialize, (pool, asset, incentives, decimals, reserveType, name, symbol, params)) places reserveType 1 in word 4. A missing argument would no longer compile."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 41,
+      "title": "The aToken stores word 4 (unchanged code)",
+      "text": "applyUpdate still reads word 4 of the payload. That word is now 1, so the aToken's reserve index is 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "balanceOf reads reserve 1",
+      "text": "The reported balance is the full 1000e18 deposit, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The shifted index never appears",
+      "text": "The run requires the stored index to be the shifted 224. It is 1, so require(storedIndex == 224) reverts with shifted index and the run is rolled back."
+    }
+  ]
+}

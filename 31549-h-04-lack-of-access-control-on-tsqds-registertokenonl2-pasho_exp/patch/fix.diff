@@ -1,0 +1,23 @@
+--- a/test/31549-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol
++++ b/test/31549-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol
+@@ -90,7 +90,7 @@
+     bool internal shouldRegisterGateway;
+     IL1CustomGateway gateway;
+     IGatewayRouter2 router;
+-
++    address internal constant OWNER = 0x000000000000000000000000000000000000AD01; // FIX: the token admin (multisig)
+     constructor(address _gateway, address _router) {
+         gateway = IL1CustomGateway(_gateway);
+         router = IGatewayRouter2(_router);
+@@ -113,10 +113,10 @@
+         uint256 valueForRouter,
+         address creditBackAddress
+     ) public payable virtual {
++        require(msg.sender == OWNER, "NOT_OWNER"); // FIX: only the owner may pin the L2 counterpart
+         require(!shouldRegisterGateway, "ALREADY_REGISTERED");
+         shouldRegisterGateway = true;
+ 
+-        // @> VULN: no onlyOwner. The caller picks the L2 token the bridge will mint.
+         gateway.registerTokenToL2{value: valueForGateway}(
+             l2CustomTokenAddress, maxGasForCustomGateway, gasPriceBid, maxSubmissionCostForCustomGateway, creditBackAddress
+         );

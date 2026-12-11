@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the accrued aSugar to the staker before a second stake moves lastPrintedAt",
+  "summary": "`deligateStake` now reads `pending(_account)` on the old balance and adds it to the aSugar minted to the staker for this stake, instead of dropping it, before `lastPrintedAt` moves to the current clock. The 10 day window of the first stake is paid out, so nothing is wiped.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md",
+    "note": "Shieldify H-03 recommends calculating the aSugar accrued from previous stakes in deligateStake() and minting it together with the aSugar of the current stake. The team marked it Fixed, but the fix commit is not public (Beraji-Labs/staking-ko is not reachable on GitHub), so the patch implements the recommendation. In this reduction the wiped window was minted to a forfeit address to measure the loss; the patch removes that mint and pays the window to the staker. Layout and interface are unchanged (the wiped counter stays and remains 0)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol",
+      "patched": "patch/src/test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol"
+    }
+  ],
+  "test": "test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wiped aSugar was not 1000",
+    "label": "Reverts with \"wiped aSugar was not 1000\": the second stake pays the 1000 accrued aSugar to the staker, 0 aSugar is wiped"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 98,
+    "title": "Fix: the accrued aSugar is settled before the stamp moves",
+    "text": "deligateStake reads pending on the old balance, 100 times 10 days = 1000 aSugar, and adds it to totalASugar for this stake (0 here). _mintASugar pays the staker the 1000, so lastPrintedAt can move to the new clock without losing the window. Nothing is minted to the forfeit address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same run: open the stake at day 0",
+      "text": "The stored clock is 1700000000, as before. This is not a block timestamp warp."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Stake 100 and stamp lastPrintedAt",
+      "text": "The first stake records 100 and sets lastPrintedAt to day 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "Stake again 10 days later",
+      "text": "The clock has moved 10 days. deligateStake pulls another 100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 98,
+      "title": "Fix: the accrued 1000 is read on the old balance",
+      "text": "pending is 100 times 10 days, 1000 aSugar. It is kept for the staker instead of being wiped: no forfeit mint, wiped stays 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 84,
+      "title": "The staker is paid the 1000",
+      "text": "totalASugar is 0 for the new stake plus the 1000 accrued, and _mintASugar mints it to the staker. Only now does lastPrintedAt sit at the new clock."
+    },
+    {
+      "contract": "exploit",
+      "line": 189,
+      "title": "fullyClaim pays 0, correctly",
+      "text": "The 10 day window was already paid by the second stake, so there is nothing left to claim."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "Nothing was wiped",
+      "text": "wiped is 0, not 1000, so require(wiped == LOST) reverts with \"wiped aSugar was not 1000\" and the run is rolled back: the forfeit address holds 0 aSugar."
+    }
+  ]
+}

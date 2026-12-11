@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Allow one poke per epoch with the Voter's own onlyNewEpoch guard",
+  "summary": "`poke()` now carries the `onlyNewEpoch` modifier that `vote()` and `reset()` already use, and `_vote()` records `lastVoted`, as the real Voter's `_vote()` does. A second poke in the same 2-week epoch reverts, so FLUX accrues at most once per epoch however often `poke()` is called.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://reports.immunefi.com/alchemix/31196-sc-critical-voterpoke-does-not-check-lastvoted-resulting-in...",
+    "note": "Django's report (Immunefi Boost #30650, AuditVault 38110) gives no fix. Immunefi Boost #31196 reports the same bug and recommends adding the existing onlyNewEpoch modifier to Voter.poke(). No published fix commit was found: alchemix-v2-dao main (last commit 2024-04-29, PR #200) still has poke() without the guard. The PoC's reduced Voter has no lastVoted, so the patch also adds the mapping, the 2-week DURATION and the lastVoted write that the real Voter's _vote() performs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol",
+      "patched": "patch/src/test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix.sol"
+    }
+  ],
+  "test": "test/38110-infinite-minting-of-flux-through-voterpoke-immunefi-alchemix_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TOKEN_ALREADY_VOTED_THIS_EPOCH",
+    "label": "Reverts with TOKEN_ALREADY_VOTED_THIS_EPOCH on the second poke: the run is rolled back and the attacker keeps 0 FLUX"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "occurrence": 9,
+    "title": "Fix: the second poke in the same epoch reverts",
+    "text": "onlyNewEpoch compares the start of the current 2-week epoch with lastVoted. The first poke stored the current block's timestamp, which is later than the epoch start, so the check fails with TOKEN_ALREADY_VOTED_THIS_EPOCH. No second accrual happens, and the revert unwinds run(), including the first claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same attack: the first poke",
+      "text": "run() starts exactly as before and calls voter.poke(tokenId), with no time warp and no new stake."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "The epoch guard passes once",
+      "text": "The token has never voted (lastVoted is 0), so the start of the current epoch is later than lastVoted and the poke is allowed."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "_vote records the vote time",
+      "text": "After accrueFlux adds this epoch's 1 FLUX, _vote stores lastVoted[tokenId] = block.timestamp. The vulnerable Voter kept no such record."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The legitimate accrual is claimed",
+      "text": "The attacker claims the 1 FLUX the position earned for this epoch, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "occurrence": 5,
+      "title": "The second poke, same block",
+      "text": "The loop calls voter.poke(tokenId) again to accrue another share, which worked without limit on the original Voter."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "occurrence": 9,
+      "title": "Fix: TOKEN_ALREADY_VOTED_THIS_EPOCH",
+      "text": "lastVoted now falls inside the current epoch, so the guard reverts. The revert unwinds run(): the attacker ends with 0 FLUX instead of 5, and nothing stays accrued."
+    }
+  ]
+}

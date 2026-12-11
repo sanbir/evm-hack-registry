@@ -87,6 +87,62 @@ sequenceDiagram
 
 Stakers can be unable to queue withdrawals despite idle buffer liquidity. Combined with rebalancing (L-08-adjacent), this becomes a selective / systemic exit DoS and forces unnecessary validator exits when the buffer could have paid.
 
+## Fix
+
+**Pay withdrawals from hypeBuffer first and undelegate only the shortfall.** `queueWithdrawal()`
+takes `min(amount, hypeBuffer)` out of the buffer and calls `_withdrawFromValidator` only for the
+remainder, if there is one. Three lines change in place; the storage layout, the interface and
+the stake path are as before.
+
+```diff
+         address current = currentDelegation;
+         require(current != address(0), "No delegation set");
+ 
+-        // Source: queueWithdrawal always undelegate full amount from current validator.
+-        _withdrawFromValidator(current, amount); // @> VULN: never services withdrawal from hypeBuffer first — forces validator exit even when buffer covers the amount
+-        // FIX: pull from hypeBuffer first; only undelegate the shortfall.
++        uint256 fromBuffer = amount < hypeBuffer ? amount : hypeBuffer; // FIX: service the withdrawal from hypeBuffer first
++        hypeBuffer -= fromBuffer;
++        if (amount > fromBuffer) _withdrawFromValidator(current, amount - fromBuffer); // FIX: undelegate only the shortfall
+     }
+```
+
+**Why it stops the exploit.** The staker gets stuck because a 40 HYPE withdrawal is sent in full
+to the current validator, VAL_B, which holds no stake, while 50 HYPE sits in the buffer. With the
+fix the 40 HYPE comes out of the buffer (50 → 10), nothing is left to undelegate, and the
+withdrawal is queued without touching VAL_B. The run's check that the withdrawal failed
+(`require(withdrawFailed, ...)`) then reverts with `queue should fail without buffer use`.
+Replaying the same steps on the patched manager: 40 HYPE pending, buffer 10 HYPE, no validator
+exit, VAL_A still holds its 50 HYPE.
+
+**Provenance.** Pashov recommended servicing withdrawals from the buffer before validator exits.
+The audited repository (kinetiq-research/lst) is private, but Kinetiq's later `StakingManager`,
+published for the [Code4rena Kinetiq audit](https://github.com/code-423n4/2025-04-kinetiq/blob/main/src/StakingManager.sol),
+does this in `_withdrawFromValidator`: for a user withdrawal it takes
+`Math.min(amount, hypeBuffer)` from the buffer, returns if that covers it, and queues only the
+rest on the validator. The patch puts the same logic at the call site in `queueWithdrawal`,
+because in this reduction `_withdrawFromValidator` is also used by the PoC's control path
+`queueWithdrawalFixed`, which already debits the buffer itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol](patch/src/test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol);
+[test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a_patch.sol](test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_bufferIgnored_withdrawFails` (control, original code) | PASS: the 40 HYPE withdrawal reverts with 50 HYPE in the buffer |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `queue should fail without buffer use`; replayed step by step, 40 HYPE is queued from the buffer (50 → 10), no validator exit, VAL_A keeps 50 HYPE |
+| `test_patched_shortfallUndelegatedFromValidator` (functionality) | PASS: 70 HYPE with 50 in the buffer undelegates only 20 from VAL_A; with an empty buffer 30 comes fully from VAL_A; a refilled 10 HYPE buffer covers the next 10 HYPE with no validator exit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed manager. "Go to the fix" stops on the line that takes the withdrawal
+out of the buffer.
+
 ## Sources
 
 - [AuditVault finding #58614](https://github.com/Auditware/AuditVault/blob/main/findings/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.md)

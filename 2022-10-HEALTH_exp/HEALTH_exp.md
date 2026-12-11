@@ -276,6 +276,70 @@ flowchart TD
 4. **Cap single-operation reserve impact.** Any operation that can move a pool reserve by more than a small percentage should revert; a feature that can delete 63% of one reserve in a single transaction is a red flag.
 5. **Use TWAP/oracle pricing for any trust decision**, never the instantaneous, manipulable pool balance.
 
+## Fix
+
+**Reset the burn timer to now so the pool burn runs at most once per interval.** When a transfer
+runs the drip burn, `_transfer()` now sets `pairStartTime = block.timestamp` instead of
+`pairStartTime += jgTime`. Intervals that passed without a transfer are forfeited, so the 0.1% pool
+burn runs at most once per `jgTime` (15 minutes). One line changes; the storage layout, the
+constructor and the external interface stay the same, and the drip burn itself is kept.
+
+```diff
+                 _balances[uniswapV2Pair] = _balances[uniswapV2Pair].sub(burnValue);
+                 _balances[_burnAddress] = _balances[_burnAddress].add(burnValue);
+                 if (block.timestamp >= pairStartTime.add(jgTime)) {
+-                    pairStartTime += jgTime;
++                    pairStartTime = block.timestamp; // FIX: forfeit missed intervals: at most one pool burn per jgTime
+                 }
+                 emit Transfer(uniswapV2Pair,_burnAddress, burnValue);
+                 IPancakePair(uniswapV2Pair).sync();
+```
+
+**Why it stops the exploit.** The burn was meant to run once per 15 minutes, but each burn moved
+`pairStartTime` forward by only one interval. At the fork block 3,637 intervals (about 38 days) had
+passed since `pairStartTime`, so the check `block.timestamp >= pairStartTime + jgTime` stayed true
+for 3,637 transfers in a row, and the attacker's 1,000 self-transfers each burned 0.1% of the pair.
+With the fix the first transfer burns once (the pair's HEALTH goes from 30,724,318 to 30,693,594)
+and moves the timer to the current block; the other 999 transfers skip the burn. Selling the HEALTH
+back then returns only 38.31 WBNB instead of 56.64, the 40-WBNB flash loan cannot be repaid, and
+the whole transaction reverts: the pair keeps its 62,563,539 HEALTH and 38.50 WBNB. The same
+sequence with the attacker's own 40 WBNB and 1-wei transfers completes but ends at 38.31 WBNB, a
+loss of 1.69 WBNB.
+
+**Provenance.** No fix commit, patched redeploy or protocol post-mortem for HEALTH was found; the
+token was not fixed. [BlockSec's alert](https://twitter.com/BlockSecTeam/status/1583073442433495040)
+and [SolidityScan's analysis](https://blog.solidityscan.com/?p=35) name the cause, the pair burn in
+`_transfer()` that any transfer can trigger. SolidityScan recommends rejecting zero-amount
+transfers; that alone would not help, since 1-wei self-transfers fire the burn just as well
+(remediation item 3 above has the same gap). The patch is remediation item 2 done with the
+token's existing timer: rather than `require`-ing the interval (which would make ordinary transfers
+revert), the burn is skipped until the interval has passed. The many burns came from this stale
+timer (`pairStartTime` 3,637 intervals behind), not from anything specific to a single block as the
+Root cause section suggests. Remediation item 1 (no burning from the pool at all) is the stronger
+change but removes a token feature; with the fix the burn still moves value from liquidity
+providers to holders, at its configured rate of 0.1% per 15 minutes.
+
+**Verified with Foundry.** The patched source ([patch/src/token.sol](patch/src/token.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.6.12, optimizer 200 runs; the
+unpatched source reproduces the on-chain bytecode) and etched over the live `HEALTH` token at the
+fork block ([patch/runtime/](patch/runtime/0x32b166e082993af6598a89397e82e123ca44e74e.hex)).
+[test/HEALTH_patch.sol](test/HEALTH_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-HEALTH_exp --match-path test/HEALTH_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: backlog of 3,637 burn intervals; attacker profit 16.64 WBNB, the pair loses 16.68 WBNB (38.50 to 21.83) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts on the flash-loan repayment; the pair keeps 62,563,539 HEALTH and 38.50 WBNB, attacker gains 0 |
+| `test_patched_selfFundedAttackLosesMoney` (own 40 WBNB, 1-wei transfers) | PASS: exactly one 0.1% pool burn (30,724,318 to 30,693,594 HEALTH), WBNB reserve untouched, attacker ends with 38.31 WBNB |
+| `test_patched_dripBurnOncePerInterval` (token still works) | PASS: a buy, then transfers: the first burns 0.1% of the pair once, the second in the same interval burns nothing, one after 15 minutes burns again; the receiver gets the value minus the 4% fees; selling still works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the line that moves the burn timer
+to the current block after the single burn.
+
 ---
 
 ## How to reproduce

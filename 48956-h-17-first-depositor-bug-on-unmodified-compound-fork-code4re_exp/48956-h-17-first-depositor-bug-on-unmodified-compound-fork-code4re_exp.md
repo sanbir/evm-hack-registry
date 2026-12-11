@@ -101,6 +101,68 @@ Direct theft of depositor funds; unique-underlying market in BathHouse becomes u
 
 ---
 
+## Fix
+
+**Lock 1000 dead shares on the first mint.** On the first mint, `CToken.mint` sets
+`totalSupply` to 1000, credits those shares to `address(0)` and subtracts them from the first
+minter's shares, the way Uniswap V2 locks `MINIMUM_LIQUIDITY`. The share formula, the storage
+layout and the interface are unchanged.
+
+```diff
+         // Compound Exp: mintTokens = actualMintAmount * 1e18 / exchangeRateMantissa
+         // (div_ of Exp). With initial 2e26: mint(2e8) → 1 token.
+-        // @> VULN: no dead-share floor; when rate is inflated mintTokens rounds to 0
++        // FIX: the first mint locks a dead-share floor, so the rate cannot be inflated cheaply
+         uint256 mintTokens = (actualMintAmount * 1e18) / exchangeRateMantissa; // @> VULN
+-        // FIX: if (totalSupply == 0) { totalSupply = 1000; accountTokens[address(0)] = 1000; mintTokens -= 1000; }
++        if (totalSupply == 0) {
++            totalSupply = 1000; // FIX: 1000 dead shares, owned by address(0), never redeemable
++            accountTokens[address(0)] = 1000;
++            mintTokens -= 1000; // FIX: the first minter pays for them (reverts below 1000 shares)
++        }
+ 
+         totalSupply = totalSupply + mintTokens;
+         accountTokens[msg.sender] = accountTokens[msg.sender] + mintTokens;
+```
+
+**Why it stops the exploit.** The attack needs a market with a single share: Alice mints `2e8`
+(1 share at the initial `2e26` rate) and then donates. With the fix the first minter has to pay
+for the 1000 dead shares, so Alice's `1 - 1000` underflows and the run reverts with
+`Panic(0x11)`. Nothing is minted or donated, and Bob keeps his `100e18`. Minting enough to
+cover the floor does not help the attacker either: with 1000 dead shares and 1 share of her
+own, a `100e18` donation leaves Bob 1000 shares instead of 0, and almost all of the donation
+belongs to the dead shares. In the test below Alice ends with 100.0999 TEST, about 99.9 TEST
+less than she started with, and Bob redeems 99.95 of his 100.
+
+**Provenance.** This is the fix recommended in the Code4rena report (H-17, "Recommended
+mitigation steps": `totalSupply = 1000; accountTokens[address(0)] = 1000; mintTokens -= 1000;`
+in `mintFresh`), applied verbatim to the PoC's reduced `CToken.mint`. Rubicon marked the issue
+"sponsor acknowledged" (duplicate
+[#1156](https://github.com/code-423n4/2023-04-rubicon-findings/issues/1156)) and linked no fix
+commit, so there is no shipped fix to follow.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol](patch/src/test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.sol);
+[test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re_patch.sol](test/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_firstDepositorInflation` (control, original code) | PASS: Bob gets 0 shares, Alice ends with 300e18, Bob with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Panic(0x11)`; Bob keeps 100e18, Alice 200e18, supply and cash 0 |
+| `test_patched_largerFirstMintDoesNotPay` (attacker covers the floor) | PASS: Bob gets 1000 shares; Alice ends with 100.0999 TEST, Bob redeems 99.95 TEST |
+| `test_patched_honestDepositsAndRedeemsStillWork` (market still works) | PASS: second depositor mints at the fair `2e26` rate and redeems 10e18 for 10e18; the first pays `2e11` wei for the floor |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `CToken`. "Go to the fix" stops on the subtraction that reverts
+Alice's 1-share first mint.
+
+---
+
 ## Sources
 
 - [AuditVault finding #48956](https://github.com/Auditware/AuditVault/blob/main/findings/48956-h-17-first-depositor-bug-on-unmodified-compound-fork-code4re.md)

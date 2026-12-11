@@ -1,0 +1,12 @@
+--- a/test/57533-user-funds-lock-in-mystaking-due-to-stakercount-manipulation.sol
++++ b/test/57533-user-funds-lock-in-mystaking-due-to-stakercount-manipulation.sol
+@@ -66,8 +66,8 @@
+ 
+     function withdraw() external {
+         uint256 share = shares[msg.sender];
++        require(share > 0, "not staker"); // FIX: only a real staker may decrement stakerCount
+         shares[msg.sender] = 0;
+-        // @> VULN: stakerCount decreases even when the caller has no share
+         stakerCount -= 1;
+         if (share > 0) token.transfer(msg.sender, share);
+     }

@@ -1,0 +1,29 @@
+--- a/Bank.sol
++++ b/Bank.sol
+@@ -698,6 +698,7 @@
+     uint256 public glbDebtVal;
+     uint256 public lastAccrueTime;
+     uint256 public reservePool;
++    bool private inWork; // true while work() has ETH out at the goblin; totalETH() is not final then
+ 
+     /// @dev Require that the caller must be an EOA account to avoid flash loans.
+     modifier onlyEOA() {
+@@ -758,6 +759,7 @@
+ 
+     /// @dev Return the total ETH entitled to the token holders. Be careful of unaccrued interests.
+     function totalETH() public view returns (uint256) {
++        require(!inWork, "Bank: totalETH read during work");
+         return address(this).balance.add(glbDebtVal).sub(reservePool);
+     }
+ 
+@@ -806,8 +808,10 @@
+             uint256 sendETH = msg.value.add(loan);
+             require(sendETH <= address(this).balance, "insufficient ETH in the bank");
+             uint256 beforeETH = address(this).balance.sub(sendETH);
++            inWork = true;
+             Goblin(goblin).work.value(sendETH)(id, msg.sender, debt, data);
+             back = address(this).balance.sub(beforeETH);
++            inWork = false;
+         }
+         // 4. Check and update position debt.
+         uint256 lessDebt = Math.min(debt, Math.min(back, maxReturn));

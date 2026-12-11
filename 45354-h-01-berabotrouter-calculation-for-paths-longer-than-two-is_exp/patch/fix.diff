@@ -1,0 +1,26 @@
+--- a/test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol
++++ b/test/45354-h-01-berabotrouter-calculation-for-paths-longer-than-two-is.sol
+@@ -120,6 +120,7 @@
+         returns (uint256 amountOut)
+     {
+         address _router = router;
++        uint256 _amountIn = amountIn; // FIX: running input, starts at the first hop's amountIn
+         for (uint256 i = 0; i < path.length - 1; i++) {
+             address tokenIn = path[i];
+             address tokenOut = path[i + 1];
+@@ -130,12 +131,13 @@
+             (uint256 reserveIn, uint256 reserveOut, bool zeroForOne) =
+                 _getReservesAndDirection(pair, path[i], path[i + 1]);
+ 
+-            // @> VULN: every hop quotes with the original amountIn, not the previous hop's amountOut
+-            amountOut = _calculateAmountOut(reserveIn, reserveOut, amountIn, _router);
++            // FIX: every hop quotes with the tokens that actually arrived from the previous hop
++            amountOut = _calculateAmountOut(reserveIn, reserveOut, _amountIn, _router);
+ 
+             address to = i < path.length - 2 ? _calculatePairAddress(tokenOut, path[i + 2], _router) : address(this);
+ 
+             Pair(pair).swap(zeroForOne ? 0 : amountOut, zeroForOne ? amountOut : 0, to, new bytes(0));
++            _amountIn = amountOut; // FIX: this hop's output is the next hop's input
+         }
+     }
+ 

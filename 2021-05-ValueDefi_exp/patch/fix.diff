@@ -1,0 +1,21 @@
+--- a/StrategyAlpacaWBNB.sol
++++ b/StrategyAlpacaWBNB.sol
+@@ -1504,6 +1504,9 @@
+     function totalToken() external view returns (uint256);
+ 
+     function totalSupply() external view returns (uint256);
++
++    // @dev Position being worked on; uint256(-1) when no work() is in progress.
++    function POSITION_ID() external view returns (uint256);
+ }
+ 
+ interface IWETH {
+@@ -1657,6 +1660,8 @@
+ 
+     function getAlpacaVaultPricePerFullShare() public view returns (uint256) {
+         IAlpacaVault _alpacaVault = IAlpacaVault(alpacaVault);
++        // During work() the loan has left the Alpaca vault but is not yet in vaultDebtVal, so totalToken() is understated.
++        require(_alpacaVault.POSITION_ID() == uint256(-1), "Strategy: Alpaca vault in work()");
+         return _alpacaVault.totalToken().mul(1e18).div(_alpacaVault.totalSupply());
+     }
+ 

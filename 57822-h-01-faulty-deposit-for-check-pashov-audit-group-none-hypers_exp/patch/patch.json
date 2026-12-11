@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let deposit_for accept a perpetual lock",
+  "summary": "`deposit_for` now requires `end > block.timestamp || perpetuallyLocked`. A perpetual lock stores `end = 0` but is live, so the distributor's claim deposits the 100 RWD reward into it instead of reverting; the existing `perpetuallyLockedBalance` update then counts it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperstable-security-review_2025-03-19.md",
+    "note": "Pashov Audit Group (H-01) recommends `require(_locked.end > block.timestamp || _locked.perpetuallyLocked, ...)` plus adding the value to `perpetuallyLockedBalance` for perpetual locks. The PoC's ve already does that accounting, so the patch is the one-line condition change (the synthetic's `allowPerpetual` switch, which models the fix for the control test, is no longer consulted; the variable stays so the layout is unchanged). 0x52's review of the same Hyperstable code (github.com/IAm0x52/audit-portfolio, reports/25-03-20-hyperstable.md) reports the same check as fixed as recommended in commit fa26780 of hyperstable/contracts; that repository is not public, so the shipped diff could not be read."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol",
+      "patched": "patch/src/test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol"
+    }
+  ],
+  "test": "test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim reverts",
+    "label": "Reverts with claim reverts: the claim went through and credited the lock, so the run's check that it fails is false and the demo rolls back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: the perpetual lock passes the check",
+    "text": "deposit_for now accepts end > block.timestamp OR perpetuallyLocked. The lock's end is still 0, but it is perpetual, so the require passes and the 100 RWD reward is deposited into the lock instead of reverting the claim."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same run: approve the 100 RWD",
+      "text": "run() starts as before. Lock 1 is perpetual (end 0, 10 locked) and the owner approves 100 RWD to the distributor."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Fund the lock's pending reward",
+      "text": "fund pulls 100 RWD into the distributor and sets pending[1] to 100."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "deposit_for is invoked (unchanged)",
+      "text": "claim sees the perpetual flag, approves ve and calls deposit_for(1, 100 RWD), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: the perpetual lock passes the check",
+      "text": "end is 0, but perpetuallyLocked is true, so the require passes instead of reverting with Cannot add to expired lock."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The lock is credited 100",
+      "text": "perpetuallyLockedBalance grows by 100 and the lock amount goes from 10 to 110; ve pulls the 100 RWD from the distributor."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The lock was credited 100",
+      "text": "The claim's low-level call returned true. The lock amount is now 110, so credited is 100, not 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Nothing is left in the distributor",
+      "text": "pending is 0 and the distributor's RWD balance is 0. The run then requires the claim to have reverted; it did not, so it fails with claim reverts and the demo rolls back."
+    }
+  ]
+}

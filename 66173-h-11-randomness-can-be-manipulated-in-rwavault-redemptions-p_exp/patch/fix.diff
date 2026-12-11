@@ -1,0 +1,30 @@
+--- a/test/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol
++++ b/test/66173-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol
+@@ -53,6 +53,8 @@
+     RWA public rwa;
+     VrfConsumer public vrf;
+     uint256[] public ids;
++    uint256 public constant REDEPOSIT_COOLDOWN = 1 days;
++    mapping(uint256 => uint256) public redepositUnlockAt; // FIX: earliest time a redeemed id may be deposited again
+ 
+     constructor(RWA r, VrfConsumer v) {
+         rwa = r;
+@@ -60,8 +62,9 @@
+     }
+ 
+     function depositAsset(uint256 id) external {
++        require(block.timestamp >= redepositUnlockAt[id], "redeposit cooldown"); // FIX: no re-roll right after a redeem
+         rwa.transferFrom(msg.sender, address(this), id);
+-        ids.push(id); // @> VULN: a just-redeemed id is accepted. No cooldown is stored.
++        ids.push(id);
+     }
+ 
+     function getNextRandomNFT() external view returns (uint256 index, uint256 id) {
+@@ -74,6 +77,7 @@
+         id = ids[index];
+         ids[index] = ids[ids.length - 1];
+         ids.pop();
++        redepositUnlockAt[id] = block.timestamp + REDEPOSIT_COOLDOWN; // FIX: start the re-deposit cooldown
+         rwa.transferFrom(address(this), msg.sender, id); // S4
+         vrf.requestRandomWords();
+     }

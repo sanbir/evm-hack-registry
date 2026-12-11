@@ -1,0 +1,11 @@
+--- a/src/HeisenbergHook.sol
++++ b/src/HeisenbergHook.sol
+@@ -283,6 +283,8 @@
+         // Currency0 must be native ETH; currency1 must be $HEIST.
+         if (Currency.unwrap(key.currency0) != address(0)) revert PoolNotSupported();
+         if (Currency.unwrap(key.currency1) != address(HEIST)) revert PoolNotSupported();
++        // FIX: poolKey is set once. A second ETH/HEIST pool cannot rebind fee processing to itself.
++        if (poolInitialized) revert PoolNotSupported();
+         poolKey = key;
+         poolInitialized = true;
+         emit PoolKeySet(key.toId());

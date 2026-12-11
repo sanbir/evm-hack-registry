@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Enforce a minimum destination gas before packing the LayerZero adapter params",
+  "summary": "`_getCallParams` now requires `_dstGasForCall >= MIN_DST_GAS_FOR_CALL` (200_000), so every message carries at least 300_000 gas to the destination. An underfunded bridge reverts on the source chain instead of failing on the destination and leaving a STORED message that blocks the path.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-01-decent-findings/issues/525#issuecomment-1923713863",
+    "note": "Decent acknowledged the finding and said it does not apply to LayerZero v2, which they moved to; decent-bridge (main, develop, kanty/c4, kanty/reverts, zev/v2) still packs GAS_FOR_RELAY + _dstGasForCall with no floor, so there is no code fix to adopt. The judge's recommended fix is a minimum enforced at the source transaction plus a cap on the gas the executor's arbitrary call may consume; this PoC's destination is a fixed app with no arbitrary call, so the patch implements the source-side minimum only. The floor is LayerZero's 200k default destination gas from its integration checklist, on top of the hardcoded 100k GAS_FOR_RELAY; the PoC's destination app uses about 222k gas, so a 200k total would not be enough here. The reporter's own recommendation (compare _dstGasForCall with nativeFee + zroFee) mixes wei fees with gas units and was not used."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol",
+      "patched": "patch/src/test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol"
+    }
+  ],
+  "test": "test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dst gas too low",
+    "label": "Reverts with dst gas too low: the underfunded message never leaves the source, the path is not STORED"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 102,
+    "title": "Fix: the underfunded bridge is rejected at the source",
+    "text": "_getCallParams now checks _dstGasForCall against MIN_DST_GAS_FOR_CALL (200_000) before packing the adapter gas. The attacker passes 1000, so the require fails with dst gas too low. The call reverts before the endpoint is reached: no message is sent, nothing fails on the destination, and the path is never marked STORED."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same attack: _dstGasForCall = 1000",
+      "text": "run() starts as before. gasFor(1000) still reports 101_000, the 100_000 GAS_FOR_RELAY plus the attacker's 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Bridge with the underfunded gas",
+      "text": "The attacker calls bridgeWithPayload(1000, \"attack\"), the call that STORED the path on the vulnerable router."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 102,
+      "title": "Fix: the minimum check fails",
+      "text": "require(_dstGasForCall >= MIN_DST_GAS_FOR_CALL) fails: 1000 is below 200_000. The router reverts with dst gas too low, so the 101_000-gas message is never handed to the endpoint. The whole run() is rolled back: storedCount stays 0 and the path stays open for the next honest message."
+    }
+  ]
+}

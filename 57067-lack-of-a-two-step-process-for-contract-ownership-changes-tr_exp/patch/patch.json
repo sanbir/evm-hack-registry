@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make ownership transfer two-step: nominate, then the nominee accepts",
+  "summary": "`transferOwnership` now only stores `pendingOwner`, and the nominee becomes owner by calling `acceptOwnership()`. A mistaken nomination leaves the current owner in place, so it can re-nominate the right address, and the attacker's `sweep` fails `onlyOwner`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2022-08-reserve-protocol-securityreview.pdf",
+    "note": "Trail of Bits TOB-RES-2, short-term recommendation: the owner proposes a new address and the transfer completes once that address calls to accept the role. The public report has no fix log for this finding. Reserve's later Main (p1/Main.sol on master) no longer inherits OwnableUpgradeable; it uses the AccessControl-based Auth mixin with an OWNER role, a different model than a pending owner. The patch follows the recommendation, in the PoC's own Vault, and clears pendingOwner on accept as OpenZeppelin's Ownable2Step does. The self-call helper commitOwner, which existed only to write owner in one step, is replaced by acceptOwnership in the same lines."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57067-lack-of-a-two-step-process-for-contract-ownership-changes-tr.sol",
+      "patched": "patch/src/test/57067-lack-of-a-two-step-process-for-contract-ownership-changes-tr.sol"
+    }
+  ],
+  "test": "test/57067-lack-of-a-two-step-process-for-contract-ownership-changes-tr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owner",
+    "label": "Reverts with \"owner\": the attacker was only nominated, the owner re-nominated the guardian, and the vault keeps its 1000 tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 50,
+    "occurrence": 1,
+    "title": "Fix: naming the attacker only nominates it",
+    "text": "transferOwnership writes pendingOwner instead of owner. The hot owner stays owner, so the attacker has no rights yet: it would have to call acceptOwnership, and the owner can replace the nomination first."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same attack: the owner hands the vault to the attacker",
+      "text": "run() starts as before. The landed transaction names the attacker."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 29,
+      "occurrence": 1,
+      "title": "The owner contract calls transferOwnership",
+      "text": "msg.sender is the current owner, so the onlyOwner check passes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 50,
+      "occurrence": 1,
+      "title": "Fix: the attacker is only pending",
+      "text": "pendingOwner = attacker. owner is still the hot owner, so the attacker cannot call any onlyOwner function."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The previous owner corrects the address",
+      "text": "The same handOff aimed at the guardian now succeeds: the hot owner still passes onlyOwner."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 50,
+      "occurrence": 3,
+      "title": "The nomination is replaced",
+      "text": "pendingOwner = 0xBEEF, the guardian. The attacker is no longer the nominee, so acceptOwnership would revert with \"not pending\"."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The attacker tries to sweep",
+      "text": "sweep is onlyOwner, and the caller is not the owner."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 45,
+      "occurrence": 9,
+      "title": "onlyOwner reverts: nothing is swept",
+      "text": "require(msg.sender == owner) fails with \"owner\". The whole run reverts and the vault keeps its 1000 tokens."
+    }
+  ]
+}

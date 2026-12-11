@@ -81,3 +81,70 @@ cd 58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **decrease pays 200e18 on the buggy diamond vs 150e18 on the audit-fixed diamond — the already-realized 50e18 PnL is withdrawn twice and drained from other traders' reserve**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Subtract the already-realized PnL before paying out a decrease.** In `prepareCallbackValues`,
+`existingPnlCollateral` becomes the mark-to-market PnL minus the trade's `realizedPnlCollateral`,
+and the decrease then reduces the stored `realizedPnlCollateral` by the share of the position that
+was closed. No state variable, struct field or function signature changes.
+
+```diff
+         // 5. Calculate existing trade pnl
+-        values.existingPnlCollateral = // @> VULN: uses openPrice*collateralAmount but never subtracts _existingTrade.realizedPnlCollateral, so already-withdrawn PnL is counted (and paid) again
++        values.existingPnlCollateral = // FIX: mark-to-market PnL MINUS the PnL already realized/withdrawn on this position
+             (TradingCommonUtils.getPnlPercent(
+                 _existingTrade.openPrice,
+                 uint64(values.priceImpact.priceAfterImpact),
+                 _existingTrade.long,
+                 _existingTrade.leverage
+             ) * int256(uint256(_existingTrade.collateralAmount))) /
+             100 /
+-            int256(ConstantsUtils.P_10);
++            int256(ConstantsUtils.P_10) - _existingTrade.realizedPnlCollateral;
+```
+
+```diff
+         existing.collateralAmount = uint120(values.newCollateralAmount);
+         existing.leverage = values.newLeverage;
++        existing.realizedPnlCollateral -= (existingMem.realizedPnlCollateral * int256(values.positionSizeCollateralDelta)) / int256(values.existingPositionSizeCollateral); // FIX: the closed slice's realized PnL is used up
+     }
+```
+
+**Why it stops the exploit.** The attack fully decreases a 100e18-collateral 5x long at +20%
+that has already realized 50e18 of PnL. The mark-to-market PnL is 100e18; with the fix
+`existingPnlCollateral` is 100e18 - 50e18 = 50e18, so the decrease pays 100e18 collateral + 50e18
+PnL = 150e18 instead of 200e18. The 50e18 that was already withdrawn is not paid a second time,
+and the diamond's reserve of other traders' collateral loses only the 50e18 of PnL that was
+actually owed. The PoC's own check `require(buggyPayout == 200e18, "buggy payout mismatch")`
+then fails, so `run()` reverts.
+
+**Provenance.** This is the recommendation of the Pashov Audit Group report
+([GainsNetwork-security-review_2025-05-26](https://github.com/pashov/audits/blob/master/team/md/GainsNetwork-security-review_2025-05-26.md)):
+"Consider `realizedPnlCollateral` when calculating `values.existingPnlCollateral`". The report
+names a fixes-review commit (`6af8860`) in `GainsNetwork-org/gTrade-contracts`, but that
+repository is not public, so the code Gains Network shipped could not be compared. The
+subtraction is the recommendation as written. The second line is ours: in this model
+`realizedPnlCollateral` covers the whole position, so without consuming the closed share a
+position closed in two halves would have the full 50e18 subtracted from the second half again
+and be underpaid (125e18 instead of 150e18).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol](patch/src/test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p.sol);
+[test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p_patch.sol](test/58127-c-01-decrease-position-can-be-abused-to-withdraw-pnl-twice-p_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_decreaseWithdrawsPnlTwice` (control, original code) | PASS: buggy payout 200e18 vs fixed 150e18; 50e18 of PnL withdrawn twice |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `buggy payout mismatch`; the replayed full decrease pays 150e18, the reserve keeps 950e18 of the other traders' 1000e18 |
+| `test_patched_fullCloseWithoutRealizedPnlPaysFullPnl` (functionality) | PASS: a position with no realized PnL still gets 100e18 collateral + 100e18 PnL |
+| `test_patched_twoPartialDecreasesPayCorrectTotal` (functionality) | PASS: two half decreases pay 75e18 each, 150e18 in total, and leave `realizedPnlCollateral` at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed diamond. "Go to the fix" stops on the line that subtracts
+`realizedPnlCollateral`.

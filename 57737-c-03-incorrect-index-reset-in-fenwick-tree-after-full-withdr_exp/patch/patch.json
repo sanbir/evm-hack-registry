@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Clear every Fenwick index on a full withdrawal",
+  "summary": "`fullWithdraw()` now zeroes `fenwicksTree[1..MAX]` every time, not only when `resetAll` is set. Index 3 no longer keeps the old 100 after the withdrawal, so the next epoch's `prefix(3)` can only count the new deposits.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group C-03 recommends resetting all indices of the Fenwick tree after a full withdrawal, not only the 1, 2, 4, 8 chain. The report records no per-finding fix (its fixes review was not completed) and the Hyperhyperfi/protocol repository is not public, so no shipped fix could be checked. The patch makes the existing reset loop in fullWithdraw unconditional; the resetAll flag stays in storage (layout unchanged) but no longer gates the reset."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol",
+      "patched": "patch/src/test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol"
+    }
+  ],
+  "test": "test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "index 3 survived the withdrawal",
+    "label": "Reverts with index 3 survived the withdrawal: the full withdrawal cleared index 3, nothing extra is paid and the other LP keeps its 100"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 96,
+    "title": "Fix: the full withdrawal zeroes every index",
+    "text": "fullWithdraw now runs the reset loop unconditionally: fenwicksTree[1] through fenwicksTree[8] are set to 0, including index 3, which the next dirty deposit (1, 2, 4, 8) would never overwrite. The tree is empty before any new deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Same attack: deposit 100 at index 1",
+      "text": "run() starts as before. The first deposit sees one key and takes the dirty branch, writing 100 along 1, 2, 4, 8."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Deposit 100 at index 3",
+      "text": "Index 3 is updated by addition and holds 100. prefix(3) is 300."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Withdraw the whole 300",
+      "text": "fullWithdraw pays prefix(8), 300, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 93,
+      "title": "Keys are cleared (unchanged)",
+      "text": "delete sortedKeys still makes the next deposit look like a first deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 96,
+      "title": "Fix: every index is zeroed",
+      "text": "The reset loop now always runs, so fenwicksTree[3] goes from 100 to 0 along with indices 1 to 8. No pre-withdrawal amount is left for a later deposit to add to."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The stale 100 is gone",
+      "text": "The run requires fenwicksTree(3) to still hold the old 100. It reads 0, so the require reverts with index 3 survived the withdrawal and the whole run is rolled back: no 250 prefix, no removeLiquidity, and the other LP keeps its 100."
+    }
+  ]
+}

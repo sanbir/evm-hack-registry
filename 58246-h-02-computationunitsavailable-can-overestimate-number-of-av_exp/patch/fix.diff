@@ -1,0 +1,17 @@
+--- a/test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol
++++ b/test/58246-h-02-computationunitsavailable-can-overestimate-number-of-av.sol
+@@ -36,8 +36,12 @@
+ 
+     function computationUnitsAvailable() public view returns (uint256 total) {
+         if (lockStart <= block.number && lockEnd > block.number) {
+-            // @> VULN: duration shorter than an epoch inflates units. 10 * 5 / 1 = 50.
+-            total = (computationUnits * EPOCH) / (lockEnd - lockStart);
++            // FIX: a lock of one epoch or less makes its whole stake available, never more.
++            if (lockEnd - lockStart <= EPOCH) {
++                total = computationUnits;
++            } else {
++                total = (computationUnits * EPOCH) / (lockEnd - lockStart);
++            }
+         }
+     }
+ 

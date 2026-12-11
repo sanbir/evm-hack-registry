@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject this factory's wallet init code in deployContract",
+  "summary": "`deployContract` now reads the `factory` constructor argument out of the bytecode and reverts when it is a `Wallet` bound to this factory, as Kinto did in kinto-core. Only `createAccount` can occupy a wallet address, and it always writes `walletTs`, so the front-run reverts and the owner's wallet stays registrable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/KintoXYZ/kinto-core/commit/296b98d13b5e3fbb6d2e4c6883c0fab174b5fc22",
+    "note": "MixBytes marks finding 3 'Fixed in 296b98d'. That commit's KintoWalletFactory routes deployContract through _preventCreationBytecode, which extracts the beacon address (the constructor argument that makes a SafeBeaconProxy a KintoWallet) from the init code and reverts with 'Direct KintoWallet deployment not allowed' if it is the factory's beacon. The PoC's Wallet has no beacon; the argument that binds it to this factory is its third constructor argument, factory_, so the patch checks that word instead. Same intent, same revert string, adapted to the synthetic layout."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol",
+      "patched": "patch/src/test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow.sol"
+    }
+  ],
+  "test": "test/30496-dos-of-an-account-using-frontrun-mixbytes-none-kinto-markdow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Direct KintoWallet deployment not allowed",
+    "label": "Reverts with 'Direct KintoWallet deployment not allowed': no wallet is squatted and no tokens are stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 85,
+    "title": "Fix: deployContract refuses the wallet's init code",
+    "text": "The third constructor argument in the submitted bytecode is this factory's address, so the bytecode is a Wallet that createAccount would deploy at the same CREATE2 address. The require fails with 'Direct KintoWallet deployment not allowed' before CREATE2 runs, so salt 7 stays free and the owner's own createAccount will set walletTs.",
+    "occurrence": 5
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: build the wallet init code",
+      "text": "run() starts as before. The front-runner asks the factory for the CREATE2 init code of the owner's wallet."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Front-run with deployContract",
+      "text": "The KYC'd caller passes that init code to deployContract with salt 7, the owner's salt."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 77,
+      "title": "New check before CREATE2",
+      "text": "deployContract now calls _preventCreationBytecode before deploying anything. It starts from Wallet's own creation code to know where the constructor arguments begin."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Read the factory argument",
+      "text": "The bytecode is at least Wallet's creation code plus three words, so the check loads the third constructor argument: the factory the wallet would trust. It is this factory."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "occurrence": 5,
+      "title": "Fix: the front-run reverts",
+      "text": "require fails with 'Direct KintoWallet deployment not allowed'. The revert unwinds run(): no wallet sits at the owner's address with walletTs 0, nothing is minted to it, and nothing is stuck."
+    }
+  ]
+}

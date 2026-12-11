@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle the same right leaf that modify marks: treeTick(highTick) - 1",
+  "summary": "The settle walk now indexes the exclusive `highTick` as `treeTick(highTick) - 1`, the same leaf `WalkerLib.modify` marks dirty. The right node that carries the maker's liquidity is settled into the pool, so node accounting and the pool position agree.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/5298c902c523c3e22eac8ccc37bb4f3ddad37221",
+    "note": "Sherlock records the fix as itos-finance/Ammplify PR #14 (private repo). The public mirror itos-finance/AmmplifyPublic carries it as commit 1749b64 ('fix the off by one error in the routing library': RouteImpl.make(..., high - 1)), restyled in commit 5298c90 to `uint24 high = pInfo.treeTick(highTick) - 1;`, which is also the audit's recommended mitigation. The patch applies that line to the PoC's inlined PoolWalker.settle (WalkerHost._settle) and updates the comments around it; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol",
+      "patched": "patch/src/test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid.sol"
+    }
+  ],
+  "test": "test/63169-h-3-mismatch-in-actual-pools-liquidity-and-pool-nodes-liquid_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mismatch: pool != node",
+    "label": "Reverts with mismatch: pool != node: the pool holds 1e18 on the right leaf [140, 150), the same as the node"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 133,
+    "title": "Fix: settle walks the leaf modify marked",
+    "text": "high is now treeTick(150) - 1 = 46, the same right leaf WalkerLib.modify just marked dirty with net 1e18. The settle route's right key is leaf 46 (ticks [140, 150)), not leaf 47 ([150, 160)), which nothing had marked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same run: a maker on [-150, 150)",
+      "text": "run() calls modifyAndSettle(-150, 150, 1e18) exactly as before. WalkerLib.modify marks the left leaf 17 and the right leaf 46 dirty, each with net 1e18."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 133,
+      "title": "Fix: high = treeTick(highTick) - 1",
+      "text": "The settle walk now uses leaf 46 as its right key, the leaf modify marked, instead of leaf 47."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 146,
+      "occurrence": 6,
+      "title": "The right leaf is minted into the pool",
+      "text": "_settleNode(46) finds the dirty node and mints 1e18 into the pool on ticks [140, 150). In the vulnerable run this mint never happened."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Pool and node agree",
+      "text": "The run reads the pool on the right leaf's range [140, 150): 1e18, the same as the node's net liquidity."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "No mismatch: the run reverts",
+      "text": "The PoC requires pool != node. Both are 1e18, so require reverts with mismatch: pool != node and the run is rolled back. A later maker, taker or removal on [140, 150) would find the position it expects."
+    }
+  ]
+}

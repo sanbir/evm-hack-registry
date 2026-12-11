@@ -162,6 +162,61 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Reject deposits when the pool's spot tick has left its 1-hour TWAP.** `deposit()` now calls a new internal `_checkPriceChange()` before it prices the deposit. The check reads the pool's 1-hour TWAP tick with `pool.observe` and reverts with `Price change Overflow` if the current `slot0` tick is more than 200 ticks (~2%) away from it. Storage layout, constructor and external interface are unchanged; the two new values are constants. `withdraw()` is not touched: it already pays a pro-rata slice of the real inventory.
+
+```diff
+             pool.burn(limitLower, limitUpper, 0);
+         }
+ 
++        _checkPriceChange();
+         uint160 sqrtPrice = TickMath.getSqrtRatioAtTick(currentTick());
+         uint256 price = FullMath.mulDiv(uint256(sqrtPrice).mul(uint256(sqrtPrice)), PRECISION, 2**(96 * 2));
+ 
+     // @return tick Uniswap pool's current price tick
+     function currentTick() public view returns (int24 tick) {
+         (, tick, , , , , ) = pool.slot0();
++    }
++
++    uint32 constant TWAP_INTERVAL = 3600; // 1 hour
++    int24 constant MAX_TWAP_DEVIATION = 200; // ticks, ~2%
++
++    // Revert if the spot tick that deposit() prices shares at has moved more than
++    // MAX_TWAP_DEVIATION ticks away from the pool's TWAP over TWAP_INTERVAL
++    function _checkPriceChange() internal view {
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_INTERVAL;
++        secondsAgos[1] = 0;
++        (int56[] memory tickCumulatives, ) = pool.observe(secondsAgos);
++        int24 twapTick = int24((tickCumulatives[1] - tickCumulatives[0]) / TWAP_INTERVAL);
++        int24 deviation = currentTick() - twapTick;
++        require(deviation <= MAX_TWAP_DEVIATION && deviation >= -MAX_TWAP_DEVIATION, "Price change Overflow");
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because shares are minted at a `slot0` price it moved itself a moment earlier. The 1-hour TWAP cannot be moved inside one transaction: a V3 pool records at most one observation per block, holding the tick from *before* that block's first swap. After the 114,000 token0 dump the spot tick is about -100718 while the TWAP is still -82336, a gap of roughly 18,400 ticks against a limit of 200. The first deposit (2,000 token0 + 200 WETH through DepositProxy A into Hypervisor A) reverts, and the revert unwinds the V2 flash-swap and the Morpho flash loan. The attacker gets 0 ETH instead of 10.7066 ETH. Hypervisor A keeps 5,194.07 token0 + 1.639 WETH and Hypervisor B keeps 38,307.98 token0 + 1.735 WETH; in the vulnerable run they are left with 190.23 token0 + 0.0011 WETH and 1,286.70 token0 + 0.178 WETH.
+
+**Provenance.** No Float post-mortem, fix commit or fixed redeploy was found; the only public source is the [ExVul alert](https://x.com/exvulsec/status/2094361997311877399). The fix is the TWAP-deviation check that Gamma, which maintains this Hypervisor code base, runs on every deposit ([`ClearingV2.checkPriceChange` / `getSqrtTwapX96`](https://github.com/GammaStrategies/hypervisor/blob/master/contracts/ClearingV2.sol), 1-hour default interval). Here it sits in `Hypervisor.deposit()` itself, so it covers every route into the vault, and it compares ticks instead of prices (so a near-zero price cannot cause a division by zero). The 200-tick bound is our choice. Hypervisor B runs the same `deposit()` code and needs the same lines; the Playground's Patched mode etches only Hypervisor A, which is enough to stop this transaction. One correction to the Preconditions above: on-chain at block 25,874,401 both Hypervisors have `whitelisted = true`, with their DepositProxy on the list. The gate the attacker passed was the DepositProxy's `properDepositRatio()`: it clamps both ratios to [0.1, 10], and this pool's WETH/token0 ratio is far below 0.1, so any deposit mix (single-sided included) is accepted.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/Hypervisor.sol](patch/src/contracts/Hypervisor.sol); test: [test/FloatProtocol_patch.sol](test/FloatProtocol_patch.sol). The test etches the builder's `patch/runtime/0x85cbed523459b7f6f81c11e710df969703a8a70c.hex`, the patched source compiled with the on-chain contract's exact compiler settings.
+
+```bash
+_shared/run_poc.sh 2026-08-FloatProtocol_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackerProfits` (control, original code) | PASS: attacker +10.706591 ETH; Hypervisor A 5,194.07 → 190.23 token0, 1.639 → 0.0011 WETH; Hypervisor B 38,307.98 → 1,286.70 token0, 1.735 → 0.178 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Price change Overflow`; attacker +0 ETH; both Hypervisors' amounts and share supply unchanged |
+| `test_patched_honestDepositAndWithdraw` (functionality) | PASS: 1,000 token0 + 0.3155 WETH through DepositProxy A mints 0.3975 shares, which redeem for 999.92 token0 + 0.3155 WETH |
+| `test_patched_depositGuardedByTwapBand` (functionality) | PASS: after a 500 token0 swap (tick -82336 → -82467) a deposit still succeeds; after a 114,000 token0 dump it reverts with `Price change Overflow` |
+| `testExploit` (original PoC, original code) | PASS: attacker ETH profit 10.706591043820923462 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" jumps to the `require` in `_checkPriceChange()` that rejects the first deposit, made at the skewed price.
+
+---
+
 ## How to reproduce
 
 ```bash

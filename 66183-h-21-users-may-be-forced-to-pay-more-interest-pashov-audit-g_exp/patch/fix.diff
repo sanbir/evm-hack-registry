@@ -1,0 +1,13 @@
+--- a/test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol
++++ b/test/66183-h-21-users-may-be-forced-to-pay-more-interest-pashov-audit-g.sol
+@@ -77,8 +77,8 @@
+     function repayOnBehalf(address user, uint256 amount) external {
+         uint256 raw = rawBalance[user];
+         uint256 interest = (raw * (usageIndex - positionIndex[user])) / RAY;
+-        // @> VULN: a 1-wei repay writes all accrued interest into raw principal
+-        rawBalance[user] = raw + interest;
++        if (msg.sender != user) require(amount >= (raw + interest) / 100, "min repay"); // FIX: third parties repay >= 1% of the debt
++        rawBalance[user] = raw + interest - amount; // FIX: the repayment is credited against the capitalized debt
+         positionIndex[user] = usageIndex;
+         require(asset.transferFrom(msg.sender, address(this), amount), "dust");
+     }

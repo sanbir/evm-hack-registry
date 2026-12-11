@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the amount to fit in uint160 before casting it for the Permit2 pull",
+  "summary": "Before `amountIn` is narrowed to the `uint160` that Permit2's `transferFrom` takes, the code now requires `amountIn < type(uint160).max`, as Oku shipped. An order for 2^160 + 6 can no longer be booked while only 6 units are pulled: the call reverts with `uint160 overflow`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/17332a8028c97b2da7f0c155b7b6db908a7510b9",
+    "note": "Sherlock issue #64 recommends OpenZeppelin SafeCast. Oku instead added require(amount < type(uint160).max, \"uint160 overflow\") before every uint160 Permit2 amount in Bracket, StopLimit and OracleLess (commit 17332a8 \"safe cast\", part of the audit-fix PR gfx-labs/oku-custom-order-types#1 that Sherlock lists for this issue). The patch adds that check, verbatim, before the cast in the PoC's model. The strict < also rejects exactly type(uint160).max (about 1.46e48 units), which no real amount reaches."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok.sol",
+      "patched": "patch/src/test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok.sol"
+    }
+  ],
+  "test": "test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "uint160 overflow",
+    "label": "Reverts with uint160 overflow: no order is booked for 2^160 + 6 against a 6-unit pull"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 7,
+    "title": "Fix: the oversized amount is rejected before the cast",
+    "text": "requested is type(uint160).max + 7, which does not fit in the uint160 Permit2 amount. require(requested < type(uint160).max) fails with uint160 overflow before the cast runs, so the run is rolled back: nothing is booked and nothing is pulled."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 5,
+      "title": "Same run: the order amount is 2^160 + 6",
+      "text": "run() starts as before and books requested = type(uint160).max + 7, an amountIn just past what a uint160 can hold."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Fix: the amount must fit in uint160",
+      "text": "Before the cast that feeds permit2.transferFrom, the patched code requires requested < type(uint160).max. On the vulnerable code the cast silently kept the low 160 bits, so only 6 units would be pulled. Here the require fails with uint160 overflow and the whole run reverts."
+    }
+  ]
+}

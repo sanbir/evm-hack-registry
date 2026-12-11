@@ -83,6 +83,62 @@ The beneficiary receives 0 of the 1000 coupon tokens. The full 1000 is stuck in 
 
 Make V1.1 inherit the V1 implementation and add only `claimFor` and `batchClaimFor`, so `distribute(uint256)` is still present after the upgrade. Re-run the runbook, including `distribute`, against the upgraded proxy before shipping it. The control above is that V1 path.
 
+## Fix
+
+**Make RewardsEngine V1.1 inherit V1 so distribute survives the upgrade.** `RewardsEngineV1_1` now
+extends `RewardsEngineV1` instead of only `RewardsStorage`. The proxy keeps `initialize`, `fund`,
+`distribute` and `claim` after the upgrade and gains `claimFor` and `batchClaimFor`. The storage
+layout does not change, because V1 declares no state beyond `RewardsStorage`. The new functions'
+bodies are as before; the other changed lines are comments.
+
+```diff
+-/// @dev Standalone V1.1. No distribute. Same storage prefix as V1.
+-contract RewardsEngineV1_1 is RewardsStorage {
++/// @dev V1.1 inherits V1 and only adds claimFor and batchClaimFor. Same storage layout as V1.
++contract RewardsEngineV1_1 is RewardsEngineV1 { // FIX: strict superset of V1, so distribute is still there
+     function claimFor(address user, address recipient) external returns (uint256 amount) {
+-        amount = claimable[user]; // @> VULN: V1.1 has no distribute, so the coupon was never credited
++        amount = claimable[user]; // credited by the inherited distribute
+         claimable[user] = 0;
+         if (amount != 0) require(rewardToken.transfer(recipient, amount), "PAY");
+         return amount;
+```
+
+**Why it stops the exploit.** The harm comes from the runbook's `distribute(1000)` failing on the
+upgraded proxy, which leaves the 1000 coupon in `pending` and `claimFor` paying 0. On the patched
+V1.1 the selector resolves to the inherited `distribute`: `pending` drops to 0 and
+`claimable[beneficiary]` becomes 1000. The PoC's `run()` requires that call to fail, so it now
+reverts with `distribute still present` and nothing is left in the proxy. Running the same
+sequence on the patched contracts without that check, `claimFor` pays the beneficiary 1000 and
+the proxy ends with 0.
+
+**Provenance.** Spearbit recommends making V1.1 a strict superset of V1 by inheriting the full V1
+implementation and adding only the batch claim functions. Buck Labs fixed it in commit `22968a5`
+and Cantina verified that `RewardsEngineV1_1` is now a strict superset of V1 and includes
+`distribute` ([Spearbit review](https://github.com/spearbit/portfolio/blob/master/pdfs/Buck-Labs-Spearbit-Security-Review-January-2026.pdf)).
+The commit is not linked from the report and was not inspected. The patch applies the verified
+shape of that fix, inheriting V1, to this PoC's reduced contracts (no OpenZeppelin bases or access
+control).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol](patch/src/test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol);
+[test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs_patch.sol](test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_v11_leaves_coupon_stuck_and_claim_returns_zero` (control, original code) | PASS: claimed 0, 1000 stuck in the proxy, user 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `distribute still present`, proxy holds 0; the runbook sequence then pays `claimFor` 1000 and leaves the proxy at 0 |
+| `test_patched_v1EntrypointsAndBatchClaimWork` (functionality) | PASS: `fund`, `distribute` (with its `COUPON` bound), `claim`, `batchClaimFor` and `claimFor` to another recipient all work on the patched V1.1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed V1.1. "Go to the fix" stops in the inherited `distribute`, where the
+1000 moves from `pending` into the beneficiary's `claimable`.
+
 ## How to reproduce
 
 ```bash

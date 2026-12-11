@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject buyers whose whitelist index is zero",
+  "summary": "checkWhitelist() now also reverts `NotWhitelisted` when `_whitelistIndex[to] == 0`, the condition Vultisig shipped after the audit. An account that was never whitelisted reads index 0, which used to pass every nonzero maximum; it is now rejected, so the unlisted purchase reverts and no VULT is minted.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/vultisig/vultisig-contract/blob/049a734abc9157e6d362ec53e910f8a51fc1b5cd/contracts/Whitelist.sol#L187-L191",
+    "note": "The audited code (code-423n4/2024-06-vultisig, Whitelist.sol L216) checked `_allowedWhitelistIndex == 0 || _whitelistIndex[to] > _allowedWhitelistIndex`. Vultisig's post-audit Whitelist.sol (repo commit 049a734, Aug 2024; the repo history before it is squashed, so no separate fix commit is visible) checks `_allowedWhitelistIndex == 0 || _whitelistIndex[to] == 0 || _whitelistIndex[to] > _allowedWhitelistIndex`. The warden recommended replacing the `_allowedWhitelistIndex == 0` term with `_whitelistIndex[to] == 0`; the shipped code keeps both, which rejects the same inputs. The patch applies the shipped condition to the PoC's reduced Whitelist."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol",
+      "patched": "patch/src/test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol"
+    }
+  ],
+  "test": "test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotWhitelisted",
+    "maxProfitWei": "0",
+    "label": "Reverts with NotWhitelisted: the unlisted buyer gets 0 VULT instead of 100"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 8,
+    "title": "Fix: index zero is rejected as not whitelisted",
+    "text": "checkWhitelist() now has a third term, _whitelistIndex[to] == 0. The attacker was never added, so its index is 0 and the check reverts NotWhitelisted, even though the allowed maximum is 10 and 0 is not above it. The revert unwinds sale.buy(), so nothing is recorded and no VULT is minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 13,
+      "title": "Same attack: the WL maximum is set to 10",
+      "text": "run() starts exactly as before: it enables whitelist indexes up to 10 and calls sale.buy(100) from an account that was never whitelisted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 8,
+      "title": "Fix: the unlisted buyer reads index 0 and is rejected",
+      "text": "0 > 10 is still false, but the new _whitelistIndex[to] == 0 term is true, so checkWhitelist() reverts NotWhitelisted. The sale never records the purchase and never mints; the buyer ends with 0 VULT instead of 100."
+    }
+  ]
+}

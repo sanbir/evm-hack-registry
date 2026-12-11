@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Divide the cToken value by 1e18 instead of 10^(10 + decimals)",
+  "summary": "`_convertSharesToAssets` now returns `shares * exchangeRate / 1e18`, the scale Compound's exchange rate already carries, as Balmy's fix does. The 1e16-cToken position is priced at its true 2e26 DAI, so 1 DAI of debt is no longer above it and `liquidate` refuses with `solvent`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Balmy-protocol/earn-periphery/pull/101",
+    "note": "Cantina recommended 10 ** 18 as the magnitude. Balmy's fix (earn-periphery PR 101, merged 2024-11-21, 'fix: calculate compound assets and shares correctly'; Cantina: Fixed) replaced the magnitude with `shares.mulDiv(cToken().viewExchangeRate(), 1e18, rounding)`, where `viewExchangeRate` (LibCompound) also adds pending interest. The patch adopts the part that addresses this finding, the 1e18 divisor in place of 10 ** (10 + decimals); the PoC's model has a fixed exchange rate and no pending interest. The two lines computing the magnitude are dropped (as in Balmy's fix) and replaced by a comment, so line numbers stay stable; `_max` and `assetDecimals` are left in place (unused), so layout and constructor are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol",
+      "patched": "patch/src/test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c.sol"
+    }
+  ],
+  "test": "test/46430-compoundv2connector-convertsharestoassets-magnitude-scalar-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "solvent",
+    "label": "Reverts with solvent: the position is priced at its true 2e26 DAI, the attacker keeps only its 1 DAI and the connector keeps the 2e26"
+  },
+  "fix": {
+    "contract": "0xfa3e62d133628921bfb5ec868c3e2e4046776e62",
+    "line": 66,
+    "title": "Fix: the cToken value is divided by 1e18",
+    "text": "shares * exchangeRate / 1e18 = 1e16 * 2e28 / 1e18 = 2e26. That is the DAI the position really redeems for; the vulnerable code divided by 10**28 and returned 2e16."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Same attack: the connector prices the cToken position",
+      "text": "run() starts as before: 1e16 cTokens at exchange rate 2e28, backed by 2e26 DAI in the connector. The attacker holds 1 DAI."
+    },
+    {
+      "contract": "0xfa3e62d133628921bfb5ec868c3e2e4046776e62",
+      "line": 66,
+      "title": "Fix: the price is 2e26, not 2e16",
+      "text": "The conversion divides by 1e18. The position is worth 2e26 DAI, 1e10 more than the vulnerable code reported."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "liquidate() is called with 1 DAI of debt",
+      "text": "The attacker tries the same liquidation as in the vulnerable run."
+    },
+    {
+      "contract": "0xfa3e62d133628921bfb5ec868c3e2e4046776e62",
+      "line": 71,
+      "title": "1 DAI of debt is not above 2e26: reverts with solvent",
+      "text": "require(debt > priced) fails. Nothing is repaid or seized: the attacker keeps its 1 DAI and the connector keeps the 2e26 DAI of collateral."
+    }
+  ]
+}

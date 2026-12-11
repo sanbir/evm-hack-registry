@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make init() revert once the pool has been initialized",
+  "summary": "`init()` now starts with `require(address(_BASE_TOKEN_) == address(0), \"DVM_INITIALIZED\")`, so it runs only on a fresh clone. A live pool can no longer be re-initialized mid-flashloan to swap its token roles over stale reserves, so the attacker's `init()` call reverts and the whole flash loan unwinds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DODOEX/contractV2/commit/01c544780291a5acc3e2be4980493e63065fb200",
+    "note": "DODO's fix commit of 9 Mar 2021 (contractV2 01c5447, 'fix') adds `require(!_DVM_INITIALIZED_, \"DVM_INITIALIZED\"); _DVM_INITIALIZED_ = true;` to DVM.init() and declares `bool internal _DVM_INITIALIZED_` in DVMStorage, right before `_MAINTAINER_`. Adopted in intent, not verbatim: (1) the new bool would shift `_MAINTAINER_` within storage slot 0 (it packs after `_ENTERED_` and `_IS_OPEN_TWAP_`), and (2) on a pool initialized before the fix the new flag reads false, so the first re-init would still pass. The patch keys the same guard (same revert message) on state that init() itself always writes: `_BASE_TOKEN_` is non-zero after any successful init (init calls `_BASE_TOKEN_.decimals()`, which reverts for address 0) and zero on a fresh clone. No storage, interface or other code changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2bbd66fc4898242bdbd2583bbe1d76e8b8f71445",
+      "chainId": 1,
+      "contractName": "DVM",
+      "files": ["DVM.sol"]
+    }
+  ],
+  "test": "test/dodo_flashloan_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DVM_INITIALIZED",
+    "label": "Reverts with DVM_INITIALIZED: the flash loan unwinds, the pool keeps its 1,150,965.86 USDT"
+  },
+  "fix": {
+    "contract": "0x2bbd66fc4898242bdbd2583bbe1d76e8b8f71445",
+    "file": "DVM.sol",
+    "line": 1425,
+    "title": "Fix: init() refuses to run on a live pool",
+    "text": "The pool was initialized long ago, so `_BASE_TOKEN_` is already wCRES and the new check fails with DVM_INITIALIZED. The token roles never swap, the stale-reserve settlement trick never starts, and the revert propagates through the callback and flashLoan(), returning the borrowed USDT to the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: flash-borrow all USDT",
+      "text": "run() calls flashLoan(0, 1,150,965.86 USDT, this, 'x') exactly as in the vulnerable run. Nothing about flashLoan() changed."
+    },
+    {
+      "contract": "0x2bbd66fc4898242bdbd2583bbe1d76e8b8f71445",
+      "file": "DVM.sol",
+      "line": 1224,
+      "title": "The pool sends out the USDT and calls back",
+      "text": "_transferQuoteOut sends the whole USDT reserve to the attacker contract, then DVMFlashLoanCall hands it control, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "The callback tries to re-init the pool",
+      "text": "The attacker calls init(USDT, wCRES, i=1, k=0) to swap the pool's token roles while its reserves still describe the old pair."
+    },
+    {
+      "contract": "0x2bbd66fc4898242bdbd2583bbe1d76e8b8f71445",
+      "file": "DVM.sol",
+      "line": 1425,
+      "title": "Fix: the re-init reverts",
+      "text": "`_BASE_TOKEN_` is already set (wCRES), so require(address(_BASE_TOKEN_) == address(0)) fails with DVM_INITIALIZED. The revert unwinds the callback and flashLoan(): the USDT never leaves the pool."
+    }
+  ]
+}

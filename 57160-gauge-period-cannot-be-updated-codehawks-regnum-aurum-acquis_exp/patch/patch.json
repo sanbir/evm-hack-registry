@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Roll the gauge period in distribute before notifying the reward",
+  "summary": "`GaugeController.distribute` now calls `gauge.updatePeriod()` before `gauge.notifyRewardAmount()`. Once the stored period has ended, `updatePeriod` starts a new one and resets `distributed` to 0, so the next emission fits under the cap, is accounted, and the staker can claim it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.md",
+    "note": "The Codehawks report (0xb0k0, RAAC Feb 2025) recommends calling the gauge's updatePeriod() from the gauge controller. No RAAC fix commit or sponsor fix log was found for this finding. The patch adds that call to the controller's only notify path, in place of the VULN comment line, so line 103 stays where it was. BaseGauge (its onlyController updatePeriod and the emission cap check), the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol",
+      "patched": "patch/src/test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis.sol"
+    }
+  ],
+  "test": "test/57160-gauge-period-cannot-be-updated-codehawks-regnum-aurum-acquis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "notify",
+    "label": "Reverts with notify: the notify is accepted and the staker's claim pays the 1000 RAAC, so the run's check that the rewards got stuck fails and nothing stays in the gauge"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "title": "Fix: distribute rolls the period first",
+    "text": "distribute now calls gauge.updatePeriod() before notifyRewardAmount. The stored period ended at timestamp 1, so updatePeriod starts a new 7-day period and sets distributed to 0. The 1000 RAAC notify then fits under the 1000 cap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: the controller distributes 1000 RAAC",
+      "text": "run() starts as before: 1000 RAAC is minted and sent to the gauge, whose stored period has ended with distributed equal to the 1000 cap."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: updatePeriod runs before the notify",
+      "text": "The controller is the only caller updatePeriod accepts, and distribute now uses it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 75,
+      "title": "The ended period is rolled",
+      "text": "block.timestamp is past periodFinish (1), so periodFinish moves 7 days ahead and distributed goes from 1000 to 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "The 1000 RAAC is accounted",
+      "text": "distributed + 1000 is 1000, within the cap, so the check passes. distributed and accounted both become 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "The staker is paid 1000 RAAC",
+      "text": "owed = accounted - paid = 1000, and the gauge transfers it to the staker."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Nothing is stuck, so the run reverts",
+      "text": "The gauge's balance is 0: the staker took all 1000 RAAC. The run then requires the notify to have reverted. It did not, so require(notifyReverted) reverts with notify and the whole run is rolled back."
+    }
+  ]
+}

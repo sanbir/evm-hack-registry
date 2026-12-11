@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the Discover bonus at the stored price, not the pair's live balances",
+  "summary": "`team()` and `ETHreceive()` no longer overwrite `_swapprice` with `getprice()`, the raw `balanceOf` ratio of the BUSD/Discover pair that a flash swap empties mid-call. Payouts use the stored `_swapprice` (settable only through the existing `set_bl`), so moving the pair's balances no longer changes how many Discover tokens leave the contract.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/tree/main/past/2022#20220606-discover---flashloan--price-oracle-manipulation",
+    "note": "DeFiHackLabs (and the Beosin alert it links) class the incident as flash loan + price oracle manipulation; no post-mortem, fix commit or patched redeploy of ETHpledge was found, and the contract's owner is address(0) at the fork block. The code fix is ours: it removes the two places where the spot price of _lpaddr is read into the payout math, so payouts use the contract's existing stored price variable (_swapprice, set via set_bl). A Uniswap-V2 TWAP oracle would keep a live price but needs new state and bootstrapping; reading getReserves() instead of balanceOf() would stop this flash-swap read but not a same-transaction swap sandwich."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "chainId": 56,
+      "contractName": "ETHpledge",
+      "files": ["ETHpledge.sol"]
+    }
+  ],
+  "test": "test/Discover_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "2452662872868332446",
+    "label": "0xAb21 gets the normal 4-BUSD bonus, 2.45 Discover at the stored 1.63 BUSD price, not 62,536.76 Discover: no profit on a 2,000 BUSD pledge"
+  },
+  "fix": {
+    "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+    "file": "ETHpledge.sol",
+    "line": 333,
+    "title": "Fix: the bonus is divided by the stored price",
+    "text": "team() no longer sets `_swapprice = getprice()` (line 298 is now a comment), so `curTAmount22 = curTAmount * 1e18 / _swapprice` uses the stored price of 1.63 BUSD per Discover. The pair's BUSD balance, which the attack drives down to 0.777 BUSD, is never read. The 4-BUSD bonus becomes 2.45 Discover."
+  },
+  "story": [
+    {
+      "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "file": "ETHpledge.sol",
+      "line": 245,
+      "title": "Same attack: pledge 2,000 BUSD naming 0xAb21 as inviter",
+      "text": "The attacker calls pledgein(0xAb21…, 2,000e18) exactly as before, while the price pair 0x92f961 holds only 0.777 BUSD against 12,147.77 Discover (the state a flash swap leaves it in)."
+    },
+    {
+      "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "file": "ETHpledge.sol",
+      "line": 278,
+      "title": "The stake is pulled as before",
+      "text": "pledgein transferFroms the 2,000 BUSD: 1,660 to the contract, 200 to _recaddr, 140 to _recaddr2. Nothing in pledgein changed."
+    },
+    {
+      "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "file": "ETHpledge.sol",
+      "line": 332,
+      "title": "The inviter's bonus is 4 BUSD of value",
+      "text": "The pledge lifts 0xAb21 to level 1 (fatherperformance reaches 2,000 BUSD), so rate = _team[1] = 2 and curTAmount = 2,000e18 * 2 / 1000 = 4e18."
+    },
+    {
+      "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "file": "ETHpledge.sol",
+      "line": 333,
+      "title": "Fix: divided by the stored price, not the drained pair",
+      "text": "_swapprice was not overwritten with getprice() at the start of team(), so the divisor is the stored 1.63 BUSD per Discover instead of the manipulated 0.000064. curTAmount22 = 2.45 Discover."
+    },
+    {
+      "contract": "0xe732a7bd6706cbd6834b300d7c56a8d2096723a7",
+      "file": "ETHpledge.sol",
+      "line": 336,
+      "title": "A normal bonus leaves the treasury",
+      "text": "other.transfer(0xAb21…, 2.45 Discover). The treasury keeps 603,641.55 of its 603,644.01 Discover; on the vulnerable code this call sent 62,536.76."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the margin to cover the liquidation fee as well as the opening fees",
+  "summary": "`fillOrder`'s margin check now requires `balance >= totalFee + LIQUIDATION_FEE_USD`, as Zaros's fixed `_fillOrder` adds `liquidationFeeUsdX18` to the fees in `validateMarginRequirement`. A position can only open if the margin left after the opening fees still pays the fixed liquidation fee, so the 4-deposit trade is refused.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Cyfrin/2025-01-zaros-part-2/blob/main/src/perpetuals/branches/SettlementBranch.sol#L443-L450",
+    "note": "The finding recommends a second validateMarginRequirement call after deductAccountMargin with orderFee + liquidationFee. Zaros instead widened the existing pre-fill check: in the next Zaros codebase (Cyfrin 2025-01-zaros-part-2, SettlementBranch._fillOrder) validateMarginRequirement's fee term is orderFeeUsdX18 + settlementFeeUsdX18 + liquidationFeeUsdX18, where the audited 2024-07 code had only orderFee + settlementFee. The Zaros core repo is private, so no fix commit is linkable; the later contest snapshot is the shipped code. The PoC's reduced fillOrder has no initial-margin term, so the patch adds LIQUIDATION_FEE_USD to its one existing require; the deduction, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol",
+      "patched": "patch/src/test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral.sol"
+    }
+  ],
+  "test": "test/37983-settlementbranch-fillorder-does-not-guarantee-the-collateral_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient margin for opening and liquidation fees",
+    "label": "Reverts with insufficient margin for opening and liquidation fees: no position opens, so no liquidation can short the fee recipient or the market-making engine"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 53,
+    "title": "Fix: the margin check reserves the liquidation fee",
+    "text": "fillOrder now requires the balance to cover the opening fees plus LIQUIDATION_FEE_USD: 4 < 2 + 1 + 5 = 8. The trade is refused before any fee is deducted, so the position that would have been left with 1 unit against a fixed 5-unit liquidation fee never exists."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same attack: the trader deposits 4",
+      "text": "run() starts exactly as before: the trader funds the account with its entire collateral, 4 units."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Open a position paying settlement fee 2 + order fee 1",
+      "text": "fillOrder is asked to open the position with 3 units of opening fees, which would leave 1 unit of margin."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 53,
+      "title": "Fix: 4 does not cover 3 in fees plus the 5 liquidation fee",
+      "text": "The margin check now adds LIQUIDATION_FEE_USD to the opening fees. 4 is below 8, so fillOrder reverts with insufficient margin for opening and liquidation fees. The revert unwinds the deposit too: no under-collateralised position exists to liquidate, and neither the fee recipient nor the market-making engine can be shorted."
+    }
+  ]
+}

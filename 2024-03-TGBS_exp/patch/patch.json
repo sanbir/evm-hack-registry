@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Re-arm the pool-burn latch from the current block, not from its old value",
+  "summary": "`_burnPool()` now sets `_burnBlock = block.number + 1200` instead of `_burnBlock += 1200`. However far the latch has fallen behind, one burn moves it a full hour ahead of the current block, so the pool can be burned at most once per 1,200 blocks and a burst of self-transfers fires one 0.3% burn instead of 1,600.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/demystifying-tgbs-token-price-manipulation",
+    "note": "TGBS published no post-mortem and no fixed contract. Verichains' analysis (and BlockSec's March 2024 review) traces the attack to the _burnBlock latch: it is compared with block.number and advanced by a fixed 1,200-block step per call, and the owner had reset it with setBurnBlock() about an hour before the attack (at the fork block it holds 20401 while block.number is 36,725,819), then reset it back about ten minutes after. The incident response was that operational reset. The code fix of the named cause is ours: re-arm the latch relative to block.number, so a stale or owner-lowered value can never be replayed as a backlog of burns. Nothing else changes: same storage, same interface, and plain transfers still trigger the hourly 0.3% pool burn the token was designed to do."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xedecfa18cae067b2489a2287784a543069f950f4",
+      "chainId": 56,
+      "contractName": "TGBS",
+      "files": [
+        "contracts/tgbs.sol"
+      ]
+    }
+  ],
+  "test": "test/TGBS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the flash-loan repayment: only one 0.3% pool burn fires, the sell returns 1,186.66 WBNB against 1,229.94 WBNB owed, and the pair keeps its 381.98 WBNB"
+  },
+  "fix": {
+    "contract": "0xedecfa18cae067b2489a2287784a543069f950f4",
+    "file": "contracts/tgbs.sol",
+    "line": 956,
+    "title": "Fix: the latch jumps a full hour past the current block",
+    "text": "The first self-transfer finds the stale latch behind block.number and burns once, as the token intends. The patched line then sets _burnBlock to block.number + 1200 instead of adding 1200 to the stale value, so every later call in this transaction (and for the next hour) sees _burnBlock >= block.number and burns nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: flash-loan the war chest",
+      "text": "run() borrows DPPOracle's entire WBNB balance (1,229.94 WBNB), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Buy TGBS with the borrowed WBNB",
+      "text": "The callback swaps all the borrowed WBNB for TGBS through the PancakeSwap router, as before."
+    },
+    {
+      "contract": "0xedecfa18cae067b2489a2287784a543069f950f4",
+      "file": "contracts/tgbs.sol",
+      "line": 956,
+      "title": "Fix: the first self-transfer re-arms the latch from block.number",
+      "text": "The first TGBS.transfer(address(this), 1) reaches _burnPool() with the latch at 20401, far behind block 36,725,819. The patched line sets _burnBlock = block.number + 1200, an hour ahead, instead of adding 1200 to the stale value (which would leave it behind for another ~30,000 calls)."
+    },
+    {
+      "contract": "0xedecfa18cae067b2489a2287784a543069f950f4",
+      "file": "contracts/tgbs.sol",
+      "line": 959,
+      "title": "One 0.3% burn, the token's normal hourly burn",
+      "text": "This call burns 0.3% of the pair's TGBS (669,723.26 -> 667,714.09) and syncs: the single burn any transfer would trigger once per hour."
+    },
+    {
+      "contract": "0xedecfa18cae067b2489a2287784a543069f950f4",
+      "file": "contracts/tgbs.sol",
+      "line": 955,
+      "occurrence": 2,
+      "title": "The second self-transfer burns nothing",
+      "text": "On the next call _burnBlock (block.number + 1200) is not below block.number, so _burnPool() returns without burning. The other 1,598 self-transfers of the loop do the same, so the pool's TGBS reserve is not collapsed."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The flash loan cannot be repaid",
+      "text": "Selling the TGBS back into a pool that was burned once returns 1,186.66 WBNB (the 5% buy and sell taxes eat more than the one burn adds) against 1,229.94 WBNB owed. The WBNB transfer back to DPPOracle reverts and the whole transaction is rolled back; the pair keeps its 381.98 WBNB."
+    }
+  ]
+}

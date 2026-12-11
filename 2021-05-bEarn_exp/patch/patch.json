@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Convert the BUSD amount to ibBUSD shares before withdrawing from Alpaca",
+  "summary": "BvaultsStrategy.withdraw() passed the BUSD amount `_wantAmt` straight to FairLaunch.withdraw() and Alpaca's Vault.withdraw(), which take ibBUSD shares. ibBUSD is worth more than 1 BUSD, so every withdrawal redeemed too much and the surplus BUSD was later re-counted into `wantLockedTotal`. The patch converts `_wantAmt` to shares at the vault's `totalToken / totalSupply` rate (rounded up) and redeems only that.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://bearndao.medium.com/bvaults-busd-alpaca-strategy-exploit-post-mortem-and-bearn-s-compensation-plan-b0b38c3b5540",
+    "note": "The bEarn post-mortem (as summarised by rekt.news, https://rekt.news/bearn-rekt) puts the cause in the strategy's withdraw(address, uint256 wantAmount): the amount was treated as BUSD when Alpaca's withdraw expects ibBUSD. bEarn's response was operational (blacklist, pause, rescue of the stuck funds into a compensation contract, as the later BvaultsBank implementation shows); no fixed strategy source was published. The code fix is ours: a want-to-share conversion in withdraw(), rounded up so the vault still pays out at least `_wantAmt` (BvaultsBank.emergencyWithdraw transfers the full amount it asked for). No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+      "chainId": 56,
+      "contractName": "BvaultsStrategy",
+      "files": [
+        "BvaultsStrategy.sol"
+      ]
+    }
+  ],
+  "test": "test/bEarn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: the loop returns no surplus, so the attacker cannot repay Cream's flash loan; the strategy keeps its funds"
+  },
+  "fix": {
+    "contract": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+    "file": "BvaultsStrategy.sol",
+    "line": 1130,
+    "title": "Fix: redeem ibBUSD shares worth the BUSD amount, not the BUSD amount",
+    "text": "withdraw() now turns the requested BUSD amount into ibBUSD shares with the Alpaca vault's own rate (`_wantAmt * totalSupply / totalToken`, rounded up) before calling FairLaunch.withdraw and Vault.withdraw. The vault pays back the requested BUSD, not ~2.7% more, so no surplus is left in the strategy to be counted into `wantLockedTotal` on the next deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: flash-borrow all of Cream's BUSD",
+      "text": "run() reads Cream's BUSD cash (~7.804M BUSD) and flash-loans it to itself, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Deposit into pool 13",
+      "text": "The callback deposits its whole balance minus 1 wei. The strategy farms it into Alpaca and mints shares at the current `wantLockedTotal / sharesTotal` rate, as before."
+    },
+    {
+      "contract": "0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e",
+      "file": "BvaultsStrategy.sol",
+      "line": 1130,
+      "title": "Fix: only the shares the BUSD amount is worth",
+      "text": "emergencyWithdraw asks the strategy for the BUSD value of the attacker's shares. The patched withdraw() converts that amount to ibBUSD shares at the vault's rate, so Alpaca returns the requested BUSD and leaves no surplus in the strategy."
+    },
+    {
+      "contract": "0x31b38ba067c8b9c63eca3fe14d724ffe10b6a2b2",
+      "line": 1089,
+      "occurrence": 5,
+      "title": "Round 2 pays back exactly what was deposited",
+      "text": "With no surplus re-counted into `wantLockedTotal`, the ratio the bank reads here does not climb between rounds. The same ~6.71M shares are worth the same ~7.804M BUSD, so emergencyWithdraw returns the deposit (less a wei of rounding) instead of ~13.8K BUSD more."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "The flash loan cannot be repaid",
+      "text": "After 10 rounds the attacker holds slightly less BUSD than it borrowed and nothing to cover the 2,341 BUSD fee, so transferring `amount + fee` back to Cream reverts with `BEP20: transfer amount exceeds balance`. The whole transaction unwinds; the strategy's `wantLockedTotal`, `sharesTotal` and staked ibBUSD are unchanged."
+    }
+  ]
+}

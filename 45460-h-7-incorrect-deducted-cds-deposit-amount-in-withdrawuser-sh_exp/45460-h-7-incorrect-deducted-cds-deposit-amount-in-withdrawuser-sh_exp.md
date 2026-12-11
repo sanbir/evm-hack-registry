@@ -70,6 +70,60 @@ The withdrawing owner takes 200 CDS that belongs to the other depositor. `totalC
 
 Deduct `depositedAmount - (initialLiquidationAmount - liquidationAmount)` from the global total, and pay that same left deposit.
 
+## Fix
+
+**Deduct and pay the deposit that is left, not deposit minus the leftover liquidation.**
+`withdrawUser` now subtracts `depositedAmount - (initialLiquidationAmount - liquidationAmount)`
+from `totalCdsDepositedAmount` and transfers that same amount. Only the two expressions
+change; storage layout and the external interface are the same.
+
+```diff
+     function withdrawUser(address user) external {
+         uint256 deposit = depositedAmount[user];
+         uint256 leftLiquidation = liquidationAmount[user];
+-        // @> VULN: liquidationAmount is the remainder, so this deducts more than the deposit left
+-        totalCdsDepositedAmount -= (deposit - leftLiquidation);
+-        require(asset.transfer(user, deposit - leftLiquidation), "pay");
++        // FIX: liquidationAmount is the remainder; the deposit left is deposit - (initial - remainder)
++        totalCdsDepositedAmount -= deposit - (initialLiquidationAmount[user] - leftLiquidation);
++        require(asset.transfer(user, deposit - (initialLiquidationAmount[user] - leftLiquidation)), "pay");
+         depositedAmount[user] = 0;
+     }
+```
+
+**Why it stops the exploit.** The overpayment comes from reading the unused remainder (100) as
+if it were the liquidation already consumed. With the fix the consumed part is `400 - 100 = 300`,
+so the deduction and the payout are both `1000 - 300 = 700`. The global total goes from 1700 to
+1000, the other depositor's record, and the pool keeps 1000 CDS to back it. The PoC's `run()`
+requires a 900 payout, so on the patched pool it reverts with `withdraw pays 900` and the
+withdrawal is rolled back.
+
+**Provenance.** The finding's mitigation
+([Sherlock issue #563](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/563)):
+`totalCdsDepositedAmount -= depositedAmount - (initialLiquidationAmount - liquidationAmount)`.
+The sponsor confirmed it, and Sherlock records the fix in Autonomint/Blockchain PR #15, but that
+repository is not public, so the shipped code could not be compared. The patch applies the
+recommended expression to the deduction and, because this reduced model pays the same figure,
+to the transfer as well.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol](patch/src/test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol);
+[test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh_patch.sol](test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_pays_900` (control, original code) | PASS: owner paid 900, total falls to 800, other depositor short 200 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `withdraw pays 900`; pool keeps 1700 CDS. The same withdrawal without the PoC's checks pays 700 and leaves 1000 total and 1000 cash |
+| `test_patched_withdrawalsPayLeftDeposit` (functionality) | PASS: positions with no opt-in or no liquidation used are paid in full (1000, 500), the 300-liquidated one gets 700, total and cash drain to exactly 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the deduction that now removes 700.
+
 ## How to reproduce
 
 ```bash

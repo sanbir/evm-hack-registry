@@ -1,0 +1,13 @@
+--- a/test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol
++++ b/test/58382-h-13-incorrect-debt-tracking-in-updaterepaymentstate-sherlo.sol
+@@ -106,8 +106,8 @@
+         LendBook.Borrow[] memory userCrossChainCollaterals = book.getCrossChainCollaterals(borrower, token);
+         if (repayAmountFinal == borrowedAmount) {
+             book.removeCrossChainCollateral(borrower, token, index);
+-            // @> VULN: length == 1 is the pre-removal snapshot, so the borrowed asset is cleared while same-chain debt remains
+-            if (userCrossChainCollaterals.length == 1) {
++            // FIX: clear the borrowed asset only when the last cross-chain row is gone and no same-chain principal remains
++            if (userCrossChainCollaterals.length == 1 && book.sameChainDebt(borrower) == 0) {
+                 book.removeUserBorrowedAsset(borrower);
+             }
+         }

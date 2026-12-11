@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Encode the batch reply with finalizeDepositBatch",
+  "summary": "`finalizeWithdrawalBatch` now builds the reply with `IL2ERC1155Bridge.finalizeDepositBatch.selector` instead of `finalizeDeposit.selector`. The batch-shaped payload reaches the L2 function that accepts it, so L2 refunds the 1000 escrowed tokens to the user.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bobanetwork/boba_legacy/commit/535c64c9c733794bc000f22fe456516b1a55406a",
+    "note": "Quantstamp recommended using iL2ERC1155Bridge.finalizeDepositBatch.selector; Boba shipped exactly that one-line selector change in L1ERC1155Bridge.sol (commit 535c64c9, 'BOB1-2'), together with new integration tests. The patch applies the same selector change to this PoC's bridge; the swallowed call result (`ok;`) is left as it is, as in Boba's code, where the reply is a cross-domain message."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol",
+      "patched": "patch/src/test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br.sol"
+    }
+  ],
+  "test": "test/60699-using-the-wrong-selector-causes-token-loss-during-erc1155-br_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "batch was refunded",
+    "label": "Reverts with batch was refunded: L2 returned the 1000 to the user, so the run's check that the batch stayed on L1 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 90,
+    "title": "Fix: the reply uses the batch selector",
+    "text": "The message is encoded with finalizeDepositBatch.selector, the function whose signature matches the batch arguments (user, ids, amounts). L2 decodes it, sums 400 + 600 and calls refund for 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same run: build the batch ids",
+      "text": "run() starts as before: token id 1 and token id 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The batch amounts are 400 and 600",
+      "text": "N = 1000, the sum of the two amounts."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "Finalize the batch with replyNeeded",
+      "text": "The user calls finalizeWithdrawalBatch with replyNeeded = true, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "The bridge escrows the sum (unchanged)",
+      "text": "transferFrom still takes 1000 from the user before the reply."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 90,
+      "title": "Fix: the reply uses finalizeDepositBatch",
+      "text": "The selector now matches the batch arguments, so the call lands in L2's batch handler instead of failing in finalizeDeposit."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "L2 refunds the batch sum",
+      "text": "finalizeDepositBatch sums 400 + 600 and calls L1 refund(user, 1000). The bridge transfers the 1000 back to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Nothing is stuck on L1",
+      "text": "The bridge holds 0 and the user has the 1000 back. The run requires the 1000 to be stuck on L1, so require(stuck == N) reverts with batch was refunded."
+    }
+  ]
+}

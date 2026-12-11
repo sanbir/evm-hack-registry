@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let write() call the 0x exchange",
+  "summary": "`write()` now requires `exchangeAddress` to be the 0x Exchange v3 contract (the exchange that pulls tokens through the `erc20proxy` the writer approves), instead of `call`ing any address the caller names. The attacker can no longer point the writer's low-level call at USDC, so the writer's users' USDC allowances cannot be spent through it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AuctusProject/aco/blob/6111b69151336cb43b221f080a4d1cc3c08451de/smart-contracts/contracts/periphery/ACOWriterV2.sol",
+    "note": "Auctus's response to the March 2022 drain was operational: a warning asking users to revoke their approvals to this ACOWriter (https://revoke.cash/exploits/auctus); the contract was not changed. Auctus had already replaced it in May 2021 with ACOWriterV2, which drops the caller-supplied exchangeAddress and always calls a zrxExchange address fixed at deployment. This patch backports that fix to the vulnerable contract: the exchange is pinned to the 0x Exchange v3 address (0x61935cbd…, the exchange paired with the 0x ERC20Proxy this contract approves, per 0x's published contract addresses) as a constant, because an etch patch cannot add an immutable. The exchangeAddress parameter is kept so the external interface does not change; any other value reverts. Like V2, the patch does not whitelist acoToken: with the call target fixed to 0x, a fake acoToken can only move the caller's own funds."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe7597f774fd0a15a617894dc39d45a28b97afa4f",
+      "chainId": 1,
+      "contractName": "ACOWriter",
+      "files": ["ACOWriter.sol"]
+    }
+  ],
+  "test": "test/Auctus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ACOWriter::write: Invalid exchange",
+    "label": "Reverts with Invalid exchange: no USDC moves, the victim holder keeps its 682,255 USDC"
+  },
+  "fix": {
+    "contract": "0xe7597f774fd0a15a617894dc39d45a28b97afa4f",
+    "file": "ACOWriter.sol",
+    "line": 114,
+    "title": "Fix: write() only accepts the 0x exchange",
+    "text": "write() now checks `exchangeAddress` against the 0x Exchange v3 address before it touches the acoToken or makes any call. The attacker named the USDC contract as the 'exchange', so the check fails and write() reverts with `ACOWriter::write: Invalid exchange`. The low-level `_exchange.call(exchangeData)` that executed the attacker's transferFrom is never reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: size the drain",
+      "text": "run() reads the victim holder's USDC balance (682,255,200,072, about 682K USDC) and builds the same transferFrom(victimHolder, attacker, balance) payload as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Call write() with USDC as the 'exchange'",
+      "text": "The exploit calls ACOWriter.write{value: 1}(itself, 1, USDC, payload), passing itself as the acoToken and the USDC contract as exchangeAddress, exactly as before."
+    },
+    {
+      "contract": "0xe7597f774fd0a15a617894dc39d45a28b97afa4f",
+      "file": "ACOWriter.sol",
+      "line": 112,
+      "title": "The 1 wei still passes the value check",
+      "text": "write() starts as before: msg.value is 1 wei, so `require(msg.value > 0)` passes, and so does the collateralAmount check on the next line."
+    },
+    {
+      "contract": "0xe7597f774fd0a15a617894dc39d45a28b97afa4f",
+      "file": "ACOWriter.sol",
+      "line": 114,
+      "title": "Fix: USDC is not the 0x exchange, write() reverts",
+      "text": "`require(exchangeAddress == ZRX_EXCHANGE)` fails because the attacker named USDC. The revert comes before the fake acoToken is even asked for its collateral, so the writer never makes the call that spent the victim's allowance. No USDC leaves the victim holder."
+    }
+  ]
+}

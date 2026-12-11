@@ -1,0 +1,11 @@
+--- a/test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol
++++ b/test/58378-lend-supplying-uses-an-outdated-exchange-rate.sol
+@@ -265,7 +265,7 @@
+         _approveToken(_token, _lToken, _amount);
+ 
+         // Get exchange rate before mint
+-        uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateStored(); // @> VULN: uses the STALE stored rate (ignores pending interest); should be exchangeRateCurrent() — credits more lTokens than mint() actually creates
++        uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateCurrent(); // FIX: accrue pending interest first, so the credit uses the same rate mint() uses
+ 
+         // Mint lTokens
+         require(LErc20Interface(_lToken).mint(_amount) == 0, "Mint failed");

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat Pendle's PT rate as an 18-decimal rate, not in the PT token's decimals",
+  "summary": "`_calculateBaseToQuote` now always reads Pendle's PT rate and returns `(ptRate * baseToUSD) / baseToUSDDecimals`: the 18-decimal rate is no longer divided by `ptDecimals` (`1e6` for PT-fUSDC). One PT is priced at the fair 978105526311722494, so the vault lends 978105 USDC units, not 978105526311722494.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/pull/97",
+    "note": "Notional fixed Sherlock issue #66 in leveraged-vaults PR #97 (divide by rateDecimals instead of ptDecimals, and always call _getPTRate(), dropping the post-expiry ptDecimals fallback) and simplified the formula in the fix-review commit 3c5e13050e6bc7d278b401118c03bfed3a787d87 to (ptRate * baseToUSD) / baseToUSDDecimals. The patch applies the final shipped form to the PoC's oracle; comments are ours and the lines are edited in place so line numbers stay the same."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol",
+      "patched": "patch/src/test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol"
+    }
+  ],
+  "test": "test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated price",
+    "label": "Reverts with inflated price: the oracle returns the fair 978105526311722494, and the vault keeps all its USDC"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 196,
+    "title": "Fix: the 18-decimal rate is no longer divided by 10**6",
+    "text": "answer = (ptRate * baseToUSD) / baseToUSDDecimals. Pendle's rate 978197897539187120 is already 18 decimals, so only the 8-decimal Chainlink scale is divided out: 978197897539187120 * 99990557 / 1e8 = 978105526311722494, about 0.978 USD per PT. The PT token's 6 decimals no longer enter the price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 274,
+      "title": "Same attack: deposit 1 PT-fUSDC",
+      "text": "run() starts as before. The attacker approves and deposits one PT (1e6 raw units) as collateral in the leveraged vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "Read PendlePTOracle.latestAnswer",
+      "text": "The oracle still loads Chainlink fUSDC/USD 99990557 (8 decimals) and Pendle's PT-to-asset rate 978197897539187120 (18 decimals)."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 174,
+      "title": "Take Pendle's 18-decimal PT rate",
+      "text": "The patched oracle calls _getPTRate() unconditionally (the post-expiry fallback to ptDecimals, the PT token's 1e6 scale, is gone). useSyOracleRate is false, so this is getPtToAssetRate: 978197897539187120, about 0.978 asset per PT in 18 decimals."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 196,
+      "title": "Fix: only the Chainlink scale is divided out",
+      "text": "answer = (ptRate * baseToUSD) / baseToUSDDecimals = 978105526311722494, the fair price. The vulnerable code returned 978105526311722494560258400000."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 238,
+      "title": "The vault lends the fair amount",
+      "text": "borrowMax transfers the limit computed from the fair price: 978105 USDC units (0.978105 USDC) for one PT."
+    },
+    {
+      "contract": "exploit",
+      "line": 279,
+      "title": "The inflated price never appears",
+      "text": "The run requires the oracle to return the inflated 978105526311722494560258400000. It got 978105526311722494, so it reverts with inflated price and the whole run is rolled back: the vault keeps all 1e24 USDC units."
+    }
+  ]
+}

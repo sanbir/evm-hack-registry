@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale each cross-chain borrow by the destination lToken's borrow index",
+  "summary": "`borrowWithInterest` now re-scales each cross-chain borrow with the borrow index of `borrows[i].borrowedlToken`, the destination lToken the debt was taken from and whose index `borrows[i].borrowIndex` was recorded against, instead of the same-chain `_lToken`. The 1000e18 borrow is reported as the full 1500e18 it owes, so no debt is hidden.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1009",
+    "note": "Sherlock issue #1009 (H-26, Sponsor Confirmed, Will Fix) recommends changing the mechanism that accrues cross-chain borrow interest; duplicate #31 asks for the remote chain's borrowIndex to be fetched. Sherlock lists fix commits tenfinance/Lend-V2@8df0853 (on #1009) and @1e44fe9 (on #31), but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch implements the recommendation's intent at the vulnerable line: scale by the index of the lToken the debt accrues on, which the Borrow record already names (borrowedlToken). In this synthetic both chains share one EVM, so LendStorage can read the destination lToken's index directly; a real deployment has to bring that index to the source chain with a cross-chain message, as #31 suggests. The collateral branch is left as it is: it only counts records with destEid == srcEid == currentEid, whose debt accrues on the current chain, so _lToken's index is the right one there. Storage layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58395-lend-cross-chain-debt-accrues-incorrectly.sol",
+      "patched": "patch/src/test/58395-lend-cross-chain-debt-accrues-incorrectly.sol"
+    }
+  ],
+  "test": "test/58395-lend-cross-chain-debt-accrues-incorrectly_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unexpected reported debt",
+    "label": "Reverts with unexpected reported debt: borrowWithInterest reports the full 1500e18, so none of the debt is hidden"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 115,
+    "title": "Fix: the debt is scaled by the destination index",
+    "text": "borrowWithInterest multiplies the 1000e18 principal by the borrow index of borrowedlToken, the destination lToken (1.5e18), and divides by the 1e18 index stored when the borrow was made on that chain: 1500e18, the debt the borrower really owes. The same-chain lToken's 1e18 index is no longer used for this borrow."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 84,
+      "title": "Same cross-chain borrow, same setup",
+      "text": "The exploit records the same 1000e18 borrow made on chain 2 at index 1e18, with borrowedlToken set to the destination lToken. The collateral records stay empty, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 107,
+      "title": "Load the collateral records",
+      "text": "borrowWithInterest loads the collaterals array, which is empty, so the borrows array alone drives the debt sum."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "The borrows branch runs as before",
+      "text": "Only the borrows array is populated, so the invariant check passes and the cross-chain borrow loop runs."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 115,
+      "title": "Fix: scaled by the destination index",
+      "text": "The principal is now scaled by borrowedlToken's index (1.5e18), not the local lToken's (1e18): 1000e18 x 1.5e18 / 1e18 = 1500e18, the true debt. With nothing under-counted, the exploit's check that only 1000e18 was reported fails (unexpected reported debt) and the whole run is rolled back."
+    }
+  ]
+}

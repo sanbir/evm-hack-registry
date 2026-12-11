@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance lastSyncedBlock on every new L1 block",
+  "summary": "`anchor()` now sets `lastSyncedBlock = _l1BlockId` whenever `_l1BlockId > lastSyncedBlock`, not only once it is more than `BLOCK_SYNC_THRESHOLD` (5) blocks ahead. `numL1Blocks = _l1BlockId - lastSyncedBlock` then counts only the L1 blocks since the previous anchor, so each L1 block's gas target is issued once: 5 blocks' worth over 5 L1 blocks, not 15.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/16543",
+    "note": "Taiko confirmed the finding and fixed it in taiko-mono PR #16543 (merge 37fa853), which changed the sync condition in TaikoL2.anchor() from `_l1BlockId > lastSyncedBlock + BLOCK_SYNC_THRESHOLD` to `_l1BlockId > lastSyncedBlock`. The PR also moved the 1559 math into Lib1559Math.calc1559BaseFee, removed the BLOCK_SYNC_THRESHOLD constant and made unrelated changes; the patch adopts only the one-line condition change and keeps the (now unused) public constant so the interface is unchanged. The report's recommendation (issue exactly gasTargetPerL1Block per L1 block) is what this achieves; the write-up's Remediation (one block's worth per anchor() call) would also issue gas for a second L2 block in the same L1 block, which the shipped fix does not."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol",
+      "patched": "patch/src/test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea.sol"
+    }
+  ],
+  "test": "test/31929-h-01-gas-issuance-is-inflated-and-will-halt-the-chain-or-lea_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected exactly 3x over-issuance",
+    "label": "Reverts with expected exactly 3x over-issuance: 5 L1 blocks issue 300,000,000 gas, not 900,000,000, and gasExcess stays on the correct trajectory"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 138,
+    "title": "Fix: lastSyncedBlock follows every new L1 block",
+    "text": "The sync condition is now _l1BlockId > lastSyncedBlock, without the + BLOCK_SYNC_THRESHOLD. On the first anchor (L1 block 2, lastSyncedBlock 1) it is true, so lastSyncedBlock becomes 2 and the next anchor measures numL1Blocks from block 2, not from block 1."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Same run: anchor() once per L1 block, starting at block 2",
+      "text": "run() drives anchor() for L1 blocks 2 to 6 exactly as before, feeding back the basefee the contract will compute. gasExcess starts at 500,000,000 and lastSyncedBlock at 1."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "title": "First anchor issues one block's worth",
+      "text": "numL1Blocks = 2 - 1 = 1, so issuance is 60,000,000 and gasExcess drops to 440,000,000. This line is unchanged."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 139,
+      "title": "Fix: lastSyncedBlock moves to 2",
+      "text": "The new condition is true for every new L1 block, so lastSyncedBlock is updated now instead of staying pinned at 1 until block 7."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "occurrence": 5,
+      "title": "Second anchor again issues one block's worth",
+      "text": "numL1Blocks = 3 - 2 = 1, not 3 - 1 = 2. The same holds for blocks 4, 5 and 6: each issues 60,000,000, 300,000,000 in total, and gasExcess ends at 200,000,000, the value a correct implementation computes."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "The 3x over-issuance never happens",
+      "text": "The run requires cumulative issuance to be 3x the fair 300,000,000. It equals it, so require reverts with expected exactly 3x over-issuance and the run is rolled back. gasExcess has not diverged, so a node setting the correct block.basefee is accepted on every block."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the referral fee only to an authorized referrer other than the minter",
+  "summary": "`mint` now requires `referral` to be nonzero, different from `msg.sender` and marked in `authorized` before it forwards the 0.1 ETH referral fee. A minter who names themselves is rejected, so the fee can no longer flow back to the buyer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-07-01-Heurist.md",
+    "note": "Zokyo recommends validating that the referral address is a legitimate, authorized referrer. Heurist acknowledged the finding and the report records no fix commit, so there is no shipped fix to follow. The patch applies the recommendation in place, as one require on the former VULN comment line, using the contract's existing `authorized` mapping, and also rejects address(0) and the caller (the same checks as the PoC's own NftFixed control). Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol",
+      "patched": "patch/src/test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no.sol"
+    }
+  ],
+  "test": "test/37690-insufficient-validation-of-referral-address-in-mint-zokyo-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "referral",
+    "label": "Reverts with referral: the self-referral is rejected, the minter keeps no fee and nothing is minted"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 29,
+    "title": "Fix: the self-referral is rejected",
+    "text": "mint now checks the referral before paying it: it must be nonzero, not the caller and an authorized referrer. The minter passed its own address, which is msg.sender and not authorized, so the call reverts with referral before any of the 0.1 ETH is sent."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: the mint is paid with 1 ETH",
+      "text": "run() starts as before. msg.value is the full mint fee and the referral argument will be the minter itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Mint and name the minter as the referrer",
+      "text": "The minter calls mint with 1 ETH and its own address, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 28,
+      "title": "The 1 ETH fee is accepted (unchanged)",
+      "text": "The payment matches MINT_FEE, so the fee check passes as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 29,
+      "title": "Fix: the referral is checked and rejected",
+      "text": "The referral equals msg.sender and is not in authorized, so require fails with referral. No ETH is sent, no NFT is minted, and the revert unwinds run(): the minter is left with 0 of the referral fee."
+    }
+  ]
+}

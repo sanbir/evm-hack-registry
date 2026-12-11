@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Have the capital pool approve TokenManager before withdraw pulls the refund",
+  "summary": "In the ERC20 branch of `withdraw`, TokenManager now checks its allowance on the capital pool and, when it is 0, calls `capitalPool.approve(token)` before `_safe_transfer_from`. A newly whitelisted token no longer needs someone to approve by hand, so the maker's refund is paid on the first withdraw.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38072-token-withdrawal-fails-until-someone-manually-approves-spend.md",
+    "note": "p0wd3r's CodeHawks Tadle finding (2024-08) recommends checking IERC20(token).allowance(capitalPoolAddr, address(this)) and calling ICapitalPool(capitalPoolAddr).approve(token) before the transfer in TokenManager.withdraw. No public Tadle fix commit was found (searched GitHub and the contest pages; only the Cyfrin/2024-08-tadle contest snapshot and auditor forks exist). The patch applies the recommendation on the two lines of the blamed call; the approve passes the token address, which is what CapitalPool.approve expects (the contest's _transfer helper passes address(this) there, a separate finding). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol",
+      "patched": "patch/src/test/38072-token-withdrawal-fails-until-someone-manually-approves-spend.sol"
+    }
+  ],
+  "test": "test/38072-token-withdrawal-fails-until-someone-manually-approves-spend_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not stuck",
+    "label": "Reverts with not stuck: the maker's withdraw succeeds, so the run's check that the 1200000 token refund is stuck fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 73,
+    "title": "Fix: withdraw gets the pool's approval before pulling",
+    "text": "The ERC20 branch reads TokenManager's allowance on the capital pool. It is 0 for this fresh token, so withdraw calls capitalPool.approve(token) and the pool approves TokenManager for the maximum. The pull on the next line then has the allowance it needs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Same run: the maker is credited a refund",
+      "text": "run() starts as before. TokenManager records a 1200000 token maker refund; the tokens sit in the capital pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "TokenManager's allowance is still zero",
+      "text": "Nobody has approved TokenManager. allowance(pool, tokenManager) is 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The maker calls withdraw",
+      "text": "The maker calls withdraw for balance type 4, the maker-refund bucket."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 73,
+      "title": "Fix: the pool approves TokenManager first",
+      "text": "The allowance is 0, so withdraw calls capitalPool.approve(token). The pool approves TokenManager for the maximum amount."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 81,
+      "title": "The pull now succeeds",
+      "text": "_safe_transfer_from calls transferFrom(pool, maker, 1200000 tokens). The allowance is now the maximum, so the token moves the full refund from the pool to the maker instead of reverting."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 76,
+      "title": "The claimable balance is cleared",
+      "text": "Back in withdraw, userTokenBalanceMap for the maker's refund bucket is set to 0, so the refund cannot be claimed twice."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The refund is no longer stuck",
+      "text": "withdrew is true and the pool is empty, so require(!withdrew && stuck) reverts with not stuck and the whole run is rolled back."
+    }
+  ]
+}

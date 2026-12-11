@@ -1,0 +1,44 @@
+--- a/test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol
++++ b/test/46672-user-rewards-can-be-permissionlessly-erased-cantina-none-roy.sol
+@@ -124,8 +124,8 @@
+         u.lastUpdate = 0;
+     }
+ 
+-    /// @notice PUBLIC — any account may call for any user. Overwrites accumulated.
+-    function updateUserRewards(uint256 campaignId, address user) public {
++    /// @notice INTERNAL — runs only inside the vault's own flows (claim). Adds to accumulated.
++    function updateUserRewards(uint256 campaignId, address user) internal { // FIX: no third-party pokes
+         UserData storage userData = userCampaign[campaignId][user];
+         require(userData.optedIn, "not opted in");
+         CampaignData storage _campaignData = campaigns[campaignId];
+@@ -137,8 +137,8 @@
+         }
+ 
+         // FIX: accumulate (+=) with proper index math; restrict to self / hooks only.
+-        // Two same-block calls: first sets rewards; second has elapsed=0 → accumulated=0.
+-        userData.accumulated = (balanceOf[user] * elapsed * _campaignData.rate) / WAD; // @> VULN: overwrites (not +=); permissionless
++        // Two same-block updates: the second has elapsed=0 and adds 0, so earned rewards stay.
++        userData.accumulated += (balanceOf[user] * elapsed * _campaignData.rate) / WAD; // FIX: accrues (+=) instead of overwriting
+         userData.lastUpdate = block.timestamp;
+     }
+ 
+@@ -200,7 +200,7 @@
+ 
+     function run() external {
+         // Permissionless poke #1: accrues rewards (elapsed capped to campaign duration).
+-        vault.updateUserRewards(campaignId, address(user));
++        IUpdateUserRewards(address(vault)).updateUserRewards(campaignId, address(user));
+         rewardsBeforeWipe = vault.accumulatedOf(campaignId, address(user));
+         require(rewardsBeforeWipe > 0, "should have accrued rewards");
+ 
+@@ -215,3 +215,10 @@
+         require(rewardsBeforeWipe > 0, "erased non-zero rewards");
+     }
+ }
++
++// The pre-fix public entry point. The attacker keeps sending the same calldata (same
++// selector and arguments) as in the vulnerable run; the patched ERC4626i no longer
++// exposes it.
++interface IUpdateUserRewards {
++    function updateUserRewards(uint256 campaignId, address user) external;
++}

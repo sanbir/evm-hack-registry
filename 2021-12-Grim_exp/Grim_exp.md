@@ -351,6 +351,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pin depositFor() to the vault's want token and guard it with nonReentrant.** `depositFor()` gets the
+vault's own `nonReentrant` modifier (the one `deposit()` already uses) and rejects any `token` other
+than `want()` before it takes the `_pool` snapshot or makes an external call. Nothing else changes:
+same storage layout (the guard uses the existing `_guardCounter`), same external interface (the
+`token` argument stays and is checked), and the blank line after the signature is reused, so no other
+line moves.
+
+```diff
+-    function depositFor(address token, uint _amount,address user ) public {
+-
++    function depositFor(address token, uint _amount,address user ) public nonReentrant {
++        require(token == address(want()), "!token");
+         uint256 _pool = balance();
+         IERC20(token).safeTransferFrom(msg.sender, address(this), _amount);
+         earn();
+```
+
+**Why it stops the exploit.** The attack opens with `depositFor(address(this), lpBalance, address(this))`
+so that the vault's `IERC20(token).safeTransferFrom(...)` calls back into the attacker, which re-enters
+`depositFor()` seven times and gets shares minted against the same stale `_pool`. With the patch that
+first call fails `require(token == address(want()), "!token")` before any external call, the revert
+bubbles out of the BeethovenX flash loan and the whole transaction reverts. The vault keeps its
+0.018717920929329899 LP of `balance()`, no shares are minted and the attacker ends with 0 WFTM. On the
+original code the same attack leaves the vault with 0.000002667964945852 LP and the attacker with
+362,770.59 WFTM + 11.78 anyBTC. With `want()` (the Spirit LP pair, which has no transfer hooks) as the only
+pull token there is no callback left, and `nonReentrant` blocks any nested entry the way it already
+does for `deposit()`.
+
+**Provenance.** rekt.news ([Grim Finance - REKT](https://rekt.news/grim-finance-rekt)) names the cause:
+`depositFor()` was not protected against reentrancy, and the attacker supplied its own token contract to
+repeat deposits ([Halborn](https://www.halborn.com/blog/post/explained-the-grim-finance-hack-december-2021)
+describes the same reentrancy). Grim Finance published no fixed vault that we could find, so the code
+change is ours. It applies the two measures from the Remediation section above (reentrancy guard, pull
+only `want`) using the vault's own `deposit()` pattern. A correction to the sections above: the vault is
+not closed-source or a proxy. It was verified on FtmScan on 2021-08-31 (solc v0.6.12, optimizer 200 runs),
+and that source compiles to the deployed runtime byte-for-byte apart from the metadata hash. The real
+`depositFor()` has no `token == want` check and does not read `want.balanceOf` before and after the pull.
+It snapshots `_pool = balance()`, pulls from `token`, calls `earn()`, and mints
+`(balance() - _pool) * totalSupply() / _pool` shares to `user`.
+
+**Verified with Foundry.** Patched source: [patch/src/GrimBoostVault.sol](patch/src/GrimBoostVault.sol)
+([fix.diff](patch/fix.diff)); [patch/build-runtime.py](patch/build-runtime.py) compiles it with the
+verified settings into `patch/runtime/0x660184ce8af80e0b1e5a1172a16168b15f4136bf.hex`, which
+[test/Grim_patch.sol](test/Grim_patch.sol) etches over the vault at the PoC's fork block.
+
+```bash
+python3 patch/build-runtime.py                 # from 2021-12-Grim_exp/
+_shared/run_poc.sh 2021-12-Grim_exp -vv        # from the registry root
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrantDepositForDrainsVault` (control, original code) | PASS: attacker keeps 362,770.59 WFTM + 11.78 anyBTC; vault `balance()` 0.018718 → 0.0000027 LP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!token`; vault keeps 0.018718 LP, no shares minted, attacker 0 WFTM / 0 anyBTC |
+| `test_patched_depositForWantStillWorks` (functionality) | PASS: a payer deposits 0.001587 LP for another user with `depositFor(want, …)`; the user gets the standard share amount and withdraws 0.001587 LP |
+| `test_patched_depositStillWorks` (functionality) | PASS: plain `deposit()` + `withdrawAll()` round-trips the LP |
+
+The EVM Playground on this page has no **Patched** mode: its bundle holds no source for the vault,
+because FtmScan is offline and the Etherscan API does not serve Fantom, so the patch is verified with
+Foundry only.
+
+---
+
 ## How to reproduce
 
 ```bash

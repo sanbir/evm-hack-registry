@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the gauge's notified rate instead of the distributor-wide rate",
+  "summary": "`_calculatePendingRewards` no longer copies the shared distributor's `getRewardRate` into `currentRate`; it keeps `notifiedRate`, the rate this gauge was funded for. One second of one full share then pays 100 ether, not 200 ether, and the other gauge's 100 ether stays in the pot.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.md",
+    "note": "Pashov Audit Group, Regnum Aurum review 2025-05-06, H-14: 'Calculate the reward rate according to the actual notified reward amount.' The report linked by the finding is no longer in pashov/audits (the published Regnum Aurum reports there start at 2025-08-12 and do not cover BaseGauge) and the protocol repository (RegnumAurumAcquisitionCorp/contracts) is private, so no fix commit could be checked. In this model the notified amount is held as notifiedRate, so the patch assigns it where the distributor rate was assigned, a one-line change; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol",
+      "patched": "patch/src/test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward.sol"
+    }
+  ],
+  "test": "test/66355-h-14-incorrect-reward-calculation-in-calculatependingreward_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claimed",
+    "label": "Reverts with claimed: the gauge pays the notified 100 ether, not 200 ether, so the run is rolled back and the 200 ether pot stays in the gauge"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 83,
+    "title": "Fix: currentRate stays the notified rate",
+    "text": "The distributor still answers 200 ether per second, because it also funds another gauge. The patched line assigns notifiedRate, 100 ether per second, instead of that answer, so the pending reward is computed from what this gauge was actually notified."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "Same run: the staker deposits one share",
+      "text": "run() starts as before. One staker owns the whole gauge supply, so the gauge's rate is paid entirely to that address."
+    },
+    {
+      "contract": "exploit",
+      "line": 128,
+      "title": "Fair payout is the notified rate",
+      "text": "fairPayout uses notifiedRate, 100 ether per second, and returns 100 ether for the one second since lastUpdate."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "claim asks the distributor for a rate",
+      "text": "_calculatePendingRewards still calls getRewardRate on the shared distributor, which returns 200 ether per second."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "Fix: currentRate stays the notified rate",
+      "text": "The patched line assigns notifiedRate, 100 ether, instead of the distributor's 200 ether."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "occurrence": 4,
+      "title": "The gauge pays 100 ether",
+      "text": "pending is 100 ether per second times one second. The transfer sends 100 ether and leaves the other gauge's 100 ether in the pot."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The 200 ether payout never happens",
+      "text": "The run requires claim to have paid 200 ether. It paid 100 ether, so require reverts with claimed and the whole run is rolled back: the staker holds 0 RWD and the gauge keeps its 200 ether."
+    }
+  ]
+}

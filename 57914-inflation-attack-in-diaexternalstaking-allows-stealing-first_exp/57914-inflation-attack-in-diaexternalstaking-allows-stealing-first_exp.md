@@ -86,6 +86,66 @@ The victim's **1,000 WDIA** is transferred in and credited to nobody. The attack
 
 Revert when the minted share count is 0, and do not let an arbitrary caller inflate `totalPoolSize` through `addRewardToPool`.
 
+## Fix
+
+**Revert a stake that would mint zero pool shares.** `_stake()` now reverts with
+`ZeroPoolSharesMinted()` when the share formula rounds `poolSharesGiven` down to 0. The
+formula, the storage layout and the external interface are unchanged; the error is declared
+at file level. This is the check DIA shipped for this finding
+([lumina-staking commit 95aca80](https://github.com/diadata-org/lumina-staking/commit/95aca806165c15ab1826ff19cdac8104019f6fd9)).
+
+```diff
+             // @> VULN: poolSharesGiven = (amount * totalShareAmount) / totalPoolSize rounds to 0
+             poolSharesGiven = (amount * totalShareAmount) / totalPoolSize;
+         }
++        if (poolSharesGiven == 0) {
++            revert ZeroPoolSharesMinted();
++        }
+         totalPoolSize += amount;
+         totalShareAmount += poolSharesGiven;
+```
+
+At the end of the file:
+
+```diff
++// Fix for finding 57914 (DIA commit 95aca80); the real contract declares it in StakingErrorsAndEvents.sol.
++error ZeroPoolSharesMinted();
+```
+
+**Why it stops the exploit.** The attacker still leaves 1 share against a pool of 1 wei and
+still donates 1,000 WDIA, so the victim's stake still computes `1000e18 * 1 / (1000e18 + 1) = 0`
+shares. That stake now reverts instead of taking the victim's tokens for nothing. The revert
+undoes the victim's transfer and, because `Victim.deposit` does not catch it, the attacker's
+whole `run()` with it: the victim keeps 1,000 WDIA, the attacker ends with the 1,001 WDIA it
+started with, and the pool is empty.
+
+**Provenance.** DIA's commit 95aca80 ("Fix Crit 2") makes three changes: the zero-shares
+revert in `_stake()`, `onlyOwner` on `addRewardToPool()`, and `minimumStake` lowered from
+`1e18` to `1`. The patch adopts the zero-shares revert verbatim. It leaves out `onlyOwner`:
+the PoC's pool has no owner and is deployed by the attacker's own contract, so an owner check
+would not block anything in this model, and the zero-shares revert alone removes the loss.
+The `minimumStake` change does not address this bug.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol](patch/src/test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.sol);
+[test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first_patch.sol](test/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_donation_mints_zero_shares_and_steals_the_deposit` (control, original code) | PASS: victim mints 0 shares, attacker profit 1,000 WDIA, victim balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ZeroPoolSharesMinted()`; victim keeps 1,000 WDIA, attacker keeps 1,001, pool empty |
+| `test_patched_zeroShareStakeRevertsAndVictimKeepsFunds` | PASS: after the 1-share / 1,000-ether setup the victim's stake reverts and the pool is unchanged |
+| `test_patched_honestStakersEarnAndExit` (functionality) | PASS: 100 and 150 WDIA stakes mint 100 shares each around a 50 WDIA reward; unstaking pays 150 and 150 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the `ZeroPoolSharesMinted()` revert
+in `_stake()`.
+
 ## Sources
 
 - [AuditVault finding 57914](https://github.com/Auditware/AuditVault/blob/main/findings/57914-inflation-attack-in-diaexternalstaking-allows-stealing-first.md)

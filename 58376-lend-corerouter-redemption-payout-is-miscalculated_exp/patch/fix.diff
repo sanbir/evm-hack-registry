@@ -1,0 +1,35 @@
+--- a/test/58376-lend-corerouter-redemption-payout-is-miscalculated.sol
++++ b/test/58376-lend-corerouter-redemption-payout-is-miscalculated.sol
+@@ -171,17 +171,17 @@
+             lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), _amount, 0);
+         require(collateral >= borrowed, "Insufficient liquidity");
+ 
+-        // Get exchange rate before redeem
+-        uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateStored();
+-
+-        // Calculate expected underlying tokens
+-        uint256 expectedUnderlying = (_amount * exchangeRateBefore) / 1e18;
++        // Underlying held before redeem (FIX: replaces the exchangeRateStored() estimate)
++        uint256 balanceBefore = IERC20(_token).balanceOf(address(this));
+ 
+         // Perform redeem
+         require(LErc20Interface(_lToken).redeem(_amount) == 0, "Redeem failed");
+ 
++        // Underlying actually received from LToken.redeem()
++        uint256 receivedUnderlying = IERC20(_token).balanceOf(address(this)) - balanceBefore;
++
+         // Transfer underlying tokens to the user
+-        IERC20(_token).transfer(msg.sender, expectedUnderlying); // @> VULN: pays precomputed expectedUnderlying, never checks the actual amount received from LToken.redeem() — CoreRouter overpays and drains its reserve
++        IERC20(_token).transfer(msg.sender, receivedUnderlying); // FIX: pays exactly what LToken.redeem() sent, never the reserve
+ 
+         // Update total investment
+         lendStorage.distributeSupplierLend(_lToken, msg.sender);
+@@ -192,7 +192,7 @@
+             lendStorage.removeUserSuppliedAsset(msg.sender, _lToken);
+         }
+ 
+-        emit RedeemSuccess(msg.sender, _lToken, expectedUnderlying, _amount);
++        emit RedeemSuccess(msg.sender, _lToken, receivedUnderlying, _amount);
+ 
+         return 0;
+     }

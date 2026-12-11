@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop defaulting the refund receiver to the caller",
+  "summary": "claimRefund() now leaves `receiver` at address(0) unless the stored wallet is a 20-byte EVM address, and pays the tokens to the authorized `msg.sender`. For a Bitcoin or Solana refund `msg.sender == receiver` can no longer be true, so only a refund bot can claim it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Skyewwww/omni-chain-contracts/pull/24/commits/928d1e4f0b28429db9f0d5a2ab162fa1376dc328",
+    "note": "Sherlock's judging thread says the team fixed this in omni-chain-contracts PR 24 (commit 928d1e4, which is in the repository's master history). The patch applies that commit's claimRefund change to this PoC's reduced gateway: `address receiver;` with no default, and the transfer goes to msg.sender. The commit's other edits (moving the existence check first, caching token/amount before the delete, the event arguments) are already present in the reduction or have no counterpart in it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol",
+      "patched": "patch/src/test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol"
+    }
+  ],
+  "test": "test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_CALLER",
+    "label": "Reverts with INVALID_CALLER: the gateway keeps the 10,000 TOKEN.Z Bitcoin refund"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 86,
+    "title": "Fix: a non-bot caller no longer passes the check",
+    "text": "receiver now has no default. The refund's wallet is a 42-byte bech32 address, so it is never decoded and receiver stays address(0). The Exploit is not a bot and is not address(0), so require(bots[msg.sender] || msg.sender == receiver) fails with INVALID_CALLER. Nothing is transferred and the refund record stays for the bots to deliver."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: claim the Bitcoin-bound refund",
+      "text": "run() calls claimRefund(refundId) exactly as before. The Exploit is not a refund bot and is not the refund's owner, whose wallet is the 42-byte address bc1qxy2k…0wlh."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "The refund exists",
+      "text": "The stored amount is 10,000 TOKEN.Z, so the existence check passes as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "The wallet is not an EVM address",
+      "text": "walletAddress.length is 42, not 20, so it is not decoded. With the fix, receiver is still address(0) here instead of the caller."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 86,
+      "title": "Fix: INVALID_CALLER",
+      "text": "bots[Exploit] is false and Exploit != address(0), so the check fails. The call reverts before the record is deleted or any token moves: the gateway keeps all 10,000 TOKEN.Z."
+    }
+  ]
+}

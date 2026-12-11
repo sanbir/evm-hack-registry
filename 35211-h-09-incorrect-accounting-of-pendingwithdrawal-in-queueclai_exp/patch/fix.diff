@@ -1,0 +1,13 @@
+--- a/test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol
++++ b/test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol
+@@ -78,8 +78,8 @@
+ 
+             // @audit this should be _pendingWithdrawal[secondIdx] += pendingForQueue;
+             // FIX: _pendingWithdrawal[secondIdx] += pendingForQueue;
+-            // @> VULN: assignment overwrites prior queues' contributions (need +=)
+-            _pendingWithdrawal[secondIdx] = pendingForQueue;
++            // FIX: accumulate, so every older queue's share is kept (Gondi PR #374)
++            _pendingWithdrawal[secondIdx] += pendingForQueue;
+             unchecked {
+                 ++i;
+             }

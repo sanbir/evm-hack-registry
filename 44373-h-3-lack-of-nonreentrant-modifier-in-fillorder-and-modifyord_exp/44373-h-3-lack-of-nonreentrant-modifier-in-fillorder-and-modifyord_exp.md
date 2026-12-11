@@ -82,6 +82,54 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Add a nonReentrant guard to fill() and modify().** `OrderBook` gets a reentrancy lock (one
+`bool` appended after `orderAmount` and `stolen`), a `nonReentrant` modifier that reverts with
+`ReentrancyGuardReentrantCall()` when the lock is held, and that modifier on `fill()` and
+`modify()`. The function bodies, the storage order and the external interface are unchanged.
+This is the fix Oku shipped for `OracleLess.fillOrder()` and `modifyOrder()`
+([commit e713905](https://github.com/gfx-labs/oku-custom-order-types/commit/e713905), in
+[PR #1](https://github.com/gfx-labs/oku-custom-order-types/pull/1)).
+
+```diff
+-contract OrderBook { uint256 public orderAmount=100; uint256 public stolen; function fill(address target) external { (bool ok,)=target.call(abi.encodeWithSignature("attack()")); require(ok,"target"); orderAmount=0; } function modify() external { stolen+=orderAmount; orderAmount=0; } }
++contract OrderBook { uint256 public orderAmount=100; uint256 public stolen; bool private locked; error ReentrancyGuardReentrantCall(); modifier nonReentrant() { if (locked) revert ReentrancyGuardReentrantCall(); locked=true; _; locked=false; } function fill(address target) external nonReentrant { (bool ok,)=target.call(abi.encodeWithSignature("attack()")); require(ok,"target"); orderAmount=0; } function modify() external nonReentrant { stolen+=orderAmount; orderAmount=0; } }
+```
+
+**Why it stops the exploit.** The attack needs `modify()` to run inside `fill()`: the fill
+target's `attack()` callback calls `modify()` while the order still holds 100, and `modify()`
+credits it to `stolen`. With the fix, `fill()` holds the lock during the callback, so that
+`modify()` reverts with `ReentrancyGuardReentrantCall()`. `attack()` fails, `fill()` reverts with
+`target`, and `Exploit.run()` reverts with it: `stolen` stays 0 and the order keeps its 100.
+Calls outside a fill are unaffected.
+
+**Provenance.** The Sherlock finding ([issue #421](https://github.com/sherlock-audit/2024-11-oku-judging/issues/421))
+recommends `nonReentrant` on `fillOrder()` and `modifyOrder()`. Oku's commit e713905 adds
+OpenZeppelin's `nonReentrant` to `createOrder()`, `modifyOrder()` and `fillOrder()`; `OracleLess`
+already inherited `ReentrancyGuard`. The synthetic `OrderBook` has no guard to inherit, so the
+patch adds a minimal lock with the same error and puts it on the two functions the model has
+(it has no `createOrder()`).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord.sol](patch/src/test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord.sol);
+[test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord_patch.sol](test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the re-entrant `modify()` credits 100 to `stolen` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `target`; on the same book and callback `stolen` is 0 and `orderAmount` stays 100; a callback that catches the error sees `ReentrancyGuardReentrantCall()` |
+| `test_patched_fillAndModifyStillWork` (functionality) | PASS: an honest fill completes (order 0, nothing credited), `modify()` outside a fill credits 100, and the lock is released after each call |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OrderBook`. "Go to the fix" stops on the `book.fill(target)` call
+in `run()`, which now reverts because the callback's `modify()` is rejected.
+
 ## How to reproduce
 
 ```bash

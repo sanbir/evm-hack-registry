@@ -1,0 +1,109 @@
+--- a/test/33493-h-06-the-amount-of-xezeth-in-circulation-will-not-represent.sol
++++ b/test/33493-h-06-the-amount-of-xezeth-in-circulation-will-not-represent.sol
+@@ -27,18 +27,18 @@
+ import {IRouterClient} from "@chainlink/contracts-ccip/src/v0.8/ccip/interfaces/IRouterClient.sol";
+ import {LinkTokenInterface} from "@chainlink/contracts/src/v0.8/shared/interfaces/LinkTokenInterface.sol";
+ 
+-import "../src/selected/Errors/Errors.sol";
+-import "../src/selected/Bridge/L2/xRenzoDepositStorage.sol";
+-import "../src/selected/Bridge/L1/xRenzoBridgeStorage.sol";
+-import {IXReceiver} from "../src/selected/Bridge/Connext/core/IXReceiver.sol";
+-import {IWeth} from "../src/selected/Bridge/Connext/core/IWeth.sol";
+-import {IConnext} from "../src/selected/Bridge/Connext/core/IConnext.sol";
+-import {IRenzoOracleL2} from "../src/selected/Bridge/L2/Oracle/IRenzoOracleL2.sol";
+-import {IRestakeManager} from "../src/selected/IRestakeManager.sol";
+-import {IXERC20} from "../src/selected/Bridge/xERC20/interfaces/IXERC20.sol";
+-import {IXERC20Lockbox} from "../src/selected/Bridge/xERC20/interfaces/IXERC20Lockbox.sol";
+-import {IRateProvider} from "../src/selected/RateProvider/IRateProvider.sol";
+-import {IRoleManager} from "../src/selected/Permissions/IRoleManager.sol";
++import "../../../src/selected/Errors/Errors.sol";
++import "../../../src/selected/Bridge/L2/xRenzoDepositStorage.sol";
++import "../../../src/selected/Bridge/L1/xRenzoBridgeStorage.sol";
++import {IXReceiver} from "../../../src/selected/Bridge/Connext/core/IXReceiver.sol";
++import {IWeth} from "../../../src/selected/Bridge/Connext/core/IWeth.sol";
++import {IConnext} from "../../../src/selected/Bridge/Connext/core/IConnext.sol";
++import {IRenzoOracleL2} from "../../../src/selected/Bridge/L2/Oracle/IRenzoOracleL2.sol";
++import {IRestakeManager} from "../../../src/selected/IRestakeManager.sol";
++import {IXERC20} from "../../../src/selected/Bridge/xERC20/interfaces/IXERC20.sol";
++import {IXERC20Lockbox} from "../../../src/selected/Bridge/xERC20/interfaces/IXERC20Lockbox.sol";
++import {IRateProvider} from "../../../src/selected/RateProvider/IRateProvider.sol";
++import {IRoleManager} from "../../../src/selected/Permissions/IRoleManager.sol";
+ 
+ // ============================ REAL AUDITED SOURCE ============================
+ // contracts/Bridge/L2/xRenzoDeposit.sol (verbatim body)
+@@ -292,6 +292,8 @@
+ 
+         // Mint xezETH to the user
+         IXERC20(address(xezETH)).mint(msg.sender, xezETHAmount);
++        // Record it: the next sweep tells the L1 exactly how much xezETH it must back
++        xezETHMintedSinceSweep += xezETHAmount;
+ 
+         // Emit the event and return amount minted
+         emit Deposit(msg.sender, _amountIn, xezETHAmount);
+@@ -456,8 +458,9 @@
+         // Approve it to the connext contract
+         collateralToken.safeApprove(address(connext), balance);
+ 
+-        // Need to send some calldata so it triggers xReceive on the target
+-        bytes memory bridgeCallData = abi.encode(balance);
++        // Send the xezETH minted on this L2 for the swept batch, so the L1 backs it 1:1
++        bytes memory bridgeCallData = abi.encode(balance, xezETHMintedSinceSweep);
++        xezETHMintedSinceSweep = 0;
+ 
+         connext.xcall{ value: msg.value }(
+             bridgeDestinationDomain,
+@@ -568,6 +571,9 @@
+      * @dev Warning: users should not send ETH directly to this contract!
+      */
+     receive() external payable {}
++
++    /// @dev xezETH minted on this L2 since the last sweep (appended after all existing storage)
++    uint256 public xezETHMintedSinceSweep;
+ }
+ 
+ // ============================ REAL AUDITED SOURCE ============================
+@@ -702,7 +708,7 @@
+         address _asset,
+         address _originSender,
+         uint32 _origin,
+-        bytes memory
++        bytes memory _callData
+     ) external nonReentrant returns (bytes memory) {
+         // Only allow incoming messages from the Connext contract
+         if (msg.sender != address(connext)) {
+@@ -731,8 +737,11 @@
+         // Get the amonut of ezETH before the deposit
+         uint256 ezETHBalanceBeforeDeposit = ezETH.balanceOf(address(this));
+ 
+-        // Deposit it into Renzo RestakeManager
+-        restakeManager.depositETH{ value: ethAmount }();
++        // The amount of xezETH the L2 already minted for this batch
++        (, uint256 xezETHMintedOnL2) = abi.decode(_callData, (uint256, uint256));
++
++        // Deposit it into Renzo RestakeManager, minting exactly the ezETH that backs the L2 xezETH
++        IRestakeManagerBridgeMint(address(restakeManager)).depositETHForEzETH{ value: ethAmount }(xezETHMintedOnL2);
+ 
+         // Get the amount of ezETH that was minted
+         uint256 ezETHAmount = ezETH.balanceOf(address(this)) - ezETHBalanceBeforeDeposit;
+@@ -1411,6 +1420,12 @@
+         uint256 ezETHToMint = _calculateMintAmount(totalTVL, msg.value, ezETH.totalSupply());
+         totalTVL += msg.value;
+         ezETH.mint(msg.sender, ezETHToMint);
++    }
++    /// Bridge path: mint exactly the ezETH that backs xezETH already minted on an L2
++    /// (in Renzo this entry point must be restricted to the L1 bridge).
++    function depositETHForEzETH(uint256 _ezETHToMint) external payable {
++        totalTVL += msg.value;
++        ezETH.mint(msg.sender, _ezETHToMint);
+     }
+     // Verbatim from audited contracts/Oracle/RenzoOracle.sol:calculateMintAmount.
+     function _calculateMintAmount(
+@@ -1588,3 +1603,8 @@
+ 
+     receive() external payable {}
+ }
++
++/// RestakeManager entry point the patched bridge uses to back L2-minted xezETH 1:1.
++interface IRestakeManagerBridgeMint {
++    function depositETHForEzETH(uint256 _ezETHToMint) external payable;
++}

@@ -68,6 +68,58 @@ Traders are settled 20 tokens of PnL when the open profit is 10. The extra 10 co
 
 Scale `accPnlPerToken` by `supply / (supply + shares)` on deposits, and by `supply / (supply - shares)` on withdrawals, for both signs.
 
+## Fix
+
+**Scale accPnlPerToken on every deposit and withdrawal, whatever its sign.** The sign check in
+`scaleVariables` changes from `accPnlPerToken < 0` to `accPnlPerToken != 0`, so a positive
+accumulator is rescaled by `supply / (supply + shares)` on deposits and `supply / (supply - shares)`
+on withdrawals, exactly as a negative one already was. The formula, the storage layout and the
+interface are unchanged.
+
+```diff
+     function scaleVariables(uint256 shares, bool isDeposit) public {
+         uint256 supply = totalSupply();
+-        // @> VULN: a positive accPnlPerToken is left unchanged, so implied PnL grows with the new shares
+-        if (accPnlPerToken < 0) {
++        // FIX: scale the accumulator whatever its sign, so implied PnL (acc * supply) is unchanged
++        if (accPnlPerToken != 0) {
+             accPnlPerToken = accPnlPerToken * supply.toInt256()
+                 / (isDeposit ? (supply + shares).toInt256() : (supply - shares).toInt256());
+         }
+```
+
+**Why it stops the exploit.** The 90-token deposit still buys 100 shares (equity 100 - 10 = 90),
+but `scaleVariables` now rescales the positive accumulator: `0.1e18 * 100 / 200 = 0.05e18`. With
+200 shares the implied PnL is `0.05 * 200 = 10`, the traders' real profit. The run's check that the
+accumulator stayed at 0.1e18 reverts with `acc not scaled`, the whole run is rolled back and the
+trader is paid nothing. An honest deposit followed by `settle()` on the patched vault pays 10, not 20.
+
+**Provenance.** Pashov Audit Group's recommendation for H-04: always scale `accPnlPerToken` in
+`scaleVariables()`. Ostium acknowledged the finding and shipped no fix: in
+[0xOstium/smart-contracts-public](https://github.com/0xOstium/smart-contracts-public/blob/8390ce4/src/OstiumVault.sol)
+at v1.5.0, `scaleVariables` still rescales only when `effectiveAccPnlPerTokenUsed() < 0`. The patch
+uses `!= 0` rather than dropping the check: a zero accumulator scales to zero either way.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol](patch/src/test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol);
+[test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al_patch.sol](test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_settlement_off_by_10` (control, original code) | PASS: 100 shares minted, `accPnlPerToken` left at 0.1e18, trader paid 20e18 (fair 10e18) |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `acc not scaled`; trader paid 0, vault keeps 100e18, supply 100e18 |
+| `test_patched_depositKeepsImpliedPnl` (functionality) | PASS: 90 tokens buy 100 shares, `accPnlPerToken` 0.05e18, `settle()` pays 10e18, depositors keep 180e18 |
+| `test_patched_scaleVariablesBothSignsAndDirections` (functionality) | PASS: positive withdrawal of 50 of 100 shares takes 0.1e18 to 0.2e18; negative deposit takes -0.1e18 to -0.05e18 as before; zero stays zero |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the sign check that now lets the
+positive accumulator be scaled.
+
 ## How to reproduce
 
 ```bash

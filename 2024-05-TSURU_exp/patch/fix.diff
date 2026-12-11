@@ -1,0 +1,15 @@
+--- a/TSURUWrapper.sol
++++ b/TSURUWrapper.sol
+@@ -1850,9 +1850,9 @@
+     ) external override nonReentrant returns (bytes4) {
+         require(id == tokenID, "Token ID does not match");
+         
+-        if (msg.sender == address(erc1155Contract)) {
+-            return this.onERC1155Received.selector;
+-        }
++        // Only the ERC-1155 contract may call this hook (during a real safeTransferFrom
++        // into this wrapper), so `from` and `amount` describe tokens actually received.
++        require(msg.sender == address(erc1155Contract), "Unauthorized token");
+ 
+         _safeMint(from, amount * ERC1155_RATIO); // Adjust minting based on the ERC1155_RATIO
+         return this.onERC1155Received.selector;

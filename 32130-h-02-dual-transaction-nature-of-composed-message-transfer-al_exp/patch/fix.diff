@@ -1,0 +1,86 @@
+--- a/src/canto/contracts/asd/asdRouter.sol
++++ b/src/canto/contracts/asd/asdRouter.sol
+@@ -4,11 +4,11 @@
+ import {IOAppComposer} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/interfaces/IOAppComposer.sol";
+ import {OFTComposeMsgCodec} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oft/libs/OFTComposeMsgCodec.sol";
+ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+-import {ASDOFT} from "./asdOFT.sol";
++import {ASDOFT} from "src/canto/contracts/asd/asdOFT.sol";
+ import {IOFT, SendParam, MessagingFee} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oft/interfaces/IOFT.sol";
+ import {OptionsBuilder} from "@layerzerolabs/lz-evm-oapp-v2/contracts/oapp/libs/OptionsBuilder.sol";
+-import {ICrocSwapDex, ICrocImpact} from "../ambient/CrocInterfaces.sol";
+-import {ASDUSDC} from "./asdUSDC.sol";
++import {ICrocSwapDex, ICrocImpact} from "src/canto/contracts/ambient/CrocInterfaces.sol";
++import {ASDUSDC} from "src/canto/contracts/asd/asdUSDC.sol";
+ 
+ /**
+  * @title ASDRouter
+@@ -24,6 +24,7 @@
+     uint32 public cantoLzEID;
+     // asdUSDC contract for swapping to $NOTE
+     address public asdUSDC;
++    address public cantoLzEndpoint;
+ 
+     struct OftComposeMessage {
+         uint32 _dstLzEid;
+@@ -41,12 +42,13 @@
+ 
+     event ASDSent(bytes32 indexed _guid, address _to, address _asdAddress, uint _amount, uint32 _dstEid, bool _lzSend);
+ 
+-    constructor(address _noteAddress, uint32 _cantoLzEID, address _crocSwapAddress, address _crocImpactAddress, address _asdUSDCAddress) {
++    constructor(address _noteAddress, uint32 _cantoLzEID, address _crocSwapAddress, address _crocImpactAddress, address _asdUSDCAddress, address _cantoLzEndpoint) {
+         noteAddress = _noteAddress;
+         cantoLzEID = _cantoLzEID;
+         crocSwapAddress = _crocSwapAddress;
+         crocImpactAddress = _crocImpactAddress;
+         asdUSDC = _asdUSDCAddress;
++        cantoLzEndpoint = _cantoLzEndpoint;
+     }
+ 
+     /**
+@@ -59,6 +61,8 @@
+      * @dev Cannot revert anywhere, must send the tokens to the intended receiver if something fails (token's will be lost otherwise)
+      */
+     function lzCompose(address _from, bytes32 _guid, bytes calldata _message, address _executor, bytes calldata _extraData) external payable {
++        // only time this function will revert if the caller is incorrect (only lz endpoint can call this)
++        require(msg.sender == cantoLzEndpoint, "ASDROUTER: only lz endpoint");
+         /* log event */
+         emit LZReceived(_guid, _from, _message, _executor, _extraData, msg.value);
+ 
+--- a/test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol
++++ b/test/32130-h-02-dual-transaction-nature-of-composed-message-transfer-al.sol
+@@ -8,10 +8,10 @@
+ // cNOTE market, and the source-chain USDC OFT token.
+ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+-import {ASDRouter} from "../src/canto/contracts/asd/asdRouter.sol";
+-import {ASDUSDC} from "../src/canto/contracts/asd/asdUSDC.sol";
+-import {ASDOFT} from "../src/canto/contracts/asd/asdOFT.sol";
+-import {ICrocSwapDex, ICrocImpact} from "../src/canto/contracts/ambient/CrocInterfaces.sol";
++import {ASDRouter} from "../src/canto/contracts/asd/asdRouter.sol"; // the PATCHED router (patch/src/src/...)
++import {ASDUSDC} from "src/canto/contracts/asd/asdUSDC.sol";
++import {ASDOFT} from "src/canto/contracts/asd/asdOFT.sol";
++import {ICrocSwapDex, ICrocImpact} from "src/canto/contracts/ambient/CrocInterfaces.sol";
+ 
+ contract MockLZEndpoint {
+     function setDelegate(address) external {}
+@@ -87,8 +87,8 @@
+ }
+ 
+ contract ASDRouterView is ASDRouter {
+-    constructor(address noteAddr, uint32 eid, address cs, address ci, address usdc)
+-        ASDRouter(noteAddr, eid, cs, ci, usdc)
++    constructor(address noteAddr, uint32 eid, address cs, address ci, address usdc, address ep)
++        ASDRouter(noteAddr, eid, cs, ci, usdc, ep)
+     {}
+ }
+ 
+@@ -124,7 +124,7 @@
+             CANTO_EID,
+             address(crocSwap),
+             address(crocImpact),
+-            address(asdUSDC)
++            address(asdUSDC), address(lz) // FIX: the router trusts only the LayerZero endpoint
+         );
+ 
+         // Ambient pool liquidity for the asdUSDC -> NOTE swap.

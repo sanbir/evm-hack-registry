@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Create the launch pool inside launch() at the cached price",
+  "summary": "`launch()` no longer compares the spot price of a pool that existed before launch with the cached price. It creates the launch pool itself, initialized at the cached price, in the launch transaction, as Krystal's post-audit ILO redesign does. A swap and a single-sided mint on a pool before launch can then no longer block the launch.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/KrystalDeFi/ilo-contracts/pull/35",
+    "note": "The finding recommended reserving sale tokens to swap the price back, or a wrapper sale token. Krystal (who built the Vultisig ILO) instead redesigned launch in PR #35 (commit c52c7d2, merged 2024-07-29, after the confirmed finding): projects are keyed by an id, the sale token is passed in only at launch, and launch() creates and initializes the Uniswap V3 pool at the cached price (_initUniV3PoolIfNecessary) before adding the ILO liquidity. The commit does not cite H-03. The patch models that change in the PoC's reduced manager: launch() deploys a fresh mock pool at the cached price and stores it in an appended launchedPool mapping; the address passed in is only the project key. The real code still requires an already-initialized pool for that pair to match the price (UV3P), and adds onlyProjectAdmin; the mock has no pool factory and the Exploit deploys the manager itself, so neither is modelled."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol",
+      "patched": "patch/src/test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol"
+    }
+  ],
+  "test": "test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: launch unexpectedly succeeded",
+    "label": "launch() succeeds despite the manipulated, locked pre-launch pool, so the PoC's own harm check reverts"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 97,
+    "title": "Fix: launch() creates its own pool at the cached price",
+    "text": "Instead of reading slot0() of the pool the attacker manipulated and requiring it to equal the cached price, launch() deploys the launch pool here, initialized at the cached price (2^96, price 1). Nothing outside the launch transaction could trade in it or add liquidity to it first, so there is no price to break and no UV3P revert. The launch succeeds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same attack: manipulate the pre-launch pool's price",
+      "text": "After the same control round-trip as before, the Exploit swaps the empty pre-launch pool's price down to MIN_SQRT_RATIO + 1, for free."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Single-sided liquidity locks the manipulated price",
+      "text": "The Exploit mints single-sided liquidity across the range back to the cached price, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The swap-back still fails",
+      "text": "Swapping the price back would need the sale token, so the mitigation swap reverts with IIA. The fix does not change the pre-launch pool; it stops depending on it."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "launch() is called",
+      "text": "The Exploit calls launch() for the project, as before, expecting the UV3P revert."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 97,
+      "title": "Fix: the launch pool is created at the cached price",
+      "text": "launch() deploys a fresh pool initialized at the cached price and records it. There is no comparison with the attacker's pool any more, so the call succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The Exploit's harm check reverts",
+      "text": "launchPermanentlyBlocked is false, so require(launchPermanentlyBlocked) reverts with 'harm not demonstrated: launch unexpectedly succeeded'. The ILO is not blocked."
+    }
+  ]
+}

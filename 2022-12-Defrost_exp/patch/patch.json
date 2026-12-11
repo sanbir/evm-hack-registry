@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Lock flashLoan and the share-accounting entry points with the inherited nonReentrant guard",
+  "summary": "`flashLoan`, `deposit`, `withdraw` and `redeem` now carry the `nonReentrant` modifier that `baseSuperToken` already inherits (and already uses on the WAVAX paths). While a flash loan has the Aave position withdrawn, no share can be minted or burned, so the borrower callback can no longer buy shares against the drained `getTotalAssets()`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/PeckShieldAlert/status/1606276020276891650",
+    "note": "The incident is listed as reentrancy by PeckShield and DeFiHackLabs; no Defrost post-mortem, fix commit or patched redeploy of lendingSwitchErc20 was found (the rekt.news page returned HTTP 500 and the web-search budget for this run was exhausted). The fix is the write-up's Remediation item 1: apply the contract's own ReentrancyGuard modifier to flashLoan and the ERC20 deposit/withdraw/redeem. It uses the existing `reentrancyLock` slot, so storage layout, interface and line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xff152e21c5a511c478ed23d1b89bb9391be6de96",
+      "chainId": 43114,
+      "contractName": "lendingSwitchErc20",
+      "files": [
+        "/home/cranelv/work/solidity/SuperTokenV2/contracts/superToken/baseSuperToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Defrost_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the reentrant deposit hits the lock, nothing is minted and the vault keeps its 194,263.95 USDC"
+  },
+  "fix": {
+    "contract": "0xff152e21c5a511c478ed23d1b89bb9391be6de96",
+    "file": "/home/cranelv/work/solidity/SuperTokenV2/contracts/modules/ReentrancyGuard.sol",
+    "line": 19,
+    "occurrence": 3,
+    "title": "Fix: the reentrant deposit hits the lock",
+    "text": "`deposit` is now `nonReentrant`. `flashLoan` set `reentrancyLock` on entry and has not returned yet, so `require(!reentrancyLock)` fails inside the borrower callback. No shares are minted against the drained `getTotalAssets()`, and the revert unwinds the flash loan, the Trader Joe swap and the whole attack."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: flash-swap USDC from the Trader Joe pair",
+      "text": "`run()` reads `maxFlashLoan` (194,263.95 USDC, the vault's whole Aave position) and the 0.01% fee, and flash-swaps that amount from the USDC/WAVAX pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "joeCall calls the vault's flashLoan",
+      "text": "Inside the pair callback the attacker calls `flashLoan` for the full 194,263.95 USDC, as before."
+    },
+    {
+      "contract": "0xff152e21c5a511c478ed23d1b89bb9391be6de96",
+      "file": "/home/cranelv/work/solidity/SuperTokenV2/contracts/modules/ReentrancyGuard.sol",
+      "line": 20,
+      "title": "Fix: flashLoan takes the lock",
+      "text": "`flashLoan` now runs the inherited `nonReentrant` modifier: `reentrancyLock` is set to true and stays set until the loan is repaid."
+    },
+    {
+      "contract": "0xff152e21c5a511c478ed23d1b89bb9391be6de96",
+      "file": "/home/cranelv/work/solidity/SuperTokenV2/contracts/superToken/baseSuperToken.sol",
+      "line": 175,
+      "title": "The Aave position is still withdrawn before the callback",
+      "text": "`onWithdraw` pulls the 194,263.95 USDC out of Aave and sends it to the borrower. `getTotalAssets()` now sees only the vault's leverage loans; this part is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "The callback tries to deposit against the drained vault",
+      "text": "`onFlashLoan` approves the vault and calls `deposit(194,263.95 USDC)`, the call that minted ~1.84e12 inflated shares in the vulnerable run."
+    },
+    {
+      "contract": "0xff152e21c5a511c478ed23d1b89bb9391be6de96",
+      "file": "/home/cranelv/work/solidity/SuperTokenV2/contracts/modules/ReentrancyGuard.sol",
+      "line": 19,
+      "occurrence": 3,
+      "title": "Fix: deposit reverts on the lock",
+      "text": "`deposit` is `nonReentrant` too. The lock is still held by `flashLoan`, so `require(!reentrancyLock)` reverts. Nothing is minted, the whole transaction reverts, and the vault keeps its 216,610.92 USDC of assets."
+    }
+  ]
+}

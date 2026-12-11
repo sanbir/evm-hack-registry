@@ -82,6 +82,72 @@ The manager who could call role-gated functions before the upgrade cannot call t
 
 Add `gnsStaking` and `linkErc677` after `accessControl`, which is the layout in `StoreFixed`. The control upgrade keeps `hasRole` true and `setGnsStaking` succeeds.
 
+## Fix
+
+**Keep accessControl in its storage slot and append the new addresses after it.** The upgraded
+`StoreV2` declares `accessControl` right after `gns`, where `StoreV1` has it, and adds
+`gnsStaking` and `linkErc677` after the mapping. No variable that `StoreV1` already had changes
+its slot, and the interface (`hasRole`, `setGnsStaking`, the public getters) is unchanged.
+
+```diff
+     uint64 private _initialized;
+     bool private _initializing;
+     address public gns;
++    // FIX: accessControl keeps the storage slot StoreV1 gave it; the new addresses are appended after it.
++    mapping(address => mapping(uint8 => bool)) public accessControl;
+     address public gnsStaking;
+     address public linkErc677;
+-    // AddressStore.accessControl moves from slot 2 to slot 4 once Addresses holds three addresses.
+-    mapping(address => mapping(uint8 => bool)) public accessControl;
+ 
+     function hasRole(address account, uint8 role) external view returns (bool) {
+-        return accessControl[account][role]; // @> VULN: hasRole now hashes slot 4; the granted role is still stored at slot 2
+-        // FIX: append gnsStaking and linkErc677 after accessControl so the mapping stays at slot 2
++        return accessControl[account][role]; // FIX: hashes the StoreV1 slot, where the granted roles are still stored
++        // (gnsStaking and linkErc677 sit after the mapping, so they no longer shift it)
+     }
+```
+
+**Why it stops the exploit.** The harm is the role lookup after the upgrade: `hasRole` hashed the
+manager's key with a different mapping slot and found nothing. With the fix the mapping has the
+same slot under both implementations, so after `upgradeTo(StoreV2)` `hasRole` returns true for the
+manager and `setGnsStaking` still succeeds. The run's check that the role was lost
+(`require(!roleAfter)`) reverts with `role survived` and the whole run is rolled back. In this
+reduction `_initialized`, `_initializing` and `gns` pack into slot 0, so the mapping is slot 1
+under `StoreV1` and the patched `StoreV2` (the vulnerable `StoreV2` moved it to slot 3; the slot
+2 → 4 numbers above are the live diamond's). `gnsStaking` also stays in slot 2, so the value set
+before the upgrade survives it.
+
+**Provenance.** Pashov's recommendation is to add `gnsStaking` and `linkErc677` after the
+`accessControl` mapping; the report records no fix status for H-01. Gains Network's later
+verified diamond facets ship the same principle
+([GNSPairsStorage on Arbiscan](https://arbiscan.io/address/0xe371bc21D31380F9dC757D41eb3Ce0359988b01F#code),
+`IAddressStore` `@custom:version 8`): `AddressStore` keeps the old one-slot address group as
+`uint256 __deprecated`, so `accessControl` stays in its pre-upgrade slot, and the widened
+`Addresses` struct comes after the mapping. In the real code the addresses are a struct that
+cannot grow in place, hence the placeholder and the relocated struct. In this flat reduction `gns`
+keeps its own slot, so the patch only moves the mapping ahead of the two new addresses.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol](patch/src/test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol);
+[test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n_patch.sol](test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_upgrade_drops_role_and_bricks_gate` (control, original code) | PASS: role true before the upgrade, false after, `setGnsStaking` reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `role survived`; replaying the upgrade on the exploit's contracts keeps the role and the manager sets `gnsStaking` |
+| `test_patched_layoutKeepsMappingSlot` (functionality) | PASS: the role key `StoreV1` wrote under mapping slot 1 is the key `StoreV2` reads; `gnsStaking` (slot 2) survives the upgrade |
+| `test_patched_roleGateStillRejectsOutsiders` (functionality) | PASS: an account without `ROLES_MANAGER` still gets `LostRole` from `setGnsStaking` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed layout. "Go to the fix" stops on `hasRole`, which now returns true for
+the manager after the upgrade.
+
 ## How to reproduce
 
 ```bash

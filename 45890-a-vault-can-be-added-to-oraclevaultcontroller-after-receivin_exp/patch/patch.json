@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to add a vault that already holds assets",
+  "summary": "`addVault` now requires `ERC4626(vault).totalAssets() == 0` before it writes the 1e18 start price. A vault that already holds 200 assets against 100 shares can no longer be registered at 1:1, so no deposit is ever minted at the fake price.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-12-31-VaultCraft.md",
+    "note": "Zokyo's recommendation: check that the vault holds no assets and revert if it does. VaultCraft marked the finding Acknowledged; no fix commit is public (the OracleVaultController/V2 ABIs in Popcorn-Limited/vaultcraft keep addVault(address) unchanged and the contract source is not published). The patch adds that one check at the top of addVault; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol",
+      "patched": "patch/src/test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol"
+    }
+  ],
+  "test": "test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "vault not empty",
+    "label": "Reverts with vault not empty: no price is written, the depositor keeps its 100 assets and the vault keeps all 200"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 100,
+    "title": "Fix: addVault refuses a vault that already holds assets",
+    "text": "The vault was seeded with 200 assets and 100 shares, so its fair price is 2e18. addVault now reads totalAssets() first; it is 200e18, not 0, so the call reverts with vault not empty before the 1e18 price is written. The revert rolls back the whole run: no deposit, no redeem."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Same run: the owner adds a vault that already has deposits",
+      "text": "run() starts as before. 200 assets and 100 shares were seeded before addVault, so the fair exchange rate is 2."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 99,
+      "title": "The owner check passes (unchanged)",
+      "text": "The caller is the controller's owner, as in the vulnerable run. The fix does not touch who may add a vault."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 100,
+      "title": "Fix: the non-empty vault is refused",
+      "text": "totalAssets() returns 200e18. The 1e18 start price is only correct for an empty vault, so addVault reverts with vault not empty. No price, no watermark, no 100-share mint: the depositor keeps 100 assets and the early depositor's 100 shares still claim all 200."
+    }
+  ]
+}

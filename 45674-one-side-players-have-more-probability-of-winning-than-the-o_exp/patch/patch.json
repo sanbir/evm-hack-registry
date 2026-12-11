@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle an unchanged price as a refund, not a down win",
+  "summary": "`finalizeGame` now pays the down side only when the scaled price is strictly lower (`<`), and adds a third branch for `==` that refunds every up and down player their deposit. A tied round no longer hands the up stake to the down bettor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/xyro-io/smart-contracts/commit/f742532c305a5ab96b07101a53812deebb577db5",
+    "note": "Zokyo recommended a third case that refunds users when the price is unchanged; the finding is marked Resolved. Xyro's commit f742532 (\"UpDown: equal price case\") turns the else into `else if (< startingPrice)` and adds `else if (== startingPrice)` refunding each player through the treasury. The patch applies those two branch changes to the PoC's model with its own `treasury.refund(user, amount)`. The protocol's branch also deletes the player arrays, resets the round data and emits `UpDownCancelled`; the model's win branches reset no round state and have no cancel event, so that bookkeeping is left out. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol",
+      "patched": "patch/src/test/45674-one-side-players-have-more-probability-of-winning-than-the-o.sol"
+    }
+  ],
+  "test": "test/45674-one-side-players-have-more-probability-of-winning-than-the-o_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "up paid",
+    "label": "Reverts with up paid: the tie refunds 50 USDC to each side, so the down bettor does not take the up stake and the treasury keeps the 100 USDC pot"
+  },
+  "fix": {
+    "contract": "0xf461f94d67bcb99caba737c4bbc725d7495177e3",
+    "line": 146,
+    "title": "Fix: an unchanged price takes the refund branch",
+    "text": "The scaled close price equals startingPrice. It is not greater (no up win) and, with the fix, not lower either, so the down branch is skipped. The new third branch refunds each player their own deposit: 50 USDC to the up bettor, 50 USDC to the down bettor."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Same round: the price did not move",
+      "text": "run() starts as before. The scaled close price, 1000e18 / 1e14, equals the stored startingPrice. Each side deposited 50 USDC; the treasury holds 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "finalizeGame resolves the round",
+      "text": "The down bettor finalizes the tied round, as in the vulnerable run."
+    },
+    {
+      "contract": "0xf461f94d67bcb99caba737c4bbc725d7495177e3",
+      "line": 134,
+      "title": "Equal is still not greater (unchanged)",
+      "text": "The up-win check is the same strict greater-than. A tie fails it, as before."
+    },
+    {
+      "contract": "0xf461f94d67bcb99caba737c4bbc725d7495177e3",
+      "line": 140,
+      "title": "Fix: down wins only on a strictly lower price",
+      "text": "The old else is now else if (scaled < startingPrice). A tie fails this too, so the down side is not paid the whole pot."
+    },
+    {
+      "contract": "0xf461f94d67bcb99caba737c4bbc725d7495177e3",
+      "line": 146,
+      "title": "Fix: the tie takes the refund branch",
+      "text": "scaled == startingPrice. Every up and down player gets their own deposit back through treasury.refund."
+    },
+    {
+      "contract": "0xfbd7cf9d3790051761178c8753af0c6471496af7",
+      "line": 74,
+      "title": "The up bettor gets its 50 USDC back",
+      "text": "The first refund returns the up stake; the second returns the down bettor's 50. The down bettor ends with 50, not 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "The up bettor was paid, so the attack fails",
+      "text": "upGot is 50, not 0, and the down bettor holds 50, not 100. The run's check require(upGot == 0) reverts with up paid and the whole run is rolled back: the treasury keeps the 100 USDC pot."
+    }
+  ]
+}

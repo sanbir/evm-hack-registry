@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count a swept balance only in the report that first sees it",
+  "summary": "`finalizeReport` now remembers the swept balance it has already counted (`accountedSweptBalance`) and uses only `reportSweptBalance - accountedSweptBalance` as new. A sweep that is still unclaimed at the next report adds nothing to `rewardStakeRatioSum` and is not subtracted from `latestActiveBalanceAfterFee` again, so the 32 ETH stake is priced at 32.1 ETH, not 32.2003125 ETH.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.md",
+    "note": "Cyfrin (Casimir v2.0, July 2024) recommends that the delayed effective balance and delayed rewards be accounted for only once across reports. Casimir answered 'Fixed in eb31b43' (casimirlabs/casimir-contracts), but that repository and commit are not public (GitHub returns 404), so the shipped code could not be read. The implementation is ours: one appended state variable records the swept balance already counted, and finalizeReport treats only the increase over it as new. The write-up's Remediation/control (latestActiveRewards = rewards) stops the ratio recount but still subtracts the same sweep from latestActiveBalanceAfterFee on every report (31.9 ETH after the third report in this run), so it was not adopted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol",
+      "patched": "patch/src/test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay.sol"
+    }
+  ],
+  "test": "test/35003-accounting-for-rewardstakeratiosum-is-incorrect-when-a-delay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid",
+    "label": "Reverts with paid: the third report adds nothing, the unstake quote is the fair 32.1 ETH, and the run is rolled back with the pool's 33 ETH untouched"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 66,
+    "occurrence": 9,
+    "title": "Fix: the unclaimed sweep is not new",
+    "text": "On the third report reportSweptBalance is still 0.105 ETH and accountedSweptBalance already holds that 0.105 ETH, so newlySwept is 0. rewards is 0 + 32 ETH - 32 ETH = 0, which is not above latestActiveRewards (0): rewardStakeRatioSum stays at 1003125000000000000 and the balance tracker stays at 32 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: open a 32 ETH stake",
+      "text": "run() starts as before. latestActiveBalanceAfterFee is 32 ETH, rewardStakeRatioSum is 1e18 and nothing has been swept or counted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The first report counts the 0.1 ETH gain once",
+      "text": "Active balance 32.105 ETH, nothing swept. The 0.105 ETH reward is 0.1 ETH after the 1/21 fee, and the ratio becomes 1003125000000000000, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Report the sweep with no new beacon gain",
+      "text": "The 0.105 ETH is now in the EigenPod and active balance is back to 32 ETH. newlySwept is 0.105 ETH, rewards stays 0.105 ETH, so the ratio does not move; the tracker drops the 0.1 ETH back to 32 ETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "occurrence": 1,
+      "title": "The sweep leaves the tracker once",
+      "text": "newlySwept is 0.105 ETH, so 0.1 ETH after the fee comes off latestActiveBalanceAfterFee, back to 32 ETH. The report then sets latestActiveRewards to 0 and records accountedSweptBalance = 0.105 ETH: the unclaimed sweep is now marked as counted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "occurrence": 9,
+      "title": "Fix: the same unclaimed balance counts as nothing new",
+      "text": "The third report sees the same 0.105 ETH swept. newlySwept = 0.105 - 0.105 = 0, so rewards is 0 and the ratio sum is not bumped a second time."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "The inflated payout never appears",
+      "text": "previewUnstake(32 ETH) is the fair 32100000000000000000 wei. run() requires the inflated 32200312500000000000, so require(paid == PAID) reverts with paid and the unstake transfer is rolled back: the pool keeps its 33 ETH."
+    }
+  ]
+}

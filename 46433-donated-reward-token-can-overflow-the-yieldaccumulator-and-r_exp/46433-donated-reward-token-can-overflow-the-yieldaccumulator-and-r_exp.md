@@ -75,6 +75,58 @@ The depositor cannot withdraw the 1 ether they just sent. The transaction that t
 
 Price the first deposit as if `totalAssets` were 0 when `totalShares` is 0, which is the donation fix Balmy applied in PR 76 and which also keeps this accumulator inside uint151. A direct cap or wider accumulator field is the other half.
 
+## Fix
+
+**Ignore donated assets when pricing a deposit into an empty vault.** `convertToShares` treats
+`totalAssets` as 0 while `totalShares` is 0, so a balance that arrived before any deposit cannot
+price the first deposit down. That is the only change: the storage layout, the interface, the
+reward accounting and the uint151 check in `_encode` are as before. This is the fix Balmy shipped
+in [earn-core PR 76](https://github.com/Balmy-protocol/earn-core/pull/76).
+
+```diff
+     function convertToShares(uint256 assets) public view returns (uint256) {
+         uint256 totalAssets = asset.balanceOf(address(this));
++        if (totalShares == 0) {
++            totalAssets = 0; // FIX: an empty vault ignores donated assets, as in Balmy earn-core PR 76
++        }
+         return assets.mulDiv(totalShares + SHARES_OFFSET, totalAssets + 1);
+     }
+```
+
+**Why it stops the exploit.** The overflow needs the first deposit to get only 999 shares, so that
+1e33 times the donated reward divided by the share count exceeds uint151. With the fix, the 1 ether
+deposit made against the 1 ether donation mints 1 ether * 1000 / (0 + 1) = 1000 ether shares. The
+same reward donation (1 ether plus 100_000) then gives an accumulator of 1e30 + 1e17, far below
+uint151 max (about 2.85e45), `_encode` accepts it and `withdraw` pays the 1 ether back. The run's
+check that it got the buggy 999 shares (`require(shares == 999, "shares")`) reverts and the run is
+rolled back: the depositor keeps its 1 ether and nothing stays locked.
+
+**Provenance.** Cantina left the recommendation pending. Balmy answered that the fix for the
+related donation finding also fixes this one, implemented in PR 76, and Cantina confirmed it. PR 76
+adds `if (totalShares == 0) { totalAssets = 0; }` to `SharesMath.convertToShares`; the patch adds the
+same lines to the PoC vault's `convertToShares`, where this model prices shares. Like Balmy's code,
+the patch keeps the uint151 check; it removes the cheap path to the overflow (a donation before
+the first deposit), not the check itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol](patch/src/test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r.sol);
+[test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r_patch.sol](test/46433-donated-reward-token-can-overflow-the-yieldaccumulator-and-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_donated_reward_overflows_uint151_and_locks_deposit` (control, original code) | PASS: 999 shares, accumulator 1001001001001101101101101101101101101101101101101, withdraw reverted, 2 ether left in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `shares`; vault holds only the 1 ether donation, depositor keeps 1 ether; the same steps then mint 1000 ether shares, the accumulator is 1e30 + 1e17 and the withdrawal returns the 1 ether |
+| `test_patched_depositPricingAndWithdrawStillWork` (functionality) | PASS: no-donation first deposit mints 1000 ether shares as before; a second deposit is priced off the real balance with the original formula; a reward accrues and the first depositor withdraws 1 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the new `totalShares == 0` check in
+`convertToShares`, which prices the deposit at 1000 ether shares.
+
 ## How to reproduce
 
 ```bash

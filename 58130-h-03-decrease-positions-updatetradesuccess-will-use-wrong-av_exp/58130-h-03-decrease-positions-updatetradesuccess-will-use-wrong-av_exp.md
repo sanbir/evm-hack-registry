@@ -111,6 +111,60 @@ The trader is credited 550 DAI on the buggy path and on the control. The vault i
 
 Pass `availableCollateralInDiamond - closingFeeCollateral` into `handleTradeValueTransfer`, as the report recommends. With that input the same subtraction pulls 190 DAI, the trader still receives 550 DAI, and the diamond's remaining balance matches the 600 DAI position plus the other depositors.
 
+## Fix
+
+**Subtract the realized closing fee from the available collateral before the vault transfer.**
+`updateTradeSuccess` passes `availableCollateralInDiamond - closingFeeCollateral` to
+`handleTradeValueTransfer`. The model's `availablePassed` bookkeeping records the same corrected
+value. Nothing else changes: `handleTradeValueTransfer`, the storage layout and the interface are
+as before.
+
+```diff
+         TradingCommonUtils.handleTradeValueTransfer(
+             _existingTrade,
+             _values.collateralSentToTrader,
+-            // pre-fee availableCollateralInDiamond; the closing fee was already realized above
+-            int256(_values.availableCollateralInDiamond)
++            // FIX: the closing fee realized above has left the diamond, so subtract it
++            int256(_values.availableCollateralInDiamond - _values.closingFeeCollateral)
+         );
+-        availablePassed = _values.availableCollateralInDiamond;
++        availablePassed = _values.availableCollateralInDiamond - _values.closingFeeCollateral;
+         _finish(_values.collateralSentToTrader, _values.availableCollateralInDiamond, _values.closingFeeCollateral);
+```
+
+**Why it stops the exploit.** The 40 DAI closing fee leaves the diamond in
+`realizeTradingFeesOnOpenTrade`, so only 360 DAI of the 400 DAI slice is still there. With the fix
+the vault pull is 550 − 360 = 190 DAI instead of 150. The trader is still credited 550 DAI, the
+diamond ends with 1,600 DAI (600 remaining position + 1,000 other depositors) and the other
+depositors are debited 0. The run's check that the vault was debited only 150 DAI
+(`require(diamond.vaultDebited() == BUGGY_PULL, "vault debit")`) reverts with `vault debit`, and
+the whole run is rolled back.
+
+**Provenance.** Pashov Audit Group's H-03 recommendation, applied as written. The report names a
+fixes review commit (`6af8860` in `GainsNetwork-org/gTrade-contracts`), and a public index of the
+report's findings records H-03 as fixed. That repository is private, so the shipped code could not
+be checked; the patch uses the report's diff.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol](patch/src/test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av.sol);
+[test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av_patch.sol](test/58130-h-03-decrease-positions-updatetradesuccess-will-use-wrong-av_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_wrong_available_collateral` (control, original code) | PASS: trader credited 550 DAI, vault debited 150 DAI (fair 190), other depositors debited 40 DAI |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `vault debit`; the same decrease replayed on the patched diamond debits the vault 190 DAI, credits the trader 550 DAI, leaves 1,600 DAI in the diamond, other depositors debited 0 |
+| `test_patched_decreaseKeepsDiamondWhole` (functionality) | PASS: a loss-making close (300 DAI sent) returns 60 DAI to the vault, not 100; a zero-fee close still pulls 150 DAI; the diamond keeps 1,600 DAI in both |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed diamond. "Go to the fix" stops on the argument that now subtracts the
+closing fee.
+
 ## How to reproduce
 
 ```bash

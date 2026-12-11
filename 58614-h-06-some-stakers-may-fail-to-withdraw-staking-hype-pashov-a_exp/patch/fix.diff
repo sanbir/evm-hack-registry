@@ -1,0 +1,15 @@
+--- a/test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol
++++ b/test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol
+@@ -112,9 +112,9 @@
+         address current = currentDelegation;
+         require(current != address(0), "No delegation set");
+ 
+-        // Source: queueWithdrawal always undelegate full amount from current validator.
+-        _withdrawFromValidator(current, amount); // @> VULN: never services withdrawal from hypeBuffer first — forces validator exit even when buffer covers the amount
+-        // FIX: pull from hypeBuffer first; only undelegate the shortfall.
++        uint256 fromBuffer = amount < hypeBuffer ? amount : hypeBuffer; // FIX: service the withdrawal from hypeBuffer first
++        hypeBuffer -= fromBuffer;
++        if (amount > fromBuffer) _withdrawFromValidator(current, amount - fromBuffer); // FIX: undelegate only the shortfall
+     }
+ 
+     function _withdrawFromValidator(address validator, uint256 amount) internal {

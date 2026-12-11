@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move assets donated before the first deposit into a reserve",
+  "summary": "When the first deposit arrives and Strategy already holds assets, `deposit` now records all of them as `reserve`, and `totalAssets()` excludes the reserve. The donation no longer sets the share price, so the first deposit mints 1:1 and `totalSupply` clears `MIN_SHARES`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Strata-Money/contracts-tranches/commit/f344885d35f2acfd93b80a9c8d37df7e89ae2f08",
+    "note": "Cyfrin recommended a first deposit of at least 1 USDe to address(1) at deployment. Strata instead changed Accounting.calculateNAVSplit: when both tranches have zero NAV and Strategy reports assets, all of them go to the reserve (commit f344885); Cyfrin verified it, noting the deployer must also call reduceReserve and make the first deposit in the activation transaction. This PoC's Tranche has no separate Accounting contract, so the patch puts the same rule in Tranche: a `reserve` variable appended after the last state variable, set when the first deposit arrives and subtracted in totalAssets()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63224-mechanism-to-prevent-donation-attack-can-be-gamed-to-cause-w.sol",
+      "patched": "patch/src/test/63224-mechanism-to-prevent-donation-attack-can-be-gamed-to-cause-w.sol"
+    }
+  ],
+  "test": "test/63224-mechanism-to-prevent-donation-attack-can-be-gamed-to-cause-w_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "1 wei share",
+    "label": "Reverts with 1 wei share: the donation goes to the reserve, the 1.1e18 deposit mints 1.1e18 shares, not 1 wei"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 106,
+    "title": "Fix: the donation is moved to the reserve",
+    "text": "No shares exist yet and Strategy holds the 1e18 donation, so deposit sets reserve = 1e18. totalAssets() subtracts the reserve and returns 0, so the 1.1e18 deposit takes the empty-vault branch and mints 1.1e18 shares, 1:1, instead of 1 wei."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: donate 1e18 to Strategy",
+      "text": "run() starts as before: the attacker sends 1e18 straight to Strategy before anyone has deposited."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Deposit 1.1e18",
+      "text": "On the vulnerable Tranche this deposit was priced against the donation and minted 1 wei of shares."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 106,
+      "title": "Fix: the donation goes to the reserve",
+      "text": "totalSupply is 0, so reserve = strategy.totalAssets() = 1e18. Tranche NAV (totalAssets() minus the reserve) is 0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 112,
+      "title": "First deposit mints 1:1",
+      "text": "With no supply and no tranche NAV, shares = assets: 1.1e18 shares, well above MIN_SHARES (0.1e18)."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "No 1-wei share: the attack stops",
+      "text": "The run requires totalSupply to be 1 wei. It is 1.1e18, so require reverts with 1 wei share and the whole run is rolled back. Later deposits are priced 1:1 and withdrawals keep totalSupply above MIN_SHARES.",
+      "occurrence": 5
+    }
+  ]
+}

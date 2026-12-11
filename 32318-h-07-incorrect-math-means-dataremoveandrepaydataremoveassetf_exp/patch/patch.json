@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the withdrawal amount into a Singularity fraction before calling removeAsset",
+  "summary": "`removeAssetFromSGL` now turns the requested amount into a `totalAsset.base`-denominated fraction with `_getFractionForAmount` (the pool's idle plus lent-out shares) and passes that fraction to `removeAsset`, instead of raw YieldBox shares. Singularity scales it back to exactly the requested shares, so the withdrawal no longer overshoots the idle balance once interest has accrued.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-02-tapioca-findings/issues/159",
+    "note": "Tapioca confirmed the finding (duplicate #159) and linked its fix, tapioca-periph PR #208 commit a22fdf0efe5a63538e072f4947ed65fd72e029a2 (\"issue 159 fix - fraction for exitPositionAndRemoveCollateral\"). The Tapioca-DAO repo is no longer public; the commit was read from the public mirror github.com/tredesboi/tapioca-periph. It replaces the toShare(amount) value with _getFractionForAmount(singularity_, _removeAmount), passes that fraction to removeAsset and keeps the returned share; the private _getFractionForAmount helper (MagnetarHelper's getFractionForAmount, as the audit's mitigation suggested) is copied verbatim apart from the reduced types (uint256 Rebase fields, MockYieldBox). The now-unused yieldBox_/assetId_ parameters are kept so the interface does not change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol",
+      "patched": "patch/src/test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf.sol"
+    }
+  ],
+  "test": "test/32318-h-07-incorrect-math-means-dataremoveandrepaydataremoveassetf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: removeAssetFromSGL should revert once interest has accrued",
+    "label": "Reverts with the PoC's own harm check: the Magnetar withdrawal of 1000 now succeeds (fraction 400, 1000 shares paid), so the bricked withdrawal never happens"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 131,
+    "title": "Fix: the amount is converted into a Singularity fraction",
+    "text": "_getFractionForAmount prices the 1000 requested against the whole pool: fraction = 1000 * totalAsset.base (2000) / allShare (2000 idle + 3000 lent out) = 400. That is the unit removeAsset expects, instead of the raw 1000 YieldBox shares the vulnerable code passed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same run: the user asks Magnetar to withdraw 1000",
+      "text": "run() starts as before. The depositor holds 2000 of SGL fraction, the pool has 2000 idle shares and 3000 of accrued borrow."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 131,
+      "title": "Fix: 1000 becomes a fraction of 400",
+      "text": "fraction = 1000 * 2000 / (2000 + 3000) = 400, priced with the same idle + lent-out value Singularity uses."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 138,
+      "title": "removeAsset gets the fraction, not raw shares",
+      "text": "Magnetar calls removeAsset(user, to, 400) and keeps the share it returns."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 96,
+      "title": "Singularity scales it back to 1000 shares",
+      "text": "share = 400 * 5000 / 2000 = 1000: exactly the amount asked for, not the 2500 the raw-share call produced."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 98,
+      "title": "The idle balance covers it: no underflow",
+      "text": "totalAsset.elastic goes from 2000 to 1000, and 1000 shares go to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "The withdrawal worked, so the PoC's harm check fails",
+      "text": "ok is true. require(!ok) reverts with the PoC's harm message and the run is rolled back: the withdrawal path is no longer bricked."
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+--- a/test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol
++++ b/test/38196-malicious-user-can-steal-flux-token-by-abusing-voterpoke-imm.sol
+@@ -91,6 +91,8 @@
+     uint256 public deployDate;
+ 
+     mapping(uint256 => uint256) public unclaimedFlux; // tokenId => amount of unclaimed flux
++    uint256 internal constant DURATION = 2 weeks; // FIX: epoch length, the same as Voter.DURATION
++    mapping(uint256 => mapping(uint256 => bool)) public fluxAccrued; // FIX: tokenId => epoch start => already accrued
+ 
+     constructor(address _minter) {
+         require(_minter != address(0), "FluxToken: minter cannot be zero address");
+@@ -120,11 +122,14 @@
+     }
+ 
+     // ── VERBATIM src/FluxToken.sol L188-L192 ──
+-    /// @dev Verbatim audited source (see VERBATIM marker above).
++    /// @dev Patched: a token's claimableFlux is credited at most once per epoch.
+     function accrueFlux(uint256 _tokenId) external {
+         require(msg.sender == voter, "not voter");
++        uint256 epochStart = (block.timestamp / DURATION) * DURATION; // FIX: current epoch, computed as Voter.onlyNewEpoch does
++        if (fluxAccrued[_tokenId][epochStart]) return; // FIX: this epoch's flux was already credited, a repeat poke adds nothing
++        fluxAccrued[_tokenId][epochStart] = true;
+         uint256 amount = IVotingEscrow(veALCX).claimableFlux(_tokenId);
+-        unclaimedFlux[_tokenId] += amount; // @> no claimed/per-epoch tracking: repeated pokes accumulate claimableFlux without bound
++        unclaimedFlux[_tokenId] += amount;
+     }
+ 
+     // ── VERBATIM src/FluxToken.sol L195-L199 ──

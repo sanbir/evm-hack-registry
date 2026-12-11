@@ -1,0 +1,18 @@
+--- a/test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol
++++ b/test/45670-stoploss-and-takeprofit-can-be-set-in-the-same-direction-lea.sol
+@@ -66,13 +66,13 @@
+         if (isLong_) {
+             bool stopBelow = uint192(startingPrice) / 1e14 > stopLossPrice;
+             bool targetAbove = uint192(startingPrice) / 1e14 < takeProfitPrice;
+-            bool accepted = stopBelow || targetAbove; // @> VULN: OR accepts a long whose stop is above the start
++            bool accepted = stopBelow && targetAbove; // FIX: AND, the stop must be below the start and the target above it
+             // FIX: accepted = stopBelow && targetAbove
+             require(accepted, "Wrong tp or sl price");
+         } else {
+             bool stopAbove = uint192(startingPrice) / 1e14 < stopLossPrice;
+             bool targetBelow = uint192(startingPrice) / 1e14 > takeProfitPrice;
+-            require(stopAbove || targetBelow, "Wrong tp or sl price");
++            require(stopAbove && targetBelow, "Wrong tp or sl price"); // FIX: same AND for a short
+         }
+         created = true;
+     }

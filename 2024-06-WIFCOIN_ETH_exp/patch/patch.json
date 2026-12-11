@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay a stake's reward once, and only after its lock has ended",
+  "summary": "`claimEarned()` now skips a stake that has not matured (`endstakeAt > block.timestamp`) or was already claimed (`stakeAt >= endstakeAt`, the value the existing `stakeAt = block.timestamp` write leaves behind), and `unstake()` pays no second reward for a claimed stake. A fresh stake has nothing to claim, so the claim loop gets no WIF at all.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of WIFStaking was found (searched for the ChainAegis disclosure, the DeFiHackLabs entry and the contract address). The fix gives claimEarned() the maturity check that earnedToken() and unstake() already apply, and turns the existing stakeAt write into a claimed marker so each stake's reward is paid once. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa1ce40702e15d0417a6c74d0bab96772f36f4e99",
+      "chainId": 1,
+      "contractName": "WIFStaking",
+      "files": [
+        "contracts/WIFStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/WIFCOIN_ETH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UniswapV2Library: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "The first claimEarned() reverts (nothing matured), the loop ends with 0 WIF harvested and the cash-out swap reverts: no profit, WIFStaking keeps its 1.089B WIF"
+  },
+  "fix": {
+    "contract": "0xa1ce40702e15d0417a6c74d0bab96772f36f4e99",
+    "file": "contracts/WIFStaking.sol",
+    "line": 1009,
+    "title": "Fix: an immature or already-claimed stake earns nothing",
+    "text": "claimEarned() now skips any stake whose lock has not ended or whose reward was already paid. The attacker's plan-3 stake was created a moment ago and is locked for 180 days, so it is skipped, _earned stays 0 and the call reverts with \"There is no amount to claim\". After maturity the reward can be claimed once; the stakeAt write then marks the stake as claimed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: buy the war chest",
+      "text": "run() spends the 0.3 ETH seed on ~48.27M WIF from the WIF/WETH pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Stake into plan 3",
+      "text": "The whole WIF balance is staked into plan 3 (apr 600 = 6%, 180-day lock). stake() is unchanged, so the patched contract accepts it as a normal deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "The first claimEarned() call",
+      "text": "In the vulnerable run this call paid 2,606,343.5 WIF and could be repeated 392 times."
+    },
+    {
+      "contract": "0xa1ce40702e15d0417a6c74d0bab96772f36f4e99",
+      "file": "contracts/WIFStaking.sol",
+      "line": 1009,
+      "title": "Fix: the locked stake is skipped",
+      "text": "endstakeAt is 180 days away, so the new check skips the stake: no reward is added and stakeAt is left as is."
+    },
+    {
+      "contract": "0xa1ce40702e15d0417a6c74d0bab96772f36f4e99",
+      "file": "contracts/WIFStaking.sol",
+      "line": 1027,
+      "title": "Nothing to claim",
+      "text": "_earned is still 0, so claimEarned() reverts with \"There is no amount to claim\" before any WIF leaves the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Nothing to sell: the run reverts",
+      "text": "The try/catch broke out of the loop on its first iteration, so the attacker holds 0 WIF (its WIF is locked in the stake). swapExactTokensForETH is asked to sell 0 WIF and reverts with UniswapV2Library: INSUFFICIENT_INPUT_AMOUNT. The whole run() unwinds; WIFStaking keeps all 1,089,216,957 WIF and the attacker gains nothing."
+    }
+  ]
+}

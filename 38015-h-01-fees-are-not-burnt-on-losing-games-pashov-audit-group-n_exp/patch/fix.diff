@@ -1,0 +1,17 @@
+--- a/test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol
++++ b/test/38015-h-01-fees-are-not-burnt-on-losing-games-pashov-audit-group-n.sol
+@@ -40,11 +40,11 @@
+     function transferPlayerRewards(bool _isPlayerWinner, uint256 _totalAmount, address player) external {
+         pendingBurn = (1000e6 / 10) * 8 / 10; // S2 80 USDT, 80% of the 10% fee on a 1000 USDT bet
+         bet = 1000e6;
+-        if (_isPlayerWinner) { // @> VULN: the burner transfer is inside this branch, so a losing bet sends 0
+-            // FIX: usdt.transfer(address(burner), pendingBurn) before the winner check
++        usdt.transfer(address(burner), pendingBurn); // FIX: the burn fee is sent on every settlement, win or lose
++        if (_isPlayerWinner) {
+             winnerBranchTaken = true;
+             usdt.transfer(player, _totalAmount);
+-            usdt.transfer(address(burner), pendingBurn);
++            // FIX: the burner transfer moved out of this branch, above the winner check
+         }
+         mont.mint(player, 100 ether); // S4 MONT rewards are still paid on a loss
+     }

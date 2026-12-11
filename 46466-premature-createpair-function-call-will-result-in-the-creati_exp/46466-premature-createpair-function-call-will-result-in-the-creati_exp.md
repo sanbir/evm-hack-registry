@@ -88,6 +88,61 @@ sequenceDiagram
 
 Denial of service for legitimate NFT-wrapper trading pairs. A handful of front-runs against top collections can brick the core product surface.
 
+## Fix
+
+**Refuse to delegate a pair unless both tokens are already deployed.** `createPair` keeps its
+delegation branch, but before it writes the `delegates` flag it now requires both tokens to
+have code. Nothing else changes: no storage, interface or wrapper logic. This is the check
+Sweep n Flip's deployed factory carries in that branch
+([`UniswapV2Factory.sol#L55`](https://github.com/sweep-n-flip/snf-contracts-public/blob/main/contracts/core/UniswapV2Factory.sol#L55),
+reverting with `SweepnFlip: DELEGATION_RESTRICTED`).
+
+```diff
+-        // FIX: require isWrapper for NFT side, or merge createWrapper+createPair;
+-        //      or verify extcodehash matches WERC721 bytecode before delegating.
++        // FIX: only deployed tokens can be delegated, so a not-yet-created wrapper address cannot be poisoned.
+         if (!isWrapper[token0] && !isWrapper[token1]) {
+-            delegates[token0][token1] = true; // @> VULN: marks precomputed (unregistered) wrapper as delegated forever
++            require(tokenA.code.length != 0 && tokenB.code.length != 0, "DELEGATION_RESTRICTED");
++            delegates[token0][token1] = true;
+             delegates[token1][token0] = true;
+         }
+```
+
+**Why it stops the exploit.** The attack relies on calling `createPair` with the CREATE2 address
+of a wrapper that does not exist yet. That address has no code until `createWrapper` deploys
+it, so the front-run `createPair(usdc, precomputedWrapper)` now reverts with
+`DELEGATION_RESTRICTED` and no `delegates` flag is written in either direction. When the
+wrapper is later created, `createPair` sees a registered wrapper and makes a native Sweep n Flip
+pair. Pairs of two deployed ERC20s are still delegated as before.
+
+**Provenance.** The finding says the issue was fixed in uniswap-v2-nft PR 5 and that Cantina
+verified the fix; that repository is not public. Sweep n Flip's public mirror of the audited,
+deployed contracts has the code-length check above in `createPair`'s delegation branch, and the
+patch adds that same check to this PoC's reduced factory, with the PoC's short revert-string style.
+Cantina's alternatives were to check the address against the wrapper bytecode, or to merge
+`createWrapper` into `createPair`. The patch uses neither.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46466-premature-createpair-function-call-will-result-in-the-creati.sol](patch/src/test/46466-premature-createpair-function-call-will-result-in-the-creati.sol);
+[test/46466-premature-createpair-function-call-will-result-in-the-creati_patch.sol](test/46466-premature-createpair-function-call-will-result-in-the-creati_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: pair created before the wrapper; `delegates(usdc, wrapper)` stays `true` after `createWrapper` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DELEGATION_RESTRICTED`; no pair, no delegated flag; `createWrapper` then `createPair` afterwards gives a native pair |
+| `test_patched_wrapperThenPairIsNative` (honest NFT flow) | PASS: wrapper first, then pair: registered wrapper, pair not delegated |
+| `test_patched_erc20PairStillDelegated` (ERC20 delegation) | PASS: a pair of two deployed ERC20s is still marked delegated both ways |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops on the new `require` in
+`createPair`, where the precomputed wrapper address fails the code check.
+
 ## Sources
 
 - [AuditVault finding #46466](https://github.com/Auditware/AuditVault/blob/main/findings/46466-premature-createpair-function-call-will-result-in-the-creati.md)

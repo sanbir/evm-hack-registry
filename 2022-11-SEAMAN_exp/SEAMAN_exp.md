@@ -398,6 +398,83 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let transfers trigger at most one tax-to-GVC conversion per block.** The `_transfer` hook runs
+`swapAndLiquifyV3()` / `swapAndLiquifyV1()` only if no conversion has run in the current block,
+recorded in a new `lastSwapBlock` slot appended after the last state variable (it replaces a blank
+line, so no other line moves). Both conversion functions become `private`; they were `public`, so
+anyone could also call them directly. Nothing else changes: the existing storage layout, the
+conversion amounts and the rest of the interface stay as they were.
+
+```diff
+     address private chainGamePlayer = address(0xAf6693d70E8F75b5Dc9376d71cC1a9348f1E4f3A);
+-
++    uint256 private lastSwapBlock; // FIX: block of the last tax-to-GVC conversion (new slot, appended)
+     event ExcludeFromFees(address indexed account, bool isExcluded);
+@@
+          if( uniswapV2Pair.totalSupply() > 0 && balanceOf(address(this)) > balanceOf(address(uniswapV2Pair)).div(10000) && to == address(uniswapV2Pair)){
+             if (
+-                !swapping &&
++                !swapping && lastSwapBlock < block.number && // FIX: at most one conversion per block
+                 _tokenOwner != from &&
+                 _tokenOwner != to &&
+                !ammPairs[from] &&
+                 !(from == address(uniswapV2Router) && !ammPairs[to])&&
+                 swapAndLiquifyEnabled
+             ) {
+-                swapping = true;
++                swapping = true; lastSwapBlock = block.number; // FIX: record it
+                 swapAndLiquifyV3();
+                 swapAndLiquifyV1();
+                 swapping = false;
+@@
+-    function swapAndLiquifyV1() public {
++    function swapAndLiquifyV1() private { // FIX: only the _transfer hook may convert (was public)
+@@
+-    function swapAndLiquifyV3() public {
++    function swapAndLiquifyV3() private { // FIX: only the _transfer hook may convert (was public)
+```
+
+**Why it stops the exploit.** The profit comes from making SEAMAN buy GVC again and again while
+the attacker holds GVC: 20 one-wei transfers force-sell 160,990,310.28 SEAMAN of tax into GVC and
+push about 8,586 USDT into the USDT/GVC pool. With the fix only the first transfer converts
+(9,480,988.98 SEAMAN, about 510 USDT of GVC buying); the other 19 go through without a
+conversion. The attacker's 485,907.72 GVC then sell for 500,007.45 USDT instead of 507,781.78, and
+the same flash-loan attack ends with 7.45 USDT instead of 7,781.78. That remainder is the value of
+sandwiching one conversion with zero slippage protection, which any trader can also do around the
+conversion an honest sell triggers. Removing it would need a price check on `swapTokensFor`
+against an independent price, which SEAMAN does not have.
+
+**Provenance.** CertiK's alert (listed in the references below) and
+Coinspect's case study (https://www.coinspect.com/learn-evm-attacks/cases/seaman/) name the cause:
+transfers to the pair trigger SEAMAN-to-GVC conversions with no price check, and the profit grows
+with the number of transfers. No fix commit, fixed redeploy or project post-mortem was found, so
+the code change is ours. It is the per-block cap from Remediation item 4, plus closing the
+`public` entry points that would otherwise bypass it.
+
+**Verified with Foundry.** The patched source ([patch/src/SEAMAN.sol](patch/src/SEAMAN.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.15, optimizer 200 runs; it
+reproduces the deployed bytecode before patching) and etched over the live `SEAMAN` at the fork
+block ([patch/runtime/](patch/runtime/0x6bc9b4976ba6f8c9574326375204ee469993d038.hex)).
+[test/SEAMAN_patch.sol](test/SEAMAN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-SEAMAN_exp --match-path test/SEAMAN_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker nets 7,781.78 USDT; 160,990,310.28 SEAMAN of tax force-sold into GVC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: exactly one conversion (9,480,988.98 SEAMAN); attacker keeps 7.45 USDT |
+| `test_patched_sellsStillConvertOncePerBlock` (functionality) | PASS: an honest router sell converts tax into GVC, a second sell in the same block is paid but does not convert, the next block converts again; `swapAndLiquifyV1/V3` are no longer callable from outside |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `SEAMAN`. "Go to the fix" jumps to the second one-wei transfer, where
+the per-block check skips the conversion.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

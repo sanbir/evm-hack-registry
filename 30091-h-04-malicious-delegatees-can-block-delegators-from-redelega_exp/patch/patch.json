@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject delegation to the zero address",
+  "summary": "`_delegate()` now reverts when `delegatee == address(0)`, the check Revolution shipped in `VotesUpgradeable`. A delegatee can no longer repeat `delegate(address(0))` to subtract its own votes again and again from the checkpoint that also holds its delegators' votes, so that checkpoint never underflows and delegators keep their exit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/collectivexyz/revolution-protocol/blob/ea6cf4d3fb6330dd118790e2337aa60199f0f0d1/packages/revolution/src/base/VotesUpgradeable.sol#L209-L223",
+    "note": "The report recommended not allowing delegation to address(0); the sponsor confirmed and linked fix commit ef2a492 (https://github.com/code-423n4/2023-12-revolutionprotocol-findings/issues/49#issuecomment-1885578994). That commit is no longer reachable (the repo history was squashed into one commit), but the shipped VotesUpgradeable._delegate() carries the fix: a require(delegatee != address(0), \"Votes: cannot delegate to zero address\") after the DelegateChanged event, before _moveDelegateVotes. The patch inserts that require and its comment verbatim (without the surrounding blank lines). The convenience behaviour of delegates() is kept, as in the shipped code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega.sol",
+      "patched": "patch/src/test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega.sol"
+    }
+  ],
+  "test": "test/30091-h-04-malicious-delegatees-can-block-delegators-from-redelega_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Votes: cannot delegate to zero address",
+    "maxProfitWei": "0",
+    "label": "Reverts on the attacker's first delegate(address(0)): the shared checkpoint is never drained, so the user can still redelegate and transfer"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 91,
+    "occurrence": 2,
+    "title": "Fix: delegating to address(0) reverts",
+    "text": "The attacker's first delegate(address(0)) reaches the new require in _delegate() and reverts with \"Votes: cannot delegate to zero address\" before _moveDelegateVotes can subtract the attacker's 1 vote from its checkpoint. The checkpoint keeps 3 votes (1 own + 2 delegated by the user), and the revert rolls back the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "Same attack: the user delegates to the attacker",
+      "text": "run() starts exactly as before. The user delegates its 2 votes to the attacker, whose checkpoint now holds 1 own + 2 delegated = 3."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "title": "The new check lets a real delegatee through",
+      "text": "The user's delegatee is the attacker's address, not address(0), so the require passes and the 2 votes move to the attacker as before. Honest delegation is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The attacker calls delegate(address(0))",
+      "text": "On the original token this call resolved oldDelegate back to the attacker itself and subtracted its 1 vote from the shared checkpoint, and the second call did it again: 3 → 2 → 1."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 91,
+      "occurrence": 2,
+      "title": "Fix: delegating to address(0) reverts",
+      "text": "require(delegatee != address(0)) fails before any vote is moved. The checkpoint stays at 3, the second delegate(address(0)) is never reached, and the whole run is rolled back: the user can still redelegate and transfer its NFTs."
+    }
+  ]
+}

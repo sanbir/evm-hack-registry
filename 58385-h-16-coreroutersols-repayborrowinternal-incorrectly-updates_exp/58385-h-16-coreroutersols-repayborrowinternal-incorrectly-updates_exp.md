@@ -80,6 +80,72 @@ flowchart TD
 
 Lenders who funded the 1,000 same-chain loan lose that claim. The borrower keeps the tokens. One cross-chain repayment was enough. The control repayment leaves `sameChainDebt` at 1,000.
 
+## Fix
+
+**Update the same-chain borrow record only on a same-chain repay.** Both branches of the
+"Update same-chain borrow balances" block in `repayBorrowInternal` now require `_isSameChain`:
+the full-repay branch (`delete sameChainDebt`, `delete borrowedAsset`) and the partial-repay
+branch. A cross-chain repay reduces `crossChainDebt` and nothing else. Storage layout and the
+external interface are unchanged, and no line numbers move.
+
+```diff
+         if (!_isSameChain) {
+             crossChainDebt[borrower] = borrowedAmount - repayAmountFinal;
+         }
+-        // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            delete sameChainDebt[borrower]; // @> VULN: this delete runs even when _isSameChain is false
++        // Update same-chain borrow balances, but only when a same-chain debt was repaid
++        if (_isSameChain && repayAmountFinal == borrowedAmount) {
++            delete sameChainDebt[borrower];
+             delete borrowedAsset[borrower];
+-            // FIX: if (_isSameChain) { delete sameChainDebt[borrower]; delete borrowedAsset[borrower]; }
+-        } else {
++            // FIX: a cross-chain repay (_isSameChain false) skips both branches; sameChainDebt is untouched
++        } else if (_isSameChain) {
+             sameChainDebt[borrower] = borrowedAmount - repayAmountFinal;
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the 100 cross-chain repayment matching the
+cross-chain borrowed amount, which used to send execution into `delete sameChainDebt`. With
+`_isSameChain` false, neither branch runs now: `crossChainDebt` drops to 0, `sameChainDebt`
+stays 1,000 and `borrowedAsset` stays true. The exploit's own check `require(sameDebt == 0)`
+fails with `same-chain debt was kept` and the whole run is rolled back, so the borrower keeps
+0 tokens instead of 1,000. Run step by step against the patched router, the borrower holds
+the 1,000 but still owes it, and repaying it with `_isSameChain` true returns the pool to 2,000.
+
+**Provenance.** The fix is the mitigation from Sherlock issue
+[#782](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/782):
+update the same-chain records only when `_isSameChain` is true. The issue is labelled
+Sponsor Confirmed / Will Fix, and Sherlock links a fix commit in `tenfinance/Lend-V2`
+(`8df0853`), but that repository is not public, so the shipped code could not be checked.
+The guard is written as `_isSameChain && …` plus `else if (_isSameChain)`, which is the
+same as wrapping the block in `if (_isSameChain)` and keeps the line numbers. The diff in
+"The vulnerable code" above guards only the delete branch; that leaves the `else` branch
+writing `sameChainDebt = borrowedAmount - repayAmountFinal` on a partial cross-chain repay,
+which would still overwrite the same-chain debt, so the patch guards both branches.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol](patch/src/test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates.sol);
+[test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates_patch.sol](test/58385-h-16-coreroutersols-repayborrowinternal-incorrectly-updates_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_cross_chain_repay_erases_same_chain_debt` (control, original code) | PASS: borrower keeps 1,000, `sameChainDebt` 0, pool holds 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `same-chain debt was kept`; replayed step by step, `sameChainDebt` stays 1,000 after the 100 cross-chain repay and is repaid in full afterwards |
+| `test_patched_repaymentsUpdateTheRightRecord` (functionality) | PASS: partial cross-chain repay 100 → 70 leaves same-chain 1,000; same-chain repays 1,000 → 600 → 0 clear `borrowedAsset`; pool back to 2,000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the guarded branch that a
+cross-chain repay no longer enters.
+
 ## How to reproduce
 
 ```bash

@@ -387,6 +387,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make the vault's swap helper internal.** `_swap(tokenForSwap, aggregatorData)` in
+`BasePortfolioV2` is declared `internal` instead of `public`. `deposit()`, `redeem()` and the
+reward claim still call it exactly as before; it just stops being an external entry point. One
+keyword on one line: no storage layout change, no constructor change, and the only interface
+change is that the `_swap(address,bytes)` selector disappears.
+
+```diff
+   function _swap(
+     IERC20 tokenForSwap,
+     bytes memory aggregatorData
+-  ) public returns (uint256) {
++  ) internal returns (uint256) {
+     SafeERC20.forceApprove(
+       tokenForSwap,
+       oneInchAggregatorAddress,
+```
+
+**Why it stops the exploit.** The attack is a single direct call to `VUN._swap(ALP, unoswapTo(attacker, ALP, vaultBalance, 0, pools))`.
+On the patched implementation the proxy delegatecalls it into a contract whose dispatcher has no
+`_swap(address,bytes)` entry and no fallback (only `receive()`), so the call reverts with empty
+data before any approval to 1inch is granted or any calldata is forwarded. The vault keeps all
+8,693.19 ALP (8,693,190,985,141,166,818,414 units), there is nothing to redeem, and the attacker
+ends with 0 USDT instead of 10,610.966 USDT.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs entry
+only names the class ("public internal function"), and the protocol's public contract
+repositories (`zapPilot/contract`, `david30907d/all-weather-scaffold`) end in December 2023,
+before the incident. The patch is item 1 of the Remediation above, the visibility the leading
+underscore and all three call sites already imply. Items 2-4 (bounding the approval, validating
+`aggregatorData`) are defence in depth and are not part of this minimal patch; note that
+`deposit()` and `redeem()` still forward caller-supplied `aggregatorData` to the router through
+the internal `_swap`. One correction to the figures above: ALP has 18 decimals, so the vault's
+8.693e21 units are 8,693.19 ALP, not 8,693,190.99.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/BasePortfolioV2.sol](patch/src/contracts/BasePortfolioV2.sol)) is
+compiled with the on-chain implementation's exact compiler settings (the bytecode match is
+checked), immutables carried over, and etched over the implementation `0x1EaBb7…7EfA` behind the
+vault proxy at the fork block
+([patch/runtime/](patch/runtime/0x1eabb7b90fac3b4143c551a02b41e741f7457efa.hex)).
+[test/ALP_patch.sol](test/ALP_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-ALP_exp --match-path test/ALP_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_vaultAlpDrained` (control, original code) | PASS: vault ALP 8,693.19 → 0; attacker ends with 10,610.966044 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `_swap` call reverts with empty data; vault keeps 8,693.19 ALP; attacker 0 ALP, 0 USDT |
+| `test_patched_swapNotExternallyCallable` | PASS: a direct `_swap` call reverts even with harmless arguments |
+| `test_patched_honestRedeemSwapsThroughAggregator` (functionality) | PASS: a holder of half the shares redeems; the vault redeems 4,346.60 ALP for 5,305.483 USDT and the now-internal `_swap` routes it through the aggregator to the requested token, paid 1:1 to the user |
+
+The functionality test sets the vault state the offline fork dump does not contain (the
+sub-vault list, a share balance, a 1:1 stand-in router in the aggregator slot) and stubs
+ApolloX's reward query, whose diamond facet is not in the dump either.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault implementation. "Go to the fix" lands on the implementation's
+dispatcher, where the `_swap` call now finds no function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has unrelated

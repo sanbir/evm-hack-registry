@@ -1,0 +1,27 @@
+--- a/test/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol
++++ b/test/66165-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol
+@@ -63,7 +63,7 @@
+     }
+ 
+     function totalSupply() public view returns (uint256) {
+-        return rayMul(scaledSupply, pool.getNormalizedDebt());
++        return rayMul(scaledPrincipalSupply, pool.getNormalizedDebt()); // FIX: only borrowed principal is scaled by the index
+     }
+ 
+     function mint(address onBehalfOf, uint256 amount, uint256 poolUsageIndex) external {
+@@ -75,11 +75,14 @@
+         if (storedIndex != 0 && storedIndex < poolUsageIndex) {
+             scaledBalanceIncrease = rayMul(rawDebtBalance, poolUsageIndex) - rayMul(rawDebtBalance, storedIndex);
+         }
+-        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // @> VULN: interest already scaled by the index is added to the scaled supply, and totalSupply rayMuls it again
++        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // interest still goes to the borrower's own balance
+         scaledBalance[onBehalfOf] += amountToMint;
+         scaledSupply += amountToMint;
++        scaledPrincipalSupply += amountScaled; // FIX: track the borrowed amounts (scaled) separately from the minted interest
+         positionIndex[onBehalfOf] = poolUsageIndex;
+     }
++
++    uint256 public scaledPrincipalSupply; // FIX: new state, appended after the existing slots
+ }
+ 
+ contract DebtTokenFixed is IDebt {

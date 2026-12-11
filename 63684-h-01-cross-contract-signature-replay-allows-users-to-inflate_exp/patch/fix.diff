@@ -1,0 +1,11 @@
+--- a/test/63684-h-01-cross-contract-signature-replay-allows-users-to-inflate.sol
++++ b/test/63684-h-01-cross-contract-signature-replay-allows-users-to-inflate.sol
+@@ -130,7 +130,7 @@
+         uint256[] memory _rarityWeightIndexes,
+         bytes memory _signature
+     ) internal {
+-        bytes32 hash = keccak256(abi.encode(_sender, _tokenIds, _rarityWeightIndexes)); // @> signature hash omits address(this): an authorization signed for one NFTStaking deployment is replayable on another sharing the signer
++        bytes32 hash = keccak256(abi.encode(_sender, _tokenIds, _rarityWeightIndexes, address(this))); // FIX: bind this deployment into the signed hash, so a signature for one NFTStaking does not validate on another
+         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", hash));
+         require(_recover(digest, _signature) == signer, "invalid signature");
+ 

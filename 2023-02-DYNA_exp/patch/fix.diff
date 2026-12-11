@@ -1,0 +1,11 @@
+--- a/contracts/staking/StakingDYNA.sol
++++ b/contracts/staking/StakingDYNA.sol
+@@ -91,6 +91,8 @@
+                 : stakeDetail.firstStakeAt;
+             stakeDetail.lastProcessAt = block.timestamp;
+         } else {
++            stakeDetail.pendingReward = getInterest(msg.sender);
++            stakeDetail.lastProcessAt = block.timestamp;
+             stakeDetail.principal = stakeDetail.principal.add(_stakeAmount);
+         }
+ 

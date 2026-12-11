@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Bound the Synapse strategy's deposit by the pool's virtual price, not its spot quote",
+  "summary": "StrategySynapseUsdce._stake() took its addLiquidity() slippage bound (`minToMint`) from `swap.calculateTokenAmount()`, a quote of the same pool it deposits into, so a sandwiched pool always passed. The bound is now the fair LP amount at the pool's virtual price (`amounts[2] * 1e30 / swap.getVirtualPrice()`, 4 bps tolerance), so a deposit into a skewed pool reverts instead of minting cheap LP.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/peckshield/status/1598704809690877952",
+    "note": "No Overnight fix commit for this bug was found: the ovnstable-core-contracts history after 2022-12-02 shows no change to StrategySynapseUsdce's _stake() (only an import refactor in Jan 2023 and removal of the Avalanche strategies in Oct 2023), and the official post-mortem could not be fetched. The fix is derived: the strategy's addLiquidity() minimum comes from the pool's virtual price (a sandwich-resistant fair LP value) instead of the pool's own spot quote, keeping the existing 4 bps tolerance. One line changes; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x52ee902322dda88ab8eadb57471936394c255756",
+      "chainId": 43114,
+      "contractName": "StrategySynapseUsdce",
+      "files": [
+        "contracts/StrategySynapseUsdce.sol"
+      ]
+    }
+  ],
+  "test": "test/Overnight_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Couldn't mint min requested",
+    "label": "Reverts with Couldn't mint min requested: the strategy refuses to deposit into the skewed pool, so USDplus.buy() and the whole flash-loan cycle revert; the attacker keeps its 36,000 USDC seed and USD+ backing is unchanged"
+  },
+  "fix": {
+    "contract": "0x52ee902322dda88ab8eadb57471936394c255756",
+    "file": "contracts/StrategySynapseUsdce.sol",
+    "line": 128,
+    "title": "Fix: the deposit's minimum LP comes from the virtual price",
+    "text": "_stake() now asks for at least amounts[2] * 1e30 / getVirtualPrice() LP: the USDC.e deposit (minus 4 bps) valued at the pool's virtual price, which swaps and imbalanced adds/removes in the same transaction cannot push down. In the attacker's skewed, USDC.e-heavy pool the deposit would mint far fewer LP than that, so addLiquidity() reverts instead of handing the attacker the difference."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Same attack: buy USD+ into the skewed pool",
+      "text": "Inside the flash loans the attacker has loaded the Synapse pool with USDC.e and swapped USDC.e for nUSD, DAI.e and USDT.e, exactly as before. USDplus.buy() makes the portfolio manager stake the deposit into StrategySynapseUsdce."
+    },
+    {
+      "contract": "0x52ee902322dda88ab8eadb57471936394c255756",
+      "file": "contracts/StrategySynapseUsdce.sol",
+      "line": 128,
+      "title": "Fix: minimum LP from the virtual price",
+      "text": "The strategy's minToMint is now the fair LP amount at the pool's virtual price, not calculateTokenAmount() on the skewed pool. The USDC.e-heavy pool cannot mint that much LP for a USDC.e deposit, so addLiquidity() reverts with Couldn't mint min requested and the whole attack transaction unwinds."
+    }
+  ]
+}

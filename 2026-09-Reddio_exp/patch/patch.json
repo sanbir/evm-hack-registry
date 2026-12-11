@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the ETH class's Lido leg by the stETH shares it staked, not the vault's raw stETH balance",
+  "summary": "The vault's `LidoProvider` now keeps an `investedShares` ledger (appended to its diamond storage struct): `invest()` adds the shares `submit()` returns, `prepareWithdrawal()` subtracts the shares it sends to the withdrawal queue, and `getAssetBalance()` returns `getPooledEthByShares(investedShares)` plus pending withdrawals instead of `stETH.balanceOf(vault)`. stETH deposited under a second share class (or simply sent to the vault) no longer raises the rsvETH price, so there is nothing to redeem at an inflated rate.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/exvulsec/status/2096277307757572517",
+    "note": "ExVulSec's analysis (and the press coverage citing it) names the cause: permissionless registerErc20 lets a second share class (rsvstETH) sit on the same stETH balance the ETH class already counts. No Reddio fix commit or patched redeploy was found. registerErc20 lives in the unverified facet 0x92ecC5DE…, so it cannot be patched here; the code fix is ours and removes the double count in the verified LidoProvider, which is what prices rsvETH off the raw stETH balance (the write-up's Remediation item 2, per-class accounting)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x23310b0523843c290bbadaf0b8bbd321c3e39c62",
+      "chainId": 1,
+      "contractName": "LidoProvider",
+      "files": [
+        "contracts/liquidityProviders/LidoProvider.sol"
+      ]
+    }
+  ],
+  "test": "test/Reddio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (out of funds repaying Balancer): rsvETH redeems at the deposit price, the attacker is ~0.002 ETH short of the 1,139.62 WETH flash loan and the vault keeps its 9.25 ETH"
+  },
+  "fix": {
+    "contract": "0x23310b0523843c290bbadaf0b8bbd321c3e39c62",
+    "file": "contracts/liquidityProviders/LidoProvider.sol",
+    "line": 154,
+    "occurrence": 7,
+    "title": "Fix: the Lido leg counts only stETH the provider staked",
+    "text": "manualWithdraw(rsvETH) prices the ETH class through getAssetBalance(). On the patched code that is getPooledEthByShares(investedShares) plus pending withdrawals, not stETH.balanceOf(vault). The 9.34 stETH the attacker just deposited under rsvstETH is not in the ledger, so the ETH-class total is the same as before the deposit and rsvETH is not inflated."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same attack: flash-loan 1,139.6 WETH from Balancer",
+      "text": "receiveFlashLoan unwraps the WETH to ETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "registerErc20(stETH) still succeeds",
+      "text": "The registration facet is unchanged (it is unverified), so the attacker still creates the rsvstETH class. On its own that is harmless now: the ETH class no longer prices off the shared stETH balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Buy ~99% of rsvETH",
+      "text": "depositEth{value: 1,130.26 ETH} mints ~1,118.0 rsvETH at the same price as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "depositErc20(stETH, 9.34) lands in the vault",
+      "text": "rsvstETH is minted 1:1 and the vault's raw stETH balance grows by 9.34 stETH, as before. The difference is who counts it."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Redeem all rsvETH",
+      "text": "manualWithdraw(rsvETH, all) asks the vault for the ETH-class total to price the 1,118.0 rsvETH. In the vulnerable run this total already included the attacker's 9.34 stETH."
+    },
+    {
+      "contract": "0x23310b0523843c290bbadaf0b8bbd321c3e39c62",
+      "file": "contracts/liquidityProviders/LidoProvider.sol",
+      "line": 154,
+      "occurrence": 7,
+      "title": "Fix: the ETH class ignores stETH it did not stake",
+      "text": "The Lido leg is now getPooledEthByShares(investedShares) + pending withdrawals. The attacker's 9.34 stETH is not in investedShares, so the ETH-class total is unchanged and the redemption pays back 1,130.259297504314263298 ETH: the deposit minus 1 wei, instead of ~1,139.51 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Cannot repay the flash loan: revert",
+      "text": "After unwinding rsvstETH (9.34 stETH) and swapping 9.357 stETH on Curve for 9.3545 ETH, the contract holds ~1,139.614 ETH but must re-wrap 1,139.616. WETH.deposit runs out of funds and the whole transaction reverts; the vault keeps its 9.25 ETH."
+    }
+  ]
+}

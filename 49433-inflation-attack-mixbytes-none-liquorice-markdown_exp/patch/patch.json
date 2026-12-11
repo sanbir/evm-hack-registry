@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price every share mint, burn and redemption against a virtual offset of at least 1000 wei",
+  "summary": "`LendingPool` now always uses `(totalSupply + virtualShares) / (totalDeposits + virtualShares)` and floors `virtualShares` at 1000 wei, the virtual shares approach MixBytes recommended. One extra wei of `totalDeposits` from `borrow()` no longer sets the share price, so the 67 rounds cannot inflate one share to 147 DAI and the victim's 293 DAI mints about 290 shares instead of 1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#3-inflation-attack",
+    "note": "MixBytes recommends virtual shares (OpenZeppelin ERC4626 formula) with 1000 wei. The report marks the finding fixed in Liquorice-HQ/contracts commit 14b837f, but that repository is not public (GitHub returns 404), so the shipped code could not be read. The patch applies the recommendation to this PoC's pool: the raw-ratio branches in supply and withdraw are removed, withdrawAll uses the same offset (OpenZeppelin applies it to every conversion), and the constructor floors the offset at 1000 wei so the Exploit's virtualShares = 0 cannot switch it off. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol",
+      "patched": "patch/src/test/49433-inflation-attack-mixbytes-none-liquorice-markdown.sol"
+    }
+  ],
+  "test": "test/49433-inflation-attack-mixbytes-none-liquorice-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the attacker's withdrawAll returns 10 wei less than it put in, so profit = balance - start underflows; the victim keeps its 293 DAI"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "occurrence": 269,
+    "title": "Fix: the victim's 293 DAI mints about 290 shares, not 1",
+    "text": "supply prices shares against totalSupply + 1000 and totalDeposits + 1000. After the 67 rounds the attacker holds 146150815107427336184 shares for 147573952589676412929 wei of deposits, so a share is worth about 1.01 wei, not 147 DAI. The victim's 293 DAI mints 290174438476562500001 shares and owns its deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: supply 1 wei into the empty pool",
+      "text": "run() starts as before. The empty pool still mints 1 share for 1 wei, and borrow() then adds 1 wei of deposits with no shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The inflation round deposits 2*totalDeposits - 1",
+      "text": "The loop runs 67 times as before: supply 2*totalDeposits - 1, then withdraw the old totalDeposits."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "The first round mints against the offset",
+      "text": "supply(3) mints 3 * (1 + 1000) / (2 + 1000) = 2 shares instead of the vulnerable 1. The extra wei from borrow() is spread over 1001 virtual shares, so it barely moves the price."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same deposits, but 1.46e20 shares behind them",
+      "text": "totalDeposits is 147573952589676412929, the same number as the vulnerable run. The attacker now holds 146150815107427336184 shares, not 1, so the price per share stayed near 1 wei."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "occurrence": 269,
+      "title": "Fix: the victim's 293 DAI mints about 290 shares",
+      "text": "The victim's supply mints 290174438476562500001 shares instead of 1. Its shares cover its 293 DAI, so there is nothing for the attacker to redeem."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "withdrawAll returns the attacker's own deposits",
+      "text": "The attacker's shares redeem for 147573952589676412919 wei, 10 wei less than it put in. The victim's DAI stays behind its own shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "There is no profit: balance - start underflows",
+      "text": "The attacker ends with 299999999999999999990 wei against a 300 DAI start, so profit = balance - start reverts with Panic(0x11). The whole run is rolled back and the victim keeps its 293 DAI."
+    }
+  ]
+}

@@ -487,6 +487,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Execute a vote only after its voting period has ended.** `Voting._canExecute()` loses its
+"Voting is already decided" early return, so an open vote is never executable, however much yea
+it already has. A vote now runs its script only after the 30-day `voteTime` (2,592,000 s at the
+fork block) has ended. The removed lines are replaced by comment lines; storage layout, the
+external interface and every other line of the `Voting` implementation are unchanged.
+
+```diff
+         if (vote_.executed) {
+             return false;
+         }
+ 
+-        // Voting is already decided
+-        if (_isValuePct(vote_.yea, vote_.votingPower, vote_.supportRequiredPct)) {
+-            return true;
+-        }
++        // No early execution: a vote becomes executable only after its voting period
++        // has ended (checked below), never in the transaction that first pushes yea
++        // past the support threshold. The voting period is the lock between the
++        // decision and the execution of its script.
+ 
+         // Vote ended?
+         if (_isVoteOpen(vote_)) {
+```
+
+**Why it stops the exploit.** The attack needs the mint to run in the same transaction as the
+vote: `vote(0, true, true)` pushes yea to 8,192.000001 TOP, just over 50% of the 16,384 TOP
+snapshot, and the early return made `_canExecute()` true at once. With the fix `_canExecute()`
+reaches the `_isVoteOpen` check, the vote has 30 days left, and it returns `false`: the YES is
+recorded but the 10,000,000,000 TOP mint never runs. `drain()` then has only the 8,192 TOP the
+address already held to sell. Two swaps sell it for 654.002006332029602963 WETH, exactly what
+the same sale gives with no vote at all, and the pool keeps 290.24 WETH plus the TOP it bought
+(vulnerable run: 944.24 WETH out, 6.9e-7 WETH left). The fix does not take votes away from a
+holder of more than 50% of the snapshot: after 30 days that holder can still execute a mint. What
+it restores is the lock period between decision and execution, in which the proposal is public
+and LPs and holders can exit before it runs.
+
+**Provenance.** Blockaid's analysis of the incident, as quoted by
+[AMBCrypto](https://ambcrypto.com/governance-takeover-lets-attacker-mint-10b-top-tokens-in-1-5m-exploit/),
+names the cause: the Aragon Voting app allowed create, vote and execute in a single transaction
+with no timelock. Neither the Token of Power team nor Aragon published a fix, so the code change
+is ours. It is the change Lido made in its own Aragon Voting fork
+([lidofinance/aragon-apps](https://github.com/lidofinance/aragon-apps/blob/master/apps/voting/contracts/Voting.sol)),
+where `_canExecute` requires a closed vote and `_executesIfDecided` was deprecated "to introduce a
+proper lock period between decision and execution". Unlike Lido we keep the
+`executesIfDecided` parameter (it simply never fires while a vote is open), so the interface does
+not change. One correction to the sections above: at the fork block `supportRequiredPct` and
+`minAcceptQuorumPct` are both exactly 50% (`5e17`), not below 50%; the attacker's
+50.0000000061% clears them because `_isValuePct` is a strict `>` test.
+
+**Verified with Foundry.** The patched source ([patch/src/Voting.sol](patch/src/Voting.sol)) is
+compiled with the on-chain implementation's exact compiler settings (v0.4.24, 10,000 runs) and
+etched over the `Voting` implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xb935c3d80229d5d92f3761b17cd81dc2610e3a45.hex)).
+[test/TOPBPool_patch.sol](test/TOPBPool_patch.sol) runs the PoC's unchanged `TopBPoolDrain`
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-06-TOPBPool_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfMintDrainsPool` (control, original code) | PASS: 10,000,000,000 TOP minted; attacker +944.240475423275038145 WETH; pool WETH 944.195477215074054197 → 0.000000693488898486 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: vote 0 open and not executed, 0 TOP minted; attacker +654.002006332029602963 WETH, equal to selling the held 8,192 TOP with no vote; pool keeps 290.238469784734333668 WETH |
+| `test_patched_voteExecutesAfterVotingPeriod` (governance still works) | PASS: a passed vote cannot execute while open (`VOTING_CAN_NOT_EXECUTE`), then executes after `voteTime` and mints the voted 100 TOP |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Voting`. "Go to the fix" stops in `_canExecute()` on the
+`_isVoteOpen` check that now returns `false` for the freshly created vote.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline against a local anvil snapshot (`anvil_state.json`); the

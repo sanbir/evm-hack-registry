@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the ETH sent to equal users.amount and settle the recorded investment",
+  "summary": "`investInProjects` now requires `msg.value == users.amount`, so the recorded deposit and the credited amount cannot diverge, and `settleProjectOwnerFunds` transfers the recorded `investorInvestedAmountPerProjectInETH` instead of the calldata `users.amount`. The 40 ETH sent against a 10 ETH claim is rejected before anything is recorded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-06-30-Devve.md",
+    "note": "Zokyo's recommendation for this finding: validate that msg.value equals users.amount in investInProjects, and base the settlement transfer on investorInvestedAmountPerProjectInETH. The report marks it Resolved but links no fix commit, and Devve's Treasury source is not public, so the patch implements the recommendation. The synthetic Treasury tracks a single investor per project in lastInvestor (the PoC's own TreasuryFixed control settles the same way), so the settlement reads investorInvestedAmountPerProjectInETH[projectId][lastInvestor]. Three lines change; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol",
+      "patched": "patch/src/test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma.sol"
+    }
+  ],
+  "test": "test/37615-incorrect-handling-of-investment-amounts-zokyo-none-devve-ma_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "amount",
+    "label": "Reverts with amount: 40 ETH against a 10 ETH claim is rejected, the owner is paid nothing and no ETH is stuck in the treasury"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 30,
+    "title": "Fix: the ETH sent must equal the recorded amount",
+    "text": "investInProjects now requires msg.value == users.amount before it records anything. The investor sends 40 ETH with users.amount of 10 ETH, so the call reverts with amount. No deposit or credit is stored, settlement never runs and the 40 ETH goes back with the revert."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Same attack: the call carries 40 ETH",
+      "text": "run() starts exactly as before. msg.value is 40 ether. The whitelist amount on the next call is 10 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Invest 40 ETH against a 10 ETH claim",
+      "text": "The exploit calls investInProjects with 40 ETH and users.amount of 10 ETH, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 30,
+      "title": "Fix: the mismatch is rejected",
+      "text": "require(msg.value == users.amount) fails: 40 ETH is not 10 ETH. The call reverts with amount before investorInvestedAmountPerProjectInETH or creditedAmount is written. The revert unwinds run(), so the owner is paid nothing and the treasury holds 0."
+    }
+  ]
+}

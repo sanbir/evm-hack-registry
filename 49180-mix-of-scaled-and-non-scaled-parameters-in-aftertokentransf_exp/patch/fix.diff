@@ -1,0 +1,23 @@
+--- a/test/49180-mix-of-scaled-and-non-scaled-parameters-in-aftertokentransf.sol
++++ b/test/49180-mix-of-scaled-and-non-scaled-parameters-in-aftertokentransf.sol
+@@ -74,13 +74,13 @@
+     }
+ 
+     function _afterTokenTransfer(address from, address to, uint256 id, uint256 amount) internal {
+-        uint256 oldSupply = totalSupply(id); // not scaled
+-        uint256 oldFromBalance = balanceOf(from, id); // not scaled
+-        uint256 oldToBalance = balanceOf(to, id); // not scaled
+-        // @> VULN: amount is scaled shares and oldFromBalance is unscaled underlying
+-        oldFromBalance = oldFromBalance + amount; // mix: (not scaled) + (scaled)
+-        // @> VULN: unscaled recipient balance minus scaled shares
+-        oldToBalance = oldToBalance - amount; // mix: (not scaled) - (scaled)
++        uint256 oldSupply = scaledSupply; // FIX: shares, as super.totalSupply(id)
++        uint256 oldFromBalance = scaledBalance[from]; // FIX: shares, as super.balanceOf(from, id)
++        uint256 oldToBalance = scaledBalance[to]; // FIX: shares, as super.balanceOf(to, id)
++        // amount is shares and oldFromBalance is now shares too
++        oldFromBalance = oldFromBalance + amount; // (scaled) + (scaled)
++        // recipient share balance minus the shares it just received
++        oldToBalance = oldToBalance - amount; // (scaled) - (scaled)
+         incentives.handleAction(id, from, oldSupply, oldFromBalance);
+         reportedFrom = oldFromBalance;
+         if (from != to) {

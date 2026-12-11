@@ -1,0 +1,21 @@
+--- a/test/47356-inflation-of-pool-balances-ottersec-none-stargate-v2-pdf.sol
++++ b/test/47356-inflation-of-pool-balances-ottersec-none-stargate-v2-pdf.sol
+@@ -67,8 +67,8 @@
+     }
+ 
+     function _getPoolBalance() internal view virtual returns (uint256 balance) {
+-        // @> VULN: a direct transfer raises balanceOf without a deposit, so this pool balance is inflated.
+-        balance = IERC20(token).balanceOf(address(this));
++        // FIX: the pool balance is the internal record kept by deposit/redeem, not the token's balanceOf.
++        balance = accounted;
+     }
+ 
+     function poolBalance() external view returns (uint256 balance) {
+@@ -90,6 +90,7 @@
+         paid = lpAmount * poolBal / supply;
+         balanceOf[msg.sender] -= lpAmount;
+         totalSupply = supply - lpAmount;
++        accounted -= paid; // FIX: the payout leaves the internal pool balance
+         require(MockToken(token).transfer(receiver, paid), "pay");
+     }
+ }

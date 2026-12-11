@@ -1,0 +1,27 @@
+--- a/test/63179-ammplify-malicious-pool.sol
++++ b/test/63179-ammplify-malicious-pool.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 63179: Ammplify malicious pool address. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    address public pool; uint256 public protocolTokens = 1000; function newMaker(address candidate) external { pool = candidate; protocolTokens = 0; }
++    address public pool; uint256 public protocolTokens = 1000; UniV3FactoryModel public immutable factory = new UniV3FactoryModel(); function newMaker(address candidate) external { require(factory.isPool(candidate), "UnrecognizedPool"); pool = candidate; protocolTokens = 0; }
+ }
+ 
+ contract Exploit {
+@@ -20,4 +20,15 @@
+     }
+ }
+ 
++// FIX: reduced stand-in for the Uniswap V3 factory that the shipped fix queries. Anyone can create a
++// pool; only addresses the factory itself deployed count as pools.
++contract UniV3FactoryModel {
++    mapping(address => bool) public isPool;
+ 
++    function createPool() external returns (address pool) {
++        pool = address(new UniV3PoolModel());
++        isPool[pool] = true;
++    }
++}
++
++contract UniV3PoolModel {}

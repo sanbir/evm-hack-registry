@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a BLS key that is already mapped to a provider",
+  "summary": "`_registerAndStake` now requires `blockBuilderBLSKeyToAddress[key] == address(0)` before it stores the key. A second registrant can no longer overwrite the honest provider's key, so `recordL1Block` keeps naming the honest provider and the attacker's registration reverts with `key taken`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_private_primev.pdf",
+    "note": "Cantina finding 3.1.1 (competition of 3-8 December 2024) recommends reverting when blockBuilderBLSKeyToAddress[key] is already populated; the report records no protocol response. Primev did not add that check to _registerAndStake. Five days after the competition it removed keys from registerAndStake and added addVerifiedBLSKey, which requires a BLS signature over the provider address checked by the mev-commit chain's 0xf0 precompile (primev/mev-commit PR #523, commit 33c187a). That proof-of-possession cannot run in this cancun model and changes the interface the PoC calls, so the patch applies the recommendation. Primev later added the same occupancy check (require blockBuilderBLSKeyToAddress[key] == address(0), BLSKeyAlreadyExists) to its owner-only overrideAddBLSKey (PR #820, commit cfb5ee0)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol",
+      "patched": "patch/src/test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol"
+    }
+  ],
+  "test": "test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "key taken",
+    "label": "Reverts with key taken: the BLS key stays with the honest provider and the attacker gets none of the 10 ether bid"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 68,
+    "occurrence": 5,
+    "title": "Fix: the second registration of the same key reverts",
+    "text": "blockBuilderBLSKeyToAddress[key] already holds the honest provider's address, so the new require fails with key taken before the mapping is written. The revert unwinds the attacker's registration and the whole run(), including the bid lock, so recordL1Block never runs with an overwritten key and no bid is paid to the attacker."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 120,
+      "title": "Same attack: the honest provider stakes the BLS key",
+      "text": "run() starts as before. The honest provider registers the 48-byte key (a 32-byte word and a 16-byte tail) with the 0.1 ether minStake."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "occurrence": 1,
+      "title": "The new check passes for the first registration",
+      "text": "The key is not mapped yet, so blockBuilderBLSKeyToAddress[key] == address(0) holds and the key is stored for the honest provider."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 131,
+      "title": "Bidder locks a 10 ether bid on block 1",
+      "text": "The escrow is what the recorded winner of block 1 can open. Nothing here changed."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Attacker registers the same key",
+      "text": "A different provider address passes the honest provider's key with 0.1 ether, exactly as in the vulnerable run. providerRegistered is still per address, so this call reaches the key loop."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "occurrence": 5,
+      "title": "Fix: the key is already taken, so the call reverts",
+      "text": "The mapping already returns the honest provider. The require fails with key taken, and the revert rolls back the whole run(): no winner is recorded for the attacker and the 10 ether bid is never paid out to it."
+    }
+  ]
+}

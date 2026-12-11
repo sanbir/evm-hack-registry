@@ -1,0 +1,21 @@
+--- a/test/64141-h-02-unoptimized-subset-matches-counting-implementation-will.sol
++++ b/test/64141-h-02-unoptimized-subset-matches-counting-implementation-will.sol
+@@ -77,10 +77,14 @@
+         matches = new uint256[]((_tracker.normalTiers + 1) * 2);
+         dupMatches = new uint256[]((_tracker.normalTiers + 1) * 2);
+ 
+-        for (uint8 i = 1; i <= _tracker.bonusballMax; i++) { // @> VULN: regenerates subsets for every bonusball (1..bonusballMax)
+-            for (uint8 k = 1; k <= _tracker.normalTiers; k++) { // @> VULN: nested over all normal tiers
+-                uint256[] memory subsets = Combinations.generateSubsets(_normalBallsBitVector, k); // @> VULN: uncached generateSubsets
+-                // FIX: cache subsetsArr[k-1] outside the bonusball loop
++        // FIX: generate the subsets once per tier, before the bonusball loop (they do not depend on i)
++        uint256[][] memory subsetsArr = new uint256[][](_tracker.normalTiers);
++        for (uint8 k = 1; k <= _tracker.normalTiers; k++) {
++            subsetsArr[k - 1] = Combinations.generateSubsets(_normalBallsBitVector, k);
++        }
++        for (uint8 i = 1; i <= _tracker.bonusballMax; i++) {
++            for (uint8 k = 1; k <= _tracker.normalTiers; k++) {
++                uint256[] memory subsets = subsetsArr[k - 1]; // FIX: reuse the cached subsets
+                 for (uint256 l = 0; l < subsets.length; l++) {
+                     if (i == _bonusball) {
+                         matches[(k * 2) + 1] += _tracker.comboCounts[i][subsets[l]].count;

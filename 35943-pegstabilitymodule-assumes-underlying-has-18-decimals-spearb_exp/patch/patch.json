@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the PSM's conversion price to 10**underlyingDecimals instead of 1e18",
+  "summary": "The quote already multiplies by the conversion price `priceScale` and divides by `1e18`, but `priceScale` was hard-coded to `1e18`, the 18-decimal assumption. The patched constructor sets it to `10 ** underlying.decimals()`, the 1:1 peg value Euler documents, so 1e18 synth wei quotes as 1e6 USDC units and 0.000001 eUSD can only redeem 1 unit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/euler-xyz/euler-vault-kit/commit/f97807d8eb6d5d1f1c072c3ba6388b662fb7c9dd",
+    "note": "Euler fixed the finding in commit f97807d8 by adding a conversion price to every quote (`... * conversionPrice / PRICE_SCALE`); commit d976be34 and the current source document `_conversionPrice = 10**underlyingDecimals` as the 1:1 peg (1e6 for a 6-decimal underlying). The PoC's quote already has that form with `priceScale` in the conversion price's place, fixed at 1e18. Upstream the deployer passes the price as a constructor argument; here the Exploit deploys the PSM with no such argument, so the patched constructor sets the documented 1:1 value from `underlying.decimals()`. Spearbit's recommendation (scale the quotes by the tokens' decimals) has the same effect for a 1:1 peg. Storage layout, interface and the Exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35943-pegstabilitymodule-assumes-underlying-has-18-decimals-spearb.sol",
+      "patched": "patch/src/test/35943-pegstabilitymodule-assumes-underlying-has-18-decimals-spearb.sol"
+    }
+  ],
+  "test": "test/35943-pegstabilitymodule-assumes-underlying-has-18-decimals-spearb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quote",
+    "label": "Reverts with quote: 0.000001 eUSD quotes as 1 USDC unit, so the PSM keeps its 1,000,000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 94,
+    "title": "Fix: the quote uses the 6-decimal conversion price",
+    "text": "priceScale was set to 10 ** underlying.decimals() = 1e6 when the PSM was deployed, instead of 1e18. The same formula now gives 1,000,000e6 * 1e6 / 1e18 = 1: the 0.000001 eUSD the attacker bought is worth 1 USDC unit, not the 1,000,000 USDC reserve."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: buy 1,000,000e6 eUSD wei for 1 unit",
+      "text": "run() starts as before. The attacker pays 1 USDC unit at the fair desk for 0.000001 eUSD. The PSM holds 1,000,000 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "Quote the synth into the PSM",
+      "text": "The exploit asks quoteToUnderlyingGivenIn how much USDC 1,000,000e6 synth wei is worth."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "Fix: the quote is 1 unit",
+      "text": "priceScale is now 1e6 (10 ** USDC's 6 decimals), so 1,000,000e6 * 1e6 / 1e18 = 1. The vulnerable quote returned 1,000,000e6."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "The swap pays the fair amount",
+      "text": "swapToUnderlyingGivenIn burns the 1,000,000e6 synth wei and pays out the quote, not the reserve."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 100,
+      "title": "1 USDC unit leaves the module",
+      "text": "The transfer is 1 unit, the value of the synth that was burned. 999,999.999999 USDC stay in the PSM."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The drain never happens",
+      "text": "The run requires the quote to equal the 1,000,000 USDC reserve. It is 1, so require(quoted == RESERVE) reverts with quote and the whole run is rolled back: the PSM keeps all 1,000,000 USDC."
+    }
+  ]
+}

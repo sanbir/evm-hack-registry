@@ -378,6 +378,81 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay a stake's reward once, and only after its lock has ended.** `claimEarned()` now skips a
+stake whose lock has not ended (`endstakeAt > block.timestamp`, the check `earnedToken()` and
+`unstake()` already make) or whose reward was already claimed. The claimed marker is the value
+the existing `stakeAt = block.timestamp` write leaves behind: a fresh stake has
+`stakeAt < endstakeAt`, and a claim made at or after maturity sets `stakeAt >= endstakeAt`.
+`unstake()` reads the same marker so a claimed stake does not get its reward a second time. No
+storage, constructor or interface change.
+
+```diff
+             if (block.timestamp >= _staking.endstakeAt && remainingAmountToUnstake > 0) {
+                 uint256 amountToUnstake = _staking.amount < remainingAmountToUnstake ? _staking.amount : remainingAmountToUnstake;
+ 
+-                _earned += amountToUnstake
++                if (_staking.stakeAt < _staking.endstakeAt) _earned += amountToUnstake // FIX: no second reward for a stake claimEarned() already paid
+                         .mul(plan.apr)
+                         .div(10000);
+```
+
+```diff
+         for (uint256 i = 0; i < stakes[_stakingId][msg.sender].length; i++) {
+             Staking storage _staking = stakes[_stakingId][msg.sender][i];
++            if (_staking.endstakeAt > block.timestamp || _staking.stakeAt >= _staking.endstakeAt) continue; // FIX: only a matured stake, and only once (stakeAt >= endstakeAt marks it claimed)
+             _earned = _earned.add(
+                 _staking
+                     .amount
+```
+
+**Why it stops the exploit.** The attack needs `claimEarned(3, 10)` to pay 6% of a stake that
+was created in the same transaction, and to pay it again on every call. With the fix the
+attacker's plan-3 stake is still 180 days from maturity, so it is skipped, `_earned` stays 0 and
+the first call reverts with `There is no amount to claim`. The `try/catch` ends the loop with no
+WIF harvested, and the cash-out `swapExactTokensForETH` of 0 WIF reverts with
+`UniswapV2Library: INSUFFICIENT_INPUT_AMOUNT`, unwinding the whole run. `WIFStaking` keeps all
+1,089,216,957 WIF. Even after maturity, a stake now yields its `apr` reward once (2,606,343.45 WIF
+net for the attacker's 48,265,619.5 WIF stake), not 392 times.
+
+**Provenance.** No post-mortem, fix commit or fixed redeploy of `WIFStaking` was found (searched
+for the ChainAegis disclosure, the DeFiHackLabs entry and the contract address), so this fix is
+ours. It covers Remediation items 1 and 3 above with existing storage: the maturity gate, and a
+per-stake claimed marker instead of a new ledger. Without the marker the maturity gate alone
+would only postpone the same drain by 180 days. The `unstake()` change closes the remaining
+double payment (claim the reward, then unstake and get it again). Time-prorated rewards
+(item 2) would change the reward model and are left out.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/WIFStaking.sol](patch/src/contracts/WIFStaking.sol)) is compiled with the
+on-chain contract's exact compiler settings (v0.8.16, 1000 runs) and etched over the live
+`WIFStaking` at the fork block
+([patch/runtime/](patch/runtime/0xa1ce40702e15d0417a6c74d0bab96772f36f4e99.hex)).
+[test/WIFCOIN_ETH_patch.sol](test/WIFCOIN_ETH_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-06-WIFCOIN_ETH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_claimLoopDrainsStakingPool` (control, original code) | PASS: `WIFStaking` WIF 1,089,216,957 → 2,275,205.59; attacker gets 3.7065 ETH for 0.3 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `UniswapV2Library: INSUFFICIENT_INPUT_AMOUNT`; `WIFStaking` keeps 1,089,216,957 WIF; the 0.3 ETH stays with the caller |
+| `test_patched_lockedStakeCannotClaim` | PASS: `claimEarned()` on a fresh plan-3 stake reverts with `There is no amount to claim` |
+| `test_patched_maturedRewardClaimedOnceThenUnstake` | PASS: after 180 days a 48,265,619.5 WIF stake claims 2,606,343.45 WIF (6% minus the 10% burn) once; a second claim reverts; `unstake()` returns the principal without a second reward |
+| `test_patched_unstakeWithoutClaimPaysReward` | PASS: unstaking a matured, unclaimed stake returns principal + 6% reward minus the 25% burn |
+
+The functionality tests use plan 3 because the PoC's `anvil_state.json` only holds the storage
+the attack touched; the other plans read as empty on this fork.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `WIFStaking`. "Go to the fix" stops on the new check in
+`claimEarned()` that skips the locked stake.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

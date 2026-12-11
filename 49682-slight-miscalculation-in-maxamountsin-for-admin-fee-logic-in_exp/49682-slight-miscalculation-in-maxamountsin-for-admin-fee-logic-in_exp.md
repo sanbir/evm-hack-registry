@@ -86,6 +86,75 @@ The LP cannot exit. All 1,000 tokens remain in the vault and the user balance st
 
 Raise `maxAmountsIn` by 1 wei before the proportional `addLiquidity`, or lower `minBptAmountOut` so the vault's rounded-up amount fits under the cap. Do not let that revert abort the user's withdrawal.
 
+## Fix
+
+**Add a 1 wei buffer to the admin-fee maxAmountsIn and take it from the LP's amount out.** Inside
+the `adminFeePercent > 0` branch of `onAfterRemoveLiquidity`, before the proportional
+`addLiquidity`, each `accruedQuantAMMFees` entry gains 1 wei and the hook-adjusted amount out loses
+1 wei. The `mulDown` rounding, the storage layout and the interface are unchanged. One model repair
+goes with it: the PoC's `removeLiquidity` paid the LP with `token.transfer` from the hook, which
+holds no tokens, so even a successful callback would have underflowed. The patched copy pays the
+hook-adjusted amount from the vault with the file's existing `vault.pay`, as the Balancer V3 vault
+pays `hookAdjustedAmountsOutRaw`. This is the fix QuantAMM committed
+([QuantAMM-V1 commit c742f09](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/c742f09fea9980a93046148fa8805145cc507ba8)).
+
+```diff
+         if (localData.adminFeePercent > 0) {
+-            // @> VULN: maxAmountsIn is mulDown of the admin fee, 1 wei under the vault's proportional amountInRaw
++            // FIX: 1 wei buffer on maxAmountsIn for the vault's round-up, taken from the LP's amount out
++            for (uint256 i = 0; i < localData.accruedQuantAMMFees.length; i++) {
++                localData.accruedQuantAMMFees[i] += 1;
++                adjusted[i] -= 1;
++            }
+             vault.addLiquidity(
+                 AddLiquidityParams({
+                     pool: localData.pool,
+```
+
+```diff
+     function removeLiquidity(address user, uint256 bptIn) external returns (bool paid) {
+-        try this.onAfterRemoveLiquidity(user, bptIn) returns (bool, uint256[] memory) {
+-            token.transfer(user, bptIn);
++        try this.onAfterRemoveLiquidity(user, bptIn) returns (bool, uint256[] memory adjusted) {
++            vault.pay(user, adjusted[0]); // the vault pays out the hook-adjusted amount (the hook holds no tokens)
+             paid = true;
+             lastRemoveReverted = false;
+```
+
+**Why it stops the exploit.** The lock comes from `addLiquidity` reverting `AmountInAboveMax` because
+the cap is `mulDown(2, 0.5e18) = 1` while the vault rounds the proportional amount in up to 2. With
+the buffer the cap is 2, the vault books the 2 wei admin-fee add and mints 2 BPT, and the callback
+returns. `removeLiquidity` completes and the LP is paid 1,000 tokens minus the 1 wei buffer
+(999999999999999999999 wei); 1 wei stays in the vault. The run's own check that the removal was
+locked (`require(!removed)`) then reverts with `removed`, so the run is rolled back.
+
+**Provenance.** QuantAMM commit
+[c742f09](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/c742f09fea9980a93046148fa8805145cc507ba8)
+on the `uplift-only-corrections` branch adds exactly the auditor's first recommendation:
+`accruedQuantAMMFees[i] += 1` and `hookAdjustedAmountsOutRaw[i] -= 1` before the admin-fee
+`addLiquidity`. The same commit also changes an unrelated swap-fee split, which is not part of this
+patch. Later commits on that branch replace the admin-fee `addLiquidity` with a vault `sendTo` and
+`mulUp` rounding. The payout change in `removeLiquidity` is ours and only repairs the model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol](patch/src/test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol);
+[test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in_patch.sol](test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_admin_fee_rounds_remove_into_a_full_lock` (control, original code) | PASS: `amountInRaw` 2 vs cap 1, removal reverts, 1,000 tokens locked, LP receives 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `removed`; replaying its calls, the removal completes, the LP is paid 999999999999999999999 wei, 1 wei stays in the vault, the vault books 2 wei and 2 BPT for the admin fee |
+| `test_patched_adminFeeAddedAndLpsExit` (functionality) | PASS: the callback returns 1,000 tokens minus 1 wei and mints 2 admin BPT; two LPs exit in a row, each paid 1,000 tokens minus 1 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the line that adds the 1 wei buffer to
+the admin-fee cap.
+
 ## How to reproduce
 
 ```bash

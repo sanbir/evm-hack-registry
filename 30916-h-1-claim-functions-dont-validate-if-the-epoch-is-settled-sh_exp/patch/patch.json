@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to claim a request whose epoch has not been settled",
+  "summary": "`_claimDeposit` now reads the owner's `lastRequestId` first and reverts with `NoClaimAvailable` while it is still the current `epochId`, as Amphor shipped. An unsettled request can no longer be converted into 0 shares and wiped, so the attacker's `claimAndRequestDeposit(0, alice, \"\")` reverts and Alice's 500-asset request survives.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AmphorProtocol/asynchronous-vault/commit/981c3543d911d8fa894c275153181aa9269aad4f",
+    "note": "Sherlock lists PR #103 as the fix. That PR added `if (shares == 0) revert NoClaimAvailable(owner)` after previewClaimDeposit; Amphor replaced it the next day (commit 981c354, \"solve a bug created into the precedent fix\") with `if (lastRequestId == epochId) revert NoClaimAvailable(owner)` before it, which is the report's recommendation and what the final AsyncVault ships. The patch applies that final check to the PoC's _claimDeposit (the synthetic has no redeem side; the real commit adds the same check to _claimRedeem)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol",
+      "patched": "patch/src/test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol"
+    }
+  ],
+  "test": "test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NoClaimAvailable(address)",
+    "label": "Reverts with NoClaimAvailable(alice): Alice's 500-asset request is not wiped, nothing is trapped in the vault"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 154,
+    "title": "Fix: claiming an unsettled request reverts",
+    "text": "_claimDeposit first loads Alice's lastRequestId. It equals the current epochId: her request has not been settled, so there is nothing to claim yet. Instead of converting 500 assets into 0 shares and zeroing the request, the call reverts with NoClaimAvailable(alice), which unwinds the attacker's claimAndRequestDeposit and the whole run."
+  },
+  "story": [
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 91,
+      "title": "Same attack: the vault closes",
+      "text": "run() starts exactly as before. The owner closes the vault; deposit requests now queue in the current, unsettled epoch."
+    },
+    {
+      "contract": "exploit",
+      "line": 224,
+      "title": "Alice requests a 500-asset deposit",
+      "text": "Alice approves and calls requestDeposit(500, alice, alice, \"\"). requestDeposit is unchanged by the fix."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 115,
+      "title": "The request is recorded in the current epoch",
+      "text": "The 500 assets are pulled in and epochs[epochId].depositRequestBalance[alice] becomes 500; lastDepositRequestId[alice] is the current epochId."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Attacker calls claimAndRequestDeposit(0, alice, \"\")",
+      "text": "The attacker still tries to claim on Alice's behalf, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 176,
+      "title": "The vault starts a claim for Alice",
+      "text": "claimAndRequestDeposit calls _claimDeposit(alice, alice). The caller is still not checked; the fix makes that harmless because only settled requests can be claimed."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 154,
+      "title": "Fix: the unsettled request cannot be claimed",
+      "text": "lastRequestId == epochId, so _claimDeposit reverts with NoClaimAvailable(alice) before any share is computed or the request is zeroed. The revert rolls back the whole run: Alice keeps her 500 assets."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock the borrowed amount on the source chain before dispatching the borrow",
+  "summary": "`borrowCrossChain` now checks the amount against the free collateral and calls `store.lock(msg.sender, _amount)` before it sends the request. A second request to another destination reads only the collateral that is still free, so the same 1,000 can no longer back two borrows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/851",
+    "note": "The finding's mitigation: lock the collateral in lendStorage before sending the cross-chain borrow request, deduct pending borrows from what a new request can use, and refuse a request the free collateral cannot cover. The issue is labelled Sponsor Confirmed / Will Fix and links fix commit tenfinance/Lend-V2@2061b75, but that repository is not public (404 on GitHub and the API), so the shipped code could not be read. The patch implements the recommendation in the PoC's model, using the LendStorage.lock reservation the file already has. The PoC has no destination confirmation step, so there is no lock release; in Lend-V2 the pending lock would be replaced by the registered borrow on confirmation and released on rejection."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58389-h-20-multiple-cross-chain-borrows-using-same-collateral-sh.sol",
+      "patched": "patch/src/test/58389-h-20-multiple-cross-chain-borrows-using-same-collateral-sh.sol"
+    }
+  ],
+  "test": "test/58389-h-20-multiple-cross-chain-borrows-using-same-collateral-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "insufficient collateral",
+    "label": "Reverts with insufficient collateral: the second borrow finds the 1,000 already locked, so no unbacked debt reaches the sink"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 96,
+    "occurrence": 2,
+    "title": "Fix: the second borrow finds no free collateral",
+    "text": "The first borrow locked its 1,000 in LendStorage before it was dispatched, so the second request to the other destination reads 0 free collateral. require(_amount <= collateral) fails with insufficient collateral and the whole run is rolled back: destination C keeps its 1,000 and nothing reaches the sink."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same attack: collateral posted, both markets funded",
+      "text": "run() deploys the same contracts, posts 1,000 of collateral on the source chain and gives destinations B and C 1,000 each to lend. Then it asks the router to borrow the full 1,000 on destination B."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 92,
+      "title": "The router reads the free collateral: 1,000",
+      "text": "Nothing is reserved yet, so availableCollateral returns the full 1,000."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 97,
+      "title": "Fix: the borrow is locked before dispatch",
+      "text": "The check passes (1,000 <= 1,000) and store.lock(msg.sender, 1,000) reserves the collateral on the source chain before the request leaves."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 98,
+      "title": "Destination B lends 1,000 (unchanged)",
+      "text": "The request is dispatched as before and destination B pays out 1,000 against the 1,000 of collateral. This borrow is fully backed."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "occurrence": 5,
+      "title": "Second borrow, same collateral, destination C",
+      "text": "The attacker fires the second request for another full 1,000, the step that doubled the borrow on the vulnerable router."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 96,
+      "occurrence": 2,
+      "title": "Fix: 0 free collateral, the request reverts",
+      "text": "availableCollateral is now 1,000 - 1,000 = 0. require(_amount <= collateral) reverts with insufficient collateral and the whole run is rolled back: no 2,000 borrowed, no 1,000 of unbacked debt."
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Block removing borrowing collateral while LTV-0 collateral props up the health factor",
+  "summary": "LendingPool now rejects `withdraw`, aToken transfers and collateral disabling of a non-zero-LTV asset while the user has debt and holds collateral with LTV 0 but a non-zero liquidation threshold (Aave v3's `validateHFAndLtv` rule). sUSDE (LTV 0, threshold 80%) can no longer keep the position healthy after the WETH that opened the borrows is taken back out.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://cointelegraph.com/news/uwu-lend-second-hack-20m-reimbursement",
+    "note": "CertiK (via Cointelegraph) named the cause: the protocol still treated sUSDE as legitimate collateral after the first hack. UwU Lend published no post-mortem or code fix for the second attack. The code fix is ours: it ports Aave v3's rule for zero-LTV collateral (ValidationLogic.validateHFAndLtv, applied on withdraw, aToken transfer and collateral disabling) into LendingPool, the only part of the call path with verified, bytecode-matched source here. The configuration fix (liquidation threshold 0 for sUSDE) is a parameter change, not code."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d",
+      "chainId": 1,
+      "contractName": "LendingPool",
+      "files": [
+        "contracts/protocol/lendingpool/LendingPool.sol"
+      ]
+    }
+  ],
+  "test": "test/UwuLend_Second_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "6",
+    "label": "Reverts with VL_TRANSFER_NOT_ALLOWED (\"6\"): the WETH stays locked as collateral, the flash loan cannot be repaid, nothing is drained"
+  },
+  "fix": {
+    "contract": "0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d",
+    "file": "contracts/protocol/lendingpool/LendingPool.sol",
+    "line": 971,
+    "occurrence": 3,
+    "title": "Fix: sUSDE's LTV 0 blocks taking the WETH back",
+    "text": "withdraw(WETH) now walks the user's collateral. The position has debt, WETH has a non-zero LTV, and sUSDE is collateral with LTV 0 but an 80% liquidation threshold, so the require fails with VL_TRANSFER_NOT_ALLOWED. The health factor alone (13.38 on sUSDE at $1.04) no longer decides: collateral that cannot back a borrow cannot replace the collateral that did."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: flash-loan WETH from Morpho Blue",
+      "text": "run() flash-loans Morpho Blue's whole WETH balance (3,752.39 WETH, fee-free), exactly as in the vulnerable run. 60,000,000 uSUSDE already sit in the contract as collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Deposit WETH to open borrowing power",
+      "text": "The WETH is deposited as collateral. The patch does not touch deposits: WETH has a normal LTV, so availableBorrows opens up as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Borrow all seven reserves",
+      "text": "WETH, CRV, crvUSD, DAI, USDT, FRAX and LUSD are borrowed in full (about $3.73M). Borrowing is unchanged: the WETH collateral really does cover it."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Try to take the WETH back",
+      "text": "withdraw(WETH, type(uint256).max) is the step that turned the loan into bad debt on the original pool."
+    },
+    {
+      "contract": "0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d",
+      "file": "contracts/protocol/lendingpool/LendingPool.sol",
+      "line": 159,
+      "title": "The health-factor check still passes",
+      "text": "validateWithdraw is unchanged. sUSDE still counts at 80% of $1.04, so the post-withdraw health factor would be 13.38 and this check alone would let the WETH go."
+    },
+    {
+      "contract": "0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d",
+      "file": "contracts/protocol/lendingpool/LendingPool.sol",
+      "line": 169,
+      "title": "New check: is LTV-0 collateral backing this position?",
+      "text": "withdraw() now also calls _validateZeroLtvCollateral. The user has debt and WETH is collateral with a non-zero LTV, so it walks the user's collateral reserves."
+    },
+    {
+      "contract": "0x05bfa9157e92690b179033ca2f6dd1e86b25ea4d",
+      "file": "contracts/protocol/lendingpool/LendingPool.sol",
+      "line": 971,
+      "occurrence": 3,
+      "title": "sUSDE (LTV 0, threshold 80%) blocks the withdrawal",
+      "text": "The require fails with VL_TRANSFER_NOT_ALLOWED (\"6\"). The revert unwinds the withdraw, the seven borrows, the deposit and the Morpho flash loan: nothing leaves the pool."
+    }
+  ]
+}

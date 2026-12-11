@@ -49,6 +49,56 @@ function lock(uint256 value) public payable returns (uint256) {
 
 One native payment is counted twice. Here the gateway records 2000 of supply plus collateral against 1000 of cash, so the books are short 1000.
 
+## Fix
+
+**Require one native payment to cover both the supply and the collateral lock.** `register()`
+now checks `msg.value >= genesisCircSupply + collateral` before either `lock()` runs. `lock()`,
+the storage layout and the interface are unchanged; the one added line moves the rest of the
+file down by one.
+
+```diff
+     function register(uint256 genesisCircSupply, uint256 collateral) external payable {
++        require(msg.value >= genesisCircSupply + collateral, "Insufficient funds"); // FIX: one payment must cover both native locks
+         askedSupply = genesisCircSupply;
+         askedCollateral = collateral;
+         if (genesisCircSupply > 0) {
+```
+
+**Why it stops the exploit.** The attack calls `register(1000, 1000)` with 1000 of value and
+relies on each `lock()` comparing that same 1000 with its own amount. The new check compares the
+payment with the sum, 2000, so the call reverts with `Insufficient funds` before anything is
+booked. The revert unwinds the whole run: no supply, no stake, no over-booked marker, and the
+1000 goes back to the caller. A subnet that pays 2000 registers as before.
+
+**Provenance.** Derived. The finding recommends restricting who may call `register()`, and IPC
+upstream shipped that as an owner-approved subnet allowlist
+([consensus-shipyard/ipc PR #1344](https://github.com/consensus-shipyard/ipc/pull/1344)). That
+fix limits who can register; it does not remove the double count this PoC models: the native
+branch of `lock()` on upstream `main` still checks `msg.value >= value` per asset. It also cannot
+hold in this model, where the exploit deploys the gateway and would own any allowlist. The patch
+therefore removes the modeled root cause, the same rule as the PoC's `GatewayFixed` control. In
+the real facet only the amounts whose asset kind is native would be summed; here both are native.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi.sol](patch/src/test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi.sol);
+[test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi_patch.sol](test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_books_2000_after_paying_1000` (control, original code) | PASS: supply 1000 and stake 1000 booked against 1000 received, shortfall 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Insufficient funds`; no supply or stake booked, gateway holds 0, the 1000 is returned |
+| `test_patched_fullPaymentRegisters` (functionality) | PASS: paying 2000 books supply 1000 and stake 1000, both locks run, books equal cash |
+| `test_patched_collateralOnlyRegisters` (functionality) | PASS: collateral-only registration with 1000 books stake 1000 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed gateway. "Go to the fix" stops on the new check in `register()`,
+which reverts before either lock runs.
+
 ## How to reproduce
 
 ```bash

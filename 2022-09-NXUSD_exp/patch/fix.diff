@@ -1,0 +1,30 @@
+--- a/contracts/oracles/JLPWAVAXUSDCOracle.sol
++++ b/contracts/oracles/JLPWAVAXUSDCOracle.sol
+@@ -24,7 +24,7 @@
+         uint256 avaxPrice = uint256(AVAX.latestAnswer());
+         (uint112 wavaxReserve, uint112 usdcReserve, ) = joePair.getReserves();
+ 
+-        uint256 price = (wavaxReserve * avaxPrice + usdcReserve * usdcPrice * 1e12) / uint256(joePair.totalSupply());
++        uint256 price = 2 * _sqrt(uint256(wavaxReserve) * usdcReserve) * _sqrt(avaxPrice * usdcPrice * 1e12) / uint256(joePair.totalSupply());
+ 
+         return 1e26 / price;
+     }
+@@ -56,4 +56,18 @@
+     function symbol(bytes calldata) public pure override returns (string memory) {
+         return "WAVAX-USDC JLP/USD";
+     }
++
++    // Babylonian square root (Uniswap V2 Math.sqrt), for the fair LP price 2*sqrt(k*pAVAX*pUSDC)/totalSupply
++    function _sqrt(uint256 y) internal pure returns (uint256 z) {
++        if (y > 3) {
++            z = y;
++            uint256 x = y / 2 + 1;
++            while (x < z) {
++                z = x;
++                x = (y / x + x) / 2;
++            }
++        } else if (y != 0) {
++            z = 1;
++        }
++    }
+ }

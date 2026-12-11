@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require strictly ascending signatories before summing their weight",
+  "summary": "`submitCheckpoint` now checks that each signatory address is greater than the previous one before any weight is added, as IPC did in `validateActiveQuorumSignatures`. A validator can no longer appear twice in `signatories[]`, so its weight is counted once and one weight-6 validator cannot reach the 51 threshold alone.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/consensus-shipyard/ipc/pull/1338",
+    "note": "The Code4rena report (2025-02-recall H-01) recommends ensuring each validator address appears only once in signatories; Recall confirmed but the report links no fix. Recall's checkpointing facet is IPC's SubnetActorCheckpointingFacet, and IPC fixed exactly this in PR #1338 (merged 2025-05-14, merge commit 1230c1c5): validateActiveQuorumSignatures reverts with SignatureAddressesNotSorted / DuplicateValidatorSignaturesFound unless signatories are strictly ascending. The patch adds that loop at the top of the PoC's reduced submitCheckpoint (which stands for validateActiveQuorumSignatures), with the error names as require strings to match the synthetic file's style, and rewrites the comment on the weight line."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol",
+      "patched": "patch/src/test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol"
+    }
+  ],
+  "test": "test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "DuplicateValidatorSignaturesFound",
+    "label": "Reverts with DuplicateValidatorSignaturesFound: the 9x-repeated weight-6 validator is rejected, no checkpoint is accepted"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 42,
+    "title": "Fix: the repeated signatory is rejected",
+    "text": "signatories[1] equals signatories[0] (both 0xA11CE), so require(signatories[i] != signatories[i - 1]) fails with DuplicateValidatorSignaturesFound. This happens before any weight is read or summed, so the 6 x 9 = 54 forged weight is never computed and no checkpoint is accepted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same attack: total power 100, majority 51",
+      "text": "run() starts as before. Ten active validators hold 100 in total; the attacker's validator 0xA11CE holds only 6."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Submit checkpoint with 9x the same signatory",
+      "text": "signatories[] is 0xA11CE nine times, with no honest co-signers, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 41,
+      "title": "New check: the list must be ascending",
+      "text": "Before reading any weight, the patched submitCheckpoint walks the list. 0xA11CE >= 0xA11CE, so the order check alone passes."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 42,
+      "title": "Fix: duplicate signatory reverts",
+      "text": "signatories[1] == signatories[0], so the call reverts with DuplicateValidatorSignaturesFound. The whole run() is rolled back: lastCheckpointAccepted stays false and acceptedWeight stays 0."
+    }
+  ]
+}

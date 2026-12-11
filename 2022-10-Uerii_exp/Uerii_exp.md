@@ -325,6 +325,69 @@ vulnerability regardless of the surrounding economics.
 
 ---
 
+## Fix
+
+**Remove the public mint() from the UERII token.** The patched `Token` no longer has `mint()`, so
+after the constructor has minted the 100B UERII supply nothing can create more. That is the whole
+change: no storage layout change, and the rest of the ERC20 interface (`transfer`, `approve`,
+`transferFrom`, `decimals`, …) is untouched.
+
+```diff
+         _mint(msg.sender, 100000000000000000);
+     }
+     
+-    function mint() public returns (bool) {
+-        _mint( msg.sender, 100000000000000000 );
+-        return true;
+-    }
+-    
+     function decimals() public view virtual override returns (uint8) {
+         return 6;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the free `mint()` to get 100B UERII to sell. On the
+patched token the `mint()` call (selector `0x1249c58b`) matches no function and there is no
+fallback, so it reverts with empty data and the whole attack reverts before any swap. Total supply
+stays at 1e17 raw (100B UERII), the UERII/USDC pool keeps its 2,448.465974 USDC (the vulnerable run
+leaves it 1.224235), and the attacker ends with 0 WETH instead of 1.855150444286128408.
+
+**Provenance.** No UERII post-mortem was found; PeckShield's
+[alert](https://twitter.com/peckshield/status/1581988895142526976) names the public `mint()`. Five
+days after the attack (block 15,801,193, 22 Oct 2022) a new verified UERII token was deployed at
+[`0xc1abb8c9…`](https://etherscan.io/address/0xc1abb8c93be6811affc70675b0432926c4bfbb5d#code), the
+address CoinGecko lists for UERII. Its `mint(address to, uint256 amount)` is `onlyOwner` and only
+mints while `totalSupply` stays within `totalAmountMintable` = 100B UERII. The vulnerable `Token`
+has no owner, and its constructor already minted the full 100B, so under the redeploy's rules its
+`mint()` could never mint anything. An etched patch cannot add constructor-set owner state, so the
+equivalent minimal change is to delete `mint()`, which is also the "remove `mint()` entirely"
+option in Remediation item 1.
+
+**Verified with Foundry.** The patched source ([patch/src/Token.sol](patch/src/Token.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.7, optimizer off) and etched
+over the live token at the fork block
+([patch/runtime/](patch/runtime/0x418c24191ae947a78c99fdc0e45a1f96afb254be.hex)).
+[test/Uerii_patch.sol](test/Uerii_patch.sol) runs the PoC's attack, moved into its own contract,
+against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-Uerii_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: supply 1e17 → 2e17, pool USDC 2,448.465974 → 1.224235, attacker gets 1.855150444286128408 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts on `mint()` with empty data; supply stays 1e17, attacker holds 0 UERII and 0 WETH, pool keeps 2,448.465974 USDC and its UERII |
+| `test_patched_noOneCanMint` (no caller can mint) | PASS: `mint()` reverts even for the original deployer; supply unchanged |
+| `test_patched_tokenStillTrades` (token still works) | PASS: an honest user buys 98,977.693834 UERII for 100 USDC, `transfer` / `approve` / `transferFrom` work, 3/4 sells back for 74.925272 USDC; supply unchanged |
+| `testExploit` (the original PoC) | PASS: 1.855150444286128408 WETH on the original code |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops where the `mint()` call reaches the
+patched token and its dispatcher finds no such function.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

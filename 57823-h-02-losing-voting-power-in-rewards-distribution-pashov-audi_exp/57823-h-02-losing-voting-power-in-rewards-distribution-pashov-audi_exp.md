@@ -86,6 +86,59 @@ The perpetual locker escrowed the same **1,000** as the other locker and receive
 
 If the lock is perpetual, return the locked balance as a constant voting power. Do not run `bias - slope * time` on a point that was deliberately stored as zeros.
 
+## Fix
+
+**Score a perpetual lock at its locked amount in ve_for_at.** One line of the PoC's
+`RewardsDistributor` changes: `ve_for_at` returns `lockedAmount[tokenId]` for a perpetual lock
+instead of running `bias - slope * time` on the zero point the lock is stored with. Non-perpetual
+locks are still scored by their point. The storage layout and the interface are unchanged.
+
+```diff
+     function ve_for_at(uint256 tokenId, uint256 t) public view returns (uint256) {
+         Point memory pt = points[tokenId];
+         int256 bias = int256(pt.bias) - int256(pt.slope) * int256(t);
+-        // @> VULN: bias - slope * time is zero for a perpetual lock
++        if (perpetual[tokenId]) return lockedAmount[tokenId]; // FIX: a perpetual lock keeps its locked amount as constant power
+         if (bias < 0) return 0;
+         return uint256(bias);
+     }
+```
+
+**Why it stops the exploit.** `claim` takes both the claimant's power and the total from
+`ve_for_at`, so the fix corrects both sides of the split. With the patch the perpetual lock scores
+1000 at 7 days (and at any other time), the same as the equal decaying lock; its claim transfers
+500 PEG instead of 0. The run's check that the perpetual lock scored 0
+(`require(perpPower == 0, "perpetual power is 0")`) reverts and the whole run is rolled back: the
+decaying locker holds 0 PEG instead of 1000, and the 1000 PEG pot stays in the distributor.
+
+**Provenance.** Pashov's recommendation (H-02): handle perpetual locks in the distributor's power
+and reward calculations. The report lists a fixes review commit (`f2cfa5c`) in
+`hyperstable/contracts`, but that repository is not public, so the shipped code could not be read.
+The patch implements the recommendation the way Velodrome v2 treats permanent locks: a constant
+balance equal to the locked amount (its `VotingEscrow` stores it as `permanent` in each user point).
+In the real contracts the same rule applies to every reader the report names (`ve_for_at`,
+`_checkpoint_total_supply`, `_claim`, `_claimable`); in this PoC they all collapse into
+`ve_for_at`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol](patch/src/test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.sol);
+[test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi_patch.sol](test/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_perpetual_lock_is_paid_zero` (control, original code) | PASS: perpetual power 0, perpetual claim 0, decaying lock paid the full 1000 PEG |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `perpetual power is 0`; decaying locker holds 0 PEG, pot keeps 1000; both locks then score 1000 and the perpetual claim pays 500 PEG |
+| `test_patched_perpetualLockEarnsItsShare` (functionality) | PASS: perpetual power is 1000 at 0, 7 days and 4 years; the decaying lock still reads 1000 from its point; either holder claiming first receives 500 of the 1000 PEG pot |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed distributor. "Go to the fix" stops on the line in `ve_for_at` that now
+returns the perpetual lock's locked amount.
+
 ## Sources
 
 - [AuditVault finding 57823](https://github.com/Auditware/AuditVault/blob/main/findings/57823-h-02-losing-voting-power-in-rewards-distribution-pashov-audi.md)

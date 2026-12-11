@@ -1,0 +1,11 @@
+--- a/Governance.sol
++++ b/Governance.sol
+@@ -261,7 +261,7 @@
+ 
+     require(proposal.txHash == txHash, "Governance::execute: Invalid proposal");
+     require(state(_proposalId) == ProposalState.ReadyForExecution, "Governance::execute: Cannot be executed");
+-
++    require(_target != address(votingToken), "Governance::execute: cannot call the voting token");
+     (bool success, bytes memory returnData) = _target.call.value(_value)(_data);
+     require(success, "Governance::execute: Transaction execution reverted.");
+     proposal.executed = true;

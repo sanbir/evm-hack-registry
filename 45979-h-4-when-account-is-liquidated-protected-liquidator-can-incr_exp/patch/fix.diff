@@ -1,0 +1,11 @@
+--- a/test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol
++++ b/test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol
+@@ -117,7 +117,7 @@
+         });
+         if (!_validateProtection(context)) return false;
+         if (L.maintained) return false;
+-        // @> VULN: pending.negative == latest magnitude passed the check, so the liquidation stores a larger long
++        if (newLong > L.latestMagnitude - L.pendingNegative) revert("MarketInvalidProtectionError"); // FIX: the order is increasing position
+         L.latestMagnitude = newLong;
+         L.pendingNegative = 0;
+         L.entryPrice = price;

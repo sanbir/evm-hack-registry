@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let the guardian's proof pay back the validity bond of the prover it confirms",
+  "summary": "When a guardian (top-tier) proof re-proves a parent that already has a prover on record, `proveBlock()` now transfers that prover's `validityBond` back to them before overwriting the record. Bob's bond is returned when the guardian confirms his transition, so nothing is left frozen in TaikoL1.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-03-taiko-findings/issues/266",
+    "note": "Code4rena 2024-03-taiko H-02 (monrel) recommends letting the guardian pay back validity and contest bonds the way it already pays back liveness bonds. Taiko acknowledged the issue and answered that the behaviour is by design and that the Taiko Foundation may compensate affected provers off-protocol; no in-protocol fix is linked from the issue. In the real recommendation the guardian names the bonds to refund in _proof.data. This reduction keeps one transition per parent and its proveBlock() takes no proof data, so the guardian re-prove is itself the confirmation of the transition on record: the patch refunds the recorded prover's bond on a guardian proof. The recommendation's second part (do not pay the overridden bond as a reward to the guardian in _overrideWithHigherProof) has no counterpart here, because the reduction pays no override rewards. Layout and external interface are unchanged; one internal constant is added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol",
+      "patched": "patch/src/test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol"
+    }
+  ],
+  "test": "test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm: bob permanently lost his validity bond",
+    "label": "Reverts with harm: bob permanently lost his validity bond: the guardian's proof refunded Bob's 1000 TKO, so the run's check for the frozen bond fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 89,
+    "title": "Fix: the guardian's proof refunds Bob's bond",
+    "text": "The guardian re-proves parent P1 at the top tier while Bob is on record, so proveBlock() first transfers the recorded validityBond, Bob's 1000 TKO, back to Bob. Only then is the record overwritten with the guardian as prover and a zero bond."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same run: Bob proves the correct transition T1",
+      "text": "run() starts as before. Bob proves the transition for parent P1 at the SGX tier and posts his 1000 TKO validity bond."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 82,
+      "title": "Bob's bond moves into TaikoL1",
+      "text": "proveBlock() pulls Bob's 1000 TKO into the contract, unchanged from the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 91,
+      "title": "The record now holds Bob and his 1000 TKO",
+      "text": "No prover is on record yet and this is not a guardian proof, so there is nothing to refund. The record is set to (validityBond = 1000 TKO, prover = Bob)."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The guardian re-proves the same parent",
+      "text": "The guardian confirms the transition for P1 at tier 1000, posting no bond. This is the call that erased Bob's claim in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 89,
+      "title": "Fix: Bob's 1000 TKO goes back to Bob",
+      "text": "A guardian proof with a prover already on record: proveBlock() transfers the recorded validityBond, 1000 TKO, to Bob before writing the guardian into the record."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The block is verified",
+      "text": "verifyBlock() pays the guardian the record's zero validity bond plus the 1 TKO liveness bond. TaikoL1 now holds nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 176,
+      "title": "The frozen-bond check fails",
+      "text": "run() requires Bob's balance to be 0. Bob holds his 1000 TKO again, so the require reverts with harm: bob permanently lost his validity bond and the run is rolled back."
+    }
+  ]
+}

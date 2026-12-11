@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the issue weightings at 100% of the deposited issue token",
+  "summary": "`_issueWithSingleToken2` now calls `_validateWeightings`, which requires the caller's `_weightings` to sum to at most `1e18` (100%). The module can then spend at most the issue token the caller actually deposited, so a 1-wei issue can no longer make the CKToken trade or return its own component inventory.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/DefimonAlerts/status/2071497001443770684",
+    "note": "No Cook Finance post-mortem, fix commit or patched IssuanceModuleV2 redeploy could be found (the linked alert could not be fetched; it is the analysis the registry write-up cites). The fix enforces what the function's own NatSpec says the parameter is ('percentage in 18 decimals'): the weightings may not add up to more than 100%. It is item 1 of the write-up's Recommendation. One internal pure helper and one call are added; no storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7db3cbaf736c049933a3af28dbed4a4442aa89d0",
+      "chainId": 56,
+      "contractName": "IssuanceModuleV2",
+      "files": ["IssuanceModuleV2.sol"]
+    }
+  ],
+  "test": "test/CookFinanceIssuance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "weightings exceed 100%",
+    "label": "Reverts with \"weightings exceed 100%\": the 1-wei issue is refused and the CKToken keeps its CAKE and vBNB"
+  },
+  "fix": {
+    "contract": "0x7db3cbaf736c049933a3af28dbed4a4442aa89d0",
+    "file": "IssuanceModuleV2.sol",
+    "line": 3400,
+    "title": "Fix: the weightings may not add up to more than 100%",
+    "text": "Before any trade, _validateWeightings sums the caller's weightings and requires the total to be at most 1e18. The attacker's weightings (1,000,000e18 for each of seven components plus ~99.9% of the CKToken's CAKE balance times 1e18 for CAKE) are far above that, so the issue reverts and no amount larger than the 1 wei deposited is ever traded or handed back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: seed thin CAKE/component pools",
+      "text": "With part of its 0.02 BNB the attacker buys CAKE and the other components and seeds thin Pancake V2 pairs, exactly as in the vulnerable run. Pancake is not patched; this step still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Weightings sized to the CKToken's inventory",
+      "text": "The CAKE weighting is set to 99.9% of the CKToken's CAKE balance times 1e18, and every other weighting to 1,000,000e18. Multiplied by an issue quantity of 1 wei, these are meant to make the module use almost all of the CKToken's CAKE."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The attacker issues with 1 wei of CAKE",
+      "text": "issueWithSingleToken2 is called with quantity 1. In the vulnerable run this call returned almost the whole CAKE balance of the CKToken to the attacker."
+    },
+    {
+      "contract": "0x7db3cbaf736c049933a3af28dbed4a4442aa89d0",
+      "file": "IssuanceModuleV2.sol",
+      "line": 3355,
+      "title": "New check before any trade",
+      "text": "_issueWithSingleToken2 now validates the weightings right after the length checks, before _issueWithSpec sizes a single trade."
+    },
+    {
+      "contract": "0x7db3cbaf736c049933a3af28dbed4a4442aa89d0",
+      "file": "IssuanceModuleV2.sol",
+      "line": 3400,
+      "title": "Fix: reverts with \"weightings exceed 100%\"",
+      "text": "The weightings add up to far more than 1e18, so the issue reverts. The revert unwinds the whole attack transaction: the CKToken keeps its CAKE and vBNB, and the attacker ends with nothing gained."
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size each open's borrow from its own margin, not the account's spare room",
+  "summary": "`openPosition` caps the new borrow at `initMargin * CF` (this open's own room) instead of `bath.maxBorrow(address(this))`, which also counts the unused room left by earlier positions on the shared Position account. A second open can no longer spend the first position's safety buffer, so the account stays 0.1e18 away from the liquidation threshold.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-04-rubicon",
+    "note": "Code4rena 2023-04-rubicon H-13 (cccz) recommends not using collateral from previous positions for borrowing when opening a position. Rubicon acknowledged the issue but called it intended behavior and disputed the severity (code-423n4/2023-04-rubicon-findings#545); no fix PR is linked, and Rubicon's current Position._borrowLimit still adds _maxBorrow to the loop's borrow. In the real code the fix is to drop the `.add(_max)` term so _loopBorrowed = wmul(_assetAmount, _collateralFactor) whether or not collateral was already supplied; in this reduction the same change is replacing bath.maxBorrow(address(this)) with thisRoom (the PoC file's own FIX comment). One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48952-h-13-when-opening-a-position-the-collateral-of-the-previous.sol",
+      "patched": "patch/src/test/48952-h-13-when-opening-a-position-the-collateral-of-the-previous.sol"
+    }
+  ],
+  "test": "test/48952-h-13-when-opening-a-position-the-collateral-of-the-previous_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "at liquidation threshold",
+    "label": "Reverts with at liquidation threshold: the second open borrows only 0.7e18, the account keeps a 0.1e18 buffer (debt 1.3e18 on 2e18 collateral)"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 123,
+    "occurrence": 2,
+    "title": "Fix: the second open's budget is its own margin's room",
+    "text": "maxB is now thisRoom = 1e18 * 0.7 = 0.7e18, the borrow room of this open's margin alone. The vulnerable code used bath.maxBorrow, 0.8e18, which also counted the 0.1e18 left unused by the first position. The open wants 0.8e18, so it is capped at 0.7e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: first open 1e18 @ 1.6x",
+      "text": "run() starts as before. The first open supplies 1e18 and borrows 0.6e18, under its 0.7e18 room: a 0.1e18 buffer remains, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Second open 1e18 @ 1.8x",
+      "text": "The second open wants 0.8e18 of borrow. After it supplies its 1e18 the account's spare room is 0.8e18: 0.7e18 from this margin plus the first position's 0.1e18 buffer."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 123,
+      "occurrence": 2,
+      "title": "Fix: budget is this margin's room only",
+      "text": "maxB = thisRoom = 0.7e18 instead of bath.maxBorrow = 0.8e18. The first position's 0.1e18 buffer is not part of this open's budget."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 131,
+      "occurrence": 4,
+      "title": "Borrows 0.7e18, not 0.8e18",
+      "text": "toBorrow = min(0.8e18, 0.7e18) = 0.7e18. Debt goes from 0.6e18 to 1.3e18 on 2e18 of collateral (max 1.4e18)."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Not at the threshold: the run reverts",
+      "text": "liquidity is 0.1e18, not 0. The run's require(liquidityAfterSecond == 0) fails with at liquidation threshold and the whole run is rolled back."
+    }
+  ]
+}

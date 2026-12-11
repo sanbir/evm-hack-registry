@@ -1,0 +1,13 @@
+--- a/test/63717-c-01-instantwithdraw-does-not-transfer-amountforcontract-lo.sol
++++ b/test/63717-c-01-instantwithdraw-does-not-transfer-amountforcontract-lo.sol
+@@ -142,8 +142,8 @@
+         if (st.governanceDelegatee != address(0)) {
+             // Tokens live in the surrogate
+             DelegationSurrogate surrogate = storedSurrogates[st.governanceDelegatee];
+-            // FIX: also safeTransferFrom(surrogate, address(this), _amountForContract);
+-            stakingToken.transferFrom(address(surrogate), _receiver, _amountForUser); // @> VULN: only amountForUser pulled; amountForContract stays in surrogate
++            stakingToken.transferFrom(address(surrogate), _receiver, _amountForUser);
++            stakingToken.transferFrom(address(surrogate), address(this), _amountForContract); // FIX: the penalty leaves the surrogate too
+         } else {
+             stakingToken.transfer(_receiver, _amountForUser);
+             // penalty already sits in this contract when not delegated

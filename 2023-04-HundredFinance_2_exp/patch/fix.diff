@@ -1,0 +1,36 @@
+--- a/contracts/protocol/token/CToken.sol
++++ b/contracts/protocol/token/CToken.sol
+@@ -657,6 +657,15 @@
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens UP: never burn fewer cTokens than redeemAmountIn is worth */
++            (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++            if (vars.mathErr != MathError.NO_ERROR) {
++                return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++            }
++            if (vars.redeemAmount < redeemAmountIn) {
++                vars.redeemTokens = vars.redeemTokens + 1;
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+ 
+--- a/contracts/protocol/token/CToken.sol
++++ b/contracts/protocol/token/CToken.sol
+@@ -657,6 +657,15 @@
+                 return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
+             }
+ 
++            /* Round redeemTokens UP: never burn fewer cTokens than redeemAmountIn is worth */
++            (vars.mathErr, vars.redeemAmount) = mulScalarTruncate(Exp({mantissa: vars.exchangeRateMantissa}), vars.redeemTokens);
++            if (vars.mathErr != MathError.NO_ERROR) {
++                return failOpaque(Error.MATH_ERROR, FailureInfo.REDEEM_EXCHANGE_AMOUNT_CALCULATION_FAILED, uint(vars.mathErr));
++            }
++            if (vars.redeemAmount < redeemAmountIn) {
++                vars.redeemTokens = vars.redeemTokens + 1;
++            }
++
+             vars.redeemAmount = redeemAmountIn;
+         }
+ 

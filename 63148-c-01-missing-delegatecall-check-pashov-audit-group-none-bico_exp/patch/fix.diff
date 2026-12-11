@@ -1,0 +1,13 @@
+--- a/test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol
++++ b/test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol
+@@ -61,8 +61,8 @@
+     /// It doesn't require access control as it is expected to be called by the
+     /// account itself via .execute(mode = delegatecall).
+     function executeComposableDelegateCall(ComposableExecution[] calldata executions) external {
+-        // FIX: require(THIS_ADDRESS != address(this), "NotAllowed");
+-        _executeComposable(executions); // @> VULN: missing require(THIS_ADDRESS != address(this)) — direct CALL allowed; attacker runs composed ops as the module
++        require(THIS_ADDRESS != address(this), "DelegateCallOnly"); // FIX: a direct CALL to the module is rejected; only an account delegatecall passes
++        _executeComposable(executions);
+     }
+ 
+     function _executeComposable(ComposableExecution[] calldata executions) internal {

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the cross-chain liquidation cap from the debt whose destination is this chain",
+  "summary": "A new `borrowWithInterestDest()` sums, with interest, every `crossChainCollaterals` record whose `destEid` is the current chain, and `getMaxLiquidationRepayAmount` uses it instead of `borrowWithInterest()` when `isSameChain` is false. The $1000 inbound debt is counted, the cap is 500e18 and the valid $500 liquidation passes the router's check.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/578",
+    "note": "Sherlock issue #578 (H-8) recommends a new function that aggregates all cross-chain collaterals of the token whose destination chain is the current chain, used instead of borrowWithInterest() for the cross-chain liquidation cap. LEND confirmed it (Will Fix) and Sherlock links fix commit tenfinance/Lend-V2@81c6354, but that repository is private (GitHub returns 404), so the shipped code could not be checked; the patch implements the recommendation. The new helper is appended after getMaxLiquidationRepayAmount so the verbatim lines above keep their numbers; borrowWithInterest itself is unchanged (other callers rely on its local-origin semantics). No storage or existing interface changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol",
+      "patched": "patch/src/test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly.sol"
+    }
+  ],
+  "test": "test/58377-lend-cross-chain-liquidation-computes-maxliquidatable-incorrectly_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap not miscalculated to zero",
+    "label": "Reverts with cap not miscalculated to zero: the cap is 500e18 (50% of the real 1000e18 debt), the $500 liquidation passes, nothing is marked at the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 150,
+    "title": "Fix: the cross-chain cap counts the debt owed on this chain",
+    "text": "With isSameChain = false, getMaxLiquidationRepayAmount now calls borrowWithInterestDest instead of borrowWithInterest. The new helper sums every crossChainCollaterals record whose destination is this chain, so Alice's 1000e18 borrow that originated on chain 1 is counted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 251,
+      "title": "Same run: size the cap for the inbound debt",
+      "text": "run() starts as before: the borrower owes 1000e18 on this chain (destEid 2) from a borrow that originated on chain 1 (srcEid 1), and the cap is requested with isSameChain = false."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 150,
+      "title": "Fix: the new helper is used",
+      "text": "getMaxLiquidationRepayAmount calls borrowWithInterestDest, not borrowWithInterest, for a cross-chain liquidation."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 169,
+      "title": "The inbound debt is counted",
+      "text": "The record's destEid (2) equals currentEid, so it is summed whatever its srcEid: 1000e18 * borrowIndex 1e18 / 1e18 = 1000e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 156,
+      "title": "The cap is 500e18",
+      "text": "maxRepay = 1000e18 * 0.5e18 / 1e18 = 500e18, half the real debt, as the close factor intends."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "The $500 liquidation passes",
+      "text": "The router's check require(500e18 <= 500e18) holds, the staticcall succeeds and liquidationBlocked is false."
+    },
+    {
+      "contract": "exploit",
+      "line": 263,
+      "title": "No zero cap, run reverts",
+      "text": "The run requires the cap to be miscalculated to 0. It is 500e18, so it reverts with cap not miscalculated to zero and nothing is marked at the sink."
+    }
+  ]
+}

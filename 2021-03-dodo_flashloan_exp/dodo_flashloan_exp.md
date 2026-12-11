@@ -408,6 +408,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make init() revert once the pool has been initialized.** `init()` now begins with
+`require(address(_BASE_TOKEN_) == address(0), "DVM_INITIALIZED")`, so it runs only on a fresh
+clone, which is how the DVM factory uses it. It is one added line: no storage layout change, no
+interface change, and `flashLoan()` and the pricing code are untouched.
+
+```diff
+         uint256 k,
+         bool isOpenTWAP
+     ) external {
++        require(address(_BASE_TOKEN_) == address(0), "DVM_INITIALIZED");
+         require(baseTokenAddress != quoteTokenAddress, "BASE_QUOTE_CAN_NOT_BE_SAME");
+         _BASE_TOKEN_ = IERC20(baseTokenAddress);
+         _QUOTE_TOKEN_ = IERC20(quoteTokenAddress);
+```
+
+**Why it stops the exploit.** The attack needs to call `init()` inside the flash-loan callback to
+swap the pool's token roles while the stored reserves still describe the old pair. The pool was
+initialized at creation, so `_BASE_TOKEN_` is already wCRES and the re-init reverts with
+`DVM_INITIALIZED`. The revert propagates through `DVMFlashLoanCall` and `flashLoan()`, so the
+1,150,965.86 USDT transfer is rolled back: the pool keeps all of its USDT and wCRES, and the
+attacker gains nothing.
+
+**Provenance.** DODO's fix commit of 9 March 2021
+([DODOEX/contractV2@01c5447](https://github.com/DODOEX/contractV2/commit/01c544780291a5acc3e2be4980493e63065fb200))
+adds `require(!_DVM_INITIALIZED_, "DVM_INITIALIZED"); _DVM_INITIALIZED_ = true;` to
+`DVM.init()`, with a new `bool internal _DVM_INITIALIZED_` declared in `DVMStorage` just before
+`_MAINTAINER_`. This patch keeps that guard and its revert message but does not copy it verbatim.
+The new bool would shift `_MAINTAINER_` inside storage slot 0, and on a pool initialized before
+the fix the fresh flag reads `false`, so the attacker's first re-init would still pass. The
+patch therefore keys the same check on state `init()` always writes. `_BASE_TOKEN_` is zero on a
+fresh clone and non-zero after any successful `init()`, because `init()` calls
+`_BASE_TOKEN_.decimals()`, which reverts for address 0. One correction to the Remediation above:
+the `notInitialized` modifier it points to belongs to `InitializableOwnable`, which is in the
+same flattened file (used by `FeeRateModel`) but is not a base contract of `DVM`. `DVM` could not
+apply it without a new base contract and new storage. DODO added a DVM-specific flag instead.
+
+**Verified with Foundry.** The patched source ([patch/src/DVM.sol](patch/src/DVM.sol)) is compiled
+with the on-chain contract's exact compiler settings and etched over the DVM implementation
+`0x2bbd…1445` that the wCRES/USDT pool clone delegatecalls into
+([patch/runtime/](patch/runtime/0x2bbd66fc4898242bdbd2583bbe1d76e8b8f71445.hex)).
+[test/dodo_flashloan_patch.sol](test/dodo_flashloan_patch.sol) runs the Playground's exploit
+contract against both versions at block 12,000,000:
+
+```bash
+_shared/run_poc.sh 2021-03-dodo_flashloan_exp --match-path test/dodo_flashloan_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: pool USDT 1,150,965.863028 → 0; attacker gains 1,140,965.863028 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `DVM_INITIALIZED`; pool keeps 1,150,965.863028 USDT and its wCRES; attacker gains 0; token roles unchanged |
+| `test_patched_freshPoolInitializesOnce` (factory flow) | PASS: a fresh EIP-1167 clone of the patched DVM initializes, then a second `init()` reverts with `DVM_INITIALIZED` |
+| `test_patched_flashLoanAndTradeStillWork` (live pool) | PASS: a repaid 100,000 USDT flash loan settles; selling 1,000 USDT returns 116.711 wCRES and syncs the reserves |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `init()`. "Go to the fix" jumps to the new guard, where the
+attacker's re-init reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

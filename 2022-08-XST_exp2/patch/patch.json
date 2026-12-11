@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count only XST taken out of the pool's reserve as a buy",
+  "summary": "A transfer out of a supported pool is now a buy only for the XST it takes out of the pool's Uniswap reserve, and the expansion mint is sized on that amount. `skim()` only returns the surplus above the reserve, so `skim(pair)` and `skim(attacker)` become plain transfers that mint nothing and cannot ratchet the pool's balance.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1557195012042936320",
+    "note": "BlockSec's incident analysis names the cause: XST treats any transfer whose sender is a supported pool as a purchase, and Uniswap's skim() also sends from the pool. XStable published no code fix (the contract was later self-destructed, per CertiK's August 2022 report), so the code change is ours: _getTxType() and _implementBuy() measure how much of the transfer comes out of the pool's reserve (new private helper _reserveDraw(), appended at the end of the contract, plus a two-function pair interface at the end of the file). No storage, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "chainId": 1,
+      "contractName": "XStable2",
+      "files": ["/C/Crypto/Projects/xstable/contracts/XST2.sol"]
+    }
+  ],
+  "test": "test/XST_exp2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the dump returns 77.39 WETH, short of the 78.23 WETH flash-loan repayment; the pool keeps its 38.99 WETH"
+  },
+  "fix": {
+    "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+    "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+    "line": 211,
+    "occurrence": 4,
+    "title": "Fix: skim() is not a buy",
+    "text": "_getTxType() now asks _reserveDraw() how much of the transfer comes out of the pool's reserve. skim(pair) sends exactly balance minus reserve, so after the transfer the pool still holds its full reserve: nothing is drawn, txType is 3 (plain transfer), and no XST is minted to the stabilizer, the treasury or the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: flash-swap 77.99 WETH",
+      "text": "run() reads the XST/WETH pair's 38.99 WETH and flash-borrows twice that from the WETH/USDT pair, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "The real buy is still a buy",
+      "text": "The attacker swaps the 77.99 WETH for 403,258 XST. This transfer takes XST out of the pool's reserve, so the patched XST still classifies it as a buy and mints the same expansion as before (the attacker's balance rebases to ~750k XST)."
+    },
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Seed the surplus, then skim(pair) 15 times",
+      "text": "The attacker parks 93,822 XST in the pair and calls skim(pair) in a loop. Each skim makes the pair transfer balance minus reserve to itself."
+    },
+    {
+      "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+      "line": 211,
+      "occurrence": 4,
+      "title": "Fix: nothing comes out of the reserve",
+      "text": "On the first skim, _reserveDraw() sees that the pool's balance after the transfer still equals its reserve and returns 0, so the transfer is not a buy."
+    },
+    {
+      "contract": "0xb276647e70cb3b81a1ca302cf8de280ff0ce5799",
+      "file": "/C/Crypto/Projects/xstable/contracts/XST2.sol",
+      "line": 161,
+      "occurrence": 1,
+      "title": "A plain transfer: no mint, no ratchet",
+      "text": "txType 3 moves the large balance from the pair to the pair and stops. totalSupply is unchanged, so the rebase factor and the pair's XST balance stay put; all 15 skims (and the final skim to the attacker) end the same way."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "The dump only gets the WETH back",
+      "text": "The attacker sells its 749,174 XST into the pool and swaps out 77.39 WETH: without the free mint it holds only what it bought, minus the sell fees."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying needs 78.23 WETH but the attacker holds 77.39, so WETH.transfer reverts and the whole transaction unwinds. The pool keeps its 38.99 WETH."
+    }
+  ]
+}

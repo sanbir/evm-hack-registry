@@ -104,6 +104,65 @@ Bob receives the **500 USDC** Alice deposited. Alice is left with **0**. The inc
 
 Reject `_period > getCurrentPeriod()` in `getRewardForPeriod` before `_getReward`. Incentives and votes for the next period then stay in the contract until that period is the current one.
 
+## Fix
+
+**Reject reward claims for a period that has not started.** `getRewardForPeriod()` now reverts
+with a new `PeriodNotStarted` error when `_period > getCurrentPeriod()`, after the existing
+ownership check and before `_getReward`. Nothing else changes: `incentivize`, `_deposit`,
+`earned`, the storage layout and the external interface are untouched.
+
+```diff
+ contract VotingReward is ReentrancyGuard {
+     error NotWhitelistedRewardToken();
+     error NotApprovedOrOwner();
++    error PeriodNotStarted(); // FIX: a period's rewards cannot be claimed before it starts
+ 
+@@
+         // Only owner or approved can get rewards.
+         if (!veKitten.isApprovedOrOwner(msg.sender, _tokenId))
+             revert NotApprovedOrOwner();
+-        // @> VULN: _period is not checked against getCurrentPeriod(), so the next period is claimable now
++        if (_period > getCurrentPeriod()) revert PeriodNotStarted(); // FIX: no claims on a future period
+         _getReward(_period, _tokenId, _token, msg.sender);
+     }
+```
+
+**Why it stops the exploit.** The attack claims period `getCurrentPeriod() + 1` (period 1) while
+the clock is still in period 0 and Bob's 100 votes are the only ones booked. With the fix that
+claim reverts with `PeriodNotStarted` before `_getReward` runs, and the revert unwinds the whole
+`run()`: Bob is paid 0 USDC. Votes for a period can only be cast during the period before it, so
+once the period is the current one its vote total is final. Claiming then splits the incentive
+over every voter: with Bob at 100 votes and a later voter at 300, Bob receives 125 USDC and the
+later voter 375 USDC of Alice's 500.
+
+**Provenance.** This is Pashov Audit Group's C-03 recommendation ("add one input parameter
+check, don't allow to get a reward from one future period"). The report lists a fixes commit
+(`83798b6` in `Kittenswap/contracts`), but that repository is not public, so the code KittenSwap
+shipped could not be checked. The error is named `PeriodNotStarted` because the PoC's own
+`VotingRewardFixed`, which derives from `VotingReward` and is left unchanged, already declares
+`FuturePeriod`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol](patch/src/test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol);
+[test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol](test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_receives_the_victims_500_usdc` (control, original code) | PASS: Bob receives Alice's 500 USDC, Alice and `VotingReward` hold 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `PeriodNotStarted`; Bob holds 0 USDC |
+| `test_patched_earlyClaimRevertsAndIncentiveStays` (attack steps, claim caught) | PASS: the early claim reverts, the 500 USDC stays in `VotingReward`; after the period starts Bob gets 125 and a later 300-vote voter 375 |
+| `test_patched_currentAndPastPeriodClaimsStillWork` (functionality) | PASS: the current period pays 500, the next one reverts, later both pay exactly once (1,000 total) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `VotingReward`. "Go to the fix" stops on the new period check in
+`getRewardForPeriod`, which reverts with `PeriodNotStarted`.
+
 ## Sources
 
 - [AuditVault finding 58067](https://github.com/Auditware/AuditVault/blob/main/findings/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.md)

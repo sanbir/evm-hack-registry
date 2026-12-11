@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the lock-bonus weeks at the 12-week reward window",
+  "summary": "pendingReward() now counts at most 12 lock weeks (the longest lock that fits the 90-day reward window) when it computes the lock bonus. A position staked with stakeWeek = 3,000,000,000 earns the same bonus as a 12-week lock, so harvest() pays about 2x the accrued reward instead of 270,000,000x.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/@juicebotapp/juice-staking-exploit-next-steps-95e218b3ec71",
+    "note": "The Juice team's response was operational: they disabled the staking site and announced a 1:1 airdrop to stakers (plus 10% for directly affected stakers); no fixed staking contract was published. The code fix is ours. It caps the user-supplied stakingWeek where the bonus is computed, at 12 weeks: 12 is the longest lock inside the 90-day reward window, and every successful direct stake() call to the contract before the exploit block (78, per Etherscan) used 1 to 12 weeks, 57 of them 12. The cap is applied at claim time, not in stake(), so it also neutralises positions already stored with an oversized stakeWeek when the code is replaced in place."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "chainId": 1,
+      "contractName": "JuiceStaking",
+      "files": [
+        "contracts/JuiceStaking.sol"
+      ]
+    }
+  ],
+  "test": "test/Juice_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "1000000000000",
+    "label": "harvest() pays 0.00245 JUICE (the 12 s reward plus a 12-week bonus), sold for 0.00000046 ETH; the 0.5 ETH spent on the stake is lost and the vault and pool keep their funds"
+  },
+  "fix": {
+    "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+    "file": "contracts/JuiceStaking.sol",
+    "line": 146,
+    "title": "Fix: the bonus counts at most 12 lock weeks",
+    "text": "The bonus is still `pending * (weeks - 1) * 9 / 100`, but `weeks` now goes through `_bonusWeeks()`, which caps the stored `stakingWeek` at `MAX_STAKE_WEEK = 12`. The attacker's 3,000,000,000 weeks count as 12, so the multiplier is 0.99 instead of ~270,000,000."
+  },
+  "story": [
+    {
+      "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "file": "contracts/JuiceStaking.sol",
+      "line": 85,
+      "title": "Same attack: harvest the position",
+      "text": "As before, the attacker staked its JUICE with stakeWeek = 3,000,000,000 (unrecorded setup) and waited ~12 s. run() calls harvest(0)."
+    },
+    {
+      "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "file": "contracts/JuiceStaking.sol",
+      "line": 145,
+      "title": "pending is the real 12-second reward",
+      "text": "pending is unchanged: ~0.00123 JUICE, the reward accrued over 12 seconds."
+    },
+    {
+      "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "file": "contracts/JuiceStaking.sol",
+      "line": 146,
+      "title": "Fix: the bonus is capped",
+      "text": "bonus is computed from _bonusWeeks(stakingWeek) instead of the raw stakingWeek, so the multiplier is (12 - 1) * 9 / 100 = 0.99 instead of ~270,000,000."
+    },
+    {
+      "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "file": "contracts/JuiceStaking.sol",
+      "line": 179,
+      "title": "_bonusWeeks() returns 12",
+      "text": "The stored stakingWeek is 3,000,000,000, above MAX_STAKE_WEEK, so the helper returns 12. Honest locks of 1 to 12 weeks pass through unchanged."
+    },
+    {
+      "contract": "0x8584ddbd1e28bca4bc6fb96bafe39f850301940e",
+      "file": "contracts/JuiceStaking.sol",
+      "line": 92,
+      "title": "harvest() pays a normal reward",
+      "text": "The transfer is pending + bonus = 0.00245 JUICE instead of 332,238 JUICE. The reward vault keeps its balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Nothing worth dumping",
+      "text": "The exploit still sells its whole JUICE balance, but that is the 0.00245 JUICE reward, worth about 0.00000046 ETH. The 0.5 ETH spent on the stake is not recovered and the pool's WETH stays put."
+    }
+  ]
+}

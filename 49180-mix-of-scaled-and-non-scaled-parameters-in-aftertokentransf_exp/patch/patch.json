@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the prior supply and balances in shares in _afterTokenTransfer",
+  "summary": "`_afterTokenTransfer` now starts from `scaledSupply` and `scaledBalance[from|to]` (the synthetic's `super.totalSupply` / `super.balanceOf`) instead of the index-multiplied views, so `amount` (shares) is added to and subtracted from shares. Bob's prior balance comes out as 0 shares and the controller pays him nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/92f8ffaf6ae37e95031de47edd1d73585d205c6a",
+    "note": "Spearbit recommended reading super.totalSupply(id) / super.balanceOf(...) in _afterTokenTransfer; Cod3x (now Astera) shipped exactly that in commit 92f8ffaf, verified by Spearbit. The same commit also dropped two dead assignments (oldFromBalance = 0 / oldToBalance = 0 in the mint/burn branches) and reordered _burn after transferUnderlyingTo for another finding (H60); the synthetic AToken only has the transfer branch, so the patch adopts the three share reads. Comments on the two arithmetic lines are updated; the arithmetic itself, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49180-mix-of-scaled-and-non-scaled-parameters-in-aftertokentransf.sol",
+      "patched": "patch/src/test/49180-mix-of-scaled-and-non-scaled-parameters-in-aftertokentransf.sol"
+    }
+  ],
+  "test": "test/49180-mix-of-scaled-and-non-scaled-parameters-in-aftertokentransf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "recipient prior balance was not the mixed 400",
+    "label": "Reverts with \"recipient prior balance was not the mixed 400\": Bob's prior balance is 0 shares, so he is paid 0 INC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 83,
+    "title": "Fix: Bob's prior balance is computed in shares",
+    "text": "The hook now starts from scaledBalance[to], Bob's 400 shares, instead of balanceOf, which reports 800 underlying (lines 77-79; via-IR folds those reads into this subtraction). 400 shares minus the 400 shares he just received is 0, his real prior balance, so the controller pays him nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Same run: give Alice 1000 shares",
+      "text": "run() starts as before. Index is 2, so balanceOf would report 2000 underlying for those 1000 shares. Bob starts at 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Transfer 400 shares to Bob",
+      "text": "The share balances move as before: Alice 600 shares, Bob 400 shares. The hook then rebuilds the prior balances."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "Fix: 400 shares minus 400 shares is 0",
+      "text": "oldToBalance starts from scaledBalance[to], Bob's 400 shares, not the 800 underlying balanceOf reports. Subtracting the 400 shares he just received leaves 0, his real prior balance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Alice's prior balance is her 1000 shares",
+      "text": "oldFromBalance starts from scaledBalance[from], 600 shares, plus the 400 she sent: 1000 shares, not the mixed 1600. The supply is read in shares the same way."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 87,
+      "title": "The controller is told Bob's prior balance is 0",
+      "text": "handleAction gets 0 for Bob and mints him nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The mixed 400 never appears",
+      "text": "The run requires Bob's reported prior balance to be the mixed 400. It is 0, so require reverts with \"recipient prior balance was not the mixed 400\" and the whole run is rolled back: Bob holds 0 INC."
+    }
+  ]
+}

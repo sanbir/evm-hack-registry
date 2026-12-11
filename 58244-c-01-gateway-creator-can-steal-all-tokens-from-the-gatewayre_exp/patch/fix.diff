@@ -1,0 +1,19 @@
+--- a/test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol
++++ b/test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol
+@@ -135,14 +135,14 @@
+         }
+     }
+ 
+-    /// @dev Unregister gateway — deletes Gateway but NOT stakes[].
++    /// @dev Unregister gateway — deletes Gateway and its stakes[].
+     function unregister(bytes calldata peerId) external {
+         (Gateway storage gateway, bytes32 peerIdHash) = _getGateway(peerId);
+         _requireOperator(gateway);
+         require(gateway.totalStaked == gateway.totalUnstaked, "Gateway has staked tokens");
+         delete gatewayByAddress[gateway.ownAddress];
+         delete gateways[peerIdHash];
+-        // FIX: delete stakes[peerIdHash];
++        delete stakes[peerIdHash]; // FIX: a re-registered peerId starts with no stakes
+         emit Unregistered(msg.sender, peerId);
+     }
+ 

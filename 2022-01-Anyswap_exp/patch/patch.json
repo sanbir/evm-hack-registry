@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only pull underlying from the caller in the permit swap-out functions",
+  "summary": "The three `*WithPermit` swap-out functions now require `from == msg.sender`. The router no longer relies on `permit()` to authorize pulling a third party's underlying, so a no-op `permit` (WETH's fallback) plus the victim's standing router approval can no longer be used to move someone else's WETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/anyswap/anyswap-v1-core/commit/36d85e128401f362c4d194714006914cf0cf6690",
+    "note": "Multichain's post-mortem (https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8) and Dedaub's disclosure (https://dedaub.com/blog/phantom-functions-and-the-billion-dollar-no-op/) put the cause in the router plus the underlying token: WETH has no permit(), its fallback accepts the call as a no-op, and the router then spends the victim's existing approval for any `from`. The router Multichain shipped afterwards (AnyswapV6Router, added in commit 36d85e1 on 10 Feb 2022) deleted every `from`-taking permit entry point and pulls underlying only from msg.sender. We enforce that same invariant in place (`require(from == msg.sender)` in the three `*WithPermit` functions) instead of deleting them, so the interface and the rest of the contract stay unchanged. The `*WithTransferPermit` variants are left as they are: they call transferWithPermit, which declares a bool return, so a phantom fallback (empty return data) reverts, and a real implementation checks the signature itself. No token whitelist was added (V6 has none either)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "chainId": 1,
+      "contractName": "AnyswapV4Router",
+      "files": ["AnyswapV4Router.sol"]
+    }
+  ],
+  "test": "test/Anyswap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AnyswapV3Router: from is not sender",
+    "label": "Reverts with \"from is not sender\": the victim keeps its 308.637 WETH"
+  },
+  "fix": {
+    "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+    "line": 272,
+    "title": "Fix: the router only spends the caller's own underlying",
+    "text": "anySwapOutUnderlyingWithPermit now starts with `require(from == msg.sender)`. Here `from` is the victim and `msg.sender` is the exploit contract, so the call reverts before `underlying()`, the no-op `permit` or the `transferFrom` run. The victim's standing MAX approval to the router can no longer be spent by anyone else."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Same attack: swap out the victim's WETH with a fake token",
+      "text": "run() calls anySwapOutUnderlyingWithPermit exactly as before: `from` = the victim, `token` = this contract (whose `underlying()` returns WETH), a dummy signature and 308.637 WETH."
+    },
+    {
+      "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "line": 261,
+      "title": "The router is asked to spend someone else's WETH",
+      "text": "anySwapOutUnderlyingWithPermit is entered with `from` = the victim (0x3Ee5…4FAB) while `msg.sender` is the exploit contract. In the vulnerable router nothing compares the two: the dummy-signature `permit` hits WETH's fallback as a no-op and the victim's MAX approval to the router does the rest."
+    },
+    {
+      "contract": "0x6b7a87899490ece95443e979ca9485cbe7e71522",
+      "line": 272,
+      "title": "Fix: `from` must be the caller",
+      "text": "The new first line compares `from` (the victim) with `msg.sender` (the exploit contract). They differ, so the router reverts with \"AnyswapV3Router: from is not sender\". The phantom `permit` and the `transferFrom` that drained the victim never run, and the whole transaction is rolled back: the victim keeps its 308.637 WETH."
+    }
+  ]
+}

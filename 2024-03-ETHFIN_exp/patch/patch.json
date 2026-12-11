@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make doBuyback() private, as its own comment says",
+  "summary": "`doBuyback()` goes from `public` to `private`, the visibility its `//set to private` comment asks for. Only the contract's own task scheduler (`doWork`) can then spend `BuybackPotBNB`; an outside call to the `doBuyback()` selector finds no function and reverts, so the attacker can no longer fire the buyback inside its sandwich.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of EthernalFinanceII was found (the DeFiHackLabs entry has no post-mortem link; web searches return only market pages). The fix is remediation item 1 of the write-up and the developer's own intent: doBuyback() carries the comment `//set to private`, and its neighbour AirdropPayout(), marked the same way, is private. One keyword changes; storage layout, constructor and every other function are untouched, and the internal call from doWork() task 3 keeps working. Not addressed (write-up items 2-4): N_holders stays sybil-able, and the public CheckforWork functions can still reach doWork()/doBuyback() when the admin switch _AutoCalcRewards is on; it is off at the fork block."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x17bd2e09fa4585c15749f40bb32a6e3db58522ba",
+      "chainId": 56,
+      "contractName": "EthernalFinanceII",
+      "files": [
+        "EthernalFinanceII.sol"
+      ]
+    }
+  ],
+  "test": "test/ETHFIN_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "The doBuyback() call reverts (no such external function, empty revert data): the flash loan unwinds, BuybackPotBNB keeps its 6.5787 BNB and the attacker gains 0 BNB"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 129,
+    "title": "Fix: doBuyback() is no longer callable from outside",
+    "text": "The patched EthernalFinanceII has no external doBuyback() any more: the function is private and runs only from the contract's own doWork() scheduler. The attacker's call hits the selector dispatcher, matches nothing, and the contract has no fallback (only receive()), so it reverts with empty data. The revert unwinds the flash-loan callback, the pre-positioning swaps and the flash loan itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same attack: inflate the holder count",
+      "text": "run() still sends 1 wei of ETHFIN to fresh addresses until N_holders passes NextBuybackMemberCount (8,616). The patch does not touch transfers or the holder counter."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Flash-loan 12 WBNB",
+      "text": "The PancakeV3 pool lends 12 WBNB and calls pancakeV3FlashCallback, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Pre-position: buy ETHFIN cheap",
+      "text": "The attacker swaps its WBNB for ETHFIN through the ETHFIN pairs, thinning the ETHFIN side of the ETHFIN/WBNB pool before the buyback it plans to trigger."
+    },
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Fix: the buyback can no longer be triggered from outside",
+      "text": "doBuyback() is private in the patched contract, so the call matches no function and reverts with empty data. The contract never spends its BuybackPotBNB, and the revert rolls back the swaps and the flash loan: the attacker ends with 0 BNB of profit."
+    }
+  ]
+}

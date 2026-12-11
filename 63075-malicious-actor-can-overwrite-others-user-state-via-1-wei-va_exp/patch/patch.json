@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Move only the cost-basis accumulators on a share transfer, never the redeem state",
+  "summary": "SuperVault's `_update` no longer copies the sender's whole `SuperVaultState` onto the recipient; it calls `strategy.moveAccumulatorOnTransfer(from, to, shares)`, which shifts `accumulatorShares` and `accumulatorCostBasis` pro-rata and leaves `maxWithdraw`, `pendingRedeemRequest` and the price fields alone. A 1-wei transfer therefore cannot clone a fulfilled redeem claim onto a second account.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/superform-xyz/v2-periphery/commit/fa0332a37aef40cc4e8e633b2126e89b0fbfe0ce",
+    "note": "Spearbit recommended splitting SuperVaultState into a shares state (cost basis) and a redeem state. Superform's fix commit fa0332a3 instead keeps one struct and replaces the full-state copy in SuperVault._update with strategy.moveAccumulatorOnTransfer, which moves only the accumulators. The patch applies that _update change verbatim; the PoC's strategy double already contains a moveAccumulatorOnTransfer modelled on the shipped one, so only SuperVault changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63075-malicious-actor-can-overwrite-others-user-state-via-1-wei-va.sol",
+      "patched": "patch/src/test/63075-malicious-actor-can-overwrite-others-user-state-via-1-wei-va.sol"
+    }
+  ],
+  "test": "test/63075-malicious-actor-can-overwrite-others-user-state-via-1-wei-va_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOTHING_TO_CLAIM",
+    "label": "Reverts with NOTHING_TO_CLAIM: the 1-wei transfer cloned nothing, so the attacker EOA gets 0 and the victim's 100 STOLEN-ASSET stay in escrow"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 252,
+    "title": "Fix: the transfer moves only cost-basis accumulators",
+    "text": "Instead of reading the sender's whole `SuperVaultState` and writing it over the recipient's, `_update` asks the strategy to move `accumulatorShares` and `accumulatorCostBasis` pro-rata for the 1 share transferred. The recipient's `maxWithdraw` stays 0: no fulfilled claim is cloned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 337,
+      "title": "Same setup: two fulfilled claims share one escrow",
+      "text": "run() starts exactly as before: the escrow holds 200 STOLEN-ASSET, 100 for the attacker's first account (the Exploit contract) and 100 for the victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 348,
+      "title": "The same 1-wei share transfer",
+      "text": "The Exploit sends 1 wei of vault shares to the attacker EOA, its second account. The transfer runs SuperVault's `_update` as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 252,
+      "title": "Fix: only accumulators move",
+      "text": "`_update` now calls `moveAccumulatorOnTransfer(from, to, 1)`. One unit of cost basis moves with the share; the redeem fields (`maxWithdraw`, `pendingRedeemRequest`, `averageWithdrawPrice`) of both accounts are untouched."
+    },
+    {
+      "contract": "exploit",
+      "line": 350,
+      "title": "No clone: the second account has nothing to claim",
+      "text": "claimableWithdraw(attacker EOA) now returns 0, not the cloned 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 353,
+      "title": "The first account claims its own 100",
+      "text": "The legitimate claim still works: the Exploit gets back its own 100 STOLEN-ASSET, and the escrow keeps the victim's 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 354,
+      "title": "The double withdraw reverts",
+      "text": "claim(attacker EOA) finds `maxWithdraw == 0` and reverts with NOTHING_TO_CLAIM. The whole run is rolled back: the attacker EOA gets nothing and the victim's claim stays fully backed."
+    }
+  ]
+}

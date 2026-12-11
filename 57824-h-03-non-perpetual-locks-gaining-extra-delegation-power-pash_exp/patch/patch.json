@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove delegation from vePeg",
+  "summary": "The `delegate()` entry point, `_delegate` and `_moveAllDelegates` are removed, the fix Hyperstable shipped. With no way to delegate, a perpetual lock can no longer be used to move the power of every lock its owner holds to another account.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/IAm0x52/audit-portfolio/blob/main/reports/25-03-20-hyperstable.md",
+    "note": "0x52 reviewed the same hyperstable/contracts commit (4f65012) as Pashov and reported this bug as M-03 (\"vePeg#_delegate perpetualLocked requirement can easily be bypassed\"); its Remediation reads \"Fix in commit 7466285 by completely removing delegation\" (hyperstable/contracts is private, so the commit itself could not be read). Pashov recommended delegating a single token with _moveTokenDelegates or making the interface address-level. The patch applies the shipped fix to the PoC's vePeg double: the three delegation functions and the checkpoint helper used only by them are deleted; storage, the getVotes/delegates views and lock creation are unchanged. The patched Exploit reaches the old delegate(uint256,uint256) selector through a one-function interface (IvePegDelegation), so it sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57824-h-03-non-perpetual-locks-gaining-extra-delegation-power-pash.sol",
+      "patched": "patch/src/test/57824-h-03-non-perpetual-locks-gaining-extra-delegation-power-pash.sol"
+    }
+  ],
+  "test": "test/57824-h-03-non-perpetual-locks-gaining-extra-delegation-power-pash_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the delegate call with empty data: the delegatee keeps 0 delegated power and no leaked veLEAK is minted"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 164,
+    "title": "Fix: vePeg has no delegate function",
+    "text": "The exploit sends the same `delegate(1, 4)` call as before, but the patched vePeg has no delegation code. No function matches the selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. tokenIds 1, 2 and 3 (100e18 perpetual, 2 x 50e18 non-perpetual) stay with their owner; `getVotes(DELEGATEE)` stays 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same attack: the owner's locks are created",
+      "text": "run() mints the same locks as before: tokenId 1, a perpetual lock of 100e18, then two non-perpetual locks of 50e18 each (tokenIds 2 and 3)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 91,
+      "title": "Lock creation is unchanged",
+      "text": "`createLock` records every lock in `ownerToNFTokenIdList` with its amount and `perpetuallyLocked` flag, exactly as in the vulnerable contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 161,
+      "title": "The delegatee starts with no power",
+      "text": "`getVotes(DELEGATEE)` is 0: nothing has been delegated to it."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "Fix: the delegate call reverts",
+      "text": "The exploit calls `delegate(perpId, toId)` to push all three locks to the delegatee. Delegation was removed, so the call hits no function and reverts; the 100e18 of non-perpetual power is never moved and nothing is minted to SINK."
+    }
+  ]
+}

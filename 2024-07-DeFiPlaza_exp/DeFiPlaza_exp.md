@@ -329,6 +329,70 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round (1-R)^16 up in removeLiquidity so a withdrawal can never empty a reserve.** `removeLiquidity()`
+computes `F_ = (1-R)^16` in 0.64 fixed point and pays out `initialBalance * (1 - F_)`. The two
+`>> 192` steps of that computation truncated, so for a burn of more than ~15/16 of the LP supply `F_`
+became 0 and the whole balance of the output token left the pool. The patch rounds both steps up
+(`+ 1`), which keeps the payout an underestimate, as `addLiquidity()` already does for safety. Two
+lines change; storage layout, interface and every other function are untouched.
+
+```diff
+     uint256 F_;
+     F_ = (1 << 64) - (LPamount << 64) / totalSupply();   // (1-R)      (0.64 bits)
+     F_ = F_ * F_;                                       // (1-R)^2    (0.128 bits)
+-    F_ = F_ * F_ >> 192;                                // (1-R)^4    (0.64 bits)
++    F_ = (F_ * F_ >> 192) + 1;                          // (1-R)^4    (0.64 bits, rounded up)
+     F_ = F_ * F_;                                       // (1-R)^8    (0.128 bits)
+-    F_ = F_ * F_ >> 192;                                // (1-R)^16   (0.64 bits)
++    F_ = (F_ * F_ >> 192) + 1;                          // (1-R)^16   (0.64 bits, rounded up: never 0)
+     actualOutput = initialBalance * ((1 << 64) - F_) >> 64;
+     require(actualOutput > minOutputAmount, "DFP: No deal");
+```
+
+**Why it stops the exploit.** The attacker burns 230,755 of 243,720 LP (R ≈ 94.7%) for ETH. The true
+`(1-R)^16` is about 4·10⁻²¹, far below one unit of 2⁻⁶⁴, so the original code paid out the entire ETH
+balance and left the ETH reserve at exactly 0; `swap()` then quoted `out = netIn·Y / (0 + netIn) = Y`.
+With the patch `F_` ends at 1, the withdrawal pays 34,263.78 ETH and leaves 1,858 wei in the pool. The
+first 1-wei swap (ETH → SPELL) now returns 12,493.44 SPELL instead of the whole 23,295,148.97 SPELL
+reserve, and the second hop (1 wei SPELL → YFI against a 23.28M SPELL reserve) quotes 0 YFI and reverts
+with `DFP: No deal`. The whole transaction reverts and every reserve of the pool is unchanged. Rounding
+`F_` up can only lower a payout, and only by a negligible amount for normal withdrawals.
+
+**Provenance.** DeFiPlaza's own [post-mortem](https://dex-website.pages.dev/blog/post-mortem-of-defiplaza-ethereum-exploit)
+(Jazzer, 23 August 2024) names this cause: for an `LPamount` above 15/16 of the LP supply, `F_` is
+rounded down to zero at line 322, all liquidity of that token is removed, and the contract is not built
+for a token with zero holdings. The team's response was operational (the Ethereum DEX was retired); it
+published no code fix, so this patch is ours: the smallest change that removes the named rounding
+error. It replaces the broader suggestions of the Remediation section above (reserve floors, synced
+reserves, caps), none of which DeFiPlaza shipped.
+
+**Verified with Foundry.** The patched source (the full patched `DeFiPlaza.sol` under
+[patch/src/](patch/src/), diff in [patch/fix.diff](patch/fix.diff)) is
+compiled with the on-chain contract's exact compiler settings (the builder reproduces the deployed
+bytecode first) and etched over the live pool at the fork block
+([patch/runtime/](patch/runtime/0xe68c1d72340aeefe5be76eda63ae2f4bc7514110.hex)).
+[test/DeFiPlaza_patch.sol](test/DeFiPlaza_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-07-DeFiPlaza_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: pool SPELL 24,541,399.15 → 1 wei and pool DAI 13,413.80 → 1 wei; the attacker keeps 24,541,399.15 SPELL, 13,413.80 DAI and the pool's 4.546 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `DFP: No deal`; all 16 pool reserves unchanged, the attacker keeps nothing |
+| `test_patched_bigWithdrawalNeverEmptiesReserve` (root cause in isolation) | PASS: burning 20/21 of the LP for ETH leaves 0 wei on the original code and 1 wei on the patched code |
+| `test_patched_honestAddAndRemoveLiquidity` (functionality) | PASS: 1 ETH single-sided add mints 161.67 LP as before; removing half for ETH pays 0.521924537164704323 ETH (original: …324) and the other half for DAI pays 1,269.77 DAI, equal up to the last few wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
+attack against the fixed `removeLiquidity()`. "Go to the fix" jumps to the rounded-up `F_` line, where
+the withdrawal now leaves 1,858 wei of ETH behind; the walkthrough follows the attack until the second
+1-wei swap reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile under `forge test`):

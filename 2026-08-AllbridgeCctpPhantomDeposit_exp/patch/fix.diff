@@ -1,0 +1,11 @@
+--- a/src/CCTPTokenMessenger.sol
++++ b/src/CCTPTokenMessenger.sol
+@@ -165,7 +165,7 @@
+         bytes32 sourceSender = bytes32(message[248:280]);
+         // hookData: bytes 228.. in body -> 376.. in message
+         bytes32 messageHash = bytes32(message[376:408]);
+-
++        require(bytes32(message[76:108]) == bytes32(uint256(uint160(TOKEN_MESSENGER))), "Invalid message recipient");
+         require(destCaller == bytes32(uint256(uint160(address(this)))), "Invalid destination caller");
+ 
+         uint32 sourceChainId = domainToChainId[sourceDomain];

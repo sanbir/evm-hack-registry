@@ -81,6 +81,61 @@ The holder does not receive the 1 USDC per bond the redemption is supposed to pa
 
 Set `usdcAmount = amount * (10 ** 6)` and transfer `usdcAmount`, and compare the reserve to `usdcAmount` rather than to `amount`.
 
+## Fix
+
+**Scale the redeemed bond count to USDC base units before paying.** `redeem` computes
+`usdcAmount = amount * 10**6`, compares the reserve with `usdcAmount` and transfers `usdcAmount`.
+Nothing else changes: the storage layout, the interface, `_burn`, the maturity check and the other
+contracts in the file are as before.
+
+```diff
+     function redeem(uint256 amount) external {
+         if (block.timestamp < maturity) revert BondNotRedeemable();
+         _burn(msg.sender, amount);
+-        uint256 usdcBalance = USDC.balanceOf(address(this));
+-        if (usdcBalance < amount) revert InsufficientBalance();
+-        // @> VULN: pays `amount` USDC base units instead of amount * 10**6, so 100 ZENO returns 0.0001 USDC
+-        USDC.safeTransfer(msg.sender, amount);
++        uint256 usdcAmount = amount * (10 ** 6); // FIX: each bond pays 1 USDC = 10**6 base units
++        if (USDC.balanceOf(address(this)) < usdcAmount) revert InsufficientBalance(); // FIX: check the reserve against the scaled payout
++        // pays usdcAmount (amount * 10**6), so 100 ZENO returns 100 USDC
++        USDC.safeTransfer(msg.sender, usdcAmount);
+     }
+```
+
+**Why it stops the exploit.** The harm is the payout size: 100 bonds were paid 100 base units
+(0.0001 USDC) and 99.9999 USDC of face value stayed in ZENO. With the fix `redeem(100)` pays
+100,000,000 base units, 100 USDC, and the reserve drops to 0. The run's check that it got the
+100-unit dust payout (`require(returned == 100)`) reverts with `dust` and the whole run is rolled
+back. Repeating the same buy, fund and redeem on fresh patched contracts, the holder receives
+100 USDC and ZENO keeps nothing.
+
+**Provenance.** The recommendation in victortheoracle's report
+([CodeHawks 2025-02-raac submission 290](https://codehawks.cyfrin.io/c/2025-02-raac/s/290)):
+`uint256 usdcAmount = amount * (10 ** 6)` and transfer `usdcAmount`. Its sample code still
+compares the reserve with `amount`, which would let an under-funded redemption reach the transfer;
+the patch compares it with `usdcAmount`, as the Remediation above says. No RAAC fix commit for this
+finding was found.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol](patch/src/test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare.sol);
+[test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare_patch.sol](test/57151-zeno-token-redemption-returns-negligible-usdc-amount-compare_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_redeem_pays_100_usdc_units_instead_of_100_usdc` (control, original code) | PASS: 100 base units paid, 99,999,900 retained in ZENO |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `dust`; holder keeps 10,000 USDC, ZENO holds 0; the same sequence pays 100,000,000 base units and empties the reserve |
+| `test_patched_redeemPaysFaceValuePerBond` (functionality) | PASS: 30 bonds pay 30 USDC; redeeming 30 more against a 20 USDC reserve reverts with `InsufficientBalance`; after a top-up 60 and 40 bonds pay 60 and 40 USDC and the reserve ends at 0; maturity gate unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed ZENO. "Go to the fix" stops on the line that scales the bond count to
+USDC base units.
+
 ## How to reproduce
 
 ```bash

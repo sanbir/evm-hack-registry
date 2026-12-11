@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop opening generations past maxGeneration",
+  "summary": "`_incrementGeneration()` now refuses to move past `maxGeneration`, and `mintToken()` rolls the generation over before minting, only when the token about to be minted needs a new generation, as TraitForge's own `mintToken` does. The last slot of the last generation can still be minted, but the generation counter never exceeds the cap and the next mint reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TraitForge/traitforge-contracts/blob/afb4a4c9150a969850e0acc3118b602693d42274/contracts/TraitForgeNft.sol",
+    "note": "TraitForge's post-audit TraitForgeNft (traitforge-contracts, first in commit afb4a4c, still on main) checks `if (currentGeneration == maxGeneration) revert TraitForgeNft__MaxGenerationReached();` before `currentGeneration++`, and its mintToken rolls over at the start of the mint. The finding recommended `require(currentGeneration <= maxGeneration)` after the increment. This PoC's reduced mintToken rolls over at the end of the mint that fills a generation, so either check alone would make the last token of the last generation unmintable; the patch therefore also moves the rollover to the start of mintToken (the order of both the audited _mintInternal and the shipped mintToken). The guard is written as require(currentGeneration < maxGeneration, 'Maximum generation reached'), equivalent to the shipped check, with the finding's message."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol",
+      "patched": "patch/src/test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena.sol"
+    }
+  ],
+  "test": "test/37919-h-05-the-maximum-number-of-generations-is-infinite-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cap not breached as expected",
+    "label": "Reverts with cap not breached as expected: after the intended 6 mints the generation is still 3, so no token past the cap is minted"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 54,
+    "occurrence": 8,
+    "title": "Fix: the last mint fills generation 3 without opening generation 4",
+    "text": "mintToken now checks for a rollover before minting. On the 6th mint generation 3 holds 1 of 2 tokens, so there is no rollover; the mint fills generation 3 and returns with currentGeneration still 3. A rollover would only happen on a 7th mint, and there _incrementGeneration's new require(currentGeneration < maxGeneration) reverts with 'Maximum generation reached'."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same attack: mint the intended max supply",
+      "text": "run() starts as before and mints maxGeneration x maxTokensPerGen = 3 x 2 = 6 tokens."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 73,
+      "title": "Rollovers inside the cap still work",
+      "text": "The 3rd mint finds generation 1 full and calls _incrementGeneration. The new cap check passes (1 < 3) and generation 2 opens; the 5th mint opens generation 3 the same way."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 54,
+      "occurrence": 8,
+      "title": "Fix: the 6th mint does not open generation 4",
+      "text": "The rollover check now runs before minting. Generation 3 holds 1 of 2 tokens, so nothing rolls over; the mint fills generation 3 and currentGeneration stays 3."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "The generation is still 3",
+      "text": "getGeneration() returns 3, the cap, not the 4 the vulnerable code reached after the same 6 mints."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The breach never happens",
+      "text": "The run requires the generation to be past the cap. It is not, so require(genAfterFill == maxGen + 1) reverts with 'cap not breached as expected' and the whole run is rolled back: no token past the intended 6 is ever minted."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol
++++ b/test/37230-function-rm-updatereward-in-vaulteth-v2-has-no-access-contro.sol
+@@ -36,7 +36,7 @@
+     }
+ 
+     function RM_UpdateReward(uint256 newReward) external {
+-        // @> VULN: RM_UpdateReward has no risk-manager check
++        require(msg.sender == riskManager, "risk"); // FIX: only the risk manager may set the reward
+         reward = newReward;
+     }
+ 

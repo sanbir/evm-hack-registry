@@ -76,6 +76,61 @@ The caller takes 200 ETH that was B's deposit. B cannot buy the ticket the 300 c
 
 Decrement `totalCreditPerEpoch` by the amount `sendToVault` forwards, which is the patch cited in the finding.
 
+## Fix
+
+**Subtract spent credit from totalCreditPerEpoch in sendToVault.** `sendToVault()` now lowers
+`totalCreditPerEpoch[epoch]` by the amount it forwards to the vault, next to the existing
+`userCredit` decrement. The stale `@> VULN` comment in `clearUnusedBond` is dropped; nothing
+else changes (same storage layout, same interface). This is the fix Abacus shipped after
+OtterSec's report ([finding](https://github.com/Auditware/AuditVault/blob/main/findings/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.md)).
+
+```diff
+     function sendToVault(address user, uint256 payload) external {
+         uint256 epoch = currentEpoch - 1;
+         userCredit[epoch][user] -= payload;
++        totalCreditPerEpoch[epoch] -= payload; // FIX: spent credit leaves the epoch total
+         (bool ok,) = vault.call{value: payload}("");
+         require(ok, "vault");
+     }
+ 
+     function clearUnusedBond(uint256 epoch) external {
+         require(!epochCleared[epoch], "cleared");
+         epochCleared[epoch] = true;
+-        // @> VULN: totalCreditPerEpoch still includes bonds already sent to the vault
+         uint256 payout = totalCreditPerEpoch[epoch];
+```
+
+**Why it stops the exploit.** The attack relies on the epoch-1 total still saying 200 after A's
+200 ETH has gone to the vault. With the fix, A's spend takes the epoch-1 total from 200 to 0, so
+`clearUnusedBond(1)` pays 0 ETH and all 300 ETH of B's deposit stays in the contract. B's 300 ETH
+payment then goes through, and `run()` reverts on its own check
+`"cleared 200 of already-spent credit"`. Genuinely unused credit is still cleared.
+
+**Provenance.** OtterSec's report recommends decrementing the used amount from
+`totalCreditPerEpoch` in `sendToVault` and records it as fixed in Abacus commits `8c971a8` and
+`5ed34c1`. Those commits were not found in a public repository, so the patch applies the
+remediation code quoted in the report: `totalCreditPerEpoch[currentEpoch - 1] -= payload;`
+in this reduction's `sendToVault`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol](patch/src/test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol);
+[test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec_patch.sol](test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_clear_drains_200_and_blocks_b` (control, original code) | PASS: clear pays 200 ETH, 100 ETH left, B's 300 ETH spend fails |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cleared 200 of already-spent credit`; step by step, the clear pays 0, B spends 300, the vault holds 500 |
+| `test_patched_unusedBondStillCleared` (functionality) | PASS: A spends 150 of 200, B leaves 100 unused, the clear pays exactly the 150 unused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `CreditBonds`. "Go to the fix" stops on the new decrement in
+`sendToVault`, where the epoch-1 total drops from 200 to 0.
+
 ## How to reproduce
 
 ```bash

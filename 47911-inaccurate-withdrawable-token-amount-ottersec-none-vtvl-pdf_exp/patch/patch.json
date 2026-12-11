@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Withdraw the token balance minus the tokens reserved for vesting",
+  "summary": "`withdrawAdmin` now computes `availableAmount` as `token.balanceOf(address(this)) - numTokensReservedForVesting` instead of `allocation * recipients.length - numTokensReservedForVesting`. The owner receives every unreserved token (600, not 200) and exactly the 400 reserved for vesting stays in the contract, so no surplus is locked.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://osec.io/reports/94ef4919-b1c2-4ccf-bfda-24c7ba805505",
+    "note": "OtterSec OS-VTVL-ADV-06 recommends availableAmount = balanceOf(address(this)) - numTokensReservedForVesting. The report says VTVL fixed it in commits dbf1f5a and cdfa29d (balance, withdrawn tokens and locked tokens), but the VTVL-co/vtvl-smart-contracts repository is not public, so the shipped code could not be read. The recommendation's balanceOf(address(this)) is a call on the milestone itself, which is not a token; the patch reads the vesting token's balance, token.balanceOf(address(this)). The PoC has no recipient withdrawals, so the withdrawn-amount tracking that cdfa29d added for the related findings is not needed here. One line of code changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol",
+      "patched": "patch/src/test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf.sol"
+    }
+  ],
+  "test": "test/47911-inaccurate-withdrawable-token-amount-ottersec-none-vtvl-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrawn is not 200",
+    "label": "Reverts with withdrawn is not 200: withdrawAdmin pays the fair 600, so the short 200 never happens"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 71,
+    "title": "Fix: withdraw the real balance minus the reserved tokens",
+    "text": "availableAmount is now token.balanceOf(address(this)) - numTokensReservedForVesting = 1000 - 400 = 600. The notional allocation * recipients.length (600) no longer caps it, so nothing above the 400 reserved stays locked."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same run: deposit 1000 into the milestone",
+      "text": "run() starts as before. The milestone holds 1000 VEST, 400 of it reserved for vesting, with two recipients at an allocation of 300."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "Fair amount is balance minus reserved",
+      "text": "fairWithdrawable is 1000 - 400 = 600, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Owner calls withdrawAdmin",
+      "text": "The Exploit deployed the milestone, so it is the owner and onlyOwner passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "title": "Fix: balance minus reserved",
+      "text": "availableAmount = token.balanceOf(address(this)) - numTokensReservedForVesting = 1000 - 400 = 600, not the 200 the notional formula gave."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "Transfer 600",
+      "text": "safeTransfer sends 600 to the owner. The milestone keeps exactly the 400 reserved for vesting; no surplus is left locked."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The short payout never happens",
+      "text": "The run requires the owner to have been short-paid 200. It got 600, so require(withdrawn == NOTIONAL - RESERVED) reverts with withdrawn is not 200 and the whole run is rolled back."
+    }
+  ]
+}

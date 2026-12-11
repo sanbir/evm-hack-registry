@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable code is in the external library MetaSwapUtils at 0x88cc4aa0dd6cf126b00c012dda9f6f4fd9388b17, which the metapool 0x824dcd7b044d60df2e89b1bb888e66d8bcf41491 delegatecalls. The library and the metapool are verified on Etherscan, but the Playground bundle has no contractSources entry for either, so there is no source view to overlay. patch/build-runtime.py recompiles the verified library (it reproduces the deployed runtime byte for byte) with the fixed file and writes the runtime the Foundry test etches.",
+  "title": "Scale the base LP token by its virtual price in MetaSwapUtils._calculateSwap",
+  "summary": "`_calculateSwap` builds `xp` with the saddleUSDV2 balance multiplied by the base pool's virtual price, but took `dx` and paid `dy` for that token in raw LP units. The fix multiplies `dx` by the virtual price when selling the LP token and divides `dy` by it when buying the LP token, so both legs of an sUSD -> LP -> sUSD round trip use the same units and the round trip can no longer return more sUSD than it put in.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/saddle-finance/saddle-contract/pull/469",
+    "note": "Saddle fixed MetaSwapUtils in December 2021 (PR #469 \"Fix incorrect fee math in MetaSwapUtils\", merged 2021-12-09) after the same bug was used against Nerve; the sUSD V2 metapool still linked the old library at 0x88cc4a... and was drained on Apr 30 2022 (Immunefi: https://immunefi.com/blog/bug-fix-reviews/hack-analysis-saddle-finance-april-2022/; BlockSec: https://blocksec.com/blog/how-to-exploit-the-same-vulnerability-of-meta-pool-in-two-different-ways-nerve-bridge-saddle-finance-what-you-see-is-not-what-you-get). The patch adopts only the _calculateSwap hunk of that PR verbatim (it is the code path the exploit uses: swap() and calculateSwap()). The PR's other hunks (virtual-price scaling in _calculateWithdrawOneTokenDY, a base-pool fee term in calculateSwapUnderlying, moving the dy scaling in swapUnderlying) fix sibling paths not exercised here and are left out. The fixed file in the PR is reformatted by a newer prettier; the patch keeps the deployed file's formatting and its original last line `dy = dy.sub(dyFee).div(...)` (the PR splits it into two statements with the same result)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x88cc4aa0dd6cf126b00c012dda9f6f4fd9388b17",
+      "chainId": 1,
+      "contractName": "MetaSwapUtils",
+      "files": ["contracts/meta/MetaSwapUtils.sol"],
+      "buildScript": "patch/build-runtime.py",
+      "runtime": "patch/runtime/0x88cc4aa0dd6cf126b00c012dda9f6f4fd9388b17.hex"
+    }
+  ],
+  "test": "test/Saddle_patch.sol"
+}

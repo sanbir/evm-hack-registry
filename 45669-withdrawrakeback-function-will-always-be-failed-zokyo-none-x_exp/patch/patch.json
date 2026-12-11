@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Declare IERC20Mint.mint without a bool return, matching the Xyro token",
+  "summary": "`IERC20Mint.mint` no longer declares `returns (bool)`, so the treasury's mint call expects no returndata, which is what `XyroToken.mint` returns. `withdrawRakeback` no longer reverts on the ABI decode and the earned 1000 XYRO is minted to the earner.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/xyro-io/smart-contracts/pull/26/commits/10ef6ea16b1ef1c182462e11bcdc0eae27c3bec1",
+    "note": "Zokyo recommended either matching the interface to the token or adding a return value to the token's mint. Xyro shipped the first option in PR #26 (commit 10ef6ea, \"Treasury: IERC20Mint interface mint() fix\"): the one-line interface change applied here verbatim. withdrawRakeback's code is unchanged; only its comment changes, because the fix line sits in the interface, which never executes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol",
+      "patched": "patch/src/test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x.sol"
+    }
+  ],
+  "test": "test/45669-withdrawrakeback-function-will-always-be-failed-zokyo-none-x_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw did not revert",
+    "label": "Reverts with withdraw did not revert: the 1000 XYRO claim now mints, so the run's check that the claim is stuck fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 42,
+    "title": "Fix: the mint call no longer decodes a bool",
+    "text": "IERC20Mint.mint is now declared without a return value, as XyroToken.mint is written. The call only checks that the token has code and that the mint did not revert, so the empty returndata is accepted and 1000 XYRO is minted to the earner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same run: credit 1000 XYRO of earned rakeback",
+      "text": "run() starts as before. The earner has a claimable balance and nothing has been minted yet."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 36,
+      "title": "Treasury stores the earned amount (unchanged)",
+      "text": "earnedRakeback for the caller is 1000 ether units. The credit event logs that stored balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "Call withdrawRakeback for the full balance",
+      "text": "The same wrapped call as in the vulnerable run, for all 1000 XYRO."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 42,
+      "title": "Fix: mint is called without expecting a bool",
+      "text": "The interface now matches XyroToken.mint, which returns nothing. The empty returndata is no longer decoded as a bool, so the call succeeds: the token mints 1000 XYRO to the earner and the debit of earnedRakeback stays."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The claim was paid, so the run reverts",
+      "text": "run() reads earnedRakeback back: 0, the claim went through. Its next check requires the claim to have reverted, so run() reverts with withdraw did not revert and the whole run is rolled back. Outside this check, the same claim pays the earner its 1000 XYRO."
+    }
+  ]
+}

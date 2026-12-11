@@ -1,0 +1,41 @@
+--- a/test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol
++++ b/test/57739-h-02-insufficient-liquidity-checks-for-put-may-cause-exercis.sol
+@@ -132,6 +132,7 @@
+ 
+     uint256 public nextId;
+     mapping(uint256 => Position) public positions;
++    mapping(address => uint256) public lockedPutUSD; // FIX: USD locked by open PUTs, per payout token (appended state)
+ 
+     error NotEnoughLiquidityPut(uint256 sizeUSD, uint256 availableStable, uint256 lockedUSD);
+     error NotEnoughLiquidityCall(uint256 sizeUSD, uint256 availableBase, uint256 lockedBase);
+@@ -177,13 +178,16 @@
+     /// @notice VERBATIM liquidity check. PUT branch is byte-for-byte the finding's
+     ///         embedded source; the CALL branch is snipped in the finding and is
+     ///         reproduced as a faithful minimal (non-vulnerable) guard.
+-    function _checkEnoughLiquidity(Position memory pos, uint256 availableStable, uint256 lockedUSD) internal pure {
++    function _checkEnoughLiquidity(Position memory pos, uint256 availableStable, uint256 lockedUSD, uint256 availableBuyToken, uint256 lockedBuyToken) internal pure {
+         if (pos.opType == OptionType.CALL) {
+             // --- SNIPPED in the finding (CALL branch; not the vulnerable path) ---
+         } else if (pos.opType == OptionType.PUT) {
+-            if (lockedUSD + pos.sizeUSD > availableStable) { // @> VULN: gates on TOTAL stablecoin value, not on pos.buyToken's balance -> a USDC PUT opens while poolAmount[USDC]==0
++            if (lockedUSD + pos.sizeUSD > availableStable) { // total stablecoin value: kept, but on its own it ignores which token pays out
+                 revert NotEnoughLiquidityPut(pos.sizeUSD, availableStable, lockedUSD);
+             }
++            if (lockedBuyToken + pos.sizeUSD > availableBuyToken) { // FIX: the payout token alone must cover every PUT that pays out in it
++                revert NotEnoughLiquidityPut(pos.sizeUSD, availableBuyToken, lockedBuyToken);
++            }
+         }
+     }
+ 
+@@ -193,9 +197,10 @@
+         uint256 availableStable = _getPoolValue(true, false);
+         Position memory pos = Position(OptionType.PUT, sizeUSD, buyToken, amount, strike, msg.sender, false);
+ 
+-        _checkEnoughLiquidity(pos, availableStable, strg.ledger.state.lockedUSD);
++        _checkEnoughLiquidity(pos, availableStable, strg.ledger.state.lockedUSD, (strg.ledger.state.poolAmount[buyToken] * assetPrice[buyToken]) / 1e8, lockedPutUSD[buyToken]);
+ 
+         strg.ledger.state.lockedUSD += sizeUSD;
++        lockedPutUSD[buyToken] += sizeUSD; // FIX: lock the notional against the payout token too
+         id = ++nextId;
+         positions[id] = pos;
+     }

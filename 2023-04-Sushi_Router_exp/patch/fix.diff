@@ -1,0 +1,74 @@
+--- a/contracts/RouteProcessor2.sol
++++ b/contracts/RouteProcessor2.sol
+@@ -312,13 +312,18 @@
+     bool zeroForOne = stream.readUint8() > 0;
+     address recipient = stream.readAddress();
+ 
++    if (from != address(this)) {
++      require(from == msg.sender, 'swapUniV3: unexpected from address');
++      IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), uint256(amountIn));
++    }
++
+     lastCalledPool = pool;
+     IUniswapV3Pool(pool).swap(
+       recipient,
+       zeroForOne,
+       int256(amountIn),
+       zeroForOne ? MIN_SQRT_RATIO + 1 : MAX_SQRT_RATIO - 1,
+-      abi.encode(tokenIn, from)
++      abi.encode(tokenIn)
+     );
+     require(lastCalledPool == IMPOSSIBLE_POOL_ADDRESS, 'RouteProcessor.swapUniV3: unexpected'); // Just to be sure
+   }
+@@ -339,12 +344,13 @@
+   ) external {
+     require(msg.sender == lastCalledPool, 'RouteProcessor.uniswapV3SwapCallback: call from unknown source');
+     lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;
+-    (address tokenIn, address from) = abi.decode(data, (address, address));
++    (address tokenIn) = abi.decode(data, (address));
+     int256 amount = amount0Delta > 0 ? amount0Delta : amount1Delta;
+     require(amount > 0, 'RouteProcessor.uniswapV3SwapCallback: not positive amount');
+ 
+-    if (from == address(this)) IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+-     else IERC20(tokenIn).safeTransferFrom(from, msg.sender, uint256(amount));
++    // Normally, RouteProcessor shouldn't have any liquidity on board
++    // If some liquidity exists, it is sweept by the next user that makes swap through these tokens
++    IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+   }
+ 
+   /// @notice TridentCL pool swap
+@@ -357,6 +363,11 @@
+     bool zeroForOne = stream.readUint8() > 0;
+     address recipient = stream.readAddress();
+ 
++    if (from != address(this)) {
++      require(from == msg.sender, 'swapTridentCL: unexpected from address');
++      IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), uint256(amountIn));
++    }
++
+     lastCalledPool = pool;
+     ITridentCLPool(pool).swap(
+       recipient,
+@@ -364,7 +375,7 @@
+       int256(amountIn),
+       zeroForOne ? MIN_SQRT_RATIO + 1 : MAX_SQRT_RATIO - 1,
+       false,
+-      abi.encode(tokenIn, from)
++      abi.encode(tokenIn)
+     );
+     require(lastCalledPool == IMPOSSIBLE_POOL_ADDRESS, 'RouteProcessor.swapTridentCL: unexpected'); // Just to be sure
+   }
+@@ -385,11 +396,10 @@
+   ) external {
+     require(msg.sender == lastCalledPool, 'RouteProcessor.TridentCLSwapCallback: call from unknown source');
+     lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;
+-    (address tokenIn, address from) = abi.decode(data, (address, address));
++    (address tokenIn) = abi.decode(data, (address));
+     int256 amount = amount0Delta > 0 ? amount0Delta : amount1Delta;
+     require(amount > 0, 'RouteProcessor.TridentCLSwapCallback: not positive amount');
+ 
+-    if (from == address(this)) IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+-     else IERC20(tokenIn).safeTransferFrom(from, msg.sender, uint256(amount));
++    IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));
+   }
+ }

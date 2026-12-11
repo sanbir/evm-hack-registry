@@ -73,6 +73,63 @@ flowchart TD
 
 Anyone who can pay the tier price receives a membership the product restricts to KYC'd NFT holders. With a cap of one, that caller also consumes the seat a verified user was supposed to get.
 
+## Fix
+
+**Require KYC and an ecosystem NFT before joinDAO mints a membership.** `joinDAO` now begins
+with two checks: `OWPIdentity.isKYC(msg.sender)` must be true and the caller's ecosystem NFT
+balance must be non-zero. The tier, price and mint logic, the storage layout and the external
+interface are unchanged; the only other edit is the comment on the `mint` line.
+
+```diff
+     function joinDAO(address daoMembershipAddress, uint256 tierIndex) external {
++        require(identity.isKYC(msg.sender), "KYC"); // FIX: only KYC-verified accounts may join
++        require(ecosystemNft.balanceOf(msg.sender) > 0, "ecosystem NFT"); // FIX: and only ecosystem NFT holders
+         require(daoMembershipAddress == dao, "dao");
+         require(noOfTiers > tierIndex, "Invalid tier.");
+         require(tierAmount > tierMinted, "Tier full.");
+@@
+         tierMinted += 1;
+         currency.transferFrom(msg.sender, owpWallet, platformFees);
+         currency.transferFrom(msg.sender, daoMembershipAddress, price - platformFees);
+-        membership.mint(msg.sender, 1); // @> VULN: mint with no KYC check and no ecosystem-NFT ownership check
++        membership.mint(msg.sender, 1); // mint is reached only by KYC-verified ecosystem NFT holders
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `joinDAO` accepting any caller who can pay.
+With the fix, the exploit contract (no KYC record, no ecosystem NFT) is rejected on the first
+line of `joinDAO` with `KYC`, before `tierMinted` is incremented and before any OWP is pulled.
+The revert unwinds `run()`: no membership is minted, the caller keeps its 100 OWP, the platform
+wallet and the DAO receive nothing, and the tier's single seat stays free for a verified user.
+
+**Provenance.** The fix follows the finding's recommendation: enforce KYC and NFT ownership in
+the contract, not only in the front end
+([AuditVault 49835](https://github.com/Auditware/AuditVault/blob/main/findings/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.md)).
+No One World fix commit or redeployed `MembershipFactory` was found; the contest repository is a
+snapshot, and Cyfrin's earlier private report for the project has no KYC finding. The two checks
+are the same ones the PoC's own `MembershipFactoryFixed` uses. In the real code the identity is
+`OWPIdentity`, a non-transferable ERC-1155 minted only by `MINTER_ROLE`; this PoC models it as a
+plain `isKYC` mapping.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol](patch/src/test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol);
+[test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc_patch.sol](test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_unverified_user_takes_the_only_membership` (control, original code) | PASS: the unverified caller gets membership balance 1, `tierMinted` = 1, 20 OWP to the wallet and 80 OWP to the DAO |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `KYC`; membership 0, `tierMinted` 0, the caller keeps 100 OWP, wallet and DAO receive 0 |
+| `test_patched_verifiedHolderJoins` (functionality) | PASS: a KYC-verified NFT holder joins, gets membership 1, pays 20 OWP fee and 80 OWP to the DAO |
+| `test_patched_bothChecksRequired` (functionality) | PASS: KYC without the NFT reverts with `ecosystem NFT`, the NFT without KYC reverts with `KYC`; the seat stays free |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed factory. "Go to the fix" stops on the KYC check that now reverts.
+
 ## Sources
 
 - [AuditVault 49835](https://github.com/Auditware/AuditVault/blob/main/findings/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.md)

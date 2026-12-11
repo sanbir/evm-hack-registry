@@ -1,0 +1,22 @@
+--- a/test/40194-h-01-storage-slot-collision-pashov-audit-group-none-gainsnet.sol
++++ b/test/40194-h-01-storage-slot-collision-pashov-audit-group-none-gainsnet.sol
+@@ -47,8 +47,8 @@
+         address linkUsdPriceFeed;
+         uint24 twapInterval;
+         uint8 minAnswers;
+-        bytes32[2] jobIds;
+-        uint256[49] __gap;
++        bytes32[2] jobIds; // 2 slots
++        uint256[47] __gap; // 1 + 2 + 47 = 50 slots: 551..600
+     }
+ 
+     struct OtcStorage {
+@@ -85,7 +85,7 @@
+ 
+     function writeTail(uint256 index, uint256 value) external {
+         PriceAggregatorStorage storage p = _agg();
+-        // @> VULN: gap[48] is slot 602, which is OtcStorage.owner
++        // FIX: __gap ends at slot 600; index 47+ reverts instead of reaching OtcStorage at 601
+         p.__gap[index] = value;
+     }
+ 

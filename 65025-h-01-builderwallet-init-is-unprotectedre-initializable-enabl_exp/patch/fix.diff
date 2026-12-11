@@ -1,0 +1,39 @@
+--- a/test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol
++++ b/test/65025-h-01-builderwallet-init-is-unprotectedre-initializable-enabl.sol
+@@ -29,12 +29,14 @@
+ // and ERC20 are faithful minimal doubles with real transfers/accounting.
+ // ─────────────────────────────────────────────────────────────────────────────
+ 
+-/// @dev Recreates the two Panoptic custom errors that BuilderWallet reverts with
++/// @dev Recreates the Panoptic custom errors that BuilderWallet reverts with
+ ///      (contracts/libraries/Errors.sol L72 / L118) so the reproduced sweep body
+ ///      is verbatim.
+ library Errors {
+     error NotBuilder();
+     error TransferFailed(address token, address from, uint256 amount, uint256 balance);
++    error AlreadyInitialized(); // FIX: added with the S-16 fix (Errors.sol)
++    error ZeroAddress();
+ }
+ 
+ // ── VERBATIM from RiskEngine.sol L2301-2305 ──
+@@ -55,10 +57,19 @@
+         FACTORY = factory;
+     }
+ 
+-    function init(address _builderAdmin) external { // @> VULN: no access control and no only-once guard — anyone can re-call init and overwrite builderAdmin
++    function init(address _builderAdmin) external {
++        if (builderAdmin != address(0)) revert Errors.AlreadyInitialized(); // FIX: init runs only once
++        if (_builderAdmin == address(0)) revert Errors.ZeroAddress();
++
+         builderAdmin = _builderAdmin;
+     }
+ 
++    function setBuilderAdmin(address newAdmin) external { // FIX: admin rotation, gated by the current admin
++        if (msg.sender != builderAdmin) revert Errors.NotBuilder();
++        if (newAdmin == address(0)) revert Errors.ZeroAddress();
++        builderAdmin = newAdmin;
++    }
++
+     function sweep(address token, address to) external {
+         if (msg.sender != builderAdmin) revert Errors.NotBuilder();
+ 

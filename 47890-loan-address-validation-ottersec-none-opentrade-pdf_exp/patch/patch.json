@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require priorLoan to be the pool's active loan before rolling it over",
+  "summary": "initiateRollover() now checks `priorLoan == activeLoan` before `calculateRollover()` reads `principal()` and `interest()` from it. The controller can no longer pass its own contract to size the transfer, so the fake prior loan is rejected and the pool keeps its 1000 USDC.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/47890-loan-address-validation-ottersec-none-opentrade-pdf.md",
+    "note": "OtterSec recommended `require(loan == requestedLoan && priorLoan == activeLoan, \"Pool: invalid loan\")` at the top of initiateRollover. The finding says OpenTrade fixed it in commit e20b41a, but that repository is not public, so the shipped diff could not be checked. The patch adopts the priorLoan == activeLoan half of the recommendation, which removes this bug's root cause; the PoC's reduced Pool has no requestedLoan state, so the destination check is left out rather than inventing new state."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol",
+      "patched": "patch/src/test/47890-loan-address-validation-ottersec-none-opentrade-pdf.sol"
+    }
+  ],
+  "test": "test/47890-loan-address-validation-ottersec-none-opentrade-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pool: invalid loan",
+    "label": "Reverts with \"Pool: invalid loan\": the fake prior loan is rejected and the pool keeps its 1000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 74,
+    "title": "Fix: only the active loan can be rolled over",
+    "text": "initiateRollover() compares priorLoan with the pool's activeLoan before asking it for principal and interest. The controller passed its own FakeLoan, not the active HonestLoan, so the call reverts with \"Pool: invalid loan\". FakeLoan.principal() is never read and no USDC is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: honest rollover is 110",
+      "text": "run() starts exactly as before. The active loan reports principal 100 and interest 10, so an honest rollover would move 110."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Controller passes a fake prior loan",
+      "text": "initiateRollover is called with the controller's FakeLoan as priorLoan and the controller's address as the destination, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 74,
+      "title": "Fix: the fake loan is rejected",
+      "text": "priorLoan is not the pool's activeLoan, so the require fails with \"Pool: invalid loan\" before calculateRollover runs. The revert unwinds run(): the pool keeps all 1000 USDC and the controller's loan gets nothing."
+    }
+  ]
+}

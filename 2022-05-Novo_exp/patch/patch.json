@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restore the allowance check in transferFrom",
+  "summary": "`transferFrom` now spends `allowance[sender][msg.sender]` again: the commented-out `_approve(sender, _msgSender(), _allowances[sender][_msgSender()].sub(amount, ...))` block is re-enabled. A caller the holder never approved can no longer move the holder's NOVO, so the attacker cannot pull the pair's NOVO out and skew its reserves.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/novo-defi-incident-analysis",
+    "note": "CertiK's incident analysis names the cause: the allowance check in NOVO's transferFrom had been left commented out. The team's response was operational (CertiK reports a 'V2' relaunch on 21 July 2022 without detailing the changes); the NOVO proxy 0x6Fb2…3333 now points at implementation 0x87fa07c3…4764, whose verified transferFrom still has the block commented out, so there is no shipped code fix to adopt. The code fix is ours: the commented block is re-enabled verbatim, in place (standard BEP20 order: _transfer, then decrement the allowance with SafeMath sub, reverting when it is too small)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa0787daad6062349f63b7c228cbfd5d8a3db08f1",
+      "chainId": 56,
+      "contractName": "NOVO",
+      "files": [
+        "NOVO.sol"
+      ]
+    }
+  ],
+  "test": "test/Novo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds allowance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds allowance\": the pair keeps its NOVO and its 395 WBNB"
+  },
+  "fix": {
+    "contract": "0xa0787daad6062349f63b7c228cbfd5d8a3db08f1",
+    "file": "NOVO.sol",
+    "line": 2956,
+    "title": "Fix: transferFrom spends the caller's allowance",
+    "text": "After moving the tokens, transferFrom subtracts `amount` from `_allowances[sender][msg.sender]`. The pair never approved the attacker contract, so that allowance is 0 and the subtraction reverts with \"BEP20: transfer amount exceeds allowance\". The revert undoes the transfer out of the pair and the whole flash swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Same attack: flash-borrow 17.2 WBNB",
+      "text": "run() flash-borrows 17.2 WBNB from the PancakeSwap pair, exactly as in the vulnerable run. The callback pancakeCall does the rest."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Buy NOVO with the borrowed WBNB",
+      "text": "The borrowed 17.2 WBNB is swapped into NOVO through the router. The buy is an honest swap and works on the patched token as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Try to pull the pair's NOVO without approval",
+      "text": "novo.transferFrom(pair, novo, ~113.95M NOVO) is called by the attacker contract, which the pair never approved."
+    },
+    {
+      "contract": "0xa0787daad6062349f63b7c228cbfd5d8a3db08f1",
+      "file": "NOVO.sol",
+      "line": 2951,
+      "occurrence": 1,
+      "title": "The transfer out of the pair runs first (unchanged)",
+      "text": "transferFrom still calls _transfer(pair, novo, amount) before touching the allowance, as the standard BEP20 order does. For a moment the pair's NOVO balance drops, but nothing outside this call has seen it yet."
+    },
+    {
+      "contract": "0xa0787daad6062349f63b7c228cbfd5d8a3db08f1",
+      "file": "NOVO.sol",
+      "line": 2956,
+      "title": "Fix: the allowance is checked and spent",
+      "text": "transferFrom now subtracts the amount from allowance[pair][attacker], which is 0. The SafeMath sub reverts with \"BEP20: transfer amount exceeds allowance\", so the pair's NOVO never leaves, sync() is never reached and the flash swap unwinds. The pair keeps its reserves."
+    }
+  ]
+}

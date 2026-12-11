@@ -76,6 +76,63 @@ flowchart TD
 
 The depositor receives 400 of an acquired 1000. The other 600 cannot be completed, so that depositor is short 600 and those assets stay in the fund. Every later partial completion of the same open withdrawal hits the same cleared flag.
 
+## Fix
+
+**Keep isAcquired set until every share of the withdrawal is completed.** `_updateUserWithdrawal`
+computes `isAcquired = shares == 0 ? false : true` after reducing the shares, and the mapping store
+writes that value instead of `false`. That is the only code change: the storage layout, the
+interface, `withdraw` and `_canCompleteWithdraw` are as before. This is the fix Harmonix shipped
+([fundContract.sol L936](https://github.com/harmonixfi/core-smart-contract/blob/81e5710b0d0402e8e3f4c95de0626e162f3af34f/contracts/vaults/hyperliquid/fundContract.sol#L936)).
+
+```diff
+         userWithdraw.withdrawAmount -= withdrawAmount;
+         userWithdraw.shares -= _shares;
+-        userWithdraw.isAcquired = false;
++        userWithdraw.isAcquired = userWithdraw.shares == 0 ? false : true; // FIX: stays true while shares remain
+         withdrawals[user].withdrawAmount = userWithdraw.withdrawAmount;
+         withdrawals[user].shares = userWithdraw.shares;
+-        // @> VULN: a partial withdrawal clears isAcquired even though shares remain
+-        withdrawals[user].isAcquired = false;
++        // FIX: store the computed flag; it is cleared only once every share is withdrawn
++        withdrawals[user].isAcquired = userWithdraw.isAcquired;
+```
+
+**Why it stops the exploit.** The harm is the stranded remainder: after the 400 partial the flag
+was cleared, the 600 withdraw failed `_canCompleteWithdraw`, and the fund kept 600. With the fix
+the 400 partial leaves 600 shares and `isAcquired == true`, so the second withdraw passes the gate
+and pays 600; that call takes the shares to 0 and only then clears the flag. The run's own check
+that the flag was cleared after the partial (`require(stillAcquired == false)`) reverts with
+`isAcquired was not cleared` and the run is rolled back. Replaying the same 400-then-600 sequence
+on the patched contracts, the depositor holds 1000 and the fund holds 0.
+
+**Provenance.** Shieldify's recommendation for H-01 is to clear `isAcquired` only when the
+user's shares reach zero; the team's response is "Fixed" (fixes review commit `9fd411cb` of the
+private `core-contracts` repo). The published
+[harmonixfi/core-smart-contract](https://github.com/harmonixfi/core-smart-contract/blob/81e5710b0d0402e8e3f4c95de0626e162f3af34f/contracts/vaults/hyperliquid/fundContract.sol#L936)
+contains that line in `_updateUserWithdrawal`. The same release also rounds tiny share remainders
+to zero (`ShareMath.zeroIfTiny`) and sets a separate `isCollectNetworkCost` flag; those address
+other findings and are not part of this patch. The PoC's reduced `FundContract` writes the struct
+fields to the mapping one by one, so the store line takes the computed flag as well.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol](patch/src/test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr.sol);
+[test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr_patch.sol](test/57886-h-01-incorrect-withdrawal-state-update-causes-partial-withdr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_partialLeavesUserShort600` (control, original code) | PASS: first withdraw pays 400, second pays 0, 600 shares left with `isAcquired` false, fund keeps 600 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `isAcquired was not cleared`; the same 400-then-600 sequence pays 400 and 600, the depositor holds 1000, the fund 0, and the flag clears only at 0 shares |
+| `test_patched_withdrawalsCloseAndPayExactly` (functionality) | PASS: a full 1000 withdrawal clears the flag and a further withdraw reverts with `not acquired`; three 100-share partials of a 300-share/500-asset position keep the flag until the last and pay exactly 500 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed fund. "Go to the fix" stops on the store that now keeps `isAcquired`
+set while 600 shares remain.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a partial settleAskTaker before any POINT or collateral moves",
+  "summary": "settleAskTaker now requires `_settledPoints == stockPoints` (the old check was `<=`), so a taker cannot settle part of the stock. The 300-of-500 call reverts before `tillIn`: no POINT is pulled, the 6 USDC collateral stays in escrow and the stock stays open for a full settlement.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.md",
+    "note": "The report recommends reverting the call immediately when the settlement is partial. No Tadle fix commit or patched redeploy was found (searched the CodeHawks 2024-08-tadle submissions and GitHub). The patch tightens the existing points check in place, so the revert happens before tillIn as the write-up's remediation asks. In the audited contract this check belongs to the taker's AskSettling path; the owner's zero-point default path (collateral to the maker after the settlement window) is not modelled by the synthetic and is not affected."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol",
+      "patched": "patch/src/test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol"
+    }
+  ],
+  "test": "test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "partial settlement",
+    "label": "Reverts with \"partial settlement\": the taker keeps its 100 POINT and the 6 USDC collateral stays in escrow"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 183,
+    "title": "Fix: a partial settle is rejected up front",
+    "text": "300 is not the stock's 500 points, so the tightened check reverts with \"partial settlement\". It runs before tillIn and before the collateral branch: no POINT leaves the taker, nothing is credited to the bid maker and the stock is not marked finished."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Same attack: the taker approves POINT",
+      "text": "run() starts exactly as before. The taker holds 100 POINT and approves the token manager to pull them."
+    },
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "Point balance is 100 before the call",
+      "text": "pointsBefore reads 100e18. The 6 USDC collateral sits in the token manager's escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 258,
+      "title": "Taker settles 300 of 500 points",
+      "text": "settleAskTaker(stock, 300), the same partial call that cost the taker 3 POINT and 6 USDC on the vulnerable code."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 182,
+      "title": "The stock is still open",
+      "text": "The stock and finished checks pass as before. Nothing has moved yet."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 183,
+      "title": "Fix: the partial settle reverts",
+      "text": "require(_settledPoints == stockPoints) fails for 300 against 500. The revert unwinds run(): the taker keeps 100 POINT, the bid maker receives 0 USDC and 0 POINT, and the escrow still holds the 6 USDC collateral."
+    }
+  ]
+}

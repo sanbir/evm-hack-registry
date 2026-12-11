@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the early return so the validator unstake records the withdrawal request",
+  "summary": "The explicit-validator branch of `_unstake` no longer returns `amountUnstaked` on its own. It falls through to the `withdrawalRequests[msg.sender]` write, so the 10 WETH the validator releases is booked to the staker and `withdraw` pays it out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/mystic-finance/Liquid-Staking/commit/bde77bc4e41e8e8084579f098dbecda38b36d87e",
+    "note": "Kann (H-02) reports the missing withdrawalRequests[msg.sender] assignment; the team marked it Fixed. Mystic's 'remediation fixes' commit bde77bc (8 June 2025) removed the `return amountUnstaked;` at the end of the `_validatorId != 0` branch, so that branch falls through to the shared `require`s and the WithdrawalRequest write (the same commit also restricts the validator loop to `_validatorId == 0` and adds a `deficit` field, which the PoC's reduced model has no counterpart for). The patch applies only the removed return; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57714-h-02-user-funds-burned-with-no-eth-returned-due-to-missing-w.sol",
+      "patched": "patch/src/test/57714-h-02-user-funds-burned-with-no-eth-returned-due-to-missing-w.sol"
+    }
+  ],
+  "test": "test/57714-h-02-user-funds-burned-with-no-eth-returned-due-to-missing-w_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "request missing",
+    "label": "Reverts with request missing: the 10 WETH request is recorded and withdraw pays it, so the run's bug check fails and the staker keeps its 10 frxETH"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 92,
+    "title": "Fix: the validator path reaches the request write",
+    "text": "With the early return gone, the validator branch ends after plume.release and execution falls through to withdrawalRequests[msg.sender] = WithdrawalRequest({amount: 10e18, ...}). The burned 10 frxETH is now matched by a 10 WETH request that withdraw can pay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same run: the staker holds 10 frxETH",
+      "text": "run() starts as before. The validator holds the 10 WETH the shares represent and currentWithheldETH is 0, so the instant path is closed."
+    },
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Unstake from validator 1",
+      "text": "unstakeFromValidator(10 ether, 1) burns the 10 frxETH and takes the explicit-validator branch, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 86,
+      "title": "The validator releases 10 WETH (unchanged)",
+      "text": "plume.release moves 10 WETH into the minter. This is where the vulnerable code returned; the patched branch just ends here."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 92,
+      "title": "Fix: the request is written",
+      "text": "Execution falls through to the WithdrawalRequest assignment: withdrawalRequests[staker].amount is 10e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "withdraw pays the 10 WETH",
+      "text": "withdraw reads the 10e18 request, clears it and transfers 10 WETH to the staker. The minter is left with 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The run's bug checks fail",
+      "text": "The run's checks start here. burned is 10e18 as before, but it also requires the request to be empty, and it was 10e18: require(requestAmount == 0) reverts with request missing. The whole run is rolled back, so the staker keeps 10 frxETH and no WETH is stranded in the minter."
+    }
+  ]
+}

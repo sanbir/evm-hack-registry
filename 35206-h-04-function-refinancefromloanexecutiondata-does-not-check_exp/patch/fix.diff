@@ -1,0 +1,34 @@
+--- a/test/35206-h-04-function-refinancefromloanexecutiondata-does-not-check.sol
++++ b/test/35206-h-04-function-refinancefromloanexecutiondata-does-not-check.sol
+@@ -134,7 +134,7 @@
+     }
+ 
+     /// @notice Refinance: re-use escrowed NFT, process new offers against
+-    ///         executionData.tokenId (BUG: not checked against escrowed id).
++    ///         executionData.tokenId (FIX: must equal the escrowed id).
+     function refinanceFromLoanExecutionData(
+         uint256 loanId,
+         LoanExecutionData calldata executionData,
+@@ -144,16 +144,16 @@
+         require(loan.active, "inactive");
+         require(msg.sender == loan.borrower, "borrower");
+ 
+-        // FIX would be: require(executionData.tokenId == loan.nftCollateralTokenId);
++        if (loan.nftCollateralTokenId != executionData.tokenId) revert("InvalidCollateralIdError"); // FIX
+ 
+-        // @> VULN: executionData.tokenId used for offer validation with no check
+-        // that it equals loan.nftCollateralTokenId (the NFT still in escrow).
+-        // A borrower can pass a blue-chip id that lenders accept while the
+-        // escrowed collateral remains a junk NFT.
++        // executionData.tokenId is now known to be the escrowed NFT, so the
++        // offer validation below checks the collateral that actually secures
++        // the new loan; a spoofed blue-chip id reverts above instead of
++        // getting a junk-NFT loan funded.
+         uint256 newLoanId = _processOffersFromExecutionData(
+             loan,
+             executionData.principalReceiver,
+-            executionData.tokenId, // @> VULN: unmatched with loan.nftCollateralTokenId
++            executionData.tokenId, // == loan.nftCollateralTokenId (checked above)
+             newOfferId
+         );
+ 

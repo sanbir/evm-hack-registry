@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the pool's weight from totalWeight before deleting poolInfo",
+  "summary": "`removeDistributionPool` now reads `poolInfo[pool].weight` into the `totalWeight` subtraction first and deletes the struct after. Removing pool B takes its 50 out of the total, so the next mint is split over the remaining weight and nothing is left in the minter.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-05-06.md",
+    "note": "Pashov Audit Group's recommendation for H-09: move `delete poolInfo[pool]` below the `totalWeight` update. We found no public fix commit for this finding (the later public RAAC repository, GuardianOrg/RAAC-Core-Contracts-Bounty-Contest, has the minter's tests and docs but not its source, and the report has since been removed from pashov/audits master). The patch swaps the two lines in the PoC's unfixed branch; the review's second remark (the pool stays in `distributionPools`) costs only a skipped loop iteration and is left out. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol",
+      "patched": "patch/src/test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat.sol"
+    }
+  ],
+  "test": "test/66171-h-09-removing-distribution-pool-in-raacminter-does-not-updat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "weight stayed 100",
+    "label": "Reverts with weight stayed 100: removing B brings totalWeight to 50, so the stale-total run is rolled back and the minter keeps its 100 RAAC for a full payout to A"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 67,
+    "title": "Fix: the weight is subtracted before the delete",
+    "text": "totalWeight = totalWeight - poolInfo[pool].weight now runs while poolInfo[pool] still holds B's weight of 50, so totalWeight goes from 100 to 50. Only then is the struct deleted on the next line."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Same run: the updater removes pool B",
+      "text": "A and B are each weight 50 and totalWeight is 100. run() starts exactly as before with the documented updater removal."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 61,
+      "title": "The pool is marked missing (unchanged)",
+      "text": "exists is set false. The weight field is untouched."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 62,
+      "title": "The same branch runs",
+      "text": "fixedMode is false, so execution takes the branch that was vulnerable. The patch reordered its two lines."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 67,
+      "title": "Fix: totalWeight drops to 50",
+      "text": "The subtraction reads B's live weight of 50 before anything is deleted: 100 - 50 = 50. The delete of poolInfo[pool] now comes after it."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The stale total never appears",
+      "text": "The run requires totalWeight == 100. It reads 50, so the require reverts with weight stayed 100 and the whole run is rolled back. No mint is split on a stale total; replaying the removal and the 100 RAAC mint on the patched code pays pool A all 100 and leaves the minter empty."
+    }
+  ]
+}

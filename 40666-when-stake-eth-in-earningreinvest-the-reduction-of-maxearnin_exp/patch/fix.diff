@@ -1,0 +1,20 @@
+--- a/test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol
++++ b/test/40666-when-stake-eth-in-earningreinvest-the-reduction-of-maxearnin.sol
+@@ -93,6 +93,8 @@
+         uint256
+     ) external {
+         address account = msg.sender;
++        // FIX: withdraw (and its shareCommission write of maxEarning) runs before the reduction.
++        earningWithdraw(isEth_, amount_, payable(address(this)), 0);
+         if (isEth_) {
+             uint256 realDuration = duration_;
+             if (realDuration > maxDuration) {
+@@ -102,8 +104,6 @@
+             maxEarning -= amount_ * realDuration / maxDuration;
+             earning.updateMaxEarning(account, maxEarning);
+         }
+-        // @> VULN: withdraw runs after the reduction, and shareCommission writes maxEarning back up.
+-        earningWithdraw(isEth_, amount_, payable(address(this)), 0);
+         _stake();
+     }
+ 

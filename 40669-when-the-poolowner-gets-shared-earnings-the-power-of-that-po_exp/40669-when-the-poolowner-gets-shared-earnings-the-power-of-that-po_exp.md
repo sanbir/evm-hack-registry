@@ -97,6 +97,67 @@ The pool is paid 100 reward units on a stale fs of 0.5. The fs after the 50 cred
 
 Call `_reCalFs` for the sponsor and the payer at the end of `shareCommission`, or expose the public `reCalFs` Goat added and invoke it before a pool is paid.
 
+## Fix
+
+**Recompute fs for the sponsor and the payer inside shareCommission.** `shareCommission` calls
+`_reCalFs(sponsor)` right after the commission is credited and `_reCalFs(account_)` after the
+payer's `maxEarning` update. The storage layout and the interface are unchanged, and the public
+`reCalFs` wrapper stays as it is.
+
+```diff
+         (sponsor, sAmount) = getSponsorPart(account_, amount);
+         if (sAmount > 0) {
+             _transfer(account_, sponsor, sAmount);
++            _reCalFs(sponsor); // FIX: the sponsor's earning changed, refresh its fs now
+         }
+         sharedA[account_] = balanceOf[account_];
+         if (sharedA[account_] > maxEarningOf[account_]) {
+             maxEarningOf[account_] = sharedA[account_];
+         }
++        _reCalFs(account_); // FIX: the payer's balance (and maybe maxEarning) changed too
+     }
+ 
+     function _transfer(address from, address to, uint256 amount) internal {
+-        // @> VULN: shared earnings change balances here and fs is not recomputed.
++        // Shared earnings change balances here; shareCommission refreshes fs for both sides.
+         balanceOf[from] -= amount;
+         balanceOf[to] += amount;
+     }
+```
+
+**Why it stops the exploit.** The harm needs the cached fs to lag the balance: the owner is at
+150/200 after the 50 credit but still stored at 50 hundredths when the pot is paid. With the fix
+the credit and the refresh happen in the same call, so the owner's fs is 75 before anything can
+read it. The run's check that fs stayed at the stale 50 reverts with `fs stayed 0.5`, the whole
+run is rolled back and no reward is minted on the stale power. The same pot of 200 now pays 150
+without anyone calling `reCalFs`.
+
+**Provenance.** Cantina finding 3.1.6 (cccz, [report](https://cdn.cantina.xyz/reports/cantina_competition_goat_mar2024.pdf))
+recommends wrapping `_reCalFs` in a public function so anyone can refresh a pool's fs. Goat
+answered "correct. fixed" and added exactly that wrapper, `reCalFs(poolOwner_)`. The PoC's
+`EarningBook` already has the wrapper (the control test uses it), and it only helps when
+someone calls it before a payout, so it does not change this run. The code fix here is ours: the
+function that moves the earnings refreshes the cached fs of both accounts it changes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol](patch/src/test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po.sol);
+[test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po_patch.sol](test/40669-when-the-poolowner-gets-shared-earnings-the-power-of-that-po_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_fs_pays_the_wrong_reward` (control, original code) | PASS: stored fs 50, fair fs 75, paid 100 instead of 150 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fs stayed 0.5`; 0 reward minted; replaying the steps, `shareCommission` leaves the owner's fs at 75 |
+| `test_patched_commissionRefreshesFsAndPaysFairly` (functionality) | PASS: owner fs 75 and payer fs 0 after the commission, `claim` pays 150 with no manual `reCalFs`, the public `reCalFs` still works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed book. "Go to the fix" stops on the `_reCalFs(sponsor)` call that
+refreshes the owner's fs right after the credit.
+
 ## How to reproduce
 
 ```bash

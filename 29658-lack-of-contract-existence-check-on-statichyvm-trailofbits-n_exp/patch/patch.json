@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check that hyvm has code before delegatecalling it",
+  "summary": "`doDelegateCall` now reverts with `AddressNotContract(hyvm)` when `hyvm.code.length == 0`, the check HyVM shipped after the Trail of Bits review. A call to an empty hyvm can no longer report success, so the vault's withdraw reverts and its 1,000 tokens stay put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/oguimbal/HyVM/commit/77917993e4ea40508ee55714d0947f5c3733663e",
+    "note": "Trail of Bits recommended a contract existence check before the delegatecall. HyVM shipped exactly that in commit 7791799 (PR #47, \"fix: adds contract existence StaticHyVM\"): `if (hyvm.code.length == 0) revert AddressNotContract(hyvm);` in doDelegateCall. The real contract already declared AddressNotContract (used by its constructor check); the PoC's StaticHyVM did not, so the patch adds that error declaration. The real constructor's existence check is not part of the fix commit and is not added: it would not cover a hyvm destroyed after deployment, which is the finding's scenario."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n.sol",
+      "patched": "patch/src/test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n.sol"
+    }
+  ],
+  "test": "test/29658-lack-of-contract-existence-check-on-statichyvm-trailofbits-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AddressNotContract(0x000000000000000000000000000000000000bEEF)",
+    "label": "Reverts with AddressNotContract(0xbeef): the open vault's withdraw is refused, no vault tokens reach the caller"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 50,
+    "title": "Fix: hyvm has no code, so doDelegateCall reverts",
+    "text": "Before the delegatecall, doDelegateCall checks hyvm.code.length. hyvm is 0xbeef, an address with no code, so the call reverts with AddressNotContract(0xbeef) instead of returning an empty success. The revert propagates through run() and Vault.withdraw, so the transfer of 1,000 tokens never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Same attack: fund both vaults with 1,000 tokens",
+      "text": "run() starts exactly as before: the open vault trusts StaticHyVM, the control vault uses the runner that already checks codesize."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Ask the open vault to withdraw",
+      "text": "withdraw calls StaticHyVM.run with the one-byte guard payload that a real hyvm would have to execute."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 90,
+      "title": "The vault calls into StaticHyVM",
+      "text": "It will transfer its balance only if this call returns. That part of the vault is unchanged."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "Fix: the empty hyvm is refused",
+      "text": "hyvm.code.length is 0, so doDelegateCall reverts with AddressNotContract(0xbeef) before the delegatecall. The revert unwinds run(), the vault's withdraw and the attack, so the 1,000 tokens are never transferred."
+    }
+  ]
+}

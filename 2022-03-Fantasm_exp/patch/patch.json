@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The Pool 0x880672ab1d46d987e5d663fc7476cd8df3c9f937 has no verified source in the Playground bundle (Fantom, chain 250, is not served by Etherscan V2 and FTMScan is offline), so build-poc-patch.mjs cannot build a Patched overlay. Its source is the protocol's own repository (FantasmFinance/fantasm-contracts @ 38d243b575fb, contracts/Pool.sol); patch/build-runtime.sh shows that this source compiles (solc 0.8.4, optimizer 200 runs, @openzeppelin/contracts 4.5.0) to exactly the deployed code, metadata hash aside, and compiles the patched copy into patch/runtime/<pool>.hex for the Foundry test.",
+  "title": "Require mint() to receive the FTM collateral that calcMint() asks for",
+  "summary": "`mint()` now keeps the `_minFtmIn` that `calcMint()` returns and requires `msg.value` to cover it (`require(_minFtmIn <= _ftmIn, \"Pool::mint: Not enough FTM input\")`). An FSM-only mint is quoted the full FTM-backed xFTM amount, so without that check 100 FSM and 0 FTM were credited 27,808 xFTM; with it the call reverts unless the ~27,362 FTM of collateral is sent.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.certik.com/blog/fantasm-finance",
+    "note": "CertiK's incident analysis gives the cause: the developer missed the condition checking the minimum amount of input FTM when minting XFTM. The deployed Pool's source (https://github.com/FantasmFinance/fantasm-contracts/blob/38d243b575fbd0b55513cf0d7c1b848c7bf044f5/contracts/Pool.sol#L256-L284) confirms it: mint() discards calcMint()'s second return value `_minFtmIn` and only checks the FSM leg. Fantasm's response was not a patch of this function: it redeployed a redesigned Pool whose mint() takes only ETH and buys the FSM share itself (https://github.com/FantasmFinance/fantasm-contracts/commit/655a5a974ce0ab707803dcc352031fe5d1b748d1, Mar 10 2022). The one-line check is ours: the minimal change that enforces the missing condition in the deployed code. calcMint()'s formula is not changed; it is consistent (xFTM = FSM value / (1 - CR) when paired with FSM value * CR / (1 - CR) FTM)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x880672ab1d46d987e5d663fc7476cd8df3c9f937",
+      "chainId": 250,
+      "contractName": "Pool",
+      "files": ["contracts/Pool.sol"]
+    }
+  ],
+  "test": "test/Fantasm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pool::mint: Not enough FTM input",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"Pool::mint: Not enough FTM input\": no xFTM is credited or minted and the 100 FSM stay with the caller"
+  }
+}

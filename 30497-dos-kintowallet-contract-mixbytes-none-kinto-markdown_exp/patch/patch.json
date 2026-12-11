@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a signer reset that leaves a multi-signer policy with one owner",
+  "summary": "`_resetSigners` now applies the rule `setSignerPolicy` already enforces, `signerPolicy == SINGLE_SIGNER || newSigners.length > 1`, to the new owner set. A wallet on policy 2 can no longer be reset to one owner, so it never reaches the state where every signature check reverts and its balance is stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/KintoXYZ/kinto-core/commit/11d2848864325ab3cacb0e770b95e19963dfbf23",
+    "note": "MixBytes marks the finding fixed in kinto-core 11d2848. At that commit resetSigners takes a policy argument and _resetSigners calls setSignerPolicy(policy) after replacing owners, so the check policy == 1 || owners.length > 1 runs against the new owners. That call is skipped when the passed policy equals the current one, so resetSigners([owner], 2) on a policy-2 wallet still bricked it; kinto-core main closes this with _checkSignerPolicy(newPolicy, newSigners.length), which reverts for the n-1 and two-signer policies with one signer. The patch keeps this PoC's one-argument interface and applies that same check with the wallet's current policy, one line in _resetSigners. MixBytes' recommendation was to check the policy and adjust it; the patch rejects instead of silently changing the policy, as both shipped versions do."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol",
+      "patched": "patch/src/test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol"
+    }
+  ],
+  "test": "test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "owners",
+    "label": "Reverts with owners: the reset to one owner under policy 2 is rejected, the wallet keeps a valid policy and no 1000 gets stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the reset to one owner is rejected under policy 2",
+    "text": "_resetSigners now requires signerPolicy == SINGLE_SIGNER || newSigners.length > 1, the rule setSignerPolicy already enforces. The policy is 2 and the new array has one address, so the call reverts with owners. The revert unwinds shrinkToOne and the whole run: the wallet is never left on policy 2 with one owner."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Same run: arm two owners and policy 2",
+      "text": "run() starts as before. The wallet is given a second signer and signerPolicy is set to 2, the n-1 policy."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 49,
+      "title": "Policy 2 is stored (unchanged)",
+      "text": "setSignerPolicy accepts 2 because the wallet now has two owners: policy == 1 || owners.length > 1 holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Reset down to one owner",
+      "text": "The owner calls resetSigners with a one-address array, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "The length and first-signer checks pass (unchanged)",
+      "text": "_resetSigners accepts the one-address array as before: it is not empty and its first entry is owner0. Nothing yet compares the new owner count with the policy."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: the reset reverts",
+      "text": "signerPolicy is 2 and newSigners.length is 1, so the check fails with owners. The revert rolls back the reset and the run: no 1000 is minted into a bricked wallet, and the wallet keeps a policy its owners can sign for."
+    }
+  ]
+}

@@ -85,6 +85,82 @@ The contract's sonic balance is 0. The attacker holds 0.297 ether. The books say
 
 Add `nonReentrant` to `borrow` and `borrowMore`, and write `Loans[msg.sender]` before `sendSonic`.
 
+## Fix
+
+**Lock borrowMore against reentry and store the loan before sending sonic.** `borrowMore` gets a
+`nonReentrant` lock, and `loans[msg.sender]` is written before `sendSonic`. This is the fix Eggs
+Finance shipped: the verified EGGS contract on Sonic
+([sonicscan](https://sonicscan.org/address/0xf26ff70573ddc8a90bd7865af8d7d70b8ff019bc#code)) has
+`borrowMore(uint256 sonic) public nonReentrant` and writes `Loans[msg.sender]` before both
+`sendSonic` calls. The lock is a `bool` appended after the last state variable. No other variable
+moves and the interface is unchanged.
+
+```diff
+     uint256 public lastPrice;
++    bool private locked; // FIX: reentrancy lock, appended after the last state variable
+ 
+     function sendSonic(address to, uint256 value) internal {
+-        (bool ok,) = to.call{value: value}(""); // @> VULN: value call before Loans[msg.sender] is stored
++        (bool ok,) = to.call{value: value}(""); // value call: borrowMore now stores the loan first and holds the lock
+         require(ok, "SONIC Transfer failed.");
+     }
+ 
+-    function borrowMore(uint256 sonic) external {
++    // FIX: the deployed EGGS uses OpenZeppelin's ReentrancyGuard; this is the same check inline
++    modifier nonReentrant() {
++        require(!locked, "ReentrancyGuard: reentrant call");
++        locked = true;
++        _;
++        locked = false;
++    }
++
++    function borrowMore(uint256 sonic) external nonReentrant {
+ ...
+         totalBorrowed += sonic;
+-        // @> VULN: sonic is sent before Loans[msg.sender] is updated, so the same excess can be borrowed again
++        loans[msg.sender] = userBorrowed + sonic; // FIX: the loan is stored before any sonic leaves
+         sendSonic(msg.sender, sonic);
+-        loans[msg.sender] = userBorrowed + sonic;
+         safetyCheck();
+     }
+```
+
+**Why it stops the exploit.** The attack needs a second `borrowMore` to run inside the value call,
+while the first one is still in progress. With the fix, the outer call holds the lock for the
+whole value call, so the nested `borrowMore(0.099)` fails `require(!locked)` with
+`ReentrancyGuard: reentrant call`. The exploit's `receive()` reverts, the value call returns
+false, and the outer `borrowMore` reverts with `SONIC Transfer failed.`. `run()` reverts. The pool
+keeps all 0.297 sonic, no loan is booked and `totalBorrowed` stays 0.
+
+**Provenance.** Cantina recommended `nonReentrant` on `borrow` and `borrowMore`, plus
+checks-effects-interactions. Eggs Finance answered "Fixed in commit `2f02fb77`". That repository
+is not public, so the patch follows the deployed contract, which has both parts. This reduction has
+only `borrowMore`. The guard is an inline modifier instead of an OpenZeppelin import. Here the
+lock is the part that blocks the attack. This reduction books missing collateral
+(`collateral[msg.sender] += …`) without taking any eggs, so with only the reorder the nested call
+would book free collateral and borrow again. In the real contract `_transfer` takes that collateral
+from the user.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol](patch/src/test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant.sol).
+[test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant_patch.sol](test/46029-the-contract-can-be-drained-of-its-sonic-via-reentrancy-cant_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_reentrancy_drains_three_slices_records_one` (control, original code) | PASS: exploit holds 0.297 sonic, pool 0, stored loan 0.099, `totalBorrowed` 0.297 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `SONIC Transfer failed.`; pool keeps 0.297, loan 0, `totalBorrowed` 0 |
+| `test_patched_reentrantCallHitsGuard` (nested call caught) | PASS: the nested `borrowMore` reverts with `ReentrancyGuard: reentrant call`; one slice paid, loan 0.099, 0.198 left |
+| `test_patched_borrowMoreStoresLoanAndReleasesLock` (honest borrower) | PASS: loan 0.099 stored, price unchanged at 0.297; a second borrow later also succeeds (loan 0.198) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Eggs`. "Go to the fix" stops on the lock check that rejects the
+nested `borrowMore`.
+
 ## How to reproduce
 
 ```bash

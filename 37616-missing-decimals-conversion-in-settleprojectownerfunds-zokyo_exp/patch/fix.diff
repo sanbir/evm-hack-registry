@@ -1,0 +1,13 @@
+--- a/test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol
++++ b/test/37616-missing-decimals-conversion-in-settleprojectownerfunds-zokyo.sol
+@@ -56,8 +56,8 @@
+     function settleProjectOwnerFunds(Whitelist memory users) external virtual {
+         require(msg.sender == owner, "!Owner");
+         require(!users.inETH, "USDT");
+-        uint _amountToWithdraw = users.amount ;
+-        // @> VULN: this posts the unscaled users.amount, not amount times 10**decimals
++        uint _amountToWithdraw = users.amount * 10 ** uint256(usdt.decimals()); // FIX: whole tokens to raw USDT units
++        // the posted and transferred amount is now users.amount times 10**decimals
+         fundsWithdrawn[users.projectId][users.inETH] += _amountToWithdraw;
+         require(projectTotalCollectedInUSDT[users.projectId] >= _amountToWithdraw, "collected");
+         projectTotalCollectedInUSDT[users.projectId] -= _amountToWithdraw;

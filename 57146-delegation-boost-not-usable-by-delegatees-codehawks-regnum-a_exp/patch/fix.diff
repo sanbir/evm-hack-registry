@@ -1,0 +1,36 @@
+--- a/test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol
++++ b/test/57146-delegation-boost-not-usable-by-delegatees-codehawks-regnum-a.sol
+@@ -44,7 +44,7 @@
+     mapping(address => mapping(address => UserBoost)) public userBoosts;
+     mapping(address => bool) public supportedPools;
+     uint256 public constant MIN_BOOST = 10000;
+-
++    mapping(address => uint256) public delegatedIn; // FIX: boost delegated to each user, appended after the existing slots
+     constructor(Erc20 _ve, Erc20 _reward, address pool) {
+         ve = _ve;
+         reward = _reward;
+@@ -57,12 +57,12 @@
+         if (duration == 0) revert InvalidBoostAmount();
+         uint256 userBalance = ve.balanceOf(msg.sender);
+         if (userBalance < amount) revert InsufficientVeBalance();
+-        // The slot below is userBoosts[msg.sender][to], not userBoosts[to][pool].
+-        UserBoost storage delegation = userBoosts[msg.sender][to];
++        UserBoost storage delegation = userBoosts[to][msg.sender]; // FIX: keyed delegatee => delegator
+         if (delegation.amount > 0) revert BoostAlreadyDelegated();
++        delegatedIn[to] += amount; // FIX: credit the delegatee; _calculateBoost adds it to their own ve
+         delegation.amount = amount;
+         delegation.expiry = block.timestamp + duration;
+-        delegation.delegatedTo = to; // @> VULN: this write lands in userBoosts[delegator][delegatee], not the delegatee's pool boost
++        delegation.delegatedTo = to;
+     }
+ 
+     function updateUserBoost(address user, address pool) public {
+@@ -74,7 +74,7 @@
+     }
+ 
+     function _calculateBoost(address user, uint256 baseAmount) internal view returns (uint256) {
+-        uint256 veBal = ve.balanceOf(user);
++        uint256 veBal = ve.balanceOf(user) + delegatedIn[user]; // FIX: delegated boost counts for the delegatee
+         if (veBal == 0) return baseAmount;
+         return veBal;
+     }

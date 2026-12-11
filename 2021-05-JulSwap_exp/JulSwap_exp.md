@@ -360,6 +360,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price `addBNB()` from pool reserves that moved in the same block.** `addBNB()` reads
+the JULb/WBNB pair's `blockTimestampLast` and reverts if the reserves were updated in the current
+block. Everything else is unchanged: same storage layout, no constructor change, same external
+interface. `quote()` still sizes the JULb side, but only from reserves that stood across a block
+boundary.
+
+```diff
+         (reserveA, reserveB) = BSCswapLibrary.getReserves(
+             BSCSWAP_FACTORY,
+             WBNB,
+             TOKEN
+         );
++        // A swap earlier in this block (e.g. a flash-loan dump in the same transaction)
++        // must not set the price at which the protocol pairs its own JUL.
++        (, , uint32 reservesUpdatedAt) = IBSCswapPair(BSCswapLibrary.pairFor(BSCSWAP_FACTORY, WBNB, TOKEN)).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "Pool reserves changed in this block");
+ 
+         uint tokenAmount = BSCswapLibrary.quote(ethAmount, reserveA, reserveB); 
+```
+
+**Why it stops the exploit.** The attack needs `addBNB()` to run right after its own 70,000 JULb
+dump, so the protocol quotes from the crashed 85,123 JULb / 303.41 WBNB reserves and pairs 144,487
+of its JULb for 515 BNB. That dump is a swap on the same pair in the same transaction, so it sets
+`blockTimestampLast` to the current block's timestamp. The patched `addBNB()` sees this and reverts
+with `Pool reserves changed in this block` before `quote()` runs. The revert unwinds the dump and
+the flash swap: the attacker ends with 0 BNB, the protocol keeps all 148,525.22 JULb and the pool
+stays at 15,123.22 JULb / 1,703.55 WBNB.
+
+**Provenance.** We found no technical post-mortem, code fix or fixed redeploy of
+`JulProtocolV2`. JustLiquidity's public response was a
+[notice to JUL/JULb holders](https://justliquidity.medium.com/important-news-for-jul-julb-holders-8a1090058382)
+asking them to swap JUL/JULb into the new JULD token. The patch is derived from the root cause
+above: the protocol funds the JULb side of a liquidity add at the pool's instantaneous ratio. It
+removes the atomic (flash-loan) manipulation. A TWAP oracle (Remediation item 1) would also cover
+a price held across blocks, but it needs stored price observations that the patched contract,
+placed over the deployed one, could not initialize. The pair address is recomputed with `pairFor`
+like the existing `BSCswapLibrary.getReserves` call, rather than read from the `pair` storage
+variable, which the PoC's offline state snapshot does not contain (on chain both give the same
+address). The guard also refuses an honest deposit made in the same block as any swap on the
+pair; the depositor can retry in the next block.
+
+**Verified with Foundry.** The patched source ([patch/src/JulProtocolV2.sol](patch/src/JulProtocolV2.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer 1000
+runs) and etched over the live `JulProtocolV2` at the fork block
+([patch/runtime/](patch/runtime/0x41a2f9ab325577f92e8653853c12823b35fb35c4.hex)).
+[test/JulSwap_patch.sol](test/JulSwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-05-JulSwap_exp --match-path test/JulSwap_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBNB` (control, original code) | PASS: attacker nets 522.838342910629238613 BNB; the protocol's JULb drops from 148,525.22 to 4,037.63 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pool reserves changed in this block`; attacker holds 0 BNB; protocol JULb, protocol LP and pool reserves unchanged |
+| `test_patched_honestDepositStillWorks` (functionality) | PASS: in a later block a 10 BNB deposit pairs 88.77 JULb at the honest spot ratio, mints LP to the protocol and records the deposit |
+| `test_patched_sameBlockSwapThenDepositRejected` (functionality) | PASS: a deposit right after a swap in the same block reverts; the same deposit one block later succeeds |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `addBNB()`. "Go to the fix" jumps to the new `require`, where the
+attacker's deposit reverts right after its JULb dump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

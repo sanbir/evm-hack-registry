@@ -59,6 +59,63 @@ The EVM Playground pins each step to the exact executed source line in `0xce0175
 5. **L165** — Compute uncapped raw withdraw: Root cause: `withdrawAmountRaw_` is derived from 1000e18; the next line (`@>`) caps only this raw value for storage/health — `supplyAmount_` is never re-capped.
 6. **L177** — Pay out uncapped supplyAmount_: `LIQUIDITY.operate` transfers the full uncapped 1000e18 to the attacker, draining honest depositors' reserve.
 
+## Fix
+
+**Re-cap the paid-out supplyAmount_ when the raw withdraw amount is capped.** When the requested
+amount exceeds the position, the withdraw branch now also recomputes `supplyAmount_`, the amount
+`LIQUIDITY.operate` pays out, from the capped raw supply, using the same rounded-down formula as
+the withdraw-all branch. Nothing else changes: no new state, same interface, and partial
+withdrawals within the position are untouched.
+
+```diff
+         } else {
+             withdrawAmountRaw_ = (((uint256(-supplyAmount_) * LC.EXCHANGE_PRICES_PRECISION) + 1) / supplyExchangePrice_) + 1; // rounded up so protocol is on the winning side
+-            if (withdrawAmountRaw_ > tokenRawSupply_) withdrawAmountRaw_ = tokenRawSupply_; // @> VULN: caps withdrawAmountRaw_ (used only for storage/health) but never re-caps supplyAmount_, the value actually transferred below
++            if (withdrawAmountRaw_ > tokenRawSupply_) {
++                withdrawAmountRaw_ = tokenRawSupply_; // added this check for safety
++                // FIX: re-derive the paid-out amount from the capped raw supply, as the withdraw-all branch does
++                uint256 withdrawAmount_ = ((tokenRawSupply_ * supplyExchangePrice_) - 1) / LC.EXCHANGE_PRICES_PRECISION;
++                if (withdrawAmount_ > 0) withdrawAmount_ -= 1;
++                supplyAmount_ = -int256(withdrawAmount_); // FIX: LIQUIDITY.operate now pays at most the position's value
++            }
+         }
+```
+
+**Why it stops the exploit.** The attack relies on the cap touching only `withdrawAmountRaw_`, so
+the position is emptied in storage while `LIQUIDITY.operate` still pays the full request. With the
+fix, the 1000e18 request is capped to the position's raw supply of 999998, and `supplyAmount_`
+becomes -999996, i.e. (999998e12 - 1) / 1e12 - 1. The attacker gets back 999996 for the 1e6
+supplied instead of 1000e18. In the PoC's run the reserve ends 4 wei larger than before the attack,
+so the exploit's own `reserveBefore - reserveAfter` bookkeeping underflows (Panic 0x11) and the
+whole run reverts; the honest depositors' 2000e18 stays in the reserve.
+
+**Provenance.** This is the Recommended Mitigation of the Sherlock finding
+([issue 610](https://github.com/sherlock-audit/2026-01-fluid-dex-v2-judging/issues/610)), applied
+verbatim. No fix commit from Fluid could be found: the judging issue is not publicly readable, the
+published report mirrors have no fix log, and Fluid's public contracts repository does not contain
+the money-market module. The capped line keeps the comment of the audited source. As in the
+withdraw-all branch, the recomputation underflows for a position with zero raw supply, so an
+empty position cannot withdraw at all.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol](patch/src/test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol);
+[test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal_patch.sol](test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_uncappedWithdrawal_drainsReserve` (control, original code) | PASS: supplied 1e6, withdrew 1000e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with Panic 0x11, reserve keeps 2000e18; the same supply and over-ask outside the exploit pays 999996, position emptied |
+| `test_patched_partialAndFullWithdrawStillWork` (functionality) | PASS: a 40e18 partial withdraw pays exactly 40e18; an over-ask pays the rest of the position (Alice 99999999999999999995 of 100e18 total); withdraw-all returns 49999999999999999996 of 50e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed money market. "Go to the fix" stops on the line that re-caps
+`supplyAmount_`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

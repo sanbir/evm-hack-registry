@@ -1,0 +1,13 @@
+--- a/test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol
++++ b/test/35264-h-03-oraclepoolofferhandler-has-an-invalid-check-on-collater.sol
+@@ -75,8 +75,8 @@
+     function validateOffer(uint256 _collateralTokenId, uint256 amount) external view returns (uint256, uint256) {
+         uint256 min = rangeMin;
+         uint256 max = rangeMax;
+-        // @> VULN: id < min AND id > max is impossible, so an id outside [min, max] does not revert.
+-        if (_collateralTokenId < min && _collateralTokenId > max) {
++        // FIX: an id below min OR above max is outside the range and reverts.
++        if (_collateralTokenId < min || _collateralTokenId > max) {
+             revert InvalidInputError();
+         }
+         // FIX: if (_collateralTokenId < min || _collateralTokenId > max) revert InvalidInputError();

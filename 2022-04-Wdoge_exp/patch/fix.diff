@@ -1,0 +1,11 @@
+--- a/WDOGE.sol
++++ b/WDOGE.sol
+@@ -219,7 +219,7 @@
+             uint256 todev = onePercent* 1;
+             uint256 tokensToTransfer = amount - tokensToBurn - tokensToRedistribute - toFeeWallet-todev;
+ 
+-            _balances[sender].amount -= amount;
++            _balances[sender].amount -= amount - tokensToBurn;
+             _balances[recipient].amount += tokensToTransfer;
+             _balances[feeWallet].amount += toFeeWallet;
+             _balances[dev].amount  += todev;

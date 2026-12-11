@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the permissionless balance write from batchUpdateAccountToken",
+  "summary": "The base book's `batchUpdateAccountToken` no longer writes `balanceOf`; it reverts `removed` for every caller. Balances change only through `deposit`, which pulls the tokens into the vault first, so an account can no longer be credited with funds it never deposited.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/28",
+    "note": "The finding recommends removing the function (it looked like a test helper) or adding access control and the missing token transfer. Elfi fixed it in 0xCedar/elfi-perp-contracts PR #11 and the Lead Senior Watson signed off, but that repository is private, so the shipped diff could not be read. The patch takes the removal option. A role check cannot hold in this reduction: the Exploit deploys the book, so any constructor-set role would belong to the attacker. The function signature stays (virtual, external) only because the PoC's guarded control contract AccountBookFixed overrides it; the base body now just reverts."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the.sol",
+      "patched": "patch/src/test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the.sol"
+    }
+  ],
+  "test": "test/34764-h-2-anyone-can-change-the-balance-of-an-account-to-drain-the_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "removed",
+    "label": "Reverts with removed: no balance is credited and the vault keeps the victim's 1,000,000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 85,
+    "title": "Fix: the balance write is gone, the credit reverts",
+    "text": "batchUpdateAccountToken no longer adds the caller's delta to balanceOf. The base book reverts with \"removed\" for every caller, so the attacker's stored balance stays at its 1 USDC seed. The revert unwinds run(), including both deposits, and the vault keeps the victim's 1,000,000 USDC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: mint 1,000,001 USDC",
+      "text": "run() starts exactly as before: 1,000,000 for the victim deposit and 1 as the seed that opens the attacker's account."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Deposit 1,000,000 USDC for the victim",
+      "text": "The tokens are pulled into the portfolio vault. deposit is unchanged by the fix."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "The victim's book balance is 1,000,000",
+      "text": "This credit is backed by the transfer into the vault. After the fix it is the only way a balance goes up."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Seed the attacker's account with 1 USDC",
+      "text": "One real deposit opens the account, as before. The vault now holds 1,000,001 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Try to credit 1,000,000 USDC with no transfer",
+      "text": "The exploit sends the same batchUpdateAccountToken(attacker, +1,000,000e6) call as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "Fix: the call reverts, nothing is written",
+      "text": "The base book has no balance write any more and reverts with \"removed\". The attacker's balance stays at 1 USDC, withdraw is never reached, and the revert rolls back the whole run(): the victim's 1,000,000 USDC never leaves the vault."
+    }
+  ]
+}

@@ -151,6 +151,57 @@ while the `nonReentrant` guard is entered
 ([commit fcbf04a](https://github.com/BeanstalkFarms/Basin/pull/85/commits/fcbf04a99b00807891fb2a9791ba18ed425479ab)),
 so no one can read reserves mid-operation.
 
+## Fix
+
+**Make the Well's reserve views revert while a Well call is in progress.** This is the fix
+Beanstalk shipped ([Basin commit fcbf04a](https://github.com/BeanstalkFarms/Basin/pull/85/commits/fcbf04a99b00807891fb2a9791ba18ed425479ab)):
+`getReserves()` checks the reentrancy lock that `removeLiquidity` already holds. The PoC's Well
+also exposes `virtualPrice()`, which reads the same reserves, so it gets the same one-line check.
+
+```diff
+     function getReserves() external view returns (uint256[] memory reserves) {
+-        // NOTE: plain view, NO reentrancy guard -> reachable during a transfer
+-        // callback while removeLiquidity is mid-flight (reserves not yet committed).
++        require(!_entered, "REENTRANCY"); // FIX: no reserve reads while the Well is mid-call
+         reserves = _reserves;
+     }
+ 
+     function virtualPrice() external view returns (uint256) {
++        require(!_entered, "REENTRANCY"); // FIX: same guard on the other reserve-based view
+         if (totalSupply == 0) return 0;
+         return (_reserves[0] + _reserves[1]) * 1e18 / totalSupply;
+     }
+```
+
+**Why it stops the exploit.** The attack needs one price read inside the token callback, while
+`totalSupply` is already reduced but the stored reserves are not. With the fix that read reverts
+with `REENTRANCY`; the revert unwinds the borrow, the callback, the token transfer and
+`removeLiquidity` itself, so nothing is borrowed and the lender pool keeps all 1000 LOAN. Reads
+outside a Well call are unaffected.
+
+**Provenance.** Cyfrin's recommendation was Checks-Effects-Interactions in `removeLiquidity`
+(commit the reserves before the transfers); its sample code calls `_setReserves` before the
+reserves are decremented, so taken literally it would store the old values. The patch follows
+the protocol's own fix instead.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol](patch/src/test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown.sol);
+[test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown_patch.sol](test/18434-read-only-reentrancy-cyfrin-beanstalk-wells-markdown_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_readOnlyReentrancy_inflatesLpPrice_and_drainsLender` (control, original code) | PASS: mid-transfer price 2.0, 200 LOAN borrowed against 100 of collateral |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `REENTRANCY`; lender pool keeps 1000 LOAN, no debt booked |
+| `test_patched_liquidityAndViewsStillWork` (Well still works) | PASS: add and remove liquidity, reserves committed, price 1.0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Well. "Go to the fix" stops on the price read that now reverts.
+
 ## How to reproduce
 
 ```bash

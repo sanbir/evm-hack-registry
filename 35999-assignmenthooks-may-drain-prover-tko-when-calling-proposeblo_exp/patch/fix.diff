@@ -1,0 +1,30 @@
+--- a/test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol
++++ b/test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol
+@@ -67,6 +67,7 @@
+ }
+ 
+ contract TaikoL1 {
++    error L1_INVALID_HOOK();
+     error L1_LIVENESS_BOND_NOT_RECEIVED();
+ 
+     struct HookCall {
+@@ -83,11 +84,17 @@
+ 
+     function proposeBlock(HookCall[] calldata params, uint8 v, bytes32 r, bytes32 s) external {
+         uint256 tkoBalance = tko.balanceOf(address(this));
++        address prevHook;
+         for (uint256 i; i < params.length; ++i) {
++            // FIX: hooks must be strictly ascending, so the same hook cannot run twice
++            if (uint160(prevHook) >= uint160(params[i].hook)) {
++                revert L1_INVALID_HOOK();
++            }
+             IHook(params[i].hook).onBlockProposed(msg.sender, v, r, s);
++            prevHook = params[i].hook;
+         }
+-        // @> VULN: any pull of at least one bond is accepted, so repeated hooks over-charge the prover
+-        if (tko.balanceOf(address(this)) < tkoBalance + livenessBond) {
++        // FIX: the TKO balance must rise by exactly one liveness bond, not by at least one
++        if (tko.balanceOf(address(this)) != tkoBalance + livenessBond) {
+             revert L1_LIVENESS_BOND_NOT_RECEIVED();
+         }
+     }

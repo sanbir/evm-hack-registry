@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make TokenHandler's safeApprove, safeTransfer and safeTransferFrom internal",
+  "summary": "The three token helpers `BancorNetwork` inherits from `TokenHandler` change from `public` to `internal`. Bancor's own conversion and withdrawal code still calls them, but they are no longer in the contract's external interface, so nobody can make `BancorNetwork` call `transferFrom` on a victim who approved it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bancorprotocol/contracts-solidity/commit/47d8663d720d49aed55710039875070d514baca4",
+    "note": "Bancor's commit 'fixed token handler, updated changelog' (18 Jun 2020, contracts v0.6.4: 'Fixed a security vulnerability that allowed any wallet to invoke the transfer functions') changes exactly these three visibilities from public to internal in TokenHandler.sol, and Bancor redeployed BancorNetwork with it. Applied verbatim to the verified flattened BancorNetwork source; the commit's only other source change (ConverterBase version 28 -> 29) is not part of this contract. No storage, constructor or line-number change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5f58058c0ec971492166763c8c22632b583f667f",
+      "chainId": 1,
+      "contractName": "BancorNetwork",
+      "files": [
+        "BancorNetwork.sol"
+      ]
+    }
+  ],
+  "test": "test/Bancor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with empty data (no function matches the selector): the victim keeps all 905,987.98 XBP, the attacker gets 0"
+  },
+  "fix": {
+    "contract": "0x5f58058c0ec971492166763c8c22632b583f667f",
+    "file": "BancorNetwork.sol",
+    "line": 771,
+    "occurrence": 2,
+    "title": "Fix: safeTransferFrom is no longer an external function",
+    "text": "With `safeTransferFrom` internal (line 547), the compiler leaves its selector out of `BancorNetwork`'s function dispatcher. The attacker's call matches none of the contract's external functions and `BancorNetwork` has no fallback, so the dispatcher reverts with empty data. No `transferFrom` is ever sent to XBP."
+  },
+  "story": [
+    {
+      "contract": "0x5f58058c0ec971492166763c8c22632b583f667f",
+      "file": "BancorNetwork.sol",
+      "line": 771,
+      "occurrence": 1,
+      "title": "Same attack: one call to BancorNetwork",
+      "text": "The attacker EOA sends `safeTransferFrom(XBP, victim, attacker, 905,987.98 XBP)` to `BancorNetwork`, the same calldata as in the vulnerable run. The victim's ~3.05e34 XBP allowance to Bancor is still in place."
+    },
+    {
+      "contract": "0x5f58058c0ec971492166763c8c22632b583f667f",
+      "file": "BancorNetwork.sol",
+      "line": 771,
+      "occurrence": 2,
+      "title": "Fix: the dispatcher finds no safeTransferFrom",
+      "text": "The selector is compared against `BancorNetwork`'s external functions. `safeTransferFrom`, `safeTransfer` and `safeApprove` are now internal, so none matches, and the contract has no fallback: the call reverts with empty data before any code at line 547 runs. XBP is never called; the victim keeps all 905,987.98 XBP and the attacker gets 0."
+    }
+  ]
+}

@@ -82,6 +82,62 @@ The depositor is paid **100** ether that the new deposits did not bring in. That
 
 On a full withdrawal, set every `fenwicksTree` slot up to `maxDepositEntries` to zero before the next deposit is accepted.
 
+## Fix
+
+**Clear every Fenwick index on a full withdrawal.** `fullWithdraw()` now runs its reset loop every
+time, setting `fenwicksTree[1]` through `fenwicksTree[MAX]` to zero, instead of only when the
+`resetAll` flag is set. Nothing else changes: `_fenwicksUpdate`, `deposit`, `prefix`,
+`removeLiquidity`, the interface and the storage layout (`resetAll` stays, it just no longer gates
+the reset) are as before.
+
+```diff
+     function fullWithdraw() external returns (uint256 amt) {
+         amt = prefix(MAX);
+         delete sortedKeys;
+-        if (resetAll) {
+-            for (uint256 i = 1; i <= MAX; i++) fenwicksTree[i] = 0;
+-        }
++        // FIX: a full withdrawal always clears every index 1..MAX, not only the 1-2-4-8 chain the next
++        // dirty deposit overwrites. The reset is no longer gated by resetAll.
++        for (uint256 i = 1; i <= MAX; i++) fenwicksTree[i] = 0;
+         require(token.transfer(msg.sender, amt), "pay");
+     }
+```
+
+**Why it stops the exploit.** The attack needs index 3 to keep the first epoch's **100** ether
+after the full withdrawal, because the next dirty deposit only overwrites 1, 2, 4 and 8. With the
+fix the withdrawal still pays **300** ether, but leaves every node at zero. The run's check that
+index 3 still holds the old 100 (`require(pool.fenwicksTree(3) == FIRST)`) reverts with
+`index 3 survived the withdrawal`, and the whole run is rolled back: no **250** ether prefix, no
+`removeLiquidity`, and the other LP keeps its **100** ether. Done by hand on the patched pool, the
+same second epoch unlocks exactly the **150** ether deposited.
+
+**Provenance.** Pashov Audit Group's recommendation for C-03: reset all indices of the Fenwick tree
+after a full withdrawal, not only 1, 2, 4, 8. The report records no fix for this finding (its fixes
+review was not completed) and the Hyperhyperfi/protocol repository is not public, so no shipped
+fix could be checked. The patch makes the reset loop this PoC already uses for its control
+unconditional.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol](patch/src/test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.sol);
+[test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr_patch.sol](test/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stale_index_3_unlocks_an_extra_100` (control, original code) | PASS: index 3 still 100, `prefix(3)` 250, `removeLiquidity` pays 250, other LP left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `index 3 survived the withdrawal`; other LP keeps 100, pool holds 0, exploit holds only its minted 450 |
+| `test_patched_fullWithdrawClearsTreeAndNewEpochPaysOnlyItsDeposits` (functionality) | PASS: first epoch pays 300, all 8 nodes are 0, second epoch `prefix(3)` is 150, `removeLiquidity` pays 150, other LP keeps 100 |
+| `test_patched_offChainNodesClearedAndDepositsAccumulate` (functionality) | PASS: nodes 5, 6, 7 cleared after a 60 withdrawal; new deposits accumulate to `prefix(7)` = 8 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the reset loop that zeroes index 3
+during the full withdrawal.
+
 ## Sources
 
 - [AuditVault finding 57737](https://github.com/Auditware/AuditVault/blob/main/findings/57737-c-03-incorrect-index-reset-in-fenwick-tree-after-full-withdr.md)

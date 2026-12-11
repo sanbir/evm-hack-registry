@@ -78,6 +78,68 @@ The maker's token1 balance increases by 9,910. The diamond, which held 10,000 to
 
 After the mint, require the token amounts pulled from the diamond to equal the amounts charged to the user, which is the mitigation in issue 58.
 
+## Fix
+
+**Reject the maker mint if the pool price moved during the payer callback.** `newMaker` now
+remembers the pool price its charge was quoted at, requires the price to be unchanged after
+`tokenRequestCB`, and requires the mint to spend no more than the maker was charged. Storage
+layout and the external interface are unchanged. This is the check Ammplify shipped in
+`PoolWalker.settle` ([AmmplifyPublic commit fbb4535](https://github.com/itos-finance/AmmplifyPublic/commit/fbb45350e8f816ec306e4a67d2690a976cc6f4cf)).
+
+```diff
+     function newMaker(address payer) external {
+         (uint256 charge0, uint256 charge1) = pool.quote();
++        uint256 quotedPrice = pool.price(); // FIX: remember the price the charge was computed at
+         charged0 = charge0;
+         if (charge0 > 0) token0.pull(payer, charge0);
+         if (charge1 > 0) token1.pull(payer, charge1);
+         IPayer(payer).tokenRequestCB();
+-        (, uint256 spent) = pool.mintFrom(address(this));
+-        // @> VULN: the minted token1 is not checked against the amount quoted and charged
++        require(pool.price() == quotedPrice, "stale pool price"); // FIX: the callback may not move the pool
++        (uint256 spent0, uint256 spent) = pool.mintFrom(address(this));
++        require(spent0 <= charge0 && spent <= charge1, "mismatched settlement balance"); // FIX: spend <= charge
+         spent1 = spent;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the mint to run at the price the callback set,
+10,000, after the maker was charged at price 100. With the fix, `newMaker` compares the pool
+price after `tokenRequestCB` with the quoted one and reverts with `stale pool price` before
+`mintFrom` runs. The revert unwinds the callback's swap and the 10 token0 charge, so the
+diamond's 10,000 token1 of taker collateral is never spent and the maker gains nothing. The
+spend check after the mint is a second guard: the mint may never pull more than was charged.
+
+**Provenance.** Sherlock issue 58 recommends verifying that the amounts spent by the Uniswap
+mint match the amounts charged. Ammplify's commit fbb4535 ("Add check for stale pool price and
+balance overestimation in PoolWalker") adds both a `StalePoolPrice` check (the pool's
+`sqrtPriceX96` must equal the price the quote used) and a `MismatchedSettlementBalance` check
+(the diamond's actual balance spend may not exceed the expected spend) to `PoolWalker.settle`,
+which runs right after `RFTLib.settle`. The commit does not cite the issue number; it is
+matched by content. This PoC has no separate `PoolWalker`, so both checks go into
+`Diamond.newMaker` around the mint; the spend is taken from `mintFrom`'s return values rather
+than balance deltas, and string reasons replace the custom errors.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol](patch/src/test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol);
+[test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by_patch.sol](test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_steals_9910_token1` (control, original code) | PASS: maker charged 10 token0, mint spends 10,000 token1, maker nets 9,910 token1, diamond token1 is 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stale pool price`; maker keeps 90 token1 and 20 token0, nothing minted; with collateral in place the diamond keeps 10,000 token1 and 100 token0 |
+| `test_patched_honestMakerAtPrice100` (functionality) | PASS: maker charged 10 token0, mint spends 10 token0 and no token1, taker collateral untouched |
+| `test_patched_honestMakerAtPrice10000` (functionality) | PASS: at price 10,000 the maker pays 10,000 token1 and the mint spends exactly that; taker collateral untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the price check in `newMaker` that
+now reverts after the callback moved the pool.
+
 ## How to reproduce
 
 ```bash

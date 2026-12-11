@@ -82,6 +82,57 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Require the amount to fit in uint160 before casting it for the Permit2 pull.** One line is
+added before the cast: `require(requested < type(uint160).max, "uint160 overflow")`. Nothing
+else changes: the storage layout, the interface and the cast itself are as before. This is the
+check Oku shipped
+([commit 17332a8](https://github.com/gfx-labs/oku-custom-order-types/commit/17332a8028c97b2da7f0c155b7b6db908a7510b9),
+in the audit-fix PR [gfx-labs/oku-custom-order-types#1](https://github.com/gfx-labs/oku-custom-order-types/pull/1)
+that Sherlock lists for this issue), placed before every `uint160` Permit2 amount in `Bracket`,
+`StopLimit` and `OracleLess`.
+
+```diff
+     function run() external { requested=uint256(type(uint160).max)+7;
+         // @> permit2.transferFrom(owner, address(this), amount, token); where amount is uint160(amountIn)
++        require(requested < type(uint160).max, "uint160 overflow"); // FIX: refuse amounts that do not fit in uint160 (Oku commit 17332a8)
+         pulled=uint160(requested); harmed=requested!=uint256(pulled); emit Proof(requested,pulled); require(harmed,"cast safe"); }
+```
+
+**Why it stops the exploit.** The attack books an order amount of `type(uint160).max + 7`
+(about 1.46e48) while the `uint160` cast keeps only the low 160 bits, so Permit2 would pull 6
+units. With the fix the amount is checked before the cast: the require fails with
+`uint160 overflow`, the run is rolled back, and nothing is booked (`requested` 0, `pulled` 0,
+`harmed` false). Amounts that fit are cast unchanged.
+
+**Provenance.** The Sherlock report (issue #64) recommends OpenZeppelin's `SafeCast`; the
+protocol's own fix is the inline require above, adopted verbatim. Its strict `<` also rejects
+exactly `type(uint160).max` (about 1.46e48 units), an amount no real token balance reaches. The
+PoC is a minimal model with no token or Permit2 contract and no honest entry point (`run()`
+always uses the oversized amount), so the functionality test checks the same guard expression
+with in-range amounts in a small harness.
+
+**Verified with Foundry.** The patched copy of the PoC's contract is
+[patch/src/test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok.sol](patch/src/test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok.sol);
+[test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok_patch.sol](test/44371-h-1-unsafe-type-casting-in-token-amount-handling-sherlock-ok_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: requested 1461501637330902918203684832716283019655932542982, pulled 6 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `uint160 overflow`; `requested` 0, `pulled` 0, `harmed` false |
+| `test_patched_inRangeAmountsPulledInFull` (functionality) | PASS: 0, 1, 1e24 and `type(uint160).max - 1` pass through unchanged; `type(uint160).max` and the PoC's amount revert |
+| `test_patched_rejectedRunLeavesNoState` | PASS: repeated runs revert and leave no state |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed code. "Go to the fix" stops on the new require, where the oversized
+amount is rejected before the cast.
+
 ## How to reproduce
 
 ```bash

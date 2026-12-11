@@ -1,0 +1,22 @@
+--- a/test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol
++++ b/test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol
+@@ -449,6 +449,9 @@
+ 
+         // Execute the borrow on destination chain
+         CoreRouter(coreRouter).borrowForCrossChain(payload.sender, payload.amount, payload.destlToken, destUnderlying);
++
++        // Distribute LEND rewards on destination chain
++        lendStorage.distributeBorrowerLend(payload.destlToken, payload.sender); // FIX: distribute BEFORE crossChainCollaterals gets payload.amount, so the reward is paid on the pre-borrow balance only
+ 
+         /**
+          * @dev If existing cross-chain collateral, update it. Otherwise, add new collateral.
+@@ -480,9 +483,6 @@
+ 
+         // Track borrowed asset
+         lendStorage.addUserBorrowedAsset(payload.sender, payload.destlToken);
+-
+-        // Distribute LEND rewards on destination chain
+-        lendStorage.distributeBorrowerLend(payload.destlToken, payload.sender); // @> VULN: distribution runs AFTER crossChainCollaterals is updated with payload.amount, so borrowWithInterest reads the inflated balance and over-credits LEND (must distribute BEFORE updating the mapping)
+     }
+ }
+ 

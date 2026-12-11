@@ -245,6 +245,73 @@ Per the report, add the missing settlement check **before** computing
      }
 ```
 
+## Fix
+
+**Refuse to claim a request whose epoch has not been settled.** `_claimDeposit` now loads the
+owner's `lastRequestId` first and reverts with `NoClaimAvailable(owner)` while it is still the
+current `epochId`, before any shares are computed or the request is zeroed. The only other
+change is the declaration of that error; storage layout and the external interface are unchanged.
+This is the check Amphor shipped ([commit 981c354](https://github.com/AmphorProtocol/asynchronous-vault/commit/981c3543d911d8fa894c275153181aa9269aad4f)).
+
+```diff
+     mapping(address => uint256) public balanceOf;
+     uint256 public totalSupply;
+ 
++    error NoClaimAvailable(address owner);
++
+     constructor(address _asset) {
+@@
+     function _claimDeposit(address owner_, address receiver) internal returns (uint256 shares) {
+-        // FIX (per report): uint256 lastRequestId = lastDepositRequestId[owner_];
+-        //                    if (isCurrentEpoch(lastRequestId)) revert();
+-        shares = previewClaimDeposit(owner_); // @> VULN: no check that the request's epoch has settled
+-
+         uint256 lastRequestId = lastDepositRequestId[owner_];
++        if (lastRequestId == epochId) revert NoClaimAvailable(owner_); // FIX: the request's epoch must be settled
++
++        shares = previewClaimDeposit(owner_);
++
+         uint256 assetsOwed = epochs[lastRequestId].depositRequestBalance[owner_];
+         epochs[lastRequestId].depositRequestBalance[owner_] = 0; // request wiped regardless of `shares == 0`
+```
+
+**Why it stops the exploit.** The attack relies on `_claimDeposit(alice, alice)` running while
+Alice's request is still in the current epoch, where it converts to 0 shares and is wiped anyway.
+With the fix, `lastDepositRequestId[alice] == epochId` makes the claim revert with
+`NoClaimAvailable(alice)`, which unwinds the attacker's `claimAndRequestDeposit(0, alice, "")`
+and the whole run: Alice keeps her 500 assets and nothing is left in the vault. Replayed step
+by step, her 500-asset request survives the attacker's call and, once the epoch settles, she
+claims 500 shares. `claimAndRequestDeposit` still does not check the caller; with the check in
+place, claiming for someone else can only credit them the shares of an already-settled request.
+
+**Provenance.** Sherlock records [PR #103](https://github.com/AmphorProtocol/asynchronous-vault/pull/103)
+as the fix. That PR added `if (shares == 0) revert NoClaimAvailable(owner)` after
+`previewClaimDeposit`; the next day Amphor replaced it (commit 981c354, "solve a bug created into
+the precedent fix") with the epoch check before it, which is also the report's recommendation and
+what the final `AsyncVault` ships. The patch uses that final version. The real commit adds the same
+check to `_claimRedeem`; this PoC's reduced vault has no redeem side. Amphor had also removed the
+`claimAndRequest*` functions a few days earlier (commit 685d242).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol](patch/src/test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh.sol);
+[test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh_patch.sol](test/30916-h-1-claim-functions-dont-validate-if-the-epoch-is-settled-sh_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Alice's 500-asset request wiped, she holds 0 shares, the vault keeps the 500 assets |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `NoClaimAvailable(alice)`; Alice keeps 500 assets, vault holds 0; step by step the request stays at 500 and is later claimed for 500 shares |
+| `test_patched_selfClaimSameEpochReverts` (report's scenario A) | PASS: Alice's own same-epoch `claimDeposit` reverts, her request stays at 500 |
+| `test_patched_claimAfterSettleStillWorks` (functionality) | PASS: after settlement `claimDeposit` mints 500 shares; a first-time `claimAndRequestDeposit` queues a new 100-asset request |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the epoch check in `_claimDeposit`
+that now reverts.
+
 ## How to reproduce
 
 ```bash

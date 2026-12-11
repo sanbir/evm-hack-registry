@@ -335,6 +335,67 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Only let externally owned accounts claim the airdrop.** `claimTokens()` now starts with
+`require(msg.sender == tx.origin, "Claimer must be an EOA")`. That one line is the whole change:
+the payout rules, the per-token claim flags, the storage layout and the interface are as before.
+
+```diff
+     function claimTokens() external whenNotPaused {
++        require(msg.sender == tx.origin, "Claimer must be an EOA");
+         require(block.timestamp >= claimStartTime && block.timestamp < claimStartTime + claimDuration, "Claimable period is finished");
+         require((beta.balanceOf(msg.sender) > 0 || alpha.balanceOf(msg.sender) > 0), "Nothing to claim");
+```
+
+**Why it stops the exploit.** The borrowed BAYC exist in the attacker's hands only inside
+`onFlashLoan`, the callback the NFTX vault makes into the attacker's *contract*. So the claim has
+to come from that contract, with the attacker's EOA as `tx.origin`. The new check rejects exactly
+that caller: `claimTokens()` reverts with `Claimer must be an EOA` before it counts any balance,
+and the revert unwinds the redeem and the flash loan. The attacker gets 0 APE (60,564 on the
+original code), the airdrop keeps its 150,000,000 APE, and the 5 BAYC never leave the vault. A
+holder claiming from its own account is paid as before (10,094 APE for one BAYC in the test).
+
+**Provenance.** Check Point's
+[analysis](https://research.checkpoint.com/2022/airdrop-process-of-apecoin-cryptocurrency-found-vulnerable-led-to-theft-of-millions-of-dollars-in-nfts/),
+[BlockSec](https://blocksec.com/blog/the-short-analysis-of-the-flashloan-attack-to-the-ape-air-drop)
+and CertiK name the same cause: the claim pays on spot ownership, with no snapshot and no
+minimum holding time. No fixed `AirdropGrapesToken` was deployed and no code fix was published;
+the claim window ran its course. The code change here is ours. The thorough fix is remediation
+item 1 above, a snapshot of owners at a past block claimed with Merkle proofs, but that needs
+off-chain data and a new claim interface. The in-contract change that removes the
+one-transaction ownership path is to refuse contract callers. It has limits: BAYC held in a
+contract wallet (e.g. a Safe) must be moved to an EOA to claim, and since EIP-7702 (Ethereum,
+May 2025) an EOA can carry code and be its own flash borrower, so on such chains only a snapshot
+removes the cause. Two corrections to the sections above, checked in the forked state: BAYC is
+the contract's `alpha` collection (`ALPHA_DISTRIBUTION_AMOUNT` = 10,094 APE), not `beta`
+(`BETA_DISTRIBUTION_AMOUNT` = 2,042 APE, the MAYC rate); and the attack happened in March 2022
+(block 14,403,948), not May.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/AirdropGrapesToken.sol](patch/src/contracts/AirdropGrapesToken.sol)) is
+compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live airdrop at the fork block
+([patch/runtime/](patch/runtime/0x025c6da5bd0e6a5dd1350fda9e3b6a614b205a1f.hex)).
+[test/Bayc_apecoin_patch.sol](test/Bayc_apecoin_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-05-Bayc_apecoin_exp --match-path test/Bayc_apecoin_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashLoanClaimStealsApe` (control, original code) | PASS: attacker contract ends with 60,564 APE; the BAYC go back to the vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Claimer must be an EOA`; attacker 0 APE, airdrop still holds 150,000,000 APE, vault still holds its 5 BAYC |
+| `test_patched_holderClaimStillWorks` (functionality) | PASS: an EOA holding BAYC #1060 claims 10,094 APE and #1060 is marked claimed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `claimTokens()`. "Go to the fix" jumps to the new check, where the
+claim from inside the flash-loan callback reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a locally served mainnet fork (the `createSelectFork` in the test points at `http://127.0.0.1:8545`, fed by the shared `anvil_state.json`):

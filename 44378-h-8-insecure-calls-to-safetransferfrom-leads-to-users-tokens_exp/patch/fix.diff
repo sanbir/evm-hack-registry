@@ -1,0 +1,11 @@
+--- a/test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol
++++ b/test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol
+@@ -1716,7 +1716,7 @@
+         bytes calldata permitPayload
+     ) external override returns (uint96 orderId) {
+         //procure tokens
+-        procureTokens(tokenIn, amountIn, recipient, permit, permitPayload);
++        procureTokens(tokenIn, amountIn, msg.sender, permit, permitPayload); // FIX: pull from the caller, not the recipient
+ 
+         //construct and store order
+         orderId = MASTER.generateOrderId(recipient);

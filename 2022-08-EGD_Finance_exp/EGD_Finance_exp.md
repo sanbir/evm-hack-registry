@@ -356,6 +356,83 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Price rewards from the pair's settled reserves and refuse a price set in the same block.**
+`getEGDPrice()` reads the EGD/USDT pair's `getReserves()` instead of its live `balanceOf`, and
+`claimAllReward()` reverts with `price moved this block` when those reserves were last written in
+the current block. Nothing else changes: same storage layout, same constructor (none runs on the
+logic contract), same external interface. A one-function `IPancakePair` interface is appended at
+the end of the file.
+
+```diff
+     function getEGDPrice() public view returns (uint){
+-        uint balance1 = EGD.balanceOf(pair);
+-        uint balance2 = U.balanceOf(pair);
++        (uint reserve0, uint reserve1,) = IPancakePair(pair).getReserves();
++        (uint balance1, uint balance2) = address(EGD) < address(U) ? (reserve0, reserve1) : (reserve1, reserve0);
+         return (balance2 * 1e18 / balance1);
+     }
+ 
+     function claimAllReward() external {
+         require(userInfo[msg.sender].userStakeList.length > 0, 'no stake');
+         require(!black[msg.sender],'black');
++        (,, uint32 reservesUpdatedAt) = IPancakePair(pair).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp), 'price moved this block');
+         uint[] storage list = userInfo[msg.sender].userStakeList;
+```
+
+**Why it stops the exploit.** The attack calls `claimAllReward()` from inside the flash swap,
+after the pair has sent out 99.99999925% of its USDT but before it settles. The pair's balances
+are crashed at that moment, but its reserves are only written after the callback returns. The
+patched `getEGDPrice()` therefore still sees 0.008096 USDT per EGD (the vulnerable code saw
+0.00000000006), and the 54-second reward quota of 0.000342 USDT pays 0.0422 EGD instead of
+5,630,136 EGD. Without the looted EGD to sell, the exploit cannot repay its 2,000 USDT flash loan
+and the whole transaction reverts. Reading `getReserves()` alone would still let a real swap
+earlier in the same transaction (for example dumping EGD the attacker holds or borrowed
+elsewhere) move the price; the same-block check closes that path, so the payout price must have stood since an
+earlier block. An honest claim made in a block where the pair has already traded reverts and
+succeeds in a later block.
+
+**Provenance.** Derived. BlockSec and PeckShield (linked below) attribute the loss to the reward
+payout being priced from the pair's balances; no EGD Finance post-mortem, fix commit or verified
+fixed contract was found. The `EGD_Finance` proxy now points to a different implementation
+(`0xb0d3586581cbbb41bbc0c74c0d36e607e56251c0`) whose source is not verified, so the change EGD
+Finance shipped cannot be inspected. The patch is the smallest change that removes the
+same-transaction manipulation behind remediation item 1 above. A cumulative-price TWAP would also
+cover a price held across blocks, but it needs stored price observations that cannot be seeded
+when the patched code is placed over the deployed contract.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/contrtact/EGD_Defi.sol](patch/src/contracts/contrtact/EGD_Defi.sol))
+compiles with the on-chain contract's exact settings (solc 0.8.4, optimizer 200 runs; the
+original source reproduces the deployed bytecode) and is etched over the logic contract
+`0x93c1…7Aee` that the `EGD_Finance` proxy delegatecalls
+([patch/runtime/](patch/runtime/0x93c175439726797dcee24d08e4ac9164e88e7aee.hex)).
+[test/EGD_Finance_patch.sol](test/EGD_Finance_patch.sol) runs the PoC's own `Exploit` contract
+(stake 100 USDT, wait 54 seconds, flash-loan `harvest()`) against both versions at the PoC's fork
+block:
+
+```bash
+_shared/run_poc.sh 2022-08-EGD_Finance_exp --match-path test/EGD_Finance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashLoanClaimDrainsRewardBank` (control, original code) | PASS: in-callback price 0.000000000060722331 USDT, claim pays 5,630,136.30 EGD, attacker nets 36,149.42 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: in-callback price 0.008096310933284567 USDT, claim pays 0.0422 EGD, `harvest()` reverts with `BEP20: transfer amount exceeds balance` (flash loan unpaid); `EGD_Finance` keeps all 5,678,872.40 EGD, attacker gets 0 USDT |
+| `test_patched_flashSwapDoesNotMovePrice` | PASS: draining 99.99999925% of the pair's USDT without settling leaves `getEGDPrice()` at 0.008096310933284567 |
+| `test_patched_claimRefusesPriceSetThisBlock` | PASS: stake and attack in one block (as in the Playground replay) revert with `price moved this block` |
+| `test_patched_swapThenClaimReverts` | PASS: dumping EGD lowers the settled price 0.010113 → 0.008434 USDT; a claim in the same block reverts with `price moved this block` |
+| `test_patched_honestClaimPaysAtSettledPrice` (functionality) | PASS: a 100 USDT stake claimed one day later pays its 0.547 USDT quota as 67.56 EGD at the settled price 0.008096 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. The price read inside the flash swap now returns 0.008096,
+and "Go to the fix" jumps to the new check in `claimAllReward()`: in the replay the setup stake's
+rebuy swap runs in the same block as the attack, so the claim reverts there with `price moved this
+block` before paying anything.
+
+---
+
 ## How to reproduce
 
 The PoC runs in a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

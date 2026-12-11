@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "This PoC has no Playground bundle or config (no public/poc-data/2026-09-SKYDAO.json, no scripts/poc-configs/2026-09-SKYDAO.mjs) and no anvil_state.json, so build-poc-patch.mjs cannot build an overlay. SKYDAO itself is verified: the patched source is compiled with the on-chain settings by patch/build-runtime.sh and etched over the token in a live-RPC BSC fork, the same way test/SKYDAO_exp.sol runs.",
+  "title": "Stop calling the pool controller in the middle of a sell",
+  "summary": "On a sell, `_transfer` still sends the 35% tax to the pool controller but no longer calls `sellToken(amount, _swapLock)` before crediting the pair. That callout burned the seller's gross amount out of the pair (`controlburn`) and called `pair.sync()` before the net 65% arrived, so the pair's SKY reserve was latched at the pre-sell reserve minus the net (2,854 wei in the attack) and the net was then priced against it. Without it the pair's reserves only change through its own swap/sync, and the final `pair.swap` fails the K check.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2026-09/SKYDAO_exp.sol",
+    "note": "No post-mortem, protocol statement or redeployed SKYDAO found (web searches for SKYDAO / the attack tx return nothing; the DeFiHackLabs entry has only the PoC, no fix). The fix is the write-up's Remediation items 1-2 (no external call that touches the pair before the pair is credited; burn/sell outside the transfer). A narrower variant, passing `taxAmount` instead of the gross `amount`, was tried and rejected: the trace shows the unverified controller sells 35% of the argument and burns the whole argument from the pair, so the pair would still be burned (by 0.65 x tax) and synced before the seller's net arrives - the same mechanism, smaller. Moving the call after the net credit was rejected too: the controller's own swap would then absorb the seller's net into the reserve and the router's sell would see zero input. Removing the callout changes tokenomics: the tax SKY stays with the controller instead of being sold, distributed and matched by a pair burn on every sell."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7eba33c7a0e555d115277ba4af04dfbb4f4fa70c",
+      "chainId": 56,
+      "contractName": "SKYDAO",
+      "files": ["SKYDAO.sol"],
+      "original": "sources/SKYDAO_7eBa33/SKYDAO.sol",
+      "runtime": "patch/runtime/0x7eba33c7a0e555d115277ba4af04dfbb4f4fa70c.hex",
+      "runtimeBuild": "patch/build-runtime.sh"
+    }
+  ],
+  "test": "test/SKYDAO_patch.sol"
+}

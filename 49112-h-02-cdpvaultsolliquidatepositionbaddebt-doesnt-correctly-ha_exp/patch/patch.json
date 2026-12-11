@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the accrued interest as profit and book profit and loss independently",
+  "summary": "`liquidatePositionBadDebt` now passes `debtData.accruedInterest` as the profit instead of `repayAmount - debt` (0 here), and `PoolV3.repayCreditAccount` applies a non-zero profit and a non-zero loss with two `if`s instead of `else if`. The pool mints 50 treasury shares for the interest, then burns 63 for the 60 loss, so the treasury keeps 87 shares instead of 40 and the LP no longer redeems against a 940-share supply.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/LoopFi/loop-contracts/commit/4e5f126012082a0e0ebad78b7304dc30856ff3be",
+    "note": "LoopFi's commit 4e5f126 (\"fix c4-2\") applies the warden's recommendation verbatim: CDPVault calls pool.repayCreditAccount(debtData.debt, debtData.accruedInterest, loss) and drops the profit computation, and PoolV3 splits `} else if (loss > 0) {` into `}` + `if (loss > 0) {`. The patch makes the same two edits in the PoC's model; the model keeps a local `profit` variable so it can still record lastProfit. In the model the mint and the burn are priced in sequence (50 shares at 1000/1000, then 60 * 1050 / 1000 = 63 shares), as in the shipped PoolV3, so the treasury's net charge is 13 shares, not the warden's 10."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol",
+      "patched": "patch/src/test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha.sol"
+    }
+  ],
+  "test": "test/49112-h-02-cdpvaultsolliquidatepositionbaddebt-doesnt-correctly-ha_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "profit",
+    "label": "Reverts with profit: the interest is booked as profit 50, the treasury keeps 87 shares instead of 40, and the run that relies on the 60-share burn is rolled back"
+  },
+  "fix": {
+    "contract": "0xdbfc7234e8032d479cb77d926e190c41c20c392f",
+    "line": 162,
+    "title": "Fix: the pool is told about the interest as profit as well as the loss",
+    "text": "profit is now debtData.accruedInterest (line 158), 50, instead of repayAmount - debt, which was 0 because 90 is below the 100 principal. loss stays 150 - 90 = 60. repayCreditAccount is called with (100, 50, 60), and the pool, whose else-if is now two ifs, books both: it mints shares for the 50 of interest and burns shares for the 60 loss."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "Same run: the pool is seeded 1,000 assets, 900 LP shares, 100 treasury shares",
+      "text": "run() starts exactly as before. Share price is 1 and the treasury buffer is 100 shares. The position is then opened at debt 100, interest 50, collateral 90."
+    },
+    {
+      "contract": "0xdbfc7234e8032d479cb77d926e190c41c20c392f",
+      "line": 157,
+      "title": "loss is still total debt minus the 90 repayment",
+      "text": "150 - 90 = 60. The shipped fix keeps this loss; the interest is now offset by the profit passed with it."
+    },
+    {
+      "contract": "0xdbfc7234e8032d479cb77d926e190c41c20c392f",
+      "line": 162,
+      "title": "Fix: repayCreditAccount(100, 50, 60)",
+      "text": "profit is now the 50 of accrued interest (line 158). The old profit was repayAmount - debt, 0 here because 90 is below the 100 principal."
+    },
+    {
+      "contract": "0x7ba1997310ecefa5608ab6a68694c80dea373f89",
+      "line": 52,
+      "title": "The pool mints 50 treasury shares for the interest",
+      "text": "50 * 1000 / 1000 = 50 shares. The treasury holds 150 and the supply is 1,050."
+    },
+    {
+      "contract": "0x7ba1997310ecefa5608ab6a68694c80dea373f89",
+      "line": 54,
+      "title": "Fix: the loss is burned as well, not skipped by an else-if",
+      "text": "60 * 1050 / 1000 = 63 shares are burned. The treasury ends at 87 shares instead of 40, a net charge of 13, and the supply is 987 instead of 940."
+    },
+    {
+      "contract": "0x7ba1997310ecefa5608ab6a68694c80dea373f89",
+      "line": 63,
+      "title": "The LP's 900 shares redeem 911.854103343465045592",
+      "text": "1000 * 900 / 987. On the vulnerable code the same redemption paid 957.446808510638297872 against a 940-share supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The run's profit == 0 check fails",
+      "text": "The run requires the liquidation to book profit 0. It booked 50, so require reverts with profit and the whole run, including the redemption, is rolled back."
+    }
+  ]
+}

@@ -423,6 +423,63 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Stop withdrawTeam() from sweeping the staked LP.** `withdrawTeam()` now refuses
+`LPInstance`, so stakers' LP can leave sDAO only through `unStakeLP()`. Everything else is
+unchanged: no storage layout change, no constructor change, no interface change, and
+`withdrawTeam()` still sends any other token and the BNB balance to `TEAM`.
+
+```diff
+     function withdrawTeam(address _token) external {
++        require(_token != address(LPInstance), "sDAO: staked LP cannot be withdrawn");
+         IERC20(_token).transfer(TEAM, IERC20(_token).balanceOf(address(this)));
+         payable(TEAM).transfer(address(this).balance);
+     }
+```
+
+**Why it stops the exploit.** The payout depends on `getPerTokenReward()` dividing the fresh
+~198.69 SDAO of reward by a dust LP balance. The attacker gets the dust divisor by calling
+`withdrawTeam(Pair)` to send all ~1,894 LP held by sDAO to `TEAM`, then sending back 0.013 LP.
+With the fix that call reverts, so the LP balance can no longer fall below the LP actually
+staked. The revert unwinds the whole DODO flash-loan callback: no reward is claimed, the
+attacker ends with 0 USDT, and the pair keeps its 15,307.01 USDT (on the original code the same
+attack leaves it with 1,645.09 USDT and the attacker with 13,661.92 USDT).
+
+**Provenance.** Beosin's analysis ([ChainCatcher](https://www.chaincatcher.com/en/article/2083274))
+names two causes: `getReward()` scales rewards by the LP that the contract holds, and anyone
+can call `withdrawTeam()` to move that LP to the `TEAM` address. No fix commit, patched redeploy
+or project statement was found, so the code change is ours. It targets the second cause, which
+lets the divisor drop below the staked amount. Remediation item 1 above (a tracked
+`totalLPStaked` divisor) is the cleaner design for a new deployment, but it cannot be etched
+onto the live contract: the new variable would start at 0 while about 1,652 LP of earlier stakes
+are already held, so it needs a migration. Adding an operator check to `withdrawTeam()` alone
+would not help here either: `permission()` lets the operator set `Operator` to `address(0)`, and
+a privileged sweep of the LP would still break every staker's rewards.
+
+**Verified with Foundry.** The patched source ([patch/src/sDAO.sol](patch/src/sDAO.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.10) and etched over the live
+sDAO at fork block 23,241,440
+([patch/runtime/](patch/runtime/0x6666625ab26131b490e7015333f97306f05bf816.hex)).
+[test/SDAO_patch.sol](test/SDAO_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-SDAO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker gets 13,661.92 USDT; pair USDT 15,307.01 → 1,645.09 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `sDAO: staked LP cannot be withdrawn`; attacker 0 USDT, pair keeps 15,307.01 USDT, sDAO keeps its 1,652 LP and its SDAO |
+| `test_patched_stakeClaimUnstakeStillWork` (staking still works) | PASS: a staker with 53.96% of the LP earns exactly its pro-rata 1,621.36 SDAO of 3,004.98 SDAO new rewards, claims it and unstakes all its LP |
+| `test_patched_withdrawTeamKeepsStakedLp` (sweep still works) | PASS: stray USDT still goes to `TEAM`; sweeping the LP reverts and the LP stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the new `require` in
+`withdrawTeam()`, where the attack reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

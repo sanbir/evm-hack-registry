@@ -1,0 +1,11 @@
+--- a/src/contracts/Exchange.sol
++++ b/src/contracts/Exchange.sol
+@@ -191,7 +191,7 @@
+         uint256 baseTokenReserveQty =
+             IERC20(baseToken).balanceOf(address(this));
+         uint256 quoteTokenReserveQty =
+-            IERC20(quoteToken).balanceOf(address(this));
++            internalBalances.quoteTokenReserveQty; // quote token never rebases: price LP redemptions off the internal reserve, not balanceOf
+ 
+         uint256 totalSupplyOfLiquidityTokens = this.totalSupply();
+         // calculate any DAO fees here.

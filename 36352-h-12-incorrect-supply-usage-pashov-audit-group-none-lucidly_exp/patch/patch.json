@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price the burn and the product with the invariant supply",
+  "summary": "`removeLiquidity` now snapshots `supply` instead of `lp.totalSupply()`, lowers `supply` by the burned LP before the loop, and the product reads that updated `supply`, as yETH `remove_liquidity` does. Burning 50 LP pays 25 of each token instead of 20 and stores a product of 1e18 instead of 1.5625e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md",
+    "note": "Pashov Audit Group (H-12) recommends using `supply` wherever the invariant is meant, as in yETH. The report names a fixes-review commit (f36389e) of lucidlyfi/lucidly-core-v1, but that repository is not public, so the shipped change could not be checked. The patch follows yETH remove_liquidity at the commit the finding links (yearn/yETH@8d831fd, Pool.vy L537-L561): prev_supply = self.supply; supply = prev_supply - lp_amount; the product uses supply. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36352-h-12-incorrect-supply-usage-pashov-audit-group-none-lucidly.sol",
+      "patched": "patch/src/test/36352-h-12-incorrect-supply-usage-pashov-audit-group-none-lucidly.sol"
+    }
+  ],
+  "test": "test/36352-h-12-incorrect-supply-usage-pashov-audit-group-none-lucidly_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "supply not updated",
+    "label": "Reverts with supply not updated: the burn lowers supply to 150 and pays the fair 25 of each token, so the run's checks for the short 20 fail and it rolls back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 104,
+    "title": "Fix: the invariant supply is lowered before the product reads it",
+    "text": "_prevSupply is now supply (200 LP), and supply drops to 150 before the loop. The payout divides by 200, not the circulating 250, and the product base reads supply (line 114), 150 * 0.5 / 75 = 1e18, instead of the post-burn totalSupply of 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Same run: seed a pool whose supply and LP supply differ",
+      "text": "run() starts as before. Virtual balances are 100 and 100, the invariant supply is 200 LP and the withdrawer holds 250 LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Burn 50 LP",
+      "text": "The withdrawer pulls 50 LP through removeLiquidity, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 103,
+      "title": "The payout base is the invariant supply",
+      "text": "_prevSupply is supply, 200 LP, not lp.totalSupply(), 250 LP. Each token will pay 100 * 50 / 200 = 25."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 104,
+      "title": "Fix: supply falls to 150 before the loop",
+      "text": "The invariant is lowered by the burned 50 LP, as yETH does. The product base on line 114 now reads this 150, not the post-burn totalSupply of 200."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 121,
+      "title": "Token0 pays the fair 25",
+      "text": "dvb is 100 * 50 / 200 = 25, not 20. Token1 pays 25 on the next iteration."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 124,
+      "title": "Stored product is 1e18",
+      "text": "Each token's base is 150 * 0.5 / 75 = 1e18, so the product is 1e18, not 1.5625e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "The run's check for the stale supply reverts",
+      "text": "run() requires supply to still be 200. It is 150, so require reverts with supply not updated and the whole run is rolled back: no short payout, no inflated product."
+    }
+  ]
+}

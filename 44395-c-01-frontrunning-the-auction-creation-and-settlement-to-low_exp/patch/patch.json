@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Lock claim() while an NFT is queued or on auction",
+  "summary": "The treasury gets a `claimsLocked` flag that only the auction house can set: it is on from the moment the owner's NFT enters the auction until `settle()`, and `claim()` reverts while it is on. Nobody can raise `float` between queueing and settlement, so the listed price and the settlement payout stay at the 100 WETH floor.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/apDAO-security-review_2024-10-03.md",
+    "note": "Pashov recommends disallowing claim() between _createAuction() and settlement, and notes that this leaves the frontrun open when the auction is created directly (empty queue). The patch starts the lock earlier, when the NFT is committed to the auction (here: the Auction listing is deployed for the owner's NFT), which also covers that gap and the claim placed in front of createAuction(). The report lists a fixes-review commit (a1d5172) in 0xHoneyJar/apdao-contracts, but that repository is private and no public fix or verified redeploy was found, so this follows the recommendation's intent."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol",
+      "patched": "patch/src/test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol"
+    }
+  ],
+  "test": "test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claims locked during auction",
+    "label": "Reverts with \"claims locked during auction\": float stays 1, the treasury keeps its 100 WETH and the floor stays 100"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "title": "Fix: claim() is locked while the NFT is on auction",
+    "text": "The Auction locked claims when the owner's NFT was queued, and only settle() unlocks them. The frontrun claim() finds claimsLocked set and reverts with \"claims locked during auction\". No NFTs are minted, float stays 1, and the whole run() is rolled back: the floor the auction would list and settle at stays 100 WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same attack: fair floor is 100 WETH",
+      "text": "run() starts as before. The treasury holds 100 WETH against a float of 1, so realFloorValue() returns 100 WETH."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Floor still reads the circulating float",
+      "text": "realFloorValue() is unchanged: it divides the backing by floatSupply. The fix does not touch the formula; it stops anyone from moving floatSupply while an auction depends on it."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "Attacker tries to claim 9 NFTs first",
+      "text": "The attacker calls treasury.claim() to mint its 9 claimable NFTs in front of createAuction, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Fix: the claim reverts",
+      "text": "claimsLocked is true: the owner's NFT is queued for auction. claim() reverts with \"claims locked during auction\", so float stays 1, no auction is created at a diluted price and the owner's 100 WETH floor is intact."
+    }
+  ]
+}

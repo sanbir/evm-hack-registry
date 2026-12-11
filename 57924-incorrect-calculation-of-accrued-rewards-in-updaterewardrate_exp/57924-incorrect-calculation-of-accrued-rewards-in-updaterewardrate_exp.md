@@ -85,6 +85,61 @@ The staker is underpaid by **99,980 WDIA** on a single 10,000 principal. Every s
 
 Accrue with `oldRewardRate * daysElapsed` before writing `rewardRatePerDay`, and do not divide the accumulator by 10,000. Leave that scale to the claim, which already divides by 10,000.
 
+## Fix
+
+**Accrue the elapsed days at the old rate, without dividing by 10000.** `updateRewardRatePerDay`
+caches the rate that was in force before writing the new one, and adds `oldRewardRate * daysElapsed`
+to `rewardAccumulator`. The 10000 scale is left to the claim, which divides once. Nothing else
+changes: the storage layout, the interface and `claim()` are as before, and every line keeps its number.
+
+```diff
+     function updateRewardRatePerDay(uint256 newRewardRate) external {
+         require(msg.sender == owner, "owner");
++        uint256 oldRewardRate = rewardRatePerDay;
+         rewardRatePerDay = newRewardRate;
+         uint256 daysElapsed = (block.timestamp - rewardLastUpdateTime) / SECONDS_IN_A_DAY;
+-        // @> VULN: rewardsAccrued = (rewardRatePerDay * daysElapsed) / 10000 uses the new rate and divides twice
+-        uint256 rewardsAccrued = (rewardRatePerDay * daysElapsed) / 10000;
++        uint256 rewardsAccrued = (oldRewardRate * daysElapsed); // FIX: the rate in force over the elapsed days, no / 10000 (the claim divides once)
+         rewardAccumulator += rewardsAccrued;
+         rewardLastUpdateTime = block.timestamp;
+     }
+```
+
+**Why it stops the exploit.** The harm is the collapsed accrual: 100 days at rate 1000 booked as
+`(2000 * 100) / 10000 = 20`, so a 10,000 principal is paid 20 WDIA and 99,980 stays in the
+distributor. With the fix the update adds `1000 * 100 = 100000` and the claim pays
+`100000 * 10000 ether / 10000 = 100000 ether`. The run's check that the accumulator is the buggy 20
+(`require(accrued == 20)`) reverts with `accumulator is 20` and the run is rolled back. Repeating the
+same update and claim on the patched distributor pays the staker the full 100,000 WDIA and leaves 0 behind.
+
+**Provenance.** This is the fix DIA shipped:
+[lumina-staking commit 9a71822](https://github.com/diadata-org/lumina-staking/commit/9a7182203acd3bff74bbd616fbf5683683bb6fe5)
+("fix: high#7") changes the accrual to `(oldRewardRate * daysElapsed)`, exactly the MixBytes
+recommendation (use `oldRewardRate`, drop the division by 10000). The real contract already cached
+`oldRewardRate` before writing the new rate; this synthetic contract did not, so the patch adds that
+line in place of the VULN comment. DIA's later change of `rewardLastUpdateTime` to
+`+= SECONDS_IN_A_DAY * daysElapsed` (commit d7b4b99) fixes a different finding and is not included.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol](patch/src/test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.sol);
+[test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate_patch.sol](test/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_rate_update_accrues_20_instead_of_100000` (control, original code) | PASS: accumulator 20, staker paid 20 WDIA, 99,980 WDIA stays |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `accumulator is 20`; the same update then accrues 100000 and the claim pays 100,000 WDIA, distributor left with 0 |
+| `test_patched_eachPeriodAccruesAtItsOwnRate` (functionality) | PASS: 100 days at 1000 then 50 days at 2000 accrue 100000 each; two claims pay 200,000 WDIA in total, a third pays 0; non-owners still cannot set the rate |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed distributor. "Go to the fix" stops on the accrual line, which now adds
+`oldRewardRate * daysElapsed` = 100000.
+
 ## Sources
 
 - [AuditVault finding 57924](https://github.com/Auditware/AuditVault/blob/main/findings/57924-incorrect-calculation-of-accrued-rewards-in-updaterewardrate.md)

@@ -1,0 +1,11 @@
+--- a/test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol
++++ b/test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol
+@@ -116,7 +116,7 @@
+ 
+         // update sender state
+         fromState = Colors._debit(fromState, uint128(value));
+-        userStates[msg.sender] = fromState; // @> VULN: writes debited State to msg.sender, NOT to `from`
++        userStates[from] = fromState; // FIX: the debited State goes back to the owner `from`, not to the spender
+         // FIX: userStates[from] = fromState;
+ 
+         // transfer abond

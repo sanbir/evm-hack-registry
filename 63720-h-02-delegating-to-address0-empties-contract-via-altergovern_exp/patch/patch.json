@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject address(0) as a governance delegatee",
+  "summary": "`alterGovernanceDelegatee` now reverts with `ZeroDelegatee` when `newDelegatee` is `address(0)`, as Pashov recommended. `address(0)` then only ever means \"never delegated\", so the first-delegation branch that pays out of the staking contract's own balance can run once per staker and never again after an undelegate.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/BOB-Staking-security-review_2025-10-18.md",
+    "note": "Pashov's recommendation for H-02 is to disable delegating to address(0); the report marks the finding Resolved and names fixes commit 44842c6 of bob-collective/bob-staking, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch implements the recommendation as a guard at the top of alterGovernanceDelegatee, using the file's existing string-revert style, and corrects the two comments that described the old zero-delegatee path."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol",
+      "patched": "patch/src/test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern.sol"
+    }
+  ],
+  "test": "test/63720-h-02-delegating-to-address0-empties-contract-via-altergovern_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroDelegatee",
+    "label": "Reverts with ZeroDelegatee on the delegate-to-address(0) step: no reward tokens leave BobStaking"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 105,
+    "occurrence": 2,
+    "title": "Fix: delegating to address(0) is rejected",
+    "text": "The second alterGovernanceDelegatee call asks for address(0). The new guard reverts with ZeroDelegatee before any surrogate is touched, so the staker can never reset governanceDelegatee to the \"never delegated\" value and the first-delegation branch cannot pay out of the contract's 1000e18 rewards again. The revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same attack: 1000e18 rewards deposited",
+      "text": "run() starts exactly as before: the staking contract receives 1000e18 reward tokens, then the attacker stakes 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "First delegation to 0xD1",
+      "text": "A normal first delegation. The new guard passes because the delegatee is not address(0)."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 110,
+      "title": "The stake moves to the surrogate (legitimate)",
+      "text": "governanceDelegatee is still address(0), which now can only mean \"never delegated\", so the 1e18 stake really is in the contract and moves to the 0xD1 surrogate. The contract keeps its 1000e18 rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "The attacker tries to delegate to address(0)",
+      "text": "This is the step that reset governanceDelegatee to 0 in the vulnerable run and set up the second, unbacked pull from the contract."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 105,
+      "occurrence": 2,
+      "title": "Fix: ZeroDelegatee",
+      "text": "newDelegatee == address(0), so the call reverts with ZeroDelegatee. run() reverts with it and no reward tokens leave BobStaking."
+    }
+  ]
+}

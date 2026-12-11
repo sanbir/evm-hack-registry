@@ -1,0 +1,36 @@
+--- a/LPBonus.sol
++++ b/LPBonus.sol
+@@ -376,11 +376,11 @@
+     {
+         uint256 newLpbalance= IBEP20(lpaddress).balanceOf(user);
+         uint256 totalsupplylp=IBEP20(lpaddress).totalSupply();
+-        uint256 poolshare =userAddAmount[user];
+-        if(reserverthis > 0 && totalsupplylp > 0)
+-           poolshare = newLpbalance.mul(reserverthis).div(totalsupplylp);
++        uint256 poolshare =newLpbalance; // weight in LP tokens: oneshareFIST is FIST per LP token
++        if(reserverthis > 0 && totalsupplylp > 0 && IBEP20(token).balanceOf(lpaddress) > 0)
++           poolshare = userAddAmount[user].mul(totalsupplylp).div(IBEP20(token).balanceOf(lpaddress)); // cap: the MSN the user added, in LP tokens
+         
+-        poolshare = poolshare > userAddAmount[user]? userAddAmount[user]:poolshare;
++        poolshare = poolshare > newLpbalance? newLpbalance:poolshare;
+         if(takedFIST[user] > 0)
+         {
+             return oneshareFIST.sub2(takedFIST[user]).mul(poolshare).div(1e18);
+@@ -475,7 +475,7 @@
+         router.swapExactTokensForTokensSupportingFeeOnTransferTokens(amountofmsn, 0, path, address(this), 1e40);
+         uint256 balanceafter= IBEP20(fist).balanceOf(address(this));
+         uint256 amount=balanceafter.sub2(balanebefore);
+-        oneshareFIST += amount.mul(1e18).div(reservethis);
++        oneshareFIST += amount.mul(1e18).div(IBEP20(lpaddress).totalSupply()); // per LP token, not per live MSN reserve
+     }
+ 
+     bool Entered=false;
+@@ -503,7 +503,7 @@
+             router.swapExactTokensForTokensSupportingFeeOnTransferTokens(amountofmsn, 0, path, address(this), 1e40);
+             uint256 balanceafter= IBEP20(fist).balanceOf(address(this));
+             uint256 amount=balanceafter.sub2(balanebefore);
+-            oneshareFIST += amount.mul(1e18).div(reservethis);
++            oneshareFIST += amount.mul(1e18).div(IBEP20(lpaddress).totalSupply()); // per LP token, not per live MSN reserve
+         } 
+     }
+ 

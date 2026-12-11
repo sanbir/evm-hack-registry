@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let a vault leave the StakeManager while it is paused",
+  "summary": "StakeManager.leave() no longer reverts when the manager is paused, as StatusL2 did by dropping `whenNotPaused` from leave(). StakeVault.leave()'s `try` then always succeeds, so the manager clears the vault's stake in the same call that returns the principal, and no phantom stake is left to farm rewards from.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/status-im/status-network-monorepo/commit/d8134493d8cc9f86f36744cf308c3c8a18a09c7f",
+    "note": "Cyfrin recommended removing the try/catch from StakeVault.leave(). StatusL2's fix (commit d813449, verified by Cyfrin) kept the try/catch and instead removed `whenNotPaused` from StakeManager.leave(), which now unstakes and deletes the vault's data without paying out rewards, so the paused revert the catch swallowed no longer happens. In this PoC StakeManager is a minimal double whose leave() only clears `staked[vault]`, so the patch removes its pause check (the double already pays nothing on leave). StakeVault.leave() is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65325-malicious-actors-can-get-free-rewards-if-contract-gets-pause.sol",
+      "patched": "patch/src/test/65325-malicious-actors-can-get-free-rewards-if-contract-gets-pause.sol"
+    }
+  ],
+  "test": "test/65325-malicious-actors-can-get-free-rewards-if-contract-gets-pause_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no free rewards",
+    "label": "Reverts with \"no free rewards\": the paused manager still clears the stake on leave(), so redeemRewards pays 0 and the 1000-token reward pool is untouched"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 168,
+    "title": "Fix: the manager's leave() succeeds while paused",
+    "text": "StakeVault.leave() calls stakeManager.leave() exactly as before, but the patched manager has no pause check, so the call returns normally and sets the vault's recorded stake to 0. The `catch` branch, which returned the tokens while the stake stayed recorded, is never entered."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "title": "Same attack: stake 1000 with no lock",
+      "text": "The vault owner stakes 1000 staking tokens with a 0-second lock; the vault registers the stake with the StakeManager, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 291,
+      "title": "The StakeManager is paused",
+      "text": "The admin pauses the manager. In the vulnerable run this made the manager's leave() revert."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 168,
+      "title": "Fix: leave() goes through on the paused manager",
+      "text": "stakeManager.leave() no longer checks the pause, so it returns normally and clears `staked[vault]`. Execution continues in the `try` branch, not the `catch`."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 171,
+      "title": "The owner gets only their own principal back",
+      "text": "The lock has expired, so the vault sends its 1000 staking tokens to the destination. This time the manager has already stopped counting them."
+    },
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "Reward farming pays nothing",
+      "text": "redeemRewards() pays 5% of the stake the manager still records, which is now 0. The reward pool keeps all 1000 reward tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 307,
+      "title": "The exploit's own check fails",
+      "text": "run() requires a non-zero stolen reward and reverts with \"no free rewards\"; the whole attack is rolled back."
+    }
+  ]
+}

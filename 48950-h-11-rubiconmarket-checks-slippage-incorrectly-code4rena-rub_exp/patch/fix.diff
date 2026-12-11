@@ -1,0 +1,16 @@
+--- a/test/48950-h-11-rubiconmarket-checks-slippage-incorrectly-code4rena-rub.sol
++++ b/test/48950-h-11-rubiconmarket-checks-slippage-incorrectly-code4rena-rub.sol
+@@ -124,10 +124,10 @@
+                 pay_amt = 0;
+             }
+         }
+-        // @> VULN: slippage checked on PRE-fee fill_amt; user intends min_fill_amount POST-fee
+-        require(fill_amt >= min_fill_amount, "min_fill_amount isn't filled"); // @> VULN
+-        // FIX: fill_amt = calcAmountAfterFee(fill_amt); require(fill_amt >= min_fill_amount, ...);
++        // FIX: remove the fee first, then check the user's post-fee floor
+         fill_amt = calcAmountAfterFee(fill_amt);
++        require(fill_amt >= min_fill_amount, "min_fill_amount isn't filled"); // FIX: post-fee check
++        // From here on fill_amt is the post-fee amount, as before.
+         // Skim fee from tokens already transferred to msg.sender in take()
+         uint256 pre = (fill_amt * BPS) / (BPS - FEE_BPS);
+         uint256 fee = pre - fill_amt;

@@ -353,6 +353,99 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap what withdraw() can release per token to 10% of the vault's balance per day.**
+`EthVaultImpl.withdraw()` now calls `_checkWithdrawLimit(token, amount)` before it pays out. Per
+token, at most 10% of the vault's balance, taken when a 24-hour window opens, can leave through
+`withdraw()` in that window, however many validators signed. Signature checking is unchanged. The
+new state is three mappings declared after every existing variable (append-only layout); there is
+no constructor, immutable or interface change.
+
+```diff
+             token = unwrappedWithdraw[token];
+         }
+ 
++        _checkWithdrawLimit(token, uints[0]);
+         _transferToken(token, toAddr, uints[0]);
+ 
+         if(isContract(toAddr) && data.length != 0){
+@@
+     function () payable external{
+     }
++
++    // Withdrawal rate limit: per token, withdraw() may release at most WITHDRAW_LIMIT_BPS of the
++    // vault's balance (taken when the window opens) per WITHDRAW_LIMIT_WINDOW, whoever signed.
++    uint constant WITHDRAW_LIMIT_BPS = 1000; // 10%
++    uint constant WITHDRAW_LIMIT_WINDOW = 1 days;
++    mapping(address => uint) private withdrawWindowStart;
++    mapping(address => uint) private withdrawWindowBase;
++    mapping(address => uint) private withdrawnInWindow;
++
++    function _checkWithdrawLimit(address token, uint amount) private {
++        if(now >= withdrawWindowStart[token].add(WITHDRAW_LIMIT_WINDOW)){
++            withdrawWindowStart[token] = now;
++            withdrawWindowBase[token] = token == address(0) ? address(this).balance : IERC20(token).balanceOf(address(this));
++            withdrawnInWindow[token] = 0;
++        }
++
++        uint withdrawn = withdrawnInWindow[token].add(amount);
++        require(withdrawn <= withdrawWindowBase[token].mul(WITHDRAW_LIMIT_BPS).div(10000), "withdraw limit exceeded");
++        withdrawnInWindow[token] = withdrawn;
++    }
+ }
+```
+
+**Why it stops the exploit.** The 7 stolen-key signatures still recover to 7 validators and
+`7 >= required` still passes: no contract change can tell a stolen key from an honest one. What
+changes is how much one quorum can take. The forged withdrawal asks for 230.879 WBTC, 80% of the
+vault's 287.603 WBTC, while the window that opens with this call allows 28.760 WBTC. The `require`
+reverts with `withdraw limit exceeded`, the whole call is undone, and the vault keeps all
+287.603 WBTC; the beneficiary gets 0. Within the cap the attacker could take at most 10% of each
+asset per day, which leaves Orbit time to pause the vault (`changeActivate`) and rotate the keys.
+
+**Provenance.** The fix is ours. Orbit's official statement
+([Medium](https://medium.com/orbit-chain/official-statement-regarding-orbit-bridge-exploit-551928f3dc52),
+reported by [The Block](https://www.theblock.co/post/274411/orbit-bridge-firewall-sabotage-exploit))
+puts the cause off-chain: an "unidentified access" after a former CISO changed the firewall
+policies on Nov 22, 2023. The trace shows what that access yielded, a full 7-of-10 validator
+quorum. Orbit's response was operational (freeze requests, law enforcement, an $8M bounty). No code
+fix shipped: the vault proxy still delegates to the same `EthVaultImpl` at `0xC3430B…9454`. The
+patch is remediation item 2 above (per-asset withdrawal ceilings); the 10%-per-24h value is our
+choice, a constant so the stolen quorum cannot raise it through a setter. It does not make key
+theft harmless: a quorum can still release 10% of each asset per day, and it can still replace the
+implementation through the proxy's own multisig (`_setImplementation` is `onlyWallet`), which takes
+several visible multisig transactions instead of one `withdraw` call. One correction to the code
+quoted under "The vulnerable code": it is the older `EthVault.impl.sol` from
+[`_meta.json`](sources/EthVault_1Bf68A/_meta.json). The implementation live at the fork block,
+the one patched here and shown in the Playground, is `EthVaultImpl` version `EthVault20230511A`.
+Its `withdraw()` takes `toAddr`/`token` as addresses plus a `data` argument and pays out through
+`_transferToken()`. The quorum check (`_validate()`, then `require(validatorCount >= required)`)
+is the same.
+
+**Verified with Foundry.** The patched source ([patch/src/EthVaultImpl.sol](patch/src/EthVaultImpl.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.0, optimizer on, 1 run)
+and etched over the logic contract the vault proxy delegatecalls
+([patch/runtime/](patch/runtime/0xc3430bc8c2c05fc6b42114bf7f82a3e2f3ee9454.hex)).
+[test/OrbitChain_patch.sol](test/OrbitChain_patch.sol) replays the historical `withdraw()` call
+against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-OrbitChain_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsWbtc` (control, original code) | PASS: vault WBTC 287.60310355 → 56.72410355, beneficiary receives 230.879 WBTC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `withdraw limit exceeded` (cap 28.76031035 WBTC); vault keeps 287.60310355 WBTC, beneficiary 0 |
+| `test_patched_signedWithdrawalsWithinDailyCap` (bridge still works) | PASS: with 7 test validator keys, a signed 20 WBTC withdrawal pays out, a further 10 WBTC the same day reverts at the cap, and the same request pays out 24 hours later (30 WBTC total) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the capped `withdraw()`. "Go to the fix" jumps to the `require` in
+`_checkWithdrawLimit()` that reverts the 230.879 WBTC payout.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

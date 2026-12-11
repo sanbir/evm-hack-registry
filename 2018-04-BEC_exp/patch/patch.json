@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Compute the batch total with SafeMath.mul",
+  "summary": "`batchTransfer()` now computes `amount` as `uint256(cnt).mul(_value)` instead of a bare `uint256(cnt) * _value`. A product that would wrap past `2^256` now throws in `SafeMath.mul`, so the balance check can no longer be fed an overflowed `0` and nothing is credited without a matching debit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://peckshield.medium.com/alert-new-batchoverflow-bug-in-multiple-erc20-smart-contracts-cve-2018-10299-511067db6536",
+    "note": "PeckShield's batchOverflow disclosure (CVE-2018-10299) names the cause: the unchecked product `cnt * _value` in batchTransfer(). The incident response was operational (OKEx and other exchanges suspended BEC withdrawals and trading); no fixed redeploy of BecToken was found. The code fix is ours: route the one remaining bare multiplication through the SafeMath library the contract already declares (`using SafeMath for uint256`) and uses for every other operation. One line changes; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+      "chainId": 1,
+      "contractName": "BecToken",
+      "files": ["BecToken.sol"]
+    }
+  ],
+  "test": "test/BEC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in SafeMath.mul (assert, no reason string): no BEC minted, both attacker balances stay 0"
+  },
+  "fix": {
+    "contract": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+    "file": "BecToken.sol",
+    "line": 257,
+    "title": "Fix: the batch total is a checked multiplication",
+    "text": "amount = uint256(cnt).mul(_value). SafeMath.mul computes 2 * 2^255, which wraps to 0, then checks `c / a == b`: 0 / 2 is 0, not 2^255, so the assert fails and the whole call reverts. The balance check never sees an overflowed amount and no receiver is credited."
+  },
+  "story": [
+    {
+      "contract": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+      "file": "BecToken.sol",
+      "line": 255,
+      "title": "Same attack: batchTransfer([a1, a2], 2^255)",
+      "text": "The attacker, holding 0 BEC, calls batchTransfer with two receivers (itself and a second address) and _value = 2^255, exactly as in the vulnerable run. whenNotPaused still passes."
+    },
+    {
+      "contract": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+      "file": "BecToken.sol",
+      "line": 256,
+      "title": "cnt = 2",
+      "text": "uint cnt = _receivers.length reads the 2-element array, as before."
+    },
+    {
+      "contract": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+      "file": "BecToken.sol",
+      "line": 257,
+      "title": "Fix: the total goes through SafeMath.mul",
+      "text": "amount = uint256(cnt).mul(_value) instead of a bare `*`. The product of 2 and 2^255 is 2^256, which does not fit in a uint256."
+    },
+    {
+      "contract": "0xc5d105e63711398af9bbff092d4b6769c82f793d",
+      "file": "BecToken.sol",
+      "line": 10,
+      "title": "SafeMath.mul detects the overflow and throws",
+      "text": "assert(a == 0 || c / a == b): the wrapped product c is 0, and 0 / 2 = 0 is not 2^255, so the assert fails. The call reverts before the balance check, the debit or the crediting loop run: both attacker balances stay at 0 BEC and totalSupply stays coherent."
+    }
+  ]
+}

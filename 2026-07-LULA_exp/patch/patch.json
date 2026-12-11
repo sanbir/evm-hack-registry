@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay rewards from the reward contract's own LULA instead of redeeming them against the pair",
+  "summary": "`claimReward()` now transfers the credited LULA out of the reward contract's own balance and requires that balance to cover it. A claim no longer touches the LULA/USDT pair, so no reward credit, however large, can move the pool's reserves or take its USDT.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/web3-security-coldcard-entropy-lula-exploits",
+    "note": "LULA shipped no code fix that we could find (searched BlockSec, DeFiHackLabs PR #1209, news coverage of the 2026-07-29 incident). BlockSec's analysis names the cause: the reward-claim path (Rental.claimTeamReward -> LULA.recycle) moves LULA directly out of the PancakeSwap pair and calls sync(), so paying rewards rewrites the pool's reserves; its guidance is that no privileged path should move an AMM pair's balances. The code fix is ours, applied to this PoC's model of the reward path: rewards are paid from the reward contract's own funded LULA and never touch the pair. Layout and function names are unchanged; claimReward's return value is now the LULA paid."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-07-LULA.sol",
+      "patched": "patch/src/test/2026-07-LULA.sol"
+    }
+  ],
+  "test": "test/2026-07-LULA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reward not backed",
+    "label": "Reverts with \"reward not backed\": the 22M LULA credit is not covered by LULA the reward contract holds, and the pair keeps all 600,000 USDT"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 78,
+    "title": "Fix: the claim is paid only from LULA the reward contract holds",
+    "text": "The patched claimReward() no longer sells the credit into the LULA/USDT pair. It pays LULA from its own balance, and first requires that balance to cover the credit. The reward contract holds 0 LULA against the attacker's 22,000,000 LULA credit, so the claim reverts with \"reward not backed\" and the pair's 600,000 USDT never moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Same attack: run() starts",
+      "text": "The attacker runs the same exploit as before. It records its USDT balance (0) so it can measure what the claim pays out."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Redeem the pre-accumulated reward",
+      "text": "It calls claimReward() to cash in the 22,000,000 LULA of reward credit it accrued for free, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 76,
+      "title": "The 22M LULA credit is read",
+      "text": "The reward contract reads the caller's credit, 22,000,000 LULA. This part is unchanged."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 77,
+      "title": "The credit is cleared",
+      "text": "The credit is zeroed before paying, as before. If the payment fails, the revert restores it."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 78,
+      "title": "Fix: no pool swap, and the claim reverts",
+      "text": "Instead of selling the credit into the pair for USDT, the patched contract pays LULA from its own balance, which is 0. The check fails with \"reward not backed\": no swap happens, and the pair keeps its 600,000 USDT and its reserves."
+    }
+  ]
+}

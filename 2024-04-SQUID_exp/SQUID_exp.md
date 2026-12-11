@@ -296,6 +296,69 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the owner trigger the contract's sell-and-burn.** `sellSwappedTokens()` gets the
+`onlyOwner` modifier the contract already inherits from `Ownable`. That is the whole patch:
+`swapTokens()` (the 1:1 migration) is unchanged, and the storage layout, constructor and external
+interface stay the same.
+
+```diff
+-    function sellSwappedTokens(uint256 sellOption) external nonReentrant lock {
++    function sellSwappedTokens(uint256 sellOption) external onlyOwner nonReentrant lock {
+         require(swapEnabled, "Swap is not enabled yet");
+         uint256 sellAmount;
+```
+
+**Why it stops the exploit.** The attack only pays because the attacker can make `SquidTokenSwap`
+trade inside the attacker's own flash-loan transaction. Each round, the attacker buys V1, deposits
+it through `swapTokens()` for the same amount of V2, buys more V2, and then calls
+`sellSwappedTokens(0)` 415 times in total. Those calls sell the V1 that was just deposited back into
+the V1/WBNB pair and spend the WBNB on V2 in the V2/WBNB pair, so the price of the attacker's V2 bag
+goes up before the attacker sells it. With the patch the first `sellSwappedTokens(0)` reverts with
+`OwnableUnauthorizedAccount` and the exploit's `try/catch` leaves the loop after zero sells. Selling
+the 7.74e25 V2 bag then returns only 3,110.46 WBNB of the 10,000 WBNB spent. The next `7,000 WBNB → V1`
+swap fails with `TransferHelper: TRANSFER_FROM_FAILED`, and the whole transaction reverts.
+`SquidTokenSwap` keeps its 487,993,566 V2 and its V1, and `totalSwappedToSell` is unchanged.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `SquidTokenSwap` was found. The
+DeFiHackLabs entry links only an alert tweet and calls the incident a sandwich attack. Web search was
+unavailable in this session, so the search was limited to the DeFiHackLabs entry and the verified
+contract. The patch is item 2(b) of the Remediation above: the permissionless sell is gated to a
+role, and the role is the owner the contract already has. It removes the contract's own
+spot-priced trades from the attacker's control. The trades use `getMinOut()`, a 5% band taken off
+the current reserves, so they have no protection against a caller who has just moved the price. The
+1:1 rate of `swapTokens()` is not what makes money here. Before the attack the V1 pair held
+4.457e25 V1 / 640.9 WBNB and the V2 pair held 217.7 WBNB / 3.926e25 V2, so V1 was about 2.6 times
+the price of V2, not "near-worthless" as stated above. The patched run confirms this: migrating
+and selling without the contract's sells loses about 6,890 WBNB. The rate items (Remediation 1 and 4) are
+therefore left out of the minimal patch.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SquidV1toSquidV2TokenSwap.sol](patch/src/contracts/SquidV1toSquidV2TokenSwap.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.8.22, 200 runs, `paris`; the
+original bytecode is reproduced), immutables carried over, and etched over the live
+`SquidTokenSwap` at the fork block ([patch/runtime/](patch/runtime/0xd309f0fd5c3b90ecfb7024ede7d329d9582492c5.hex)).
+[test/SQUID_patch.sol](test/SQUID_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-SQUID_exp --match-path test/SQUID_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_attackerProfits` (control, original code) | PASS: attacker ends with 147.564036885905795683 WBNB; `SquidTokenSwap` V2 falls from 487,993,566 to 284,141,632 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: TRANSFER_FROM_FAILED`; attacker 0 WBNB; the contract's V1, V2 and `totalSwappedToSell` are unchanged |
+| `test_patched_migrationAndOwnerSellStillWork` (functionality) | PASS: a holder migrates V1 to V2 1:1; a non-owner `sellSwappedTokens` reverts with `OwnableUnauthorizedAccount`; the owner's call sells 74,879 V1 and burns 192,530 V2 |
+
+The owner test writes the owner the contract has on BSC today (`0xff00d2D6…DaD7`) into `Ownable`'s
+slot, because the fork snapshot does not contain that slot.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" jumps to the `sellSwappedTokens()` call
+that now reverts for the attacker, after the migration has already gone through.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that fail to compile under a whole-project `forge test`):

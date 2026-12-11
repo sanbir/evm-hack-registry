@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn from the pair only what the sell credits to it",
+  "summary": "draft",
+  "provenance": {
+    "type": "derived",
+    "note": "draft"
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822",
+      "chainId": 56,
+      "contractName": "GDCToken",
+      "files": [
+        "contracts/gdc/GDCToken.sol"
+      ]
+    }
+  ],
+  "test": "test/GDCToken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "draft"
+  },
+  "fix": {
+    "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822",
+    "file": "contracts/gdc/GDCToken.sol",
+    "line": 876,
+    "title": "Fix: draft",
+    "text": "draft"
+  },
+  "story": [
+    { "contract": "exploit", "line": 118, "title": "draft", "text": "draft" },
+    { "contract": "0xe3342358e7ccbaebdd1139ad0274c53c5b3ef822", "file": "contracts/gdc/GDCToken.sol", "line": 876, "title": "draft", "text": "draft" }
+  ]
+}

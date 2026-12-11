@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Revert createPoolAndAddLiquidity when trading is already disabled",
+  "summary": "`createPoolAndAddLiquidity` now requires `tokenData.tradingEnabled` before it disables trading, so each token can go through pool creation only once. A second call for an already-pooled token reverts with `Already disabled` instead of spending ETH that other tokens' buyers paid into the shared contract balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Serious-security-review.md",
+    "note": "Pashov Audit Group's recommendation for C-01: if tradingEnabled is false, revert. The report lists a fixes-review commit for serious-market/serious-core, but that repository is not public (GitHub 404), so the shipped code could not be checked. The check is placed right before the existing tradingEnabled = false write (replacing the comment block there) so every line below it keeps its number; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol",
+      "patched": "patch/src/test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq.sol"
+    }
+  ],
+  "test": "test/36317-c-01-locking-collected-eth-by-triggering-createpoolandaddliq_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Already disabled",
+    "label": "Reverts with Already disabled: the second pool creation for the attacker's token is rejected and the victim token's 10 ETH is never spent"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 135,
+    "occurrence": 2,
+    "title": "Fix: the second pool creation for the same token reverts",
+    "text": "require(tokenData.tradingEnabled, \"Already disabled\") runs before trading is disabled. The attacker's first call found trading enabled and created the pool; this second call finds it already false and reverts, before weth.deposit can pull the victim token's 10 ETH out of the shared balance. The revert unwinds the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 182,
+      "title": "Same attack: two unrelated tokens are fully funded",
+      "text": "run() starts as before. The attacker's token and the unrelated victim token are each funded with 10 ETH, and both amounts land in the same SeriousMarketProtocol balance (20 ETH)."
+    },
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "The attacker creates its own pool",
+      "text": "createPoolAndAddLiquidity(attackerToken) is called once, as intended."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 135,
+      "title": "First call: the new check passes",
+      "text": "Trading on the attacker's token is still enabled, so the check passes. The call disables trading and pools the attacker's own 10 ETH, leaving the victim's 10 ETH in the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "The attacker calls it a second time",
+      "text": "After donating 1,000,000 of its own token back to the market, the attacker calls createPoolAndAddLiquidity(attackerToken) again, hoping to pool the victim's 10 ETH."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 135,
+      "occurrence": 2,
+      "title": "Fix: the second call reverts",
+      "text": "tradingEnabled is already false for the attacker's token, so the call reverts with Already disabled before any ETH is wrapped. The victim's 10 ETH is never spent on the attacker's pool; the revert unwinds run() as a whole."
+    }
+  ]
+}

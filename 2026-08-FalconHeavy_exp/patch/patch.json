@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop burning FH out of the Pancake pair on sells",
+  "summary": "The sell branch of `FHToken._transfer()` no longer burns 80% of the net amount out of the pair, no longer moves the other 20% from the pair to `TREASURY_WALLET` and no longer calls `pair.sync()`. A sell takes the seller's fee and forwards the rest to the pair, so the pair's FH reserve only changes through its own `swap`/`mint`/`burn` and a sell can no longer be priced against a reserve the token cut first.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/TenArmorAlert/status/2092427353456812207",
+    "note": "The only public analysis is the TenArmor alert (the PoC's reference); the alert page could not be fetched and no post-mortem, fix commit or fixed redeploy of FHToken was found. The fix is ours and removes the step that does the damage: the uncompensated burn and treasury transfer of pair-held FH followed by sync(), which the write-up names as the root cause. This matches the fix used for the other pair-burn tokens in the registry (PLTD, RES, BBOX, UPS). The sell-side deflation toward targetSupply therefore no longer runs; buys, the dynamic sell fee and all storage, constructor and interface stay as they were."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37",
+      "chainId": 56,
+      "contractName": "FHToken",
+      "files": ["contracts/FHToken.sol"]
+    }
+  ],
+  "test": "test/FalconHeavy_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with transferFrom reverted: after 25 buy-sell cycles the exploit holds ~21,718.68 USDT and cannot repay the 25,999.35 USDT flash loan; the pair keeps its 19,999.5 USDT"
+  },
+  "fix": {
+    "contract": "0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37",
+    "file": "contracts/FHToken.sol",
+    "line": 345,
+    "occurrence": 1,
+    "title": "Fix: the sell no longer touches the pair's FH",
+    "text": "After the 5% fee goes to SLIPPAGE_WALLET, the patched sell branch forwards the seller's FH to the pair and does nothing else: no _burn(pair, ...), no pair-to-treasury transfer, no sync(). On the first sell the attacker sends 94,403.72 FH; 4,720.19 FH is the fee and 89,683.53 FH reaches the pair, whose recorded FH reserve stays at 100,627.67 instead of being cut by the net amount first."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "Same attack: flash-borrow ~26k USDT from Moolah",
+      "text": "The exploit opens the same zero-fee Moolah flash loan for 25,999.35 USDT as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Buy FH into the whitelisted router, then sweep",
+      "text": "The first cycle pushes 19,799.505 USDT into the pair and takes 99,372.33 FH out through the Pancake V3 router, exactly as before. The patch does not change buys."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "Sell FH into the pair",
+      "text": "transfer(pair, 94,403.72 FH) still enters the isSell branch of FHToken._transfer()."
+    },
+    {
+      "contract": "0xdcf0dfe0053677a67610c6d08ea1f5c78df8ca37",
+      "file": "contracts/FHToken.sol",
+      "line": 345,
+      "occurrence": 1,
+      "title": "Fix: only the seller's FH moves",
+      "text": "The seller pays its 4,720.19 FH fee and the other 89,683.53 FH goes to the pair. Nothing is burned from the pair, nothing moves from the pair to the treasury and sync() is not called, so the pair's FH reserve is not cut ahead of the sell."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The swap pays a fair price",
+      "text": "pair.swap now prices the 89,683.53 FH against the full 100,627.67 FH reserve: 18,730.33 USDT out, against 35,460.85 USDT on the vulnerable token. The cycle lost ~1,069 USDT to fees and price impact instead of gaining."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "occurrence": 1,
+      "title": "25 cycles later the loan is underwater",
+      "text": "Every cycle pays the 5% buy and sell fees plus the pool fee. The exploit ends the loop with ~21,718.68 USDT and approves Moolah for the full 25,999.35."
+    },
+    {
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "line": 528,
+      "occurrence": 205,
+      "title": "Repayment fails, everything unwinds",
+      "text": "Moolah's transferFrom of 25,999.35 USDT fails with \"BEP20: transfer amount exceeds balance\" and Moolah reverts with \"transferFrom reverted\". The whole transaction rolls back; the pair keeps its 19,999.5 USDT."
+    }
+  ]
+}

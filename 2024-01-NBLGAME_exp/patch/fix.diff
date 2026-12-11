@@ -1,0 +1,20 @@
+--- a/NblNftStake.sol
++++ b/NblNftStake.sol
+@@ -1900,7 +1900,7 @@
+         userLastHarvestTime[msg.sender] = block.number;
+     }
+ 
+-    function withdrawNft(uint256 _index) public {
++    function withdrawNft(uint256 _index) public nonReentrant {
+         StakeInfo[] storage stakes = userStakeInfo[msg.sender];
+         require(_index < stakes.length, "invalid stake index");
+ 
+@@ -1967,7 +1967,7 @@
+         emit DepositNbl(msg.sender, _index, _amount, newPower);
+     }
+ 
+-    function emergencyWithdraw() public {
++    function emergencyWithdraw() public nonReentrant {
+         StakeInfo[] storage stakes = userStakeInfo[msg.sender];
+ 
+         for (uint i = 0; i < stakes.length; ++i) {

@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the mining reward only on the balance held for the whole period",
+  "summary": "`doReward()` now pays 1.5% per day on `mineBalance`, the lowest balance the address held since its reward clock started, instead of on its current `_balances`. Outgoing transfers lower `mineBalance`; tokens received after the clock started do not raise it until the next claim. A stack parked in a helper just before it claims earns nothing, so cycling one balance through 100 helpers mints nothing.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/1797821034319765604",
+    "note": "The only public analysis is SlowMist's alert (classed as a business-logic flaw by DeFiHackLabs); no NCD post-mortem, fix commit or patched redeploy was found. The fix is remediation item 1 of the write-up (reward the principal actually held for the period, not the balance at claim time), implemented with one appended mapping. Storage layout of the existing variables, the constructor and the external interface are unchanged; `mineBalance` is private."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9601313572ecd84b6b42dbc3e47bc54f8177558e",
+      "chainId": 56,
+      "contractName": "NCD",
+      "files": ["NCD.sol"]
+    }
+  ],
+  "test": "test/NCD_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts on the 10,030 USDT repayment: no NCD is minted, selling the bought NCD back returns less USDT than was spent, the pool keeps its USDT"
+  },
+  "fix": {
+    "contract": "0x9601313572ecd84b6b42dbc3e47bc54f8177558e",
+    "file": "NCD.sol",
+    "line": 542,
+    "title": "Fix: the reward is computed on the balance held for the whole period",
+    "text": "The helper's reward clock is a day old, so doReward() still runs, but it now multiplies mineBalance, the balance the helper held since that clock started, not the stack the attacker handed it a moment ago. The helper held nothing for that day, so the reward is 0. The same holds for every pass: the stack never grows."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Same attack: seed buy",
+      "text": "run() buys a small NCD position with 10 USDT, exactly as in the vulnerable run. The patched token handles the swap as before."
+    },
+    {
+      "contract": "0x9601313572ecd84b6b42dbc3e47bc54f8177558e",
+      "file": "NCD.sol",
+      "line": 572,
+      "title": "Eligibility is still free",
+      "text": "The buy still starts the buyer's reward clock. The fix does not restrict who may mine; it changes what a miner is paid on."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "100 helper 'miners' are deployed",
+      "text": "Each LetTheContractHaveRewards helper registers as before. Its reward clock is a day old, but it held no NCD during that day, so its held balance (mineBalance) is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The 10,000 USDT buy loads the stack",
+      "text": "The exploit buys ~2.28M NCD. Tokens received after an address's clock started do not count toward its held balance until its next claim."
+    },
+    {
+      "contract": "0x9601313572ecd84b6b42dbc3e47bc54f8177558e",
+      "file": "NCD.sol",
+      "line": 542,
+      "title": "Fix: the helper's reward is 1.5% of what it held, 0",
+      "text": "The stack is handed to the first helper, which sends it back. doReward() runs (a day has passed) but pays 1.5% of mineBalance, the 0 NCD the helper held through the day, instead of the 2.28M NCD it holds right now. All 100 passes mint nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "The dump sells only what was bought",
+      "text": "The dumpers sell the same ~2.28M NCD the exploit paid for, minus buy and sell taxes. That returns less USDT than the 10,010 USDT spent."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "The 10,030 USDT repayment reverts",
+      "text": "The exploit cannot repay its working capital: USDT's transfer reverts with \"BEP20: transfer amount exceeds balance\" and the whole attack unwinds. The pool keeps its USDT."
+    }
+  ]
+}

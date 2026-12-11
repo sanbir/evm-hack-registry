@@ -88,6 +88,60 @@ The attacker receives 1,000 RAAC that tracked Alice's ve. Pool A, the pool she t
 
 Require `msg.sender == user`, or require that `msg.sender` is a pool Alice already selected in `delegateBoost`, before writing `userBoost` or `delegatedPool`.
 
+## Fix
+
+**Allow updateUserBoost only from the user whose boost it writes.** `updateUserBoost(user, pool)`
+now starts with `require(msg.sender == user, "auth")`. Nothing else in `BoostController` changes:
+same storage layout, same external interface, and `delegateBoost` and `payRewards` are untouched.
+
+```diff
+     function updateUserBoost(address user, address pool) public {
++        require(msg.sender == user, "auth"); // FIX: only the user can set her own boost and delegated pool
+         require(supportedPools[pool], "pool");
+         uint256 newBoost = _calculateBoost(user, pool);
+         uint256 oldBoost = userBoost[pool][user];
+@@
+         } else {
+             poolBoost[pool].totalBoost -= (oldBoost - newBoost);
+         }
+-        // @> VULN: updateUserBoost has no caller check, so this write redirects any user's boost to any pool
+         userBoost[pool][user] = newBoost;
+         if (newBoost > 0) {
+             delegatedPool[user] = pool;
+```
+
+**Why it stops the exploit.** The attack's key step is the `Exploit` contract calling
+`updateUserBoost(Alice, attackerPool)`. The caller is not Alice, so the new check reverts with
+`auth` before `userBoost`, the pool total or `delegatedPool` is written. The revert unwinds the
+whole `run()`, including the reward funding: Alice's `delegatedPool` stays empty, the attacker
+pool's `totalBoost` stays 0 and it is paid 0 RAAC. Alice can then delegate to pool A herself, and
+pool A is paid the full 1,000 RAAC of the next epoch.
+
+**Provenance.** The finding recommends `require(msg.sender == user || hasRole(AUTHORIZED_ROLE, msg.sender))`,
+or restricting the call to pools the user delegated to. The PoC's `BoostController` has no roles,
+so the patch adopts the `msg.sender == user` part, the same check as the PoC's own
+`BoostControllerFixed` control. No RAAC fix commit was found: RAAC's later public codebase (the
+Guardian bounty snapshot) no longer contains `BoostController` source.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol](patch/src/test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea.sol);
+[test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea_patch.sol](test/57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 57206-lack-of-access-control-in-boostcontrollerupdateuserboost-lea_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_overwrites_alice_boost_and_takes_rewards` (control, original code) | PASS: attacker pool paid 1,000 RAAC, Alice's `delegateBoost` fails, pool A paid 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `auth`; Alice not redirected, attacker paid 0; Alice then delegates and pool A is paid 1,000 RAAC |
+| `test_patched_userCanRefreshOwnBoost` (functionality) | PASS: the user refreshes her own boost, 1,000 then 1,500 ve, and the pool total follows |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed controller. "Go to the fix" stops on the caller check that reverts.
+
 ## How to reproduce
 
 ```bash

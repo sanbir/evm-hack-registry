@@ -1,0 +1,29 @@
+--- a/test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol
++++ b/test/38111-insolvency-in-revenuehandlersol-because-unclaimed-revenue-is.sol
+@@ -47,7 +47,7 @@
+     bool private epochReady = true; // true == a new epoch is ready to be checkpointed
+ 
+     mapping(uint256 => mapping(address => uint256)) public epochRevenues;
+-
++    mapping(address => uint256) public accountedRevenue; // FIX: revenue recorded in epochRevenues, not yet paid out
+     constructor(address _token) {
+         token = _token;
+     }
+@@ -69,12 +69,12 @@
+             uint256 thisBalance = MockToken(token).balanceOf(address(this));
+ 
+             // poolAdapter == address(0): the revenue token is not an alchemic-token
+-            uint256 amountReceived = thisBalance;
+-
+-            // @> VULN: `thisBalance` includes previously-checkpointed, still-unclaimed
+-            //          revenue — re-adding it here double(triple, ...)-counts it.
++            uint256 amountReceived = thisBalance - accountedRevenue[token]; // FIX: only what is not recorded yet
++            accountedRevenue[token] += amountReceived;
++            // FIX: unclaimed revenue from earlier epochs is already in accountedRevenue,
++            //      so only revenue that arrived since the last checkpoint is added here.
+             epochRevenues[currentEpoch][token] += amountReceived;
+-            // FIX: amountReceived = thisBalance - lastCheckpointedBalance[token]; lastCheckpointedBalance[token] = thisBalance;
++            // (A claim() that pays X out must also do accountedRevenue[token] -= X.)
+         }
+     }
+ 

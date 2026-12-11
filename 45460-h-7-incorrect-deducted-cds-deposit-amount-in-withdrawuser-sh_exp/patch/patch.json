@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct and pay the deposit that is left, not deposit minus the leftover liquidation",
+  "summary": "`withdrawUser` now subtracts `depositedAmount - (initialLiquidationAmount - liquidationAmount)` from `totalCdsDepositedAmount` and pays that same amount. `liquidationAmount` is the unused remainder, so the consumed part is `initial - remainder`; the owner gets the 700 left instead of 900, and the other depositor's 1000 stays backed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/563",
+    "note": "The finding's mitigation is totalCdsDepositedAmount -= depositedAmount - (initialLiquidationAmount - liquidationAmount). The sponsor confirmed it (Will Fix) and Sherlock records the fix in Autonomint/Blockchain PR #15, but that repository is private, so the shipped code could not be checked. The patch applies the recommended expression in place to the deduction and, as the reduced model pays the same figure, to the transfer. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol",
+      "patched": "patch/src/test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol"
+    }
+  ],
+  "test": "test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdraw pays 900",
+    "label": "Reverts with withdraw pays 900: the owner is paid the 700 left, so the run's check fails and the pool keeps all 1700 CDS"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 55,
+    "title": "Fix: the global total falls by the deposit that is left",
+    "text": "The deduction is now deposit - (initialLiquidationAmount - liquidationAmount) = 1000 - (400 - 100) = 700. totalCdsDepositedAmount goes from 1700 to 1000, which is exactly the other depositor's 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Same run: the pool's recorded total is 1700",
+      "text": "run() starts as before. This owner has 700 left after a 300 liquidation; the other depositor has 1000; the pool holds 1700."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The owner withdraws",
+      "text": "The position opted into liquidation: initial liquidation 400, 100 still unused, so 300 was consumed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "occurrence": 1,
+      "title": "The left deposit is computed: 700",
+      "text": "The consumed liquidation is initial - remainder = 400 - 100 = 300, so the deposit left is 1000 - 300 = 700. The vulnerable code computed 1000 - 100 = 900 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "title": "Fix: the global total falls by 700",
+      "text": "totalCdsDepositedAmount goes from 1700 to 1000 instead of 800: exactly the other depositor's 1000 is still recorded."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "occurrence": 2,
+      "title": "The payout is the same 700",
+      "text": "The transfer uses the corrected amount: the owner receives 700 CDS and the pool keeps 1000 for the other depositor."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The 900 payout never happens",
+      "text": "The run requires a 900 payout. It got 700, so require(paid == 900 ether) reverts with withdraw pays 900 and the whole withdrawal is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+--- a/test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol
++++ b/test/37984-incorrect-logic-for-checking-isfillpricevalid-codehawks-zaro.sol
+@@ -77,11 +77,11 @@
+ 
+             bool isBuyOrder = offchainOrder.sizeDelta > 0;
+ 
+-            // @> VULN: comparison operators are swapped for both branches
+-            bool isFillPriceValid = (isBuyOrder && offchainOrder.targetPrice <= fillPriceX18)
+-                || (!isBuyOrder && offchainOrder.targetPrice >= fillPriceX18);
+-            // FIX: (isBuyOrder && offchainOrder.targetPrice >= fillPriceX18)
+-            //      || (!isBuyOrder && offchainOrder.targetPrice <= fillPriceX18);
++            // FIX: a buy fills at or below its target, a sell at or above it
++            bool isFillPriceValid = (isBuyOrder && offchainOrder.targetPrice >= fillPriceX18)
++                || (!isBuyOrder && offchainOrder.targetPrice <= fillPriceX18);
++            // was: (isBuyOrder && offchainOrder.targetPrice <= fillPriceX18)
++            //      || (!isBuyOrder && offchainOrder.targetPrice >= fillPriceX18);
+ 
+             // we don't revert here because we want to continue filling other orders.
+             if (!isFillPriceValid) {

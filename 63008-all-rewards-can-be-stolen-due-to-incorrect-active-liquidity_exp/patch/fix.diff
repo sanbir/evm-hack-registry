@@ -1,0 +1,20 @@
+--- a/test/63008-all-rewards-can-be-stolen-due-to-incorrect-active-liquidity.sol
++++ b/test/63008-all-rewards-can-be-stolen-due-to-incorrect-active-liquidity.sol
+@@ -133,7 +133,7 @@
+ 
+         // When sitting exactly on an upper boundary, Uniswap active L is 0 for ranges ending here.
+         // The BUG: we fail to apply liquidityNet[tick] when stepping down from the boundary.
+-        int24 next = _advanceToNextDown(tick);
++        int24 next = _advanceToNextDown(tick + 1); // FIX (c01b6c7): seed with tick + 1 so the iterator is inclusive of the start tick
+ 
+         // CORRECT behavior would do: liquidity = liquidity.sub(liquidityNet[tick]) first when
+         // crossing/starting at `tick` if it's initialized. Vulnerable path SKIPS that.
+@@ -141,7 +141,7 @@
+         // even though after crossing t1 it should be active for the growth calculation window.
+ 
+         // Cross next tick(s) with wrong starting liquidity
+-        if (initialized[next] && next < tick) {
++        if (initialized[next] && next <= tick) { // FIX: the start tick itself is now yielded and crossed
+             // Apply net at next (direction down: subtract net)
+             int128 net = liquidityNet[next];
+             // down-crossing: liquidity -= net  (Uniswap: when going left, subtract net)

@@ -1,0 +1,17 @@
+--- a/test/45307-h-02-incorrect-reserve-assignment-leads-to-reserve-mismatch.sol
++++ b/test/45307-h-02-incorrect-reserve-assignment-leads-to-reserve-mismatch.sol
+@@ -58,11 +58,11 @@
+ 
+     function _handleMigrationFailed(uint256 ethAmount, uint112 tokenAmount) internal {
+         curveStatus = curveStatus | 1;
+-        reserve0 = tokenAmount;
+-        // @> VULN: token amount written into the ETH reserve
++        reserve0 = uint112(ethAmount);
++        // FIX: the ETH amount goes into the ETH reserve
+         emit WroteReserve0(reserve0);
+         // FIX: reserve0 = uint112(ethAmount); reserve1 = tokenAmount;
+-        reserve1 = uint112(ethAmount);
++        reserve1 = tokenAmount;
+         emit WroteReserve1(reserve1);
+     }
+ 

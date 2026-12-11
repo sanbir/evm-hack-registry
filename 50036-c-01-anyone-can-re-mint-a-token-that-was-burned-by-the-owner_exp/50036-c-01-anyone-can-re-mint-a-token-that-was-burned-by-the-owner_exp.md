@@ -113,6 +113,57 @@ Burn is not final; arbitrary callers can resurrect burned shadow NFTs.
 
 ---
 
+## Fix
+
+**Re-lock the token id when its owner burns an unlocked token.** The unlocked branch of `burn()`
+gains one call, `_setExtraData(tokenId, LOCKED)`, after `_burn(msg.sender, tokenId)`. It takes the
+line that held the PoC's `// FIX:` comment, so no other line moves. Nothing else changes: the
+storage layout, the interface, the locked branch and `_beforeTokenTransfer` are as before.
+
+```diff
+             require(msg.sender == ownerOf[tokenId], "not owner");
+             // @> VULN: burn leaves the token unlocked — anyone can mint(tokenId) again
+             _burn(msg.sender, tokenId);
+-            // FIX: _setExtraData(tokenId, LOCKED);
++            _setExtraData(tokenId, LOCKED); // FIX: re-lock the burned id so only the beacon can mint it again
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the burned id 8903 keeping its unlocked flag,
+so that `_beforeTokenTransfer` lets a non-beacon `mint` through. With the fix the burn puts 8903
+back in the locked state every non-existent id has, and `tokenIsLocked(8903)` is `true` right after
+the burn. The run's own check that the id stayed unlocked reverts with `should stay unlocked` and
+the whole run is rolled back: the owner still holds 8903 and the attacker holds nothing. Replaying
+the steps without that check, the owner's burn succeeds and the attacker's `mint(8903)` reverts
+with `CallerNotBeacon`, so the burned token stays burned.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: call `_setExtraData(tokenId, LOCKED)`
+in `burn`'s `else` branch. The report names a fixes-review commit in the NFTMirror repository but
+gives no per-finding fix status, and that repository is not public, so the code Yuga Labs shipped
+could not be checked. The patch applies the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol](patch/src/test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.sol);
+[test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner_patch.sol](test/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_burnAndRemint` (control, original code) | PASS: after the owner's burn the attacker re-mints 8903 and owns it; `tokenIsLocked(8903)` is `false` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `should stay unlocked`; the owner keeps 8903; step by step, `tokenIsLocked(8903)` is `true` after the burn and the attacker's re-mint reverts with `CallerNotBeacon` |
+| `test_patched_ownerBurnAndBeaconRemintStillWork` (functionality) | PASS: beacon mint and unlock, owner burn of an unlocked token, beacon re-mint of the burned id; non-beacon mint of a fresh id and owner burn of a locked token still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `NFTShadow`. "Go to the fix" stops on the `_setExtraData(tokenId, LOCKED)`
+call in `burn()`.
+
+---
+
 ## Sources
 
 - [AuditVault finding #50036](https://github.com/Auditware/AuditVault/blob/main/findings/50036-c-01-anyone-can-re-mint-a-token-that-was-burned-by-the-owner.md)

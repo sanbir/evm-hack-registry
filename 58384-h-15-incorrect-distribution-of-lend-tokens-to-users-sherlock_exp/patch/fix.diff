@@ -1,0 +1,19 @@
+--- a/test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol
++++ b/test/58384-h-15-incorrect-distribution-of-lend-tokens-to-users-sherlock.sol
+@@ -72,14 +72,14 @@
+         Borrow[] memory rows = collaterals[sender][lToken];
+         uint256 index = 0;
+         bool found = rows.length > 0;
++        paid = distributeBorrowerLend(lToken, sender); // FIX: pay LEND on the principal open during the window, before the new borrow is stored
+         if (found) {
+             uint256 newPrincipleWithAmount = (rows[index].principle * INDEX) / rows[index].borrowIndex;
+             rows[index].principle = newPrincipleWithAmount + amount;
+             rows[index].borrowIndex = INDEX;
+             collaterals[sender][lToken][index] = rows[index];
+         }
+-        // @> VULN: distributeBorrowerLend runs after the new principal is stored, so the reward includes principal that was not borrowed during this window
+-        paid = distributeBorrowerLend(lToken, sender);
++        // FIX: distributeBorrowerLend moved above the principal update (Sherlock issue 773 mitigation)
+     }
+ }
+ 

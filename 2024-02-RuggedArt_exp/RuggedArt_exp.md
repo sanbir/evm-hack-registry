@@ -397,6 +397,82 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Put both targetedPurchase() overloads under the contract's reentrancy lock.** Both
+`targetedPurchase()` overloads get the `nonReentrant` modifier that `stake()`, `stakeNFTs()`,
+`unstake()` and `claimReward()` already carry, from the contract's own OpenZeppelin v5
+`ReentrancyGuardUpgradeable`. That guard keeps its lock in ERC-7201 namespaced storage, so the
+storage layout, the immutables and the external interface are unchanged; the two modifiers are
+the only change.
+
+```diff
+-    function targetedPurchase(uint256[] memory _tokenIds) public {
++    function targetedPurchase(uint256[] memory _tokenIds) public nonReentrant {
+         ruggedToken.transferFrom(
+             msg.sender,
+             address(this),
+```
+
+```diff
+     function targetedPurchase(
+         uint256[] memory _tokenIds,
+         UniversalRouterExecute calldata swapParam
+-    ) public payable {
++    ) public payable nonReentrant {
+         uint256 beforeSwapBalance = ruggedToken.balanceOf(address(this));
+         _executeSwap(swapParam);
+         uint256 afterSwapBalance = ruggedToken.balanceOf(address(this));
+```
+
+**Why it stops the exploit.** The balance-delta check is only fooled when RUGGED that the
+caller gets back (a stake deposit) or that is counted twice (a nested purchase's fee) arrives
+during the Universal Router call. With the lock held for the whole ETH purchase, the
+attacker's `fallback()` still runs, but its `stake(22 RUGGED)` hits the lock and reverts with
+`ReentrancyGuardReentrantCall`. The router's ETH sweep turns that into `ETH_TRANSFER_FAILED` and
+the whole attack transaction reverts: the attacker ends with 0 WETH instead of 1.0238 WETH, the
+pool keeps its WETH and RUGGED, the market keeps its 511.85 RUGGED and none of the 20 NFTs move.
+RUGGED that arrives during the swap without a market call (a plain transfer) cannot be taken
+back, so it is a real payment. The RUGGED-paid overload is locked as well: re-entered from the
+swap, each nested NFT pays 1.1 RUGGED and takes 1 out, so the outer check counts the 0.1 RUGGED
+margin as payment while `marketFees` books the same 0.1 again for stakers. On the original code,
+1 outer + 11 nested NFTs leave for 12.1 RUGGED and 1 wei, and the market books 1.2 RUGGED of
+fees while its balance rises by only 0.1 RUGGED.
+
+**Provenance.** Derived. No post-mortem or fix commit for RuggedArt was found (web search; the
+DeFiHackLabs entry only cites the attack transaction). The proxy was upgraded to
+`0xc6938b8beb3cf06c15d4a53b497341f214c87c4d` 424 blocks after the attack and later to
+`0x85495e3b410b4bd395ef25b2d7a76e7e3ea9304c`, but neither implementation is verified on
+Etherscan, so their change cannot be used. The Key info table above names
+`0x85495e3b…` as the vulnerable implementation. The PoC actually attacks
+`0xfe380fe1db07e531e3519b9ae3ea9f7888ce20c6`, the implementation at the fork block, and the
+patch is applied to it. The patch is item 2 of the Remediation section above. Items 1, 3 and 4
+(stop validating payment with a balance delta, restrict the router commands) would change the
+interface or the purchase flow, which a minimal patch avoids.
+
+**Verified with Foundry.** Patched source: [patch/src/src/Market.sol](patch/src/src/Market.sol);
+tests: [test/RuggedArt_patch.sol](test/RuggedArt_patch.sol). The patched runtime is etched over
+the implementation behind the proxy.
+
+```bash
+_shared/run_poc.sh 2024-02-RuggedArt_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 1.0238 WETH taken from the pool |
+| `test_vulnerable_nestedRuggedPurchaseInflatesFees` (control, original code) | PASS: 12 NFTs for 12.1 RUGGED; `marketFees` +1.2 RUGGED, market balance +0.1 RUGGED |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ETH_TRANSFER_FAILED`; attacker 0 WETH, pool and market balances unchanged, NFT #9721 stays with the market |
+| `test_patched_reentrantStakeIsTheStepThatFails` | PASS: the re-entrant `stake(22 RUGGED)` is called and adds nothing to `totalStaked` |
+| `test_patched_nestedRuggedPurchaseBlocked` | PASS: the nested RUGGED-paid purchase reverts; no fees booked |
+| `test_patched_honestEthPurchaseAndStakingStillWork` (functionality) | PASS: 0.5 ETH swapped through the Universal Router buys 2 NFTs (market nets 6.13 RUGGED after the 2 NFTs), fees +0.2 RUGGED; stake and unstake of 2 RUGGED still work |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to `stake()`'s `nonReentrant` check,
+where the re-entrant deposit now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

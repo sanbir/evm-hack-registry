@@ -1,0 +1,15 @@
+--- a/ERC314.sol
++++ b/ERC314.sol
+@@ -356,10 +356,10 @@
+     }
+ 
+     function hourBurn() public {
+-        if (hourBurnTime + 3600 < block.timestamp) {
++        if (block.timestamp < hourBurnTime + 3600) { // FIX: at most one burn per real hour
+             return;
+         }
+-        hourBurnTime = hourBurnTime + 3600;
++        hourBurnTime = block.timestamp; // FIX: latch to now, no catch-up bursts
+         uint256 burnHour = _balances[address(this)] * 2500 / 1000000;
+         _balances[address(this)] = _balances[address(this)] - burnHour;
+         emit Transfer(address(this), address(0), burnHour);

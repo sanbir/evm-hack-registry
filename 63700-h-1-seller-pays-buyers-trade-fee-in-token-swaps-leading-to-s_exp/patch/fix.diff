@@ -1,0 +1,13 @@
+--- a/test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol
++++ b/test/63700-h-1-seller-pays-buyers-trade-fee-in-token-swaps-leading-to-s.sol
+@@ -56,8 +56,8 @@
+         paymentAmount = (fillAmount * price) / FEE_DENOMINATOR;
+         uint256 buyerFeeRate = tradeFeeRate;
+         tradeFee = (paymentAmount * buyerFeeRate) / FEE_DENOMINATOR;
+-        // @> VULN: the buyer's trade fee is deducted from the seller's proceeds instead of charged on top
+-        uint256 net = paymentAmount - tradeFee;
++        // FIX: the seller is paid the full price; the buyer's fee is a separate debit to the treasury
++        uint256 net = paymentAmount;
+         netPayment = net;
+         fairSeller = paymentAmount;
+         fairBuyerCost = paymentAmount + tradeFee;

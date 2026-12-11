@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the adjusted liquidity as asset.liq in adjustMaker",
+  "summary": "`adjustMaker` now sets `asset.liq = targetLiq` after changing the live position, as Ammplify shipped in PR #31. `collectFees` still re-targets `asset.liq`, but that is now the latest adjusted amount, so collecting fees no longer resizes the position.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/3e27c9e9c0c5b944e694c4cc97e3ce16774cf985",
+    "note": "Sherlock issue 421's mitigation: change asset.liq to the target liquidity in adjustMaker. Ammplify did exactly that in commit 3e27c9e (\"Make clearer adjustment distinction and settle to recipient\"), merged as PR #31 (branch 420/421/492-adjustBalances, merge commit bc641f8) in itos-finance/AmmplifyPublic: `asset.liq = targetLiq;` after the settlement. collectFees was left unchanged. The patch adopts only that line; the rest of the commit (the add/reduce branch condition and settling to the recipient) addresses other issues and has no counterpart in this reduction."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63173-h-7-makercollectfees-re-targets-liquidity-to-original-amount.sol",
+      "patched": "patch/src/test/63173-h-7-makercollectfees-re-targets-liquidity-to-original-amount.sol"
+    }
+  ],
+  "test": "test/63173-h-7-makercollectfees-re-targets-liquidity-to-original-amount_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stored still original",
+    "label": "Reverts with stored still original: asset.liq follows the adjust to 100e18, so collectFees has no 300e18 to snap the position back to"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 40,
+    "title": "Fix: adjustMaker updates asset.liq",
+    "text": "After moving the live position to targetLiq, adjustMaker also writes a.liq = targetLiq. asset.liq is now 100e18, the size the user chose, instead of the 300e18 the position was created with. collectFees re-targets this value, so a later fee collection keeps the position at 100e18."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same run: newMaker with 300e18",
+      "text": "run() starts as before. The position is created with 300e18; asset.liq and the live liquidity are both 300e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "adjustMaker to 100e18",
+      "text": "The owner reduces the position to 100e18, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 39,
+      "title": "Live liquidity moves to 100e18 (unchanged)",
+      "text": "a.liveLiq = targetLiq runs as before: the live position is now 100e18."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 40,
+      "title": "Fix: asset.liq follows to 100e18",
+      "text": "The new line writes a.liq = targetLiq. The amount collectFees re-targets is now 100e18, not the creation amount of 300e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The stale 300e18 is gone",
+      "text": "The run requires storedLiqOf to still be the original 300e18, the precondition for collectFees to snap the position back. It reads 100e18, so the require reverts with stored still original and the whole run is rolled back before collectFees; replayed by hand on the patched code, collectFees leaves the position at 100e18."
+    }
+  ]
+}

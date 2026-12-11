@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Debit the holder in from, not the zero address, on a burn",
+  "summary": "The burn arm of `update` now sets `debitAccount = from` instead of `to`. On a burn `to` is `address(0)`, so the debit and the prune now hit the holder whose tokens are being destroyed, and the 100 AUTH burn succeeds instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/evmauth/evmauth-core/blob/54a99e37f154844c6c4140f3ad1ed4ad14d7b474/src/base/TokenEphemeral.sol",
+    "note": "Trail of Bits (finding 1, short term) recommends correcting the account assignment in the burn branch of _update. The fix-review target of the report, evmauth-core commit 54a99e3, rewrote the contract; its burn branch (TokenEphemeral._updateBalanceRecords) calls _deductFromBalanceRecords(from, ...) and pruneBalanceRecords(from, ...). The patch applies that change, from instead of to, to this PoC's one-line account assignment. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol",
+      "patched": "patch/src/test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb.sol"
+    }
+  ],
+  "test": "test/62865-incorrect-account-assignment-in-token-burning-logic-trailofb_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "burn reverted",
+    "label": "Reverts with burn reverted: the burn succeeds, the holder drops from 100 AUTH to 0 and burned is 100 AUTH, so the PoC's check that the burn failed reverts"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 39,
+    "title": "Fix: the debit account is from",
+    "text": "debitAccount is set to from, the holder. On this burn that is the holder contract with 100 AUTH, not the zero address."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Same run: mint 100 AUTH to the holder",
+      "text": "run() starts as before. The holder is credited 100 AUTH, the balance a burn should remove."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The service burns to address zero",
+      "text": "update is called with from = the holder and to = address(0), the burn path, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 39,
+      "title": "Fix: the debit account is from",
+      "text": "debitAccount is now from, the holder, instead of to (address(0))."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 24,
+      "title": "The holder has the 100 AUTH",
+      "text": "The require checks balanceOf(holder) >= 100 AUTH. It holds 100, so the check passes instead of reverting."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 25,
+      "title": "The holder is debited",
+      "text": "balanceOf the holder falls from 100 AUTH to 0 and burned becomes 100 AUTH."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The burn stuck, so the PoC's check reverts",
+      "text": "burnSucceeded is true and kept is 0. require(burnSucceeded == false) reverts with burn reverted: the revocation worked and the bug's outcome never appears."
+    }
+  ]
+}

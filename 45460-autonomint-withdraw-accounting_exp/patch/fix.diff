@@ -1,0 +1,11 @@
+--- a/test/45460-autonomint-withdraw-accounting.sol
++++ b/test/45460-autonomint-withdraw-accounting.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 45460: Autonomint withdrawUser deduction. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public totalCdsDepositedAmount = 100; function withdrawUser(uint256 amount) external { totalCdsDepositedAmount -= amount / 10; }
++    uint256 public totalCdsDepositedAmount = 100; function withdrawUser(uint256 amount) external { totalCdsDepositedAmount -= amount; }
+ }
+ 
+ contract Exploit {

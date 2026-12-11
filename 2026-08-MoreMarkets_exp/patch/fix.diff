@@ -1,0 +1,10 @@
+--- a/@ankr.com/contracts/earn/extension/ReferralLiquidTokenStakingPool.sol
++++ b/@ankr.com/contracts/earn/extension/ReferralLiquidTokenStakingPool.sol
+@@ -19,6 +19,7 @@
+         payable
+         override
+         nonReentrant
++        bondStakingUnpaused
+     {
+         _stakeBonds(msg.sender, msg.value);
+         emit ReferralCode(code);

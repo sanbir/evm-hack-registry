@@ -1,0 +1,13 @@
+--- a/test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol
++++ b/test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol
+@@ -59,8 +59,8 @@
+ 
+         uint256 mintToDao = _mintToDao;
+         if (mintToDao > 0) {
+-            // @> VULN: minted to this contract. There is no withdraw, so the DAO manager can never move these tokens.
+-            IDaosToken(token).mint(address(this), mintToDao);
++            // FIX: mint the DAO allocation straight to the DAO manager, who can use it. Nothing is left on this contract.
++            IDaosToken(token).mint(daoManager, mintToDao);
+         }
+     }
+ }

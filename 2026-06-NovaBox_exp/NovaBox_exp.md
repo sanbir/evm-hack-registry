@@ -493,6 +493,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Start a new dividend-list member's checkpoints at the current totals.** When `addToList()` lists
+an address for the first time, it now sets that address's four `last*DivPoints` checkpoints to the
+current `total*DivPoints`. This is remediation item 1 above, and nothing else changes: no storage
+layout change, no interface change, and the `extcodesize` check is left as it is.
+
+```diff
+     if (indexes[sender] == 0) {
+       _totalTokens = _totalTokens.add(contributionsToken[sender]);
+       _totalWei = _totalWei.add(contributionsEth[sender]);
++      // a new member starts at the current dividend totals: no claim on earlier fees
++      last6EthDivPoints[sender] = total6EthDivPoints;
++      last4EthDivPoints[sender] = total4EthDivPoints;
++      last6TokenDivPoints[sender] = total6TokenDivPoints;
++      last4TokenDivPoints[sender] = total4TokenDivPoints;
+ 
+       // add the sender to the list
+       lastIndex++;
+```
+
+**Why it stops the exploit.** The ETH fallback calls `addToList()` after `distributeEth()` has
+already raised `total4EthDivPoints` with the deposit's own 17.1 ETH fee leg, spread over the
+~44.62 ETH of existing members. The helper's checkpoints are now set to those raised totals, so
+the `updateAccount()` inside `withdrawEth()` owes it 0 instead of 145.82 ETH. The helper gets back
+only 89% of its 380.475 ETH credit (338.62275 ETH), the receiver cannot wrap the 427.71375 ETH it
+owes Aave (`WETH.deposit` runs out of funds), and the whole transaction reverts. NovaBox keeps its
+65.11 ETH. The constructor still gets past the `extcodesize` check; that check was never what made
+the payout wrong, since an EOA with the same ETH could join and withdraw the same way.
+
+The checkpoints are only reset on first listing (`indexes[sender] == 0`). An address already on the
+list is settled by `updateAccount()` as before and keeps its share of fees paid while it is a
+member.
+
+**Provenance.** Reports of the incident, citing F12's analysis
+([Crypto Times](https://www.cryptotimes.io/2026/06/10/novabox-loses-nearly-99-86-eth-reward-pool-in-flash-loan-exploit/)),
+put the cause in how NovaBox computed dividends around deposits and withdrawals, plus the
+constructor bypass of its contract check. NovaBox is a 2018 contract and no fix or redeploy was
+published, so the code change is ours.
+
+**Verified with Foundry.** The patched source ([patch/src/NovaBox.sol](patch/src/NovaBox.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.4.25, optimizer 200 runs) and
+etched over the live `NovaBox` at the fork block
+([patch/runtime/](patch/runtime/0xbc4191167d4b0251cab5201a527daa8a7d3846b0.hex)).
+[test/NovaBox_patch.sol](test/NovaBox_patch.sol) runs the PoC's own attack contracts against both
+versions (the root contract is deployed with CREATE2, because the fork state already has code at the
+test contract's first CREATE address):
+
+```bash
+_shared/run_poc.sh 2026-06-NovaBox_exp --match-path test/NovaBox_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsDividendPot` (control, original code) | PASS: attacker profit 56.729044 ETH; NovaBox 65.112961 → 0.090417 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts; NovaBox keeps 65.112961 ETH, attacker balance and investor list unchanged |
+| `test_patched_newMemberOwesNoBacklog` (functionality) | PASS: an EOA that deposits 0.001 NOVA and 427.5 ETH is listed with checkpoints equal to the totals, is owed 0, and withdraws 338.62275 ETH (89% of its credit) |
+| `test_patched_memberStillEarnsLaterDividends` (functionality) | PASS: a member still earns 0.068116 ETH from a later 10 ETH deposit by another user, paid with its withdrawal |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops in `addToList()` where the helper's
+checkpoints are set, just before `withdrawEth()` settles a zero dividend.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against the bundled fork state (`anvil_state.json`); no public archive RPC is

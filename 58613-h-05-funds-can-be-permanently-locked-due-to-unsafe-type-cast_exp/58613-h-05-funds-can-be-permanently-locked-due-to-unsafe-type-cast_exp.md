@@ -84,6 +84,60 @@ sequenceDiagram
 
 User (or protocol) HYPE can be accepted and receipt-minted while never delegated. Withdrawal paths that assume L1 holdings cannot recover the truncated amount. Large stakes under unlimited caps are permanently stuck.
 
+## Fix
+
+**Require the stake to fit in uint64 before casting it for the L1 delegation.** `_distributeStake`
+now checks `amount <= type(uint64).max` before `uint64(amount)` is handed to
+`L1Write.sendTokenDelegate`. This is the bound check Kinetiq put in front of its uint64 L1 casts
+after the audit ([StakingManager, Code4rena 2025-04 snapshot](https://github.com/code-423n4/2025-04-kinetiq/blob/main/src/StakingManager.sol#L736-L741)).
+One added line; no storage layout or interface change.
+
+```diff
+         address delegateTo = currentDelegation;
+         require(delegateTo != address(0), "No delegation set");
+         // Source: StakingManager — l1Write.sendTokenDelegate(delegateTo, uint64(amount), false);
++        require(amount <= type(uint64).max, "Amount exceeds uint64 max"); // FIX: refuse amounts the uint64 L1 delegation cannot carry (Kinetiq post-audit code)
+         l1Write.sendTokenDelegate(delegateTo, uint64(amount), false); // @> VULN: unsafe uint256→uint64 cast; amount > type(uint64).max truncates (e.g. max+1 → 0)
+         // FIX: l1Write.sendTokenDelegate(delegateTo, SafeCast.toUint64(amount), false);
+     }
+```
+
+**Why it stops the exploit.** The attack stakes 18446744073709551616 wei (`type(uint64).max + 1`),
+which `uint64(amount)` silently truncates to 0. With the fix the bound check fails first, with
+`Amount exceeds uint64 max`, and the revert unwinds the whole `stake()`: no kHYPE stays minted,
+`totalStaked` is unchanged, no zero delegation is sent, and the 18.45 HYPE goes back to the
+caller instead of sitting on the manager. Stakes up to `type(uint64).max` are delegated in full
+as before.
+
+**Provenance.** Pashov's recommendation is OpenZeppelin `SafeCast`. The audited repository
+(`kinetiq-research/lst`, fixes commit `48cfade`) is private, so the fix commit itself could not be
+read. Kinetiq's later public `StakingManager` guards every uint64 L1 cast with
+`require(x <= type(uint64).max, "Amount exceeds uint64 max")` (before `sendTokenDelegate` in the
+deposit queue processor, in `_convertTo8Decimals`, on the spot-deposit, withdrawal and emergency
+withdrawal paths). The patch adds that check verbatim before the cast in the PoC's
+`_distributeStake`; it has the same effect as `SafeCast.toUint64` without importing a library.
+The later code also converts amounts to 8 decimals and queues the delegation; that is a separate
+change and is not part of this patch.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol](patch/src/test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol);
+[test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast_patch.sol](test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_uint64CastLocksFunds` (control, original code) | PASS: 18446744073709551616 kHYPE minted, 0 delegated, 18446744073709551616 wei stuck on the manager |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Amount exceeds uint64 max`; manager balance 0, kHYPE supply 0, `totalStaked` 0, no delegation call, caller keeps its HYPE |
+| `test_patched_stakeDelegatesFullAmount` (functionality) | PASS: 1 ether and `type(uint64).max` stakes are each delegated in full to the validator, kHYPE and `totalStaked` match |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the new bound check in
+`_distributeStake`, where the oversized stake is rejected before the cast.
+
 ## Sources
 
 - [AuditVault finding #58613](https://github.com/Auditware/AuditVault/blob/main/findings/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.md)

@@ -1,0 +1,19 @@
+--- a/test/65286-c-01-missing-authorization-in-withdraw-and-redeem-allows-the.sol
++++ b/test/65286-c-01-missing-authorization-in-withdraw-and-redeem-allows-the.sol
+@@ -224,7 +224,7 @@
+         returns (uint256)
+     {
+         if (balanceOf(user) < shares) revert InsufficientBalance();
+-
++        if (msg.sender != user) _spendAllowance(user, msg.sender, shares); // FIX: owner or approved spender only
+         uint256 assets = super.previewRedeem(shares);
+         if (!_canDirectWithdraw(assets)) {
+             revert("Direct redeem not allowed. Use requestWithdrawal() for queued redeem");
+@@ -246,6 +246,7 @@
+         }
+         uint256 shares = super.previewWithdraw(assets);
+         if (balanceOf(owner) < shares) revert InsufficientBalance();
++        if (msg.sender != owner) _spendAllowance(owner, msg.sender, shares); // FIX: owner or approved spender only
+         _withdrawWithFee(shares, owner, receiver);
+         return shares;
+     }

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require start in leverage, as buy already does",
+  "summary": "`leverage` now begins with `require(start, \"Trading must be initialized\")`, the same check `buy` has. Before the owner calls `setStart`, no one can borrow and swap at the 1000/1000 floor, so the first public buyer gets the untouched floor price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/toshimon-io/eggs/commit/6a0852976753ee1c50f57e7337b1bdfcd2535b7d",
+    "note": "Cantina (Kaden) recommended adding require(start) to leverage. Eggs Finance shipped exactly that in commit 6a08529 (\"add start check to leverage\"): one line at the top of leverage. The report's status names 2f02fb77, the later fix-review snapshot of the same repository; at that commit Eggs.sol still has the check on the first line of leverage. The patch adds the same line, with the same message, to the PoC's reduced Eggs.leverage; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol",
+      "patched": "patch/src/test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol"
+    }
+  ],
+  "test": "test/46031-leveraged-positions-can-be-created-before-the-system-start-c_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Trading must be initialized",
+    "label": "Reverts with Trading must be initialized: no floor position is opened, nothing is borrowed, no profit"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 122,
+    "title": "Fix: leverage checks start first",
+    "text": "start is still false, so require(start) reverts with Trading must be initialized before any SONIC is pulled or borrowed. The leverage call is not inside a try/catch, so the whole run is rolled back: no 166.666666666666666667 EGG is bought at the floor."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "buy() is attempted before setStart",
+      "text": "run() starts as before. The pool is 1000 SONIC and 1000 EGG, with 100 SONIC in the loan reserve. Trading is not open."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 115,
+      "title": "buy reverts because start is false (unchanged)",
+      "text": "The run catches this revert and records that buy is blocked, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "leverage(100) is called anyway",
+      "text": "The attacker tries to post 100 SONIC of collateral and borrow 100 more to buy at the floor."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 122,
+      "title": "Fix: leverage now requires start",
+      "text": "The new first line of leverage is the same check buy has. start is false, so it reverts with Trading must be initialized before the collateral is pulled. The revert is not caught: the run is rolled back, no EGG leaves the pool and no SONIC is borrowed."
+    }
+  ]
+}

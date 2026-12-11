@@ -1,0 +1,11 @@
+--- a/test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol
++++ b/test/35754-h-02-vultisig-whitelisting-can-be-bypassed-by-anyone-code4re.sol
+@@ -5,7 +5,7 @@
+     uint256 internal _allowedWhitelistIndex; mapping(address=>uint256) internal _whitelistIndex;
+     error NotWhitelisted();
+     function setAllowedWhitelistIndex(uint256 i) external {_allowedWhitelistIndex=i;}
+-    function checkWhitelist(address pool,address to,uint256 amount) public view { pool;amount; if (_allowedWhitelistIndex == 0 || _whitelistIndex[to] > _allowedWhitelistIndex) { revert NotWhitelisted(); } // @> VULN: index zero (unlisted) passes whenever an allowed maximum is configured
++    function checkWhitelist(address pool,address to,uint256 amount) public view { pool;amount; if (_allowedWhitelistIndex == 0 || _whitelistIndex[to] == 0 || _whitelistIndex[to] > _allowedWhitelistIndex) { revert NotWhitelisted(); } // FIX: index zero means not whitelisted, so it reverts too
+         // FIX: if (_whitelistIndex[to] == 0 || _whitelistIndex[to] > _allowedWhitelistIndex) revert NotWhitelisted();
+     }
+ }

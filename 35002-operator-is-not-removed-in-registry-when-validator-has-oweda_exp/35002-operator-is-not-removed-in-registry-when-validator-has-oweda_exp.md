@@ -93,6 +93,70 @@ The removed operator is still a member of the registry. Collateral that `validat
 
 Call `removeOperatorValidator` for every operator on the validator whether or not `owedAmount` is positive. Pass `recoverAmount` 0 when the returned balance covers the 32 ETH. The count then drops before the next distribution.
 
+## Fix
+
+**Remove every operator of a withdrawn validator, even when nothing is owed.** `withdrawValidator`
+now runs the `removeOperatorValidator` loop outside the `owedAmount > 0` branch. The branch only
+computes `recoverAmount`, which stays 0 when the validator returned the full 32 ETH. The storage
+layout, the external interface and the shortfall arithmetic (owed amount capped at 4 collateral
+units, split by 4) are unchanged.
+
+```diff
+     function withdrawValidator(uint256 validatorId, uint256 finalEffectiveBalance) external {
+         uint256 owedAmount = VALIDATOR_CAPACITY - finalEffectiveBalance;
+-        // @> VULN: removeOperatorValidator is skipped when owedAmount == 0, so the operator stays registered
++        uint256 recoverAmount; // FIX: stays 0 when the full 32 ETH came back
+         if (owedAmount > 0) {
+             uint256 availableCollateral = registry.collateralUnit() * 4;
+             owedAmount = owedAmount > availableCollateral ? availableCollateral : owedAmount;
+-            uint256 recoverAmount = owedAmount / 4;
+-            for (uint256 i; i < operatorLength[validatorId]; i++) {
+-                registry.removeOperatorValidator(operatorIds[validatorId][i], validatorId, recoverAmount);
+-            }
++            recoverAmount = owedAmount / 4;
+         }
++        for (uint256 i; i < operatorLength[validatorId]; i++) { // FIX: remove every operator, owed or not
++            registry.removeOperatorValidator(operatorIds[validatorId][i], validatorId, recoverAmount);
++        }
+         countedAfterExit = registry.validatorCount(REMOVED);
+     }
+```
+
+**Why it stops the exploit.** The attack needs operator 1 to stay counted after validator 7 returns
+32 ETH. With the fix, `withdrawValidator(7, 32 ETH)` still skips the owed branch, but calls
+`removeOperatorValidator(1, 7, 0)`: operator 1's `validatorCount` drops from 1 to 0 and
+`totalValidatorCount` from 2 to 1. `distribute(4 ETH)` then computes the removed operator's share as
+`4 ETH * 0 / 1 = 0`, and the exploit's check that the registry still counts the operator reverts with
+`registry dropped the removed operator`. The run is rolled back, so the removed operator holds 0 ETH.
+Run outside the reverting checks, the same steps pay the remaining operator the full 4 ETH.
+
+**Provenance.** This implements Cyfrin's recommended mitigation (Casimir v2.0 report, finding
+"Operator is not removed in Registry when validator has `owedAmount == 0`"): call
+`registry.removeOperatorValidator()` with `recoverAmount = 0` when `owedAmount == 0`. Casimir replied
+"Fixed in d7b35fc" and Cyfrin marked it verified, but the `casimirlabs/casimir-contracts` repository
+and that commit no longer resolve on GitHub, so the shipped diff could not be read and compared
+([Cyfrin report PDF](https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2024-07-10-cyfrin-casimir-v2.0.pdf)).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol](patch/src/test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol);
+[test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda_patch.sol](test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 35002-operator-is-not-removed-in-registry-when-validator-has-oweda_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_full_withdrawal_still_pays_removed_operator` (control, original code) | PASS: `validatorCount(1)` stays 1, total stays 2, removed operator paid 2 ETH of the 4 ETH reward |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `registry dropped the removed operator`; removed operator holds 0 ETH. The same steps without the checks remove the operator (count 0, total 1) and pay the remaining operator 4 ETH |
+| `test_patched_shortfallStillRecoversAndRemoves` (functionality) | PASS: a 30 ETH return calls `removeOperatorValidator(1, 7, 0.5 ETH)`, a 20 ETH return is capped at `recoverAmount` 1 ETH; both operators are removed, an untouched operator stays counted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the `removeOperatorValidator` call
+that now runs with `recoverAmount` 0.
+
 ## How to reproduce
 
 ```bash

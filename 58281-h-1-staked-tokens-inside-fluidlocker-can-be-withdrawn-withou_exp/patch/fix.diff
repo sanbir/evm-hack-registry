@@ -1,0 +1,13 @@
+--- a/test/58281-h-1-staked-tokens-inside-fluidlocker-can-be-withdrawn-withou.sol
++++ b/test/58281-h-1-staked-tokens-inside-fluidlocker-can-be-withdrawn-withou.sol
+@@ -215,8 +215,8 @@
+         // Get the amount of paired asset tokens in the locker
+         uint256 ethLPAmount = MockWETH(payable(weth)).balanceOf(address(this));
+ 
+-        // FIX: require(supAmount <= getAvailableBalance(), "insufficient available");
+-        // Missing check above lets staked FLUID leave via the mint below.
++        // Ensure that the locker has enough available balance to provide liquidity
++        if (getAvailableBalance() < supAmount) revert INSUFFICIENT_AVAILABLE_BALANCE(); // FIX: staked FLUID cannot be LP'd
+ 
+         // Approve + create position (mock NPM pulls both tokens)
+         MockWETH(payable(weth)).approve(address(NONFUNGIBLE_POSITION_MANAGER), ethLPAmount);

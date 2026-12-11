@@ -412,6 +412,86 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let only the GFA token write the Reward books.** `Reward`'s four state-changing functions
+(`init`, `setReward`, `generateReward`, `releaseCoin`) get an `onlyToken` modifier that requires
+`msg.sender` to be the GFA token that created the `Reward`. The views, the storage layout and the
+external interface are unchanged; the modifier and the token address (a constant) are appended at
+the end of the contract, so no existing line moves.
+
+```diff
+         address mainPair
+-    ) public {
++    ) public onlyToken {
+         _mineDaliyRatio = mineDaliyRatio;
+ ...
+         uint256 price
+-    ) public {
++    ) public onlyToken {
+         if (reward[rewardSender].length == 0) {
+ ...
+-    function generateReward(uint256 coinPrice) public {
++    function generateReward(uint256 coinPrice) public onlyToken {
+ ...
+-    function releaseCoin(address sender) public returns (uint256) {
++    function releaseCoin(address sender) public onlyToken returns (uint256) {
+ ...
++    // The GFA token creates this Reward (`reward = new Reward()`) and is the only
++    // contract that may write its books: init(), setReward() from _toPawn(),
++    // generateReward() from _mineCoin(), releaseCoin() from the claim branch.
++    address private constant TOKEN = 0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD;
++
++    modifier onlyToken() {
++        require(msg.sender == TOKEN, "Reward: caller is not the token");
++        _;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs a `waitRelease` balance it never paid for, and it
+gets one by calling `setReward()` and `generateReward()` on `Reward` directly. With the fix both
+calls come from the exploit contract, not the token, and revert with
+`Reward: caller is not the token`. The exploit's low-level calls swallow the reverts, so the attack
+runs to the end, but nothing was recorded: the magic 10,000-wei transfer makes the token call
+`releaseCoin()` (allowed, the token is the caller) and pay out a `waitRelease` of 0. The
+8,000,000-GFA mine pool stays at 8,000,000 GFA, and selling the GFA bought with the 30 BUSD seed
+returns only 28.12 BUSD (-1.88 BUSD in fees) instead of 14,727.54 BUSD.
+
+**Provenance.** Derived. The only public reference is the
+[ChainAegis alert](https://x.com/ChainAegis/status/1779809931962827055), which DeFiHackLabs links;
+no post-mortem, fix commit or patched redeploy of `Reward` was found. The patch implements
+remediation items 1 and 5 above. One deviation from item 1's sketch: an `immutable` can only be
+set in a constructor (not in `init`), and a patch placed over the deployed runtime cannot add
+immutables at all, so the token's address is a constant. In source form `token = msg.sender` in
+`Reward`'s constructor gives the same check, because the token deploys `Reward` itself.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/Reward.sol](patch/src/contracts/Reward.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live `Reward`
+at the fork block ([patch/runtime/](patch/runtime/0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de.hex)).
+[test/GFA_patch.sol](test/GFA_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-GFA_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMinePool` (control, original code) | PASS: mine pool 8,000,000 → 0 GFA; attacker 30 → 14,727.54 BUSD; pair loses 14,697.54 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: mine pool stays 8,000,000 GFA; attacker ends with 28.12 BUSD; no `waitRelease` or `remain` recorded; pair BUSD 16,931.53 → 16,933.41 |
+| `test_patched_directCallsRevert` (guard) | PASS: direct `setReward`, `generateReward`, `releaseCoin` and `init` all revert with `Reward: caller is not the token` |
+| `test_patched_pawnMineAndClaimStillWork` (functionality) | PASS: a user pawns 6,355.73 GFA through the token, a day later the token's mining run credits 127.11 GFA, and the 10,000-wei claim pays it from the mine pool |
+
+The functionality test restores one token slot the fork snapshot does not hold: `_pawnMineMul`
+(slot 9) was never read by the original attack, so it loads as 0; it has no setter, so on chain it
+is still its initial value 150.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Reward`. "Go to the fix" jumps to the `onlyToken` check rejecting the
+exploit's direct `setReward()` call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

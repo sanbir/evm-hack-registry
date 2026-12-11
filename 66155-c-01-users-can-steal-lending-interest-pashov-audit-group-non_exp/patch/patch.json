@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint both accounts' pending interest and sync their index before moving raw RToken",
+  "summary": "`RToken._update` now calls `_mintUserInterest` for the sender and the recipient: each account's accrued interest is minted into its raw balance and its index is set to the current liquidity index before `super._update` moves raw units. Transferred principal can no longer inherit the recipient's old index, so the attacker's claim is the fair 300 crvUSD, not 400.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/GuardianOrg/RAAC-Core-Contracts-Bounty-Contest/blob/97587ed3688ff62ab67e292719bbd4a33140b264/contracts/core/tokens/RToken.sol",
+    "note": "Pashov's recommendation for C-01 is to accrue the pending interest of both accounts and update their index on transfer. RAAC's later RToken (gundam-foundation/contracts at c864e49, published as the Guardian bounty snapshot) does exactly that: _update reads getNormalizedIncome() and calls _mintUserInterest(from) / _mintUserInterest(to), which mints the accrued interest into the raw balance and sets _userState[user].index to the current index. The patch ports that function to this PoC's model, whose balanceOf adds raw * (index - userIndex) / RAY instead of the real raw * index / userIndex, so the minted interest is raw.rayMul(index - userIndex). The no-op updateUserReward hooks are kept; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66155-c-01-users-can-steal-lending-interest-pashov-audit-group-non.sol",
+      "patched": "patch/src/test/66155-c-01-users-can-steal-lending-interest-pashov-audit-group-non.sol"
+    }
+  ],
+  "test": "test/66155-c-01-users-can-steal-lending-interest-pashov-audit-group-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated",
+    "label": "Reverts with inflated: the recipient's claim is the fair 300 crvUSD, not 400, so nothing is withdrawn and the RToken contract keeps its 400 crvUSD"
+  },
+  "fix": {
+    "contract": "0x0539b334a4f3ac96608f00ad0faf37dd62667990",
+    "line": 171,
+    "occurrence": 2,
+    "title": "Fix: the recipient's pending interest is minted before the move",
+    "text": "_mintUserInterest runs for the recipient before any raw units arrive. Its 100 raw units sat at index 1e27 against a liquidity index of 2e27, so 100 of interest is minted into its raw balance and its index is set to 2e27. The 100 raw units that arrive next are priced from 2e27, so they earn nothing they did not accrue."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "Same attack: the fair claim is 300 crvUSD",
+      "text": "run() starts as before. The old account's raw 100 at index 1e27 is worth 200, the fresh account's raw 100 at 2e27 is worth 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "100 raw RToken moves from the fresh account to the old one",
+      "text": "The same transfer as in the vulnerable run. The reward hooks still run first and do nothing."
+    },
+    {
+      "contract": "0x0539b334a4f3ac96608f00ad0faf37dd62667990",
+      "line": 171,
+      "occurrence": 2,
+      "title": "Fix: the recipient's 100 of interest is minted into raw",
+      "text": "The recipient's index gap is a full ray, so rayMul mints 100 raw and its index becomes 2e27. Its raw balance is 200, worth exactly the 200 it had earned."
+    },
+    {
+      "contract": "0x0539b334a4f3ac96608f00ad0faf37dd62667990",
+      "line": 144,
+      "occurrence": 2,
+      "title": "The raw units move at the current index",
+      "text": "super._update adds the 100 fresh raw units. The recipient holds 300 raw at index 2e27, so balanceOf is 300, not 400."
+    },
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "The claim stays at the fair 300 crvUSD",
+      "text": "inflated reads 300: the 100 transferred units carry no interest they did not accrue."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "withdraw pays only the fair 300",
+      "text": "withdraw pays balanceOf, now 300 crvUSD, and leaves the 100 of reserve the transferred principal never earned."
+    },
+    {
+      "contract": "exploit",
+      "line": 235,
+      "title": "The run reverts: the 400 payout never happens",
+      "text": "run() requires the inflated claim of 400. It got 300, so require(inflated == 400 ether) reverts with inflated and the whole run is rolled back: the RToken contract keeps its 400 crvUSD."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the scaled share instead of the underlying amount",
+  "summary": "`RToken.mint` now passes `amountScaled` (`amountToMint.rayDiv(index_)`) to `_mint`, as Aave's `_mintScaled` does. A 1000 USD deposit at index 1.1e27 is credited 909.09 shares, which `withdraw` turns back into 1000 USD minus 1 wei, not 1100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.md",
+    "note": "The CodeHawks report (2025-02-raac, s4muraii77) recommends minting the scaled balance based on the current index, as Aave v3 ScaledBalanceTokenBase._mintScaled does (_mint(onBehalfOf, amountScaled.toUint128())). No fix commit is linked for this finding. RAAC's later RToken (Guardian bounty snapshot GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) still calls _mint(onBehalfOf, amount) but redesigns the token so balances are held in underlying units and interest is minted separately (_mintUserInterest); that is a redesign of the whole token, not a fix that fits this PoC's scaled-balance model. The patch applies the recommendation: one argument on the _mint line (plus its comment)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol",
+      "patched": "patch/src/test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol"
+    }
+  ],
+  "test": "test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "raw mint",
+    "label": "Reverts with raw mint: the 1000 USD deposit is credited 909.09 scaled shares, so there is no 1100 payout and Alice's 1000 stays in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 110,
+    "title": "Fix: _mint credits the scaled share",
+    "text": "mint passes amountScaled, 1000e18 * 1e27 / 1.1e27 = 909.09e18, to _mint. At index 1.1e27 those shares are worth the 1000 USD deposited, not 1100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Same run: Alice seeds 1000 USD at index 1e27",
+      "text": "run() starts as before. seed credits Alice 1000 shares for 1000 USD at a 1.0 index."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 82,
+      "title": "Alice's 1000 USD is pulled into the reserve",
+      "text": "The pool holds 1000 USD against 1000 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "The liquidity index moves to 1.1e27",
+      "text": "accrueTo(11e26) is the interest update from the report. No cash arrives with it."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "The attacker deposits 1000 USD",
+      "text": "deposit pulls the 1000 and calls mint with index 1.1e27, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 101,
+      "title": "amountScaled is about 909.09",
+      "text": "amountToMint.rayDiv(1.1e27) = 909.09e18 shares. This time the value is used."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 110,
+      "title": "Fix: _mint credits 909.09 shares, not 1000",
+      "text": "The attacker's balance is the scaled share. withdraw would pay 909.09e18 * 1.1 = 1000e18 minus 1 wei, the deposit back with no profit."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "The 1000-share credit never appears",
+      "text": "The run requires the raw 1000 shares the bug credited. It has 909.09e18, so require reverts with raw mint and the whole run is rolled back: nobody is paid and Alice keeps her 1000 USD."
+    }
+  ]
+}

@@ -86,6 +86,56 @@ The buyer pays less than the time they receive. Here that discount is **99997685
 
 Pass `maturity - block.timestamp` into `optionPrices`, not the raw `period` argument.
 
+## Fix
+
+**Price the premium on the time to the rounded maturity, not the input period.** The one line in
+`_calculatePremium` that calls `optionPrices` now passes `_computeMaturityDate(period) - block.timestamp`
+instead of `period`. Nothing else changes: `_computeMaturityDate` still rounds expiry up to the end
+of the day, and the storage layout and interface are as before.
+
+```diff
+     function _calculatePremium(uint256 notional, uint256 period) public view returns (uint256 premium) {
+-        // @> VULN: optionPrices is fed the input period, not maturity - block.timestamp.
+-        premium = bs.optionPrices(period, notional);
++        // FIX: price the time the option actually lives: the rounded-up maturity minus now.
++        premium = bs.optionPrices(_computeMaturityDate(period) - block.timestamp, notional);
+     }
+```
+
+**Why it stops the exploit.** The buyer's gain is the gap between the 7-day quote it is charged
+(**7 ether**) and the fair premium for the rounded maturity that the seller hedges at. With the fix
+the charge is that fair premium: **691198** seconds on this block, **7999976851851851851** wei on
+365 ether notional. Charge and hedge cancel, so the seller is short **0**. The run's check that it
+was charged the 7-day premium reverts with `charged is the 7-day premium`, the whole run is rolled
+back, and buyer and seller each keep their 1000 PREM.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01: use the actual duration until the
+maturity date in the premium calculation. The report lists a fixes-review commit in the
+Hyperhyper repository, but that repository is not public and the report gives no per-finding fix
+note, so the change the protocol shipped could not be checked. The patch applies the
+recommendation where the premium is priced; the input period is still used to compute the
+maturity.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol](patch/src/test/57738-h-01-option-premium-calculation-underprices-options-pashov-a.sol);
+[test/57738-h-01-option-premium-calculation-underprices-options-pashov-a_patch.sol](test/57738-h-01-option-premium-calculation-underprices-options-pashov-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buyer_pays_the_short_period_and_the_seller_is_short` (control, original code) | PASS: charged 7 ether, fair 7999976851851851851 wei, seller short 999976851851851851 wei |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `charged is the 7-day premium`; buyer and seller keep 1000 PREM each; the 7-day quote is 7999976851851851851 wei for 691198 seconds |
+| `test_patched_buyChargesFairPremium` (functionality) | PASS: an honest 7-day buy is charged the fair premium, both balances unchanged; quotes for 1, 7, 30 and 90 days match the PoC's `StrategyFixed` |
+| `test_patched_noRoundingChargesPeriodQuote` (functionality) | PASS: when now + 7 days is already 23:59:59, the quote is exactly 7 ether |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Strategy. "Go to the fix" stops on the `optionPrices` call that now
+prices the time to maturity.
+
 ## Sources
 
 - [AuditVault finding 57738](https://github.com/Auditware/AuditVault/blob/main/findings/57738-h-01-option-premium-calculation-underprices-options-pashov-a.md)

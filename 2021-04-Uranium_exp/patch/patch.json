@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Scale the reserve product in the K check by 10000**2, the same scale as the adjusted balances",
+  "summary": "`swap()` scales each fee-adjusted balance by `10000`, so their product is scaled by `10000**2`; the right-hand side of the `UraniumSwap: K` check now uses `10000**2` instead of `1000**2`. Both sides are compared at the same scale again, so a swap can no longer shrink the pool's constant product to 1/100 of its value.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/uranium-rekt/",
+    "note": "Post-incident analyses (rekt.news; Immunefi https://immunefi.com/blog/bug-fix-reviews/hack-analysis-uranium-finance-april-2021/) trace the bug to the K check keeping Uniswap's 1000**2 after the fee scale was raised to 10000 in two places, and report that Uranium's planned v2.1 contracts differed from v2 only by the fix of this bug. Uranium removed its contracts repository from GitHub, so the v2.1 source could not be read; this patch is that one-constant correction applied to the verified v2 UraniumPair. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9b9bad4c6513e0ff3fb77c739359d59601c7caff",
+      "chainId": 56,
+      "contractName": "UraniumPair",
+      "files": [
+        "/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol"
+      ]
+    }
+  ],
+  "test": "test/Uranium_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UraniumSwap: K",
+    "label": "Reverts with UraniumSwap: K: the first swap is refused, the pair keeps its ~16,380 WBNB and ~8.68M BUSD"
+  },
+  "fix": {
+    "contract": "0x9b9bad4c6513e0ff3fb77c739359d59601c7caff",
+    "file": "/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol",
+    "line": 182,
+    "title": "Fix: the K check compares both sides at the 10000² scale",
+    "text": "The reserve product is now multiplied by 10000**2, the same scale as balance0Adjusted·balance1Adjusted. After 1 WBNB in and ~8,593,840 BUSD out the pool's product is about 1% of what it was, so the left side (~1.42e18 in token units) is far below the right side (~1.42e19) and swap() reverts with UraniumSwap: K. The revert also undoes the optimistic BUSD transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: wrap 1 BNB into 1 WBNB",
+      "text": "run() wraps the 1 BNB seed into 1 WBNB exactly as in the vulnerable run. WBNB is not patched; this step succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Send 1 WBNB into the pair",
+      "text": "takeFunds() transfers the 1 WBNB to the WBNB/BUSD UraniumPair and asks for 99% of the pair's BUSD balance, as before."
+    },
+    {
+      "contract": "0x9b9bad4c6513e0ff3fb77c739359d59601c7caff",
+      "file": "/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol",
+      "line": 171,
+      "title": "swap() still sends the BUSD out first",
+      "text": "Like Uniswap V2, swap() transfers the requested ~8,593,840 BUSD to the caller optimistically and only then checks the invariant. The patch does not change this; the check decides whether the transfer stands."
+    },
+    {
+      "contract": "0x9b9bad4c6513e0ff3fb77c739359d59601c7caff",
+      "file": "/home/camille/Project/swap/uranium/swap-core/contracts/UraniumPair.sol",
+      "line": 182,
+      "title": "Fix: the corrected K check reverts",
+      "text": "With both sides at the 10000² scale the check requires the fee-adjusted product not to fall below the old one. The pool's product has fallen to ~1%, so swap() reverts with UraniumSwap: K. The whole transaction unwinds: the BUSD stays in the pair and the second, reverse drain never runs."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+--- a/test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol
++++ b/test/38062-taker-of-bid-offer-will-loss-assets-without-any-benefit-if-h.sol
+@@ -175,12 +175,12 @@
+      * @dev caller must be stock authority
+      * @param _stock stock address
+      * @param _settledPoints settled points
+-     * @notice _settledPoints must be less than or equal to stock points
++     * @notice _settledPoints must equal the stock points (no partial settlement)
+      */
+     function settleAskTaker(address _stock, uint256 _settledPoints) external {
+         require(_stock == stock, "stock");
+         require(!stockFinished, "finished");
+-        require(_settledPoints <= stockPoints, "points");
++        require(_settledPoints == stockPoints, "partial settlement"); // FIX: reject a partial settle before any POINT or collateral moves
+         // Report PoC precondition: the taker (stock authority) is the caller.
+         // Audited source checks offerInfo.authority, which the reporter corrected first.
+         require(msg.sender == taker, "auth");

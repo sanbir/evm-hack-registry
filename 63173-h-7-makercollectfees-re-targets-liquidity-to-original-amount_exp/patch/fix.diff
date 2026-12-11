@@ -1,0 +1,28 @@
+--- a/test/63173-h-7-makercollectfees-re-targets-liquidity-to-original-amount.sol
++++ b/test/63173-h-7-makercollectfees-re-targets-liquidity-to-original-amount.sol
+@@ -11,7 +11,7 @@
+ //////////////////////////////////////////////////////////////////////////*/
+ 
+ struct Asset {
+-    uint128 liq; // set in newMaker only — never updated by adjustMaker (bug)
++    uint128 liq; // set in newMaker, updated by adjustMaker: the liq collectFees re-targets
+     uint128 liveLiq; // actual position liquidity after adjust
+     address owner;
+ }
+@@ -31,13 +31,13 @@
+         assets[id] = Asset({liq: liq, liveLiq: liq, owner: owner});
+     }
+ 
+-    /// @notice adjustMaker — changes live liquidity but NOT asset.liq
++    /// @notice adjustMaker — changes live liquidity AND asset.liq
+     function adjustMaker(uint256 id, uint128 targetLiq) external {
+         Asset storage a = assets[id];
+         require(a.owner != address(0), "no asset");
+-        // FIX: a.liq = targetLiq;
++        // The new "original" liq collectFees re-targets is now targetLiq.
+         a.liveLiq = targetLiq;
+-        // asset.liq left at original creation amount
++        a.liq = targetLiq; // FIX: adjustMaker updates asset.liq (Ammplify PR #31)
+     }
+ 
+     /// @notice collectFees — re-targets to original asset.liq (bug)

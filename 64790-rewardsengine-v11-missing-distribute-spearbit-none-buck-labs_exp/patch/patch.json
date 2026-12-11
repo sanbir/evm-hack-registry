@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make RewardsEngine V1.1 inherit V1 so distribute survives the upgrade",
+  "summary": "`RewardsEngineV1_1` now extends `RewardsEngineV1` instead of only `RewardsStorage`, so after the upgrade the proxy still exposes `distribute`, `fund`, `claim` and `initialize` next to the new `claimFor` and `batchClaimFor`. The runbook's `distribute(1000)` credits the beneficiary and the coupon no longer stays stuck in the proxy.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Buck-Labs-Spearbit-Security-Review-January-2026.pdf",
+    "note": "Spearbit (finding 64790) recommends making V1.1 a strict superset of V1 by inheriting the full V1 implementation and adding only the batch claim functions. Buck Labs fixed it in commit 22968a5 and Cantina verified that RewardsEngineV1_1 is now a strict superset of V1 and includes distribute. The commit itself is not linked from the report and was not inspected; the patch applies the verified shape of that fix (inherit V1) to this PoC's reduced contracts. Storage layout is unchanged because V1 adds no state over RewardsStorage."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol",
+      "patched": "patch/src/test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs.sol"
+    }
+  ],
+  "test": "test/64790-rewardsengine-v11-missing-distribute-spearbit-none-buck-labs_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "distribute still present",
+    "label": "Reverts with distribute still present: the runbook's distribute works on V1.1, so no coupon is left stuck in the proxy"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "title": "Fix: V1.1 runs the inherited distribute",
+    "text": "RewardsEngineV1_1 now inherits RewardsEngineV1, so the distribute(uint256) selector exists on the upgraded proxy. The runbook call moves the 1000 from pending into claimable[beneficiary] instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "Same run: 1000 coupon tokens are minted",
+      "text": "run() starts as before. This is the coupon the migration runbook distributes."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The proxy is funded with the 1000 coupon on V1",
+      "text": "fund pulls the tokens into the proxy and adds them to pending. claimable is still 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The proxy is upgraded to the patched V1.1",
+      "text": "V1.1 now extends V1, so it keeps distribute, fund and claim and adds claimFor and batchClaimFor."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "The runbook calls distribute(1000)",
+      "text": "Same call as in the vulnerable run, through the proxy."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "distribute exists on V1.1",
+      "text": "The selector now resolves to the distribute V1.1 inherits from V1. The COUPON check passes: 1000 is not more than the 1000 pending."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "Fix: distribute credits the beneficiary",
+      "text": "pending drops from 1000 to 0 and claimable[beneficiary] becomes 1000, so a claimFor would now pay the full coupon. The run requires distribute to fail; it succeeded, so require(!ok) reverts with distribute still present and the whole run is rolled back. No coupon is left stuck in the proxy."
+    }
+  ]
+}

@@ -85,6 +85,73 @@ Pool A loses 400 RAAC of this distribution. The tokens are still in `RAACMinter`
 
 Update `poolInfo` in storage, not through a memory copy, and only clear the distributed amount after `deposit` succeeds. A failed pool must keep `pendingRewards` so a later flush can transfer the tokens.
 
+## Fix
+
+**Keep each pool's pending rewards in storage, not a memory copy.** `_processMintedRewards` takes
+`poolInfo[pool]` as a storage pointer, and `_depositPendingReward` takes the pool by storage, so
+both the add and the clear-on-success write `poolInfo`. Nothing else changes: the storage layout,
+the external interface and the `excessTokens` handling are as before.
+
+```diff
+             if (!persistFailed) {
+-                DistributionPool memory poolData = poolInfo[pool];
+-                poolData.pendingRewards += rewardPerWeight * poolData.weight; // @> VULN: pendingRewards is added on a memory copy and discarded if deposit reverts
++                DistributionPool storage poolData = poolInfo[pool]; // FIX: storage, not a memory copy
++                poolData.pendingRewards += rewardPerWeight * poolData.weight; // written to storage: a reverted deposit no longer discards it
+                 _depositPendingReward(poolData);
+@@
+-    function _depositPendingReward(DistributionPool memory poolData) internal returns (bool paid) {
++    function _depositPendingReward(DistributionPool storage poolData) internal returns (bool paid) { // FIX: writes go to poolInfo
+         token.approve(poolData.pool, poolData.pendingRewards);
+         try IRAACMinterRewardsReceiver(poolData.pool).deposit(poolData.pendingRewards) {
+             poolData.pendingRewards = 0;
+             paid = true;
+         } catch {
+             emit DistributionFailed(poolData.pool, poolData.pendingRewards);
+-            // 400 tokens are now permanently lost as excessTokens = 0 and pendingRewards is only in memory
++            // pendingRewards stays in storage, so flush(pool) can pay it once the receiver accepts
+             paid = false;
+         }
+```
+
+**Why it stops the exploit.** The loss needs Pool A's 400 to exist only in a memory struct when
+its `deposit` reverts. With the fix the add writes `poolInfo[poolA].pendingRewards = 400` before
+the call, and the receiver's revert rolls back only the receiver's own frame. Pool B is still paid
+600 and its stored pending is cleared. The 400 RAAC left in the minter is now owed:
+`pendingOf(poolA)` is 400, not 0. The run's check that no retry balance exists
+(`require(minter.pendingOf(address(poolA)) == 0, "no retry balance")`) reverts, so the whole run
+is rolled back. Replaying the same steps without that check, `flush(poolA)` pays the 400 once the
+receiver accepts and the minter ends at 0.
+
+**Provenance.** Pashov Audit Group's recommendation for H-13: store `poolInfo` in storage instead
+of memory. No fix commit was found: the report's markdown is no longer at its `pashov/audits`
+path, and the public RAAC contest snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) does
+not contain this distribution code. Both the local variable and the `_depositPendingReward`
+parameter become storage: changing only the local would copy it into the memory parameter, so a
+successful deposit would clear only the copy and leave the paid amount recorded as still owed. `excessTokens`
+is still cleared before the loop, as in the report's code; with each pool's share recorded,
+nothing is lost. The write-up's Remediation also suggests clearing the distributed amount only
+after `deposit` succeeds; the patch does not need that change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66175-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol](patch/src/test/66175-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho.sol);
+[test/66175-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho_patch.sol](test/66175-h-13-permanent-loss-of-rewards-when-distribution-fails-pasho_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pool_a_loses_400_rewards` (control, original code) | PASS: Pool A 0, Pool B 600, 400 RAAC stuck in the minter, `pendingOf(poolA)` 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `no retry balance`; replayed, `pendingOf(poolA)` is 400 and `flush` pays it, minter ends at 0 |
+| `test_patched_distributionPaysEveryPool` (functionality) | PASS: 400/600 split with both pools accepting; a failed round keeps Pool A's 200 and the next round pays 200 old + 200 new |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed minter. "Go to the fix" stops on the add that now writes Pool A's 400
+to storage.
+
 ## How to reproduce
 
 ```bash

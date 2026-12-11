@@ -1,0 +1,21 @@
+--- a/test/29874-l1blastbridge-uses-wrong-token-order-when-bridging-usd-yield.sol
++++ b/test/29874-l1blastbridge-uses-wrong-token-order-when-bridging-usd-yield.sol
+@@ -93,15 +93,15 @@
+         usdb = usdb_;
+     }
+ 
+-    /// @notice Report's encoder. DAI is passed where the L2 local token belongs.
++    /// @notice Encoder with the fix: USDB is passed as the L2 local token, DAI as the remote token.
+     function initiateBridgeERC20(address _from, address _to, uint256 amountToMintWad, bytes memory _extraData)
+         external
+     {
+-        // @> VULN: DAI is encoded as _localToken and USDB as _remoteToken, so L2 transfers DAI
++        // FIX: on L2 the local token is USDB and the remote (L1) token is DAI, so USDB goes first
+         bytes memory message = abi.encodeWithSelector(
+             L2BlastBridge.finalizeBridgeERC20.selector,
+-            address(dai),
+             address(usdb),
++            address(dai),
+             _from,
+             _to,
+             amountToMintWad,

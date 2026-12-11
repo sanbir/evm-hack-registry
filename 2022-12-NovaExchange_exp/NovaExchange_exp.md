@@ -325,6 +325,66 @@ have been written* / what a reviewer should reject outright:
 
 ---
 
+## Fix
+
+**Cap the owner mint at the token's fixed 100M supply.** `rewardHolders()` now requires
+`_totalSupply + amount <= _MAX_SUPPLY`, where `_MAX_SUPPLY` is a new constant equal to the
+100,000,000 NOVA (`1e17` raw) the constructor mints. Nothing else changes: no storage slot, no
+constructor or immutable, no interface change, and the owner keeps `rewardHolders()` and `burn()`
+within that supply.
+
+```diff
+     uint8 internal constant _DECIMALS = 9;
++    uint256 internal constant _MAX_SUPPLY = (10 ** 8) * (10 ** _DECIMALS); // the constructor's fixed supply
+ 
+     address public master;
+ ...
+     function rewardHolders(uint256 amount) external onlyOwner {
++        require(_totalSupply + amount <= _MAX_SUPPLY, "Nova: max supply exceeded");
+         _balances[owner()] += amount;
+         _totalSupply += amount;
+     }
+```
+
+**Why it stops the exploit.** The rug needs the owner to create NOVA from nothing and sell it into
+the NOVA/WBNB pool. With the cap, the owner can never push the supply past the 100M NOVA the token
+started with. At the fork block `_totalSupply` is already `10000000000100000000000000000` raw from
+earlier owner mints, far above the cap, so `rewardHolders(1e28)` reverts with
+`Nova: max supply exceeded` before either write. The owner's balance stays at
+`10000000000020000000000000000` raw and the supply is unchanged: no new NOVA exists to dump.
+
+**Provenance.** Nova Exchange was a rug by the token's own owner
+([Beosin alert](https://twitter.com/BeosinAlert/status/1601168659585454081)), so there is no
+protocol fix, fix commit or patched redeploy. The patch is ours: it applies remediation item 1
+above (a hard max supply) in its smallest form. The missing `Transfer` mint event (item 1) and the
+owner's exemption from the anti-sell ledger (item 3) are left as they are; they do not create
+tokens. Units: NOVA has 9 decimals, so the PoC's `1e28` raw mint is 1e19 NOVA
+(10,000,000,000,000,000,000), not the 10,000,000,000 NOVA quoted elsewhere on this page; the raw
+figures there are correct.
+
+**Verified with Foundry.** The patched source ([patch/src/Nova.sol](patch/src/Nova.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.9, optimizer off; the
+original reproduces the on-chain bytecode) and etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0xb5b27564d05db32cf4f25813d35b6e6de9210941.hex)).
+[test/NovaExchange_patch.sol](test/NovaExchange_patch.sol) runs the same call against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-12-NovaExchange_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_ownerMintsFromNothing` (control, original code) | PASS: owner `10000000000020000000000000000` → `20000000000020000000000000000` raw, supply +`1e28` raw |
+| `test_patched_exploitBlocked` (same call, patched code) | PASS: reverts with `Nova: max supply exceeded`; owner balance and supply unchanged |
+| `test_patched_mintWithinCapStillWorks` (supply controls still work) | PASS: after `burn()` to 90M NOVA, mints of 5M + 5M reach exactly 100M; 1 raw unit more reverts; a non-owner is still rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same owner call against the capped `rewardHolders()`. "Go to the fix" stops on the new `require`,
+where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

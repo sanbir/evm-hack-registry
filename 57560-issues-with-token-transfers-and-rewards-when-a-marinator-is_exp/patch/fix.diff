@@ -1,0 +1,25 @@
+--- a/test/57560-issues-with-token-transfers-and-rewards-when-a-marinator-is.sol
++++ b/test/57560-issues-with-token-transfers-and-rewards-when-a-marinator-is.sol
+@@ -78,6 +78,8 @@
+ 
+     function removeFromContractWhitelist(address c) external returns (bool) {
+         require(whitelistedContracts[c], "not wl");
++        _collect(c); // FIX: credit the marinator's pending rewards before it leaves the whitelist
++        _pay(c); // FIX: and pay them out, so nothing is left behind once it is delisted
+         whitelistedContracts[c] = false;
+         return true;
+     }
+@@ -140,10 +142,10 @@
+     }
+ 
+     function _beforeTokenTransfer(address from, address to, uint256) internal {
++        require(isWhitelisted(from) && isWhitelisted(to), "Not whitelisted"); // FIX: both parties must be whitelisted
+         if (from == address(0) || to == address(0)) return;
+-        // @> VULN: a delisted marinator is skipped, so its rewards are never collected
+-        if (isWhitelisted(from)) _collect(from);
+-        if (isWhitelisted(to)) _collect(to);
++        _collect(from); // FIX: the sender is always collected, never skipped
++        _collect(to);
+     }
+ 
+     function _afterTokenTransfer(address from, address to, uint256 amount) internal {

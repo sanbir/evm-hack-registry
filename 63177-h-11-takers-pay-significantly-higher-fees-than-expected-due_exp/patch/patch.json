@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Borrow the token amounts of the whole segment interval instead of pricing it at its geometric-mean tick",
+  "summary": "`computeBorrows` drops `gmTick` and borrows the token0/token1 amounts between the segment's two end ticks, as Ammplify did in `Data.computeBorrows`. These deltas telescope, so a range split into tree segments books exactly the same borrow (and fee) as the range taken whole.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/a268edf88de00e28721c9f8686b5472e6c6373f8",
+    "note": "Ammplify removed gmTick from Data.computeBorrows in commit a268edf (2 Oct 2025, bundled into 'Adding twap interval to fee config'): xBorrows = getAmount0Delta(low, high) and yBorrows = getAmount1Delta(low, high) over the node's whole interval instead of amount0Delta(gm, high) / amount1Delta(low, gm). The finding's suggested mitigation (compute the full-range borrow once and split it by node width) reaches the same goal; the protocol's change makes per-node borrows additive without remembering the original range. A later commit (69d545a) additionally made borrows one-sided (takeAsX); that part is not needed for this bug and is not adopted. In the PoC's toy math, amountsAtTick(t, L) returns (L/sqrtP(t), L*sqrtP(t)), so the interval deltas are xAt(low) - xAt(high) and yAt(high) - yAt(low)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63177-h-11-takers-pay-significantly-higher-fees-than-expected-due.sol",
+      "patched": "patch/src/test/63177-h-11-takers-pay-significantly-higher-fees-than-expected-due.sol"
+    }
+  ],
+  "test": "test/63177-h-11-takers-pay-significantly-higher-fees-than-expected-due_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "split inflates total borrow notionals",
+    "label": "Reverts with split inflates total borrow notionals: the two segments book exactly the full-range borrow (0.320e18 X + 0.355e18 Y), so the taker is charged no extra fee"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 41,
+    "occurrence": 1,
+    "title": "Fix: the segment borrows its interval's amounts",
+    "text": "computeBorrows no longer picks a geometric-mean tick. For the first segment, [-122880, 61440], it returns the token0 amount xAt(low) - xAt(high) and the token1 amount yAt(high) - yAt(low) of that interval. These differences telescope, so the two halves add up to exactly the full range's amounts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same run: record the range whole",
+      "text": "run() starts as before. The full-range ledger now books the amounts of [-122880, 245760]: 0.320e18 token0 and 0.355e18 token1."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Record the same range as two segments",
+      "text": "The split ledger stores the taker range as two tree segments, [-122880, 61440] and [61440, 245760], exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 39,
+      "title": "No geometric-mean tick any more",
+      "text": "Where the vulnerable code computed gmTick for each segment, the patched code reads the toy L/sqrtP and L*sqrtP at the segment's low end and then at its high end."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 41,
+      "occurrence": 1,
+      "title": "Fix: the left half borrows its own interval",
+      "text": "The segment [-122880, 61440] borrows xAt(-122880) - xAt(61440) of token0 and yAt(61440) - yAt(-122880) of token1, its exact share of the range rather than amounts priced at its own midpoint."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 41,
+      "occurrence": 4,
+      "title": "The right half does the same",
+      "text": "The segment [61440, 245760] borrows xAt(61440) - xAt(245760) and yAt(245760) - yAt(61440). The shared end tick 61440 cancels when the two segments are summed."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 61,
+      "title": "The segment sums equal the full range",
+      "text": "totalBorrowX and totalBorrowY of the split ledger are the same 0.320e18 and 0.355e18 the full-range ledger booked, not the 1.90e18 and 2.12e18 of the vulnerable run.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "No inflation, so the run reverts",
+      "text": "The exploit requires splitX + splitY > fullX + fullY. Both sums are 0.675e18, so it reverts with split inflates total borrow notionals and the taker's fee base is never overstated."
+    }
+  ]
+}

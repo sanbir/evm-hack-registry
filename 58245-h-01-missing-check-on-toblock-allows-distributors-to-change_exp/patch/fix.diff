@@ -1,0 +1,14 @@
+--- a/test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change.sol
++++ b/test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change.sol
+@@ -170,9 +170,10 @@
+     ) external whenNotPaused {
+         require(recipients.length == workerRewards.length, "Recipients and worker amounts length mismatch");
+         require(recipients.length == _stakerRewards.length, "Recipients and staker amounts length mismatch");
++        require(toBlock >= fromBlock, "toBlock before fromBlock"); // FIX: reject inverted spans such as [1, 0]
+ 
+         require(currentDistributor() == msg.sender, "Not a distributor");
+-        require(toBlock < block.number, "Future block"); // @> VULN: missing `require(toBlock >= fromBlock)` — toBlock may be < fromBlock (even 0), so distribute() sets lastBlockRewarded = toBlock = 0 and re-opens the sequential guard, letting the same range be rewarded repeatedly
++        require(toBlock < block.number, "Future block");
+         bytes32 commitment = keccak256(msg.data[4:]);
+         require(!alreadyApproved[commitment][msg.sender], "Already approved");
+         commitments[fromBlock][toBlock] = commitment;

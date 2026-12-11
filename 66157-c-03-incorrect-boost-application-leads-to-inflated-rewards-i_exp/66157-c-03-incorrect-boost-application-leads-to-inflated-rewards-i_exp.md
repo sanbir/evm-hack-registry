@@ -63,6 +63,58 @@ Alice receives 20000 wei instead of 200 ether. The unpaid rewards stay in the ga
 
 Set `userShare` to `userShare * boost / WEIGHT_PRECISION` when the boost is non-zero.
 
+## Fix
+
+**Scale the reward share by the boost instead of replacing it.** In `_calculatePendingRewards`,
+a non-zero boost now multiplies the base share and divides by `WEIGHT_PRECISION`, the formula
+`_updateUserReward` already uses. That one line (and its comment) is the only change: the storage
+layout, the interface and `_applyBoost` are as before.
+
+```diff
+         userShare = stake[user] * accrued / totalStake;
+         uint256 boost = _applyBoost(user, userShare);
+         if (!scaleBoost) {
+-            // @> VULN: the basis-point boost replaces the token share
+-            userShare = boost > 0 ? boost : userShare;
++            // FIX: scale the token share by the basis-point boost
++            userShare = boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare;
+         } else {
+             userShare = boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare;
+         }
+```
+
+**Why it stops the exploit.** The harm is the share being overwritten by the boost: Alice's
+100 ether base share became 20000 wei. With the fix the same inputs give
+100 ether * 20000 / 10000 = 200 ether. The run's check that the preview is the 20000 basis points
+(`require(preview == 20_000, ...)`) reverts with `preview was not the boost bps`, so no 20000 wei
+payout happens and the gauge keeps its 200 ether. Calling `getReward` for Alice afterwards pays
+her the full 200 ether and empties the gauge.
+
+**Provenance.** Pashov Audit Group's recommendation for C-03: replace
+`boost > 0 ? boost : userShare` with `boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare`.
+No shipped fix could be checked: the report linked under Sources is no longer in
+`pashov/audits`, and the Regnum Aurum contracts repository is private. The patch applies the
+recommended line in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol](patch/src/test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol);
+[test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i_patch.sol](test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: Alice is paid 20000 wei; the scaling control pays 200 ether |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `preview was not the boost bps`; pending reward 200 ether, `getReward` pays Alice 200 ether |
+| `test_patched_boostScalesTheShare` (functionality) | PASS: a 30 ether share pays 60 ether, the same as the scaling gauge; a 1 wei share becomes 2 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the line that now multiplies the share
+by the boost.
+
 ## How to reproduce
 
 ```bash

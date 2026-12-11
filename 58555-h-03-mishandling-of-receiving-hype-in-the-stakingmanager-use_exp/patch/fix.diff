@@ -1,0 +1,19 @@
+--- a/test/58555-h-03-mishandling-of-receiving-hype-in-the-stakingmanager-use.sol
++++ b/test/58555-h-03-mishandling-of-receiving-hype-in-the-stakingmanager-use.sol
+@@ -76,12 +76,12 @@
+     }
+ 
+     receive() external payable {
+-        // Simply call the stake function
+-        // FIX: if (msg.sender != systemAddress) { stake(); }
++        // Only accept HYPE: deposits go through stake() explicitly
++        // FIX: HYPE sent back by Core (undelegations, rewards) stays here for confirmWithdrawal
+         // Storage write is receive-only (not on the direct stake() path) and
+         // cannot be optimized away — locator-friendly VULN target.
+-        receiveHits += 1; // @> VULN: Core-returned HYPE (and rewards) re-enter stake() — re-stakes withdrawal funds, mints kHYPE to system, manager balance stays 0 so users cannot confirmWithdrawal
+-        stake();
++        receiveHits += 1; // FIX: the credit is counted and kept on the manager, never re-staked
++        // (no stake() call: Core returns are not deposits and mint no kHYPE)
+     }
+ }
+ 

@@ -144,6 +144,57 @@ Swap the `mulDiv` arguments so the large token amount is the numerator and the s
 point count is the denominator:
 `stockInfo.points.mulDiv(preOfferInfo.amount, preOfferInfo.points, Math.Rounding.Floor)`.
 
+## Fix
+
+**Divide by the offer's points, not by its token amount.** `abortBidTaker` swaps the two middle
+arguments of its `mulDiv` call, so the refund is the taker's points times the offer amount over the
+offer's points. That is the only change: the storage layout, the interface, the checks and the
+PoC's reference `abortBidTakerFixed` are as before.
+
+```diff
+         uint256 depositAmount = stockInfo.points.mulDiv(
+-            preOfferInfo.points,
+-            preOfferInfo.amount, // @> VULN: numerator/denominator swapped — should be (preOfferInfo.amount, preOfferInfo.points)
++            preOfferInfo.amount,
++            preOfferInfo.points, // FIX: taker's points * offer amount / offer points (the createTaker formula)
+             MathLib.Rounding.Floor
+         );
+```
+
+**Why it stops the exploit.** The loss comes from dividing two small point counts by an
+18-decimal token amount: `500 * 1000 / 1e18` floors to 0. With the fix the refund is
+`500 * 1e18 / 1000 = 0.5e18`, and `TokenManager` books a 0.5-token `MakerRefund` for the taker.
+The run's check that the buggy path refunded zero (`require(buggyRefund == 0, ...)`) reverts, and
+the whole run is rolled back. Aborting the same stock again through the patched `abortBidTaker`
+credits the taker exactly 0.5 token.
+
+**Provenance.** The finding's recommendation: call
+`mulDiv(preOfferInfo.amount, preOfferInfo.points, Floor)`. This is the formula `createTaker` already
+uses to take the taker's deposit (`_points.mulDiv(offerInfo.amount, offerInfo.points, ...)` in the
+[contest source](https://github.com/Cyfrin/2024-08-tadle/blob/04fd8634701697184a3f3a5558b41c109866e5f8/src/core/PreMarkets.sol#L212-L216)).
+No Tadle fix commit is public: the contest repository has no fix commits and Tadle's own source is
+not published. The patch swaps the two arguments in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol](patch/src/test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for.sol);
+[test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for_patch.sol](test/38067-formulaic-error-rounds-down-causing-total-loss-of-funds-for_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_buggyPath_refundsZero` (control, original code) | PASS: 500 of 1000 points of a 1-token offer, refund 0 |
+| `test_exploit_refundRoundsToZero` (control, original code) | PASS: the run's buggy path refunds 0, the reference fixed path 0.5 token |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `harm not demonstrated: ...`; the same stock then refunds 0.5e18 and is marked finished |
+| `test_patched_refundIsProRataAndChecksHold` (functionality) | PASS: 0.75 token for 300/1000 points of 2.5 tokens; 33.333333 USDC for 1/3 of 100 USDC (same as `abortBidTakerFixed`); full amount for all points; `Unauthorized` and `InvalidStockStatus` checks still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `abortBidTaker`. "Go to the fix" stops on the `mulDiv` that now divides
+by the offer's points.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,14 @@
+--- a/test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol
++++ b/test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol
+@@ -49,9 +49,9 @@
+             if (remaining < 0) {
+                 uint256 addBorrowMarginInUsd = uint256(-remaining) * position.initialMarginInUsd / position.initialMargin;
+                 if (position.initialMarginInUsdFromBalance <= addBorrowMarginInUsd) {
+-                    position.initialMarginInUsdFromBalance = 0;
+-                    // @> VULN: change amount is read after the storage was set to 0
++                    // FIX: read the consumed amount before the storage is set to 0
+                     lastChange = position.initialMarginInUsdFromBalance * position.initialMargin / position.initialMarginInUsd;
++                    position.initialMarginInUsdFromBalance = 0;
+                 } else {
+                     position.initialMarginInUsdFromBalance -= addBorrowMarginInUsd;
+                     lastChange = uint256(-remaining);

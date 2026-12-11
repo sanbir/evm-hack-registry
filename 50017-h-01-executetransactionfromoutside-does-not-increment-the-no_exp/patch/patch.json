@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Increment the wallet nonce in executeTransactionFromOutside before executing",
+  "summary": "`executeTransactionFromOutside` now does `nonce += 1` after the signature check and before the transfer, as Clave did with `_incrementNonce(transaction.nonce)`. The signed digest includes the nonce, so once it is consumed the same signature no longer recovers the owner and the replay reverts with `sig`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Abstract-Foundation/clave-contracts/blob/bbc9b2e09c4dc213681c99534246b9d43545bd67/contracts/ClaveImplementation.sol#L199",
+    "note": "Pashov's recommendation was to increment the nonce inside executeTransactionFromOutside. The fixes review commit bbc9b2e (named in the Pashov report) adds `_incrementNonce(transaction.nonce);` right before `_executeTransaction(transaction);`. The PoC's Wallet models the nonce as a plain counter, so the same fix is `nonce += 1` before the transfer, written on the line that held the VULN comment so line numbers stay stable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol",
+      "patched": "patch/src/test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no.sol"
+    }
+  ],
+  "test": "test/50017-h-01-executetransactionfromoutside-does-not-increment-the-no_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sig",
+    "label": "Reverts with sig: the replayed signature no longer recovers the owner, so the payee is not paid twice"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 43,
+    "occurrence": 2,
+    "title": "Fix: the replayed signature no longer recovers the owner",
+    "text": "The first submission went through the new nonce += 1 on line 44, so nonce is now 1. The replay's digest is built with nonce 1, the nonce-0 signature recovers a different address, and this require fails with sig. The revert unwinds run(), so the payee is not paid a second 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same attack: fund the wallet with 2000",
+      "text": "run() starts exactly as before. The precomputed owner signature authorizes one 1000 transfer to the payee at nonce 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Submit the signed outside transaction",
+      "text": "executeTransactionFromOutside builds the digest with nonce 0, and the signature recovers the owner."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "Nonce consumed, the one authorized 1000 is paid",
+      "text": "The patched function did nonce += 1 (line 44) right after the signature check, so nonce is now 1. The transfer pays the 1000 the owner signed for."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Submit the same signature again",
+      "text": "The attack replays the same 65 bytes, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "occurrence": 2,
+      "title": "Fix: the replay no longer recovers the owner",
+      "text": "The digest is now built with nonce 1, so the nonce-0 signature recovers a different address and the require fails with sig. The revert unwinds run(): the payee is not paid twice."
+    }
+  ]
+}

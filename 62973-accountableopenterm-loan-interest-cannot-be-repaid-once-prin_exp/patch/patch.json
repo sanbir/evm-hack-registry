@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track the borrower's debt in shares and close the loan only when no shares are left",
+  "summary": "`outstandingPrincipal` now holds debt shares: `borrow()` mints them at the current `scaleFactor`, `repay()` burns `assets * PRECISION / scaleFactor` of them, and `loanState` becomes `Repaid` only when none are left. Repaying just the principal after interest has accrued leaves the interest owed and the loan open, so the borrower can still pay it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://monadscan.com/address/0x59B0b84371BB3261FAD538C512eFFFc414CC1725#code",
+    "note": "Cyfrin (finding 62973) recommended modelling the borrower's liability in debt shares; Accountable fixed it in commits fce6961 and 8e53eba of the private credit-vaults-internal repo, and Cyfrin verified the fix. The commits are not public, so the patch follows the shipped code as verified on Monad (AccountableOpenTerm implementation 0x59B0…1725): borrow() adds maxBorrowable.mulDiv(PRECISION, _scaleFactor, Ceil) to _loan.outstandingPrincipal (\"tracked in debt share units\"), repay() caps the payment at outstandingPrincipal.mulDiv(_scaleFactor, PRECISION, Ceil), burns repaymentPrincipal.mulDiv(PRECISION, scaleFactor_, Floor) and sets Repaid only when outstandingPrincipal == 0. The PoC's reduced contract has no fee manager, withdrawal queue or time-based accrual, so only the debt-share accounting is carried over; the variable keeps its name and slot, the interface is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol",
+      "patched": "patch/src/test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol"
+    }
+  ],
+  "test": "test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "flipped to Repaid",
+    "label": "Reverts with flipped to Repaid: repaying the 1,000,000 USDC principal leaves 75,000 USDC of interest owed and the loan stays open"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 142,
+    "title": "Fix: the payment burns debt shares at the accrued scaleFactor",
+    "text": "repay() converts the 1,000,000 USDC into debt shares at the current scaleFactor (about 1.075): 930,232.558139 shares are burned and 69,767.441861 are left, worth 75,000 USDC of interest. outstandingPrincipal is not zero, so the loan is not marked Repaid and stays open for the interest payment."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 206,
+      "title": "Same run: LP deposits; borrower draws the full principal",
+      "text": "run() starts as before: 1,000,000 USDC is deposited for Alice and the borrower borrows all of it."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 127,
+      "title": "borrow() mints debt shares",
+      "text": "At scaleFactor 1.0 the 1,000,000 USDC borrow mints 1,000,000 USDC worth of debt shares into outstandingPrincipal."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Interest accrues via scaleFactor",
+      "text": "forceAccrue(180 days) grows scaleFactor to about 1.075. The shares now stand for 1,075,000 USDC of debt."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Borrower repays exactly the principal",
+      "text": "repay(1,000,000 USDC), as in the vulnerable run. It is less than the 1,075,000 USDC debt, so all of it is pulled into the vault."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 142,
+      "title": "Fix: only part of the debt is burned",
+      "text": "The payment burns 930,232.558139 shares at scaleFactor 1.075. 69,767.441861 shares (75,000 USDC) are left, so loanState stays Ongoing."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The loan did not close",
+      "text": "The run requires the loan to have flipped to Repaid. It is still Ongoing, so the require reverts with flipped to Repaid and the whole run is rolled back. The interest stays owed and repay() can still collect it."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+--- a/test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol
++++ b/test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol
+@@ -73,13 +73,13 @@
+     }
+ 
+     function _payout(uint8 opType, uint256 pnl) internal returns (uint256) {
+-        uint256 availablePayoutToken = totalRewards;
++        uint256 availablePayoutToken = token.balanceOf(address(this)) - lockedBuy;
+         if (opType == CALL && availablePayoutToken < pnl) {
+             uint256 swapOut = pnl - availablePayoutToken;
+             _swapAssetToAsset(swapOut);
+         }
+         poolAmount = poolAmount - pnl;
+-        // @> VULN: pnl is paid from pool buyToken, which includes funds locked for puts.
++        require(token.balanceOf(address(this)) - lockedBuy >= pnl, "payout exceeds unlocked buyToken");
+         token.transfer(msg.sender, pnl);
+         return pnl;
+     }

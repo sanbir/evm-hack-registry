@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refresh the Short Record's updatedAt when collateral is decreased",
+  "summary": "`decreaseCollateral()` now ends with `sr.updatedAt = clock`, as `increaseCollateral()` already does. A CR lowered after a proposal is stamped with the time of the change, so `disputeRedemption()`'s one-hour buffer check rejects it as evidence and no penalty can be taken from an honest redeemer.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/ShortRecordFacet.sol#L105",
+    "note": "The finding (code4rena 2024-03-dittoeth H-07) recommends updating updatedAt in decreaseCollateral, or disallowing proposals of SRs above initialCR. DittoETH confirmed it; no fix PR is linked in the findings thread, but the next audited code (code4rena 2024-07-dittoeth, ShortRecordFacet.decreaseCollateral) adds `short.updatedAt = LibOrders.getOffsetTime();` after disburseCollateral. The patch applies that line to the PoC's reduced decreaseCollateral, where `clock` stands in for getOffsetTime(); the comment block around it is rewritten in place so line numbers stay stable. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol",
+      "patched": "patch/src/test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol"
+    }
+  ],
+  "test": "test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VULN precondition: updatedAt must stay stale after decreaseCollateral",
+    "label": "Reverts: decreaseCollateral now stamps updatedAt, so the run's stale-timestamp precondition fails; no penalty moves and the redeemer keeps its 1000 ETH escrow"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 111,
+    "title": "Fix: decreaseCollateral stamps updatedAt",
+    "text": "After the CR check passes (1750/1000 = 1.75 >= 1.7), decreaseCollateral writes sr.updatedAt = clock, i.e. 2 hours, the same moment as the proposal. disputeRedemption only accepts a Short Record as evidence when updatedAt + 1 hour <= timeProposed; 2h + 1h > 2h, so the freshly lowered CR can no longer pass as old."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same attack: the attacker opens a high-CR Short Record (3.0)",
+      "text": "run() starts as before: 3000 ETH collateral against 1000 debt, nowhere near eligible for a redemption proposal."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "The redeemer makes a valid proposal",
+      "text": "Two hours later the redeemer proposes the other shorter's 1.8-CR record. No lower-CR record exists at that moment."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 104,
+      "title": "The attacker still lowers the CR to 1.75",
+      "text": "decreaseCollateral removes 1250 ETH. 1.75 is above the 1.7 initial CR, so the decrease itself still succeeds, as it should for any shorter."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 111,
+      "title": "Fix: the change is timestamped",
+      "text": "sr.updatedAt = clock records the decrease at t = 2h. The record now reads as modified after the proposal, which is the truth."
+    },
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "The stale timestamp is gone, the run reverts",
+      "text": "run() needs updatedAt to still be 0 so that 0 + 1h <= 2h passes the dispute buffer. It is 2h, so the require reverts and the whole run is rolled back: no dispute, no penalty, the redeemer keeps 1000 ETH. Replayed without the require, disputeRedemption reverts with InvalidRedemptionDispute (see the Foundry test)."
+    }
+  ]
+}

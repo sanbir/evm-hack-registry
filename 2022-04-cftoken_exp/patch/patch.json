@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make CFToken._transfer internal",
+  "summary": "`_transfer(address from, address to, uint256 amount)` changes from `public` to `internal`, so CFToken no longer exposes it. Balances then move only through `transfer` (from = msg.sender) and `transferFrom` (allowance-checked), and the attacker's `_transfer(pair, attacker, 1000e18)` matches no function and reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/peckshield/status/1513390068450308097",
+    "note": "PeckShield's alert (11 Apr 2022) names the cause: CFToken's transfer helper is public and does not validate the caller, so anyone can move anyone's CF. No fix commit or fixed redeploy was published; reports say the project's social accounts were deleted after the drain. The code fix is ours: the one-word visibility change from `public` to `internal` that the write-up's Remediation item 1 describes. Storage layout and every other function are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8b7218cf6ac641382d7c723de8aa173e98a80196",
+      "chainId": 56,
+      "contractName": "CFToken",
+      "files": ["CFTokenSinglePool_merge.sol"]
+    }
+  ],
+  "test": "test/cftoken_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "The _transfer call reverts (no such function, empty revert data): the pair keeps its CF and the attacker gets 0 CF"
+  },
+  "fix": {
+    "contract": "0x8b7218cf6ac641382d7c723de8aa173e98a80196",
+    "file": "CFTokenSinglePool_merge.sol",
+    "line": 344,
+    "title": "Fix: CFToken has no public _transfer, the call reverts",
+    "text": "With `_transfer` internal, the compiler no longer puts its selector in CFToken's function dispatcher. The attacker's `_transfer(pair, attacker, 1000e18)` matches no function, and CFToken has no fallback or receive function, so the dispatcher reverts with empty data before any storage is touched: the pair's `_tOwned` balance, the fee wallets and `buybackAmount` stay as they were and no `Transfer` event is emitted."
+  },
+  "story": [
+    {
+      "contract": "0x8b7218cf6ac641382d7c723de8aa173e98a80196",
+      "file": "CFTokenSinglePool_merge.sol",
+      "line": 344,
+      "title": "Same attack: the attacker sends _transfer(pair, attacker, 1000e18)",
+      "text": "The attacker, with no allowance from the pair and no role, sends the same call as in the vulnerable run straight to CFToken: `_transfer(pair, attacker, 1000e18)`."
+    },
+    {
+      "contract": "0x8b7218cf6ac641382d7c723de8aa173e98a80196",
+      "file": "CFTokenSinglePool_merge.sol",
+      "line": 344,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "CFToken's dispatcher compares the selector with its external functions. `_transfer` is internal now, so it is not among them, and there is no fallback: the call reverts with empty data. The function body never runs, so `_tOwned[pair]` is not debited, no 7% fee is split off and the attacker's CF balance stays 0. Moving the pair's CF now needs `transferFrom`, which spends the pair's allowance to the caller."
+    }
+  ]
+}

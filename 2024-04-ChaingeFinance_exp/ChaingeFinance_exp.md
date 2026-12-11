@@ -316,6 +316,75 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only let swap() call allow-listed routers.** `swap()` now requires `target` to be on an
+owner-managed allow-list (`swapTargets`) instead of accepting any address other than the proxy
+itself and zero. The mapping and its `onlyOwner` setter are appended after the last state
+variable (new slot 10); no existing slot, constructor, immutable or existing function signature
+changes.
+
+```diff
+     ) external payable nonReentrant whenNotPaused {
+         _checkVaultOut(tokenAddr, amount, order);
+         require(
+-            target != address(this) && target != address(0),
++            swapTargets[target] && target != address(this),
+             "MP: target is invalid"
+         );
+ ...
+         return keccak256(a) == keccak256(b);
++    }
++
++    // Routers/aggregators that swap() may call. swap() holds users' standing
++    // approvals, so it must never call an arbitrary address (e.g. a token).
++    mapping(address => bool) public swapTargets;
++
++    function setSwapTarget(address target, bool allowed) external onlyOwner {
++        swapTargets[target] = allowed;
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack passes a real token (USDT first) as `target` and
+`transferFrom(victim, attacker, amount)` as `callData`, so the proxy spends the victim's standing
+approval. With the fix, `swapTargets[USDT]` is false and `swap()` reverts with
+`MP: target is invalid` before it pulls any token or makes any call. The whole attack reverts on
+its first token: the victim keeps all 20,580.187820908676022964 USDT and its approval is
+untouched; the attacker gets nothing.
+
+**Provenance.** Chainge published no technical post-mortem and no fixed `MinterProxyV2` source;
+its response was operational (pausing and moving to a new contract system). CertiK
+(https://x.com/CertiKAlert/status/1779863821122691519), ChainAegis and later analyses name the
+cause: the permissionless `swap()` calls a caller-chosen `target` with caller-chosen calldata.
+The code fix is ours: an allow-list of call targets, remediation item 1 above. It does not
+validate `callData` (item 2), so the owner must only allow-list routers that do not spend the
+caller's (the proxy's) approvals on behalf of arbitrary addresses.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/MinterProxyV2.sol](patch/src/contracts/MinterProxyV2.sol)) is compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the live
+`MinterProxyV2` at the fork block
+([patch/runtime/](patch/runtime/0x80a0d7a6fd2a22982ce282933b384568e5c852bf.hex)).
+[test/ChaingeFinance_patch.sol](test/ChaingeFinance_patch.sol) runs the same 12-token attack
+against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-ChaingeFinance_exp --match-path test/ChaingeFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsApprovals` (control, original code) | PASS: victim USDT 20,580.187820908676022964 → 0; the attacker EOA gains 20,580.187820908676022964 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MP: target is invalid`; victim USDT and approval unchanged, attacker gains 0 |
+| `test_patched_swapThroughAllowListedRouterWorks` (functionality) | PASS: a router is rejected until the owner allow-lists it (a non-owner cannot); then a user swaps 100 USDT for 99 output tokens through it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the allow-list check in `swap()`,
+where the call with USDT as `target` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

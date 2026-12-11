@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let family() burn only the caller's own APEMAGA",
+  "summary": "`family(address account)` now starts with `require(account == _msgSender())`, so the hidden 99.9% burn in `_approve_` can only hit the caller's own balance. The attacker's `family(pair)` reverts, the pair keeps its APEMAGA and `sync()` has nothing to ratify.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/ChainAegis/status/1806297556852601282",
+    "note": "APEMAGA (verified name Tonken) is a backdoored memecoin: there is no project post-mortem, fix commit or fixed redeploy. The only public reference is ChainAegis's alert (linked; DeFiHackLabs lists the incident as a business logic flaw), whose text could not be retrieved. The fix is the write-up's Remediation item 1 (a burn may only destroy the caller's own tokens), implemented as a one-line guard in family(): the selector, _approve_ itself, the storage layout and the constructor stay unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x56ff4afd909aa66a1530fe69bf94c74e6d44500c",
+      "chainId": 1,
+      "contractName": "Tonken",
+      "files": [
+        "Tonken.sol"
+      ]
+    }
+  ],
+  "test": "test/APEMAGA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: can only burn your own tokens",
+    "label": "family(pair) reverts with \"ERC20: can only burn your own tokens\": the whole attack rolls back and the pair keeps its 54.77 APEMAGA and 9.15 WETH"
+  },
+  "fix": {
+    "contract": "0x56ff4afd909aa66a1530fe69bf94c74e6d44500c",
+    "file": "Tonken.sol",
+    "line": 250,
+    "title": "Fix: family() only burns the caller's own balance",
+    "text": "The attacker calls `family(pair)`. The new first line of `family()` requires `account == _msgSender()`; the account is the pair, the caller is the exploit contract, so the call reverts with \"ERC20: can only burn your own tokens\" before `_approve_` can burn 99.9% of the pair's APEMAGA."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same attack: buy a small APEMAGA position",
+      "text": "The attacker swaps 0.1 ETH for APEMAGA exactly as in the vulnerable run. The patched token transfers normally, so the buy goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Call the backdoor on the pair",
+      "text": "The exploit calls `family(pair)`, the first of its three calls meant to burn 99.9% of the pair's APEMAGA each time."
+    },
+    {
+      "contract": "0x56ff4afd909aa66a1530fe69bf94c74e6d44500c",
+      "file": "Tonken.sol",
+      "line": 250,
+      "title": "Fix: the pair is not the caller",
+      "text": "`require(account == _msgSender())` fails: `account` is the pair, the caller is the exploit contract. The call reverts with \"ERC20: can only burn your own tokens\" before `_approve_` runs, and the revert unwinds the whole `attack()` call, including the 0.1 ETH buy. The pair keeps its 54.77 APEMAGA and 9.15 WETH."
+    }
+  ]
+}

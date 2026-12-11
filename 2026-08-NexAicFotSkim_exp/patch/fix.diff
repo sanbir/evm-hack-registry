@@ -1,0 +1,10 @@
+--- a/contracts/flatten/nexus_nex.sol
++++ b/contracts/flatten/nexus_nex.sol
+@@ -1722,6 +1722,7 @@
+ 
+         if (isRouter){
+             super._transfer(from, to, amount);
++            return;
+         } else if (isSell){
+             uint256 daoTokens = amount.mul(daoFee).div(100);
+             uint256 nodeTokens = amount.mul(nodeFee).div(100);

@@ -406,6 +406,144 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Put every Pool entry point behind one shared reentrancy guard.** All 17 user entry points of
+the verified Omni `Pool` (`supply`, `supplyERC721`, `supplyWithPermit`, `withdraw`,
+`withdrawERC721`, `borrow`, `repay`, `repayWithPermit`, `repayWithOTokens`,
+`swapBorrowRateMode`, `rebalanceStableBorrowRate`, both collateral toggles, `liquidationCall`,
+`liquidationERC721`, `flashClaim`, `mintToTreasury`) take the same `nonReentrant` lock. The lock
+lives in its own hashed storage slot, so the `PoolStorage` layout, the external interface and the
+logic libraries do not change. This is the guard Omni's own codebase got after the hack: the code
+continued as Parallel Finance's [paraspace-core](https://github.com/parallel-finance/paraspace-core),
+which added a shared `nonReentrant` to the same Pool functions
+([777a606](https://github.com/parallel-finance/paraspace-core/commit/777a606a6a68154fe3882a83226d812b0d3b8d48),
+[003de86 "fix: add missing re-entrancy guard"](https://github.com/parallel-finance/paraspace-core/commit/003de864bf36010729cf1ee887ba4047b74f8d88)).
+
+```diff
+     function supplyERC721(
+         address asset,
+         DataTypes.ERC721SupplyParams[] calldata tokenData,
+         address onBehalfOf,
+         uint16 referralCode
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+ ...
+     function withdrawERC721(
+         address asset,
+         uint256[] calldata tokenIds,
+         address to
+-    ) public virtual override returns (uint256) {
++    ) public virtual override nonReentrant returns (uint256) {
+ ...
+     function borrow(
+         address asset,
+         uint256 amount,
+         uint256 interestRateMode,
+         uint16 referralCode,
+         address onBehalfOf
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+ ...
+     function liquidationERC721(
+         address collateralAsset,
+         address liquidationAsset,
+         address user,
+         uint256 collateralTokenId,
+         uint256 liquidationAmount,
+         bool receiveNToken
+-    ) public virtual override {
++    ) public virtual override nonReentrant {
+ ...
++    uint256 private constant _NOT_ENTERED = 1;
++    uint256 private constant _ENTERED = 2;
++    bytes32 private constant RG_STORAGE_POSITION =
++        bytes32(uint256(keccak256("omni.proxy.rg.storage")) - 1);
++
++    struct RGStorage {
++        uint256 _status;
++    }
++
++    function rgStorage() private pure returns (RGStorage storage rgs) {
++        bytes32 position = RG_STORAGE_POSITION;
++        assembly {
++            rgs.slot := position
++        }
++    }
++
++    modifier nonReentrant() {
++        _nonReentrantBefore();
++        _;
++        _nonReentrantAfter();
++    }
++
++    function _nonReentrantBefore() private {
++        RGStorage storage rgs = rgStorage();
++        require(rgs._status != _ENTERED, "ReentrancyGuard: reentrant call");
++        rgs._status = _ENTERED;
++    }
++
++    function _nonReentrantAfter() private {
++        rgStorage()._status = _NOT_ENTERED;
++    }
+```
+
+The full diff ([patch/fix.diff](patch/fix.diff)) adds `nonReentrant` to the other 13 entry
+points the same way, one line each.
+
+**Why it stops the exploit.** The attack needs a second Pool call while `withdrawERC721` is still
+running: the `onERC721Received` hook fired by `NToken.burn` calls `liquidationERC721` on the
+attacker's own position, and the liquidation's own NFT transfer then re-supplies all 20 Doodles
+and borrows 81 WETH. With the fix, `withdrawERC721` holds the lock during the NFT transfer, so
+the re-entrant `liquidationERC721` reverts with `ReentrancyGuard: reentrant call`. The revert
+unwinds the whole transaction: the attacker ends with 0 ETH instead of 63.26 ETH, and oWETH keeps
+all 1,839.26 WETH (on the original code it loses 81 WETH). Ordinary sequences of calls
+(supply, borrow, repay, withdraw) still work, because each call releases the lock on return.
+
+**Provenance.** The Immunefi post-mortem
+([Hack Analysis: Omni Protocol](https://immunefi.com/blog/bug-fix-reviews/hack-analysis-omni-protocol-july-2022/))
+names the cause: two Pool paths (`executeWithdrawERC721`, `executeERC721LiquidationCall`) with
+no reentrancy lock that burn the nToken and transfer the NFT before clearing the collateral flag.
+Omni was Parallel Finance's NFT money market; the initial paraspace-core commit
+([1e43ee4](https://github.com/parallel-finance/paraspace-core/commit/1e43ee4f9e171ae070b4b030146c903d54436da1))
+still has Omni's unguarded `Pool`, and the two commits linked above added the shared guard. The
+patch applies that guard set to Omni's verified `Pool`, with two deviations: paraspace-core first
+kept the lock in a new inherited state variable (a storage-layout shift on an existing proxy), so
+the lock here sits in a fixed hashed slot, as paraspace-core's later `ParaReentrancyGuard` does;
+and the two stable-rate functions, which paraspace-core removed, are guarded too. The patch
+touches only the `Pool` implementation; `SupplyLogic` and `LiquidationLogic` keep their
+transfer-before-flag-update order, which the guard makes unreachable from a callback. Correction
+to the sections above: the `Pool` implementation behind the proxy
+(`0x50C7a557d408a5f5a7FDBE1091831728Ae7Eba45`) and its `SupplyLogic` library
+(`0x5070F878a39162Ff22fb04F52fd3C50d76758547`) are Etherscan-verified. The two addresses listed
+as "implementation" in Key info are the `SupplyLogic` and `LiquidationLogic` libraries, not Pool
+implementations; only `LiquidationLogic` (`0x46FC17Be725Ec5634e1a0efb14B5246B9e96125f`) is
+unverified.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/protocol/pool/Pool.sol](patch/src/contracts/protocol/pool/Pool.sol)) is
+compiled with the on-chain `Pool`'s exact compiler settings (linked libraries and the
+`ADDRESSES_PROVIDER` immutable carried over) and etched over the implementation at the fork block
+([patch/runtime/](patch/runtime/0x50c7a557d408a5f5a7fdbe1091831728ae7eba45.hex)).
+[test/Omni_patch.sol](test/Omni_patch.sol) runs the Playground's exploit contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-07-Omni_exp --match-path test/Omni_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: attacker ends with 63.261234230832897 ETH; oWETH loses 81 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ReentrancyGuard: reentrant call`; attacker 0 ETH; oWETH stays at 1,839.260008938844149345 WETH |
+| `test_patched_supplyBorrowRepayWithdraw` (Pool still works) | PASS: supply one Doodle (13.5 ETH collateral), borrow 4.05 WETH, undercollateralised withdraw still refused (error `35`), repay in the next block, withdraw the Doodle |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Pool`. "Go to the fix" stops on the lock check inside the
+re-entrant `liquidationERC721`, where the attack now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was isolated into a standalone Foundry project (the umbrella DeFiHackLabs

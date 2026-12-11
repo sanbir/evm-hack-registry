@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the gateway's stake rows when it is unregistered",
+  "summary": "`unregister` now also runs `delete stakes[peerIdHash]`. A peerId registered again starts with an empty stake array, so `_unstakeable` has no withdrawn row to sum against the reset `totalUnstaked: 0`, and the same 100 SQD cannot be paid out twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/commit/2649d5bfe22f004461a0c2b88a85085ef767ba09",
+    "note": "Pashov C-01 recommends deleting the stakes mapping on unregister. Subsquid shipped exactly that line in commit 2649d5b (\"fix gateway bugs (#37)\", 2024-02-12): `delete stakes[peerIdHash];` after `delete gateways[peerIdHash];` in GatewayRegistry.unregister. That commit also changes computationUnitsAvailable and setGatewayAddress for other findings; only the unregister line addresses this one and only it is applied here. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol",
+      "patched": "patch/src/test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol"
+    }
+  ],
+  "test": "test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stakes array survived unregister",
+    "label": "Reverts with stakes array survived unregister: the run's check that the withdrawn row is still there fails, so there is no second unstake and the registry keeps both 100 SQD stakes"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 171,
+    "title": "Fix: the re-registered peerId has no stake rows left",
+    "text": "unregister now ran delete stakes[peerIdHash] (line 119) right after deleting the gateway, so Alice's withdrawn 100 SQD row is gone. Asked for the row count, the registry returns 0 instead of 1: there is nothing for a re-registered peerId to sum against totalUnstaked: 0. (The via-IR build gives line 119 no step of its own; the cleared slots are written inside the unregister call and this is the first read of them.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 236,
+      "title": "Same attack: the registry holds two stakes, 200 SQD",
+      "text": "run() starts as before. Another gateway staked 100 SQD and Alice staked 100 SQD for 200 blocks; both locks are already over at block 301."
+    },
+    {
+      "contract": "exploit",
+      "line": 239,
+      "title": "First unstake withdraws Alice's 100 SQD (unchanged)",
+      "text": "This is Alice's legitimate withdrawal. totalUnstaked becomes 100, equal to totalStaked."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 141,
+      "title": "The stake is paid out once",
+      "text": "token.transfer sends 100 SQD to Alice. The registry still holds the other gateway's 100 SQD."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "unregister deletes the gateway, and now its stake rows",
+      "text": "totalStaked equals totalUnstaked, so unregister is allowed. It deletes gateways[peerId] as before and, with the fix on line 119, also deletes stakes[peerId]: the 100 SQD row that was just withdrawn is cleared in this same call."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "title": "Fix: the stake array is empty",
+      "text": "The exploit asks how many stake rows Alice's peerId still has. The answer is 0, not 1: the row it planned to unstake a second time no longer exists."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "occurrence": 4,
+      "title": "The withdrawn row is gone, the run reverts",
+      "text": "The exploit needs stakeCount to still be 1 before it re-registers. It is 0, so require reverts with stakes array survived unregister. The whole run is rolled back: no second unstake, and the registry keeps both 100 SQD stakes."
+    }
+  ]
+}

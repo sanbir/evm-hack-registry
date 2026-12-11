@@ -77,6 +77,61 @@ The borrower receives 1000000 credit instead of 1000000000000000000. The differe
 
 Return one unit from both branches. For the 1e18 unit, scale the live price by `10**(18 - USDT.decimals())` before callers divide by 1e18. For a 6-decimal unit, return `10**USDT.decimals()` when supply is zero.
 
+## Fix
+
+**Return the share price in the 1e18 unit in both branches.** The non-zero-supply branch of
+`getPricePerFullShare` multiplies the 6-decimal USDT balance by `10 ** (18 - USDT_DECIMALS)`
+before dividing by `totalSupply`. That is the only change: the zero-supply branch, `borrow`, the
+storage layout and the interface are as before.
+
+```diff
+         if (totalSupply == 0) {
+             return 1e18;
+         }
+-        // @> VULN: non-zero supply returns a 6-decimal USDT unit, not the 1e18 unit
+-        return (balance() * 1e18) / totalSupply;
++        // FIX: scale the 6-decimal USDT balance up so both branches return the 1e18 unit
++        return (balance() * (10 ** (18 - USDT_DECIMALS)) * 1e18) / totalSupply;
+     }
+```
+
+**Why it stops the exploit.** The harm is the unit flip: one 18-decimal share backed by 1e6 raw
+USDT was priced 1e6, so `borrow`'s `shares * price / 1e18` paid 1e6 credit instead of 1e18. With
+the fix the same state is priced `1e6 * 1e12 * 1e18 / 1e18 = 1e18`, the unit the empty vault
+already returns. The run's check that it got the 6-decimal price (`require(price == WRONG_PRICE)`)
+reverts with `price` and the whole run is rolled back: no credit is minted or borrowed. On the
+same state after the revert, a borrow against one share pays the full 1e18 credit and leaves 0 in
+the vault.
+
+**Provenance.** Zokyo's recommendation: one unit in both branches, "either units of 1e18 in both
+cases or 1e6 in both cases". The report's last sample code takes the 1e6 option (return
+`10**USDT.decimals()` at zero supply) and marks the finding resolved in commit 6d90f9f, which is
+not public; no Narwhal repository was found. This PoC's consumer, `borrow`, divides by 1e18 and
+pays an 18-decimal credit, so the patch takes the 1e18 option: one line at the root cause makes
+the price right for that caller, whereas the 1e6 option would also need `borrow` rewritten. The
+PoC's own control contract `TradingVaultV2Fixed` (which converts the price in `borrow` instead) is
+left unchanged in the patched copy and is not used by the patch test.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol](patch/src/test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha.sol);
+[test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha_patch.sol](test/44679-methods-returning-price-in-the-wrong-units-zokyo-none-narwha_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_borrow_uses_six_decimal_price` (control, original code) | PASS: price 1e6, borrow pays 1e6, 999999999999000000 credit left in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `price`; nothing borrowed; on the same state the price is 1e18 and one share borrows 1e18 credit |
+| `test_patched_priceUnitConsistentAcrossBranches` (functionality) | PASS: 1e18 at zero supply and at 1 USDT per share; 1.5e18 for 3 USDT over 2 shares; 0.25e18 for 1 USDT over 4 shares |
+| `test_patched_borrowPaysBackingValue` (functionality) | PASS: half a share at 1.5 USDT per share borrows 0.75e18 credit |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the return that now scales the USDT
+balance into the 1e18 unit.
+
 ## How to reproduce
 
 ```bash

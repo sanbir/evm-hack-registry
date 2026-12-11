@@ -68,6 +68,64 @@ Validators lose 500 tokens of yield that was already accrued. The tokens remain 
 
 Call `distributeRewards` before updating `lastReward`, and only when `lastReward` has already been set.
 
+## Fix
+
+**Distribute the accrued rewards before the rate change moves lastReward.** `setDailyRewardRate`
+now starts with a call to `distributeRewards()`, so the days accrued at the old rate are paid
+before the new rate is stored and `lastReward` moves to today. `distributeRewards` changes from
+`external` to `public` so the setter can call it. The storage layout and the external interface
+are unchanged.
+
+```diff
+     function setDailyRewardRate(uint256 newRate) external {
++        distributeRewards(); // FIX: pay the days accrued at the old rate before the cursor moves
+         dailyRewardRate = newRate;
+-        // @> VULN: lastReward is moved to the current day, so already-accrued days drop out of pending()
+         lastReward = block.timestamp / 1 days;
+     }
+ 
+-    function distributeRewards() external {
++    function distributeRewards() public {
+         uint256 reward = pending();
+         lastReward = block.timestamp / 1 days;
+         paid += reward;
+```
+
+**Why it stops the exploit.** The loss comes from `lastReward` jumping to today while five days
+at 100 tokens per day are still unpaid. With the fix, the rate change first pays those 500 tokens
+to the validator at the old rate (`paid` becomes 500), and only then moves the cursor. The later
+`distributeRewards` has nothing left to pay and nothing was skipped. The run's check that nothing
+was paid (`require(vault.paid() == 0)`) reverts with `paid`. Replaying the same rate change on the
+patched vault, the validator holds 500 tokens and the vault holds 0.
+
+**Provenance.** Pashov's veTenet review
+([H-01](https://github.com/pashov/audits/blob/master/solo/md/veTenet-security-review.md))
+recommends calling `distributeRewards` before `lastReward` is updated, only when `lastReward` has
+already been set. The review lists a fixes commit in `tenet-org/veTenet-contracts`, but that
+repository is not public, so the shipped code could not be checked. The patch leaves out the
+"already set" guard: this PoC's vault always sets `lastReward` in its constructor, to `day - 5`,
+which is 0 for a vault deployed on day 5. A `lastReward != 0` guard would skip the settlement
+exactly in that case and keep the bug.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol](patch/src/test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol);
+[test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield_patch.sol](test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attack` (control, original code) | PASS: `pending()` 500 tokens before the rate change, 0 after; validator receives 0; 500 tokens stay in the vault |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; the same rate change pays the validator 500 tokens, `paid` 500, vault 0, nothing pending |
+| `test_patched_rateChangeSettlesAtOldRate` (functionality) | PASS: 5 old days paid at 100 per day (500), a same-day second change pays nothing, 3 later days at 300 per day (900), total paid 1400 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops where the rate change enters
+`distributeRewards()` and pays the 500 accrued tokens before the cursor moves.
+
 ## How to reproduce
 
 ```bash

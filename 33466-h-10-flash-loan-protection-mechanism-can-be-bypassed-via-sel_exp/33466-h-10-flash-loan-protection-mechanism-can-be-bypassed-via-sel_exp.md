@@ -174,6 +174,70 @@ sequenceDiagram
   bypass is realistically reachable by any sufficiently capitalized actor,
   not just a sophisticated attacker with pre-existing capital.
 
+## Fix
+
+**Mark the receiving note as freshly deposited when liquidate() moves collateral into it.**
+`liquidate()` now sets `idToBlockOfLastDeposit[to] = block.number` before `vault.move()`, the
+same marker `deposit()` sets. That is the only code change (plus the comment above the
+function): the storage layout, the interface and `deposit`/`withdraw` are as before. This is the
+fix DYAD shipped in
+[commit 39c8994](https://github.com/DyadStablecoin/contracts/commit/39c89940179f55f9529b75244f06415add5d074f).
+
+```diff
+-    // @> VULN: liquidate() moves the FULL collateral balance to `to` via
+-    // `vault.move()` but never touches `idToBlockOfLastDeposit[to]` --
+-    // the receiving note's flash-loan guard marker is left exactly as it
+-    // was before this block, even though it just received fresh collateral.
++    // FIX (DYAD commit 39c8994): liquidate() credits `to` with collateral via
++    // `vault.move()`, so it now marks `to` like a deposit -- the receiving
++    // note cannot be withdrawn from in the same block either.
+     function liquidate(uint256 id, uint256 to) external {
+         require(liquidatable[id], "not liquidatable");
+         uint256 collateral = vault.balanceOf(id);
++        idToBlockOfLastDeposit[to] = block.number; // FIX: `move` acts like a deposit
+         vault.move(id, to, collateral);
+         liquidatable[id] = false;
+     }
+```
+
+**Why it stops the exploit.** The bypass relies on note B's marker staying stale after
+`liquidate(A, B)` moves A's 1 WETH into B. With the fix, B carries the current block's marker
+as soon as the collateral lands, so `withdraw(B, …)` in the same block reverts with
+`DepositedInSameBlock`, exactly like the direct withdraw from A. In the Exploit's run the check
+that B's marker is stale (`require(manager.idToBlockOfLastDeposit(ID_B) != block.number, …)`)
+now fails, and the whole run reverts with `harm precondition: B's guard marker was never
+refreshed`: the Exploit gets 0 WETH back in that block and nothing leaves the vault. Run step
+by step without that check, the same-block `withdraw(B, 1 WETH)` reverts with
+`DepositedInSameBlock` and the 1 WETH stays in note B.
+
+**Provenance.** The finding's Recommended Mitigation (make the Kerosene price harder to
+manipulate, add a mint fee) lowers the payoff but does not close the guard gap. DYAD closed it
+in commit 39c8994 ("add flash loan protection for liquidatios", 2024-04-29), which adds
+``lastDeposit[to] = block.number; // `move` acts like a deposit`` to `VaultManagerV2.liquidate`
+before the vault moves. The same line is in DYAD's later `VaultManagerV3` and `VaultManagerV5`.
+The patch applies that line to this PoC's reduced manager, whose marker keeps the contest
+code's name `idToBlockOfLastDeposit`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol](patch/src/test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol);
+[test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel_patch.sol](test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_selfLiquidation_bypassesFlashLoanGuard` (control, original code) | PASS: 1 WETH deposited into A, moved to B by `liquidate`, withdrawn from B in the same block; B ends at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm precondition: B's guard marker was never refreshed`; the Exploit holds 0 WETH, B holds 0 |
+| `test_patched_sameBlockWithdrawAfterLiquidationReverts` (attack steps without the Exploit's check) | PASS: B is marked with the current block, `withdraw(B, 1 WETH)` reverts with `DepositedInSameBlock`, the 1 WETH stays in B |
+| `test_patched_liquidationProceedsWithdrawableNextBlock` (functionality) | PASS: the liquidator withdraws the 1 WETH it received in the next block; a plain 0.4 WETH deposit is withdrawn a block later |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the line in `liquidate()` that marks
+note B as freshly deposited.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.md

@@ -1,0 +1,13 @@
+--- a/test/58392-lend-cross-chain-collateral-is-miscalculated-in-borrowwithinterest.sol
++++ b/test/58392-lend-cross-chain-collateral-is-miscalculated-in-borrowwithinterest.sol
+@@ -116,8 +116,8 @@
+             }
+         } else {
+             for (uint256 i = 0; i < collaterals.length; i++) {
+-                // Only include a cross-chain collateral borrow if it originated locally.
+-                if (collaterals[i].destEid == currentEid && collaterals[i].srcEid == currentEid) { // @> VULN: srcEid != destEid for any cross-chain borrow, so this is ALWAYS false — the cross-chain debt is counted as 0
++                // Include every cross-chain collateral borrow recorded on this (destination) chain.
++                if (collaterals[i].destEid == currentEid) { // FIX: match on destEid only; srcEid is the other chain for every cross-chain borrow
+                     borrowedAmount +=
+                         (collaterals[i].principle * LTokenInterface(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
+                 }

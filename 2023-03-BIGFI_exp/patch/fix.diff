@@ -1,0 +1,16 @@
+--- a/DxBurnToken.sol
++++ b/DxBurnToken.sol
+@@ -827,7 +827,12 @@
+     }
+ 
+     function burn(uint256 _value) public {
+-        _burn(msg.sender, _value);
++        uint256 rValue = _value.mul(_getRate());
++        require(rValue <= _rOwned[msg.sender], "Burn amount exceeds balance");
++        _rOwned[msg.sender] = _rOwned[msg.sender].sub(rValue);
++        _rTotal = _rTotal.sub(rValue);
++        _tTotal = _tTotal.sub(_value);
++        emit Transfer(msg.sender, dead, _value);
+     }
+     
+     function setTaxFeePercent(uint256 taxFee) external onlyOwner() {

@@ -1,0 +1,23 @@
+--- a/test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol
++++ b/test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol
+@@ -75,15 +75,15 @@
+ 
+     function withdrawValidator(uint256 validatorId, uint256 finalEffectiveBalance) external {
+         uint256 owedAmount = VALIDATOR_CAPACITY - finalEffectiveBalance;
+-        // @> VULN: removeOperatorValidator is skipped when owedAmount == 0, so the operator stays registered
++        uint256 recoverAmount; // FIX: stays 0 when the full 32 ETH came back
+         if (owedAmount > 0) {
+             uint256 availableCollateral = registry.collateralUnit() * 4;
+             owedAmount = owedAmount > availableCollateral ? availableCollateral : owedAmount;
+-            uint256 recoverAmount = owedAmount / 4;
+-            for (uint256 i; i < operatorLength[validatorId]; i++) {
+-                registry.removeOperatorValidator(operatorIds[validatorId][i], validatorId, recoverAmount);
+-            }
++            recoverAmount = owedAmount / 4;
+         }
++        for (uint256 i; i < operatorLength[validatorId]; i++) { // FIX: remove every operator, owed or not
++            registry.removeOperatorValidator(operatorIds[validatorId][i], validatorId, recoverAmount);
++        }
+         countedAfterExit = registry.validatorCount(REMOVED);
+     }
+ 

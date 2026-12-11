@@ -1,0 +1,25 @@
+--- a/test/65952-rootvalidatoroninstall-permissionless-and-lacks-self-binding.sol
++++ b/test/65952-rootvalidatoroninstall-permissionless-and-lacks-self-binding.sol
+@@ -52,14 +52,21 @@
+ 
+     mapping(address => EcdsaValidatorStorage) public ecdsaValidatorStorage;
+     event RootValidatorRegistered(address indexed onchainlab);
++    error InvalidInstallData(uint256 length);
++    error InstallSenderMismatch(address caller, address bound);
++    error AlreadyInitialized(address smartAccount);
+ 
+     function bound(address account) external view returns (address) {
+         return ecdsaValidatorStorage[account].onchainlab;
+     }
+ 
+     function onInstall(bytes calldata _data) external payable {
++        if (_data.length < 20) revert InvalidInstallData(_data.length);
+         address payable onchainlab = payable(address(bytes20(_data[0:20])));
+-        // @> VULN: stores the caller-supplied address with no self-binding and no already-initialized guard
++        if (onchainlab != msg.sender) revert InstallSenderMismatch(msg.sender, onchainlab); // FIX: self-binding
++        if (ecdsaValidatorStorage[msg.sender].onchainlab != address(0)) {
++            revert AlreadyInitialized(msg.sender); // FIX: the binding is set once
++        }
+         ecdsaValidatorStorage[msg.sender].onchainlab = onchainlab;
+         emit RootValidatorRegistered(onchainlab);
+     }

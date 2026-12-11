@@ -211,6 +211,72 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Make the Delay cooldown impossible to lower.** `setTxCooldown()` in the Zodiac Delay
+mastercopy now requires the new cooldown to be at least the current one. The owner can still
+raise it, and every other owner function (`setTxExpiration`, `setTxNonce`, `enableModule`, …) is
+unchanged. No storage, interface or constructor change; the Term Delay at `0x35C99CF4…` is a
+minimal proxy over this mastercopy, so it picks the change up as is.
+
+```diff
+     /// @dev Sets the cooldown before a transaction can be executed.
+     /// @param cooldown Cooldown in seconds that should be required before the transaction can be executed
+-    /// @notice This can only be called by the owner
++    /// @notice This can only be called by the owner, and only to raise the cooldown
+     function setTxCooldown(uint256 cooldown) public onlyOwner {
++        require(cooldown >= txCooldown, "Cooldown can only be increased");
+         txCooldown = cooldown;
+     }
+```
+
+**Why it stops the exploit.** Proposal #5 reaches the Delay through its owner, the Zodiac Roles
+modifier `0xD9DdE54D…`, and its first action is `setTxCooldown(0)`. On the patched Delay that call
+fails (`0 < 608,400`). Roles only returns `false` on a failed call, so the proposal keeps going:
+`setTxExpiration(0)` and `enableModule(0x0ae12AF3…)` still succeed and the first
+`update_debt(0x33073258…, 0)` is queued. But `txCooldown` is still 608,400 seconds, so the
+`executeNextTx()` that follows in the same transaction fails with "Transaction is still in
+cooldown". The Aragon DAO turns that into `ActionFailed(4)` and the whole `executeProposal()`
+reverts: no strategy is unwound, the attacker receives 0 WETH instead of 2,841.74, and the cooldown
+stays at 608,400. A captured DAO can still queue transactions, but they now wait the full 7 days,
+which is the window the Delay exists to give (the owner side can cancel them with `setTxNonce`).
+
+**Provenance.** Derived. No Term Finance post-mortem, fix commit or patched redeploy could be
+retrieved (the Term Labs and analyst posts on X are not readable without a login). The public
+analyses (DefimonAlerts, PeckShield, GoPlus) all name `setTxCooldown(0)` on the Delay as the step
+that turned a passed vote into an immediate drain; this patch is the first item of the
+Remediation above ("a cooldown governance cannot lower") in its smallest form. It does not fix the
+other half of the root cause, the thinly held gtmvETH electorate: that logic lives in the Aragon
+TokenVoting plugin and the governor at `0x3e30DDF3…`, neither of which has verified source in this
+PoC. Note that the Delay's owner is the Roles modifier `0xD9DdE54D…` (reached by the Aragon DAO
+`0x0ae12AF3…` with role 1), not the protocol Safe.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/Delay.sol](patch/src/contracts/Delay.sol)) is compiled with the mastercopy's
+exact compiler settings (solc 0.8.0, optimizer off; the unpatched source reproduces the on-chain
+bytecode) and etched over `0xd54895B1…` at the fork block
+([patch/runtime/](patch/runtime/0xd54895b1121a2ee3f37b502f507631fa1331bed6.hex)).
+[test/TermFinanceGovernanceTakeover_patch.sol](test/TermFinanceGovernanceTakeover_patch.sol)
+replays the same `executeProposal()` call from the attacker EOA against both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-TermFinanceGovernanceTakeover_exp --match-path test/TermFinanceGovernanceTakeover_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_proposalDrainsVault` (control, original code) | PASS: `txCooldown` 608,400 → 0, Aave strategy debt → 0, attacker receives 2,841.743517563533112109 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ActionFailed(4)`; attacker 0 WETH, vault `totalAssets` 2,926.2159 WETH and idle unchanged, strategy debt unchanged, `txCooldown` still 608,400 |
+| `test_patched_cooldownCanOnlyBeRaised` (the owner can raise, not lower) | PASS: `setTxCooldown(0)` and `(608,399)` revert, `608,400` and `+1 day` are accepted |
+| `test_patched_queuedTxExecutesAfterCooldown` (the Delay still works) | PASS: a queued `update_debt(strategy, 0)` is refused immediately and executes after 608,400 s, moving the strategy's 44.3748 WETH debt back to the vault |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed Delay. "Go to the fix" jumps to the `require` that rejects
+`setTxCooldown(0)`; the walkthrough follows the proposal until `executeNextTx()` hits the
+untouched 7-day cooldown.
+
+---
+
 ## How to reproduce
 
 ```bash

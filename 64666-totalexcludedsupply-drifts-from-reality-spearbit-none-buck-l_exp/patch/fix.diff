@@ -1,0 +1,19 @@
+--- a/test/64666-totalexcludedsupply-drifts-from-reality-spearbit-none-buck-l.sol
++++ b/test/64666-totalexcludedsupply-drifts-from-reality-spearbit-none-buck-l.sol
+@@ -167,12 +167,14 @@
+ 
+     function _handleOutflow(address from, uint256 amount) internal {
+         AccountState storage s = accounts[from];
+-        s.balance -= amount; // @> BUG: excluded-account outflow never decrements totalExcludedSupply -> drift, then underflow DoS
++        if (s.excluded) totalExcludedSupply -= amount; // FIX: an excluded sender's outflow leaves the excluded supply
++        s.balance -= amount;
+     }
+ 
+     function _handleInflow(address to, uint256 amount) internal {
+         AccountState storage s = accounts[to];
+-        s.balance += amount; // BUG (mirror): excluded-account inflow never increments totalExcludedSupply
++        if (s.excluded) totalExcludedSupply += amount; // FIX: an excluded recipient's inflow joins the excluded supply
++        s.balance += amount;
+     }
+ 
+     // Verbatim eligible-supply computation consumed at epoch configuration.

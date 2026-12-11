@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract spent credit from totalCreditPerEpoch in sendToVault",
+  "summary": "sendToVault() now decrements `totalCreditPerEpoch[epoch]` by the amount it forwards to the vault, the fix Abacus shipped after OtterSec's report. The epoch total then holds only unused credit, so clearUnusedBond() can no longer pay out bonds that were already spent.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.md",
+    "note": "OtterSec's report (reproduced in the AuditVault finding) recommends decrementing the used amount from totalCreditPerEpoch in sendToVault and records it as fixed in Abacus commits 8c971a8 and 5ed34c1. The commits themselves were not located in a public repository, so the patch applies the remediation code quoted in the report's Patch section: `totalCreditPerEpoch[currentEpoch - 1] -= payload;` next to the existing `userCredit` decrement. The stale `@> VULN` comment line in clearUnusedBond is removed, which keeps every line from clearUnusedBond's payout read onward at its original number."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol",
+      "patched": "patch/src/test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol"
+    }
+  ],
+  "test": "test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cleared 200 of already-spent credit",
+    "maxProfitWei": "0",
+    "label": "Reverts: clearing epoch 1 pays 0 ETH, B's 300 ETH ticket payment goes through, and the exploit's own 200 ETH check fails"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 52,
+    "title": "Fix: spending a bond lowers the epoch total",
+    "text": "sendToVault() subtracts the 200 ETH it forwards from totalCreditPerEpoch[1], next to the userCredit decrement. The epoch-1 total drops from 200 to 0, so it now counts only credit that is still unused and still in the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: A bonds 200 ETH in epoch 1",
+      "text": "run() starts exactly as before. totalCreditPerEpoch[1] becomes 200 and the contract holds 200 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "A spends the bond in epoch 2",
+      "text": "payerA.use() calls sendToVault for A's 200 ETH of epoch-1 credit, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 52,
+      "title": "Fix: the epoch total drops to 0",
+      "text": "sendToVault() subtracts the 200 ETH it forwards from totalCreditPerEpoch[1]. The vault gets the 200 and the epoch-1 total is now 0 instead of a stale 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "B bonds 300 ETH",
+      "text": "The contract holds B's 300 ETH. B's credit for epoch 2 is 300."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 60,
+      "title": "Clearing epoch 1 reads 0",
+      "text": "clearUnusedBond(1) reads totalCreditPerEpoch[1] = 0 and pays the caller nothing. All 300 ETH of B's deposit stays in the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "B's 300 ETH ticket payment goes through",
+      "text": "_tryUse(payerB) calls sendToVault, which forwards B's 300 ETH to the vault. On the original code this call reverted with only 100 ETH left."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The exploit's 200 ETH check fails",
+      "text": "drained is 0, not 200, so run() reverts with \"cleared 200 of already-spent credit\" and the whole run is rolled back."
+    }
+  ]
+}

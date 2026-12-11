@@ -1,0 +1,22 @@
+--- a/contracts/game/Game.sol
++++ b/contracts/game/Game.sol
+@@ -231,14 +231,16 @@
+ 
+     function makeBid() external payable {
+         require(msg.value > newBidEtherMin(), "bid is too low");
+-        if (bidAddress != address(0)) {
+-            _sendEther(bidAddress, bidEther);
+-        }
++        address prevBidder = bidAddress;
++        uint256 prevBid = bidEther;
+         bidAddress = msg.sender;
+         bidEther = msg.value;
+         if (auctionEndTime == 0)
+             auctionEndTime = block.timestamp + auctionStartTimer;
+         else auctionEndTime += auctionBidAddsTimer;
++        if (prevBidder != address(0)) {
++            _sendEther(prevBidder, prevBid);
++        }
+     }
+ 
+     function _sendEther(address to, uint256 count) internal {

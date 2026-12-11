@@ -84,6 +84,59 @@ each generation boundary. Replace `onlyOwner` with `onlyAllowedCaller` on
 `initializeAlphaIndices`, then retain owner-only protection for administrative
 functions such as setting the allowed caller.
 
+## Fix
+
+**Guard initializeAlphaIndices with onlyAllowedCaller instead of onlyOwner.** One modifier
+changes on `EntropyGenerator.initializeAlphaIndices()`: the configured `allowedCaller` (the
+`TraitForgeNft` contract) may call it, the owner no longer may. `whenNotPaused`, the storage
+layout and the interface are unchanged. This is the change TraitForge shipped after the audit
+([traitforge-contracts, EntropyGenerator.sol L131](https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/EntropyGenerator/EntropyGenerator.sol#L131)).
+
+```diff
+     // The audited source line is preserved verbatim.  It should use
+     // onlyAllowedCaller so TraitForgeNft can invoke it during rollover.
+-    function initializeAlphaIndices() public whenNotPaused onlyOwner { // @> VULN: NFT is the intended caller, but onlyOwner rejects it
++    function initializeAlphaIndices() public whenNotPaused onlyAllowedCaller { // FIX: the NFT (allowedCaller) runs it on every generation rollover
+         alphaIndexVersion++;
+     }
+```
+
+**Why it stops the exploit.** The DoS needs the NFT's rollover call to be rejected. With the fix
+`msg.sender` (`TraitForgeNft`) equals `allowedCaller`, so `initializeAlphaIndices()` runs,
+`alphaIndexVersion` goes from 0 to 1 and the capped mint completes (`totalMinted` 1,
+`currentGeneration` 2). The run's own check that the mint reverted (`require(!ok, ...)`) then
+reverts with `mint unexpectedly succeeded`. After that, any user's `mintToken()` crosses the
+generation boundary normally.
+
+**Provenance.** The Code4rena finding (H-06, confirmed by the sponsor) recommends exactly this
+modifier swap. TraitForge's post-audit code (commit
+[790fa26](https://github.com/TraitForge/traitforge-contracts/commit/790fa26669c442b21bc6041aa9eeee8bfd04d4c6),
+"Initial commit with the latest code", 2024-08-28) declares
+`initializeAlphaIndices() public onlyAllowedCaller`. That version also drops `whenNotPaused`
+from the function; the patch takes only the modifier swap that addresses this finding. As in the
+shipped code, the owner can no longer call the function directly, so the synthetic's
+owner-only control helper `ownerInitializeAlphaIndices()` reverts on the patched contract.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol](patch/src/test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol);
+[test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena_patch.sol](test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_nftCallerIsRejectedAtGenerationRollover` (control, original code) | PASS: the capped mint reverts; `totalMinted` 0, generation 1, `alphaIndexVersion` 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `mint unexpectedly succeeded`; a user's `mintToken()` then gives `totalMinted` 1, generation 2, `alphaIndexVersion` 1 |
+| `test_patched_mintAcrossGenerationRollovers` (functionality) | PASS: three mints, three rollovers, generation 4, `alphaIndexVersion` 3 |
+| `test_patched_onlyAllowedCallerCanInitialize` (access control) | PASS: a stranger and the owner both revert with `caller is not allowed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed generator. "Go to the fix" stops on the `onlyAllowedCaller` guard
+that now admits the NFT.
+
 ## How to reproduce
 
 ```bash

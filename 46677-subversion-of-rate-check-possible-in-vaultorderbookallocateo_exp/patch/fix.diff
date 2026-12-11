@@ -1,0 +1,13 @@
+--- a/test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol
++++ b/test/46677-subversion-of-rate-check-possible-in-vaultorderbookallocateo.sol
+@@ -93,8 +93,8 @@
+         for (uint256 i = 0; i < campaignIds.length; ++i) {
+             // Ensure that the LP could deposit quantity base tokens into the vault and still receive the desired reward rate,
+             uint256 rate = IVault(order.targetVault).previewRateAfterDeposit(campaignIds[i], quantity);
+-            tokenToRate[order.tokensRequested[i]] += rate; // @> VULN: index i walks campaignIds but the cache key is tokensRequested[i]
+-            // FIX: tokenToRate[IVault(order.targetVault).campaignToToken(campaignIds[i])] += rate;
++            tokenToRate[IVault(order.targetVault).campaignToToken(campaignIds[i])] += rate; // FIX: credit the campaign's own reward token
++            // (was tokenToRate[order.tokensRequested[i]], keyed by the campaign loop index; Royco commit f455475d)
+         }
+         for (uint256 i; i < order.tokenRatesRequested.length; ++i) {
+             if (order.tokenRatesRequested[i] > tokenToRate[order.tokensRequested[i]]) {

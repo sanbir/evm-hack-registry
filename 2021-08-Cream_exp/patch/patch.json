@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Book the new debt before sending the borrowed tokens out",
+  "summary": "`borrowFresh` now writes `accountBorrows[borrower]` and `totalBorrows` before `doTransferOut`, instead of after. When AMP's `tokensReceived` hook re-enters the protocol mid-transfer, the AMP debt is already on the books, so the comptroller's liquidity check for a sibling-market borrow sees it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/CreamFi/compound-protocol/commit/da251434f532f00090879c7a40328588aa2480bc",
+    "note": "CREAM's own fix after the incident (commit da25143, 'contracts/, tests/: handle erc777', merged in PR #132 on 17 Sep 2021). Only its contracts/CToken.sol borrowFresh hunk is adopted, verbatim, applied to the verified CCollateralCapErc20Delegate implementation behind the crAMP proxy. The same commit also reorders redeemFresh in CCollateralCapErc20 and CErc20/CWrappedNative; those paths are not used by this exploit."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3c710b981f5ef28da1807ce7ed3f2a28580e0754",
+      "chainId": 1,
+      "contractName": "CCollateralCapErc20Delegate",
+      "files": [
+        "contracts/CToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Cream_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts: the reentrant 354 ETH crETH borrow is rejected, so the attack holds ~257 WETH against a 502 WETH flash-loan repayment; crETH and crAMP keep their cash, no profit"
+  },
+  "fix": {
+    "contract": "0x3c710b981f5ef28da1807ce7ed3f2a28580e0754",
+    "file": "contracts/CToken.sol",
+    "line": 507,
+    "title": "Fix: the AMP debt is booked before the AMP leaves",
+    "text": "crAMP's `borrowFresh` now writes `accountBorrows[borrower]` and `totalBorrows` here, before `doTransferOut` on line 517 sends the 19.48M AMP. AMP still calls the attacker's `tokensReceived` hook during that transfer, but any liquidity check made from inside the hook already counts the new AMP debt. The per-market `nonReentrant` lock is unchanged; it no longer matters that crETH's lock is open, because there is no stale state left to exploit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Same attack: flash-borrow 500 WETH",
+      "text": "run() registers the exploit as its own AMP recipient and flash-borrows 500 WETH from the UNI/WETH pair, exactly as in the vulnerable run. The callback unwraps it, mints 500 ETH of crETH collateral and borrows 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Borrow 19.48M AMP from crAMP",
+      "text": "The same 19.48M AMP borrow. crAMP's `borrowAllowed` passes as before: with only 1 ETH of debt, 500 ETH of collateral covers it."
+    },
+    {
+      "contract": "0x3c710b981f5ef28da1807ce7ed3f2a28580e0754",
+      "file": "contracts/CToken.sol",
+      "line": 507,
+      "title": "Fix: the debt is written first",
+      "text": "The patched `borrowFresh` records the attacker's 19.48M AMP principal and the new `totalBorrows` before any AMP leaves the market. From here on, every liquidity check sees this loan."
+    },
+    {
+      "contract": "0xff20817765cb7f73d4bde2e66e067e58d11095c2",
+      "line": 1960,
+      "title": "AMP still fires the recipient hook",
+      "text": "`doTransferOut` sends the AMP and AMP calls the exploit's `tokensReceived` mid-transfer, as before. The token's behaviour is unchanged; what changed is that crAMP's books are already up to date."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The reentrant 354 ETH borrow from crETH",
+      "text": "From the hook the exploit calls `crETH.borrow(354 ETH)`. crETH's own `nonReentrant` lock is still open, so the call goes through to the comptroller's liquidity check."
+    },
+    {
+      "contract": "0xd06527d5e56a3495252a528c4987003b712860ee",
+      "file": "contracts/CToken.sol",
+      "line": 740,
+      "title": "The comptroller rejects it",
+      "text": "`borrowAllowed` now counts the 19.48M AMP debt: the account has only ~26.6 ETH of borrowing capacity left, so crETH returns `COMPTROLLER_REJECTION` (error 3) and sends no ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The flash loan cannot be repaid: revert",
+      "text": "Without the 354 ETH the exploit holds about 257 WETH (1 ETH re-wrapped plus ~256 WETH from dumping the AMP) but owes 502 WETH. The WETH transfer fails and the whole transaction reverts: crETH and crAMP keep their cash and the attacker gains nothing."
+    }
+  ]
+}

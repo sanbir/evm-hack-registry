@@ -1,0 +1,33 @@
+--- a/test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol
++++ b/test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol
+@@ -119,8 +119,8 @@
+         return quoted * (10000 - slippageBps) / 10000; // @beat:min
+     }
+ 
+-    function buy(uint256 amountIn) external {
+-        uint256 minOut = _getAmountOutMin(amountIn);
++    function buy(uint256 amountIn, uint256 minBeamOut) external {
++        uint256 minOut = minBeamOut; // FIX: the buyer states the minimum BEAM, not a % of the spot quote
+         weth.approve(address(pair), amountIn);
+         uint256 outAmt = pair.swap(address(weth), amountIn, address(this));
+         require(outAmt >= minOut, "slippage");
+@@ -154,7 +154,7 @@
+         uint256 beforeBal = weth.balanceOf(address(this));
+         weth.approve(address(pair), START);
+         pair.swap(address(weth), START, address(this)); // @beat:skew
+-        burner.buy(SPEND); // @beat:buy
++        IBuyBurnerV1(address(burner)).buy(SPEND); // @beat:buy
+         beam.approve(address(pair), beam.balanceOf(address(this)));
+         pair.swap(address(beam), beam.balanceOf(address(this)), address(this)); // @beat:unsandwich
+         profit = weth.balanceOf(address(this)) - beforeBal; // @beat:profit
+@@ -164,3 +164,10 @@
+         require(weth.balanceOf(address(burner)) == 0, "protocol spent its WETH");
+     }
+ }
++
++// The pre-fix entry point. The attacker keeps sending the same calldata (same selector
++// and argument) as in the vulnerable run; the patched BuyBurner no longer derives the
++// minimum BEAM out on-chain, so it has no one-argument buy.
++interface IBuyBurnerV1 {
++    function buy(uint256 amountIn) external;
++}

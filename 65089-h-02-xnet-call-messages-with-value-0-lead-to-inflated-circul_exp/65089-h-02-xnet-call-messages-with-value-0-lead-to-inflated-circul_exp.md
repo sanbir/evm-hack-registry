@@ -75,6 +75,62 @@ The source subnet can still account for 5000 that already left. Destination supp
 
 Remove the `kind != Call` filter and add `msgs[i].value` for every bottom-up message before subtracting from `circSupply`, as in the report's patch.
 
+## Fix
+
+**Debit every bottom-up message's value from the subnet's circulating supply.** The
+`kind != IpcMsgKind.Call` filter in `execBottomUpMsgs` is removed, so `msgs[i].value` is added to
+`totalValue` for every message before it is subtracted from `circSupply`. Nothing else changes: the
+storage layout, the interface and the apply loop are as before. This is the fix the IPC gateway
+behind Recall shipped in
+[consensus-shipyard/ipc#1353](https://github.com/consensus-shipyard/ipc/commit/a90d5f7e33c0900a06c6b89dce75798928bbde5b).
+
+```diff
+         for (uint256 i; i < crossMsgLength;) {
+             seenKind = uint8(msgs[i].kind);
+-            // @> VULN: Call messages with value are omitted from totalValue
+-            if (msgs[i].kind != IpcMsgKind.Call) {
+-                totalValue += msgs[i].value;
+-            }
++            // FIX: every message's value is debited, Call included (ipc #1353)
++            totalValue += msgs[i].value;
+             unchecked {
+                 ++i;
+             }
+```
+
+**Why it stops the exploit.** The harm is a Call that moves 5000 while subnet A's `circSupply`
+stays 1,000,000. With the fix the Call's 5000 is counted, `circSupplyA` falls to 995,000, the
+destination supply is 5000 and the recipient gets 5000 IPC: supplies sum to 1,000,000, equal to
+the tokens. The run's check that `circSupplyA` is still 1,000,000 (`require(..., "circA")`)
+reverts, the whole run is rolled back and the probe holds 0 UNBACKED.
+
+**Provenance.** The commit
+[a90d5f7](https://github.com/consensus-shipyard/ipc/commit/a90d5f7e33c0900a06c6b89dce75798928bbde5b)
+("fix: prevent xnet call messages with non-zero value from inflating child subnet circulating
+supply", #1353) makes this exact change in `CheckpointingFacet.execBottomUpMsgs` and updates the
+gateway test to expect the supply to drop by the Call values. It matches the Code4rena report's
+recommended mitigation. The patch applies it verbatim to the PoC's quoted facet; the doc comment
+above the function is updated to match.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol](patch/src/test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul.sol);
+[test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul_patch.sol](test/65089-h-02-xnet-call-messages-with-value-0-lead-to-inflated-circul_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_call_value_leaves_5000_unbacked` (control, original code) | PASS: source supply stays 1,000,000, accounted value 0, 5000 unbacked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `circA`; 0 UNBACKED, gateway keeps 1,000,000 IPC; the same Call then leaves `circSupplyA` at 995,000 and supply minus tokens at 0 |
+| `test_patched_batchesDebitEveryMessageValue` (functionality) | PASS: a 100 Transfer is debited as before; Calls of 2000, 3000 and 0 debit 5000 and pay both recipients; a Call worth more than the supply reverts with `NotEnoughSubnetCircSupply` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed facet. "Go to the fix" stops on the addition that now counts the
+Call's value.
+
 ## How to reproduce
 
 ```bash

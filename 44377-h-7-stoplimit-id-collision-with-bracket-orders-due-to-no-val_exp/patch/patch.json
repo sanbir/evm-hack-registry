@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give every order id its own per-sender nonce",
+  "summary": "`generateOrderId` now increments `nonces[sender]` on every call and hashes `(sender, nonce, blockhash(block.number - 1))` instead of `(sender, block.timestamp)`. A user's bracket order and stop-limit opened in the same block get different ids, so the stop fill cannot overwrite the live bracket order or put its id in the pending list twice.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/9128d1e4ad45d6713c455ed9771cc49cdab15347",
+    "note": "Oku's audit-fix PR (gfx-labs/oku-custom-order-types#1) lists issue 761 under commit 9128d1e \"rework order ID generation\": AutomationMaster gains mapping(address => uint96) nonces, and generateOrderId hashes (sender, nonces[sender]++, blockhash(block.number - 1)) and loses `view`. The patch applies that change to the PoC's AutomationMaster with one deviation: the EVM Playground runs at block 0, where block.number - 1 underflows, so the patch reads blockhash(block.number == 0 ? 0 : block.number - 1); on any block >= 1 it is the shipped expression. The watson's recommendation (pass the calling contract plus a global nonce) and the write-up's existence check in Bracket._createOrder were not shipped; the merged Bracket still writes orders[existingOrderId] unchecked, so Bracket and StopLimit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol",
+      "patched": "patch/src/test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol"
+    }
+  ],
+  "test": "test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ids diverged",
+    "label": "Reverts with ids diverged: the stop-limit gets its own id, nothing is overwritten or refunded twice, Bracket keeps the victim's 5,000 USDT"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 64,
+    "occurrence": 8,
+    "title": "Fix: the stop-limit's id hashes the next nonce",
+    "text": "generateOrderId now hashes (sender, nonce, previous blockhash), and the attacker's nonce moved from 0 to 1 when the bracket order took its id. Same sender, same block, but a different hash input, so StopLimit's order gets a different id from the attacker's live bracket order."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "Same attack: a 5,000 USDT bracket order",
+      "text": "run() starts as before. The victim's 5,000 USDT is already escrowed in Bracket, and the attacker opens its own 5,000 USDT bracket order."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "The bracket id consumes nonce 0",
+      "text": "generateOrderId reads the attacker's nonce (0), stores 1, and hashes keccak(attacker, 0, previous blockhash). That is the bracket order's id."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 113,
+      "title": "Bracket books the order (unchanged)",
+      "text": "orders[id] holds 5,000 USDT and the id is pushed once, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 242,
+      "title": "Same block, a 10,000 USDT stop-limit",
+      "text": "StopLimit pulls 10,000 USDT from the attacker. The sender and the block are the same as for the bracket order."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 183,
+      "title": "StopLimit asks the master for an id (unchanged)",
+      "text": "orderId = MASTER.generateOrderId(msg.sender), exactly as in the vulnerable run. Before the fix this call returned the bracket order's id."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "occurrence": 8,
+      "title": "Fix: the stop's id hashes nonce 1",
+      "text": "The attacker's nonce is now 1, so the hash input differs from the bracket order's and the stop-limit gets a different id. The stop fill can no longer name the live bracket order."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The ids differ, the attack stops",
+      "text": "The run needs the two ids to match before it fills the stop. They do not, so require(stopOrderId == bracketOrderId) reverts with ids diverged and everything is rolled back: no overwrite, no double refund, and Bracket keeps the victim's 5,000 USDT."
+    }
+  ]
+}

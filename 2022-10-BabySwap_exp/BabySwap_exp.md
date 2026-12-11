@@ -484,6 +484,73 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Report swaps to SwapMining only when they go through BabySwap's own factory.** `BabySmartRouter`
+calls `SwapMining.swap()` for a hop only if the caller-supplied `factories[i]` is the router's own
+`factory` immutable, the same test `routerFee()` already applies. The change is made at both
+places the router reports to mining (`_swap` and `_swapSupportingFeeOnTransferTokens`). Aggregated
+swaps through other factories still execute; they just earn no mining weight. No storage, interface,
+`SwapMining` or line-number change.
+
+```diff
+             uint amountOut = amounts[i + 1];
+-            if (swapMining != address(0)) {
++            if (swapMining != address(0) && factories[i] == factory) {
+                 ISwapMining(swapMining).swap(msg.sender, input, output, amountOut);
+             }
+```
+
+```diff
+             amounts[1] = BabyLibrarySmartRouter.getAmountOutWithFee(amounts[0], reserveInput, reserveOutput, fees[i]);
+             }
+-            if (swapMining != address(0)) {
++            if (swapMining != address(0) && factories[i] == factory) {
+                 ISwapMining(swapMining).swap(msg.sender, input, output, amounts[1]);
+             }
+```
+
+**Why it stops the exploit.** The forged `amount` exists only because the router prices a hop from
+reserves returned by whatever factory the caller names. With the fix, a hop priced by the
+attacker's `FakeFactory` is never reported, so the two fake swaps add 0 quantity to the attacker's
+WBNB/USDT and WBNB/BABY mining positions. A hop through BabySwap's factory is still reported, but its
+`amountOut` then comes from the real pair's reserves, and the pair's own `swap()` reverts in the same
+transaction if that amount is more than the trade can settle. `takerWithdraw()` pays 0 BABY,
+`SwapMining` keeps its 1,024,193.50 BABY, and the replayed attack reverts at the cash-out with
+`BabyLibrary: INSUFFICIENT_INPUT_AMOUNT` because there is no BABY to sell.
+
+**Provenance.** BlockSec traced the attack to the controlled factories in the smart router
+([BlockSec](https://blocksec.com/blog/how-we-recover-the-stolen-funds-for-transit-swap-and-baby-swap)).
+BabySwap published no code fix. On BSC today the router's `swapMining` is `address(0)` and
+`SwapMining.babyPerBlock` is 0, so swap mining was switched off rather than patched. The code change
+above, which removes the cause BlockSec named, is ours. It patches the router rather than `SwapMining`:
+`SwapMining.swap()` receives only `(account, input, output, amount)` and is called before the pair
+settles, so it has no way to tell a real trade from a forged one. Remediation item 2 above
+(whitelisting `factories[]`) would also close the hole, but it would stop the router from aggregating
+other DEXes, which is its purpose.
+
+**Verified with Foundry.** The patched router ([patch/src/contracts/router/BabySmartRouter.sol](patch/src/contracts/router/BabySmartRouter.sol))
+is compiled with the on-chain contract's exact compiler settings (the original bytecode is
+reproduced), immutables carried over, and etched over the live router at the fork block
+([patch/runtime/](patch/runtime/0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32.hex)).
+[test/BabySwap_patch.sol](test/BabySwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-10-BabySwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSwapMining` (control, original code) | PASS: `SwapMining` loses 1,024,193.50 BABY, attacker nets 24,245.02 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts with `BabyLibrary: INSUFFICIENT_INPUT_AMOUNT`; run without the cash-out, the attacker's mining quantity is 0 in both pools, `takerWithdraw()` pays 0 BABY, `SwapMining`'s BABY balance is unchanged |
+| `test_patched_honestSwapStillMines` (functionality) | PASS: an honest 10,000 BABY → USDT swap through BabySwap's factory gets 245.74 USDT and the same mining quantity (245,735,717,318,800,240,219) on both routers; after 100 blocks the trader claims 2.165 BABY |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" jumps to the new check in `_swap()`, where the
+fake swap's forged amount is no longer passed to `SwapMining`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

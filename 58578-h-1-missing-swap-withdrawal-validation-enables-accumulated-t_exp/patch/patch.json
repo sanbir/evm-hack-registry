@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the swap output token to be the withdrawal token",
+  "summary": "`onCall` now requires `toToken == targetZRC20` before it swaps, as DODO did in its fix. The withdrawal can then only pay out the token the swap produced, so a BTC→USDC swap can no longer withdraw the gateway's accumulated ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Skyewwww/omni-chain-contracts/pull/33/commits/727f3c0811b357e8691872ffd6ad091055f45a43",
+    "note": "Sherlock issue #158's mitigation is to validate in onCall that the swap output token matches the withdrawal token. DODO's fix (PR 33, commit 727f3c0, on the repository's master branch) adds a require before the swap: the source ZRC20 must be the swap's fromToken and targetZRC20 the swap's toToken (\"INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH\"), and the amount must be the swap's fromTokenAmount. The commit also makes a no-swap call require zrc20 == targetZRC20. In this reduction the swap input token and amount are the same onCall arguments as the deposit, so only the toToken == targetZRC20 part can fail. The patch adds that check, with the protocol's revert string, on the blank line before the swap. The leftover \"// FIX:\" hint comment before the withdrawal is reworded. No other line changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol",
+      "patched": "patch/src/test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol"
+    }
+  ],
+  "test": "test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH",
+    "label": "Reverts with INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH: no swap, no withdrawal, the gateway keeps all 1000 ETH.Z"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 85,
+    "title": "Fix: the swap output must be the withdrawal token",
+    "text": "onCall now checks toToken == targetZRC20 before swapping. The attacker's message asks for a swap to USDC.Z but a withdrawal of ETH.Z, so the check fails with INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH. The revert also undoes the BTC.Z pull, and no ETH.Z leaves the gateway."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: approve 1 BTC.Z for the gateway",
+      "text": "run() starts exactly as before. The gateway holds 1000 ETH.Z accumulated from earlier operations."
+    },
+    {
+      "contract": "exploit",
+      "line": 144,
+      "title": "The same mismatched onCall",
+      "text": "The message again sets toToken = USDC.Z (the swap output) and targetZRC20 = ETH.Z (the accumulated balance to withdraw)."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 84,
+      "title": "The input is pulled (unchanged)",
+      "text": "The gateway takes the attacker's 1 BTC.Z, as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 85,
+      "title": "Fix: USDC.Z is not ETH.Z, so onCall reverts",
+      "text": "require(toToken == targetZRC20) fails before any swap. The revert rolls back the BTC.Z pull and the whole run(): the attacker receiver gets 0 ETH.Z, the gateway keeps 1000 ETH.Z, and no USDC.Z is left behind."
+    }
+  ]
+}

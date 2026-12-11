@@ -106,6 +106,62 @@ The staker receives **86,400 RWD** that the incentive had not yet streamed. The 
 
 Call `_updatePool` before writing `rewardRate`, `periodFinish`, and `remaining`, whether or not a previous schedule is still active. The checkpoint then lands at the start of the new schedule and the following update cannot charge the stale gap.
 
+## Fix
+
+**Checkpoint the pool on every incentive upsert, not only when a schedule is active.**
+`_upsertIncentive` calls `_updatePool()` at its top, before it writes the new rate, instead of
+inside `if (info.rewardRate > 0)`. The leftover top-up logic for active schedules, the storage
+layout and the interface are unchanged. This is the fix BMX shipped
+([morphex-labs/deli-swap-contracts PR #21](https://github.com/morphex-labs/deli-swap-contracts/pull/21),
+"fix: always update pool when adding incentive").
+
+```diff
+     function _upsertIncentive(uint256 amount) internal returns (uint128 rate) {
+         IncentiveInfo storage info = incentive;
++        // FIX: always sync the pool before updating the incentive, also when rewardRate is 0
++        _updatePool();
+         uint256 total = amount;
+-        // @> VULN: the pool checkpoint is inside this branch, so a zero rate skips it
+         if (info.rewardRate > 0) {
+-            _updatePool();
+             if (block.timestamp < info.periodFinish) {
+                 uint256 remainingTime = info.periodFinish - block.timestamp;
+                 uint256 leftover = remainingTime * info.rewardRate;
+```
+
+**Why it stops the exploit.** The overpayment needs `poolLast` to still be one day old when the
+new 1 RWD per second rate is stored. With the fix, the upsert's own `_updatePool()` runs while
+`rewardRate` is 0: it streams nothing and moves `poolLast` to the current block. The same-block
+`claim()` then finds `endTs == poolLast`, so `paid` stays 0 instead of 86,400 RWD. The run's
+check that it was paid 86,400 RWD (`require(paidAmount == gap * 1 ether, "paid")`) reverts, the
+whole run is rolled back, and the staker holds 0 RWD. Replaying the same steps on the patched
+gauge leaves the full 604,800 RWD budget in the gauge and in `remaining`.
+
+**Provenance.** The protocol's fix for Sherlock issue 240 (commit `033dbc7` in PR #21) moves
+`_updatePoolByPid(pid)` out of the `rewardRate > 0` branch to the top of `_upsertIncentive`, which
+is also the finding's recommended mitigation. The PoC's gauge has a single pool, so the same move
+is applied to its `_updatePool()`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol](patch/src/test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.sol);
+[test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo_patch.sol](test/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_staker_is_paid_the_stale_window` (control, original code) | PASS: staker paid 86,400 RWD, gauge short by 86,400 RWD |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; replayed steps pay 0 RWD and the gauge keeps 604,800 RWD |
+| `test_patched_newScheduleStreamsFromItsStart` (functionality) | PASS: after a one-day gap, a new schedule pays 3,600 RWD one hour later (one hour at 1 RWD per second, nothing for the gap) |
+| `test_patched_topUpSettlesAccruedAndAddsLeftover` (functionality) | PASS: a top-up after day 2 pays the 86,400 RWD accrued at the old rate and adds the 432,000 RWD leftover to the new week |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed gauge. "Go to the fix" stops on the checkpoint inside the upsert that
+moves `poolLast` to now before the new rate is stored.
+
 ## Sources
 
 - [AuditVault finding 62814](https://github.com/Auditware/AuditVault/blob/main/findings/62814-h-7-in-the-incentivegauge-upsertincentive-function-updatepo.md)

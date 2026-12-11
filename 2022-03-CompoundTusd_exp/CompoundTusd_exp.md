@@ -125,6 +125,65 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Let only the admin call sweepToken.** `sweepToken()` in `CErc20` now begins with
+`require(msg.sender == admin, ...)`. Nothing else changes: the `token != underlying` check, the
+destination (`admin`), the storage layout and the external interface stay as they were. This is
+the check Compound added to `CErc20.sweepToken` in
+[compound-protocol commit a3214f6](https://github.com/compound-finance/compound-protocol/commit/a3214f67b73310d547e00fc578e8355911c9d376)
+(PR #152), which the later cTUSD delegate `0x3363ba…` ships.
+
+```diff
+     function sweepToken(EIP20NonStandardInterface token) external {
++    	require(msg.sender == admin, "CErc20::sweepToken: only admin can sweep tokens");
+     	require(address(token) != underlying, "CErc20::sweepToken: can not sweep underlying token");
+     	uint256 balance = token.balanceOf(address(this));
+     	token.transfer(admin, balance);
+```
+
+**Why it stops the exploit.** The attack is one call from an arbitrary address:
+`cTUSD.sweepToken(legacyTUSD)`. The cTUSD proxy delegatecalls the `CErc20Delegate`, so inside
+`sweepToken` `msg.sender` is that caller and `admin` is the market's admin (`0x6d903f…3925`). The
+caller is not the admin, so the call reverts with `CErc20::sweepToken: only admin can sweep tokens`
+before the legacy TUSD balance is read or transferred. The market keeps all
+39,961,358.379339258374306712 TUSD and its cash (and exchange rate) does not change. The second
+TUSD entry point still exists; only governance can now act on it.
+
+**Provenance.** ChainSecurity found the issue while auditing Compound's cToken and recommended
+restricting `sweepToken` to the admin, or checking that the underlying balance is unchanged after a
+sweep ([ChainSecurity write-up](https://www.chainsecurity.com/blog/trueusd---compound-vulnerability)).
+The immediate mitigation was on the TrueUSD side: the legacy entry point was disabled. Compound's
+code fix is the admin check above, applied here alone; the rest of that commit (Solidity 0.8 upgrade
+and cleanup) is unrelated to this bug. Note on the sections above: `sweepToken` always sends to
+`admin`, never to a caller-chosen address. The harm is that anyone can empty the market's TUSD cash
+(halting redeems and borrows and collapsing the cTUSD exchange rate, which ChainSecurity notes a
+borrower could profit from), not a direct transfer to the attacker; it was disclosed in an audit
+rather than exploited.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/CErc20.sol](patch/src/contracts/CErc20.sol)) is compiled with the on-chain
+`CErc20Delegate`'s exact compiler settings (solc 0.5.16, the on-chain bytecode is reproduced) and
+etched over the cTUSD implementation `0xa035b9…` at the fork block
+([patch/runtime/](patch/runtime/0xa035b9e130f2b1aedc733eefb1c67ba4c503491f.hex)).
+[test/CompoundTusd_patch.sol](test/CompoundTusd_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2022-03-CompoundTusd_exp --match-path test/CompoundTusd_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_anyoneSweepsMarketTusd` (control, original code) | PASS: cTUSD TUSD 39,961,358.379 → 0, all of it moved to `admin`, `getCash()` = 0 |
+| `test_patched_exploitBlocked` (same call, patched code) | PASS: reverts with `only admin can sweep tokens`; cTUSD keeps 39,961,358.379 TUSD, cash unchanged |
+| `test_patched_adminStillSweepsStrayToken` (rescue still works) | PASS: a non-admin cannot sweep a stray token; the admin sweeps 250 stray tokens out; sweeping the underlying still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same call against the fixed code. "Go to the fix" jumps to the new admin check in `sweepToken`,
+where the call now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

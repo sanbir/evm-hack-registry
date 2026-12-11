@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Move Initializable's flags out of the proxy admin's slot and let only the proxy admin initialize",
+  "summary": "The logic contracts' `Initializable` now reserves slot 0 for the proxy's `proxyAdmin` (plus two filler slots), keeps `initialized`/`initializing` in slot 3 and shrinks its gap from 50 to 47, so the flags no longer read the admin address's bytes as `true`; `initializer` also requires `msg.sender == proxyAdmin`. A re-`initialize()` by anyone else now reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://blog.audius.co/posts/audius-governance-takeover-post-mortem-7-23-22",
+    "note": "Audius's post-mortem describes the fix (padding fields moving initialized/initializing off slot 0, gap 50 -> 47, initialize restricted to the proxyAdmin); the verified post-incident Governance implementation 0x1c91af03a390b4c619b444425b3119e553b5b44b (https://etherscan.io/address/0x1c91af03a390b4c619b444425b3119e553b5b44b#code) carries exactly this Initializable. Applied verbatim to the Initializable copy compiled into each logic contract of the PoC (Governance, Staking, DelegateManagerV2); nothing else changes. Only the whitespace of one blank line and the stray leading space before `contract Initializable` differ from 0x1c91af."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x35dd16dfa4ea1522c29ddd087e8f076cad0ae5e8",
+      "chainId": 1,
+      "contractName": "Governance",
+      "files": [
+        "Governance.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xea10fd3536fce6a5d40d55c790b96df33b26702f",
+      "chainId": 1,
+      "contractName": "Staking",
+      "files": [
+        "Staking.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xf24aeab628493f82742db68596b532ab8a141057",
+      "chainId": 1,
+      "contractName": "DelegateManagerV2",
+      "files": [
+        "DelegateManagerV2.sol"
+      ]
+    }
+  ],
+  "test": "test/Audius_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Only proxy admin can initialize",
+    "label": "Reverts with \"Only proxy admin can initialize\": no re-init, no guardian takeover, the treasury keeps its 18,752,018 AUDIO"
+  },
+  "fix": {
+    "contract": "0x35dd16dfa4ea1522c29ddd087e8f076cad0ae5e8",
+    "file": "Governance.sol",
+    "line": 426,
+    "title": "Fix: only the proxy admin may initialize",
+    "text": "The patched `initializer` modifier first checks `msg.sender == proxyAdmin`. `proxyAdmin` is now a real field in slot 0, the slot where the proxy keeps its admin (the Governance proxy itself, 0x4DEcA517…AbAC), so it holds the genuine admin. The exploit contract is not the admin, so the call reverts before any parameter is written. The `initialized`/`initializing` flags also moved to slot 3, so they no longer read the admin address's low bytes (0xac, 0xab) as `true`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Same attack: re-initialize the live Governance proxy",
+      "text": "run() calls initialize(this, 3, 0, 1, 4, this) on the Governance proxy exactly as before, hoping to become the guardian with a 3-block voting period, no execution delay and a 1% quorum."
+    },
+    {
+      "contract": "0x35dd16dfa4ea1522c29ddd087e8f076cad0ae5e8",
+      "file": "Governance.sol",
+      "line": 5435,
+      "title": "The proxy delegates to Governance.initialize()",
+      "text": "The Governance proxy forwards the call to the logic contract's initialize(). Its `initializer` modifier runs before any of the parameter writes in the function body."
+    },
+    {
+      "contract": "0x35dd16dfa4ea1522c29ddd087e8f076cad0ae5e8",
+      "file": "Governance.sol",
+      "line": 426,
+      "title": "Fix: the initializer checks the real proxy admin",
+      "text": "`require(msg.sender == proxyAdmin)` reads slot 0, which now holds the proxy's admin (the Governance proxy itself). The caller is the exploit contract, so the call reverts with \"Only proxy admin can initialize\". guardianAddress is never overwritten, guardianExecuteTransaction is never reached, and the 18,752,018 AUDIO treasury stays in Governance."
+    }
+  ]
+}

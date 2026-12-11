@@ -78,6 +78,58 @@ The caller takes **2878** tokens that the daily rate did not vest. Every other c
 
 Divide elapsed time by one day before multiplying by `airdropTokensPerDay`, in both the withdrawal and the view.
 
+## Fix
+
+**Divide the elapsed time by one day, not by 60 seconds.** `withdrawAirdropTokens` and
+`getCurrentAirdropBalance` now compute `airdropTokensPerDay * (elapsed / 1 days)`. Nothing else
+changes: the storage layout and the interface are as before.
+
+```diff
+     function getCurrentAirdropBalance(address user) public view returns (uint256) {
+         uint256 elapsed = block.timestamp - lastWithdraw[user];
+-        return airdropTokensPerDay * (elapsed / 60);
++        return airdropTokensPerDay * (elapsed / 1 days); // FIX: whole days, not minutes
+     }
+ 
+     function withdrawAirdropTokens() external {
+         uint256 elapsed = block.timestamp - lastWithdraw[msg.sender];
+-        // @> VULN: tokensToWithdraw multiplies airdropTokensPerDay by minutes, not days
+-        tokensToWithdraw = airdropTokensPerDay * (elapsed / 60);
++        // FIX: tokensToWithdraw multiplies airdropTokensPerDay by whole days elapsed
++        tokensToWithdraw = airdropTokensPerDay * (elapsed / 1 days);
+         lastWithdraw[msg.sender] = block.timestamp;
+         token.transfer(msg.sender, tokensToWithdraw);
+     }
+```
+
+**Why it stops the exploit.** The harm is the divisor: 172800 seconds divided by 60 is 2880, so
+two days paid 2880 tokens. Divided by `1 days` it is 2, and the preview and the withdrawal both
+come to 2 tokens. The run's check that the preview showed 2880 (`require(preview == PAID)`)
+reverts with `preview`, the whole run is rolled back, and the airdrop keeps all 2880 tokens.
+
+**Provenance.** Zokyo's recommendation: calculate the number of elapsed days and multiply it by
+`airdropTokensPerDay`. The report marks the finding Resolved but links no fix commit, and Devve's
+contracts are not public, so the patch follows the recommendation in both functions the finding
+names.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol](patch/src/test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma.sol);
+[test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma_patch.sol](test/37617-calculation-of-tokenstowithdraw-is-wrong-zokyo-none-devve-ma_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_minutes_instead_of_days` (control, original code) | PASS: preview and payout 2880 tokens for two days, airdrop emptied |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `preview`; preview is 2 tokens, the airdrop keeps 2880, the exploit holds 0 |
+| `test_patched_paysOneTokenPerDay` (functionality) | PASS: 2 tokens for 2 days, 0 after 23 hours, 5 more after 5 days; the view matches each payout |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed airdrop. "Go to the fix" stops on the withdrawal that now pays 2 tokens.
+
 ## How to reproduce
 
 ```bash

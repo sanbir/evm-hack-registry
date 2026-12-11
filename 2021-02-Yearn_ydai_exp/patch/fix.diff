@@ -1,0 +1,10 @@
+--- a/yVault.sol
++++ b/yVault.sol
+@@ -314,6 +314,7 @@
+     }
+     
+     function earn() public {
++        require(msg.sender == governance, "!governance");
+         uint _bal = available();
+         token.safeTransfer(controller, _bal);
+         Controller(controller).earn(address(token), _bal);

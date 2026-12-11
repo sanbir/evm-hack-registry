@@ -1,0 +1,22 @@
+--- a/test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol
++++ b/test/37994-liquidationbranchcheckliquidatableaccounts-executes-for-loop.sol
+@@ -54,7 +54,7 @@
+         returns (uint128[] memory liquidatableAccountsIds)
+     {
+         // prepare output array size
+-        liquidatableAccountsIds = new uint128[](upperBound - lowerBound); // @> VULN: array sized by SEGMENT WIDTH, indexed by ABSOLUTE i below
++        liquidatableAccountsIds = new uint128[](upperBound - lowerBound); // one slot per account in the segment [lowerBound, upperBound)
+ 
+         // return if nothing to process
+         if (liquidatableAccountsIds.length == 0) return liquidatableAccountsIds;
+@@ -72,8 +72,8 @@
+ 
+             // account can be liquidated if requiredMargin > marginBalance
+             if (isLiquidatableAtIndex[i]) {
+-                liquidatableAccountsIds[i] = tradingAccountId; // @> VULN: absolute index `i`, should be `i - lowerBound`
+-                // FIX: liquidatableAccountsIds[i - lowerBound] = tradingAccountId;
++                liquidatableAccountsIds[i - lowerBound] = tradingAccountId; // FIX: segment-relative offset, not the absolute index `i`
++                // was: liquidatableAccountsIds[i] -- out of bounds as soon as lowerBound != 0
+             }
+         }
+     }

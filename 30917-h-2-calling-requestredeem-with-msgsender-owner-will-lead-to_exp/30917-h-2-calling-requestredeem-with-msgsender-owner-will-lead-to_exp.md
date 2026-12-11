@@ -86,6 +86,59 @@ lastRedeemRequestId[receiver] = epochId;
 
 That is the change Amphor shipped. `claimRedeem` can then see the request when the receiver calls.
 
+## Fix
+
+**Store the redeem request id on the receiver, not the owner.** `_createRedeemRequest` writes
+`lastRedeemRequestId[receiver]`, the same address whose `redeemRequestBalance` it has just
+credited. This is the fix Amphor shipped in
+[PR #103](https://github.com/AmphorProtocol/asynchronous-vault/pull/103). Nothing else changes:
+the storage layout, the interface and the claim path are as before.
+
+```diff
+         epochs[epochId].redeemRequestBalance[receiver] += shares;
+-        // FIX: lastRedeemRequestId[receiver] = epochId;
+-        // @> VULN: claimRedeem reads lastRedeemRequestId[msg.sender]; this stores the owner
+-        lastRedeemRequestId[owner] = epochId;
++        // FIX: tag the request id on the receiver, whose bucket was just credited (Amphor PR #103)
++        if (lastRedeemRequestId[receiver] != epochId)
++            lastRedeemRequestId[receiver] = epochId;
+         if (data.length != 0) revert("receiver hook");
+```
+
+**Why it stops the exploit.** The lock comes from the bucket and the request id sitting under
+two different addresses: 20 shares under the delegate, epoch 1 under the share owner.
+`claimRedeem` looks up both by `msg.sender`. With the fix the delegate's id is 1, so its claim
+reads the 20-share bucket and pulls 20 assets out of the claimable silo. The owner's claim pays
+0, which is correct because the owner named the delegate as receiver. The PoC's check that the
+delegate was paid nothing (`require(delegatePayout == 0)`) reverts with `delegate claimed
+assets`, the run is rolled back, and the claimable silo holds 0 assets. Replaying the same steps
+outside that check, the delegate receives all 20 assets and the silo is emptied.
+
+**Provenance.** Amphor's "Sherlock fixes" PR #103 (merged 2024-03-25) replaces
+`lastRedeemRequestId[owner] = epochId` with the guarded write to `receiver` shown above, which
+matches the finding's recommendation. The patch takes only that hunk. The same PR also makes
+`_claimRedeem` revert with `NoClaimAvailable` when nothing is claimable and transfers straight
+from the silo to the receiver; those changes belong to other findings and are not applied.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol](patch/src/test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to.sol);
+[test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to_patch.sol](test/30917-h-2-calling-requestredeem-with-msgsender-owner-will-lead-to_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_delegated_redeem_locks_twenty_assets` (control, original code) | PASS: delegate payout 0, owner payout 0, 20 assets locked in the claimable silo |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `delegate claimed assets`; silo holds 0; replaying the steps pays the delegate 20 assets and empties the silo |
+| `test_patched_selfRedeemStillPays` (functionality) | PASS: two requests by the owner for itself in one epoch add up to 20 shares; after `settle()` the claim pays 20 assets |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the request id now written for
+the receiver.
+
 ## How to reproduce
 
 ```bash

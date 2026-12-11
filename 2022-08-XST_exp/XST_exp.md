@@ -386,6 +386,85 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Treat a pool transfer as a buy only when it draws on the pool's XST reserve.** `_getTxType()`
+now classifies a transfer out of a supported pool as a buy (`txType 1`, the expansion mint) only
+if it takes the pool below its stored XST reserve, which is what a swap output does. A transfer
+that only hands out the surplus above the reserve, as `UniswapV2Pair.skim()` does, becomes a
+plain move (`txType 3`). Nothing else changes: same storage layout, same external interface; the
+new helper reads the pair's `getReserves()` through a three-line interface added at the end of the
+file.
+
+```diff
+-            txType = _getTxType(sender, recipient, lpBurn);
++            txType = _getTxType(sender, recipient, amount, lpBurn);
+ ...
+-    function _getTxType(address sender, address recipient, bool lpBurn) private returns(uint256) {
++    function _getTxType(address sender, address recipient, uint256 amount, bool lpBurn) private returns(uint256) {
+         uint256 txType = 2;
+         if (isSupportedPool(sender)) {
+-            if (lpBurn) {
++            if (lpBurn || !_drawsFromReserve(sender, amount)) {
+                 txType = 3;
+             } else {
+                 txType = 1;
+ ...
++    // A transfer out of a pool is a buy only if it takes the pool below its stored XST reserve
++    // (a swap output). skim() only hands out the surplus above the reserve: no buy, no mint.
++    function _drawsFromReserve(address pool, uint256 amount) private view returns (bool) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2PairReserves(pool).getReserves();
++        uint256 reserve = address(this) < _poolCounters[pool].pairToken ? reserve0 : reserve1;
++        uint256 poolBalance = balanceOf(pool);
++        return poolBalance <= reserve || amount > poolBalance.sub(reserve);
++    }
+```
+
+**Why it stops the exploit.** The attack's engine is `skim()`: the pair transfers
+`balanceOf(pair) − reserve0` with itself as sender, XST classifies that as a buy, and the expansion
+mint raises total supply, lowers the rebase factor and so grows the pair's balance above the stale
+`reserve0` again. With the fix, a skim transfers exactly the surplus above the reserve, so it is
+not a buy and mints nothing: fifteen `skim(pair)` calls leave total supply and the pair's balance
+unchanged. The final `skim(attacker)` only returns the attacker's own seed (less the sell fee), so it
+holds roughly the XST it bought, far too little to take 90% of the pool's WETH, and the final `swap` reverts with `UniswapV2: K`. The whole
+transaction unwinds: the attacker gets 0 WETH (26.99 WETH on the original code) and the pool keeps
+its 38.9966 WETH. Genuine buys still pay out of the reserve, so they still mint as designed.
+
+**Provenance.** BlockSec's incident analysis
+([thread](https://threadreaderapp.com/thread/1557195012042936320.html)) names the cause: XST treats
+any transfer whose sender is a supported pool as a purchase and does not account for `skim()`,
+where the pair itself is the sender. XSTABLE shipped no fix: the XST proxy still points at this
+`XStable2` implementation, and the project went offline after the attack. The code change is
+ours. It goes further than "exclude self-transfers" (Remediation item 3): that would stop
+`skim(pair)` but not `skim(attacker)`, which also has the pair as sender and also took the mint
+path in the attack.
+
+**Verified with Foundry.** The patched source
+([patch/src/C/Crypto/Projects/xstable/contracts/XST2.sol](patch/src/C/Crypto/Projects/xstable/contracts/XST2.sol))
+is compiled with the on-chain contract's exact settings (v0.6.12, 2000 runs, byzantium; the
+original bytecode is reproduced) and etched over the `XStable2` implementation behind the XST
+proxy at the fork block ([patch/runtime/](patch/runtime/0xb276647e70cb3b81a1ca302cf8de280ff0ce5799.hex)).
+[test/XST_patch.sol](test/XST_patch.sol) runs the PoC's own `XSTExploit` against both versions
+(the folder's `test/XST_exp.sol` now holds that standalone exploit, not the original `testExploit`
+test, so the control lives in the patch test):
+
+```bash
+_shared/run_poc.sh 2022-08-XST_exp --match-path test/XST_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_skimMintDrainsPool` (control, original code) | PASS: attacker gets 26.9856 WETH; pair WETH 38.9966 → 11.6990; XST supply 3,717,566 → 23,647,134 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UniswapV2: K`; attacker 0 WETH; pair keeps 38.9966 WETH and its XST; supply unchanged |
+| `test_patched_skimNoLongerMints` (mechanism) | PASS: 15× `skim(pair)` leaves supply and the pair's balance unchanged; `skim(to)` pays out exactly the surplus |
+| `test_patched_buyStillMints` (functionality) | PASS: an honest 1 WETH buy receives 15,094.38 XST and still mints 609.81 XST of expansion |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the first `skim(pair)`, where the
+reserve check turns the would-be buy into a plain move.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

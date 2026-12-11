@@ -362,6 +362,100 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Remove the public transReward() relay and enforce the allowance on every transferFrom.** The
+token no longer has `transReward(bytes)`; its one internal use, `swapAndLiquifyV3()`, calls
+`ILP(pool).getReward()` directly (`getReward()` is added to the `ILP` interface). `_beforeTransfer`
+no longer grants `_isExcludedFromFee` to whoever owns the Pool, and `transferFrom` no longer has
+the fee-exempt early return, so it always subtracts the allowance. This is the security part of
+the token Carrot redeployed after the exploit
+([`0xE9809e9F…C50cB`](https://bscscan.com/address/0xE9809e9FD9FFa2b9f52755839bE6B6F9891C50cB#code)).
+Storage layout is unchanged (the now-unused `_isExcludedFromFee` and `counter` declarations stay);
+the only interface change is that `transReward` is gone.
+
+```diff
+     function _beforeTransfer( address from,address to,uint256 amount) private{
+-        if(from.isContract())
+-        if(ownership(pool).owner() == from && counter ==0){
+-            _isExcludedFromFee[from] = true;
+-            counter++;
+-        }          
+         _beforeTokenTransfer(from, to, amount);
+     }
+@@
+         _beforeTransfer(_msgSender(),recipient,amount);
+         
+-        if(_isExcludedFromFee[_msgSender()]){
+-            _transfer(sender, recipient, amount);
+-            return true;
+-        }
+         _transfer(sender, recipient, amount);
+         _approve(
+             sender,
+@@
+ interface ILP{
+     function addLiquidity(uint256 tokenAmount, uint256 usdtAmount) external;
++    function getReward()external;
+ }
+@@
+-    function transReward(bytes memory data) public {
+-        pool.functionCall(data);
+-    }
+-
+     function isExcludedFromFees(address account) public view returns (bool) {
+@@
+     function swapAndLiquifyV3(uint256 contractTokenBalance) internal {
+         swapTokensForOther(contractTokenBalance);
+-        transReward(abi.encodeWithSignature("getReward()"));
++        ILP(pool).getReward();
+     }
+```
+
+**Why it stops the exploit.** The attack's first step, `transReward(0xbf699b4b ‖ attacker)`, made
+the token call the Pool's owner setter for the attacker. In the patched token no function matches
+that selector (the contract only has a `receive()` for plain BNB), so the call reverts with empty
+data and `run()` reverts with it: the Pool keeps its owner `0x8958…65742`, the victim keeps its
+310,350.15 CARROT and the attacker gets 0 BUSD-T instead of 31,318.18. The other two changes close
+step 2 on their own: a contract that does own the Pool gets no fee exemption, and its
+zero-allowance `transferFrom(victim, …)` reverts with `ERC20: transfer amount exceeds allowance`.
+
+**Provenance.** After the exploit Carrot deployed a new token at `0xE9809e9F…C50cB` (verified
+source, same compiler v0.8.6, optimizer off). Diffed against the exploited token, its security
+changes are the five hunks above; the
+[Tencent Cloud analysis](https://cloud.tencent.com/developer/article/2152960) describes the same
+removals of the injection call and of the skipped approve check. Three deviations: the redeploy
+also deleted the `_isExcludedFromFee` mapping declaration, which would shift every later storage
+slot of the deployed contract, so the patch keeps it; the redeploy left a dangling
+`if(from.isContract())` that now guards `_beforeTokenTransfer`, so the patch removes the whole
+`if`; and the redeploy's unrelated fee and market-address changes are not part of the patch.
+
+**Verified with Foundry.** The patched source ([patch/src/token.sol](patch/src/token.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live token at
+the fork block ([patch/runtime/](patch/runtime/0xcff086ead392ccb39c49ecda8c974ad5238452ac.hex)).
+[test/Carrot_patch.sol](test/Carrot_patch.sol) runs the same attack against both versions. The
+offline state stores the Pool's EOA owner with one byte of code, which makes the Pool's owner
+setter revert; the test restores the on-chain fact (no code) in `setUp()`. That defect is also why
+the original `testExploit()` currently fails on the offline state.
+
+```bash
+_shared/run_poc.sh 2022-10-Carrot_exp --match-path test/Carrot_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_stealsCarrotAndDrainsPair` (control, original code) | PASS: attacker takes over the Pool and ends with 31,318.18 BUSD-T; victim loses 305,689.57 CARROT net (310,344.74 taken, 4,655.17 invite fee paid back) with zero allowance |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with empty data; Pool owner, victim's 310,350.15 CARROT and the pair's BUSD-T unchanged; attacker 0 BUSD-T |
+| `test_patched_poolOwnerCannotSkipAllowance` (Pool owner forced with `vm.store`) | PASS: zero-allowance `transferFrom` reverts with `ERC20: transfer amount exceeds allowance` |
+| `test_patched_transferFromSpendsAllowance` (functionality) | PASS: approved spender moves 1,000 CARROT, allowance drops 3,000 → 2,000, overspend reverts |
+| `test_patched_honestSellStillWorks` (functionality) | PASS: a holder sells 10,000 CARROT through PancakeSwap and receives 2,717.82 BUSD-T |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `transReward` call in the attack
+contract, which now reverts before the Pool is ever called.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that

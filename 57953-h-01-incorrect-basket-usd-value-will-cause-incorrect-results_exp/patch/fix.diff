@@ -1,0 +1,52 @@
+--- a/test/57953-h-01-incorrect-basket-usd-value-will-cause-incorrect-results.sol
++++ b/test/57953-h-01-incorrect-basket-usd-value-will-cause-incorrect-results.sol
+@@ -181,15 +181,18 @@
+     ///         baskets' actual USD value. Returns the total fees and the USD value
+     ///         `fromBasket` lost, so a caller COULD keep `totalValues` in sync —
+     ///         the vulnerable caller does not.
+-    function _processInternalTrades(InternalTrade memory trade, uint256[] memory basketBalances)
++    function _processInternalTrades(InternalTrade memory trade, uint256[] memory basketBalances, uint256 totalValue)
+         internal
+-        returns (uint256 totalFees, uint256 fromBasketDrift)
++        returns (uint256 totalFees, uint256 fromBasketDrift, uint256 newTotalValue)
+     {
+         Info memory info;
+         uint256 initialBuyAmount = trade.buyAmount;
+ 
+         if (swapFee > 0) {
+             info.feeOnSell = FixedPointMathLib.fullMulDiv(trade.sellAmount, swapFee, 20_000);
++            uint256 sellValue = FixedPointMathLib.fullMulDiv(trade.sellAmount, price[trade.sellToken], 1e18);
++            uint256 feeValue = FixedPointMathLib.fullMulDiv(sellValue, swapFee, 20_000);
++            totalValue -= feeValue; // FIX: the fee's USD value leaves the basket's total value
+             collectedSwapFees[trade.sellToken] += info.feeOnSell;
+             emit SwapFeeCharged(trade.sellToken, info.feeOnSell);
+         }
+@@ -217,6 +220,7 @@
+         totalFees = info.feeOnSell + info.feeOnBuy;
+         // USD value fromBasket lost = sold value - received value = feeOnBuy (price $1).
+         fromBasketDrift = FixedPointMathLib.fullMulDiv(info.feeOnBuy, price[trade.buyToken], 1e18);
++        newTotalValue = totalValue; // FIX: hand the fee-adjusted total back to the caller
+     }
+ 
+     // ── faithful no-op: no external trades in this reproduction ──
+@@ -261,15 +265,15 @@
+         (uint256[] memory basketBalances, uint256 totalValue) = _initializeBasketData(trade.fromBasket);
+ 
+         // NOTE: for rebalance retries the internal trades must be updated as well
+-        (totalFees, basketDrift) = _processInternalTrades(trade, basketBalances); // @> VULN: totalValues is NOT passed/updated here — the swap fees charged inside lower the basket's USD value, but the stale `totalValue` denominator is reused by _isTargetWeightMet below
++        (totalFees, basketDrift, totalValue) = _processInternalTrades(trade, basketBalances, totalValue); // FIX: totalValues is passed in and the swap fees are subtracted from it
+         _validateExternalTrades();
+ 
+-        // Vulnerable check: divides post-fee balances by the STALE totalValue.
++        // The deviation check now divides post-fee balances by the fee-adjusted totalValue.
+         metStale = _isTargetWeightMet(basketBalances, totalValue);
+-        // Corrected check: same balances, denominator reduced by the fees charged.
+-        metCorrected = _isTargetWeightMet(basketBalances, totalValue - basketDrift);
++        // totalValue is already fee-adjusted, so the "corrected" check is the same check.
++        metCorrected = _isTargetWeightMet(basketBalances, totalValue);
+ 
+-        if (!metStale) revert TargetWeightsNotMet(); // does NOT revert: stale check wrongly reports "met"
++        if (!metStale) revert TargetWeightsNotMet(); // FIX: reverts when the fee-adjusted weights breach the bound
+     }
+ }
+ 

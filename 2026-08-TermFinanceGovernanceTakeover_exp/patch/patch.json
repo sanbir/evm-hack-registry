@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the Delay cooldown impossible to lower",
+  "summary": "`setTxCooldown()` now requires the new cooldown to be at least the current one. A captured owner path can still queue transactions, but it can no longer zero the 7-day `txCooldown` in the same proposal, so `executeNextTx()` keeps enforcing the wait and the vault drain reverts.",
+  "provenance": {
+    "type": "derived",
+    "note": "No Term Finance post-mortem or fixed redeploy could be retrieved: the Term Labs and analyst posts on X return HTTP 402 to automated fetches and no fix commit was found. Every public analysis (DefimonAlerts, PeckShield, GoPlus, CertiK) names the same step, setTxCooldown(0) on the Zodiac Delay, as what turned a passed vote into an immediate drain. The patch implements the write-up's first remediation item (a cooldown governance cannot lower) in the verified Delay mastercopy: one require, no new state, same interface. The thin gtmvETH electorate itself lives in the Aragon TokenVoting plugin and the unverified governor, which have no verified source in this PoC."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "chainId": 1,
+      "contractName": "Delay",
+      "files": [
+        "contracts/Delay.sol"
+      ]
+    }
+  ],
+  "test": "test/TermFinanceGovernanceTakeover_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ActionFailed(4)",
+    "label": "Reverts with ActionFailed(4) (\"Transaction is still in cooldown\"): the cooldown stays at 608,400 s, no strategy is unwound, the attacker gets 0 WETH"
+  },
+  "fix": {
+    "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+    "file": "contracts/Delay.sol",
+    "line": 96,
+    "title": "Fix: setTxCooldown(0) is rejected",
+    "text": "The new require compares the requested cooldown (0) with the current one (608,400 seconds) and fails. The Roles modifier that forwarded the call only returns false, so the proposal carries on, but txCooldown is still 7 days."
+  },
+  "story": [
+    {
+      "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "file": "contracts/Delay.sol",
+      "line": 95,
+      "title": "Same attack: proposal #5 calls Delay.setTxCooldown(0)",
+      "text": "The attacker EOA calls executeProposal() on the governor exactly as before. The DAO's first action goes through the Zodiac Roles modifier to setTxCooldown(0) on the Term Delay."
+    },
+    {
+      "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "file": "contracts/Delay.sol",
+      "line": 96,
+      "title": "Fix: the cooldown cannot go down",
+      "text": "require(cooldown >= txCooldown) fails for 0 < 608,400. Roles swallows the failure (it returns false), so execution continues, but the 7-day cooldown is untouched."
+    },
+    {
+      "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "file": "@gnosis.pm/zodiac/contracts/core/Modifier.sol",
+      "line": 85,
+      "title": "The attacker module is still enabled",
+      "text": "enableModule(0x0ae12AF3…) succeeds as before. The fix does not stop the captured DAO from queueing transactions; it only keeps the queue's waiting period."
+    },
+    {
+      "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "file": "contracts/Delay.sol",
+      "line": 139,
+      "title": "update_debt is queued",
+      "text": "execTransactionFromModule records the first Yearn update_debt(strategy, 0) call with txCreatedAt = now."
+    },
+    {
+      "contract": "0xd54895b1121a2ee3f37b502f507631fa1331bed6",
+      "file": "contracts/Delay.sol",
+      "line": 188,
+      "title": "executeNextTx: still in cooldown",
+      "text": "block.timestamp - txCreatedAt is 0 seconds, txCooldown is 608,400. The require fails with \"Transaction is still in cooldown\", the DAO action fails and the whole executeProposal() reverts. No strategy is unwound and no WETH reaches the attacker."
+    }
+  ]
+}

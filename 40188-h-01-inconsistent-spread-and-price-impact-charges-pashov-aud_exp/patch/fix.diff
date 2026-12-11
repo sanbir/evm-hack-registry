@@ -1,0 +1,11 @@
+--- a/test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol
++++ b/test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol
+@@ -249,7 +249,7 @@
+         values.positionSizeCollateralDelta = _partialTrade.collateralAmount * _partialTrade.leverage / 1e3;
+         // 3. Calculate price impact values
+         (, values.priceAfterImpact) = _getMultiCollatDiamond().getTradePriceImpact(
+-            TradingCommonUtils.getMarketExecutionPrice(_answer.price, _answer.spreadP, _existingTrade.long, true), // @> VULN: charges HALF ("true") spread+price-impact on a position-size INCREASE regardless of version; a pre-v9.2 trade (whose close charges 0) must be charged the FULL 100% here
++            TradingCommonUtils.getMarketExecutionPrice(_answer.price, _answer.spreadP, _existingTrade.long, _getMultiCollatDiamond().getTradeLiquidationParams(_existingTrade.user, _existingTrade.index).maxLiqSpreadP != 0), // FIX: half spread+price-impact only for a trade opened after v9.2 (its close pays the other half); a pre-v9.2 trade (close charges 0) pays the full 100% here
+             _existingTrade.pairIndex,
+             _existingTrade.long,
+             _getMultiCollatDiamond().getUsdNormalizedValue(

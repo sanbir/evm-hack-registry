@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject the maker mint if the pool price moved during the payer callback",
+  "summary": "`newMaker` remembers the pool price its charge was quoted at, requires the price to be unchanged after `tokenRequestCB`, and requires the mint to spend no more than the maker was charged, as Ammplify did in `PoolWalker.settle`. A callback that moves the spot now makes the whole call revert, so the mint can no longer spend taker collateral.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/fbb45350e8f816ec306e4a67d2690a976cc6f4cf",
+    "note": "Sherlock issue 58 recommends checking that the amounts spent by the Uniswap mint match the amounts charged. Ammplify's commit fbb4535 ('Add check for stale pool price and balance overestimation in PoolWalker') adds both a StalePoolPrice check (pool sqrtPrice must equal the price the quote used) and a MismatchedSettlementBalance check (actual balance spend <= expected) to PoolWalker.settle, which runs right after RFTLib.settle. The commit does not cite the issue number; it is matched by content. This PoC's Diamond has no separate PoolWalker, so both checks go into newMaker around the mint; the spend is taken from mintFrom's return values instead of balance deltas, and string reasons replace the custom errors."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol",
+      "patched": "patch/src/test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol"
+    }
+  ],
+  "test": "test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stale pool price",
+    "label": "Reverts with stale pool price: nothing is minted, the diamond's 10,000 token1 of taker collateral is never spent and the maker gains nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 102,
+    "title": "Fix: the mint is refused because the callback moved the price",
+    "text": "newMaker quoted and charged the maker at price 100. After tokenRequestCB the pool price is 10,000, so require(pool.price() == quotedPrice) fails before mintFrom runs. The revert unwinds the callback's swap, the 10 token0 charge and the whole run(), so the 10,000 token1 of taker collateral is never pulled into the pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Takers have 10,000 token1 of collateral in the diamond",
+      "text": "Same setup as before: the diamond holds 100 token0 and 10,000 token1 of taker collateral at price 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The maker calls newMaker",
+      "text": "run() opens the maker position exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 97,
+      "title": "The quote's price is remembered",
+      "text": "The charge is 10 token0, computed at price 100. The patched newMaker keeps that price to compare against after the callback."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 101,
+      "title": "The payer callback still runs before the mint",
+      "text": "tokenRequestCB hands control to the maker contract, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "The callback moves the pool price from 100 to 10,000",
+      "text": "The maker pays 90 token1 into the pool and receives 0.09 token0. At this price the same liquidity would cost 10,000 token1."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 102,
+      "title": "Fix: the stale price is rejected before the mint",
+      "text": "The pool price is 10,000, not the 100 the charge was quoted at, so newMaker reverts with stale pool price. mintFrom never runs and the taker collateral stays in the diamond."
+    }
+  ]
+}

@@ -359,6 +359,49 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Spend the caller's share allowance in `withdraw()` and `redeem()` when the caller is not the owner.** Both functions now call `_spendAllowance(owner, msg.sender, shares)` before `_withdraw()` burns `owner`'s shares, whenever `msg.sender != owner`, as ERC-4626 requires. `_spendAllowance` is the vault's own OpenZeppelin 4.6 `ERC20` helper. Nothing else changes: same storage layout, same external interface, and `redeemAll()` and an owner redeeming their own shares need no approval.
+
+```diff
+     function withdraw(uint256 assets, address receiver, address owner) external nonReentrant returns (uint256 shares) {
+         require(assets != 0, "please provide amount");
+         shares = previewWithdraw(assets);
++        if (msg.sender != owner) _spendAllowance(owner, msg.sender, shares);
+         _withdraw(assets, shares, receiver, owner);
+         return shares;
+     }
+ 
+     function redeem(uint256 shares, address receiver, address owner) public nonReentrant returns (uint256 assets) {
+         require(shares != 0, "please provide amount");
+         assets = previewRedeem(shares);
++        if (msg.sender != owner) _spendAllowance(owner, msg.sender, shares);
+         return _withdraw(assets, shares, receiver, owner);
+     }
+```
+
+**Why it stops the exploit.** The attack is a single `redeem(12461358730, attacker, victim)` from a caller the victim never approved. Its allowance over the victim's rfUSDC is 0, so `_spendAllowance` reverts with `ERC20: insufficient allowance` before any share is burned or any USDC leaves the strategy. In the patched run the victim keeps all 12,461.358730 rfUSDC, total supply is unchanged and the attacker ends with 0 USDC, against 12,505.610392 USDC on the original code. A third-party `withdraw()` reverts the same way.
+
+**Provenance.** Reaper's [Multi-Strategy Vault Post-Mortem](https://docs.google.com/document/d/1aCEbz40BBC3y1RqDksnD9d-5IOXXgbeKAvJWMH2GoI4/edit) gives the cause: a mis-implementation of ERC-4626 whose missing validation let anyone withdraw anyone else's funds. Reaper's response was operational: it white-hatted the remaining vaults and planned compensation. No fixed `ReaperVaultV2` redeploy was found; the other verified `ReaperVaultV2` deployments checked (Fantom, Optimism, Polygon) all have the same unchecked `redeem()`. So the code change is ours, and it is the line Reaper's later vault wrapper uses in both functions ([`ReaperVaultERC4626`](https://github.com/code-423n4/2023-02-ethos/blob/main/Ethos-Vault/contracts/ReaperVaultERC4626.sol)). This corrects two points above. The Remediation section calls this "the actual fix Reaper shipped", but the post-mortem does not describe a shipped code fix. The "vulnerable code" snippets are a reconstruction: in the verified source, `redeem()`/`withdraw()` are `nonReentrant`, price the request with `previewRedeem()`/`previewWithdraw()`, and `_withdraw()` pulls from the `withdrawalQueue` strategies. The missing allowance check is the same.
+
+**Verified with Foundry.** The vault's verified source ([patch/verified/ReaperVaultV2.sol](patch/verified/ReaperVaultV2.sol) and its imports) was taken from a mirror of ftmscan's verified sources, because Etherscan V2 no longer serves Fantom. [patch/build-runtime.py](patch/build-runtime.py) recompiles it with solc 0.8.11 and the optimizer at 200 runs, and gets the on-chain runtime byte for byte, apart from the metadata hash and the `asset` immutable (USDC). The script then compiles the patched [patch/src/ReaperVaultV2.sol](patch/src/ReaperVaultV2.sol) into the runtime that [test/ReaperFarm_patch.sol](test/ReaperFarm_patch.sol) etches over the vault at the fork block.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2022-08-ReaperFarm_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_thirdPartyRedeemDrainsVictim` (control, original code) | PASS: victim rfUSDC 12,461.358730 → 0, attacker USDC 0 → 12,505.610392 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts `ERC20: insufficient allowance` (`redeem` and `withdraw`); victim keeps 12,461.358730 rfUSDC, attacker 0 USDC |
+| `test_patched_ownerRedeemStillWorks` (functionality) | PASS: the victim redeems its own shares for 12,505.610392 USDC with no approval |
+| `test_patched_approvedOperatorCanRedeem` (functionality) | PASS: an operator approved for half the shares redeems them for 6,252.805195 USDC to a receiver and spends the allowance to 0; one share more reverts; `withdraw()` by the operator also works |
+
+The EVM Playground on this page has no **Patched** mode: its bundle has no verified source for the vault, because the Fantom source could not be fetched through the explorer API, so the patch is verified with Foundry only.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella

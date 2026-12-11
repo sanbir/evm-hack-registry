@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove every operator of a withdrawn validator, even when nothing is owed",
+  "summary": "`withdrawValidator` now runs the `removeOperatorValidator` loop outside the `owedAmount > 0` branch and passes `recoverAmount` 0 when the validator returned the full 32 ETH. Operator 1's `validatorCount` drops to 0 on the full return, so the next distribution no longer pays it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2024-07-10-cyfrin-casimir-v2.0.pdf",
+    "note": "Cyfrin (Casimir v2.0, finding 'Operator is not removed in Registry when validator has owedAmount == 0') recommends calling registry.removeOperatorValidator() with recoverAmount = 0 when owedAmount == 0. Casimir answered 'Fixed in d7b35fc' (casimirlabs/casimir-contracts) and Cyfrin marked it verified, but that repository is no longer public (GitHub returns 404 for the repo and the commit), so the shipped diff could not be read. The patch implements the recommendation: recoverAmount is declared before the branch, the branch only computes it, and the removal loop runs unconditionally. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol",
+      "patched": "patch/src/test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda.sol"
+    }
+  ],
+  "test": "test/35002-operator-is-not-removed-in-registry-when-validator-has-oweda_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "registry dropped the removed operator",
+    "label": "Reverts with 'registry dropped the removed operator': the removed operator's count is 0, it is paid 0 of the 4 ETH reward"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 85,
+    "title": "Fix: the operator is removed even though nothing is owed",
+    "text": "The removal loop now runs outside the owedAmount > 0 branch. The validator returned the full 32 ETH, so owedAmount is 0 and recoverAmount stays 0, but removeOperatorValidator(1, 7, 0) is still called and operator 1's validatorCount drops from 1 to 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same run: register the operator who will be withdrawn",
+      "text": "Operator 1 is registered with validatorCount 1, then operator 2 the same way. totalValidatorCount is 2, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Withdraw validator 7 at a full 32 ETH",
+      "text": "Validator 7 lists operator 1. finalEffectiveBalance equals VALIDATOR_CAPACITY, so owedAmount is 0 and no collateral has to be recovered."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 85,
+      "title": "Fix: removeOperatorValidator runs with recoverAmount 0",
+      "text": "The owedAmount > 0 branch is skipped as before, but the removal loop is no longer inside it. The registry is told that operator 1's validator has exited, with nothing to recover."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 45,
+      "title": "The registry drops the operator's count",
+      "text": "validatorCount[1] goes from 1 to 0 and totalValidatorCount from 2 to 1. The vulnerable code never reached this line."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 94,
+      "title": "The removed operator's share is 0",
+      "text": "distribute(4 ETH) computes paidRemoved = 4 ETH * 0 / 1 = 0. The remaining operator's share is 4 ETH * 1 / 1, the whole reward."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The removed operator is no longer counted",
+      "text": "The run requires countedAfterExit to be 1. It is 0, so the require reverts with 'registry dropped the removed operator' and the whole run is rolled back: the removed operator holds 0 ETH."
+    }
+  ]
+}

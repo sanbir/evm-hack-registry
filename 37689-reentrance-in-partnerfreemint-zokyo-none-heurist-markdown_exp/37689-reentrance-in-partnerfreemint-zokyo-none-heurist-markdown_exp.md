@@ -80,6 +80,57 @@ One partner holder mints twice and takes **1** extra reward token. The 24h limit
 
 Update `lastMinted` before `_safeMint`, as the report's fix does.
 
+## Fix
+
+**Write lastMinted before _safeMint in partnerFreeMint.** The stamp moves from after `_safeMint`
+to right after the two checks, so the caller's 24h window is recorded before the receiver gets
+control. Nothing else changes: same storage layout, same interface, same `_safeMint`. This is the
+fix Heurist shipped in commit `a27af000`, as recorded in the
+[Zokyo report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-07-01-Heurist.md).
+
+```diff
+     function partnerFreeMint(address to) external {
+         require(partner.balanceOf(msg.sender) > 0, "partner");
+         require(lastMinted[msg.sender] == 0 || block.timestamp >= lastMinted[msg.sender] + 1 days, "24h");
+-        _safeMint(to);
+-        // @> VULN: lastMinted is written after _safeMint, so the receiver reenters inside the 24h window
++        // FIX: write lastMinted before _safeMint (checks-effects-interactions), so a reentrant call fails the 24h check
+         lastMinted[msg.sender] = block.timestamp == 0 ? 1 : block.timestamp;
++        _safeMint(to);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the reentered `partnerFreeMint` to see a zero
+`lastMinted`. With the fix the stamp is already written when `onERC721Received` reenters, so the
+24h `require` fails with `24h`. The Exploit's callback does not catch it, so the revert unwinds
+the first mint too: `run()` reverts, no NFT is minted and the Collection keeps both **2** RWD.
+
+**Provenance.** Zokyo recommended updating `lastMinted` before `_safeMint`; the report says
+Heurist did this in commit `a27af000` and later also put its existing `nonReentrant` modifier on
+the function at the auditor's suggestion. The Heurist repository is not public, so the commit
+could not be inspected. The patch applies the reorder only: it removes the root cause on its own,
+and the PoC's `Collection` has no reentrancy guard to reuse.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol](patch/src/test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown.sol);
+[test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown_patch.sol](test/37689-reentrance-in-partnerfreemint-zokyo-none-heurist-markdown_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reenters_before_last_minted_is_set` (control, original code) | PASS: 2 NFTs minted, 2 RWD received, Collection treasury empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `24h`; no NFT minted, Exploit holds 0 RWD, Collection keeps 2 RWD |
+| `test_patched_partnerMintOncePer24h` (functionality) | PASS: first mint pays 1 RWD and stamps `lastMinted`; a second mint 1 second short of 24h reverts with `24h`; a mint at exactly 24h pays the second RWD |
+| `test_patched_nonPartnerRejected` (functionality) | PASS: a caller without a partner NFT is still refused with `partner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `partnerFreeMint`. "Go to the fix" stops on the stamp that is now
+written before `_safeMint`; the walkthrough ends on the 24h check that reverts on reentry.
+
 ## How to reproduce
 
 ```bash

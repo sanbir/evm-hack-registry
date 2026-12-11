@@ -81,6 +81,55 @@ The liquidator receives 30 collateral tokens. The borrower was solvent: debt 80 
 
 Pass 0 as `borrowAmount` in `_checkLiquidationValid`, which is the change in the Sherlock judging diff. Decide shortfall from the account's actual debt and collateral.
 
+## Fix
+
+**Check the liquidation against the account's actual debt, not the seize size.** In
+`_checkLiquidationValid` the fourth argument of `getHypotheticalAccountLiquidityCollateral`
+(`borrowAmount`) becomes 0 instead of `payload.amount`. Nothing else changes: storage layout,
+the payload and the router's interface are the same.
+
+```diff
+     function _checkLiquidationValid(LZPayload memory payload) internal view returns (bool) {
+-        // @> VULN: payload.amount is the seize size, but it is passed as borrowAmount
+-        (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(payload.sender, LToken(payable(payload.destlToken)), 0, payload.amount);
++        // FIX: payload.amount is the seize size, not a new borrow, so the extra borrow is 0
++        (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(payload.sender, LToken(payable(payload.destlToken)), 0, 0);
+         return borrowed > collateral;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the check to see the 30 seize size as new debt,
+so that 80 + 30 = 110 exceeds the 100 of collateral. With the fix the check reads borrowed 80
+and collateral 100; 80 is not greater than 100, so `executeLiquidation` reverts with
+`not liquidatable`. The router keeps all 100 collateral, the liquidator receives 0, and the
+borrower's stored position stays 80 / 100. An account that really is underwater (120 owed
+against 100) is still liquidated.
+
+**Provenance.** This is the Mitigation in [Sherlock issue 930](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/930).
+The sponsor confirmed the issue, and Sherlock's fix-review comment points to commit `8df0853` in
+`tenfinance/Lend-V2`; that repository is not public, so the shipped change could not be read, and
+the patch applies the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol](patch/src/test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol);
+[test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend_patch.sol](test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_healthy_account_loses_30_collateral` (control, original code) | PASS: liquidator takes 30 from an 80 / 100 account, router left with 70 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `not liquidatable`; router keeps 100, liquidator gets 0, position still 80 / 100 |
+| `test_patched_underwaterAccountStillLiquidated` (functionality) | PASS: a 120 / 100 account is liquidated, liquidator receives 30 |
+| `test_patched_seizeSizeDoesNotChangeTheDecision` (functionality) | PASS: at 100 / 100 seize sizes 1 and 99 are refused; at 101 / 100 the liquidation goes through |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the corrected call in
+`_checkLiquidationValid`, which now returns borrowed 80 and collateral 100.
+
 ## How to reproduce
 
 ```bash

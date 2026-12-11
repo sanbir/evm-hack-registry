@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the new unlock time against the same anchor it is committed from",
+  "summary": "setLockDuration() now rejects a duration when `lastLockTime + _duration` (the unlock time it is about to commit) is earlier than the current `unlockTime`, instead of testing `block.timestamp + _duration`. The check and the commit use one anchor, so no call can move an existing lock's unlock time earlier, however much time has passed since the lock.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-05-munchables-findings/issues/7",
+    "note": "Recommended Mitigation of the selected report (leegh, issue #7): read lastLockTime before the check and compare `lastLockTime + uint32(_duration)` with the current unlockTime. Munchables answered 'Fixed' on duplicate #236 with commit 0b12df2 in munchablesorg/munchables-common-core-latest, but that repository is not public (GitHub returns 404), so the shipped change could not be checked and the patch follows the recommendation. Applied to the PoC's single-lock reduction of LockManager; the commit line is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol",
+      "patched": "patch/src/test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re.sol"
+    }
+  ],
+  "test": "test/33595-h-02-invalid-validation-allows-users-to-unlock-early-code4re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LockDurationReducedError",
+    "maxProfitWei": "0",
+    "label": "Reverts with LockDurationReducedError: the unlock time is never moved earlier and the 100 ether stay locked"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 60,
+    "title": "Fix: the check tests the unlock time that would be committed",
+    "text": "The check now computes lastLockTime + 50,001, the same value the commit would write: 50,000 seconds ago plus 50,001 is now + 1, which is earlier than the current unlockTime (now + 50,000). So the call reverts with LockDurationReducedError instead of moving the unlock time 49,999 seconds earlier. The revert unwinds the whole run, including the lock."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Same attack: Alice locks 100 ether for 100,000 seconds",
+      "text": "run() starts exactly as before. The lock is backdated by 50,000 seconds, so 'now' is halfway through the lock and unlockTime is now + 50,000."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Alice calls setLockDuration(50,001)",
+      "text": "On the vulnerable code this call passed its check and moved unlockTime to now + 1."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 59,
+      "title": "The patched check first reads lastLockTime",
+      "text": "lastLockTime is the original lock time, 50,000 seconds ago. The commit below has always used it; now the check uses it too."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 60,
+      "title": "Fix: lastLockTime + 50,001 is earlier than unlockTime",
+      "text": "lastLockTime + 50,001 = now + 1, earlier than the current unlockTime of now + 50,000. That is a reduction, so the guard fires."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 61,
+      "title": "The call reverts with LockDurationReducedError",
+      "text": "The revert propagates out of run(): unlockTime is never moved earlier, the second setLockDuration and the early unlock never run, and Alice's 100 ether stay locked until the original unlock time."
+    }
+  ]
+}

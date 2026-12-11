@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make onlyOwner require the caller to be the owner, with no zero-owner bypass",
+  "summary": "`onlyOwner` drops the `hazeDeer == address(0) ||` branch and checks only `hazeDeer == _msgSender()`, as OpenZeppelin's `Ownable` does. Once ownership is renounced, every owner-only function (`transferOwnership`, `desertJasper`, ...) is locked for good instead of open to anyone, so the attacker cannot seize ownership and queue its 1e30 balance credit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.verichains.io/p/how-renouncing-ownership-opened-a",
+    "note": "Verichains' analysis (and SlowMist's alert, https://x.com/SlowMist_Team/status/2060208317574906076) name the custom onlyOwner modifier as the root cause: it treats a renounced owner (address(0)) as a pass-all condition. Verichains recommends never using address(0) as a bypass in access control. No fix commit or redeploy of ONTR was found; the one-line code change is ours and implements that recommendation. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf074865358b0dd039beee075831f8a2ae6b1f3f3",
+      "chainId": 1,
+      "contractName": "Token",
+      "files": [
+        "openzeppelin/contracts/access/Ownable.sol"
+      ]
+    }
+  ],
+  "test": "test/ONTR_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in onlyOwner: ownership stays renounced, no ONTR is credited, the Pancake pair keeps its ~50.03 WETH"
+  },
+  "fix": {
+    "contract": "0xf074865358b0dd039beee075831f8a2ae6b1f3f3",
+    "file": "openzeppelin/contracts/access/Ownable.sol",
+    "line": 21,
+    "title": "Fix: a renounced owner no longer lets everyone through",
+    "text": "onlyOwner now requires hazeDeer == msg.sender. hazeDeer is address(0) (ownership was renounced), so no caller can match it and transferOwnership reverts. The revert unwinds attack(): the exploit never becomes owner, never reaches desertJasper or glenFlash, and has no inflated ONTR to dump into the pair."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: try to seize ownership",
+      "text": "attack() starts exactly as in the vulnerable run and calls transferOwnership(this) on the ONTR token, whose owner() is address(0) at the fork block."
+    },
+    {
+      "contract": "0xf074865358b0dd039beee075831f8a2ae6b1f3f3",
+      "file": "openzeppelin/contracts/access/Ownable.sol",
+      "line": 25,
+      "title": "transferOwnership is entered, guarded by onlyOwner",
+      "text": "transferOwnership itself is unchanged. Before its body runs, the onlyOwner modifier checks the caller; in the vulnerable run this check passed for anyone because the owner was address(0)."
+    },
+    {
+      "contract": "0xf074865358b0dd039beee075831f8a2ae6b1f3f3",
+      "file": "openzeppelin/contracts/access/Ownable.sol",
+      "line": 21,
+      "title": "Fix: onlyOwner checks the caller against the real owner",
+      "text": "The zero-owner branch is gone. hazeDeer is address(0) and msg.sender is the exploit contract, so require(hazeDeer == _msgSender()) fails and the call reverts with empty data. The revert unwinds the whole attack: the owner stays address(0), nothing is queued in moorSouth, no balance is credited, and the pair keeps all its WETH."
+    }
+  ]
+}

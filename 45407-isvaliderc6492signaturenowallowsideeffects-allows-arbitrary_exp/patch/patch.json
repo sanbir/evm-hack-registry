@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hand the ERC-6492 factory call to Solady's verifier instead of making it from the caller",
+  "summary": "Solady PR-1221: `isValidERC6492SignatureNowAllowSideEffects` no longer performs the caller-supplied `call(factory, factoryCalldata)` itself. If the signer has code and the inner signature is valid it accepts it; otherwise it forwards the whole payload to the non-reverting verifier at `0x0000bc37…ba7E`, so the arbitrary call runs from that verifier, never from the vault that holds the funds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Vectorized/solady/pull/1221",
+    "note": "Solady's shipped fix (PR-1221, merge commit 4fb8763), applied verbatim to the PoC's copy of the function, including its new doc comment. Spearbit verified it; the verifier is deployed at 0x0000bc370E4DC924F427d84e2f4B9Ec81626ba7E (gist 011d6bec). The Playground's local chain has no code at that address, so there the call returns nothing and the signature is rejected; the forge test deploys the real verifier (same initcode and salt through Nick's factory) and shows the attack is still rejected."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary.sol",
+      "patched": "patch/src/test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary.sol"
+    }
+  ],
+  "test": "test/45407-isvaliderc6492signaturenowallowsideeffects-allows-arbitrary_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid sig",
+    "label": "Reverts with \"invalid sig\": the vault makes no transfer call and the drainer receives 0 BACKING"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 68,
+    "title": "Fix: the payload goes to the verifier, not to the factory",
+    "text": "The inner ERC-1271 check failed, so the old code would now call `backing.transfer(drainer, 1000e18)` from the vault. The patched library instead sends `(signer, hash, signature)` to Solady's verifier at `0x0000bc37…ba7E`; any factory call happens there, from the verifier's own address. On this local chain that address is empty, so the call returns no data and `isValid` stays 0. With the real verifier the transfer would come from the verifier, which holds no BACKING, so it fails and the result is the same."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 232,
+      "title": "Same attack: the vault is funded with 1,000 backing tokens",
+      "text": "run() starts exactly as before: a deposit puts 1,000 BACKING into the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The same malicious ERC-6492 payload",
+      "text": "factory = the backing token, factoryCalldata = transfer(drainer, 1000e18), empty inner signature, 0x6492… suffix."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 187,
+      "title": "The vault still asks the AllowSideEffects checker",
+      "text": "SimpleVault.transferWithSig is unchanged. The checker it calls is the patched one."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The drainer's ERC-1271 check fails, as before",
+      "text": "The drainer already has code, so the inner signature is checked first. The drainer holds nothing, so isValidSignature reverts and isValid is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 68,
+      "title": "Fix: the payload goes to the verifier, not to the factory",
+      "text": "The vault no longer runs `call(factory, factoryCalldata)`. It hands the payload to the verifier at 0x0000bc37…ba7E (empty on this local chain), so no transfer leaves the vault."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "No return data: the signature is invalid",
+      "text": "isValid = returndatasize() = 0. The signer has code, so there is no ecrecover fallback."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 186,
+      "title": "transferWithSig reverts with \"invalid sig\"",
+      "text": "The require fails and the whole run() reverts: the drainer receives 0 BACKING and the deposit is rolled back with the rest."
+    }
+  ]
+}

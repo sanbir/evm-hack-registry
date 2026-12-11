@@ -375,6 +375,67 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Round the soTokens burned by redeemUnderlying up, not down.** `redeemFresh()` now multiplies the
+truncated `redeemTokens` back by the exchange rate and adds one soToken whenever that is not exactly
+the amount asked for, so redeeming underlying always burns at least as many soTokens as the payout is
+worth. Two lines are added to the redeem-by-amount branch; nothing else changes (no new state, same
+interface). This is the round-up upstream Venus added to `_redeemFresh`
+([VenusProtocol/isolated-pools@aa96690](https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e)),
+ported verbatim.
+
+```diff
+             redeemTokens = div_(redeemAmountIn, exchangeRate);
++            uint256 _redeemAmount = mul_(redeemTokens, exchangeRate);
++            if (_redeemAmount != 0 && _redeemAmount != redeemAmountIn) redeemTokens++; // round up
+             redeemAmount = redeemAmountIn;
+```
+
+**Why it stops the exploit.** Listing, the 2-wei mint, the 35.47M VELO donation and the 768,947 USDC
+borrow all still go through: after the donation the attacker's 2 soVELO really are backed by all the
+VELO in the market, so the borrow is an over-collateralized loan. The theft was the redeem:
+`redeemUnderlying(donation - 1)` truncated 1.999… soVELO to 1. With the fix, 1 soVELO is worth only
+half of the amount asked for, so the redeem charges 2 soVELO, the whole position; `redeemAllowed`
+sees the open USDC borrow left without collateral and returns `INSUFFICIENT_LIQUIDITY`, and
+`redeemFresh` reverts with `RedeemComptrollerRejection(4)`. The flash swap cannot be repaid, the
+whole transaction reverts, and soUSDC keeps its 1,046,005.47 USDC (on the original code it is left
+with 277,058.25 USDC and the attacker keeps 724,290.36 USDC).
+
+**Provenance.** Sonne's post-mortem
+([Medium](https://medium.com/@SonneFinance/post-mortem-sonne-finance-exploit-12f3daa82b06), summarised
+by [rekt.news](https://rekt.news/sonne-finance-rekt)) attributes the loss to the known Compound v2
+donation attack on the empty soVELO market; the response was operational and no fix commit or patched
+redeploy is public. Sonne's 2023 yAudit report
+([H-4, "Unclear protection against Hundred Finance attack vector"](https://github.com/yAudit/reports/blob/main/content/2023-05-Sonne.md))
+had recommended an in-contract fix; Sonne kept the contracts and relied on a listing procedure
+(list at 0% collateral factor, mint and burn soTokens, then raise the factor) that this listing did not
+follow. The code change is therefore ours, taken from upstream Venus. Like Venus it skips the
+round-up when the truncated count is 0; Sonne's Comptroller `redeemVerify` already reverts on
+`redeemTokens == 0` with a non-zero amount, so a dust redeem cannot burn nothing.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/CToken.sol](patch/src/contracts/CToken.sol)
+(compiled with the on-chain settings, v0.8.10, optimizer 200 runs; the unpatched copy recompiles to the
+deployed bytecode). Test: [test/Sonne_patch.sol](test/Sonne_patch.sol), which etches the patched
+runtime over soVELO.
+
+```bash
+_shared/run_poc.sh 2024-05-Sonne_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsSoUSDC` (control, original code) | PASS: soUSDC cash 1,046,005.468588 → 277,058.247627 USDC; attacker keeps 724,290.357329 USDC and 1 soVELO; 1 wei of VELO left in soVELO |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `RedeemComptrollerRejection(4)`; soUSDC keeps 1,046,005.468588 USDC; attacker has 0 USDC and 0 soVELO |
+| `test_patched_redeemOfDonationRejected` (attack without the flash swap) | PASS: the borrow still succeeds, the redeem reverts with `RedeemComptrollerRejection(4)`, no soVELO burned, the donation stays as collateral |
+| `test_patched_honestMintAndRedeem` (functionality) | PASS: after listing, a 1,000 VELO supply and a 123.45 VELO `redeemUnderlying` at a non-round rate pay exactly the amount asked and burn 617,078,457,936 soVELO (the original code: one less); the rest redeems in full (1,000.33 VELO back) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the round-up in `redeemFresh`, where the
+attacker's redeem is charged 2 soVELO instead of 1.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not build under

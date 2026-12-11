@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record each withdrawal in ethWithdrawn and burn its shares from nETHMinted",
+  "summary": "`withdraw` now adds the paid-out `amount` to `ethWithdrawn` and subtracts the redeemed `shares` from `nETHMinted` before the transfer. The share price then divides the live shares by the assets still in the vault, so Alice's exit no longer dilutes the reward Carol earns afterwards.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group, Nexus review [C-03]: on withdrawal, do ethWithdrawn += amount and nETHMinted -= sharesToBurn before the transfer. The report lists a fixes-review commit (Nexus-2023/NativeYield df7a1d6), but that repository is not public, so the shipped code could not be checked. The recommendation stores the shares in the delayed WithdrawalStruct and updates the counters in executeWithdrawal; this PoC's vault pays out in one call, so both writes go into withdraw. The same report's separate [H-05] (reorder ethDeposited - ethWithdrawn + rewardsClaimed to avoid underflow once ethWithdrawn is tracked) is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol",
+      "patched": "patch/src/test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki.sol"
+    }
+  ],
+  "test": "test/44980-c-03-inaccurate-share-price-due-to-lack-of-withdrawal-tracki_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "withdrawals untracked",
+    "label": "Reverts with withdrawals untracked: Alice's exit is recorded, Carol is quoted 1049999999999999999 instead of 1.024 ETH, and no reward is left stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 91,
+    "title": "Fix: Alice's payout is added to ethWithdrawn",
+    "text": "withdraw records the 1050000000000000001 wei it pays Alice in ethWithdrawn, and the next line burns her 1e18 shares from nETHMinted. Her exited ETH and shares leave the share-price fraction before the transfer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same run: Alice deposits 1 ETH and receives 1e18 shares",
+      "text": "run() starts as before. sharePrice is 1e18, so ethDeposited and nETHMinted both become 1e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "title": "First reward: price 952380952380952380",
+      "text": "earn(0.05 ETH) prices 1e18 shares against 1.05 ETH, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 91,
+      "title": "Fix: Alice's payout is added to ethWithdrawn",
+      "text": "Alice redeems her shares for 1050000000000000001 wei (the 1 wei dust covers the rounding). ethWithdrawn now holds that amount instead of staying 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "occurrence": 2,
+      "title": "Fix: her shares are burned",
+      "text": "nETHMinted drops to 0, so no ghost shares remain. Carol's 1 ETH deposit is minted 1e18 shares on the first-deposit path."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 83,
+      "occurrence": 8,
+      "title": "Second reward: price 952380952380952381",
+      "text": "The fraction is now Carol's 1e18 shares over 2e18 - 1050000000000000001 + 1e17 = 1049999999999999999 wei, the ETH really left in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "Carol withdraws 1049999999999999999",
+      "text": "She receives her 1 ETH and the whole 0.05 ETH reward, minus the 1 wei Alice's rounding already took. The vulnerable run paid her 1024390243902439024."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The untracked-withdrawal check fails",
+      "text": "The run requires ethWithdrawn to still be 0. It is 2100000000000000000, so require reverts with withdrawals untracked and the run is rolled back: no reward is left stuck in DepositETH."
+    }
+  ]
+}

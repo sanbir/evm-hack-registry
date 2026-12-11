@@ -81,6 +81,58 @@ The withdrawer receives 8 ETH. A fair payout after the queued 4 ETH slash would 
 
 In `finishWithdraw`, subtract the paid amount from `creditedNodeETH` before the next snapshot reads it.
 
+## Fix
+
+**Decrease creditedNodeETH by the amount finishWithdraw pays out.** `finishWithdraw` gains one
+line after the payment: `creditedNodeETH -= amount`. That is the only change; the storage layout,
+the interface and `startSnapshot` are as before. This is the fix Karak shipped: in the code it
+later submitted to Code4rena ([2024-07-karak `NativeVault.finishWithdrawal`](https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol)),
+the node withdrawal is followed by `node.withdrawableCreditedNodeETH -= startedWithdrawal.assets`
+(the field was renamed from `creditedNodeETH`).
+
+```diff
+     function finishWithdraw(address to, uint256 amount) external {
+-        node.withdraw(to, amount); // @> VULN: creditedNodeETH is not decreased by amount
++        node.withdraw(to, amount);
++        creditedNodeETH -= amount; // FIX: the paid amount leaves the credited balance too
+     }
+```
+
+**Why it stops the exploit.** The snapshot underflows only because credit stays at 8 ETH while the
+node falls to 2 ETH. With the fix the 8 ETH withdrawal takes credit from 8 to 0, so the run's check
+that credit is stuck at 8 (`require(vault.creditedNodeETH() == 8 ether, "credited stuck")`) reverts
+with `credited stuck` and the whole run is rolled back. Replaying the same steps on the patched
+vault, `startSnapshot` computes 2 - 0 and returns the 2 ETH still in the node instead of reverting.
+A withdrawal larger than the credit now reverts on the subtraction rather than leaving credit above
+the node balance. The fix restores balance updates; it does not change how this model applies a
+queued slash (only against remaining credit), so after a full withdrawal the queued 4 ETH slash
+has no credit left to reduce.
+
+**Provenance.** Pashov's recommendation is to update `creditedNodeETH` in `finishWithdraw()`. The
+report lists a fixes review commit (`0d59567`) in `karak-network/karak-restaking`, which is not
+public; the shipped subtraction is visible in the Code4rena copy linked above. The patch adds it in
+the same place, right after the node pays out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol](patch/src/test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov.sol);
+[test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov_patch.sol](test/38489-h-01-user-can-prevent-balance-updates-by-withdrawing-pashov_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_bricks_the_slash_snapshot` (control, original code) | PASS: 8 ETH paid, credit still 8 ETH, node holds 2 ETH, snapshot reverts, 4 ETH slash still queued |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `credited stuck` and is rolled back; the same steps by hand leave credit 0 and the snapshot returns 2 ETH |
+| `test_patched_partialWithdrawThenSnapshotAppliesSlash` (functionality) | PASS: 4 ETH withdrawn, credit 4 ETH, snapshot returns 2 ETH and applies the 4 ETH slash |
+| `test_patched_withdrawAboveCreditReverts` (functionality) | PASS: withdrawing 9 ETH against 8 ETH of credit reverts; node and credit untouched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that lowers `creditedNodeETH`
+by the 8 ETH just paid.
+
 ## How to reproduce
 
 ```bash

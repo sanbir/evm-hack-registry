@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the charged fee from the stored managementFee on each partial redeem",
+  "summary": "`_updateUserWithdrawal` now reduces `managementFee` by the redeemed shares' part, `(_shares * managementFee) / shares`, before it reduces `shares`. The stored fee always matches the shares still open, so two half redeems of a 100 fee position cost 50 and 50 instead of 50 and 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/HarmonixFinance-Hyperliquid-Security-Review.md",
+    "note": "Shieldify H-03 recommends that _updateUserWithdrawal() adjust shares, withdrawal amount and fees in proportion to the shares redeemed; the team answered \"Fixed\". The fix-review commit (harmonixfi/core-contracts 9fd411c) is in a repository that is no longer public (404). The later public release (harmonixfi/core-smart-contract 81e5710, contracts/vaults/hyperliquid/fundContract.sol) no longer stores a per-withdrawal fee at all: management fees are harvested over time by minting shares (harvestManagementFee). That is a redesign, so the patch follows the recommendation instead: one line in _updateUserWithdrawal, using the same product redeem() charges, so the stored fee drops by exactly the fee just taken. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol",
+      "patched": "patch/src/test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s.sol"
+    }
+  ],
+  "test": "test/57888-h-03-partial-withdrawers-suffer-double-fee-charging-due-to-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stored fee was reduced",
+    "label": "Reverts with stored fee was reduced: the fee left after the first half is 50, the second half pays 50, and the run that needs the 150 double charge is rolled back"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "title": "Fix: the charged fee is subtracted from the stored fee",
+    "text": "_updateUserWithdrawal now computes the redeemed shares' part of managementFee, 500 * 100 / 1000 = 50, and subtracts it before it reduces shares to 500. The write-back stores managementFee 50, the fee still owed by the 500 shares that remain."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "Same run: a 1000-share withdrawal with a fee of 100",
+      "text": "run() funds the fund with 1000 and seeds the open withdrawal with 1000 shares, 1000 assets and managementFee 100, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Redeem the first 500 shares",
+      "text": "The first partial is half the position. Its fair fee is 50."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "First charge is 50 (unchanged)",
+      "text": "The fee product is the same line as before: 500 * 100 / 1000 = 50."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Fix: the 50 leaves the stored fee",
+      "text": "_updateUserWithdrawal subtracts 500 * 100 / 1000 = 50 from managementFee, then cuts shares to 500. The stored fee is now 50 for 500 shares, the same fee per share as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "occurrence": 7,
+      "title": "Second charge is 50, not 100",
+      "text": "The second redeem(500) computes 500 * 50 / 500 = 50. The two halves cost 100 in total, the fee that was stored."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The double charge never happens",
+      "text": "run() requires the stored fee to still be 100 after the first half. It is 50, so require reverts with stored fee was reduced and the whole run is rolled back: the fee receiver holds 0, not 150."
+    }
+  ]
+}

@@ -82,6 +82,93 @@ sequenceDiagram
 
 Borrowers can be prevented from repaying near expiry and lose NFT collateral. Severity raised to high once lender motivation was recognized. Mitigation limited who can rotate loan identity and under what conditions.
 
+## Fix
+
+**Let only the tranche lender merge tranches, and only its own.** `mergeTranches()` now reverts
+with `InvalidCallerError` unless `msg.sender` is the lender of the merged tranches, and with
+`MismatchError` if the range includes another lender's tranche. Nothing else changes: same
+storage layout, same function signatures, `repayLoan` / `liquidateLoan` untouched. The caller
+check is the one Gondi shipped for `mergeTranches`
+([mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/50)).
+
+```diff
+     error RepayFailed();
++    error InvalidCallerError(); // FIX: caller of mergeTranches is not the tranche lender
++    error MismatchError(); // FIX: merged tranches belong to different lenders
+ 
+-    /// @notice Permissionless tranche merge — rotates loanId (production shape).
++    /// @notice Tranche merge — rotates loanId. FIX: only the lender of the merged tranches.
+     function mergeTranches(uint256 _loanId, Loan memory _loan, uint256 _minTranche, uint256 _maxTranche)
+         external
+         returns (uint256 newLoanId, Loan memory merged)
+     {
+         _baseLoanChecks(_loanId, _loan);
+         require(_maxTranche < _loan.tranche.length && _minTranche <= _maxTranche, "range");
++        // FIX (Gondi): only the tranche lender may merge, so nobody else can rotate the loanId.
++        if (msg.sender != _loan.tranche[_minTranche].lender) revert InvalidCallerError();
+ 
+         newLoanId = _nextLoanId++;
+         // Merge range into a single tranche (sum principals).
+         uint256 sumPrincipal;
+         address keepLender = _loan.tranche[_minTranche].lender;
+         for (uint256 i = _minTranche; i <= _maxTranche; i++) {
++            if (_loan.tranche[i].lender != keepLender) revert MismatchError(); // FIX: own tranches only
+             sumPrincipal += _loan.tranche[i].principalAmount;
+         }
+         ...
+         _loans[newLoanId] = loanHash(merged);
+-        // FIX: do not delete old loanId (or block id-changing calls near expiry).
+-        // @> VULN: deletes old loanId — front-run invalidates in-flight repayLoan
++        // The old id is still retired, but only the lender of the merged tranches
++        // can get here (checked above): a third party cannot front-run repayLoan.
+         delete _loans[_loanId];
+     }
+```
+
+**Why it stops the exploit.** The attack needs `mergeTranches(oldId, L, 0, 1)` to write a new
+loanId and delete the one the borrower's `repayLoan` carries. In the patched run the caller is
+the Exploit contract, not lender A (`0xA1`), so the call reverts with `InvalidCallerError`
+before any id is written. The revert unwinds `run()`: the loanId never rotates, no repay is
+blocked, there is no single-tranche loan to liquidate, and the NFT stays with the borrower
+(not lender A). The same-lender check closes the other half of the reduced attack: even lender A
+itself cannot fold lender B's 40e18 tranche into its own to get a one-tranche loan it can claim.
+
+**Provenance.** Gondi did not ship a dedicated H-10 PR. It mitigated the finding by restricting
+the calls that rotate the loanId: `mergeTranches` became lender-only (branch `fix/69`, diff quoted
+in [mitigation issue 50](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/50)),
+`addNewTranche` became borrower-only (H-12), and lender-initiated refinances lock the loan. The
+mitigation review marked H-10 as mitigated on that basis
+([issue 121](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/121)). This
+reduced contract only has `mergeTranches`, so the patch adds the shipped caller check there. The
+reduction had also dropped production's same-lender check from `_mergeTranches` (production
+reverts with `MismatchError` when the merged tranches have different lenders or start times);
+without it the tranche lender could still merge another lender's tranche into its own, so the
+patch restores the lender part of it. The warden's recommendation ("do not delete `_loanId`") was not
+adopted: it would leave two live loan ids for one escrowed NFT. The judge suggested blocking
+id-changing calls near expiry instead. A residual case remains, and Gondi and the mitigation
+reviewer accepted it: a lender that holds two of its own tranches can still merge them once,
+just before a last-minute repay.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol](patch/src/test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt.sol);
+[test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt_patch.sol](test/35212-h-10-the-attackers-front-running-repayloans-so-that-the-debt_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_mergeTranches_frontrun_blocks_repay_and_seizes_nft` (control, original code) | PASS: repay with the old id fails after the merge; the NFT ends with lender A (100e18 loan) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidCallerError`; NFT stays with the borrower, no loan id written |
+| `test_patched_frontrunBlockedRepaySucceeds` (2-lender loan) | PASS: a stranger's merge reverts (`InvalidCallerError`), lender A's merge of B's tranche reverts (`MismatchError`); the repay with the original id pays A 60e18 and B 40e18 and returns the NFT |
+| `test_patched_lenderMergesOwnTranches` (merging still works) | PASS: lender A merges its two tranches into one 100e18 tranche under a new id; the borrower repays it and gets the NFT back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the caller check in
+`mergeTranches` that now reverts.
+
 ## Taxonomy
 
 - genome: liquidation-logic, frontrun, use-reentrancy-guard, dos-resistance, frontrun-exposure, liquidation-underwater, reentrancy-guard, timestamp-dependence

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the WETH leg to be the only Seaport offer item",
+  "summary": "`_validateSaleOrder` now requires `offer.length == 1`, as NiftyApes did in its fix commit. A second offer item such as 500 SIDE is rejected before the pull loop runs, so no token can enter the contract without a way out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NiftyApes/sellerfinancing-contracts/commit/9640068555ab08295853e53a1bf1e4d47e21227a",
+    "note": "Quantstamp recommended checking that order.parameters.offer has length 1 in _validateSaleOrder(). NiftyApes shipped exactly that in commit 9640068 (PR #29): after the offer[0] WETH-token check it reverts with InvalidOfferLength(given, 1) when offer.length != 1. The PoC's model uses require strings, so the patch adds require(offer.length == 1, \"InvalidOfferLength\") at the same place (after the WETH checks). The existing offer.length >= 1 check is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60495-locked-funds-when-fulfilling-seaport-orders-quantstamp-nifty.sol",
+      "patched": "patch/src/test/60495-locked-funds-when-fulfilling-seaport-orders-quantstamp-nifty.sol"
+    }
+  ],
+  "test": "test/60495-locked-funds-when-fulfilling-seaport-orders-quantstamp-nifty_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidOfferLength",
+    "label": "Reverts with InvalidOfferLength: nothing is pulled, the seller keeps its 500 SIDE and 1 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 69,
+    "title": "Fix: a second offer item is rejected",
+    "text": "_validateSaleOrder now requires offer.length == 1. The order carries two items (1 WETH and 500 SIDE), so validation reverts with InvalidOfferLength before the loop pulls anything. The revert unwinds fulfillOrder and the seller's run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Same order: approve the WETH leg",
+      "text": "run() starts as before. The order's first offer item is 1 WETH, the only token the buyer is supposed to receive."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Approve 500 SIDE as a second offer item",
+      "text": "The seller financing contract is again allowed to pull N = 500 SIDE from the seller."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Fulfill the two-item order",
+      "text": "fulfillOrder is called with [WETH 1, SIDE 500], exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 68,
+      "title": "The WETH leg passes the existing checks",
+      "text": "offer[0] is WETH and its amount equals wethOut (1 WETH). These checks are unchanged."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 69,
+      "title": "Fix: offer.length must be 1",
+      "text": "The offer has 2 items, so require(offer.length == 1) reverts with InvalidOfferLength. The pull loop never runs: the seller keeps its 500 SIDE and 1 WETH, and the financing contract holds nothing."
+    }
+  ]
+}

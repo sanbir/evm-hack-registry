@@ -1,0 +1,20 @@
+--- a/src/modules/atomic-queue/AtomicQueue.sol
++++ b/src/modules/atomic-queue/AtomicQueue.sol
+@@ -74,6 +74,7 @@
+     error AtomicQueue__RequestDeadlineExceeded(address user);
+     error AtomicQueue__UserNotInSolve(address user);
+     error AtomicQueue__ZeroOfferAmount(address user);
++    error AtomicQueue__SolverNotCaller(address solver);
+ 
+     //============================== EVENTS ===============================
+ 
+@@ -194,6 +195,9 @@
+         bytes calldata runData,
+         address solver
+     ) external nonReentrant {
++        // `want` is pulled from `solver`, so only the solver itself may start a solve.
++        if (msg.sender != solver) revert AtomicQueue__SolverNotCaller(solver);
++
+         // Save offer asset decimals.
+         uint8 offerDecimals = offer.decimals();
+ 

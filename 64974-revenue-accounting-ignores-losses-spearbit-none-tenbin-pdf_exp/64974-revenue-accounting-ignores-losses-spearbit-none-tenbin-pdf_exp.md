@@ -62,3 +62,77 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **Revenue accounting never subtracts vault losses, so after a 100->120->105 gain-then-loss the stale pendingRevenue (20) exceeds true net yiel**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Subtract vault losses from pending revenue before any revenue withdrawal.** Revenue is now
+computed by `_getRevenue`, the function Tenbin shipped: a rise in the vault's `totalAssets` above
+the checkpoint is added to `pendingRevenue`, and a drop below it is subtracted (or zeroes it).
+`_realizeRevenue` stores that result. `withdrawRevenue`, the storage layout and the external
+interface are unchanged. This is the fix Tenbin shipped in commit `d04a30df`
+([`_getRevenue` in CollateralManager.sol](https://github.com/tenbinlabs/tenbin-contracts/blob/d04a30df7e3cc7e3fbed6a125435eab87f53493b/src/CollateralManager.sol#L431-L448)).
+
+```diff
+-    // --- Verbatim vulnerable revenue calculation ---
+-    function _computeNewRevenue(address collateral, IERC4626 vault) internal view returns (uint256 revenue) {
++    // --- FIX: Tenbin's shipped _getRevenue - revenue is net of vault losses ---
++    /// @dev If a loss is incurred, it will be subtracted from the revenue or zeroed out
++    function _getRevenue(address collateral, IERC4626 vault) internal view returns (uint256 revenue) {
++        uint256 previousRevenue = pendingRevenue[collateral];
+         uint256 totalAssets = vault.totalAssets();
+         uint256 lastTotal = lastTotalAssets[collateral];
+         if (totalAssets > lastTotal) {
+-            unchecked {
+-                revenue = totalAssets - lastTotal;
+-            }
++            uint256 gain = totalAssets - lastTotal;
++            revenue = previousRevenue + gain;
++        } else if (totalAssets < lastTotal) {
++            uint256 loss = lastTotal - totalAssets;
++            revenue = loss >= previousRevenue ? 0 : previousRevenue - loss;
++        } else {
++            revenue = previousRevenue;
+         }
+     }
+ 
+     function _realizeRevenue(address collateral, IERC4626 vault) internal {
+-        uint256 newRevenue = _computeNewRevenue(collateral, vault);
+-        if (newRevenue > 0) pendingRevenue[collateral] += newRevenue; // @> only positive deltas booked; a totalAssets loss is never subtracted from pendingRevenue
++        pendingRevenue[collateral] = _getRevenue(collateral, vault); // FIX: a totalAssets loss now reduces pendingRevenue
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `pendingRevenue` staying at 20 after the vault
+falls from 120 to 105. With the fix, the `withdrawRevenue(20)` call first realizes the 15 loss:
+`pendingRevenue` becomes 20 - 15 = 5, so `amount > totalRevenue` holds and the call reverts with
+`ExceedsPendingRevenue` before any transfer. The manager keeps all 1000 of its principal, the
+collector receives nothing, and no LOST-collateral is marked at the sink. The 5 of real net yield
+can still be withdrawn.
+
+**Provenance.** Spearbit's recommendation was to fold loss handling into `_realizeRevenue`. Tenbin
+replied "Fixed in commit d04a30df", and Spearbit verified that the commit "updates `_getRevenue` to
+subtract losses from `pendingRevenue`". The patch copies that `_getRevenue` verbatim, except that
+`_totalAssets(vault)` is written as `vault.totalAssets()`: this reduction models the vault's assets
+directly. In Tenbin's code, every caller stores the result of `_getRevenue`; here `_realizeRevenue`
+does. The internal `_computeNewRevenue` is replaced, which moves the later lines of the file down by 5.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol](patch/src/test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol);
+[test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf_patch.sol](test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_lossesIgnored_drainsPrincipalAsFakeRevenue` (control, original code) | PASS: the collector withdraws 20 after the 120 -> 105 loss; manager 1000 -> 980, 15 of principal drained |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ExceedsPendingRevenue`; manager keeps 1000, collector gets 0, no LOST marker |
+| `test_patched_netYieldStillWithdrawable` (functionality) | PASS: after 100 -> 120 -> 105, `pendingRevenue` is 5; withdrawing 5 leaves 995 of principal |
+| `test_patched_gainsBookedAndLossZeroesRevenue` (functionality) | PASS: a 20 gain is withdrawable in full; a 30 loss against 10 of revenue zeroes it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the second revenue update, where
+the 15 loss is subtracted and only 5 remains as revenue.

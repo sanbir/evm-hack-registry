@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make the BUY and SELL branches of _transfer mutually exclusive",
+  "summary": "The SELL branch of `_transfer()` becomes `else if (pair[recipient])`, so a transfer is taxed as a BUY or as a SELL, never both. A pair-to-pair self-transfer (`skim(pair)`) then credits the pair once, minus the buy fee, instead of twice, and `skim()` can no longer mint Hackathon into the pair.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/EXVULSEC/status/1779519508375613827",
+    "note": "EXVULSEC's incident analysis (also the DeFiHackLabs root cause) names the cause: when sender == recipient == pair, the recipient is credited once in each branch. No fix commit, patched redeploy or project post-mortem was found; the token was not fixed on-chain. The code fix is ours: the minimal form of the write-up's remediation item 1 (make the BUY/SELL branches mutually exclusive), a one-line change with no storage, constructor or interface change. A separate quirk (the SELL and plain-transfer branches pay the fee to dead without deducting it from amount) is left unchanged: it does not let anyone profit and is not what this exploit uses."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x11cee747faaf0c0801075253ac28ab503c888888",
+      "chainId": 56,
+      "contractName": "Hackathon",
+      "files": [
+        "Hackathon.sol"
+      ]
+    }
+  ],
+  "test": "test/Hackathon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: one honest cycle leaves 196,776.96 BUSD, not enough for the next 200,000 BUSD buy; the flash loan unwinds and the pair keeps its BUSD"
+  },
+  "fix": {
+    "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
+    "file": "Hackathon.sol",
+    "line": 592,
+    "occurrence": 7,
+    "title": "Fix: a pair self-transfer is taxed as a BUY only, never credited twice",
+    "text": "In the first skim(pair) the sender and the recipient are both the pair. The BUY branch has just credited the pair once (amount minus the 5% buy fee). The SELL check is now an `else if`, so it is skipped and the pair is not credited a second time. Its balance falls by the fee (18,028,923.93 to 17,127,477.73 Hackathon of surplus) instead of nearly doubling."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-loan 200,000 BUSD from DODO DPP",
+      "text": "run() borrows 200,000 BUSD at zero fee from the DODO DPP pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Buy Hackathon with the 200,000 BUSD",
+      "text": "The router swap pays out 18,977,814.66 Hackathon; the 5% buy fee goes to dead, so the attacker receives 18,028,923.93. The patched token handles this normal BUY unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Send it to the pair and call skim(pair)",
+      "text": "The attacker transfers its Hackathon to the pair and calls Pair.skim(address(Pair)). skim() transfers balanceOf(pair) - reserve from the pair to the pair itself: sender == recipient == the registered pair."
+    },
+    {
+      "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
+      "file": "Hackathon.sol",
+      "line": 589,
+      "occurrence": 3,
+      "title": "The BUY branch credits the pair once",
+      "text": "pair[sender] is true, so the BUY branch runs: 5% (901,446.20) goes to dead and the pair is credited amount minus that fee. This is the only credit the self-transfer should get."
+    },
+    {
+      "contract": "0x11cee747faaf0c0801075253ac28ab503c888888",
+      "file": "Hackathon.sol",
+      "line": 592,
+      "occurrence": 7,
+      "title": "Fix: the SELL branch is skipped",
+      "text": "The SELL check is now `else if (pair[recipient])`. Because the BUY branch already ran, the pair is not credited a second time. The surplus shrinks to 17,127,477.73 Hackathon instead of growing, and the next nine skim(pair) calls move nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Harvest and sell: less BUSD than was spent",
+      "text": "skim(self) returns the surplus minus another 5% fee (16,271,103.85 Hackathon), and selling it yields 196,776.96 BUSD. One cycle has cost the attacker about 3,223 BUSD in fees instead of earning a profit."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "occurrence": 5,
+      "title": "The next 200,000 BUSD buy reverts",
+      "text": "Cycle two tries to swap 200,000 BUSD again, but the attacker holds only 196,776.96. BUSD reverts (transfer amount exceeds balance), the router reports TransferHelper: TRANSFER_FROM_FAILED, and the flash loan unwinds. Nothing is drained from the pair."
+    }
+  ]
+}

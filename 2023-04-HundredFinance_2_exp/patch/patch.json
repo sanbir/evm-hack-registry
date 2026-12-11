@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Round the cTokens burned by redeemUnderlying up, not down",
+  "summary": "`redeemFresh()` now rounds `redeemTokens = redeemAmount / exchangeRate` up whenever the division truncates, so `redeemUnderlying()` can never pay out more underlying than the burned hTokens are worth. After the donation, pulling the ~500 WBTC back out costs both dust hWBTC shares, the Comptroller refuses that while the borrow is open, and the donation stays as real collateral.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/VenusProtocol/isolated-pools/commit/aa966900ec5112e2e000ab25c2da851f3803489e",
+    "note": "Hundred Finance paused its markets and shipped no code fix or patched redeploy that we could find. Its post-mortem (https://blog.hundred.finance/15-04-23-hundred-finance-hack-post-mortem-d895b618cf33) returned HTTP 403 to us; BlockSec's analysis (https://blocksec.com/blog/6-hundred-finance-incident-catalyzing-the-wave-of-precision-related-exploits-in-vulnerable-forked-protocols) names the cause as the redeem rounding down (1.99999 shares charged as 1) on an empty market. The round-up is the fix Venus (another Compound v2 fork) added to `_redeemFresh` in isolated-pools commit aa96690 (\"Code4Rena Fixes\"); this patch ports it to Hundred's CToken.sol (Solidity 0.5.16, CarefulMath style). Unlike Venus it also rounds a 0-token result up to 1, so a dust redeem never burns 0 hTokens. The same CToken.sol is compiled into both the hToken implementation (CErc20Delegate, used by hWBTC) and CEther, so both are patched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x7100cbca885905f922a19006cf7fd5d0e1bbb26c",
+      "chainId": 10,
+      "contractName": "CErc20Delegate",
+      "files": [
+        "contracts/protocol/token/CToken.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0x1a61a72f5cf5e857f15ee502210b81f8b3a66263",
+      "chainId": 10,
+      "contractName": "CEther",
+      "files": [
+        "contracts/protocol/token/CToken.sol"
+      ]
+    }
+  ],
+  "test": "test/HundredFinance_2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (Panic 0x12, division by zero): the 500 WBTC donation stays in hWBTC, so the exploit's liquidation math on the still-inflated rate divides by zero and the whole transaction, ETH borrow included, is undone; no market loses anything"
+  },
+  "fix": {
+    "contract": "0x7100cbca885905f922a19006cf7fd5d0e1bbb26c",
+    "file": "contracts/protocol/token/CToken.sol",
+    "line": 666,
+    "title": "Fix: redeemTokens is rounded up from 1 to 2",
+    "text": "The helper asks `redeemUnderlying()` for 50,030,063,815 sats (500.30 WBTC) at the inflated rate 2.5015e28: the division gives 1.99999…, truncated to 1 hWBTC. The patched code multiplies back (1 × 2.5015e28 / 1e18 = 25,015,031,908 sats, 250.15 WBTC), sees that this is less than the amount asked for, and charges 2 hWBTC: both dust shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 195,
+      "title": "Same attack: flash-loan 500 WBTC from Aave V3",
+      "text": "`run()` borrows 500 WBTC from Aave V3; `executeOperation()` must repay it plus the premium before the transaction ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Redeem the pre-positioned hWBTC",
+      "text": "The exploit redeems the 1,503,167,295 hWBTC it was handed before the attack, exactly as in the vulnerable run. That WBTC plus the flash loan funds the first market's donation."
+    },
+    {
+      "contract": "exploit",
+      "line": 257,
+      "title": "The helper inflates hWBTC and borrows all of hETH's cash",
+      "text": "The helper mints, redeems hWBTC down to 2 shares and donates its WBTC, inflating the rate to 2.5015e28, then borrows the ETH market's whole cash. The fix does not stop this: the 2 shares really are backed by the ~500 WBTC donation, so the borrow is over-collateralized."
+    },
+    {
+      "contract": "0x7100cbca885905f922a19006cf7fd5d0e1bbb26c",
+      "file": "contracts/protocol/token/CToken.sol",
+      "line": 666,
+      "title": "Fix: taking the donation back costs both shares",
+      "text": "`redeemUnderlying(50,030,063,815)` used to burn 1 hWBTC because 1.99999… was truncated. One share is worth only 250.15 WBTC, less than the 500.30 WBTC asked for, so `redeemTokens` is rounded up to 2."
+    },
+    {
+      "contract": "0x8279b109d3a8a61fcdb2532f08e14e763a064be1",
+      "line": 303,
+      "title": "The Comptroller sees a shortfall",
+      "text": "Burning both shares would leave the ETH borrow with no collateral, so `redeemAllowedInternal()` returns `INSUFFICIENT_LIQUIDITY`."
+    },
+    {
+      "contract": "0x7100cbca885905f922a19006cf7fd5d0e1bbb26c",
+      "file": "contracts/protocol/token/CToken.sol",
+      "line": 675,
+      "title": "The redeem is refused",
+      "text": "`redeemFresh()` returns `COMPTROLLER_REJECTION` (error 3) before touching any balance: no hWBTC is burned and the ~500 WBTC stay in the market as the borrow's collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 290,
+      "title": "The attack cannot close: the whole transaction reverts",
+      "text": "The helper ignores the error code. Back in `drainETH()`, the liquidation amount is computed from the hWBTC rate, which is still 2.5015e28 because the donation never left, and `1e18 / (…)` divides by zero. The transaction reverts, the ETH borrow with it; without the donation the 500 WBTC flash loan could not have been repaid anyway."
+    }
+  ]
+}

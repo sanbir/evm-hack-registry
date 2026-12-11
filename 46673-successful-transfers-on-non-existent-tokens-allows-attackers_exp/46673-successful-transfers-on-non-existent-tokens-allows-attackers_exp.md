@@ -160,6 +160,72 @@ ERC20(tokensOffered[i]).safeTransferFrom(msg.sender, address(this), tokenAmounts
 Applying this check makes the PoC revert with `TOKEN_DOES_NOT_EXIST` — the negative
 control confirming the fix.
 
+## Fix
+
+**Reject offered incentive tokens that have no code.** `createIPOrder` reads each offered token
+address and reverts with `TokenDoesNotExist()` if it has no code, before calling
+`safeTransferFrom`. Nothing else changes: same storage layout, same external functions; the only
+addition is the custom error. This is the fix Royco shipped
+([commit 8313a51e](https://github.com/roycoprotocol/royco/commit/8313a51e84ac430215bb86d0a8afe5e2be214780),
+error added in [commit e553f190](https://github.com/roycoprotocol/royco/commit/e553f190695170bc21ddeb1775c4848a5954749e)).
+
+```diff
+         // RecipeOrderbook.sol#L383 — pull the offered incentive tokens from the IP.
+-        // @> No check that `tokensOffered[i]` has code. SafeTransferLib silently
+-        // @> succeeds on a codeless address, so an attacker records a fully "funded"
+-        // @> order against a not-yet-deployed token while depositing NOTHING.
+         for (uint256 i = 0; i < tokensOffered.length; ++i) {
++            address token = tokensOffered[i];
++            // SafeTransferFrom does not check if a token address has any code, so we need to check it manually to prevent token deployment frontrunning
++            if (token.code.length == 0) revert TokenDoesNotExist();
+             ERC20(tokensOffered[i]).safeTransferFrom(msg.sender, address(this), tokenAmounts[i]);
+         }
+     }
+```
+
+```diff
+             ERC20(order.tokensOffered[i]).safeTransfer(msg.sender, incentiveAmount);
+         }
+     }
++
++    /// @notice Emitted when trying to start a rewards campaign with a non-existant token
++    error TokenDoesNotExist();
+ }
+```
+
+**Why it stops the exploit.** The attack depends on its first step: an order that offers 100e18
+of a token that is not deployed yet is recorded as funded because the pull "succeeds" while
+moving nothing. With the fix that `createIPOrder` call reverts with `TokenDoesNotExist()`, so no
+phantom order exists. In the PoC the revert rolls back the whole `run()`. When the token is later
+deployed and the genuine provider deposits 100e18, the orderbook keeps all 100e18 and the
+attacker holds 0. Orders in tokens that already exist are funded and filled as before.
+
+**Provenance.** Royco's two commits, applied verbatim to the PoC's reduced `createIPOrder` (the
+real function also skips points programs and pulls the protocol and frontend fees; the PoC has
+neither). The error is declared at the end of the contract so the orderbook's other lines keep
+their numbers. The Remediation above sketches the same check as `require(..., "TOKEN_DOES_NOT_EXIST")`;
+Royco shipped it as the custom error `TokenDoesNotExist()`, which is what the patched run reverts with.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol](patch/src/test/46673-successful-transfers-on-non-existent-tokens-allows-attackers.sol);
+[test/46673-successful-transfers-on-non-existent-tokens-allows-attackers_patch.sol](test/46673-successful-transfers-on-non-existent-tokens-allows-attackers_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_NonExistentTokenRewardTheft` (control, original code) | PASS: attacker deposits 0 and ends with 99.8e18; orderbook left with the 0.2e18 fee |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TokenDoesNotExist()`; no order recorded; after the token is deployed and the provider deposits, the orderbook keeps 100e18 and the attacker holds 0 |
+| `test_patched_codelessTokenRejected` | PASS: a direct `createIPOrder` offering the codeless token reverts; no order recorded |
+| `test_patched_realOrderFundsAndFills` (orderbook still works) | PASS: a provider funds 100e18 of a deployed token; a full fill pays the LP 99.8e18 and leaves the 0.2e18 fee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed orderbook. "Go to the fix" stops on the code-length check that
+reverts the attacker's phantom order.
+
 ## How to reproduce
 
 ```bash

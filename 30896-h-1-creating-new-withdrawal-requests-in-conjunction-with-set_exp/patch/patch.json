@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Advance the epoch when it is queued for EigenLayer settlement",
+  "summary": "`queueCurrentEpochSettlement` now does `currentEpoch[asset] += 1` right after storing the aggregate root, as Rio shipped. Withdrawals requested after that point go into the next epoch, which can still be queued or settled on its own, so nothing is added to an epoch that is already settled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/rio-org/rio-sherlock-audit/pull/1",
+    "note": "Rio's response in Sherlock judging issue 4: `currentEpochsByAsset[asset] += 1;` should be called in `queueCurrentEpochSettlement`; fixed in rio-org/rio-sherlock-audit pull 1 (private) and signed off by the Lead Senior Watson. The public rio-org/rio-monorepo RioLRTWithdrawalQueue.sol (commit 45f2211) has the increment right after `epochWithdrawals.aggregateRoot = aggregateRoot;`. The patch adds that one line to the PoC's queue. RioLRTWithdrawalQueueFixed, the PoC's own control model, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol",
+      "patched": "patch/src/test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol"
+    }
+  ],
+  "test": "test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "epoch was incremented",
+    "label": "Reverts with epoch was incremented: the epoch advanced to 1 at queue time, Bob's later withdraw settled his own epoch, and the run's check for the stuck state fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "occurrence": 4,
+    "title": "Fix: Bob's request is booked on epoch 1",
+    "text": "queueCurrentEpochSettlement now increments currentEpoch right after storing the aggregate root (the added line 93; via-IR folds its store into shared code, so the recording has no step of its own on it). Its effect shows here: when Bob queues, currentEpoch is already 1, so sharesOwed is added to epoch 1, not to the settled epoch 0. Epoch 0 keeps 10 owed and 10 received."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same run: Alice queues a withdrawal of 10",
+      "text": "run() starts as before. Alice's 10 tokens move into the queue and sharesOwed for epoch 0 becomes 10 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Epoch 0 is queued for EigenLayer settlement",
+      "text": "queueCurrentEpochSettlement stores the non-zero aggregate root for epoch 0 and, with the fix, increments currentEpoch from 0 to 1 in the same call."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "settleEpochFromEigenLayer settles epoch 0",
+      "text": "The call is unchanged. Epoch 0 is marked settled with assetsReceived = 10 ether, the same as its sharesOwed."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "The epoch counter is already 1",
+      "text": "epochAfterSettle reads currentEpoch. It is 1, not 0: epoch 0 was closed to new requests when it was queued. Alice then claims her 10."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "occurrence": 4,
+      "title": "Fix: Bob's 10 goes into epoch 1",
+      "text": "Bob queues 10 tokens. currentEpoch is 1, so his shares are booked on a fresh epoch. The settled epoch 0 stays at 10 owed and 10 received."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "occurrence": 3,
+      "title": "The later withdraw passes the already-queued check",
+      "text": "withdrawRemaining looks at epoch 1, which has no aggregate root, so WITHDRAWALS_ALREADY_QUEUED_FOR_EPOCH does not fire. It settles epoch 1 through settleCurrentEpoch, and Bob can claim his 10."
+    },
+    {
+      "contract": "exploit",
+      "line": 188,
+      "occurrence": 11,
+      "title": "The run's check sees epoch 1 and reverts",
+      "text": "The first require of run() checks that epochAfterSettle is still 0 (via-IR attributes that read to the line that stored it). It is 1, so the run reverts with epoch was incremented and everything is rolled back: no tokens are left in the queue."
+    }
+  ]
+}

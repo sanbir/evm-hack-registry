@@ -1,0 +1,41 @@
+--- a/test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol
++++ b/test/57056-erc-20-tokens-cannot-be-withdrawn-from-treasury-contract-tra.sol
+@@ -4,15 +4,30 @@
+ contract FeeToken {
+     mapping(address => uint256) public balanceOf;
+     function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
++    // Model: a fee token is an ERC-20, so it can be transferred (the reduction only needed mint).
++    function transfer(address to, uint256 amount) external returns (bool) {
++        balanceOf[msg.sender] -= amount;
++        balanceOf[to] += amount;
++        return true;
++    }
+ }
+ 
+ contract Treasury {
++    address public immutable owner = msg.sender; // FIX: the deployer may recover fee tokens
+     receive() external payable {}
+     function withdraw(address target, uint256 value) external {
+         require(value <= address(this).balance, "insufficient");
+         (bool ok,) = payable(target).call{value: value}("");
+         require(ok, "withdraw failed");
+     }
++    // FIX: owner-only ERC-20 withdrawal, as Otim's withdrawERC20 (TOB-OTIM-4)
++    function withdrawToken(address token, address target, uint256 value) external {
++        require(msg.sender == owner, "not owner");
++        require(target != address(0), "invalid target");
++        require(IERC20Balance(token).balanceOf(address(this)) >= value, "insufficient");
++        (bool ok, bytes memory ret) = token.call(abi.encodeWithSignature("transfer(address,uint256)", target, value));
++        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "token transfer failed");
++    }
+ }
+ 
+ contract Exploit {
+@@ -28,3 +43,7 @@
+         require(!ok && token.balanceOf(address(treasury)) == 1000, "ERC20 was recoverable");
+     }
+ }
++
++interface IERC20Balance {
++    function balanceOf(address account) external view returns (uint256);
++}

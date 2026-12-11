@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Calculate the shares to mint before the deposit reaches the voting escrow",
+  "summary": "`deposit` now calls `calculateShares(amount)` right after pulling the HYBR in, before `deposit_for` / `create_lock` add it to `totalAssets`. The deposit is priced at the ratio that held before it, so Alice's 100 HYBR mints 100 gHYBR instead of 50.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-10-hybra-finance",
+    "note": "Code4rena H-01 recommends moving `uint256 shares = calculateShares(amount);` above the veNFT deposit. Hybra mitigated it in ve33 PR 4 (\"calculating shares use the pool ratio at the time of deposit\"), confirmed by the mitigation review, but that repository is private, so the shipped code could not be read. The patch applies the recommendation to the PoC's reduced GovernanceHYBR: the share calculation moves from after the if/else to before it. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63707-h-01-assets-deposited-before-calculating-shares-amount-to-mi.sol",
+      "patched": "patch/src/test/63707-h-01-assets-deposited-before-calculating-shares-amount-to-mi.sol"
+    }
+  ],
+  "test": "test/63707-h-01-assets-deposited-before-calculating-shares-amount-to-mi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice under-minted",
+    "label": "Reverts with alice under-minted: Alice's 100 HYBR mints 100 gHYBR, the same as Bob's, so the run's check for the short mint fails"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 116,
+    "occurrence": 3,
+    "title": "Fix: Alice's shares are priced before her HYBR reaches the escrow",
+    "text": "calculateShares(amount) now runs before deposit_for. totalSupply is 100e18 and totalAssets is still 100e18 (Bob's deposit only), so Alice's 100 HYBR is worth 100e18 * 100e18 / 100e18 = 100e18 shares, the same 1:1 ratio Bob got."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Same run: Bob deposits 100 HYBR at 1:1",
+      "text": "run() starts as before. The vault is empty, so calculateShares returns the amount: Bob mints 100 gHYBR and totalAssets becomes 100e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "Alice deposits 100 HYBR",
+      "text": "Alice deposits the same amount at the same 1:1 ratio, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 116,
+      "occurrence": 3,
+      "title": "Fix: shares calculated first",
+      "text": "calculateShares(100e18) reads totalSupply 100e18 and totalAssets 100e18: Alice is quoted 100e18 shares before any of her HYBR is locked."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 123,
+      "title": "deposit_for still locks her 100 HYBR",
+      "text": "The escrow deposit is unchanged and totalAssets becomes 200e18. It no longer matters: the share amount was fixed a step earlier, and 100e18 gHYBR are minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "The short mint never happens",
+      "text": "The run requires Alice to end up with fewer shares than Bob. She has 100e18, the same as Bob, so require(aliceShares < bobShares) reverts with alice under-minted and the whole run is rolled back."
+    }
+  ]
+}

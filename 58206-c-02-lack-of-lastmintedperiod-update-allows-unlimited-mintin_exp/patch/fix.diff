@@ -1,0 +1,15 @@
+--- a/test/58206-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol
++++ b/test/58206-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol
+@@ -55,10 +55,10 @@
+ 
+     function updatePeriod() external {
+         uint256 currentPeriod = getPeriod();
+-        if (currentPeriod > lastMintedPeriod) { // @> VULN: mints when currentPeriod > lastMintedPeriod but never sets lastMintedPeriod = currentPeriod, so this stays true forever and minting is unbounded
++        if (currentPeriod > lastMintedPeriod) { // gate: true only until this period has been minted (see the FIX line below)
+             kitten.mint(rebaseReward, WEEKLY_EMISSION);
+             kitten.mint(voter, WEEKLY_EMISSION);
+-            // MISSING: lastMintedPeriod = currentPeriod;
++            lastMintedPeriod = currentPeriod; // FIX: record the minted period so each period mints once
+         }
+     }
+ }

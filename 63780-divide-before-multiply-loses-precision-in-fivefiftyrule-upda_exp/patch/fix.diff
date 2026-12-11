@@ -1,0 +1,18 @@
+--- a/test/63780-divide-before-multiply-loses-precision-in-fivefiftyrule-upda.sol
++++ b/test/63780-divide-before-multiply-loses-precision-in-fivefiftyrule-upda.sol
+@@ -58,12 +58,12 @@
+     /// @dev Faithful reduction of the buggy allowance update used on entity buys/sells.
+     function _updateEntityAllowance(address entity, uint64 amount, bool add) internal {
+         EntityData storage aData = entityData[entity];
+-        // FIX: uint256 delta = uint256(REMORA_PERCENT_DENOMINATOR) * amount / aData.equity;
+-        uint256 delta = (REMORA_PERCENT_DENOMINATOR / aData.equity) * amount; // @> VULN: divide before multiply truncates
++        // was: (REMORA_PERCENT_DENOMINATOR / aData.equity) * amount, which truncated before scaling
++        uint256 delta = uint256(REMORA_PERCENT_DENOMINATOR) * amount / aData.equity; // FIX: multiply before dividing
+         if (add) {
+             aData.allowance += uint64(delta);
+         } else {
+-            // reduce remaining allowance by too little due to truncation
++            // reduce remaining allowance by the full, untruncated delta
+             if (delta > aData.allowance) delta = aData.allowance;
+             aData.allowance -= uint64(delta);
+         }

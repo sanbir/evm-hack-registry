@@ -387,6 +387,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse `sell()` when the pool's reserves moved in the same block.** `sell()` now also reads
+`blockTimestampLast` from the pair's `getReserves()` and reverts if the pool was updated in the
+current block. The LP it burns is then always sized from reserves set before this block, so a
+swap that crashes `r1` cannot be followed by a `sell()` in the same transaction. That one changed
+line and one added `require` are the whole patch: no storage layout change, no constructor change,
+no interface change.
+
+```diff
+     function sell(uint256 amount) external {
+         eve_token_erc20.transferFrom(msg.sender, address(this), amount);
+-        (, uint256 r1, ) = inner_pair.getReserves();
++        (, uint256 r1, uint32 lastUpdate) = inner_pair.getReserves();
++        require(lastUpdate != uint32(block.timestamp % 2**32), "MineSTM: pool moved this block");
+         uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
+         uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `sell()` to read `r1` after its own flash-loan
+swap has crushed it from 193 wei to 44. That `sync()` and swap stamp the pair's
+`blockTimestampLast` with the current block's timestamp, so with the fix `sell(81)` reverts with
+`MineSTM: pool moved this block` before any LP is sized or burned. The revert unwinds the swap and
+the flash loan: the attacker ends with 0 BUSDT, and MineSTM keeps all 768,169,605,393 of its LP
+units (in the original code it is left with 7,638,049,064, and the attacker keeps 13,826.18 BUSDT
+in this test). An honest seller in a block where nobody has touched the pool is unaffected.
+
+**Provenance.** No post-mortem, protocol statement or fixed redeploy of MineSTM was found: the
+[DeFiHackLabs entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240606-minestm---business-logic-flaw)
+classes the incident as a business-logic flaw with its analysis link still pending. The fix is
+ours. It removes the attacker's control over the price `sell()` uses within a transaction, which
+is what the flash-loan attack (and every same-block manipulation) relies on, with the smallest
+change: a staleness check on the pair's own timestamp. It is a mitigation, not a redesign: moving
+the pool across a block boundary is still possible for someone willing to hold a skewed pool
+against arbitrage for a block, and one `sell()` per block can succeed (a second one in the same
+block, or one after any swap or `sync()` in that block, reverts). The full remedies listed above
+(a TWAP price, a per-user share ledger, slippage bounds) would also remove the cause, but each
+needs new storage and a different `sell()`.
+
+**Verified with Foundry.** The patched source ([patch/src/MineSTM.sol](patch/src/MineSTM.sol)) is
+compiled with the on-chain contract's exact compiler settings (Solidity 0.8.19, optimizer 800
+runs; the builder reproduced the on-chain bytecode first) and etched over the live MineSTM at the
+fork block ([patch/runtime/](patch/runtime/0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6.hex)).
+[test/MineSTM_patch.sol](test/MineSTM_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-06-MineSTM_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsProtocolLP` (control, original code) | PASS: attacker keeps 13,826.18 BUSDT; MineSTM's LP drops from 768,169,605,393 to 7,638,049,064 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MineSTM: pool moved this block`; attacker holds 0 BUSDT; MineSTM's LP and both pool reserves unchanged |
+| `test_patched_sellStillWorksAtUntouchedReserves` (functionality) | PASS: in a fresh block, `sell(10)` burns 19,900,767,005 LP per the formula and pays 374.93 BUSDT at the untouched reserves (14,472.24 BUSDT / 193 wei STM); a second sell in the same block is refused and succeeds in the next block |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" jumps to the new `require`, where
+`sell(81)` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

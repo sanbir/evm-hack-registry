@@ -67,6 +67,70 @@ flowchart TD
 
 The voter is paid 200 for one token id. The extra 100 is the duplicate vote. Any later reward or gauge weight that reads this list length counts the same lock twice. The control does not pay the extra 100.
 
+## Fix
+
+**Stop re-copying stored token ids into the same-block checkpoint.** When `moveToken` reuses
+the checkpoint already written in this block, it no longer appends the list's stored ids onto
+that same list. It adds only the moved `tokenId`, and an id that is already in the list is not
+stored again. The storage layout is unchanged; the self-call helper `appendDuplicate(dst, bound)`
+becomes `appendToken(dst, bound, tokenId)`.
+
+```diff
+         } else {
+-            // @> VULN: the same-block checkpoint appends an existing tokenId again
+-            this.appendDuplicate(dst, bound);
++            // FIX: this block's checkpoint already holds its ids; do not copy them again, add only tokenId
++            this.appendToken(dst, bound, tokenId);
+         }
+     }
+ 
+-    function appendDuplicate(address dst, uint256 bound) external {
++    function appendToken(address dst, uint256 bound, uint256 tokenId) external {
+         require(msg.sender == address(this), "self");
+-        tokenAt[dst][bound] = tokenAt[dst][0];
++        for (uint256 i = 0; i < bound; i++) if (tokenAt[dst][i] == tokenId) return; // FIX: an id is stored once
++        tokenAt[dst][bound] = tokenId;
+         listLength[dst] = bound + 1;
+     }
+```
+
+**Why it stops the exploit.** The attack needs the second same-block move to write token 7 into
+the next slot of the list it already sits in. With the fix that move finds token 7 at index 0 and
+returns without writing, so the list stays `[7]`, `votes()` is 1 and the claim pays 100. The
+run's own `require(power == 2)` then reverts with `voting power is not 2`, rolling everything
+back: the voter holds 0 and the escrow keeps all 200. Two different tokens moved in the same
+block are still both counted (power 2, 200 paid), and a later block still opens a new checkpoint.
+
+**Provenance.** Pashov's recommendation is to adjust `_moveAllDelegates` and
+`_moveTokenDelegates` for the same-block case; it gives no code, and the report records no
+KittenSwap fix commit. Velodrome v1, the fork parent, still has the bug, and Velodrome v2
+replaced token-list delegation, so there is no upstream code fix to adopt. The patch implements
+the recommendation in this PoC's model: the reused checkpoint already holds the previous ids, so
+the copy is dropped and only the moved id is appended, once (in the real contract the
+`srcRep != dstRep` check keeps an id from moving to a delegatee that already has it). The PoC's
+`VotingEscrowFixed` control reverts any second same-block write instead, which would also reject
+an honest second delegation in the same block; the patch keeps that working.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol](patch/src/test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa.sol);
+[test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa_patch.sol](test/58015-h-04-duplicate-tokenid-in-delegate-list-may-inflate-votes-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_powerIs2AndRewardIs200` (control, original code) | PASS: list `[7, 7]`, power 2, reward 200 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `voting power is not 2`; voter holds 0, nothing paid |
+| `test_patched_sameBlockRepeatMoveStoresIdOnce` (functionality) | PASS: token 7 stored once, power 1, claim pays 100, escrow keeps 100 |
+| `test_patched_twoTokensSameBlockBothCount` (functionality) | PASS: tokens 7 and 8 in one block give power 2 and pay 200 in one checkpoint; a later block opens checkpoint 2 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed escrow. "Go to the fix" stops on the check that finds token 7
+already stored, so nothing is appended.
+
 ## How to reproduce
 
 ```bash

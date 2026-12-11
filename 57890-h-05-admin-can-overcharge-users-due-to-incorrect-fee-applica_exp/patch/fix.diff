@@ -1,0 +1,42 @@
+--- a/test/57890-h-05-admin-can-overcharge-users-due-to-incorrect-fee-applica.sol
++++ b/test/57890-h-05-admin-can-overcharge-users-due-to-incorrect-fee-applica.sol
+@@ -31,6 +31,7 @@
+         uint256 shares;
+         uint256 managementFee;
+         uint256 withdrawAmount;
++        uint256 tradingFee; // FIX: the trading fee is stored at initiation too
+     }
+ 
+     uint256 public constant MANAGEMENT_PPM = 10_000; // 1%
+@@ -54,17 +55,19 @@
+     function initiateWithdrawal(uint256 _shares) external virtual {
+         uint256 withdrawAmount = _shares;
+         uint256 managementFee = _shares * MANAGEMENT_PPM / PPM;
++        uint256 tradingFee = _shares * TRADING_PPM / PPM; // FIX: 0.035% of the shares
+         sharesOf[msg.sender] = _shares;
+         userWithdrawOf[msg.sender] = WithdrawData({
+             shares: _shares,
+             managementFee: managementFee,
+-            withdrawAmount: withdrawAmount
++            withdrawAmount: withdrawAmount,
++            tradingFee: tradingFee
+         });
+     }
+ 
+     function _sharesTradingFee(WithdrawData memory userWithdraw, uint256 _shares) internal view virtual returns (uint256) {
+-        // @> VULN: trading fee is computed from managementFee, which is 1% of shares, not 0.035%
+-        return (_shares * userWithdraw.managementFee) / userWithdraw.shares;
++        // FIX: scale the stored trading fee (0.035%), not the management fee (1%)
++        return (_shares * userWithdraw.tradingFee) / userWithdraw.shares;
+     }
+ 
+     function _withdraw(address user, uint256 _shares) internal {
+@@ -82,7 +85,7 @@
+ 
+     function chargedTradingFee(address user, uint256 shares) external view returns (uint256) {
+         WithdrawData memory userWithdraw = userWithdrawOf[user];
+-        return (shares * userWithdraw.managementFee) / userWithdraw.shares;
++        return _sharesTradingFee(userWithdraw, shares); // FIX: report what _withdraw charges
+     }
+ }
+ 

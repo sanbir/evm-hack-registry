@@ -72,6 +72,61 @@ Apply the same fix on the refund path:
 
 With the widened operand, `type(uint32).max × 10` yields `42,949,672,950` instead of reverting — the ~$4,294 ceiling disappears. Consider also reviewing `TokenBank::buyToken`, where `uint64 stablecoinValue = amount * curData.pricePerToken;` can overflow the same way.
 
+## Fix
+
+**Widen one operand to uint256 before multiplying price by token count.** `pledge` now computes
+`uint256(pricePerToken) * numTokens` and `refundTokens` computes `uint256(numTokens) * pricePerToken`,
+so both products are evaluated in `uint256`. Those two lines are the only change: the `uint32`
+parameters, the storage layout and the interface are as before.
+
+```diff
+     function pledge(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 stablecoinAmount = pricePerToken * numTokens; // @> uint32*uint32 reverts when product > type(uint32).max
++        uint256 stablecoinAmount = uint256(pricePerToken) * numTokens; // FIX: widen to uint256 before multiplying
+         stablecoin.transferFrom(pledger, address(this), stablecoinAmount);
+         pledgedOf[pledger] += stablecoinAmount;
+         return stablecoinAmount;
+@@
+     function refundTokens(address pledger, uint32 pricePerToken, uint32 numTokens) external returns (uint256) {
+-        uint256 refundAmount = numTokens * pricePerToken; //TOOD: overflow check
++        uint256 refundAmount = uint256(numTokens) * pricePerToken; // FIX: same widening on the refund path
+         pledgedOf[pledger] -= refundAmount;
+         stablecoin.transfer(pledger, refundAmount);
+         return refundAmount;
+```
+
+**Why it stops the exploit.** The harm is the overflow panic on `1,000,000 × 5,000 = 5,000,000,000`,
+which is above `type(uint32).max` (4,294,967,295) when the multiply is done in `uint32`. With the
+cast the multiply is done in `uint256`, so the same $5,000 pledge goes through: the user's 5e9
+units move to the `PledgeManager`, `pledgedOf[user]` is 5,000,000,000, the run's `try` succeeds
+and the DoS probe receives 0 DENIED-USDC instead of the 5e9 marked on the vulnerable code.
+
+**Provenance.** Cyfrin's recommendation: cast one operand to `uint256` (and, optionally, widen the
+protocol's amount types to `uint128`). Remora answered that the finding is fixed in commits
+`a0b277f` and `ced21ba`, which Cyfrin verified, but the `remora-projects/remora-smart-contracts`
+repository is not public and Cyfrin's published Remora PDF is a summary without code, so the
+shipped change could not be checked. The patch applies the recommended cast on both lines the
+finding names and leaves the parameter types alone; widening them to `uint128` would change the
+function signatures.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol](patch/src/test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl.sol);
+[test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl_patch.sol](test/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overfl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reasonablePledgeRevertsDueToUint32Overflow` (control, original code) | PASS: the $1 × 5000 pledge reverts; 5,000,000,000 marked at the DoS probe |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: the pledge succeeds; `pledgedOf[user]` = 5,000,000,000, the manager holds 5e9 USDC units, 0 marked at the DoS probe |
+| `test_patched_pledgeAndRefundAboveUint32Max` (functionality) | PASS: a $250 pledge prices as before; `type(uint32).max × 10` = 42,949,672,950 is pledged and refunded in full; refunding more than was pledged still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `PledgeManager`. "Go to the fix" stops on the multiply that is now done in `uint256`.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61172-pledgemanagerpledge-refundtokens-will-revert-due-to-overflow.md

@@ -339,6 +339,86 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject a new long that is already liquidatable at the TWAP mark.** `openLong()` now values
+the PERP it just bought at the hook's own 300-second TWAP mark and reverts with a new
+`UnhealthyOpen()` error if the position's health is below `LIQUIDATION_HEALTH_BPS` (105%),
+the same health test `_scanAndLiquidate()` applies. The check reuses the existing `_twapTick`,
+`_tokenValueInEth` and `LIQUIDATION_HEALTH_BPS`; nothing else changes: no storage, immutable,
+constructor or interface change (one custom error and one internal view function are added).
+
+```diff
+     error StakingAlreadySet();
++    error UnhealthyOpen();           // new position below liquidation health at the TWAP mark
+```
+
+```diff
+         if (swapTokensOut < minHoldingOut) revert SlippageExceeded();
++        // Post-open solvency at the TWAP mark, not the spot this open traded at.
++        _requireHealthyAtTwap(swapTokensOut, actualBorrowed);
+ 
+         positionId = nextPositionId++;
+         _positions[positionId] = Position({
+@@
+         emit PositionOpened(positionId, msg.sender, effectiveCol, actualBorrowed, swapTokensOut);
+     }
+ 
++    /// @dev A new position must not be liquidatable at the manipulation-resistant
++    ///      TWAP mark (same health test as _scanAndLiquidate). Blocks opens whose
++    ///      leveraged buy executed at a same-tx manipulated spot price.
++    function _requireHealthyAtTwap(uint256 holding, uint256 debt) internal view {
++        (int24 twapTick, bool twapOk) = _twapTick(TWAP_SECONDS);
++        if (!twapOk) revert UnhealthyOpen();
++        uint256 holdingValueEth = _tokenValueInEth(holding, TickMath.getSqrtPriceAtTick(twapTick));
++        if ((holdingValueEth * 10_000) / debt < LIQUIDATION_HEALTH_BPS) revert UnhealthyOpen();
++    }
+```
+
+**Why it stops the exploit.** The attack only pays because the hook buys PERP with its own band
+ETH at a price the attacker pumped earlier in the same transaction. The TWAP ignores that pump:
+a swap's resulting tick only counts from its observation onward, so in the replay the mark stays
+at tick 77,604 (about 2,345 PERP per ETH) before and after the pump. The first `openLong{value: 2 ETH}(5)`
+borrows 8 ETH and buys about 3,496 PERP at the pumped spot; at the TWAP mark that PERP is worth
+about 1.49 ETH, a health of about 19% against the 105% threshold. The open reverts with
+`UnhealthyOpen()`, which unwinds the Morpho flash loan and the pump: no position is opened, the
+attacker gains 0 WETH, `totalBadDebtETH` stays at 1.889 ETH and `totalDebtETH` at 2.906 ETH
+(vulnerable run: +20.93 WETH to the attacker, +36.44 ETH bad debt, 34.91 ETH of open debt left).
+An honest 5x open at an unmanipulated price is about 118% healthy at the TWAP mark and goes through.
+`MAX_LIQS_PER_BLOCK` is left as is: once toxic opens are rejected, the cap has nothing to leave behind.
+
+**Provenance.** [BlockSec's analysis](https://blocksec.com/blog/weekly-web3-security-roundup-2026-05-17)
+identifies the root cause as `openLong` taking the pool's `slot0` spot price as the entry price with
+no bound against a manipulation-resistant reference, and recommends constraining the open's
+ETH→PERP swap against a TWAP. No protocol statement, fix commit or patched redeploy was found, so
+the code is ours: it implements that recommendation, and remediation item 1 above, as a post-open
+health check at the hook's existing TWAP. Opens also revert while the TWAP buffer is not warm
+(`twapOk == false`), the same "skip rather than trust spot" choice the liquidator makes.
+
+**Verified with Foundry.** The patched source ([patch/src/src/hook/BoostHook.sol](patch/src/src/hook/BoostHook.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.33, via-IR, bytecode
+reproduced), immutables carried over, and etched over the live `BoostHook` at fork block 25,080,847
+([patch/runtime/](patch/runtime/0x3db1ebb71c735980d12422f153987d89f4d7eacc.hex)).
+[test/BoostHook_patch.sol](test/BoostHook_patch.sol) replays the historical attack calldata against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-BoostHook_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitLeavesBadDebt` (control, original code) | PASS: attacker +20.932897 WETH, +36.4386 ETH bad debt, 34.9058 ETH open debt left |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `UnhealthyOpen()` (`0xf2ba76fa`); attacker +0 WETH, `totalBadDebtETH` 1.8888 ETH and `totalDebtETH` 2.9058 ETH unchanged, no position opened |
+| `test_patched_openAfterPumpReverts` (the guard) | PASS: after a 50 ETH PERP buy through the attacker's router the TWAP tick is still 77,604 and a 2 ETH 5x open reverts with `UnhealthyOpen()` |
+| `test_patched_honestOpenAndClose` (functionality) | PASS: an honest 1 ETH 5x open borrows 4 ETH, holds 11,042 PERP; after the cooldown the full close repays the debt and returns 0.9504 ETH to claim |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `openLong()`. "Go to the fix" stops on the health test that rejects
+the first leveraged open.
+
+---
+
 ## How to reproduce
 
 ```bash

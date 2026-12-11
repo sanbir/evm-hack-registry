@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Decrement totalVoting in withdraw(), symmetric with deposit()",
+  "summary": "`withdraw()` now subtracts the withdrawn votes from `totalVoting` as well as from `totalSupply` and `balanceOf`. The reward denominator then counts only the votes that remain, so the remaining voters' shares add up to the whole reward and nothing is left stuck in the Bribe.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con.md",
+    "note": "The reporter (Immunefi #38190) recommends decrementing totalVoting in withdraw() and writing a voting checkpoint. No protocol fix was found: Bribe.withdraw() is unchanged on alchemix-v2-dao main (last Bribe.sol commit 9e14da8, 2024-04-19) and on the repo's other branches. The recommendation's sample writes the voting checkpoint before the decrement, which would record the stale total; the correct order is decrement, then checkpoint. This PoC's reduced Bribe has no checkpoints, so the patch is the decrement alone. The suggested recovery mode for the all-voters-withdraw case is a separate feature and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con.sol",
+      "patched": "patch/src/test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con.sol"
+    }
+  ],
+  "test": "test/38190-stucked-yield-tokens-upon-withdrawal-of-votes-from-bribe-con_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "VULN observed: totalVoting did not shrink after withdraw",
+    "label": "Reverts with \"VULN observed: totalVoting did not shrink after withdraw\": totalVoting drops to 80 after Bob's withdrawal, no reward is notified and 0 MCK is stuck in the Bribe"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 96,
+    "title": "Fix: withdraw() decrements totalVoting",
+    "text": "withdraw() now subtracts Bob's 20 votes from totalVoting, as deposit() added them. totalVoting goes from 100 to 80, the same as totalSupply, so each remaining voter's share would be 20 * reward / 80: a quarter each, and the whole reward paid out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "Same run: five voters each deposit 20 votes",
+      "text": "Alice, Bob, Carol, Dan and Eve each deposit 20 units of votes, exactly as before. deposit() is unchanged: totalVoting = 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Bob withdraws his votes",
+      "text": "Bob calls withdraw(20, BOB) before the reward is notified."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 96,
+      "title": "Fix: totalVoting follows the withdrawal",
+      "text": "Besides totalSupply and balanceOf, withdraw() now decrements totalVoting: 100 -> 80. The reward denominator matches the 80 votes still cast."
+    },
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "The stale denominator never appears",
+      "text": "The run requires totalVoting to still be 100 after the withdrawal. It is 80, so the require reverts with \"VULN observed: totalVoting did not shrink after withdraw\". No reward is notified and the Bribe holds 0 MCK: there is nothing to strand."
+    }
+  ]
+}

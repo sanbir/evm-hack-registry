@@ -163,6 +163,72 @@ Per the finding's own recommendation, mirror `cancelOrder`'s check:
 _require(order.initPosId == initPosId, Errors.INVALID_INPUT);
 ```
 
+## Fix
+
+**Require the order to belong to the caller's position in updateOrder.** `updateOrder` now
+checks `order.initPosId == initPosId`, the same ownership check `cancelOrder` already performs,
+before it writes any field. Nothing else changes: the storage layout, the interface and the other
+functions are as before, and the comment lines above the check are rewritten so the line numbers
+stay the same.
+
+```diff
+         require(order.status == 1, "INVALID_INPUT"); // OrderStatus.Active
+         uint256 initPosId = initPosIds[msg.sender][_posId];
+         require(initPosId != 0, "POSITION_NOT_FOUND");
+-        // @> VULN: missing check that `order.initPosId == initPosId` — i.e. that
+-        // the CALLER's own position (resolved from their own `_posId`) is the
+-        // position that actually created/owns `_orderId`. `cancelOrder` below
+-        // performs exactly this check; `updateOrder` never does, so ANY caller
+-        // who owns ANY position can rewrite ANY other user's active order.
+-        // FIX (per finding, mirroring cancelOrder): require(order.initPosId == initPosId, "INVALID_INPUT");
++        // FIX: the order must belong to the caller's own position, the same check
++        // cancelOrder performs (finding #30257's recommended mitigation). Owning SOME
++        // position is no longer enough to rewrite ANOTHER user's active order.
++        // (INIT's published hook replaced updateOrder with cancelAndCreateNewOrder,
++        // which runs this same check through cancelOrder.)
++        require(order.initPosId == initPosId, "INVALID_INPUT");
+         order.triggerPrice_e36 = _triggerPrice_e36;
+         order.limitPrice_e36 = _limitPrice_e36;
+         order.collAmt = _collAmt;
+```
+
+**Why it stops the exploit.** Bob's own `_posId` still resolves to a non-zero `initPosId` (2), so
+the `POSITION_NOT_FOUND` check passes as before. But Alice's order records `initPosId` 1, so the
+new check fails and `updateOrder` reverts with `INVALID_INPUT` before any of the four writes. The
+revert unwinds Bob's call and the whole `run()`: Alice's trigger (1500e18), limit (1350e18),
+collateral amount (10,000e18) and payout token (WETH) stay as she set them. Alice can still update
+and cancel her own order.
+
+**Provenance.** This is the finding's recommended mitigation
+([Code4rena report, H-01](https://code4rena.com/reports/2024-01-init-capital-invitational)); INIT
+confirmed the issue ([issue #34](https://github.com/code-423n4/2024-01-init-capital-invitational-findings/issues/34)),
+and the report links no fix commit. INIT's published `MarginTradingHook`
+([init-capital-contracts @ 715c82e](https://github.com/init-capital/init-capital-contracts/blob/715c82e053b942b11f84a3c3b29076b2353d7f8b/contracts/hook/MarginTradingHook.sol))
+no longer has `updateOrder`. It offers `cancelAndCreateNewOrder`, which calls `cancelOrder` (with
+this same `order.initPosId == initPosId` check) and then creates a fresh order; that redesign
+also re-validates `tokenOut`, which is the separate H-02. The patch keeps `updateOrder` and adds
+only the ownership check, which is the part that removes this bug.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol](patch/src/test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4.sol);
+[test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4_patch.sol](test/30257-h-01-margintradinghookupdateorder-lacks-access-control-code4_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_updateOrder_lacksAccessControl` (control, original code) | PASS: Bob rewrites Alice's order: trigger 1, payout token `0xdead`, collateral 1 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `INVALID_INPUT`; nothing it did is kept |
+| `test_patched_crossOwnerUpdateRejected_orderIntact` (attack step by step) | PASS: Bob's `updateOrder` reverts; Alice's order keeps trigger 1500e18, limit 1350e18, 10,000e18 collateral, WETH, Active |
+| `test_patched_ownerCanUpdateOwnOrder` (functionality) | PASS: Alice updates her own order (1400e18 / 1300e18 / 5,000e18) and cancels it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the ownership check that rejects
+Bob's call.
+
 ## How to reproduce
 
 ```bash

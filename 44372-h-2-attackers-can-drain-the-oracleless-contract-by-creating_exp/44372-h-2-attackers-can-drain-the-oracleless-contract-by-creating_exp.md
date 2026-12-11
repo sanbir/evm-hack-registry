@@ -82,6 +82,62 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Only call whitelisted swap targets in fill.** `fill` now starts with `validateTarget(target)`,
+which requires the target to be on a whitelist that the deployer curates through
+`whitelistTargets`. This is the target whitelist Oku added to `OracleLess.fillOrder`
+([gfx-labs/oku-custom-order-types@b449d79](https://github.com/gfx-labs/oku-custom-order-types/commit/b449d794cadc5125a6631447c48fb160d94bbeca)),
+with the same toggle semantics and revert strings. `funds` keeps slot 0, the new mapping is
+appended after it, and `fill` and `payout` keep their signatures.
+
+```diff
+-contract OracleLess { uint256 public funds=1000; function fill(address target) external { (bool ok,)=target.call(abi.encodeWithSelector(IOracleTarget.drain.selector)); require(ok,"target"); } function payout(address) external { funds=0; } }
++contract OracleLess { uint256 public funds=1000;
++    // FIX (Oku b449d79): only whitelisted swap targets may be called; the deployer (protocol) curates the list.
++    address public immutable targetSetter=msg.sender; mapping(address=>bool) public safeTargets;
++    function whitelistTargets(address[] calldata targets) external { require(msg.sender==targetSetter,"!Allowed to set targets"); for(uint256 i=0;i<targets.length;i++){ safeTargets[targets[i]]=!safeTargets[targets[i]]; } }
++    function validateTarget(address target) public view { require(safeTargets[target],"Target !Valid"); }
++    function fill(address target) external { validateTarget(target); (bool ok,)=target.call(abi.encodeWithSelector(IOracleTarget.drain.selector)); require(ok,"target"); } function payout(address) external { funds=0; } }
+```
+
+**Why it stops the exploit.** The attack needs `fill` to call a target the attacker picked: in
+the vulnerable run, `MaliciousTarget.drain()` calls `payout` and `funds` drops from 1000 to 0.
+With the fix, `fill` checks `safeTargets[target]` before the call. Nothing has whitelisted the
+`MaliciousTarget`, so `fill` reverts with `Target !Valid`, `run()` reverts with it, and
+OracleLess keeps all 1000 `funds`.
+
+**Provenance.** The finding recommends a whitelist for `token`, `target` and `txData`. Oku's
+audit-fix PR ([#1](https://github.com/gfx-labs/oku-custom-order-types/pull/1), linked from the
+[Sherlock issue](https://github.com/sherlock-audit/2024-11-oku-judging/issues/357)) first answered
+this issue with an order-creation fee (commit `a578f55`, "no whitelists"). A fee makes order spam
+cost something but does not stop the drain. Oku then added the target whitelist in `b449d79`:
+`AutomationMaster.safeTargets`, toggled by owner-approved target setters, and `fillOrder` calls
+`MASTER.validateTarget(target)` first. A token whitelist on OracleLess followed (`2752c14`). This
+synthetic model has no `AutomationMaster` and no tokens, so the patch puts the target whitelist on
+OracleLess itself, with the deployer as the target setter. The model's `payout` stands in for "the
+target's call moves OracleLess's tokens" and is left unguarded, as in the original reduction; the
+fix is on the entry point the finding names.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating.sol](patch/src/test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating.sol);
+[test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating_patch.sol](test/44372-h-2-attackers-can-drain-the-oracleless-contract-by-creating_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `fill` calls the `MaliciousTarget`, `funds` goes from 1000 to 0, `Proof(0)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Target !Valid`; step by step, `fill(MaliciousTarget)` reverts and `funds` stays 1000 |
+| `test_patched_whitelistedTargetStillFills` | PASS: an outsider cannot whitelist; the deployer whitelists an honest router, two fills go through it with `funds` still 1000; toggling it off makes `fill` revert again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `vault.fill(...)` call, which now
+reverts with `Target !Valid`.
+
 ## How to reproduce
 
 ```bash

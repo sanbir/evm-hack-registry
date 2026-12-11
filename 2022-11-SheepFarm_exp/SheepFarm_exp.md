@@ -404,6 +404,64 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Mark the village as registered inside register().** `register()` now writes
+`villages[user].timestamp = block.timestamp`, the field its own
+`require(villages[user].timestamp == 0, "just new users")` guard reads, so the referral bonus
+can be collected once per address. It is one added line: no storage layout change, no
+interface change, no change to any other function.
+
+```diff
+         villages[neighbor].neighbors++;
+         villages[user].neighbor = neighbor;
+         villages[user].gems += gems;
++        villages[user].timestamp = block.timestamp;
+         emit Newbie(msg.sender, gems);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `register()` to pass its guard 200 times for
+4,000 free gems. With the fix the first call grants the normal 20-gem bonus and sets
+`timestamp`, so calls 2 to 200 revert with `"just new users"`. After the 0.0005 BNB
+`addGems` deposit the attacker holds 21 gems, short of the 40 that `upgradeVillage(0)` costs
+(the subtraction underflows and reverts), so the village earns no yield, `sellVillage()` adds
+0 wool and `withdrawMoney(20000)` reverts. The attacker is down its 0.0005 BNB deposit and
+SheepFarm pays out nothing, instead of 0.098 BNB. Run as one transaction (the attacker
+contract in the test), the whole attack reverts at the second `register()`.
+
+**Provenance.** BlockSec's alert (linked in the references) names the cause: `register()`
+checks the user's `timestamp` but never sets it. No fix commit or patched SheepFarm redeploy
+was found, so the code change is ours: the first half of Remediation item 1 above, writing the
+field the existing guard reads. `timestamp` is also the yield-accrual anchor in
+`syncVillage()`, but yield is 0 at registration and every upgrade calls `syncVillage()` first,
+which re-anchors it, so an earlier `timestamp` adds no wool (the functionality test checks
+this). The same one-line patch covers the sibling SheepFarm2 incident on the same contract.
+
+**Verified with Foundry.** The patched source ([patch/src/SheepFarm.sol](patch/src/SheepFarm.sol))
+is compiled with the on-chain contract's exact compiler settings (0.8.7, 200 runs), immutables
+carried over, and etched over the live `SheepFarm` at the fork block
+([patch/runtime/](patch/runtime/0x4726010da871f4b57b5031e3ea48bde961f122aa.hex)).
+[test/SheepFarm_patch.sol](test/SheepFarm_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-SheepFarm_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeGemsCashedOut` (control, original code) | PASS: attacker paid 0.098 BNB on a 0.0005 BNB deposit, SheepFarm loses 0.099525 BNB, 2,361 gems left over |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `"just new users"`, SheepFarm keeps 935.4582484 BNB; replayed call by call: 20 gems, 199 reverting `register()`s, 21 gems after the deposit, 0 wool, `withdrawMoney` reverts |
+| `test_patched_honestPlayerStillEarnsAndWithdraws` (game still works) | PASS: register once (20 gems), a second `register()` reverts, buy 100 gems, upgrade, 10 hours earn exactly 50 wool, withdraw 0.000245 BNB |
+| `testExploit` (the original PoC, original code) | PASS: 0.098 BNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `register()`. "Go to the fix" jumps to the new `timestamp` write
+in the first `register()` call; the walkthrough follows the attack as the upgrades and the
+withdrawal come up empty.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

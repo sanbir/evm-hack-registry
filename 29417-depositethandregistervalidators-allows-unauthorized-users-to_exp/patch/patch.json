@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap the SSV tokenAmount per validator in depositEthAndRegisterValidators",
+  "summary": "depositEthAndRegisterValidators now calls `_checkTokenAmount` before the beacon deposit and reverts when `tokenAmount` exceeds the maximum SSV per validator times the validators being deposited, as P2P shipped in p2p-ssv-proxy commit 67086f6. One 32 ETH deposit can no longer ask for the factory's whole 1000000 SSV reserve.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/p2p-org/p2p-ssv-proxy/commit/67086f60eae25eeb5abfec43920c4b8346a2fe09",
+    "note": "MixBytes recommended limiting the SSV transferred to a reasonable amount; its report marks the finding 'Fixed in' commit 67086f6. That commit adds `_checkTokenAmount(_ssvPayload.tokenAmount, _ssvPayload.ssvValidators.length)` at the top of depositEthAndRegisterValidators, reverting when the amount exceeds an owner-set `s_maxSsvTokenAmountPerValidator` times the validator count (and when that maximum is unset). The PoC's reduction has no owner (the exploit deploys the factory) and no validator list: it uses its existing `MAX_SSV` constant (1000) as the per-validator maximum and derives the validator count from the ETH sent (`msg.value / COLLATERAL`, one validator per 32 ETH). The commit's setter, getter, new errors and uint112 storage repacking are left out; the existing `TokenAmountTooHigh` error is reused."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol",
+      "patched": "patch/src/test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol"
+    }
+  ],
+  "test": "test/29417-depositethandregistervalidators-allows-unauthorized-users-to_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "P2pSsvProxyFactory__TokenAmountTooHigh",
+    "maxProfitWei": "0",
+    "label": "Reverts with TokenAmountTooHigh(1000000, 1000): no proxy is funded, the factory keeps all 1000000 SSV"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 121,
+    "title": "Fix: tokenAmount above the per-validator cap reverts",
+    "text": "The caller sent 32 ETH, so one validator, and the cap is 1000 SSV per validator. tokenAmount is 1000000, so _checkTokenAmount reverts TokenAmountTooHigh(1000000, 1000) before the beacon deposit and before any proxy is created. The revert unwinds the whole call: no SSV leaves the factory."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Same attack: the factory holds 1000000 SSV",
+      "text": "run() starts exactly as before. The caller is not the allowed operator owner; they only name that operator in the payload."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "They deposit 32 ETH and ask for the whole reserve",
+      "text": "Withdrawal credentials are the caller's own address. tokenAmount is 1000000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "The amount is checked first",
+      "text": "depositEthAndRegisterValidators now calls _checkTokenAmount before _makeBeaconDeposits. 32 ETH is one validator, so the allowance is 1 x 1000 SSV."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 121,
+      "title": "Fix: 1000000 is over the 1000 cap and reverts",
+      "text": "TokenAmountTooHigh(1000000, 1000). Nothing is deposited, no proxy is created and the factory keeps all 1000000 SSV. The caller's 32 ETH is returned with the revert."
+    }
+  ]
+}

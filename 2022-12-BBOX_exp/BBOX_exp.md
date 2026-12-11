@@ -342,6 +342,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Stop the token from burning BBOX out of the LP pair and calling `sync()`.** The patch deletes
+the block of `_transfer()` that subtracted `pairAmount` from the pair's balance and then called
+`IUniswapV2Pair(uniswapV2Pair).sync()`. Nothing else changes: `pairAmount` still accrues 3% of
+every taxed swap but no longer moves any tokens, and the storage layout, constructor and external
+interface are untouched.
+
+```diff
+         ( isAddLiquidity, isDelLiquidity) = _isLiquidity(from,to);
+-
+-        if( 
+-            pairAmountChange 
+-            && !isAddLiquidity
+-            && pairAmount > 0 
+-            && !ammPairs[from] 
+-            && pairAmount < balanceOf(uniswapV2Pair)){
+-
+-            uint v = pairAmount;
+-            pairAmount = 0;
+-            _tOwned[uniswapV2Pair] =  _tOwned[uniswapV2Pair].sub(v);
+-            _tOwned[address(0)] = _tOwned[address(0)].add(v);
+-            emit Transfer(uniswapV2Pair, address(0), v);
+-
+-            IUniswapV2Pair(uniswapV2Pair).sync();
+-        }
++        // FIX: removed the burn of `pairAmount` out of the LP pair's balance and the pair.sync() call.
++        // A token transfer must never edit the pair's balance or force its reserves to re-sync.
+        
+         Param memory param;
+```
+
+**Why it stops the exploit.** The attack's profit comes from one step: after the 1,300 WBNB buy,
+`pairAmount` (~4,978 BBOX) sits just below the pair's 5,203 BBOX, and the helper's plain transfer
+burns it out of the pair and re-syncs the reserves, leaving the pool with almost no BBOX and
+~1,341 WBNB. On the patched token that transfer leaves the pair's balance and reserves alone, so
+the sell goes into the same pool the buy used. After the token's 6% fee on each leg and the swap
+fees, selling 90% of the bought BBOX returns about 1,286.49 WBNB for the 1,300 WBNB spent. The
+attacker is ~13.5 WBNB short of the 3,043.12 WBNB flash loan, the repayment reverts and the whole
+transaction unwinds: the pair keeps its 40.88 WBNB and 170,250 BBOX.
+
+**Provenance.** Derived. No post-mortem, fix commit or fixed redeploy from the BBOX team was
+found; the [Ancilia analysis](https://twitter.com/AnciliaInc/status/1599599614490877952) that
+the PoC cites names the cause but no code fix. The patch is remediation item 1 above: a token
+transfer must never edit the pair's balance or call `sync()`. The owner's
+`setpairAmountChange(false)` would switch the same block off at runtime, but the code fix removes
+the path for good instead of leaving it behind an owner flag.
+
+**Verified with Foundry.** The patched source ([patch/src/BBOXToken.sol](patch/src/BBOXToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer off) and
+etched over the live `BBOXToken` at the fork block
+([patch/runtime/](patch/runtime/0x5dfc7f3ebbb9cbfe89bc3fb70f750ee229a59f8c.hex)).
+[test/BBOX_patch.sol](test/BBOX_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-BBOX_exp --match-path test/BBOX_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_pairDrained` (control, original code) | PASS: attacker keeps 38.435 WBNB; pair WBNB 40.883 → 2.448 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts at the repayment; attacker 0 WBNB, pair reserves and DODO balance unchanged |
+| `test_patched_transferLeavesPairAlone` (the attack's trigger state) | PASS: after a 1,300 WBNB buy (`pairAmount` 4,978.40 < pair 5,203.48 BBOX) a plain transfer leaves the pair's balance and reserves unchanged; selling 90% back returns 1,286.49 WBNB |
+| `test_patched_buyAndSellStillWork` (honest user) | PASS: buy 1 WBNB → 3,811.67 BBOX, sell 90% after the 20 s cooldown → 0.795 WBNB |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops in `_transfer()` on the helper's
+transfer, where the burn and `sync()` used to run; the walkthrough ends at the flash-loan
+repayment that now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs that

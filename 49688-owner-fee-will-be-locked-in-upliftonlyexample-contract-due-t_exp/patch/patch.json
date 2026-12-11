@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the owner fee to the owner instead of the hook",
+  "summary": "`onAfterSwap` now passes `owner` to `_vault.sendTo` (and to the `SwapHookFeeCharged` event) instead of `address(this)`. The fee leaves the vault straight to the owner, so nothing accumulates in a hook that has no way to transfer it out.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.md",
+    "note": "The finding (CodeHawks QuantAMM, December 2024) recommends `_vault.sendTo(feeToken, owner(), ownerFee)`. No protocol fix was found: UpliftOnlyExample.sol on the main branch of QuantAMMProtocol/QuantAMM-V1 still sends the owner fee to address(this). In this PoC `owner` is a public state variable, so the patch reads it directly; the event's recipient argument changes with it. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol",
+      "patched": "patch/src/test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol"
+    }
+  ],
+  "test": "test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee locked in hook",
+    "label": "Reverts with fee locked in hook: the 1 USDC fee went to the owner, the hook holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 54,
+    "title": "Fix: the fee recipient is the owner",
+    "text": "onAfterSwap now calls _vault.sendTo(feeToken, owner, ownerFee). The vault transfers the 1 USDC fee to the owner address, not to the hook, so no token is left in a contract that cannot move it out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same swap: onAfterSwap with a 1 token owner fee",
+      "text": "run() starts as before. The vault holds the 1 USDC fee and the owner is a separate address."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 54,
+      "title": "Fix: sendTo names the owner",
+      "text": "The hook asks the vault to pay the fee to owner instead of address(this)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 37,
+      "title": "The vault pays the owner",
+      "text": "Vault.sendTo calls token.transfer(owner, 1e18). The vault balance falls by 1 and the owner balance rises by 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The hook balance is read",
+      "text": "feeToken.balanceOf(hook) is 0. The fee never reached the hook."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "No fee is locked in the hook",
+      "text": "The run requires the hook to hold the 1 USDC fee. It holds 0, so the require reverts with fee locked in hook and the whole run is rolled back."
+    }
+  ]
+}

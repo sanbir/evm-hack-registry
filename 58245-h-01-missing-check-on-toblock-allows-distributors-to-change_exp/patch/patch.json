@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward commits whose toBlock is before fromBlock",
+  "summary": "commit() now requires `toBlock >= fromBlock` before anything is stored or distributed. An inverted span such as [1, 0] can no longer reach distribute(), so `lastBlockRewarded` can never be driven back to 0 and the sequential guard keeps every block range rewarded at most once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/DistributedRewardDistribution.sol#L112",
+    "note": "Pashov's recommendation was require(toBlock > fromBlock, \"Invalid block span\") in commit() or distribute(). Subsquid's fixes review commit 4bcd8ee (listed in the Pashov report) added require(toBlock >= fromBlock, \"toBlock before fromBlock\") to commit(), right after the length checks; >= also allows a valid one-block span. The patch applies that shipped line verbatim at the same position; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change.sol",
+      "patched": "patch/src/test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change.sol"
+    }
+  ],
+  "test": "test/58245-h-01-missing-check-on-toblock-allows-distributors-to-change_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "toBlock before fromBlock",
+    "label": "Reverts with toBlock before fromBlock: no reward credited, the shared reserve keeps its 5000 SQD"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 173,
+    "title": "Fix: the inverted span [1, 0] is rejected",
+    "text": "commit() now checks toBlock >= fromBlock before the distributor check, the commitment write and distribute(). The attacker's first commit asks for fromBlock 1 and toBlock 0, so it reverts with toBlock before fromBlock. lastBlockRewarded is never set back to 0, nothing is credited to worker 42 and the 5000 SQD reserve is untouched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "Same attack: one worker, 1000 SQD per commit",
+      "text": "run() starts exactly as before. The attacker is the current distributor and builds a reward list for its own worker 42 with 1000 SQD of worker rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 273,
+      "title": "First commit for the inverted span [1, 0]",
+      "text": "The attacker commits fromBlock 1, toBlock 0. On the vulnerable code this distribution pins lastBlockRewarded to 0 so the same span can be paid again."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 171,
+      "title": "Length checks pass (unchanged)",
+      "text": "recipients, workerRewards and stakerRewards all have one entry, so the existing array-length checks pass as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 173,
+      "title": "Fix: the span check reverts",
+      "text": "require(toBlock >= fromBlock) fails because 0 < 1. The commit reverts with toBlock before fromBlock, so distribute() never runs, worker 42 is credited nothing and the whole run() rolls back with the reserve at 5000 SQD."
+    }
+  ]
+}

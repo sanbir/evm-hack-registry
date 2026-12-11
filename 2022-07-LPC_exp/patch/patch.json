@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Write both sides of a transfer against the live balance, not stale snapshots",
+  "summary": "`_transfer` now debits `_balances[sender]` and credits `_balances[recipient]` by re-reading the mapping instead of writing back the `senderBalance` / `recipientBalance` locals read before the fees. On a self-transfer the credit then lands on top of the debit, so the balance drops by the fees instead of growing by 92% of `amount`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.panewslab.com/zh_hk/articledetails/uwv4sma2.html",
+    "note": "PANews's analysis names the cause: _transfer updates the ledger from the recipient's pre-read balance (recipientBalance), so a self-transfer inflates the caller's balance. No fix commit, fixed redeploy or project response was found (searched PANews, Beosin/PeckShield alerts, weekly security roundups); the code fix is ours. It is remediation item 1 of the write-up, applied to both writes: the debit also re-reads the slot, because the same stale-snapshot write would otherwise overwrite a fee credit when the sender is feeTo or a referral parent. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1e813fa05739bf145c1f182cb950da7af046778d",
+      "chainId": 56,
+      "contractName": "LPC",
+      "files": [
+        "LPC.sol"
+      ]
+    }
+  ],
+  "test": "test/LPC_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\" on the second self-transfer: nothing minted, the flash swap unwinds and the pair keeps its 1,471,631 LPC"
+  },
+  "fix": {
+    "contract": "0x1e813fa05739bf145c1f182cb950da7af046778d",
+    "file": "LPC.sol",
+    "line": 1236,
+    "occurrence": 4,
+    "title": "Fix: the credit re-reads the slot the debit just wrote",
+    "text": "On the first self-transfer the debit sets the exploit's balance to 1,353,900.80 - 1,353,900.80 = 0, and the credit now reads that live value instead of the stale 1,353,900.80 snapshot. The balance ends at the 1,245,588.74 LPC recipientAmount: the transfer cost the 8% fees and minted nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 37,
+      "title": "Same attack: size up the flash loan",
+      "text": "run() reads the pair's 1,471,631.31 LPC reserve and plans to borrow all of it but 1 wei, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Flash-borrow the LPC reserve",
+      "text": "pair.swap(reserve - 1, 0, this, data) sends the LPC (1,353,900.80 arrive after LPC's 8% transfer fee) and calls back pancakeCall."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "title": "First self-transfer",
+      "text": "The exploit calls LPC.transfer(this, 1,353,900.80), hoping the credit overwrites the debit as before."
+    },
+    {
+      "contract": "0x1e813fa05739bf145c1f182cb950da7af046778d",
+      "file": "LPC.sol",
+      "line": 1235,
+      "occurrence": 4,
+      "title": "The debit is written",
+      "text": "_balances[sender] = _balances[sender].sub(amount) takes the exploit's balance to 0."
+    },
+    {
+      "contract": "0x1e813fa05739bf145c1f182cb950da7af046778d",
+      "file": "LPC.sol",
+      "line": 1236,
+      "occurrence": 4,
+      "title": "Fix: the credit keeps the debit",
+      "text": "The credit now adds recipientAmount to the live slot (0), not to the stale snapshot. The balance ends at 1,245,588.74 LPC: 8% lower, nothing minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 51,
+      "occurrence": 3,
+      "title": "Second self-transfer",
+      "text": "The loop asks to self-transfer the same 1,353,900.80 LPC again, but the exploit now holds only 1,245,588.74."
+    },
+    {
+      "contract": "0x1e813fa05739bf145c1f182cb950da7af046778d",
+      "file": "LPC.sol",
+      "line": 1165,
+      "occurrence": 3,
+      "title": "The balance check reverts",
+      "text": "require(senderBalance >= amount) fails with \"ERC20: transfer amount exceeds balance\". The revert unwinds pancakeCall and the flash swap: no LPC is minted and the pair keeps its reserve."
+    }
+  ]
+}

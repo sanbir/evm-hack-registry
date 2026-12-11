@@ -1,0 +1,42 @@
+--- a/contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol
++++ b/contracts/price-getters/susde/sUSDePriceProviderBUniCatch.sol
+@@ -47,7 +47,7 @@
+   function getPrice() external view override returns (uint256) {
+     (uint256[] memory prices, bool uniFail) = _getPrices(true);
+ 
+-    uint256 median = uniFail ? (prices[5] + prices[6]) / 2 : prices[5];
++    uint256 median = uniFail ? prices[3] : (prices[2] + prices[3]) / 2;
+ 
+     require(median > 0, 'Median is zero');
+ 
+@@ -61,7 +61,7 @@
+   function getMedianUsdePriceInUSD() external view returns (uint256) {
+     (uint256[] memory prices, bool uniFail) = _getPrices(true);
+ 
+-    return uniFail ? (prices[5] + prices[6]) / 2 : prices[5];
++    return uniFail ? prices[3] : (prices[2] + prices[3]) / 2;
+   }
+ 
+   function getUSDeFraxEMAInUSD() external view returns (uint256, uint256) {
+@@ -108,14 +108,14 @@
+   /******* INTERNAL *******/
+ 
+   function _getPrices(bool sorted) internal view returns (uint256[] memory, bool uniFail) {
+-    uint256[] memory prices = new uint256[](11);
+-    (prices[0], prices[1]) = _getUSDeFraxEMAInUSD();
+-    (prices[2], prices[3]) = _getUSDeUsdcEMAInUSD();
+-    (prices[4], prices[5]) = _getUSDeDaiEMAInUSD();
+-    (prices[6], prices[7]) = _getCrvUsdUSDeEMAInUSD();
+-    (prices[8], prices[9]) = _getUSDeGhoEMAInUSD();
++    uint256[] memory prices = new uint256[](6); // EMA legs + TWAP only: no get_p spot prices
++    (prices[0], ) = _getUSDeFraxEMAInUSD();
++    (prices[1], ) = _getUSDeUsdcEMAInUSD();
++    (prices[2], ) = _getUSDeDaiEMAInUSD();
++    (prices[3], ) = _getCrvUsdUSDeEMAInUSD();
++    (prices[4], ) = _getUSDeGhoEMAInUSD();
+     try UNI_V3_TWAP_USDT_ORACLE.getPrice() returns (uint256 price) {
+-      prices[10] = price;
++      prices[5] = price;
+     } catch {
+       uniFail = true;
+     }

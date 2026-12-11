@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store client positions as int256 and drop the int64 downcast",
+  "summary": "`clientPositions` becomes an `int256` mapping and `processPositionUpdates` stores the `int256` sum as is, with no `int64(...)` cast. Two updates of 2^62 now store +2^63 instead of wrapping to `int64.min`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://certificate.quantstamp.com/full/ithaca-finance/8cacdbf3-9f47-4135-854d-1d004abad065/index.html",
+    "note": "Quantstamp's report marks the finding Fixed: Ithaca used int256 across the project (commit ae69c230605e4548746e843ac032e75d1f59fa97; Ithaca's repository is not public, so the commit itself could not be checked). Quantstamp's recommendation is the same: keep everything int256. The patch applies that to this PoC's Ledger: the mapping value type and the store on line 27. PositionParam.size stays int64 (an int64 input cannot overflow an int256 sum), matching the PoC's own LedgerFixed control. Because the public getter now returns int256, the Exploit's two local reads of it (lines 74 and 77) are retyped int64 -> int256; the calls and checks are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59726-false-accounting-in-position-due-to-downcasting-int256-to-in.sol",
+      "patched": "patch/src/test/59726-false-accounting-in-position-due-to-downcasting-int256-to-in.sol"
+    }
+  ],
+  "test": "test/59726-false-accounting-in-position-due-to-downcasting-int256-to-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrapped",
+    "label": "Reverts with wrapped: the position is stored as +2^63, not int64.min, so no FALSE-POS is marked to the probe"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 27,
+    "occurrence": 6,
+    "title": "Fix: the int256 sum is stored without a downcast",
+    "text": "The second update adds 2^62 to the stored 2^62. The sum, 2^63, goes into the int256 mapping as is. There is no int64(...) cast left to cut it to the low 64 bits, so the position is +9223372036854775808, not -9223372036854775808."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same run: deploy the ledger",
+      "text": "run() starts as before. The patched Ledger keeps the external, unguarded updatePositions of the published snippet; only the position type changes."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "First updatePositions of 2^62",
+      "text": "The size is 4611686018427387904 (2^62), the report's input."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "occurrence": 3,
+      "title": "First write: 2^62",
+      "text": "0 + 2^62 is stored in the int256 mapping. This write never wrapped, before or after the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "Second updatePositions of 2^62",
+      "text": "2^62 + 2^62 = 2^63, one more than int64.max. On the vulnerable code this is the write that wraps."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 27,
+      "occurrence": 6,
+      "title": "Fix: 2^63 is stored as is",
+      "text": "No int64 downcast: the mapping holds +9223372036854775808."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The wrap never happens",
+      "text": "run() requires the stored position to be int64.min. It reads +2^63, so require(endPos == type(int64).min) reverts with wrapped and the whole run is rolled back: no FALSE-POS is minted to the probe."
+    }
+  ]
+}

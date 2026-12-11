@@ -98,6 +98,64 @@ Scale the product by the borrow token's precision and divide by the redemption t
 
 For this pair that is multiply by `1e6` and divide by `1e18`.
 
+## Fix
+
+**Convert the split withdraw value from redemption-token to borrow-token decimals.** In the
+exchange-rate branch of `_getValueOfSplitFinalizedWithdrawRequest`, the product is now multiplied
+by `10 ** decimals()` of the borrow token and divided by `10 ** decimals()` of the redemption
+token. That is the only change: the same-token branch, the storage layout and the interface are
+as before. This is the fix Notional shipped
+([leveraged-vaults PR #102](https://github.com/notional-finance/leveraged-vaults/pull/102)).
+
+```diff
+         } else {
+             (int256 rate, /* */) = trading.getOraclePrice(redeem, borrow);
+-            // @> VULN: redemption decimals are not converted into borrow decimals, so the share value is 1e12 too large
+-            return (s.totalWithdraw * rate.toUint() * w.vaultShares) /
+-                (s.totalVaultShares * EXCHANGE_RATE_PRECISION);
++            // FIX (Notional PR #102): convert from the redemption token's precision into the borrow token's
++            uint256 borrowPrecision = 10 ** MiniToken(borrow).decimals();
++            uint256 redeemPrecision = 10 ** MiniToken(redeem).decimals();
++            return (s.totalWithdraw * rate.toUint() * w.vaultShares * borrowPrecision) /
++                (s.totalVaultShares * EXCHANGE_RATE_PRECISION * redeemPrecision);
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack relies on the quote staying in the redemption token's
+18 decimals. With the fix, half of a 100e18 RT split at a 10e18 rate is
+`(100e18 * 10e18 * 5e8 * 1e6) / (10e8 * 1e18 * 1e18) = 500000000`, the fair 500 USDC, and
+`borrow` transfers that amount instead of `500000000000000000000`. The run's check that it got the
+inflated quote (`require(buggy == BUGGY)`) reverts with `buggy value` and the whole run is rolled
+back: the attacker holds 0 USDC and the vault keeps all `500000000000000000000` units. Borrowing
+the same request directly against the patched vault pays exactly `500000000`.
+
+**Provenance.** Sherlock issue #60 is marked fixed by Notional's PR #102 ("Fix/audit #60"), which
+the Lead Senior Watson signed off. The PR reads both precisions with
+`TokenUtils.getDecimals(borrowToken)` and `TokenUtils.getDecimals(redeemToken)`; the PoC has no
+`TokenUtils`, so the patch calls `decimals()` on its `MiniToken` directly, which returns the same
+value. It has the same effect as the audit recommendation (`BORROW_PRECISION = 1e6`,
+`REDEMPTION_PRECISION = 1e18`), but it does not hardcode the decimals of one token pair.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol](patch/src/test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev.sol);
+[test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev_patch.sol](test/35118-h-5-incorrect-valuation-of-vault-share-sherlock-notional-lev_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_share_value_overborrows` (control, original code) | PASS: borrowed 500000000000000000000 USDC units, fair value 500000000, ratio 1e12 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `buggy value`; attacker holds 0 USDC, vault keeps 500000000000000000000; a direct borrow of the same request pays 500000000 |
+| `test_patched_valuationMatchesFairValue` (functionality) | PASS: quote equals the fair 500000000; same-token branch returns 50e18; an 18-decimal borrow token with a 6-decimal redemption token values 100e6 RT at 500e18 and the borrow pays 500e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the return that now scales the value
+into USDC's 6 decimals.
+
 ## How to reproduce
 
 ```bash

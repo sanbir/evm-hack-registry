@@ -1,0 +1,19 @@
+--- a/test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol
++++ b/test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol
+@@ -159,7 +159,7 @@
+ 
+         // @> VULN: minTokenOut is hardcoded to 0, so a worse SY pool price is accepted
+         netTokenOut = SY.redeem(address(this), netSyOut, TOKEN_OUT_SY, 0, true);
+-        // FIX: pass the caller's minimum and revert when the SY pool pays less.
++        // FIX (Notional PR #99): the caller now checks its minimum against netTokenOut.
+     }
+ 
+     function executeInstantRedemption(address account, uint256 vaultShares, uint256 minPurchaseAmount)
+@@ -171,6 +171,7 @@
+         if (TOKEN_OUT_SY != BORROW_TOKEN) {
+             borrowedCurrencyAmount = 0;
+         } else {
++            require(minPurchaseAmount <= netTokenOut, "Slippage"); // FIX: enforce the caller's minimum
+             ignoredMin = minPurchaseAmount;
+             borrowedCurrencyAmount = netTokenOut;
+             asset.transfer(account, borrowedCurrencyAmount);

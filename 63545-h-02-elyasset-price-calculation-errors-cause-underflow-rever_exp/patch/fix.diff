@@ -1,0 +1,13 @@
+--- a/test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol
++++ b/test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol
+@@ -43,8 +43,8 @@
+     }
+ 
+     function price() public view returns (uint256) {
+-        // @> VULN: protocolFeeInHYPE is already 18 decimals; multiplying by 1e18 underflows the subtraction
+-        return (totalValue - (fee * 1 ether)) * 1 ether / supply;
++        // FIX: protocolFeeInHYPE is already 18 decimals, so it is subtracted without another 1e18 scale
++        return (totalValue - fee) * 1 ether / supply;
+     }
+ 
+     function redeem(address user) external returns (uint256 payout) {

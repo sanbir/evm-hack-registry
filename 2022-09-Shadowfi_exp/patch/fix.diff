@@ -1,0 +1,10 @@
+--- a/ShadowFi.sol
++++ b/ShadowFi.sol
+@@ -956,6 +956,7 @@
+     }
+ 
+     function burn(address account, uint256 _amount) public {
++        require(account == msg.sender, "Can only burn your own tokens.");
+         _transferFrom(account, DEAD, _amount);
+ 
+         emit burnTokens(account, _amount);

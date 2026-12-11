@@ -1,0 +1,12 @@
+--- a/test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol
++++ b/test/60332-invalidated-block-hash-in-cross-layer-communication-quantsta.sol
+@@ -62,8 +62,8 @@
+     }
+ 
+     function optimismSendBlockInfo(uint256 blockNumber, bytes32 blockHash) external {
++        require(blockHash != bytes32(0), "zero hash"); // FIX: a null block hash never reaches the checkpoint
+         blockHashs[blockNumber] = blockHash;
+-        // @> VULN: a zero hash was just stored; both the real hash and zero are accepted
+         writes += 1;
+     }
+ 

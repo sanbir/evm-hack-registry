@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let burn() destroy only the caller's own SDF",
+  "summary": "`burn(address account, uint256 _amount)` now starts with `require(account == msg.sender)`, so a caller can burn only its own balance. The attacker's `burn(pair, …)` reverts, the pair keeps its SDF and `sync()` has nothing to ratify.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blog.solidityscan.com/?p=13",
+    "note": "SolidityScan's analysis (and PeckShield's and CertiK's alerts, 2 Sep 2022) name the cause: the public burn(address,uint256) lets anyone burn any account's SDF, including the pair's. No fix commit or fixed redeploy of this contract was published (the project later migrated to a new token, but that source is not part of this PoC). The code fix is ours: the write-up's Remediation item 1 (burn only the caller's tokens) implemented as a one-line guard instead of a new burn(uint256) signature, so the selector, the internal triggerBuyback() call (which already passes msg.sender) and the storage layout stay unchanged. SolidityScan suggests onlyOwner instead; we did not use it because it would still let the owner burn the pool's reserve and would break triggerBuyback() for non-owner Buyback holders."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x10bc28d2810dd462e16facff18f78783e859351b",
+      "chainId": 56,
+      "contractName": "ShadowFi",
+      "files": ["ShadowFi.sol"]
+    }
+  ],
+  "test": "test/Shadowfi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Can only burn your own tokens.",
+    "label": "burn(pair, …) reverts with \"Can only burn your own tokens.\": the pair keeps its 10.35M SDF and 1,078.63 WBNB, and selling the dust SDF back returns only 0.00879 WBNB of the 0.01 WBNB the attacker paid"
+  },
+  "fix": {
+    "contract": "0x10bc28d2810dd462e16facff18f78783e859351b",
+    "file": "ShadowFi.sol",
+    "line": 959,
+    "title": "Fix: burn() only burns the caller's own SDF",
+    "text": "The attacker calls `burn(pair, 10354850536111395)`. The new first line of `burn()` requires `account == msg.sender`; the account is the pair, the caller is the attacker, so the call reverts with \"Can only burn your own tokens.\" before `_transferFrom` runs. The pair's SDF balance is untouched."
+  },
+  "story": [
+    {
+      "contract": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+      "line": 23,
+      "title": "Same attack: wrap 0.01 BNB into WBNB",
+      "text": "The attacker deposits the same 0.01 BNB into WBNB as in the vulnerable run."
+    },
+    {
+      "contract": "0x10bc28d2810dd462e16facff18f78783e859351b",
+      "file": "ShadowFi.sol",
+      "line": 669,
+      "title": "Buy dust SDF, unchanged",
+      "text": "The 0.01 WBNB → SDF swap goes through as before: after the 6% buy fee the attacker holds about 90 SDF. The patch does not touch transfers or fees."
+    },
+    {
+      "contract": "0x10bc28d2810dd462e16facff18f78783e859351b",
+      "file": "ShadowFi.sol",
+      "line": 959,
+      "title": "Fix: burning the pair's SDF reverts",
+      "text": "`burn(pair, balanceOf(pair) − 1)` now checks `account == msg.sender` first. The attacker is not the pair, so the call reverts with \"Can only burn your own tokens.\" and no SDF moves to DEAD."
+    },
+    {
+      "contract": "0xf9e3151e813cd6729d52d9a0c3ee69f22cce650a",
+      "line": 491,
+      "title": "sync() has nothing to ratify",
+      "text": "`pair.sync()` writes the pair's balances as reserves again, but they still match the old reserves: about 10.35M SDF against 1,078.63 WBNB. The constant product is intact."
+    },
+    {
+      "contract": "0xf9e3151e813cd6729d52d9a0c3ee69f22cce650a",
+      "line": 475,
+      "occurrence": 5,
+      "title": "Selling the dust SDF back pays out dust",
+      "text": "The attacker's ~90 SDF go back into a healthy pool, so the k-check prices them at the normal rate. After the 6% sell fee and the swap fees the attacker gets back 0.00879 WBNB for the 0.01 it paid; the pool keeps its 1,078.63 WBNB."
+    }
+  ]
+}

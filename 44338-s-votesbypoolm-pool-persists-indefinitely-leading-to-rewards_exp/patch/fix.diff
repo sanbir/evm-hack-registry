@@ -1,0 +1,40 @@
+--- a/test/44338-s-votesbypoolm-pool-persists-indefinitely-leading-to-rewards.sol
++++ b/test/44338-s-votesbypoolm-pool-persists-indefinitely-leading-to-rewards.sol
+@@ -42,6 +42,8 @@
+     RewardToken public immutable reward;
+     mapping(address => uint256) public s_votesByPool;
+     mapping(uint256 => address) public poolOf;
++    mapping(address => uint256) public s_epochByPool; // FIX: epoch in which s_votesByPool[pool] was cast
++    uint256 internal constant EPOCH_DURATION = 1 weeks; // FIX: votes are tracked per epoch
+ 
+     error ZeroEntry();
+ 
+@@ -51,22 +53,24 @@
+     }
+ 
+     function vote(address m_pool, uint256 tokenId) external {
+-        uint256 power = escrow.locked(tokenId);
++        uint256 power = escrow.getVotesByTokenId(tokenId); // FIX: live voting power, 0 once the lock has expired
+         if (power == 0) revert ZeroEntry();
+         poolOf[tokenId] = m_pool;
++        uint256 epoch = block.timestamp / EPOCH_DURATION; // FIX: a vote counts only for the epoch it is cast in
++        if (s_epochByPool[m_pool] != epoch) (s_epochByPool[m_pool], s_votesByPool[m_pool]) = (epoch, 0);
+         s_votesByPool[m_pool] += power;
+     }
+ 
+     function notifyReward(address m_pool) external {
+-        uint256 weight = s_votesByPool[m_pool];
+-        // @> VULN: s_votesByPool[m_pool] is not cleared when the lock expires.
++        uint256 weight = s_epochByPool[m_pool] == block.timestamp / EPOCH_DURATION ? s_votesByPool[m_pool] : 0;
++        // FIX: only votes cast in the current epoch direct rewards; a vote from an earlier epoch has lapsed.
+         reward.transfer(m_pool, weight);
+     }
+ 
+     function reset(uint256 tokenId) external {
+         uint256 m_votesForPool = escrow.getVotesByTokenId(tokenId);
+         if (m_votesForPool == 0) {
+-            // @> VULN: live votes are 0, so the stored pool weight can never be cleared.
++            // Live votes are 0: nothing to clear. A weight cast in an earlier epoch has already lapsed (FIX above).
+             revert ZeroEntry();
+         }
+         s_votesByPool[poolOf[tokenId]] = 0;

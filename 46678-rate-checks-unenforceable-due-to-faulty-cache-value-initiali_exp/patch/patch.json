@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stop seeding the rate cache with the requested rates",
+  "summary": "`allocateOrder()` no longer copies `tokenRatesRequested` into `tokenToRate` before reading the vault, as Royco did in commit 2129be28. Every cache entry starts at 0 and holds only the vault's preview rate, so an order whose campaign pays less than the LP asked for reverts with `OrderConditionsNotMet` and no BASE is pulled from the LP.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco/commit/2129be28f7e1e3b5ef67c57db66d2cc3ad713be8",
+    "note": "Cantina (Kurt Barry) recommended deleting the first loop so all tokenToRate values start at zero; Royco shipped exactly that in commit 2129be28 ('[VaultOrderbook.sol] Fixed Faulty Cache Issue'), which removes the loop and nothing else. The patch removes the same loop from this PoC's VaultOrderbook. The four deleted lines shift the rest of the file up by four; storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol",
+      "patched": "patch/src/test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali.sol"
+    }
+  ],
+  "test": "test/46678-rate-checks-unenforceable-due-to-faulty-cache-value-initiali_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "OrderConditionsNotMet",
+    "label": "Reverts with OrderConditionsNotMet: the order is not filled and the allocator takes 0 BASE from the LP"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 92,
+    "title": "Fix: the rate check now fails and reverts",
+    "text": "With the seeding loop gone, tokenToRate[REAL] started at 0 and holds only the vault's preview rate, which is 0. The check tokenRatesRequested > tokenToRate is 100 > 0, so allocateOrder reverts with OrderConditionsNotMet before transferFrom runs. The revert unwinds the whole run: no BASE leaves the LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same attack: the LP approves 1,000 BASE",
+      "text": "run() starts exactly as before. The order asks for REAL at a rate of 100, and the vault campaign for REAL previews a rate of 0 after this deposit."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "allocateOrder is called with that campaign",
+      "text": "The same order, campaign id and 1,000 BASE quantity as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 87,
+      "title": "The vault is read first: the cache was not seeded",
+      "text": "The loop that copied the requested rate into tokenToRate is gone, so the first thing allocateOrder does is ask the vault for previewRateAfterDeposit. It returns 0."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 88,
+      "title": "tokenToRate[REAL] becomes 0",
+      "text": "The entry started at 0 and the vault adds 0, so the cache now holds the rate the vault will really pay."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 91,
+      "title": "100 is compared with 0",
+      "text": "The check tokenRatesRequested > tokenToRate is 100 > 0, which is true. Before the fix it compared 100 with 100."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 92,
+      "title": "Fix: OrderConditionsNotMet",
+      "text": "allocateOrder reverts before transferFrom. The revert rolls back the whole run: the order is not filled and the allocator gets no BASE."
+    }
+  ]
+}

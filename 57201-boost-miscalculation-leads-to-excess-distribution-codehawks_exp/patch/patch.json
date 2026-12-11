@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Weight each staker by their own stake, not the gauge weight",
+  "summary": "`_getBaseWeight(account)` now returns `stakeOf[account]` instead of the controller's `getGaugeWeight(address(this))`. `rewardPerToken` is reward divided by total stake, so weighting by stake pays each staker their share and the payouts add up to the notified reward.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.md",
+    "note": "The finding recommends basing the weight on the account's stake. Its sample returns userStake * gaugeWeight, which is mis-scaled: rewardPerToken is per unit of stake, so multiplying the stake by a 10000e18 gauge weight would overpay by that factor. The patch implements the intent, the stake alone, which is also what the PoC's own BaseGaugeFixed control does. The second recommendation (capping earned at the period's undistributed emission) is a safety net and has no state to read in this model, so it is left out. No RAAC fix commit was found: the later RAAC contest snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) no longer contains BaseGauge."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol",
+      "patched": "patch/src/test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks.sol"
+    }
+  ],
+  "test": "test/57201-boost-miscalculation-leads-to-excess-distribution-codehawks_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "equal weights",
+    "label": "Reverts with equal weights: the 2000 stake earns 117.647, the whale 588.235, and the gauge keeps all 1000 reward tokens"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 83,
+    "title": "Fix: the base weight is the account's stake",
+    "text": "_getBaseWeight returns stakeOf[account], 2000 ether for the small staker, instead of the 10000 ether gauge weight. Boost is still 1e18, so earned is 2000 ether times rewardPerToken: 117.647 tokens, the staker's fair share of the 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Same attack: the 2000-token staker reads earned",
+      "text": "run() starts as before. Stakes are 10000, 5000 and 2000, and rewardPerToken is the 1000 reward divided by the 17000 total stake."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 83,
+      "title": "Fix: the base weight is the account's stake",
+      "text": "_getBaseWeight returns stakeOf[account]: 2000 ether, not the 10000 ether gauge weight."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 97,
+      "title": "Boost is still the 1e18 minimum (unchanged)",
+      "text": "veBalance and totalVeSupply are 0, so the boost is 1e18 and the weight stays 2000 ether."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Earned is the stake's share: 117.647",
+      "text": "2000 ether times rewardPerToken / 1e18 is 117.647 tokens, 2000/17000 of the reward.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "The whale's earned value is read",
+      "text": "The same path with a 10000 stake gives 588.235, five times the small staker's amount."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "The weights are no longer equal: run() reverts",
+      "text": "117.647 is not 588.235, so require(mine == whaleEarned) reverts with equal weights. No claim happens and the gauge keeps all 1000 reward tokens."
+    }
+  ]
+}

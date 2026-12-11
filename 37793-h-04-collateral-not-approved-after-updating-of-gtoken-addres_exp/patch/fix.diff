@@ -1,0 +1,14 @@
+--- a/test/37793-h-04-collateral-not-approved-after-updating-of-gtoken-addres.sol
++++ b/test/37793-h-04-collateral-not-approved-after-updating-of-gtoken-addres.sol
+@@ -68,7 +68,10 @@
+         if (_gToken == address(0)) {
+             revert("ZeroAddress");
+         }
+-        gTokens[index] = _gToken; // @> VULN: S2 new gToken stored, collateral.approve is never called
++        // FIX: revoke the old vault and approve the new one before storing it
++        MockToken(_collateral).approve(gTokens[index], 0);
++        MockToken(_collateral).approve(_gToken, type(uint256).max);
++        gTokens[index] = _gToken;
+     }
+ }
+ 

@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Add the market's nonReentrant guard to lendRUSDY",
+  "summary": "`MUSDYToken.lendRUSDY()` now carries the `nonReentrant` modifier that every other state-changing `MToken` entry point (`flashLoan`, `lendFresh`, `redeemFresh`, …) already uses. It can no longer be called from inside an mUSDY `flashLoan()` callback, while the market's USDY cash is lent out and its exchange rate reads far too low.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://mantlescan.xyz/address/0x14727171e92800acfe7c4ccfa4f9e572614ff033#code",
+    "note": "After the incident Minterest upgraded the mUSDY proxy (0x5edBD8…FD5c) to a new MUSDYToken_Mantle implementation, 0x14727171…f033 (verified, same compiler and settings). Its lendRUSDY() is identical except for the added `nonReentrant` modifier; the rest of the diff is a refactor that folds MUSDYTokenV1 into MUSDYToken. The patch applies only the modifier to the exploited implementation's source. Halborn's analysis (https://halborn.com/blog/post/explained-the-minterest-hack-july-2024) describes the same reentrancy into lendRUSDY from the flash-loan callback."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4b351368459ccc0024197d24ab7ba278e4c6f510",
+      "chainId": 5000,
+      "contractName": "MUSDYToken_Mantle",
+      "files": ["contracts/multichain/manthle/MUSDYToken.sol"]
+    }
+  ],
+  "test": "test/Minterest_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "E205",
+    "label": "Reverts with E205 (insufficient liquidity): the loop never mints mUSDY, so no WETH or mETH can be borrowed"
+  },
+  "fix": {
+    "contract": "0x4b351368459ccc0024197d24ab7ba278e4c6f510",
+    "file": "contracts/multichain/manthle/MUSDYToken.sol",
+    "line": 26,
+    "title": "Fix: lendRUSDY refuses to run inside the market's flash loan",
+    "text": "lendRUSDY() now takes the market's reentrancy lock, which flashLoan() already holds while it waits for the borrower's callback. The first lendRUSDY() from onFlashLoan() reverts with \"ReentrancyGuard: reentrant call\" before it reads the exchange rate, so no mUSDY is minted against the cash-drained market."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same attack: flash 4.27M USDY",
+      "text": "run() enables mUSDY as collateral and calls the USDY pool's flash(), exactly as in the vulnerable run. The pool sends ~4.27M USDY and calls back the exploit's fallback(), which starts the loop."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "Borrow the mUSDY market's own USDY",
+      "text": "myFunction() takes an mUSDY flashLoan() of maxFlashLoan(), the market's whole USDY cash. flashLoan() holds the market's reentrancy lock while it sends the USDY out and calls onFlashLoan()."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "Re-enter the market with lendRUSDY",
+      "text": "onFlashLoan() wraps USDY into rUSDY and calls lendRUSDY(). In the vulnerable run this minted mUSDY at an exchange rate computed while the market's cash was out on loan."
+    },
+    {
+      "contract": "0x4b351368459ccc0024197d24ab7ba278e4c6f510",
+      "file": "contracts/multichain/manthle/MUSDYToken.sol",
+      "line": 26,
+      "title": "Fix: the reentrancy lock is taken",
+      "text": "The new nonReentrant modifier finds the lock already held by flashLoan() and reverts. The revert unwinds the flash loan, the loop and the pool's flash(); the exploit's low-level call to the pool just returns false."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Nothing to borrow against",
+      "text": "run() goes on to mWETH.borrow(223 ether) with no mUSDY collateral. The Supervisor rejects it with E205 (insufficient liquidity) and the whole transaction reverts: the mWETH and mMETH markets keep their funds."
+    }
+  ]
+}

@@ -93,6 +93,79 @@ Settle `owedRewards` unconditionally before deleting the struct (or keep a separ
 
 Apply the same fix to `StakingERC721.sol`. If immediate transfer is undesirable (e.g. `unlockTime` has not passed), persist `owedRewards` in a mapping that survives the `Staker` deletion so it can be claimed later.
 
+## Fix
+
+**Keep the Staker struct on an exit so owedRewards survives for a later claim.** `unstake()` now
+deletes the `Staker` struct only on a non-exit full unstake, right after the owed rewards are paid.
+An `exit` takes the existing decrement branch instead: `amountStaked` goes down and `owedRewards`
+stays on record. Nothing else changes (storage layout, interface, the `Exploit` and the
+`StakingERC20Fixed` control contract are untouched). This is the approach Zero shipped
+([zModules commit 2557a39](https://github.com/zer0-os/zModules/commit/2557a3905791ef0390513453c72077e2d7b0ed25)).
+
+```diff
+         // Return the staked principal to the user.
+         stakingToken.transfer(msg.sender, amount);
+ 
+-        if (staker.amountStaked - amount == 0) {
+-            if (!exit) {
+-                // Non-exit full unstake pays out owed rewards first.
+-                uint256 owed = staker.owedRewards;
+-                if (owed > 0) rewardsToken.transfer(msg.sender, owed);
+-            }
+-            delete stakers[msg.sender]; // @> wipes owedRewards even when exit=true and owedRewards>0
++        if (staker.amountStaked - amount == 0 && !exit) {
++            // Non-exit full unstake pays out owed rewards first.
++            uint256 owed = staker.owedRewards;
++            if (owed > 0) rewardsToken.transfer(msg.sender, owed);
++            delete stakers[msg.sender]; // nothing is staked or owed any more
+         } else {
++            // FIX: an exit only lowers amountStaked; owedRewards stays in the struct to claim later
+             staker.amountStaked -= amount;
+         }
+     }
+```
+
+**Why it stops the exploit.** The loss came from `unstake(1000e18, true)` reaching
+`delete stakers[msg.sender]` with `owedRewards = 100e18`. With the fix the full exit skips the
+delete branch: the user still gets the 1000e18 principal back, `amountStaked` drops to 0, and
+`owedRewards` stays at 100e18 while the reward tokens stay in the contract. A later
+`unstake(0, false)` pays the 100e18 and only then deletes the struct. As in Zero's contract, an
+exit does not pay rewards in the same call; it no longer discards them.
+
+**Provenance.** Quantstamp suggested either paying the rewards at once (when unlocked) or keeping
+a record of owed rewards that the delete cannot wipe. Zero marked the finding Fixed in
+[2557a39](https://github.com/zer0-os/zModules/commit/2557a3905791ef0390513453c72077e2d7b0ed25)
+(the second listed commit, f4b922d, only adjusts a test): `unstake()` no longer deletes the
+struct, an exit snapshots `owedRewards` and decrements `amountStaked`, and `_baseClaim` deletes
+the struct only when nothing is staked and nothing is owed. The PoC's minimal double has no
+separate `claim()`, so the patch keeps its non-exit full-unstake path (pay, then delete) and sends
+an exit to the existing decrement branch. The Remediation above (and the PoC's `StakingERC20Fixed`)
+show the other option, an immediate payout on exit. Zero did not ship that one: in its contract
+an exit skips the `_onlyUnlocked` check, so paying there would release rewards before the lock
+ends, while the kept `owedRewards` are paid by the lock-checked claim.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol](patch/src/test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak.sol);
+[test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak_patch.sol](test/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stak_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_loss_of_pending_reward_on_exit_unstake` (control, original code) | PASS: 1000e18 principal returned, 0 of the 100e18 owed rewards received |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: principal returned, `owedRewards` still 100e18, reward pool still 1,000,000e18; a later `unstake(0, false)` pays the user 100e18 |
+| `test_patched_fullUnstakePaysRewards` (normal full unstake) | PASS: 1000e18 principal and 100e18 rewards paid, struct deleted |
+| `test_patched_partialThenFullExitKeepsAllRewards` (two exits, then a claim) | PASS: 50e18 + 30e18 kept across the exits, all 80e18 paid by the later claim |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `StakingERC20`. "Go to the fix" stops on the decrement branch the
+exit now takes, which leaves `owedRewards` at 100e18. The LOST-REWARDS marker still reads 100 in
+both modes: `run()` mints it from the `pendingRewards` snapshot taken before `unstake`, not from
+what was actually lost.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/59358-loss-of-pending-reward-when-unstaking-quantstamp-zero-stakin.md

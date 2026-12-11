@@ -1,0 +1,61 @@
+--- a/src/contracts/arks/SiloManagedVaultArk.sol
++++ b/src/contracts/arks/SiloManagedVaultArk.sol
+@@ -33,6 +33,9 @@
+     //////////////////////////////////////////////////////////////*/
+     /// @notice The Silo this Ark interacts with
+     ISiloVault public immutable vault;
++    /// @notice Vault shares this Ark obtained by depositing (`_board`). Shares transferred
++    ///         in from outside are not counted, so a donation cannot move totalAssets().
++    uint256 private boardedShares;
+ 
+     /*//////////////////////////////////////////////////////////////
+                                 CONSTRUCTOR
+@@ -66,7 +69,7 @@
+      * @return assets The total balance of underlying assets held in the vault for this Ark
+      */
+     function totalAssets() public view override returns (uint256 assets) {
+-        uint256 shares = vault.balanceOf(address(this));
++        uint256 shares = boardedShares;
+         if (shares > 0) {
+             assets = vault.convertToAssets(shares);
+         }
+@@ -86,9 +89,13 @@
+         override
+         returns (uint256 withdrawableAssets)
+     {
+-        uint256 shares = vault.balanceOf(address(this));
++        uint256 shares = boardedShares;
+         if (shares > 0) {
+             withdrawableAssets = vault.maxWithdraw(address(this));
++            uint256 boardedAssets = vault.convertToAssets(shares);
++            if (withdrawableAssets > boardedAssets) {
++                withdrawableAssets = boardedAssets;
++            }
+         }
+     }
+ 
+@@ -99,7 +106,7 @@
+      */
+     function _board(uint256 amount, bytes calldata) internal override {
+         config.asset.forceApprove(address(vault), amount);
+-        vault.deposit(amount, address(this));
++        boardedShares += vault.deposit(amount, address(this));
+     }
+ 
+     /**
+@@ -110,12 +117,13 @@
+     function _disembark(uint256 amount, bytes calldata) internal override {
+         if (amount == totalAssets()) {
+             vault.redeem(
+-                vault.balanceOf(address(this)),
++                boardedShares,
+                 address(this),
+                 address(this)
+             );
++            boardedShares = 0;
+         } else {
+-            vault.withdraw(amount, address(this), address(this));
++            boardedShares -= vault.withdraw(amount, address(this), address(this));
+         }
+     }
+ 

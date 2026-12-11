@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the owner or an allowance before redeem and withdraw burn shares",
+  "summary": "`redeem` and `withdraw` now check that `msg.sender` is the `owner` or holds at least that many shares of allowance, spend it, and otherwise revert with `NotOwnerOfVaultOrApproved()`, as Royco's rewritten `WrappedVault` does. A caller without Bob's approval can no longer burn his shares and take his deposit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/roycoprotocol/royco/blob/d55b71c27a7d3b290e7a8d66959f2c9fdb9e362b/src/WrappedVault.sol#L550-L583",
+    "note": "Cantina recommended solmate's allowance check (if msg.sender != owner, spend allowance[owner][msg.sender]). Royco acknowledged the finding as won't-fix because ERC4626i was being rewritten; the rewrite, WrappedVault, gates withdraw and redeem with that check plus an explicit `if (shares > allowed) revert NotOwnerOfVaultOrApproved();`. The patch applies the WrappedVault check to both functions of this PoC's reduced vault (1:1, so shares == assets in withdraw). The error is declared on the blank line before the constructor so redeem's line numbers stay the same; withdraw gains 5 lines."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol",
+      "patched": "patch/src/test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i.sol"
+    }
+  ],
+  "test": "test/46674-missing-permissions-check-in-withdraw-and-redeem-functions-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotOwnerOfVaultOrApproved()",
+    "label": "Reverts with NotOwnerOfVaultOrApproved(): the attacker gets 0 MOCK, Bob keeps his 1 ether of shares and the vault keeps his deposit"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 81,
+    "title": "Fix: redeem rejects a caller without allowance",
+    "text": "The caller is not Bob, so redeem reads allowance[Bob][caller]: 0. The 1e18 shares requested exceed it, so redeem reverts with NotOwnerOfVaultOrApproved() before any share is burned or any token moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 129,
+      "title": "Same attack: Alice redeems Bob's shares to herself",
+      "text": "run() sends the same call as before: redeem(1e18, alice, bob). Bob never approved Alice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "The caller is not the owner",
+      "text": "msg.sender is the Exploit (Alice), owner is Bob, so the new permission check runs."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 80,
+      "title": "Bob's allowance for Alice is read: 0",
+      "text": "allowance[Bob][Alice] was never set, so allowed is 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 81,
+      "title": "Fix: the redeem reverts",
+      "text": "1e18 shares > 0 allowed, so redeem reverts with NotOwnerOfVaultOrApproved(). The revert unwinds run(): Alice holds 0 MOCK, Bob still has 1e18 shares and the vault still holds 1 ether."
+    }
+  ]
+}

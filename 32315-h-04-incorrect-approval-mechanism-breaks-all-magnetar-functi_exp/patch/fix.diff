@@ -1,0 +1,24 @@
+--- a/test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol
++++ b/test/32315-h-04-incorrect-approval-mechanism-breaks-all-magnetar-functi.sol
+@@ -108,15 +108,17 @@
+ 
+     /// @dev _depositYBLendSGL reduced: grants YB approval, then calls SGL.addAsset.
+     function depositYBLendSGL(Singularity sgl, address user, uint256 amount) external returns (bool ok) {
+-        // FIX: pearlmit.approve(asset, singularity, amount) (or equivalent permitC grant)
+-        yieldBox.setApprovalForAll(address(sgl), true); // @> VULN: YB approval, but SGL uses pearlmit
+-
+-        // No pearlmit approval is granted — so the call below reverts.
++        // FIX: also grant the pearlmit (permitC) approvals SGL pulls with, as Tapioca's fix does
++        yieldBox.setApprovalForAll(address(sgl), true); // YB approval, kept (Tapioca's fix keeps it too)
++        pearlmit.approve(address(sgl.asset()), address(sgl), amount); // FIX: permitC grant to SGL for this amount
++        sgl.asset().approve(address(pearlmit), amount); // FIX: pearlmit may move Magnetar's tokens
+         try sgl.addAsset(address(this), user, amount) {
+             ok = true;
+         } catch {
+             ok = false;
+         }
++        pearlmit.approve(address(sgl.asset()), address(sgl), 0); // FIX: revoke any unused grant after the call
++        sgl.asset().approve(address(pearlmit), 0); // FIX: as Tapioca revokes pearlmit's approval after the call
+     }
+ 
+     /// @dev Correct path (control): grant pearlmit so the same call succeeds.

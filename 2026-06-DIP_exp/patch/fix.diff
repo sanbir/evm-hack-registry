@@ -1,0 +1,10 @@
+--- a/contracts/flatten/nexus_dip.sol
++++ b/contracts/flatten/nexus_dip.sol
+@@ -1717,6 +1717,7 @@
+ 
+         if (isRouter){
+             super._transfer(from, to, amount);
++            return;
+         } else if (isSell){
+             uint256 feeAmt = amount.mul(sellFee).div(100);
+             amount = amount.sub(feeAmt);

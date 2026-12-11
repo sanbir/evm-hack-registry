@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Unmint the bridged tBTC to credit the redeemer's Bank balance before requesting the redemption",
+  "summary": "`_requestRedemption` now approves the `TBTCVault` and calls `tbtcVault.unmint(amount)`, which burns the bridged tBTC and credits the redeemer's satoshi balance in the `Bank`; only then does it grant the Bridge a Bank allowance in satoshis. The Bridge's `transferBalanceFrom` finds the 1e9 sat it pulls, so Wormhole redemptions complete instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/threshold-network/tbtc-v2/commit/57a61c369adf58dcbe28b118b2a74c28c55ab735",
+    "note": "MixBytes recommended increasing L1BTCRedeemerWormhole's Bank balance before calling thresholdBridge.requestRedemption(); the client had already fixed it in commit 57a61c36 (\"refactor: add tbtc vault approve and unmint in redeemer contract\"). The patch applies that commit's _requestRedemption and requestRedemption changes verbatim (approve + unmint, the 1e18 -> 1e8 conversion moved into _requestRedemption, amount widened to uint256). The commit's initializer/storage additions (a tbtcVault variable and initializer argument) are not needed: the synthetic contract already stores tbtcVault from its constructor."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63508-requestredemption-reverts-because-l1btcredeemerwormholes-ban.sol",
+      "patched": "patch/src/test/63508-requestredemption-reverts-because-l1btcredeemerwormholes-ban.sol"
+    }
+  ],
+  "test": "test/63508-requestredemption-reverts-because-l1btcredeemerwormholes-ban_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected Wormhole redemption to revert (DoS)",
+    "label": "Reverts with \"expected Wormhole redemption to revert (DoS)\": the redemption now completes, so no tBTC is marked as stranded"
+  },
+  "fix": {
+    "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+    "line": 403,
+    "title": "Fix: unmint credits the redeemer's Bank balance first",
+    "text": "`tbtcVault.unmint(amount)` burns the 10 tBTC that arrived over Wormhole and credits this contract with 1e9 sat in the Bank. Only after that does the redeemer grant the Bridge an allowance and ask it to redeem, so the balance the Bridge pulls is there."
+  },
+  "story": [
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 371,
+      "title": "Same run: complete the Wormhole transfer",
+      "text": "`completeTransferWithPayload` delivers 10 tBTC to the redeemer and returns the payload carrying the Bitcoin output script, as before."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 400,
+      "title": "Approve the vault",
+      "text": "The redeemer approves the `TBTCVault` to pull the 10 tBTC it just received."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 403,
+      "title": "Fix: unmint credits the Bank balance",
+      "text": "`tbtcVault.unmint(amount)` burns the 10 tBTC and credits the redeemer with 10e18 / 1e10 = 1e9 sat in the `Bank`. The vulnerable code skipped this step and left the balance at 0."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 411,
+      "title": "Allowance in satoshis",
+      "text": "The Bridge is allowed to spend the 1e9 sat, now backed by a real Bank balance."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 417,
+      "title": "The Bridge pulls the balance",
+      "text": "`requestRedemption` records the pending redemption and its `transferBalanceFrom` moves the 1e9 sat to the Bridge. No \"Transfer amount exceeds balance\" revert."
+    },
+    {
+      "contract": "0xcc0e8eedd71d70dbbd4c17541951b665813e7ee3",
+      "line": 430,
+      "title": "Pending redemption read back",
+      "text": "The stored request is read back: redeemer = this contract, requested 1e9 sat. The redemption path works."
+    },
+    {
+      "contract": "exploit",
+      "line": 670,
+      "title": "No DoS to record",
+      "text": "The run requires the redemption to have reverted. It completed, so `require(redemptionReverted, ...)` reverts and the whole run is rolled back: no LOCKED-tBTC is marked to the sink."
+    }
+  ]
+}

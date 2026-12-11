@@ -1,0 +1,12 @@
+--- a/contracts/staking/MasterChef.sol
++++ b/contracts/staking/MasterChef.sol
+@@ -339,9 +339,4 @@
+             return 0;
+         return pendingLEV * poolBUSDBalance / totalPendingLEV;
+     }
+-
+-    // owner of masterchef can recover ownership in order to change how LEV is minted
+-    function recoverLevOwnership() external onlyOwner {
+-        lev.transferOwnership(msg.sender);
+-    }
+ }

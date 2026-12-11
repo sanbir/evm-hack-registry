@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the gateway's stakes when it is unregistered",
+  "summary": "`unregister` now also runs `delete stakes[peerIdHash]`. A re-registered peerId starts with an empty stake list, so `_unstakeable` returns 0 instead of re-counting stakes that were already withdrawn, and the second unstake reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/GatewayRegistry.sol#L116",
+    "note": "Pashov's recommendation (delete the stakes mapping on unregister) is what Subsquid shipped: the report's fixes-review commit 4bcd8ee adds `delete stakes[peerIdHash];` right after `delete gateways[peerIdHash];` in unregister (diff against review commit 3545236). The patch applies that line verbatim in place of the PoC's `// FIX:` comment and updates the function's doc comment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol",
+      "patched": "patch/src/test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol"
+    }
+  ],
+  "test": "test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not enough funds to unstake",
+    "label": "Reverts with Not enough funds to unstake: the re-registered gateway has no stakes left, Bob's 100 SQD stays in the registry"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 145,
+    "title": "Fix: unregister deletes the gateway's stakes",
+    "text": "After the gateway struct is deleted, unregister now also deletes stakes[peerIdHash]. Alice's old 100 SQD stake entry, which she has already unstaked, is gone, so re-registering the same peerId cannot bring it back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 278,
+      "title": "Same setup: Bob and Alice stake 100 SQD each",
+      "text": "run() starts as before: Bob's gateway holds 100 SQD, Alice registers peerId alice and stakes 100. The registry holds 200."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "Alice starts the double-unstake",
+      "text": "unstake 100 (her own stake), unregister, re-register the same peerId, unstake 100 again."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 145,
+      "title": "Fix: unregister clears stakes[]",
+      "text": "delete stakes[peerIdHash] removes Alice's old stake entry together with the gateway struct."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 127,
+      "occurrence": 5,
+      "title": "Re-register still resets totalUnstaked to 0",
+      "text": "The new gateway starts with totalStaked = totalUnstaked = 0, as before. This is now consistent: it also starts with no stakes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 176,
+      "occurrence": 7,
+      "title": "Second unstake reverts",
+      "text": "_unstakeable sums an empty stake list: 0 - 0 = 0, so require(100 <= 0) fails with Not enough funds to unstake. The whole run reverts; Bob's 100 SQD never leaves the registry."
+    }
+  ]
+}

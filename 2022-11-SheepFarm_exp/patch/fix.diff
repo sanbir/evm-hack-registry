@@ -1,0 +1,10 @@
+--- a/SheepFarm.sol
++++ b/SheepFarm.sol
+@@ -114,6 +114,7 @@
+         villages[neighbor].neighbors++;
+         villages[user].neighbor = neighbor;
+         villages[user].gems += gems;
++        villages[user].timestamp = block.timestamp;
+         emit Newbie(msg.sender, gems);
+     }
+ 

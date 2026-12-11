@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep a forwarder's record while it still holds forwarded payouts",
+  "summary": "`_removePayoutForwardAddress()` now also requires the forwarder's `calculatedPayout` to be 0 before it calls `deleteUser()`. A holder removing a shared, drained forwarder only clears its own link; the payouts other holders forwarded there stay on the forwarder's record.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-04-cyfrin-remora-pledge-v2.0.md",
+    "note": "Cyfrin's Recommended Mitigation: skip deleteUser() unless the forwarder's calculatedPayout is 0. Remora answered 'Fixed in commit 7bd2691' and Cyfrin verified it, but the remora-projects/remora-smart-contracts repository is not public (the commit and repo return 404), so the shipped code could not be read; the patch applies the recommendation. The recommendation's sample passes `forwardedHolder` to deleteUser(); the patch keeps this PoC's `deleteUser(forwardedAddress)`. The extra condition is written on line 160 so the following lines keep their numbers."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol",
+      "patched": "patch/src/test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol"
+    }
+  ],
+  "test": "test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Nothing wiped: the forwarder keeps its 500 calculatedPayout, the victim loses 0 (was 400)"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 160,
+    "title": "Fix: a forwarder that is still owed payouts is not deleted",
+    "text": "The drained forwarder still has token balance 0 and payoutBalance 0, but the new check reads its calculatedPayout directly: 500e6 forwarded during the last 5 distributions, 400e6 of it the victim's. The condition is false, so deleteUser() is skipped and only the attacker's own forwarding link is cleared."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "Same attack: the shared forwarder is drained",
+      "text": "run() replays the PoC unchanged. The victim (8 tokens) and the attacker both forward to the same forwarder; the forwarder claims the first 5 payouts and then transfers its only token away, losing `isHolder`."
+    },
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "Payouts pile up on the non-holder forwarder",
+      "text": "5 more distributions of 100e6 credit the forwarder's `calculatedPayout`: 400e6 from the victim's share and 100e6 from the attacker's, 500e6 in total. `payoutBalance(forwarder)` reads 0 because it is not a holder."
+    },
+    {
+      "contract": "exploit",
+      "line": 259,
+      "title": "The attacker removes its forwarding link",
+      "text": "`removePayoutForwardAddress(attacker)` runs `_removePayoutForwardAddress` on the shared forwarder, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 159,
+      "title": "Token balance is still 0",
+      "text": "The first condition passes as before: the forwarder holds no tokens."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 160,
+      "title": "Fix: calculatedPayout is checked directly",
+      "text": "`payoutBalance` is still 0, but the new check reads `_holderStatus[forwarder].calculatedPayout`, which is 500e6. The condition is false, so `deleteUser(forwarder)` is skipped and the record survives."
+    },
+    {
+      "contract": "exploit",
+      "line": 263,
+      "title": "Nothing was wiped",
+      "text": "After the call the forwarder's `calculatedPayout` is still 500e6, so the exploit's own measurement sets the victim's loss to 0. Only the attacker's link was cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Outcome: no loss recorded",
+      "text": "The loss marker mints 0 to the probe (400e6 in the vulnerable run). The victim's 400e6 stays owed through the forwarder and can be claimed once it holds tokens again."
+    }
+  ]
+}

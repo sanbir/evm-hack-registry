@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the liquidation fee to LP rewards and update the share price",
+  "summary": "`receiveAssets`, the vault's liquidation-fee entrypoint in this model, now adds the fee to `accRewardsPerToken` and calls `updateShareToAssetsPrice()`, as `distributeReward()` does, instead of booking it as a trader loss in `accPnlPerToken`. The reward term is never clamped, so the LPs' share price rises by the fee at once, whatever the sign of trader PnL.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Ostium-security-review_2025-09-14.md",
+    "note": "Pashov Audit Group H-03 recommends distributing the liquidation fee with distributeReward(). Ostium acknowledged the finding and shipped no fix: in 0xOstium/smart-contracts-public at v1.5.0 (8390ce4) TradingCallbacksLib.executeUnregisterTrade still sends the fee with vault.receiveAssets(liquidationFee, trade.trader). In Ostium the change belongs at that call site, because receiveAssets also books ordinary trader losses; this synthetic does not model the trading layer and its OstiumVault.receiveAssets carries only the liquidation fee, so the patch applies the reward path inside it (the PoC's own OstiumVaultFixed control does the same). The trader-PnL bookkeeping lines (accPnlPerToken, dailyAccPnlDeltaPerToken, totalClosedPnl) are dropped for the fee, as distributeReward() does not touch them. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65201-h-03-lp-providers-will-not-get-liquidation-fee-most-times-pa.sol",
+      "patched": "patch/src/test/65201-h-03-lp-providers-will-not-get-liquidation-fee-most-times-pa.sol"
+    }
+  ],
+  "test": "test/65201-h-03-lp-providers-will-not-get-liquidation-fee-most-times-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "buggy: LP claimable value must be unchanged",
+    "label": "Reverts with buggy: LP claimable value must be unchanged: the LP's value rose from 1000 to 1003 USDC, so no LOCKED-USDC is marked at the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 214,
+    "title": "Fix: the fee is credited as an LP reward",
+    "text": "receiveAssets adds 3 USDC * 1e18 / 1000e6 shares = 3e15 to accRewardsPerToken instead of subtracting it from accPnlPerToken. The reward accumulator enters the share price directly, so the negative-PnL clamp in updateShareToAssetsPrice() cannot cancel it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 386,
+      "title": "Same run: the 3 USDC liquidation fee is sent to the vault",
+      "text": "run() starts as before: one LP holds all 1000 shares, traders are in loss (accPnlPerToken = -0.1e18), and the trading layer passes the 3 USDC fee to vault.receiveAssets."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 211,
+      "title": "The fee enters the vault (unchanged)",
+      "text": "safeTransferFrom moves the 3 USDC into the vault, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 214,
+      "title": "Fix: the fee is credited as an LP reward",
+      "text": "accRewardsPerToken grows by 3e15 instead of accPnlPerToken falling by 3e15. Trader PnL stays at -0.1e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 216,
+      "title": "The share price is updated at once",
+      "text": "updateShareToAssetsPrice() runs inside receiveAssets: the price becomes (3e15 + 1e18) - 0 - 0 = 1.003e18, with no wait for a settlement."
+    },
+    {
+      "contract": "exploit",
+      "line": 389,
+      "title": "The LP's value is 1003 USDC",
+      "text": "After the settlement snapshot convertToAssets(1000e6 shares) returns 1003e6: the LP owns the 3 USDC fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 402,
+      "title": "The stuck fee never appears",
+      "text": "The run requires the LP's value to be unchanged. It rose by 3 USDC, so the require reverts with buggy: LP claimable value must be unchanged and the whole run is rolled back: no LOCKED-USDC is marked at the sink."
+    }
+  ]
+}

@@ -216,6 +216,42 @@ flowchart TD
 5. **Decouple the price feed from the manipulable pair.** `_getCurrentPrice` reading the same pair the attacker drains provides zero bound on manipulation. Use a TWAP over a meaningful window or an external oracle for fee/circuit-breaker logic.
 6. **Add a reentrancy/state-lock around the burn path.** The `!_inDeflation` guard exists for auto-deflation but `_executeAccumulatedBurn` has no equivalent guard, allowing repeated settlement within a single composite router call.
 
+## Fix
+
+**Burn the 30% sell burn out of the seller's transfer, not out of the pair.** `_sellTransfer()` now sends the 30% burn from the seller to `deadWallet` and only the remainder to the pair, instead of booking it in `accumulatedBurnAmount` for `_executeAccumulatedBurn()` to take out of the AIDC/WBNB pair later. Two lines change; the storage layout (`accumulatedBurnAmount` stays, it just no longer grows) and the external interface are unchanged. The seller still pays exactly `amount`: 10% fee, 30% burn, the rest to the pair.
+
+```diff
+             uint256 burnAmount = amount * 3000 / FEE_DENOMINATOR;
+-            accumulatedBurnAmount += burnAmount;
+-            super._update(from, to, (amount - feeAmount - communityFee));
++            super._update(from, deadWallet, burnAmount);
++            super._update(from, to, (amount - feeAmount - communityFee - burnAmount));
+             if (communityFee > 0) {
+                 super._update(from, communityWallet, communityFee);
+             }
+```
+
+**Why it stops the exploit.** The attack relies on each helper sale booking 30% of the sold AIDC as debt that the next ordinary transfer burns out of the pair, followed by `sync()`, so the pair's AIDC reserve falls while its WBNB reserve stays put. With the fix the first helper's 64.6M AIDC sale burns 19.38M AIDC from the helper itself and nothing is booked against the pair. Across all 13 rounds the pair's reserve stays at 143.29M AIDC / 321.23 WBNB, and each round costs the attacker 40% of its AIDC in fee and burn. The final swap of the remaining 84,384 AIDC returns only 0.113 BNB, so the exploit holds about 100.11 WBNB against a 200.1 WBNB flash-loan repayment. The repayment reverts and the whole transaction unwinds: the attacker gets 0 WBNB and the pair keeps its 221.23 WBNB.
+
+**Provenance.** SlowMist's post-incident analysis, as reported by [Crypto Times](https://www.cryptotimes.io/2026/06/29/aidc-token-burn-bug-exploit-drains-121k-from-pancakeswap/) and [Coinfomania](https://coinfomania.com/aidc-token-suffers-exploit-causing-severe-loss-for-investors/), names the cause: `_sellTransfer()` recorded a 30% burn without deducting it from the seller, and `_executeAccumulatedBurn()` later burned it out of the PancakeSwap pair. We found no fix commit, patched redeploy or team statement, so this code fix of the named cause is ours. It covers point 1 of the Remediation above; the other points are hardening and are not needed to stop this attack.
+
+**Verified with Foundry.** Patched source: [patch/src/contracts/AIDCToken.flatten.sol](patch/src/contracts/AIDCToken.flatten.sol); test: [test/AIDC_patch.sol](test/AIDC_patch.sol).
+
+```bash
+./_shared/run_poc.sh 2026-06-AIDC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 220.13 WBNB; the pair's WBNB goes from 221.23 to 1 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts; attacker 0 WBNB, the pair keeps 221.23 WBNB and all its AIDC |
+| `test_patched_sellBurnsFromSellerNotPair` (functionality) | PASS: a 1,000 AIDC sale burns 300 AIDC from the seller, the pair gets 600, nothing is booked in `accumulatedBurnAmount`, and a later ordinary transfer leaves both reserves untouched |
+| `test_patched_routerSellStillWorks` (functionality) | PASS: an honest holder sells 1,000 AIDC through the PancakeSwap router and receives BNB; at least 300 AIDC go to `0xdEaD` |
+
+The PoC's own `test/AIDC_exp.sol` currently fails in `setUp()` with `CreateCollision` (the fork state already has code at the test contract's first CREATE address), with or without the patch test; the patch test deploys the same exploit contract with CREATE2 instead.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same attack against the fixed code. "Go to the fix" stops at the first helper's sale, where `_sellTransfer()` now burns the 30% from the seller.
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared anvil harness from the committed `anvil_state.json` — no RPC needed:

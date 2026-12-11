@@ -1,0 +1,54 @@
+--- a/test/63781-updating-the-entity-allowance-when-the-individual-belongs-to.sol
++++ b/test/63781-updating-the-entity-allowance-when-the-individual-belongs-to.sol
+@@ -117,7 +117,7 @@
+             for (uint256 i; i < len; ++i) {
+                 address ind = groups[gId].individuals[i];
+                 if (individualData[ind].numCatalyst != 0) // @> enters for ANY group member that is a catalyst, even when it is not `from`, so `from`'s transfer mutates unrelated entities
+-                    _updateEntityAllowance(true, ind, amount);
++                    _updateEntityAllowance(true, ind, amount, from); // FIX: pass the transferring party
+             }
+         }
+ 
+@@ -134,7 +134,7 @@
+             for (uint256 i; i < len2; ++i) {
+                 address ind = groups[gIdTo].individuals[i];
+                 if (individualData[ind].numCatalyst != 0) {
+-                    if (!_updateEntityAllowance(false, ind, amount)) return false;
++                    if (!_updateEntityAllowance(false, ind, amount, to)) return false; // FIX: pass the receiving party
+                 }
+             }
+         }
+@@ -142,7 +142,7 @@
+     }
+ 
+     // ===== _updateEntityAllowance — VERBATIM vulnerable code from the finding =====
+-    function _updateEntityAllowance(bool add, address inv, uint256 amount) internal returns (bool) {
++    function _updateEntityAllowance(bool add, address inv, uint256 amount, address party) internal returns (bool) {
+         uint8 numCatalyst = individualData[inv].numCatalyst;
+ 
+         uint256 len = findEntity[inv].length;
+@@ -152,7 +152,7 @@
+ 
+             EntityData storage aData = entityData[findEntity[inv][i]];
+ 
+-            if (aData.catalyst != inv) continue;
++            if (aData.catalyst != inv || !_isPartOf(party, findEntity[inv][i])) continue; // FIX: skip entities `party` is not part of
+ 
+             --numCatalyst;
+ 
+@@ -165,6 +165,15 @@
+         }
+         return true;
+     }
++
++    // FIX: true if `party` belongs to `entity` (it is listed in party's findEntity).
++    function _isPartOf(address party, address entity) internal view returns (bool) {
++        address[] storage ents = findEntity[party];
++        for (uint256 i; i < ents.length; ++i) {
++            if (ents[i] == entity) return true;
++        }
++        return false;
++    }
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────

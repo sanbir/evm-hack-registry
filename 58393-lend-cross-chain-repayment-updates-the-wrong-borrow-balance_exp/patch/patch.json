@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the same-chain borrow balance only on a same-chain repay",
+  "summary": "repayBorrowInternal() now wraps the borrowBalance update in `if (_isSameChain)`. A cross-chain repay (repayCrossChainLiquidation, `_isSameChain == false`) still pulls and repays the cross-chain debt, but no longer deletes or overwrites the borrower's unrelated same-chain borrow slot.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/964",
+    "note": "Sherlock H-24 recommends not updating the borrow balance in repayBorrowInternal() when _isSameChain == false, because CrossChainRouter._updateRepaymentState() updates the cross-chain record afterwards. The sponsor confirmed and linked a fix commit (tenfinance/Lend-V2@8df0853), but that repository is not public (404), so the patch implements the recommendation."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol",
+      "patched": "patch/src/test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol"
+    }
+  ],
+  "test": "test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same-chain debt not erased",
+    "label": "Reverts with \"same-chain debt not erased\": the borrower's 100 UND same-chain debt survives the cross-chain repay, nothing is booked on the harm probe"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 303,
+    "title": "Fix: a cross-chain repay skips the same-chain slot",
+    "text": "_isSameChain is false on this path, so the borrowBalance update is skipped: the borrower's 100 UND same-chain borrow is neither deleted nor overwritten. The cross-chain debt that was actually repaid is the CrossChainRouter's record to update (_updateRepaymentState), not this slot."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 282,
+      "title": "Same attack: the cross-chain debt is read",
+      "text": "run() sets up 100 UND of same-chain debt and 100 UND of cross-chain debt, then repays cross-chain. As before, repayBorrowInternal reads borrowedAmount from borrowWithInterest because _isSameChain is false."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 74,
+      "title": "The repayment is still pulled in",
+      "text": "token.transferFrom moves the 100 UND cross-chain debt from the liquidator to CoreRouter. The fix does not change how the repayment is collected or repaid on the lToken."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 297,
+      "title": "The lToken is repaid",
+      "text": "repayBorrow(100 UND) on the lToken succeeds, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 303,
+      "title": "Fix: the same-chain slot is left alone",
+      "text": "if (_isSameChain) is false for a cross-chain repay, so removeBorrowBalance is not called and the borrower's same-chain borrowBalance keeps its 100 UND."
+    },
+    {
+      "contract": "exploit",
+      "line": 382,
+      "title": "The erasure the attack relies on is gone",
+      "text": "borrowWithInterestSame still returns 100 UND, so the Exploit's own check that the same-chain debt was erased fails and run() reverts. Nothing is booked on the harm probe."
+    }
+  ]
+}

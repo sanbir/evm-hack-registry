@@ -175,6 +175,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Clear the redeemer's wstETH attribution in the adapter on redeem.** The adapter's view
+`calculateAmountToTransferWithYield` becomes `processRedemption`: same payout math, but
+callable only by `SablierBob` and ending with `delete _userWstETH[vaultId][user]`.
+`SablierBob.redeem` calls it before burning the shares. The storage layout and the vault total
+are unchanged. This is the fix Sablier shipped
+([lockup commit e7b4f7f](https://github.com/sablier-labs/lockup/commit/e7b4f7f22fa838da70d36e7555570fc3032f9705)).
+
+```diff
+-    function calculateAmountToTransferWithYield(
++    function processRedemption(
+         uint256 vaultId,
+         address user,
+         uint128 /* shareBalance */
+-    ) external view returns (uint128 transferAmount, uint128 feeAmountDeductedFromYield) {
++    ) external onlyBob returns (uint128 transferAmount, uint128 feeAmountDeductedFromYield) {
+         uint256 totalWstETH = _vaultTotalWstETH[vaultId];
+         uint256 totalWeth = _wethReceivedAfterUnstaking[vaultId];
+ ...
+         uint256 userWstETH = _userWstETH[vaultId][user];
+ 
+         uint128 userWethShare = uint128((userWstETH * totalWeth) / totalWstETH);
+         // feeOnYield = 0 in this synthetic (isolates the stale-state theft)
+         transferAmount = userWethShare;
+         feeAmountDeductedFromYield = 0;
++        delete _userWstETH[vaultId][user]; // FIX: clear the redeemer's wstETH attribution
+     }
+ ...
+         uint128 feeAmountDeductedFromYield;
+         (transferAmount, feeAmountDeductedFromYield) =
+-            adapter.calculateAmountToTransferWithYield(VAULT_ID, user, shareBalance);
++            adapter.processRedemption(VAULT_ID, user, shareBalance);
+```
+
+**Why it stops the exploit.** The theft needs A's 100 wstETH of attribution to survive A's
+first redeem, so that B's 100 transferred onto it make 200 and the second redeem pays
+200 / 300 of 330 = 220 WETH. With the fix A is paid its fair 110 WETH and its attribution
+drops to 0. The PoC asserts the stale value right after that redeem, so the run reverts with
+`BUG: _userWstETH not cleared` and rolls back: the victim keeps its 100 WETH and A gains
+nothing. Played to the end without that assertion, the same sequence pays A only B's share
+(110), A+B get their fair 220 WETH, and the victim redeems its 110.
+
+**Provenance.** Cyfrin's sample `clearUserWstETH` also subtracts the user's wstETH from
+`_vaultTotalWstETH`. Sablier deliberately did not: the vault total is the denominator of every
+later redeem against the fixed `_wethReceivedAfterUnstaking`, so decrementing it would overpay
+whoever redeems next (here the second redeemer would get 100 / 200 of 330 = 165 WETH). The patch
+follows the shipped fix. The real commit also moves the share burn after the adapter call; this
+PoC's `redeem` already calls the adapter first.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol](patch/src/test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl.sol);
+[test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl_patch.sol](test/65582-adapter-vault-userwsteth-not-cleared-after-redemption-enabl_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_staleUserWstETH_fundTheft` (control, original code) | PASS: attacker A holds all 330 WETH, Bob is empty, the victim's redeem reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `BUG: _userWstETH not cleared`; A, B and the victim each keep their 100 WETH |
+| `test_patched_dualAddressAttackGetsOnlyFairShare` (attack steps without the PoC's assertion) | PASS: A's attribution is 0 after redeeming, A+B get 220 WETH, the victim gets 110 |
+| `test_patched_redeemPaysProportionalShares` (honest flow) | PASS: three redeems pay 110 WETH each; only Bob can call `processRedemption` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops on the `delete` that clears A's
+attribution during its first redeem.
+
+---
+
 ## Taxonomy (AuditVault)
 
 - `severity/high`

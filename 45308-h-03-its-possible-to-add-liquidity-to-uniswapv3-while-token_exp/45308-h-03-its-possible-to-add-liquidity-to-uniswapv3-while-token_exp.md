@@ -82,6 +82,54 @@ Migration cannot start while the attacker's position is open, which is the repor
 
 Reject `buy` when the recipient is the pool and the token is not migrated, matching the existing `transfer` guard. The control's `buy` reverts with `no pool buy` and `migrate` then succeeds.
 
+## Fix
+
+**Refuse buys for the Uniswap V3 pool until the token has migrated.** `buy()` gets one guard
+that copies the pre-migration check `transfer()` already has: if `to` is the pool and `migrated`
+is false, it reverts with `no pool buy`. After migration, buys for the pool work as before.
+Nothing else changes: same storage layout, same interface.
+
+```diff
+     function buy(address to, uint256 amount) external {
+-        balanceOf[to] += amount; // @> VULN: credits the unmigrated pool; transfer() would have reverted
++        if (!migrated && to == pool) revert("no pool buy"); // FIX: same pre-migration guard as transfer()
++        balanceOf[to] += amount; // the pool can no longer be credited before migration
+         totalSupply += amount;
+     }
+```
+
+**Why it stops the exploit.** The attack pays the pool's token side from inside
+`uniswapV3MintCallback` with `buy(pool, 1e15)`, because `transfer(pool, …)` is blocked. With the
+fix that call reverts with `no pool buy`, so the pool's `M0` balance check is never reached and
+`mint()` unwinds with the rest of `run()`. No pre-migration LP exists, no victim swap happens,
+the sink holds 0 WETH, and `migrate()` on the empty pool succeeds.
+
+**Provenance.** Pashov Audit Group's recommendation for H-03 is not to allow buying tokens for
+the pool's address. The report names a fixes-review commit (`7759b78`) of g8keep's private
+`audit-v2` repository but gives no status for this finding, and no verified `g8keepBondingCurve`
+source could be retrieved, so the code g8keep shipped was not checked. The patch implements the
+recommendation with the same `!migrated && to == pool` condition as `transfer()`, so the block
+lifts once the token has migrated.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol](patch/src/test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token.sol);
+[test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol](test/45308-h-03-its-possible-to-add-liquidity-to-uniswapv3-while-token_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pre_migration_liquidity_steals_weth_and_bricks_migrate` (control, original code) | PASS: `migrate()` reverts, the sink holds the victim's 1 WETH, the attacker's 100 WETH comes back |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `no pool buy`; pool `totalLiq` 0 and no G8 or WETH in it, sink 0 WETH, then `migrate()` succeeds |
+| `test_patched_buyStillWorks` (functionality) | PASS: `buy()` credits a user 5e17, transfers between users work, `buy(pool)` reverts before migration and credits the pool 1e15 after it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the guard in `buy()` that now
+reverts inside the mint callback.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the swap input to be the deposited token and amount",
+  "summary": "`withdrawToNativeChain` now requires `fromToken == zrc20` and `fromTokenAmount == amount` before `_doMixSwap`, as DODO did in PR 33. The swap can then only spend the tokens the caller just deposited, never the gateway's own inventory of another ZRC20.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Skyewwww/omni-chain-contracts/pull/33/commits/727f3c0811b357e8691872ffd6ad091055f45a43",
+    "note": "Sherlock issue #681 recommends checking fromToken == zrc20 and fromTokenAmount <= amount; DODO's fix (commit 727f3c0, PR 33) requires zrc20 == params.fromToken, decoded.targetZRC20 == params.toToken and amount == params.fromTokenAmount. The patch adopts the two input checks with the shipped revert messages. The reduction withdraws toToken directly (no separate targetZRC20), so the toToken check has nothing to compare; the protocol's change of the approval to params.fromTokenAmount is equivalent once amount == fromTokenAmount is enforced, so the approve line is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58581-h-4-gatewaytransfernativewithdrawtonativechain-allows-swappi.sol",
+      "patched": "patch/src/test/58581-h-4-gatewaytransfernativewithdrawtonativechain-allows-swappi.sol"
+    }
+  ],
+  "test": "test/58581-h-4-gatewaytransfernativewithdrawtonativechain-allows-swappi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH",
+    "label": "Reverts with INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH: the gateway keeps its 1 ETH, the attacker receives 0 DAI"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 100,
+    "title": "Fix: the swap must use the deposited token",
+    "text": "withdrawToNativeChain now requires fromToken == zrc20 before any approval or swap. The attacker deposited DAI but named the gateway's ETH as fromToken, so the call reverts with INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH. The revert also undoes the 1 DAI deposit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Same attack: approve the 1 DAI deposit",
+      "text": "run() starts exactly as before. The attacker approves 1 DAI.ETH, the only capital it spends."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "withdrawToNativeChain with fromToken = ETH",
+      "text": "The call deposits DAI while the swap parameters name the gateway's ETH.ETH as fromToken, as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 98,
+      "title": "The 1 DAI deposit is pulled in (unchanged)",
+      "text": "The gateway takes the attacker's 1 DAI.ETH, exactly as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 100,
+      "title": "Fix: fromToken must equal the deposit",
+      "text": "require(zrc20 == fromToken) fails: DAI was deposited, ETH was named. The call reverts with INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH before _doMixSwap approves anything, so the gateway keeps its 1 ETH and the attacker receiver gets 0 DAI."
+    }
+  ]
+}

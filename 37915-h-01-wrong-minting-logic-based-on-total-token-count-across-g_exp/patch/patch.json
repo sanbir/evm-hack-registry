@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let mintWithBudget mint by the current generation's count, not the global token count",
+  "summary": "The `_tokenIds < maxTokensPerGen` guard is removed from `mintWithBudget`'s loop. The loop now runs while the budget covers the price and, when the current generation is full, calls `_incrementGeneration()` and re-prices before minting, as TraitForge shipped. A batch mint in generation 2 or later mints what the budget buys instead of nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/TraitForgeNft/TraitForgeNft.sol#L218-L248",
+    "note": "TraitForge confirmed the finding (code-423n4/2024-07-traitforge-findings#231). The audit recommended replacing `_tokenIds` with `generationMintCounts[currentGeneration] <= maxTokensPerGen`; TraitForge's post-audit code (TraitForge/traitforge-contracts, first commit 790fa26 'Initial commit with the latest code', 2024-08-28) instead drops the counter check from the loop condition and increments the generation (then re-prices) whenever the current generation is full, before the first mint and inside the loop. The mintWithBudget body is copied from that commit (indentation of the inner if normalised). Later commits add a minAmountMinted slippage argument, an event and batched fund distribution for other findings; those are not part of this bug and are not applied. The patched NFT re-points its four relative interface imports at the unchanged originals so the copy compiles from patch/src; in the synthetic file only the import lines change, so Exploit.run() is the same attack."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+      "patched": "patch/src/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+      "exploitContractName": "TraitForgeNft"
+    },
+    {
+      "kind": "synthetic",
+      "file": "test/37915-h-01-wrong-minting-logic-based-on-total-token-count-across-g.sol",
+      "patched": "patch/src/test/37915-h-01-wrong-minting-logic-based-on-total-token-count-across-g.sol"
+    }
+  ],
+  "test": "test/37915-h-01-wrong-minting-logic-based-on-total-token-count-across-g_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BUG NOT REPRODUCED: mintWithBudget minted in generation 2",
+    "label": "Reverts with BUG NOT REPRODUCED: the patched mintWithBudget mints 19 tokens for the 20-token budget (0 before), so the PoC's own check that it mints nothing fails"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "file": "patch/src/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+    "line": 218,
+    "title": "Fix: the loop no longer compares the global _tokenIds with the per-generation cap",
+    "text": "The patched loop condition is only `budgetLeft >= mintPrice`. `_tokenIds` is 4 here, above the cap of 3, which made the old guard false; now the loop is entered and mints at the generation-2 price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Same setup: generation 1 full, generation 2 open",
+      "text": "run() starts as before: the filler mints the 3-token generation-1 cap plus one more token, and the real `_incrementGeneration` moves the NFT to generation 2. `_tokenIds` is now 4, above `maxTokensPerGen` (3)."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same call: mintWithBudget with a 20-token budget",
+      "text": "The user calls `mintWithBudget` with 20 times the generation-2 price (0.10059 ETH), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "patch/src/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+      "line": 218,
+      "title": "Fix: the loop checks only the budget",
+      "text": "The old guard `_tokenIds < maxTokensPerGen` (4 < 3) was false here, so nothing was minted. The patched condition is `budgetLeft >= mintPrice`, which holds, so the loop is entered."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "patch/src/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+      "line": 223,
+      "title": "Tokens are minted in generation 2",
+      "text": "`_mintInternal` mints at the generation-2 price. Two tokens fill generation 2 (its count goes from 1 to 3)."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "file": "patch/src/src/traitforge/contracts/TraitForgeNft/TraitForgeNft.sol",
+      "line": 220,
+      "title": "A full generation rolls over inside the batch",
+      "text": "When the current generation reaches the cap, the loop calls `_incrementGeneration()` and re-prices before the next mint, as TraitForge's fixed code does. The batch continues through generations 3 to 8."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "The PoC's bug check fails",
+      "text": "`gen2MintedByBudget` is 19, not 0, so `require(gen2MintedByBudget == 0, \"BUG NOT REPRODUCED: ...\")` reverts. The batch mint works; only 0.0047745 ETH, less than one more token, would have been refunded."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+--- a/test/65201-h-03-lp-providers-will-not-get-liquidation-fee-most-times-pa.sol
++++ b/test/65201-h-03-lp-providers-will-not-get-liquidation-fee-most-times-pa.sol
+@@ -210,11 +210,11 @@
+         address sender = msg.sender;
+         SafeERC20.safeTransferFrom(_assetIERC20(), sender, address(this), assets);
+ 
+-        int256 accPnlDelta = (assets * PRECISION_18 / totalSupply()).toInt256();
+-        accPnlPerToken -= accPnlDelta; // @> liquidation fee sunk into accPnlPerToken (not accRewardsPerToken) with no share-price update; when trader net PnL is negative the clamp in updateShareToAssetsPrice() neutralizes it, so the LP share price never rises
++        // FIX: the liquidation fee is an LP reward, not a trader loss: credit it the way distributeReward() does
++        accRewardsPerToken += assets * PRECISION_18 / totalSupply(); // FIX: reward accumulator, not accPnlPerToken
++
++        updateShareToAssetsPrice(); // FIX: share price rises now, whatever the sign of trader PnL
+ 
+-        dailyAccPnlDeltaPerToken -= accPnlDelta;
+-        totalClosedPnl -= assets.toInt256();
+ 
+         // [dropped: tryResetDailyAccPnlDelta(); tryNewSettlement();]
+         emit AssetsReceived(sender, user, assets);

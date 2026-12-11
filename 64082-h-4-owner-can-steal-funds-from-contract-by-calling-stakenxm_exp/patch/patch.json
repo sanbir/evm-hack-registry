@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Stake only into the pool fixed at initialization, not a caller-supplied address",
+  "summary": "`stakeNxm` loses its `_poolAddress` parameter and stakes into the pool StNXM already holds, as EaseDeFi did in commit 448a741. A fake pool can no longer be recorded, so `getRewards()` cannot book its invented rewards; the attacker's `stakeNxm(100, fakePool)` call hits no function and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/448a741b44d3588c490b62134ca9e330e270a8ed",
+    "note": "The Sherlock finding (issue 251) recommends validating poolAddress in stakeNxm. EaseDeFi instead removed the parameter: stakeNxm(_amount, _trancheId, _requestTokenId) now stakes into tokenIdToPool[_requestTokenId], and the pool addresses are fixed in initializeExternals (hardcoded Nexus Mutual pools such as 0x5A44…50b3). The PoC's single-pool model has no token IDs, so its `pool` slot plays tokenIdToPool: the patched StNXM sets it once at construction to that same hardcoded pool (STAKING_POOL, a constant) and stakeNxm(amount) uses it. Storage layout is unchanged. Because the patched StNXM no longer has stakeNxm(uint256,address), the patched Exploit reaches the old selector through a one-function interface (IStNXMV1), so it still sends the same calldata. An onlyOwner check would not help in this model: the Exploit deploys StNXM itself."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm.sol",
+      "patched": "patch/src/test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm.sol"
+    }
+  ],
+  "test": "test/64082-h-4-owner-can-steal-funds-from-contract-by-calling-stakenxm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on stakeNxm(100, fakePool): the fake pool is never recorded and no fake reward is booked"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 10,
+    "title": "Fix: stakeNxm no longer takes a pool address",
+    "text": "The exploit sends the same `stakeNxm(100, fakePool)` call as before, but the patched StNXM only has `stakeNxm(uint256)`, which stakes into the pool fixed at initialization. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it. The fake pool is never recorded and `getRewards()` is never reached.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "Same attack: StNXM and a fake pool are deployed",
+      "text": "run() deploys StNXM and the attacker's FakePool exactly as in the vulnerable run. The patched StNXM sets its pool once, at construction, to the protocol's staking pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "The attacker tries to stake into the fake pool",
+      "text": "It calls `stakeNxm(100, fakePool)`, the same selector and arguments as before. In the vulnerable run this recorded the fake pool, whose `withdraw` then returned 1000 of invented rewards."
+    },
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "Fix: the call reverts",
+      "text": "StNXM has no function for that selector any more, so the call reverts with empty data. No pool address was taken from the caller: the fake pool is never recorded, `wrapped` stays at 1000 and no fake reward is booked.",
+      "occurrence": 3
+    }
+  ]
+}

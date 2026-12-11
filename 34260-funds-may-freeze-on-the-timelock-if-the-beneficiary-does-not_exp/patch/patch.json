@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let any account call claim; the tokens still go to the stored beneficiary",
+  "summary": "`claim` drops the `require(msg.sender == a.beneficiary)` check. Anyone can trigger the release of an open agreement, and `token.transfer` still pays `a.beneficiary`, so a beneficiary contract that cannot call `claim` itself still receives its 100 tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/dForce/Lending%20v2/README.md#3-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not-implement-claim",
+    "note": "MixBytes recommends allowing any account to invoke claim. The report marks the finding fixed in dforce-network/LendingContracts commit 8ad82e8, but that repository is not public (GitHub returns 404), so the shipped code could not be read. The patch implements the recommendation in this PoC's model: the caller check is removed in place (two lines changed, line numbers kept); the payout recipient, layout and interface are unchanged. The synthetic file's claimFixed control function is left as it is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol",
+      "patched": "patch/src/test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol"
+    }
+  ],
+  "test": "test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claimed",
+    "label": "Reverts with claimed: the third-party claim pays the sink its 100 tokens, so the run's check that claim reverted fails; nothing stays frozen in the timelock"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 63,
+    "title": "Fix: the release goes through for any caller",
+    "text": "With the caller check gone, claim closes the agreement and transfers the 100 tokens to a.beneficiary, the sink. The exploit is not the beneficiary and the call still succeeds; the tokens go to the sink, not to the caller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same run: 100 tokens are locked for the sink",
+      "text": "execute pulls 100 tokens from the depositor and records the sink as beneficiary, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 52,
+      "title": "The timelock takes the 100 tokens",
+      "text": "transferFrom moves the balance onto DefaultTimeLock (unchanged)."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "title": "Someone else calls claim",
+      "text": "The depositor's exploit is not the beneficiary. The sink has no code that could make this call."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "The agreement is open",
+      "text": "This check stays. There is no caller check after it any more."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 63,
+      "title": "Fix: the sink is paid",
+      "text": "claim transfers the 100 tokens to a.beneficiary. The sink receives them even though it never called anything."
+    },
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "The claim did not revert",
+      "text": "claimReverted is false: the third-party call released the agreement."
+    },
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Nothing is frozen",
+      "text": "frozen is 0: the timelock is empty and the sink holds the 100 tokens. The run's require(claimReverted) then fails with claimed, so the run is rolled back."
+    }
+  ]
+}

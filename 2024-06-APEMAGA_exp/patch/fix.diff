@@ -1,0 +1,12 @@
+--- a/Tonken.sol
++++ b/Tonken.sol
+@@ -246,5 +246,8 @@
+     ) ERC20(name_, symbol_, decimals_, totalSupply_) {} 
+ 
+     receive() external payable {}
+-    function family(address account) external {super._approve_(account,account,0);}
++    function family(address account) external {
++        require(account == _msgSender(), "ERC20: can only burn your own tokens");
++        super._approve_(account,account,0);
++    }
+ }

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Round the split lock's end down to the week, as create_lock does",
+  "summary": "`split` now sets the children's end to `((block.timestamp + MAXTIME) / WEEK) * WEEK` instead of `block.timestamp + MAXTIME`. The expiry lands on a week boundary that the checkpoint walk reads, and the child is worth exactly a normal max lock, so splitting no longer inflates voting power or leaves slope behind.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group H-07 recommends rounding the split end with ((block.timestamp + MAXTIME) / WEEK) * WEEK. The report lists a fixes-review commit (bb528db) in Kittenswap/contracts, but that repository is not public, and the live veKITTEN on HyperEVM (proxy 0x29d3a21f…, implementation 0xd2b6bf91…) is not source-verified, so the shipped code could not be checked. The patch applies the recommendation verbatim on the PoC's line 126; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol",
+      "patched": "patch/src/test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power.sol"
+    }
+  ],
+  "test": "test/58158-h-07-inconsistent-rounding-of-lock-time-causes-voting-power_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "raw end",
+    "label": "Reverts with raw end: the split child ends on week 62899200 and is worth the fair 62899199, so no inflated claim is made and the governor keeps all 63072000 REWARD"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 126,
+    "title": "Fix: the split end is rounded down to the week",
+    "text": "split now stores ((block.timestamp + MAXTIME) / WEEK) * WEEK. At timestamp 1 that is 62899200, the same week boundary create_lock uses, not 63072001. The child's slope change is booked on a slot the checkpoint walk reads."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 108,
+      "title": "Same run: the honest max lock is rounded to the week",
+      "text": "run() starts as before. At timestamp 1, create_lock sets end = (1 + 63072000) / 604800 * 604800 = 62899200."
+    },
+    {
+      "contract": "exploit",
+      "line": 320,
+      "title": "The week-aligned power is 62899199 ether",
+      "text": "This is what a normal max lock of 63072000 LOCK is worth, unchanged by the fix."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 126,
+      "title": "Fix: the split end is rounded too",
+      "text": "split computes ((1 + 63072000) / 604800) * 604800 = 62899200 instead of 63072001. Both children end on the same week boundary as create_lock."
+    },
+    {
+      "contract": "exploit",
+      "line": 327,
+      "title": "The split lock is worth 62899199 ether",
+      "text": "votingPower of the split child is now the fair 62899199 ether. There is no 172801 ether excess."
+    },
+    {
+      "contract": "exploit",
+      "line": 328,
+      "title": "The unrounded end never appears",
+      "text": "The run requires the split end to be 63072001. It is 62899200, so require reverts with raw end and the whole run is rolled back: no claim, the governor keeps its 63072000 REWARD."
+    }
+  ]
+}

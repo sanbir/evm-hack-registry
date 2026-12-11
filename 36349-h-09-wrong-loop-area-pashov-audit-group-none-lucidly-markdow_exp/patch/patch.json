@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "End the token loop before delta so convergence is checked once per Newton step",
+  "summary": "In `_calculateSupply` the per-token loop now closes right after the `_r` update, so `_delta` and the relative-error check run once per Newton iteration, after every token, as in yETH `_calc_supply`. The second token can no longer see `s == sp` and return the half-finished supply of 1100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Lucidly-security-review.md",
+    "note": "Pashov Audit Group (Lucidly review, 'Wrong loop area') recommends closing the token loop after the `_r` line so `uint256 _delta = 0` and the check sit outside it, matching yETH Pool.vy `_calc_supply`. The report lists a fixes commit (lucidlyfi/lucidly-core-v1 f36389e4), but that repository is not public, so the shipped code could not be checked. The patch moves the brace and de-indents the delta block; it does not also fix the separate `rawMul(_s, _sp)` finding (C-01), which this PoC keeps as quoted."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol",
+      "patched": "patch/src/test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow.sol"
+    }
+  ],
+  "test": "test/36349-h-09-wrong-loop-area-pashov-audit-group-none-lucidly-markdow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11) in the next Newton step: no LP minted, the pool keeps its 1000 token0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 115,
+    "title": "Fix: one convergence check per Newton step, after every token",
+    "text": "The token loop has already closed, so r was updated for both tokens and delta is computed once for this step: 1100 minus 900 = 200. The relative error is far above MAX_POW_REL_ERR, so the function does not return 1100. In the vulnerable code the second token saw s already set to sp, delta 0, and returned here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Same attack: seed the pool",
+      "text": "run() starts exactly as before. Invariant supply is 900, the reserve is 1000 and the attacker deposits nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Sync supply and withdraw",
+      "text": "The caller asks the pool to recompute supply and pay out any newly minted LP, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "title": "The first supply candidate is 1100",
+      "text": "sp is (l - s * r) / d = (2000 - 900 * 1) / 1 = 1100. Unchanged by the fix."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "Delta is computed after the token loop",
+      "text": "Both tokens have updated r and the token loop has closed. Delta is now computed once for this Newton step, against s = 900: 1100 minus 900 = 200."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 115,
+      "title": "Fix: no early return with supply 1100",
+      "text": "200 * 1e18 / 900 is far above MAX_POW_REL_ERR, so the function does not return 1100. s becomes 1100 and the outer loop runs another Newton step instead."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 106,
+      "occurrence": 4,
+      "title": "The next step underflows",
+      "text": "In the second Newton step s and r are both 1100 (the quoted r update sets r to sp), so l - s * r is 2000 - 1100 * 1100 in these units. It underflows and reverts with Panic(0x11). The revert unwinds syncAndWithdraw and run(): no LP is minted and no token0 leaves the pool."
+    }
+  ]
+}

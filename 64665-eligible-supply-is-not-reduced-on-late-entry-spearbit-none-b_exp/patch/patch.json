@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Track late inflows as non-earning instead of disqualifying the account",
+  "summary": "On a late inflow `_handleInflow` now adds the tokens to a per-account `lateInflow` (never to `currentEligibleSupply`) and keeps the account eligible; accrual credits only `balance - lateInflow`. Every balance counted in the global denominator now earns units, so `globalEligibleUnits` equals the sum of accrued units and the whole reward is paid out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/buck-labs/buck-v2/blob/master/src/rewards/RewardsEngine.sol",
+    "note": "Spearbit recommended subtracting the account's eligible balance from currentEligibleSupply before marking it ineligible. Buck Labs instead removed the late-entry disqualification (commit 559b098, verified by Spearbit): late inflows go to AccountState.lateInflow, are not added to currentEligibleSupply, and accrual uses the earning balance (balance - lateInflow). The public buck-v2 repo history is squashed, so 559b098 is not on GitHub; the shipped code is in RewardsEngine._handleInflow and accruedUnitsThisEpoch. The patch applies that logic to this PoC's single-epoch model: it omits lateInflowEpoch and the per-epoch lazy reset (the model has no epoch rollover) and the outflow path (the model has none)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64665-eligible-supply-is-not-reduced-on-late-entry-spearbit-none-b.sol",
+      "patched": "patch/src/test/64665-eligible-supply-is-not-reduced-on-late-entry-spearbit-none-b.sol"
+    }
+  ],
+  "test": "test/64665-eligible-supply-is-not-reduced-on-late-entry-spearbit-none-b_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no stranded remainder",
+    "label": "Reverts with no stranded remainder: the denominator is 220,000 units, all 1,320,000 reward tokens are paid out, 0 LOCKED-REWARD marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 136,
+    "title": "Fix: the late tokens are tracked, the account is not disqualified",
+    "text": "A's late inflow of 100 is added to `lateInflow`, not to `currentEligibleSupply`, and A stays eligible. The 100 tokens A held before the checkpoint stay in the supply and keep earning, so the global denominator and the per-account units count the same balances."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 107,
+      "title": "Same run: the integrator is settled at t=100",
+      "text": "The run is the same as before. A and C each entered with 100 tokens at t=0; at t=100 (checkpointStart) `checkpoint()` adds 200 x 100 s to `globalEligibleUnits`. Next, A receives 100 more tokens: a late inflow."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 136,
+      "title": "Fix: late tokens go to lateInflow",
+      "text": "A's late 100 is recorded as non-earning and kept out of `currentEligibleSupply`, which stays at 200 (A's and C's pre-checkpoint balances). A is not disqualified, so its first 100 tokens keep earning."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 161,
+      "title": "distribute() at t=1100",
+      "text": "distribute() first settles the integrator: 200 x 1000 s more, so `globalEligibleUnits` ends at 220,000 units (1e18 token-seconds), the same total as before. What changes is that every one of those units is now earned by some account."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 174,
+      "title": "A accrues on its earning balance",
+      "text": "A's final settle credits `_earningBalance(s)` = 200 - 100 late = 100 tokens x 1000 s. A ends with 110,000 units and C with 110,000: together exactly the 220,000-unit denominator."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 183,
+      "title": "The whole reward is paid",
+      "text": "Each account gets 110,000 x 1,320,000 / 220,000 = 660,000 reward tokens. The engine pays out all 1,320,000 and keeps nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 422,
+      "title": "Nothing is stranded",
+      "text": "The run requires a stranded remainder in the engine. There is none (0 left), so `require` reverts with no stranded remainder and the whole run is rolled back: no LOCKED-REWARD is marked to the sink."
+    }
+  ]
+}

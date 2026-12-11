@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let only the account itself or an operator call deposit() and withdraw()",
+  "summary": "`deposit()` and `withdraw()` now start with `require(account == msg.sender || operators[msg.sender], \"LiquidXv2Zap: FORBIDDEN\")`. A third party can no longer name someone else as `account`, so the Zap stops spending other users' token approvals; the user's own calls and operator calls work as before.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xdc7667072c70c2ba4c5e806a2af26002ac6426e1#code",
+    "note": "LiquidX redeployed LiquidXv2Zap on 10 Jan 2024 (block 18,975,752) from the same deployer as the vulnerable Zap (0xef5d66…24b2). Its verified source differs from the vulnerable one by exactly two code lines, the require at the top of deposit() and of withdraw(), plus one comment line. The patch adopts both lines verbatim (the comment is left out). The withdraw() line closes the same bug on the LP side: its basketId == 0 branch pulled LP from an arbitrary `account` with safeTransferFrom. Compiled with the vulnerable contract's settings (0.8.19, optimizer 200 runs)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x364f17a23ae4350319b7491224d10df5796190bc",
+      "chainId": 1,
+      "contractName": "LiquidXv2Zap",
+      "files": [
+        "/contracts/LiquidXv2Zap.sol"
+      ]
+    }
+  ],
+  "test": "test/LQDX_alert_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LiquidXv2Zap: FORBIDDEN",
+    "label": "deposit(victim, …) reverts with \"LiquidXv2Zap: FORBIDDEN\": no transferFrom runs, the victim keeps 10 WETH and its 10 WETH allowance"
+  },
+  "fix": {
+    "contract": "0x364f17a23ae4350319b7491224d10df5796190bc",
+    "file": "/contracts/LiquidXv2Zap.sol",
+    "line": 398,
+    "title": "Fix: deposit() only acts for the caller or an operator",
+    "text": "The new first statement of deposit() requires account == msg.sender or operators[msg.sender]. The caller is the attacker 0x…0bad, account is the victim 0x…0001, and the attacker is not an operator, so the call reverts with \"LiquidXv2Zap: FORBIDDEN\" before getPair, before safeTransferFrom(account, …) and before any swap."
+  },
+  "story": [
+    {
+      "contract": "0x364f17a23ae4350319b7491224d10df5796190bc",
+      "file": "/contracts/LiquidXv2Zap.sol",
+      "line": 397,
+      "title": "Same attack: deposit() with account = victim",
+      "text": "The attacker sends the same call as in the vulnerable run: deposit(victim, WETH, WETH, empty path, WETH, LQDX, [10 WETH, 0, 0], 0). The victim has approved the Zap for 10 WETH."
+    },
+    {
+      "contract": "0x364f17a23ae4350319b7491224d10df5796190bc",
+      "file": "/contracts/LiquidXv2Zap.sol",
+      "line": 398,
+      "title": "Fix: the caller must be the account or an operator",
+      "text": "require(account == msg.sender || operators[msg.sender]) compares the victim with the attacker and finds no operator flag for the attacker, so deposit() reverts with \"LiquidXv2Zap: FORBIDDEN\". safeTransferFrom(account, …) (now line 410) never runs: the victim keeps its 10 WETH and its 10 WETH allowance, no forced swap happens and the WETH/LQDX reserves stay unchanged."
+    }
+  ]
+}

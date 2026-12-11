@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Key redeem requests by owner and require the operator to be the caller with the owner's allowance",
+  "summary": "`cancelRedeemRequest` now reads `req.byOwner[owner]` (the owner's own request) instead of the caller's, and both it and `requestRedeem` require `msg.sender` to be the operator and, when acting for another owner, an allowance covering the shares. A caller can no longer size a burn with their own request and apply it to someone else's shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/abstract/As4626.sol#L580-L681",
+    "note": "Astrolab's fix-review commit f34c311 (listed in Pashov's report) renames req.byOperator to req.byOwner, keys requestRedeem/cancelRedeemRequest by _owner and adds `if (_operator != msg.sender || (_owner != msg.sender && allowance(_owner, _operator) < shares)) revert Unauthorized();` to both, which is also the audit's recommendation. The patch applies those three changes to the PoC's vault double; since the double had no ERC20 allowance, a minimal `allowance` mapping (appended last) and `approve` are added for the check to read. Not adopted: the commit's post-burn allowance decrement and its request VWAP/timestamp bookkeeping, which do not affect this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol",
+      "patched": "patch/src/test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa.sol"
+    }
+  ],
+  "test": "test/58097-c-02-wrong-usage-of-mapping-target-in-cancelredeemrequest-pa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AmountTooLow(0)",
+    "label": "Reverts with AmountTooLow(0): the victim has no redeem request to cancel, so none of their 1000 shares is burned"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 170,
+    "title": "Fix: the request is read under the owner, not the caller",
+    "text": "cancelRedeemRequest(attacker, victim) now loads req.byOwner[victim]. The victim never opened a request, so shares is 0; the attacker's own 1000-share request at price 1.5 is no longer used to size a burn on the victim's balance."
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 151,
+      "title": "Same attack: the attacker opens their own request",
+      "text": "run() starts as before: the attacker mints 1000 shares and calls requestRedeem(1000, attacker, attacker) at share price 1.5. The caller is both operator and owner, so the new check passes, and the request {1000 shares, 1.5} is stored under req.byOwner[attacker]."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 170,
+      "occurrence": 2,
+      "title": "Fix: the cancel reads the victim's request, and it is empty",
+      "text": "After the price rises to 2.0 the attacker calls cancelRedeemRequest(operator = attacker, owner = victim), exactly as in the vulnerable run. The request now comes from req.byOwner[victim]. The victim never opened one, so shares = 0 instead of the attacker's 1000."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 195,
+      "title": "Nothing to cancel: the call reverts",
+      "text": "The caller is the operator, and with shares = 0 the allowance comparison has nothing to cover, so the shares == 0 check reverts with AmountTooLow(0) before any burn. run() is rolled back: the victim keeps all 1000 shares and no LOSS is recorded. Had the victim an open request, the operator check would revert with Unauthorized instead: the attacker has no allowance over the victim's shares."
+    }
+  ]
+}

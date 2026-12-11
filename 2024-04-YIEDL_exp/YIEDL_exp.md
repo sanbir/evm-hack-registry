@@ -358,6 +358,102 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap what a redemption's swaps may take from the vault at the redeemer's share.** `redeem()`
+snapshots the vault's balance of every portfolio asset before it runs the caller's 1inch calldata.
+After the swap loop it requires each balance to have dropped by at most
+`balance * sharesToRedeem / totalSupply`, and reverts with `r1` otherwise. Nothing else changes:
+no storage, interface or immutable changes. The two helpers are private view functions.
+
+```diff
+         uint256 rcvTokenAccumulator =
+         (receivingAsset == NATIVE_TOKEN ? address(this).balance : ERC20(receivingAsset).balanceOf(address(this)))
+          * sharesToRedeem / dp.totalSupply;
+-
++        uint256[] memory sizesBefore = _getSizes(dp.assets); // FIX: snapshot every portfolio balance
+         for (uint256 i = 0; i < dp.assets.length; i++) {
+             ...
+         }
++        _requireProRataOutflow(dp.assets, sizesBefore, sharesToRedeem, dp.totalSupply); // FIX: no more than the redeemed share may leave
+         _burn(msg.sender, sharesToRedeem);
+-
+         uint256 feePortion = rcvTokenAccumulator * feePercentages[FeeType.REDEEM] / UNIT;
+```
+
+```diff
++    // FIX: balances of `assets` held by the vault, in the same order.
++    function _getSizes(address[] memory assets) private view returns (uint256[] memory sizes) {
++        sizes = new uint256[](assets.length);
++        for (uint256 i = 0; i < assets.length; i++) {
++            sizes[i] = assets[i] == NATIVE_TOKEN ? address(this).balance : ERC20(assets[i]).balanceOf(address(this));
++        }
++    }
++
++    // FIX: the caller-supplied swaps of a redemption may spend at most the redeemer's
++    // pro-rata slice (shares / supply) of each portfolio asset.
++    function _requireProRataOutflow(address[] memory assets, uint256[] memory sizesBefore, uint256 shares, uint256 supply)
++    private view {
++        uint256[] memory sizesAfter = _getSizes(assets);
++        for (uint256 i = 0; i < assets.length; i++) {
++            require(sizesAfter[i] >= sizesBefore[i] - sizesBefore[i] * shares / supply, "r1");
++        }
++    }
+```
+
+**Why it stops the exploit.** The router calls in `redeem()` were not tied to the shares being
+redeemed: any caller could have the vault's approved tokens swapped out to any recipient, and the
+only bounds were the 2% NAV/AUM slippage bands. The patch measures what actually left the vault.
+With `sharesToRedeem = 0` the allowed drop of every asset is 0. The check runs over all portfolio
+assets after the whole loop, not per slot, because the calldata in a slot need not match that
+slot's asset: in this attack the USDC swap sits in slot 0 (BNB) and goes through
+`functionCallWithValue` with 0 BNB. In the first `redeem(0, BUSD, 0, dataList, false)` the swaps
+run as before, then BNB passes the check and BTCB, 0.0161 BTCB below its snapshot, fails it. The
+call reverts with `r1`, which undoes all three swaps. The other 19 calls revert the same way: the
+attacker gets 0 BNB instead of 127.48 BNB, and the vault keeps its 118,954.9 USDC, 0.82 BTCB and
+13.107 ETH. A holder who redeems real shares can still swap up to their pro-rata slice of each asset.
+
+**Provenance.** No YIEDL post-mortem, fix commit or patched `SpotVault` redeploy could be found:
+the [Phalcon alert](https://twitter.com/Phalcon_xyz/status/1782966566042181957) and the DeFiHackLabs
+entry only class the bug as input validation. The fix is derived. The native-asset branch of
+`redeem()` already limits its swap to `address(this).balance * sharesToRedeem / totalSupply`;
+the patch applies the same pro-rata limit to every portfolio asset, measured on the balances, since
+the ERC20 swap amounts are inside opaque router calldata. This covers Remediation items 1 (zero
+shares) and 4 (pro-rata input) above without decoding 1inch calldata. Two notes: the on-chain
+`feePercentages[REDEEM]` is 0.5% at the fork block, not 0 as the Background table says (irrelevant to
+the zero-share attack). And the original runtime is 24,570 bytes, 6 bytes under the EIP-170 limit;
+the patched one compiled with the same settings (0.8.23, 10 runs) is 25,153 bytes, so a real
+redeploy would also need to shed some code (for example by moving rarely used logic into a
+library). `vm.etch`
+and the Playground do not enforce the limit.
+
+**Verified with Foundry.** The patched source ([patch/src/SpotVault.sol](patch/src/SpotVault.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live `SpotVault` at the fork block
+([patch/runtime/](patch/runtime/0x4edda16ab4f4cc46b160abc42763ba63885862a4.hex)).
+[test/YIEDL_patch.sol](test/YIEDL_patch.sol) runs the same 20 calls against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-YIEDL_exp --match-path test/YIEDL_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_zeroShareRedeemDrainsVault` (control, original code) | PASS: attacker gains 127.484737744912132407 BNB; vault loses 46,630.32 USDC, 0.3214 BTCB, 5.1379 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: all 20 calls revert with `r1`; attacker gains 0 BNB; vault USDC/BTCB/ETH unchanged |
+| `test_patched_honestRedeemWithinShareWorks` (redemption still works) | PASS: a 0.1% holder redeems 329.39 shares, swaps exactly its 118.84 USDC share, receives 27.44 BUSD (pro-rata minus the 0.5% fee) |
+| `test_patched_swapAboveShareReverts` (the bound is exact) | PASS: the same redemption swapping 1 wei more USDC than the share reverts with `r1` |
+
+The two honest-flow tests mint test shares with `deal` and set `feeAsset` = BUSD and a fee
+recipient, because the offline fork snapshot holds only the storage the attack touched (the fee
+settings and the fee router are not in it).
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same 20 calls against the fixed `redeem()`. "Go to the fix" stops on the pro-rata check that
+reverts when it finds the vault's BTCB short.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo mixes hundreds of

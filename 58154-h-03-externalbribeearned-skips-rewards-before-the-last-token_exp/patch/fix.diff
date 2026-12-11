@@ -1,0 +1,11 @@
+--- a/test/58154-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol
++++ b/test/58154-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol
+@@ -189,7 +189,7 @@
+         _prev._prevSupply = 1;
+ 
+         if (_endIndex > 0) {
+-            for (uint i = _startIndex; i <= _endIndex - 1; i++) { // @> VULN: bound is `_endIndex - 1`; the reward computed for checkpoint `_endIndex - 1` is never added, so one full epoch is skipped (should be `i <= _endIndex`)
++            for (uint i = _startIndex; i <= _endIndex; i++) { // FIX: run through `_endIndex`, so the deferred reward of checkpoint `_endIndex - 1` is added in the last iteration
+                 _prev._prevTs = checkpoints[tokenId][i].timestamp;
+                 _prev._prevBal = checkpoints[tokenId][i].balanceOf;
+                 uint _nextEpochStart = _bribeStart(_prev._prevTs);

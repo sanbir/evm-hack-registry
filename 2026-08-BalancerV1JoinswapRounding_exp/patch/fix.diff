@@ -1,0 +1,60 @@
+--- a/BMath.sol
++++ b/BMath.sol
+@@ -166,18 +166,18 @@
+     {
+         uint normalizedWeight = bdiv(tokenWeightIn, totalWeight);
+         uint newPoolSupply = badd(poolSupply, poolAmountOut);
+-        uint poolRatio = bdiv(newPoolSupply, poolSupply);
++        uint poolRatio = bdivUp(newPoolSupply, poolSupply);
+       
+         //uint newBalTi = poolRatio^(1/weightTi) * balTi;
+         uint boo = bdiv(BONE, normalizedWeight); 
+         uint tokenInRatio = bpow(poolRatio, boo);
+-        uint newTokenBalanceIn = bmul(tokenInRatio, tokenBalanceIn);
+-        uint tokenAmountInAfterFee = bsub(newTokenBalanceIn, tokenBalanceIn);
++        // Round the required deposit UP: a fraction of a token unit is owed by the caller, not given away
++        uint tokenAmountInAfterFee = bmulUp(bsub(tokenInRatio, BONE), tokenBalanceIn);
+         // Do reverse order of fees charged in joinswap_ExternAmountIn, this way 
+         //     ``` pAo == joinswap_ExternAmountIn(Ti, joinswap_PoolAmountOut(pAo, Ti)) ```
+         //uint tAi = tAiAfterFee / (1 - (1-weightTi) * swapFee) ;
+         uint zar = bmul(bsub(BONE, normalizedWeight), swapFee);
+-        tokenAmountIn = bdiv(tokenAmountInAfterFee, bsub(BONE, zar));
++        tokenAmountIn = bdivUp(tokenAmountInAfterFee, bsub(BONE, zar));
+         return tokenAmountIn;
+     }
+ 
+--- a/BNum.sol
++++ b/BNum.sol
+@@ -85,6 +85,32 @@
+         return c2;
+     }
+ 
++    // Like bmul / bdiv, but rounds up instead of to nearest
++    function bmulUp(uint a, uint b)
++        internal pure
++        returns (uint)
++    {
++        uint c0 = a * b;
++        require(a == 0 || c0 / a == b, "ERR_MUL_OVERFLOW");
++        uint c1 = c0 + (BONE - 1);
++        require(c1 >= c0, "ERR_MUL_OVERFLOW");
++        uint c2 = c1 / BONE;
++        return c2;
++    }
++
++    function bdivUp(uint a, uint b)
++        internal pure
++        returns (uint)
++    {
++        require(b != 0, "ERR_DIV_ZERO");
++        uint c0 = a * BONE;
++        require(a == 0 || c0 / a == BONE, "ERR_DIV_INTERNAL"); // bmul overflow
++        uint c1 = c0 + (b - 1);
++        require(c1 >= c0, "ERR_DIV_INTERNAL"); //  badd require
++        uint c2 = c1 / b;
++        return c2;
++    }
++
+     // DSMath.wpow
+     function bpowi(uint a, uint n)
+         internal pure

@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Distribute the borrower's LEND before adding the new borrow to the collateral record",
+  "summary": "`_handleBorrowCrossChainRequest` now calls `lendStorage.distributeBorrowerLend` before it adds `payload.amount` to the borrower's `crossChainCollaterals` entry. `borrowWithInterest` then reads the 1000e18 the borrower actually held over the elapsed LEND period, so the reward is 1000e18 LEND, not 2000e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/773",
+    "note": "Sherlock issue #773 (H-15) recommends distributing LEND first and updating the crossChainCollaterals mapping afterwards. Sherlock's issue thread lists a protocol fix commit (tenfinance/Lend-V2@8df0853), but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The patch implements the recommendation by moving the existing distributeBorrowerLend call, unchanged, from the end of the handler to just before the collateral update/add branch, after the borrow is disbursed (the same distribute-before-record order Lend's same-chain CoreRouter.borrow path uses). It covers both the update and the new-entry branch. No other line, storage variable or interface changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol",
+      "patched": "patch/src/test/58384-lend-incorrect-distribution-of-lend-tokens-to-users.sol"
+    }
+  ],
+  "test": "test/58384-lend-incorrect-distribution-of-lend-tokens-to-users_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no over-distribution",
+    "label": "Reverts with no over-distribution: the borrower accrues 1000e18 LEND, the same as the correct-order reference, so no surplus LEND reaches the sink"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 454,
+    "title": "Fix: LEND is distributed before the new borrow is recorded",
+    "text": "distributeBorrowerLend now runs before payload.amount is added to the borrower's crossChainCollaterals entry. borrowWithInterest reads the 1000e18 principle the borrower held while the LEND index moved from 1e36 to 2e36, so the borrower is credited 1000e18 * 1.0 = 1000e18 LEND, not 2000e18."
+  },
+  "story": [
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 407,
+      "title": "Same run: the cross-chain borrow arrives",
+      "text": "run() sends the same 1000e18 borrow message for the attacker, who already holds a 1000e18 cross-chain position checkpointed at LEND index 1e36. The LEND index is now 2e36."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 443,
+      "title": "Collateral check and disbursement (unchanged)",
+      "text": "The collateral-sufficiency check passes and the 1000e18 borrow is sent to the borrower, as before."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 454,
+      "title": "Fix: LEND is paid on the held balance",
+      "text": "distributeBorrowerLend runs while the collateral entry still holds 1000e18. The borrower is credited 1000e18 * (2e36 - 1e36) / 1e36 = 1000e18 LEND and checkpointed at 2e36."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 467,
+      "title": "The new borrow is recorded afterwards",
+      "text": "updateCrossChainCollateral writes the 2000e18 principle. The new 1000e18 starts earning LEND from index 2e36, the moment it was borrowed."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 485,
+      "title": "Handler ends: 1000e18 LEND, then the run reverts",
+      "text": "The handler finishes with the attacker credited 1000e18 LEND, the same as the reference borrower that run() then processes in the correct order. run() requires the attacker to have accrued more than the reference; 1000e18 is not more than 1000e18, so it reverts with no over-distribution and the whole run is rolled back: the sink holds 0 LEND."
+    }
+  ]
+}

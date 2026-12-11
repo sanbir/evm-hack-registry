@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let swap() call allow-listed routers",
+  "summary": "swap() now requires `target` to be on an owner-managed allow-list (`swapTargets`) instead of accepting any address other than itself and zero. A token contract can no longer be the call target, so the proxy cannot be made to run `transferFrom` on its users' standing approvals.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/CertiKAlert/status/1779863821122691519",
+    "note": "Chainge published no technical post-mortem or fixed MinterProxyV2 source: its response (X, 15 Apr 2024) was operational, a migration to a new contract-based system with the app paused. CertiK, ChainAegis and later analyses name the cause: swap() is permissionless and calls a caller-chosen `target` with caller-chosen calldata. The fix is ours: an allow-list of call targets, the write-up's remediation item 1. The mapping and its onlyOwner setter are appended after the last state variable (new slot 10); no existing slot, constructor or immutable changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x80a0d7a6fd2a22982ce282933b384568e5c852bf",
+      "chainId": 56,
+      "contractName": "MinterProxyV2",
+      "files": ["contracts/MinterProxyV2.sol"]
+    }
+  ],
+  "test": "test/ChaingeFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MP: target is invalid",
+    "label": "Reverts with MP: target is invalid: USDT is not an allow-listed router, so the victim keeps all 20,580.19 USDT"
+  },
+  "fix": {
+    "contract": "0x80a0d7a6fd2a22982ce282933b384568e5c852bf",
+    "file": "contracts/MinterProxyV2.sol",
+    "line": 695,
+    "title": "Fix: the call target must be an allow-listed router",
+    "text": "swap() now checks `swapTargets[target]` before it pulls any token or makes any call. The attacker passes the real USDT contract as `target`; USDT is not on the allow-list, so the require fails with `MP: target is invalid` and the forged `transferFrom(victim, attacker, amount)` is never executed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Same attack: loop the 12 tokens the victim approved",
+      "text": "run() iterates the same 12 tokens. For the first one, USDT, it reads the victim's balance and builds `transferFrom(victim, this, balance)` as the call data, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Call swap() with the real USDT contract as target",
+      "text": "swap(address(this), 1, USDT, address(this), address(this), 1, transferFromData, hex'00') is sent to the patched MinterProxyV2."
+    },
+    {
+      "contract": "0x80a0d7a6fd2a22982ce282933b384568e5c852bf",
+      "file": "contracts/MinterProxyV2.sol",
+      "line": 693,
+      "title": "The order checks pass as before",
+      "text": "_checkVaultOut() accepts tokenAddr = the attack contract, amount = 1 and a one-byte order. Nothing has been pulled or called yet."
+    },
+    {
+      "contract": "0x80a0d7a6fd2a22982ce282933b384568e5c852bf",
+      "file": "contracts/MinterProxyV2.sol",
+      "line": 695,
+      "title": "Fix: USDT is not an allow-listed router",
+      "text": "`swapTargets[USDT]` is false, so swap() reverts with `MP: target is invalid`. The proxy never calls USDT, the victim's 20,580.19 USDT and its approval stay where they were, and the whole run() reverts."
+    }
+  ]
+}

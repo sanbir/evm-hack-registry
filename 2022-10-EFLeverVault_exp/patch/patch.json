@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept a Balancer flash-loan callback only when the vault requested the loan",
+  "summary": "The vault now raises an `is_loan` flag only around its own `flashLoan` calls, and `receiveFlashLoan` requires it. A flash loan someone else opens with `recipient = vault` and `userData = \"0x2\"` reverts with `NOT_LOAN_REQUESTED`, so `_withdraw` can no longer be forced to unwind depositor collateral into the vault's ETH balance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x86c4cccfedebb6ca8412f3d2167eff89c3bad232#code",
+    "note": "Earning.Farm did not patch EFLeverVault in place; it retired it and rebuilt the ETH leverage strategy (ENF). The rebuilt strategy takes its Balancer flash loans through BalancerReceiver (implementation 0x86c4…d232, proxy 0xf349…2E4A), which sets a private `isLoan` flag only around its own `flashLoan` call (`loanProcess` modifier) and adds `require(isLoan, \"NOT_LOAN_REQUESTED\")` to `receiveFlashLoan` next to the `msg.sender == balancer` check. The patch applies that pattern to EFLeverVault: one appended bool and a `_flashLoan` helper that the five existing `flashLoan(address(this), …)` call sites now use. The flag is set only around the Balancer call, not around the whole function, as in BalancerReceiver: a flag held through `withdraw()`'s ETH payout would let the payout callback open the forced loan. The `to_send = address(this).balance` payout in `withdraw()` is left as it was; once no one else can trigger `_withdraw`, the balance only holds what the caller's own pro-rata `_withdraw` just released."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe39fd820b58f83205db1d9225f28105971c3d309",
+      "chainId": 1,
+      "contractName": "EFLeverVault",
+      "files": [
+        "EFLeverVault.sol"
+      ]
+    }
+  ],
+  "test": "test/EFLeverVault_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOT_LOAN_REQUESTED",
+    "label": "Reverts with NOT_LOAN_REQUESTED: the forced flash loan is refused, nothing is withdrawn and the vault keeps its Aave position"
+  },
+  "fix": {
+    "contract": "0xe39fd820b58f83205db1d9225f28105971c3d309",
+    "file": "EFLeverVault.sol",
+    "line": 313,
+    "occurrence": 3,
+    "title": "Fix: the vault refuses a flash loan it did not ask for",
+    "text": "receiveFlashLoan now also requires `is_loan`, which only the vault's own `_flashLoan` helper sets, for the duration of its Balancer call. The attacker opened this loan directly on Balancer, so the flag is false and the callback reverts with NOT_LOAN_REQUESTED before `_withdraw` can repay 1000 WETH of debt and swap ~1488 stETH of collateral into the vault's balance. Balancer passes the revert up, and the whole attack transaction is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 53,
+      "title": "Same attack: deposit 0.1 ETH for a dust share",
+      "text": "run() deposits 0.1 ETH into EFLeverVault exactly as in the vulnerable run. deposit() still works on the patched vault."
+    },
+    {
+      "contract": "0xe39fd820b58f83205db1d9225f28105971c3d309",
+      "file": "EFLeverVault.sol",
+      "line": 596,
+      "title": "The vault's own flash loan runs with the flag raised",
+      "text": "deposit() now takes its Balancer flash loan through `_flashLoan`, which sets `is_loan = true` just before this call to Balancer and clears it as soon as the call returns."
+    },
+    {
+      "contract": "0xe39fd820b58f83205db1d9225f28105971c3d309",
+      "file": "EFLeverVault.sol",
+      "line": 313,
+      "occurrence": 1,
+      "title": "The requested loan's callback is accepted",
+      "text": "Inside the deposit's own loan, `is_loan` is true, so receiveFlashLoan runs `_deposit` as before and the attacker gets its ~0.095 ef."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "The attacker opens a loan for the vault on Balancer",
+      "text": "As before, run() calls Balancer's flashLoan with recipient = EFLeverVault, 1000 WETH and userData = \"0x2\". Balancer sends the WETH and calls the vault's receiveFlashLoan; msg.sender is Balancer, so the old check still passes."
+    },
+    {
+      "contract": "0xe39fd820b58f83205db1d9225f28105971c3d309",
+      "file": "EFLeverVault.sol",
+      "line": 313,
+      "occurrence": 3,
+      "title": "Fix: NOT_LOAN_REQUESTED",
+      "text": "The vault did not start this loan, so `is_loan` is false and the callback reverts before `_withdraw`. No debt is repaid, no stETH is swapped, no ETH is left in the vault for withdraw() to sweep, and the revert unwinds the whole run(), deposit included."
+    }
+  ]
+}

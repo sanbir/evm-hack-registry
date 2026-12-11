@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Cap Solana-bound bridge amounts at type(uint64).max before publishing and burning",
+  "summary": "`_bridgeDSTokensInternal` now requires `_value <= type(uint64).max` when the target is Wormhole chain 1 (Solana), before `publishMessage` and `burn`. A value Solana's `u64::try_from` would reject can no longer be burned on EVM, so the transfer reverts and the user keeps the tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2026-04-30-cyfrin-securitize-solana-bridge-v2.1.pdf",
+    "note": "Cyfrin's recommendation 1 (cap _value to type(uint64).max when the target is Solana), which Securitize acknowledged with: cap value on the EVM bridge when the destination is Solana, before burn. No fix commit is public, so the check is ours, placed before publishMessage as well as burn. Recommendations 2-3 (attribute widths, the 1024-byte payload cap) cover other inputs than this PoC's value overflow and are not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol",
+      "patched": "patch/src/test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ.sol"
+    }
+  ],
+  "test": "test/65889-evm-to-solana-transfers-can-permanently-burn-tokens-by-produ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "value exceeds Solana u64",
+    "label": "Reverts with value exceeds Solana u64: nothing is published or burned, the user keeps all 18446744073709551616 DS"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 93,
+    "title": "Fix: the bridge rejects a value Solana cannot decode",
+    "text": "The target is chain 1 (Solana) and _value is type(uint64).max + 1, one above what u64::try_from accepts. The require fails before the payload is encoded, before publishMessage and before burn, so the whole bridge call reverts and no tokens leave the user."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same attack: bridge type(uint64).max + 1 to Solana",
+      "text": "run() calls bridgeDSTokensToAddress exactly as before, with target chain 1 and 18446744073709551616 DS, one above the u64 range."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 90,
+      "title": "The bridge builds the investor detail (unchanged)",
+      "text": "_bridgeDSTokensInternal starts as in the vulnerable run and fills the InvestorDetail fields for the payload. Nothing has been published or burned yet."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "Fix: the u64 cap reverts",
+      "text": "_value > type(uint64).max with a Solana target, so the require reverts with value exceeds Solana u64. publishMessage and burn never run: the user keeps all 18446744073709551616 DS, the burn sink holds 0 and Solana has nothing to reject."
+    }
+  ]
+}

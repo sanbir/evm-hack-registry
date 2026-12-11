@@ -1,0 +1,67 @@
+--- a/BlackGold.sol
++++ b/BlackGold.sol
+@@ -627,7 +627,7 @@
+      * - `amount` must be greater than 0.
+      * - `sender` cannot be the zero address.
+      * - `recipient` cannot be the zero address.
+-     * - `sender` must have a balance of at least `amount` plus fees if not excluded.
++     * - `sender` must have a balance of at least `amount`; fees come out of `amount`.
+      */
+     function _transfer(
+         address sender,
+@@ -642,14 +642,6 @@
+         uint256 burnFee = onePercent.mul(2);
+         uint256 miningFee = onePercent.mul(4);
+         uint256 liquidityFee = onePercent.mul(4);
+-
+-        if (!_isExcludedFromFee[sender]) {
+-            require(
+-                _balances[sender] >
+-                    amount.add(miningFee).add(liquidityFee).add(burnFee),
+-                "BEP20: transfer amount + fees exceeds balance"
+-            );
+-        }
+ 
+         _balances[sender] = _balances[sender].sub(
+             amount,
+@@ -659,16 +651,16 @@
+         _balances[recipient] = _balances[recipient].add(amount);
+ 
+         if (!_isExcludedFromFee[sender] && !_isExcludedFromFee[recipient]) {
+-            // Subtract fees
+-            _balances[sender] = _balances[sender].sub(
++            // Subtract fees from what the recipient receives, not from the sender
++            _balances[recipient] = _balances[recipient].sub(
+                 miningFee,
+                 "BEP20: miningFee amount exceeds balance"
+             );
+-            _balances[sender] = _balances[sender].sub(
++            _balances[recipient] = _balances[recipient].sub(
+                 liquidityFee,
+                 "BEP20: liquidityFee amount exceeds balance"
+             );
+-            _burn(sender, burnFee);
++            _burn(recipient, burnFee);
+ 
+             // Add fees
+             _balances[owner()] = _balances[owner()].add(miningFee);
+--- a//contracts/BlackGoldMigration.sol
++++ b//contracts/BlackGoldMigration.sol
+@@ -45,15 +45,8 @@
+     function migrate() external whenNotPaused {
+         uint256 balance = tokenV1.balanceOf(_msgSender());
+         require(balance > 0, "Migration: no tokens to migrate");
+-        uint256 maxTransferAmount = balance;
+-        // we need to take fees into account
+-        if (!tokenV1.isExcludedFromFee(_msgSender())) {
+-            // we usually divide by 1.1 to get the max transfer amount including fees
+-            // but solidity needs integer division, so we multiply by it's inverse 10 / 11 instead
+-            // and then subtract 1 to work with the v1 smart contract issues
+-            maxTransferAmount = ((balance * 10) / 11) - 1;
+-        }
+-        tokenV1.transferFrom(_msgSender(), address(this), maxTransferAmount);
++        // v1 takes its fee out of the transferred amount, so the whole balance is pulled
++        tokenV1.transferFrom(_msgSender(), address(this), balance);
+         // now we give the total initial balance they had of v1 in v2
+         tokenV2.transfer(_msgSender(), balance);
+         // extra 10% bonus, hooray!

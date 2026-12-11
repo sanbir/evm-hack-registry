@@ -83,6 +83,62 @@ The N-sized redemption does not pay N. Alice receives **1** SY instead of **1000
 
 Put the jetton sender in the redeem-deposit init state, so a deposit is unique to `(minter, recipient, sender)`.
 
+## Fix
+
+**Put the jetton sender in the redeem deposit key.** `depositKey` hashes `(minter, recipient, msg.sender)`
+instead of `(minter, recipient)`, so a redeem deposit belongs to one sender and one recipient. That is the
+only code change: the storage layout, the `Dep` struct and the interface are as before. This is the fix
+FIVA shipped in PR #126, per Trail of Bits' fix review of the
+[FIVA report](https://github.com/trailofbits/publications/blob/master/reviews/2025-05-FIVA-yieldtokenizationprotocol-securityreview.pdf).
+
+```diff
+-    /// FunC calculate_redeem_deposit_state_init(my_address(), recipient, code).
+-    /// The jetton sender is not in the init state.
++    /// FunC calculate_redeem_deposit_state_init, with the redemption initiator added.
++    /// The jetton sender is part of the init state (FIVA PR #126).
+     function depositKey(address recipient) public view returns (bytes32) {
+-        // @> VULN: init_state is (minter, recipient). The sender is omitted, so any caller hits this deposit.
+-        return keccak256(abi.encode(address(this), recipient));
++        // FIX: init_state is (minter, recipient, sender). Each sender gets its own deposit.
++        return keccak256(abi.encode(address(this), recipient, msg.sender));
+     }
+```
+
+**Why it stops the exploit.** The attack relies on Eve naming Alice as the recipient and landing on the
+deposit that already holds Alice's **1000000000** PT. With the fix, Alice's PT sits under
+`(minter, Alice, Alice)`, and any key Eve computes or uses is `(minter, Alice, Eve)`, her own empty deposit.
+In the PoC run, the exploit's check that Alice's PT is on the deposit Eve reaches finds 0 and reverts
+with `alice PT sitting in the shared deposit`, so the run is rolled back. Replayed step by step, Eve's
+1 YT opens her own deposit. Alice is paid 0 SY, no PT is pushed back, her deposit stays open with
+1000000000 PT, and her own `finishRedeem` of 1000000000 YT pays **1000000000** SY.
+
+**Provenance.** Trail of Bits' fix review (Appendix D, TOB-FIVA-3) marks the finding Resolved in
+PR #126. The RedeemDeposit contract now has the redemption initiator's address in its `init_state`,
+stores it as `requester_addr`, and its `register_jetton` handler checks that the token sender equals
+`requester_addr`. The PR is not public. In this Solidity reduction a deposit is a mapping entry keyed by
+the init-state hash, so adding the sender to the key gives the same result: only the deposit's own
+sender can reach it. The PoC's `YTMinterFixed` control already used this key; the patch applies it to
+`YTMinter` itself.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol](patch/src/test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol);
+[test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f_patch.sol](test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attacker_force_settles_one_and_the_follow_up_reverts` (control, original code) | PASS: Alice paid 1 SY, 999999999 PT pushed back, follow-up redeem reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `alice PT sitting in the shared deposit`; replayed by hand, Eve's 1 YT sits on her own deposit, Alice's deposit keeps 1000000000 PT and her `finishRedeem` pays 1000000000 SY |
+| `test_patched_ownRedemptionStillPays` (functionality) | PASS: two legs from the same sender pay 1000000000 SY; unequal legs pay min(PT, YT) = 500000000 and return 500000000 PT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed minter. "Go to the fix" stops on `depositKey` hashing Eve as the sender,
+so her lookup misses Alice's deposit.
+
 ## Sources
 
 - [AuditVault finding 57083](https://github.com/Auditware/AuditVault/blob/main/findings/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.md)

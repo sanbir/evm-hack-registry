@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Disallow transfers of NativeVault shares",
+  "summary": "The vault's share transfer now reverts with `NotImplemented()`, as Karak's NativeVault overrides `transfer` and `transferFrom`. Shares stay with the node owner whose `totalRestakedETH` they were minted against, so `slash` can no longer read a balance that moved away and charge the ETH backing someone else's shares.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-karak/blob/main/src/NativeVault.sol#L536-L551",
+    "note": "Pashov's June review (H-05) recommended overriding transfer and transferFrom to disallow share transfers. Karak shipped exactly that: the NativeVault in the later Code4rena 2024-07 audit scope overrides both with `revert NotImplemented()`. This PoC's model has one transfer function, `transferShares`, so the patch makes it revert the same way (the error is declared at the end of the file so no line moves). The slash formula itself is unchanged, as in Karak's code."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol",
+      "patched": "patch/src/test/38493-h-05-transferring-nativevault-tokens-can-break-some-function.sol"
+    }
+  ],
+  "test": "test/38493-h-05-transferring-nativevault-tokens-can-break-some-function_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotImplemented()",
+    "label": "Reverts with NotImplemented(): the shares cannot leave the node owner, nothing is slashed and the 100 ETH stays with the caller"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 34,
+    "title": "Fix: the share transfer reverts",
+    "text": "transferShares now reverts with NotImplemented(), the way Karak's NativeVault rejects transfer and transferFrom. The 100 shares cannot move to the buyer, so balanceOf(owner) keeps matching totalRestakedETH. The revert unwinds run(): the vault, the deposit and the slash that would have charged 100 ETH never happen."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: the node owner starts run() with 100 ETH",
+      "text": "run() starts exactly as in the vulnerable run and deploys a fresh vault and the marker."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "The owner deposits 100 ETH",
+      "text": "deposit is unchanged: the owner gets 100 shares and totalRestakedETH[owner] is 100 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "The owner tries to transfer the 100 shares",
+      "text": "The exploit calls transferShares(buyer, 100 ETH) to drop its own balance to 0 before the slash, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 34,
+      "title": "Fix: the transfer reverts",
+      "text": "transferShares reverts with NotImplemented(). The shares cannot leave the node owner, so the slash never sees a balance of 0. The whole run() reverts and the 100 ETH stays with the caller."
+    }
+  ]
+}

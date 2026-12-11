@@ -186,6 +186,105 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accrue and pay LP rewards per LP token instead of per live MSN reserve.** `AddFistFee` and
+`AddMSNFee` now divide the FIST they buy by the LP token's `totalSupply()` instead of the pair's
+live MSN reserve. `CalcPendingUser` now weighs a position by its LP balance. The existing cap (the
+MSN the user added) still applies, converted to LP at the pair's current MSN balance. Nothing else
+changes: storage layout, external interface and constructor are the same, and `CalcPendingUser`
+keeps its `reserverthis` parameter.
+
+`CalcPendingUser`:
+
+```diff
+     {
+         uint256 newLpbalance= IBEP20(lpaddress).balanceOf(user);
+         uint256 totalsupplylp=IBEP20(lpaddress).totalSupply();
+-        uint256 poolshare =userAddAmount[user];
+-        if(reserverthis > 0 && totalsupplylp > 0)
+-           poolshare = newLpbalance.mul(reserverthis).div(totalsupplylp);
++        uint256 poolshare =newLpbalance; // weight in LP tokens: oneshareFIST is FIST per LP token
++        if(reserverthis > 0 && totalsupplylp > 0 && IBEP20(token).balanceOf(lpaddress) > 0)
++           poolshare = userAddAmount[user].mul(totalsupplylp).div(IBEP20(token).balanceOf(lpaddress)); // cap: the MSN the user added, in LP tokens
+         
+-        poolshare = poolshare > userAddAmount[user]? userAddAmount[user]:poolshare;
++        poolshare = poolshare > newLpbalance? newLpbalance:poolshare;
+         if(takedFIST[user] > 0)
+         {
+             return oneshareFIST.sub2(takedFIST[user]).mul(poolshare).div(1e18);
+```
+
+`AddFistFee` (line 478) and `AddMSNFee` (line 506):
+
+```diff
+         uint256 amount=balanceafter.sub2(balanebefore);
+-        oneshareFIST += amount.mul(1e18).div(reservethis);
++        oneshareFIST += amount.mul(1e18).div(IBEP20(lpaddress).totalSupply()); // per LP token, not per live MSN reserve
+     }
+```
+
+```diff
+             uint256 amount=balanceafter.sub2(balanebefore);
+-            oneshareFIST += amount.mul(1e18).div(reservethis);
++            oneshareFIST += amount.mul(1e18).div(IBEP20(lpaddress).totalSupply()); // per LP token, not per live MSN reserve
+         } 
+```
+
+**Why it stops the exploit.** The original index counted FIST per unit of the pair's MSN reserve
+read at accrual time (89.33 MSN after the crush). Payouts were then weighted by the position's
+MSN value read at payout time (491.11 MSN after the restore), so a position was paid about 5.5×
+its share. In LP-token units the reserve cancels out: each LP token earns the same FIST whatever
+the reserve is at accrual or payout. In the patched replay the fee swap still buys
+940,041.61 FIST at the crushed price. The dust burn now pays the attacker 262,490.84 FIST, its
+27.9% LP share of that accrual, instead of 1,442,165.71 FIST. Without the over-claim the attacker
+cannot repay the 13,521,961.19 FIST flash loan. The attack reverts with
+`BEP20: transfer amount exceeds balance`, and `LPBonus` keeps its 564,901.42 FIST (the vulnerable
+run leaves it 94.65 FIST).
+
+**Provenance.** Reports of the incident
+([coinfomania](https://coinfomania.com/mcnlabs-hit-by-92-6k-loss-from-lpbonus-contract-flaw/),
+citing a SlowMist alert) name the cause as inconsistent reserve values in LPBonus's reward
+accounting. No fix commit, patched redeploy or post-incident code change was found, so this fix is
+ours. Two corrections to the sections above:
+- `LPBonus` is **verified** on BscScan: Solidity v0.8.17, optimizer 200 runs. The patch is applied
+  to that verified source, and the unmodified source recompiles to the exact on-chain bytecode.
+- In this attack the inflated accrual runs through `AddFistFee`, which MSN calls when tokens are
+  sold into the pair. The `BonusSEND` calls run with `istrade = true`, so they skip `AddMSNFee`.
+
+Two choices in the fix were deliberate:
+- **The cap is converted at the pair's MSN balance, not at the `reserverthis` argument.** During a
+  liquidity removal, MSN passes the reserve from before the burn, while the LP supply is already
+  the supply after the burn. Converting the cap with that mixed ratio would underpay honest LPs.
+  The cap can only lower a payout, never raise it above the LP balance, so manipulating the
+  balance cannot inflate a claim.
+- **Rewards accrued before the switch are paid in the new unit.** On a live upgrade, pending
+  rewards accrued under the old index would be underpaid. A fresh deployment has no such legacy
+  state.
+
+**Verified with Foundry.** The patched source ([patch/src/LPBonus.sol](patch/src/LPBonus.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `LPBonus`
+at the fork block ([patch/runtime/](patch/runtime/0x52272524a22f941f5489c1233732797314bb054b.hex)).
+[test/LPBonus_patch.sol](test/LPBonus_patch.sol) runs the PoC's exploit contract against both
+versions:
+
+```bash
+_shared/run_poc.sh 2026-09-LPBonus_exp --match-path test/LPBonus_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overClaimDrainsRewardPool` (control, original code) | PASS: dust burn claims 1,442,165.713014 FIST against 908,449.642947 FIST funded (net); attacker nets 92,607.317234 USDT; `LPBonus` falls from 564,901.421354 to 94.648085 FIST |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; `LPBonus` keeps 564,901.421354 FIST, index unchanged, attacker 0 USDT |
+| `test_patched_dustClaimLimitedToLpShare` (attack steps without the flash swap) | PASS: accrual at reserve 89.33 buys 940,041.612768 FIST; dust burn at reserve 491.11 pays 262,490.840466 FIST = the attacker's LP share (262,490.840464) |
+| `test_patched_honestLpEarnsProRataReward` (functionality) | PASS: an honest LP is paid 7,190.187828 FIST, exactly its LP share of a trade's 18,319.967632 FIST fee; pending reward is the same for reserve ÷5 and ×5; removing liquidity still returns both tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LPBonus`. "Go to the fix" jumps to the accrual in `AddFistFee`; the
+walkthrough follows the attack until the flash-loan repayment reverts.
+
+---
+
 ## How to reproduce
 
 Offline, from the committed `anvil_state.json` (no live RPC). The harness forks BSC at block **124,759,920**:

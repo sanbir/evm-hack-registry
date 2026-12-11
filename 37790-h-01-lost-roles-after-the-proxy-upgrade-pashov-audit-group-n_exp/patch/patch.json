@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep accessControl in its storage slot and append the new addresses after it",
+  "summary": "The upgraded `StoreV2` declares `accessControl` right after `gns`, where `StoreV1` has it, and adds `gnsStaking` and `linkErc677` after the mapping. The upgrade no longer moves the mapping's slot, so `hasRole` still finds the `ROLES_MANAGER` bit written before the upgrade and the role-gated call keeps working.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://arbiscan.io/address/0xe371bc21D31380F9dC757D41eb3Ce0359988b01F#code",
+    "note": "Pashov (H-01) recommends adding gnsStaking and linkErc677 after the accessControl mapping. The report records no fix status. Gains Network's later verified diamond facets (e.g. GNSPairsStorage on Arbitrum, IAddressStore @custom:version 8) ship the same principle: AddressStore keeps the old one-slot address group as `uint256 __deprecated`, so accessControl stays in its pre-upgrade slot, and the widened Addresses struct is laid out after the mapping. In the real code the new addresses live in a struct that cannot grow in place, hence the placeholder and the relocated struct; in this flat reduction gns keeps its own slot, so the patch only moves the mapping ahead of the two new addresses. Layout of every pre-existing variable and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol",
+      "patched": "patch/src/test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n.sol"
+    }
+  ],
+  "test": "test/37790-h-01-lost-roles-after-the-proxy-upgrade-pashov-audit-group-n_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "role survived",
+    "label": "Reverts with role survived: after the upgrade hasRole still returns true for the manager, so no role is lost and the gate stays open to it"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 45,
+    "title": "Fix: hasRole reads the same slot StoreV1 wrote",
+    "text": "accessControl is declared in the slot it had under StoreV1, so after the upgrade hasRole hashes the same storage key that grantRole wrote. It returns true for the manager instead of reading an empty slot."
+  },
+  "story": [
+    { "contract": "exploit", "line": 122, "title": "Same run: proxy points at StoreV1", "text": "run() starts as before. The proxy is upgraded to StoreV1, the layout already live." },
+    { "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623", "line": 22, "title": "ROLES_MANAGER is granted (unchanged)", "text": "grantRole writes the manager's role bit into accessControl under StoreV1's layout. The gated setGnsStaking call succeeds." },
+    { "contract": "exploit", "line": 124, "title": "The role reads back as true", "text": "hasRole on StoreV1 returns true for the manager." },
+    { "contract": "exploit", "line": 127, "title": "Proxy is upgraded to the patched StoreV2", "text": "StoreV2 still adds gnsStaking and linkErc677, but after accessControl. The proxy storage is not migrated, and does not need to be." },
+    { "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4", "line": 45, "title": "Fix: hasRole finds the role", "text": "The mapping has the same slot as under StoreV1, so the manager's role key hashes to the bit grantRole wrote. hasRole returns true." },
+    { "contract": "exploit", "line": 128, "occurrence": 8, "title": "The role survived the upgrade", "text": "roleAfter is true. The run requires the role to be lost, so its next check, require(!roleAfter), reverts with role survived and the whole run is rolled back; the manager keeps ROLES_MANAGER and setGnsStaking stays callable." }
+  ]
+}

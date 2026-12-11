@@ -1,0 +1,11 @@
+--- a/test/38492-karak-increase-balance-shares.sol
++++ b/test/38492-karak-increase-balance-shares.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 38492: Karak increaseBalance share loss. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public shares; function increaseBalance(uint256 amount) external { shares += amount / 2; }
++    uint256 public shares; function increaseBalance(uint256 amount) external { shares += amount; } // FIX: price the shares before the deposit is added to totalAssets
+ }
+ 
+ contract Exploit {

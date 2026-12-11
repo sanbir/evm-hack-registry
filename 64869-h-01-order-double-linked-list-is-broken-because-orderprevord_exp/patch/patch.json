@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Write the new order's back-pointer to the stored order, not the memory copy",
+  "summary": "`_updateLimitPostOrder` now sets `self.orders[order.id].prevOrderId` instead of `order.prevOrderId`, so the back-pointer lands in storage. Removing the tail then falls the limit back to the previous order instead of nulling both head and tail, and the Exploit's own check that the back-pointer is null reverts.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://code4rena.com/reports/2025-07-gte-spot-clob-and-router",
+    "note": "The Code4rena report's H-01 has no Recommended Mitigation and links no sponsor fix; we did not locate a published GTE fix commit. The report pins the cause on the memory-only write at Book.sol L284 (`order` is `Order memory`). The patch sends that one write to `self.orders[order.id]`, the order `_updateBookPostOrder` already stored. Passing the storage order into `_updateLimitPostOrder`, as the PoC's own BookLibFixed control does, has the same effect."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64869-h-01-order-double-linked-list-is-broken-because-orderprevord.sol",
+      "patched": "patch/src/test/64869-h-01-order-double-linked-list-is-broken-because-orderprevord.sol"
+    }
+  ],
+  "test": "test/64869-h-01-order-double-linked-list-is-broken-because-orderprevord_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "A: buggy back-pointer must be null",
+    "label": "Reverts with \"A: buggy back-pointer must be null\": order2's back-pointer is stored (1), the list stays intact and no orphaned order is recorded"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 161,
+    "title": "Fix: the back-pointer is written to storage",
+    "text": "When order2 joins the limit behind order1, `prevOrderId` is now written to `self.orders[order.id]`, the order `_updateBookPostOrder` already stored, instead of the memory copy that is discarded on return. The SSTORE puts 1 (order1) into order2's stored back-pointer, which stayed 0 on the vulnerable code.",
+    "occurrence": 17
+  },
+  "story": [
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 161,
+      "occurrence": 17,
+      "title": "Fix: order2's back-pointer is written to storage",
+      "text": "run() places two SELL orders at price 1000 as before. When order2 is linked behind order1, `self.orders[order.id].prevOrderId = tailOrder.id` stores 1 in order2's back-pointer; on the vulnerable code this write went to a memory copy and was lost."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 198,
+      "occurrence": 2,
+      "title": "Removing the tail falls back to order1",
+      "text": "removeSell(2) now reads `prev = 1` and `next = 0`. It clears order1's forward pointer, and because `next` is null the `else` on the next line sets `limit.tailOrder = prev`: the tail becomes order1 instead of null, and the head stays order1. The Exploit then finds order2's back-pointer was 1, not 0, so its own check `require(buggyPrevOf2 == 0)` reverts with \"A: buggy back-pointer must be null\" and no orphaned-order marker is minted."
+    }
+  ]
+}

@@ -79,6 +79,58 @@ The NFT keeps 1,000 of voting power after its balance has decayed to 500. It is 
 
 In `_vote`, skip a pool whose scaled weight is 0 instead of reverting, which is the change recommended in the Hyperstable review.
 
+## Fix
+
+**Skip a pool whose rescaled weight rounds to zero instead of reverting the vote.** In `_vote`,
+`require(_poolWeight != 0, "zero weight")` becomes `if (_poolWeight == 0) continue;`. That is the
+only change: the storage layout, the interface and the rest of `_vote`, `poke` and `distribute` are
+as before.
+
+```diff
+             if (isGauge[_gauge]) {
+                 uint256 _poolWeight = weights[i] * _weight / _totalVoteWeight;
+                 require(votes[tokenId][_pool] == 0);
+-                // @> VULN: a 1-wei dust weight rounds to 0 after decay, so poke reverts and the stale power stays
+-                require(_poolWeight != 0, "zero weight");
++                // FIX: a weight that rounds to 0 after decay is skipped, so poke still updates the power
++                if (_poolWeight == 0) continue;
+                 votes[tokenId][_pool] = _poolWeight;
+             }
+```
+
+**Why it stops the exploit.** The attack needs `poke` to fail so that `usedWeights` keeps the
+stale 1,000. With the fix the 1-wei dust pool still rounds to 0, but it is skipped: the preferred
+pool is rescaled to just under 500e18 and `usedWeights` drops to the decayed 500. The run's own
+check that the poke reverted (`require(poked == false)`) then fails with `poke should revert` and
+the run is rolled back, so the holder receives 0 PEG. Replaying the same state without that
+check, the poke succeeds and the 3,000 reward pays the NFT 1,000, the fair share, instead of 1,500.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01: `_vote()` should not revert on a 0
+vote but continue with the loop. The
+[report](https://github.com/pashov/audits/blob/master/team/md/Hyperstable-security-review_2025-02-26.md)
+names a fixes-review commit but records no per-finding fix status, and Hyperstable's contracts
+are not public, so the change Hyperstable shipped could not be checked. The patch applies the
+recommendation in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol](patch/src/test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol);
+[test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit_patch.sol](test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_stale_power_overpays` (control, original code) | PASS: power stays 1,000 against a decayed 500, paid 1,500 against a fair 1,000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `poke should revert`, 0 PEG paid; poking the same state directly sets power to 500, skips the dust pool and pays 1,000 |
+| `test_patched_pokeRescalesHonestVotes` (functionality) | PASS: votes of 400 and 600 rescale to 200 and 300 at power 500, then to 100 and 150 at power 250 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Voter. "Go to the fix" stops on the dust pool that is now skipped
+instead of reverting the poke.
+
 ## How to reproduce
 
 ```bash

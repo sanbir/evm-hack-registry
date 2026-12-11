@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Put the jetton sender in the redeem deposit key",
+  "summary": "`depositKey` now hashes `(minter, recipient, msg.sender)` instead of `(minter, recipient)`, as FIVA did for the RedeemDeposit init_state. A caller who names Alice as the recipient reaches only their own deposit, so Eve's 1 YT can no longer finalize Alice's half-filled redemption.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2025-05-FIVA-yieldtokenizationprotocol-securityreview.pdf",
+    "note": "Trail of Bits' fix review (Appendix D, TOB-FIVA-3) marks the finding Resolved in FIVA PR #126: the RedeemDeposit contract now includes the redemption initiator's address in its init_state, stores it as requester_addr, and its register_jetton handler checks that the token sender equals requester_addr. The PR is not public. In this Solidity reduction the deposit is a mapping entry keyed by the init-state hash, so adding the sender to the key is the whole change: a deposit can only be reached by its own sender, which is what the stored-requester check enforces in FunC. depositKey is a one-line change; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol",
+      "patched": "patch/src/test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f.sol"
+    }
+  ],
+  "test": "test/57083-an-attacker-can-prevent-the-redemption-of-yt-and-pt-tokens-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice PT sitting in the shared deposit",
+    "label": "Reverts: Eve's key for recipient Alice is her own empty deposit, so she cannot reach Alice's 1000000000 PT; Alice is paid 0 SY and nothing is pushed back"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 80,
+    "occurrence": 6,
+    "title": "Fix: the key includes the caller",
+    "text": "depositKey hashes the minter, the recipient and msg.sender. Eve asks for recipient Alice, but the sender in the hash is Eve, so she gets the key of her own deposit, not the one holding Alice's 1000000000 PT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 245,
+      "title": "Same run: mint Alice's N PT",
+      "text": "run() starts as before. Alice receives 1000000000 PT and 1000000000 YT, the position she wants to redeem for the same amount of SY."
+    },
+    {
+      "contract": "exploit",
+      "line": 251,
+      "title": "Alice registers the PT leg",
+      "text": "Alice's wallet sends the first leg with herself as the recipient. Her wallet is the sender, so the deposit is created under the key (minter, Alice, Alice)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 80,
+      "occurrence": 1,
+      "title": "Alice's key includes Alice as sender",
+      "text": "depositKey hashes the minter, the recipient and msg.sender. Alice's 1000000000 PT sit on the deposit that only Alice's wallet can reach."
+    },
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "Eve looks up Alice's deposit",
+      "text": "Eve asks the minter for the deposit of recipient Alice, the deposit her 1 YT would land on."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 80,
+      "occurrence": 6,
+      "title": "Fix: the key includes the caller",
+      "text": "The sender in the hash is now Eve, so the key is (minter, Alice, Eve): Eve's own deposit, which is empty. Alice's PT is not on it."
+    },
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "The shared deposit no longer exists",
+      "text": "The run requires Alice's 1000000000 PT to sit on the deposit Eve reaches. It finds 0, so the require reverts and the run is rolled back: Alice is paid 0 SY and no PT is pushed back."
+    }
+  ]
+}

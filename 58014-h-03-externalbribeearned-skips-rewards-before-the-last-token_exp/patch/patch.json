@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Run the checkpoint loop in earned() through _endIndex",
+  "summary": "The loop in `ExternalBribe.earned` now runs `i <= _endIndex` instead of stopping at `_endIndex - 1`. The reward it parks for the checkpoint before the last is added on the extra iteration, so the closed epoch's 100 RWD is counted and the claim pays it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group H-03 recommends including _endIndex in the loop (`i <= _endIndex`). The report lists a fixes review commit (Kittenswap/contracts bb528db), but that repository is not public, so the shipped code could not be checked; the patch applies the report's one-line diff. The tail that pays the last checkpoint's epoch once it has ended is unchanged; the extra iteration only adds the previous iteration's parked reward and parks the last one, so nothing is counted twice."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol",
+      "patched": "patch/src/test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol"
+    }
+  ],
+  "test": "test/58014-h-03-externalbribeearned-skips-rewards-before-the-last-token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "earned was not 0",
+    "label": "Reverts with earned was not 0: earned() returns the 100 RWD and the claim pays it, so the run's check that the voter got 0 fails"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 143,
+    "occurrence": 4,
+    "title": "Fix: the parked 100 RWD is added",
+    "text": "The loop now runs through _endIndex, so there is a second iteration for checkpoint 1. Its epoch is later than checkpoint 0's, so it adds prevRewards.balance, the 100 RWD parked for the closed epoch. earned() returns 100 RWD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 275,
+      "title": "Same run: checkpoint the closed epoch",
+      "text": "run() starts as before. The voter's first checkpoint is at the start of the previous epoch, with 100 votes, and the previous epoch is notified 100 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 282,
+      "title": "Call earned()",
+      "text": "Two checkpoints, so _endIndex is 1. The previous epoch has closed; the current one has not."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 151,
+      "title": "The 100 RWD is parked for checkpoint 0",
+      "text": "As before, the first iteration multiplies the closed epoch's balance by its reward: 100 * 100 RWD / 100 = 100 RWD, stored in prevRewards.balance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 143,
+      "occurrence": 4,
+      "title": "Fix: the second iteration adds it",
+      "text": "With i <= _endIndex the loop visits checkpoint 1. Its epoch starts after checkpoint 0's, so the parked 100 RWD is added. The tail still pays nothing for the open epoch. earned() is 100 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "The claim pays the 100 RWD",
+      "text": "getReward transfers earned(), 100 RWD, from the bribe to the voter."
+    },
+    {
+      "contract": "exploit",
+      "line": 286,
+      "title": "The run's checks: the skip never happens",
+      "text": "run() ends by requiring that earned() returned 0 and the claim paid 0. earned() returned 100 RWD, so require(got == 0) reverts with earned was not 0 and the whole run is rolled back."
+    }
+  ]
+}

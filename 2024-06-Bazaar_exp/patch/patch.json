@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the owner of the funds or shares act as `sender`",
+  "summary": "`exitPool`, `joinPool` and `swap` now require `msg.sender` to be the `sender` whose BPT is burned or whose tokens are pulled (Balancer V2's `authenticateFor(sender)` without relayers, which this Vault does not have). An attacker can no longer name a victim LP as `sender`, so `exitPool` reverts before the pool burns any shares.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/balancer/balancer-v2-monorepo/blob/master/pkg/vault/contracts/PoolBalances.sol",
+    "note": "No Bazaar fix commit, fixed redeploy or official post-mortem with a code fix was found (the only analysis is the cited X thread, which names the missing permission check; DeFiHackLabs files it as 'Insufficient Permission Check'). The fix restores the check the Vault dropped from the Balancer V2 code it re-implements: Balancer's joinPool/exitPool run `authenticateFor(sender)` and swap runs `authenticateFor(funds.sender)`, i.e. msg.sender == sender or an approved relayer. Bazaar's Vault has no relayer approvals, so only msg.sender == sender remains. Applied to all three functions because they share the root cause; storage layout, immutables and interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xefb4e3cc438ef2854727a7df0d0baf844484edab",
+      "chainId": 81457,
+      "contractName": "BazaarVaultBlast",
+      "files": ["src/lbp/BazaarVault.sol"]
+    }
+  ],
+  "test": "test/Bazaar_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "sender not allowed",
+    "label": "Reverts with \"sender not allowed\": no BPT burned, the victim keeps its 851.13M BPT and the pool its 392.89 WETH"
+  },
+  "fix": {
+    "contract": "0xefb4e3cc438ef2854727a7df0d0baf844484edab",
+    "file": "src/lbp/BazaarVault.sol",
+    "line": 194,
+    "title": "Fix: exitPool checks that the caller is `sender`",
+    "text": "exitPool() now starts with `require(msg.sender == sender)`. The exploit passes the victim LP as `sender` but calls from its own address, so the check fails before `onExitPool` is called: no BPT is burned and no WETH or RYOLO leaves the Vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 49,
+      "title": "Same attack: exitPool with the victim as `sender`",
+      "text": "run() calls exitPool() on the Vault exactly as before: `sender` = the victim LP (it holds ~851.13M BPT), `recipient` = the attacker, exit kind EXACT_BPT_IN_FOR_TOKENS_OUT for 850,000,000 BPT."
+    },
+    {
+      "contract": "0xefb4e3cc438ef2854727a7df0d0baf844484edab",
+      "file": "src/lbp/BazaarVault.sol",
+      "line": 188,
+      "title": "exitPool is entered as before",
+      "text": "The pool is registered and the reentrancy lock is free, so both modifiers pass, as in the vulnerable run."
+    },
+    {
+      "contract": "0xefb4e3cc438ef2854727a7df0d0baf844484edab",
+      "file": "src/lbp/BazaarVault.sol",
+      "line": 194,
+      "title": "Fix: the caller is not `sender`",
+      "text": "`msg.sender` is the attacker contract, `sender` is the victim. The new check reverts with \"sender not allowed\" before the pool is asked to burn anything. The whole call is rolled back: the victim keeps its BPT and the attacker gets 0 WETH."
+    }
+  ]
+}

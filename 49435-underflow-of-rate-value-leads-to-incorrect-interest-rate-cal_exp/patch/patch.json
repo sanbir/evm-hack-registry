@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return 0 for a negative funding rate instead of casting it to uint256",
+  "summary": "`getFundingRate` now returns 0 when the stored `int256` rate is negative and only casts non-negative values. A -1000 rate reads as 0, so the pool charges no interest instead of clamping 2^256-1000 to 100% and taking the whole principal.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/Liquorice/README.md#1-underflow-of-rate-value-leads-to-incorrect-interest-rate-calculation",
+    "note": "MixBytes marks the finding fixed in Liquorice-HQ/contracts commit 8c12a559d9b980cd23e4f754acf7fde6ec919f05, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The report recommends a safety check that the rate is greater than type(int256).min before converting; that check alone still lets every other negative value underflow on the cast. The patch adopts the intent (never cast a negative rate) and floors negatives at 0, as the write-up's control does. With the floor the int256.min check is redundant. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49435-underflow-of-rate-value-leads-to-incorrect-interest-rate-cal.sol",
+      "patched": "patch/src/test/49435-underflow-of-rate-value-leads-to-incorrect-interest-rate-cal.sol"
+    }
+  ],
+  "test": "test/49435-underflow-of-rate-value-leads-to-incorrect-interest-rate-cal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "cast was not an underflow",
+    "label": "Reverts with cast was not an underflow: the rate reads as 0, no interest is charged and the borrower keeps its 1000"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 57,
+    "title": "Fix: a negative rate returns 0",
+    "text": "getFundingRate checks the sign before converting. The stored rate is -1000, so it returns 0 and the uint256 cast below never sees a negative value. The vulnerable code returned 2^256-1000 here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "Same run: the consumer stores -1000",
+      "text": "run() starts as before. The funding-rate consumer records -1000 for the test ticker, the value from the MixBytes test."
+    },
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "The oracle is asked for the rate",
+      "text": "The run reads getFundingRate for the asset, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 57,
+      "title": "Fix: the negative rate reads as 0",
+      "text": "rate < 0, so getFundingRate returns 0. The cast to uint256 only runs for non-negative rates."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "The pool charges interest on 1000 principal",
+      "text": "charge asks the oracle again and also gets 0. 0 is below the 100% cap, so the rate is not clamped."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 105,
+      "title": "Interest is 0",
+      "text": "1000 principal times a 0 rate is 0 interest. transferFrom moves nothing; the borrower still holds all 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The underflow never happens",
+      "text": "The run requires the raw rate to be type(uint256).max-999. It got 0, so the require reverts with cast was not an underflow and the whole run is rolled back: the pool holds 0 and the borrower keeps 1000."
+    }
+  ]
+}

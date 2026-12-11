@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Move the posted price by the trade's own slippage (k), not twice it",
+  "summary": "`_calcQuoteAmountSellBase` and `_calcBaseAmountSellQuote` now adjust the price they post to the Wooracle by `k * price * amount` (the same term the trader pays as slippage) instead of `2 * k * price * amount`. A sell that slips 49% now moves WOO's price down 49%, not to ~0, so the dust buyback that bought the whole WOO reserve gets 3 WOO and the attack cannot repay its loans.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/woonetwork/WooPoolV2/commit/f5fe28acc7",
+    "note": "WooFi's post-mortem (https://woox.io/blog/woofi-spmm-exploit-post-mortem) blames 'a previously unidentified error' that moved the price 'far outside of the expected range' plus a Chainlink fallback check that did not cover WOO. Two days later WooFi committed f5fe28acc7 'fix: Make local price adjust in same ratio with swap slippage' (WooPoolV2 PR #102): the 2k -> k change in both price formulas. The patch applies that change; the only deviation is an explicit uint256(state.coeff) cast, which keeps the original's uint256 arithmetic (the commit wrote state.coeff * state.price, a uint128 product). The same commit's capBal check and the later maxGamma / maxNotionalSwap caps (commit 1356237c0f) are per-token admin settings with no value in the fork state, so they are left out: unset they would revert every swap."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeff23b4be1091b53205e35f3afcd9c7182bf3062",
+      "chainId": 42161,
+      "contractName": "WooPPV2",
+      "files": [
+        "contracts/WooPPV2.sol"
+      ]
+    }
+  ],
+  "test": "test/Woofi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (LBPair__FlashLoanCallbackFailed): the dump only halves WOO's price, the dust buyback gets 3 WOO, and Silo's repay fails with 'ERC20: transfer amount exceeds balance'; the pool keeps its WETH, USDCe and WOO"
+  },
+  "fix": {
+    "contract": "0xeff23b4be1091b53205e35f3afcd9c7182bf3062",
+    "file": "contracts/WooPPV2.sol",
+    "line": 554,
+    "occurrence": 1,
+    "title": "Fix: the new price moves by k*price*amount, not twice that",
+    "text": "For the 7.86M WOO sell the slippage term `k * price * amount` is 0.4946 (49.5%). In the vulnerable run the doubled term was 0.99999983 (the preceding buy had also pushed the price up twice as far, to 0.5785), so the posted price fell to 9 raw. The patched line subtracts it once and posts 28,923,279 raw (0.289 USD, half of 0.572): the same ratio the trader was paid at, so the oracle never sees a price far below the trade itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same attack: flash-loan ~10.58M USDCe",
+      "text": "run() flash-borrows nearly all of the Uniswap V3 pool's USDCe, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Borrow Silo's WOO",
+      "text": "Inside the LB flash-loan callback the attacker deposits 7M USDCe in Silo and borrows its whole WOO liquidity (~5.09M WOO). Nothing here touches the patched code."
+    },
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "The dump: sell ~7.86M WOO",
+      "text": "The same kill-shot swap. WooPPV2 pays ~2.25M USDCe for it, as before: the trade's own slippage is unchanged."
+    },
+    {
+      "contract": "0xeff23b4be1091b53205e35f3afcd9c7182bf3062",
+      "file": "contracts/WooPPV2.sol",
+      "line": 554,
+      "occurrence": 1,
+      "title": "Fix: the posted price only drops by the trade's slippage",
+      "text": "The new price is `(1 - k*price*amount) * price` = 0.289 USD instead of 9 raw (0.00000009 USD). This is the price WooPPV2 posts to the Wooracle for WOO."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "The dust buyback gets dust",
+      "text": "The 926,342-wei (0.93 USDCe) buy that took ~10.23M WOO from the pool now returns 3.18 WOO."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Repaying Silo fails, everything unwinds",
+      "text": "The attacker holds ~0.11M WOO but owes Silo ~5.09M. repay() fails with 'ERC20: transfer amount exceeds balance'; the LB pair rethrows it as LBPair__FlashLoanCallbackFailed and the whole transaction reverts."
+    }
+  ]
+}

@@ -97,6 +97,55 @@ sequenceDiagram
 
 Treasury ETH theft; broken ABOND accounting; EIP-20 non-compliance for colored state.
 
+## Fix
+
+**Write the debited State back to the owner, not the spender.** In `ABONDToken.transferFrom`
+the debited `fromState` is stored in `userStates[from]` instead of `userStates[msg.sender]`.
+That one line is the only change: the storage layout, the interface, `Colors._credit` /
+`Colors._debit` and the ERC20 bookkeeping are as before.
+
+```diff
+         // update sender state
+         fromState = Colors._debit(fromState, uint128(value));
+-        userStates[msg.sender] = fromState; // @> VULN: writes debited State to msg.sender, NOT to `from`
++        userStates[from] = fromState; // FIX: the debited State goes back to the owner `from`, not to the spender
+         // FIX: userStates[from] = fromState;
+```
+
+**Why it stops the exploit.** The attack needs `transferFrom` to copy account1's State
+(`ethBacked` = 2e18) onto account2, the spender. With the fix the debit lands on account1 and
+account2's State is never written, so it keeps its own 10e18 ABOND at 1e18 `ethBacked`. The run's
+check that the State was duplicated (`require(ethBacked2After == RICH_ETH_BACKED)`) reverts with
+`state not duplicated onto attacker` and the whole run is rolled back: account2 receives 0 ETH
+instead of the 20 ETH of the vulnerable run. Driving the same steps by hand without that check,
+account2 redeems its full balance for exactly the honest 10 ETH and the Treasury keeps the rest.
+
+**Provenance.** The Sherlock report's Mitigation
+([2024-11-autonomint-judging #636](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/636)):
+update the State of `from`, not of `msg.sender`. Sherlock's bot recorded on the issue that the
+protocol team fixed it in Autonomint/Blockchain PR #15; that repository is private, so the shipped
+diff could not be checked, and the patch applies the report's one-line change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol](patch/src/test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.sol);
+[test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all_patch.sol](test/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: account2 redeems 20 ETH for 10e18 ABOND (honest: 10 ETH) |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `state not duplicated onto attacker`; account2 gets 0 ETH, the Treasury is never drained |
+| `test_patched_spenderRedeemsOnlyHonestAmount` (same steps by hand) | PASS: after `transferFrom` account2 keeps 1e18 `ethBacked` and redeems exactly 10 ETH; the Treasury keeps 40 of 50 ETH |
+| `test_patched_transferFromDebitsOwner` (functionality) | PASS: a 30e18 `transferFrom` leaves the owner at 70e18, credits the receiver 30e18 at the owner's rate, leaves the spender's State untouched and spends the allowance |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `userStates[from]` write inside
+`transferFrom`.
+
 ## Sources
 
 - [AuditVault finding #45462](https://github.com/Auditware/AuditVault/blob/main/findings/45462-h-9-abondtokentransferfrom-does-not-work-as-intended-and-all.md)

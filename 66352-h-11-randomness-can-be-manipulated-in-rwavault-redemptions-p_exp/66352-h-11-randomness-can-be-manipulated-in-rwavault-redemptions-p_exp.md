@@ -77,6 +77,63 @@ Alice no longer owns NFT 2. Bob does. NFT 1, the draw he rejected, is the one le
 
 Record the redemption time of each id and reject `depositAsset` until a cooldown has passed, which is the report's recommendation.
 
+## Fix
+
+**Block re-deposit of a redeemed NFT until a cooldown has passed.** `redeemNFT` now records,
+for the id it hands out, the earliest time that id may be deposited again (now + 1 day), and
+`depositAsset` checks that time before taking the NFT. The existing state variables keep their
+order (one mapping is appended, plus a constant) and the external interface is unchanged.
+
+```diff
+     uint256[] public ids;
++    uint256 public constant REDEPOSIT_COOLDOWN = 1 days; // FIX
++    mapping(uint256 => uint256) public redepositAllowedAt; // FIX: appended after the existing state
+ 
+     function depositAsset(uint256 id) external {
++        require(block.timestamp >= redepositAllowedAt[id], "cooldown"); // FIX: a just-redeemed id waits out the cooldown
+         rwa.transferFrom(msg.sender, address(this), id);
+-        ids.push(id); // @> VULN: a just-redeemed id is accepted. No cooldown is stored.
++        ids.push(id);
+     }
+ 
+         ids.pop();
++        redepositAllowedAt[id] = block.timestamp + REDEPOSIT_COOLDOWN; // FIX: record the redemption
+         rwa.transferFrom(address(this), msg.sender, id); // S4
+```
+
+**Why it stops the exploit.** The re-roll is the redeposit: Bob redeems the random draw (his own
+NFT 1) and puts it straight back so the next VRF word draws from `[2, 1]`. With the fix,
+`redeemNFT` stores `redepositAllowedAt[1]` one day ahead, and the redeposit in the same block
+reverts with `cooldown`. `run()` reverts as a whole: no second word is consumed, the spin count
+stays 0, and Bob never redeems Alice's NFT 2. Fresh ids (Bob's and Alice's first deposits) are
+not affected.
+
+**Provenance.** The fix is the audit's recommendation (a cooldown on NFT re-deposits after
+redemption). No fix commit was found: the May 2025 report is no longer at the link below (404),
+and the Regnum Aurum contracts repository is private. The 1-day length is our choice; the report
+does not give one.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol](patch/src/test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p.sol);
+[test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p_patch.sol](test/66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 66352-h-11-randomness-can-be-manipulated-in-rwavault-redemptions-p_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bob_rolls_until_he_receives_alices_nft` (control, original code) | PASS: first draw NFT 1 rejected, Bob ends with Alice's NFT 2, NFT 1 back in the vault |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `cooldown`; no spin, no VRF word consumed, Bob holds no NFT 2 |
+| `test_patched_redepositAfterRedeemReverts` (the re-roll step alone) | PASS: Bob redeems NFT 1, its redeposit reverts, Alice's NFT 2 stays in the vault |
+| `test_patched_depositRedeemAndRedepositAfterCooldown` (vault still works) | PASS: fresh ids deposit at once, redemption sends the drawn NFT, NFT 1 reverts 1 s before the cooldown ends and deposits at its end, the next draw is redeemed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the cooldown check that rejects
+Bob's redeposit of NFT 1.
+
 ## How to reproduce
 
 ```bash

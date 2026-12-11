@@ -1,0 +1,32 @@
+--- a/test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol
++++ b/test/29417-depositethandregistervalidators-allows-unauthorized-users-to.sol
+@@ -99,6 +99,7 @@
+         payable
+         returns (address p2pSsvProxy)
+     {
++        _checkTokenAmount(_ssvPayload.tokenAmount, msg.value / COLLATERAL); // FIX: cap SSV per deposited validator
+         _makeBeaconDeposits(withdrawalCredentialsAddress);
+         p2pSsvProxy = _registerValidators(_ssvPayload);
+     }
+@@ -115,6 +116,12 @@
+         p2pSsvProxy = _registerValidators(_ssvPayload);
+     }
+ 
++    function _checkTokenAmount(uint256 _tokenAmount, uint256 _validatorCount) private pure {
++        if (_tokenAmount > MAX_SSV * _validatorCount) {
++            revert P2pSsvProxyFactory__TokenAmountTooHigh(_tokenAmount, MAX_SSV * _validatorCount);
++        }
++    }
++
+     function _makeBeaconDeposits(address _withdrawalCredentialsAddress) private {
+         if (msg.value != COLLATERAL) {
+             revert P2pSsvProxyFactory__EthValueMustBe32TimesValidatorCount(msg.value);
+@@ -130,7 +137,7 @@
+         returns (address p2pSsvProxy)
+     {
+         p2pSsvProxy = address(new P2pSsvProxy(msg.sender));
+-        // @> VULN: tokenAmount is chosen by the caller and is not capped.
++        // FIX: tokenAmount was capped by _checkTokenAmount before the beacon deposit.
+         i_ssvToken.transfer(p2pSsvProxy, _ssvPayload.tokenAmount);
+     }
+ }

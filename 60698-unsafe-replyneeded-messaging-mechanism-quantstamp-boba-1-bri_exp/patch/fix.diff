@@ -1,0 +1,50 @@
+--- a/test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol
++++ b/test/60698-unsafe-replyneeded-messaging-mechanism-quantstamp-boba-1-bri.sol
+@@ -68,6 +68,7 @@
+     address public l1;
+     mapping(address => uint256) public shares;
+     uint256 public totalShares;
++    uint256 public reserved; // FIX: fast-withdraw escrow locked until L1 confirms or compensates
+ 
+     constructor(BridgeToken _token, Messenger _messenger) {
+         token = _token;
+@@ -86,13 +87,14 @@
+ 
+     function clientDepositL2(uint256 amount) external {
+         token.transferFrom(msg.sender, address(this), amount);
++        reserved += amount; // FIX: lock the funds the compensation may need
+         messenger.send(l1, abi.encodeWithSelector(L1Pool.clientPayL1.selector, msg.sender, amount));
+     }
+ 
+     function withdrawLiquidity(uint256 shareAmount) external {
+         require(shareAmount <= shares[msg.sender], "shares");
+-        uint256 bal = token.balanceOf(address(this));
+-        uint256 amount = shareAmount * bal / totalShares; // @> VULN: redemption uses the full balance, including the unreserved fast-withdraw escrow
++        uint256 bal = token.balanceOf(address(this)) - reserved; // FIX: LPs redeem only the unlocked balance
++        uint256 amount = shareAmount * bal / totalShares;
+         shares[msg.sender] -= shareAmount;
+         totalShares -= shareAmount;
+         token.transfer(msg.sender, amount);
+@@ -100,8 +102,14 @@
+ 
+     function clientPayL2Settlement(address user, uint256 amount) external {
+         require(msg.sender == address(messenger), "messenger");
++        reserved -= amount; // FIX: undo releases the lock and refunds the user
+         token.transfer(user, amount);
+     }
++
++    function clientPayL1Confirmed(uint256 amount) external {
++        require(msg.sender == address(messenger), "messenger");
++        reserved -= amount; // FIX: L1 paid the user, so the escrow becomes pool liquidity
++    }
+ }
+ 
+ contract L1Pool {
+@@ -124,6 +132,7 @@
+             messenger.send(l2, abi.encodeWithSelector(L2Pool.clientPayL2Settlement.selector, user, amount));
+         } else {
+             token.transfer(user, amount);
++            messenger.send(l2, abi.encodeWithSelector(L2Pool.clientPayL1Confirmed.selector, amount)); // FIX: confirm so L2 unlocks
+         }
+     }
+ }

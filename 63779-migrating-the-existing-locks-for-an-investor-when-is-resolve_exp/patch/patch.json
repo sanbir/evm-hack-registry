@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Merge migrated locks into the new address's locks in lock-time order",
+  "summary": "`_newAccountSameLocks` now merges the locks of `oldAddress` with the locks already on `newAddress`, ordered by `time`, instead of appending them at the end. A fresh lock planted on `newAddress` before `resolveUser` ends up behind the older migrated locks, so the short-circuiting `availableTokens` and `_unlockTokens` still release each migrated lock on its own schedule.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-10-22-cyfrin-remora-dynamic-tokens-v2.1.md",
+    "note": "Cyfrin recommended reordering the migrated locks by time. Remora instead fixed it in commit 3d6d874 (the repository is not public; the commit returns 404) by changing resolveUser to move the old address's document signatures to newAddress, so newAddress can no longer receive tokens, and therefore hold locks, before the resolve (per Cyfrin's verification note). This synthetic has no signature gating and leaves mintLocked/transfer open, so that fix cannot be modelled; a 'newAddress must hold no locks' check would only turn the grief into a permanent block on resolveUser here. The patch implements the recommendation as a back-to-front merge of the two time-ordered lists; layout, interface and the FIFO unlock loops are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol",
+      "patched": "patch/src/test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve.sol"
+    }
+  ],
+  "test": "test/63779-migrating-the-existing-locks-for-an-investor-when-is-resolve_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "grief failed: matured locks still available",
+    "label": "Reverts with the PoC's own harm check: after resolveUser the matured migrated lock is first in line, so availableTokens(newUser) is 1, not 0"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 92,
+    "title": "Fix: the fresh lock on newUser moves behind the migrated locks",
+    "text": "The merge fills newUser's locks from the back. The griefer's lock (time = now) is newer than every migrated lock, so it is moved from index 0 to index 4 and the four old locks are written in front of it in time order."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 214,
+      "title": "Same attack: plant a fresh lock on newUser",
+      "text": "run() starts as before. A 1-token donation creates a lock at 'now' on newUser before the resolve."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "resolveUser migrates the old locks",
+      "text": "The admin resolves oldUser to newUser. oldUser has four locks; the oldest is fully matured."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 92,
+      "title": "Fix: the grief lock moves to the back",
+      "text": "The newest migrated lock (now - 1 quarter) is older than the donation, so the donation is shifted from index 0 to index 4."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 94,
+      "occurrence": 4,
+      "title": "The matured lock lands at the front",
+      "text": "The last merge step writes the oldest migrated lock (now - 365 days) to index 0. newUser's locks are now in time order."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 158,
+      "occurrence": 3,
+      "title": "availableTokens counts the matured lock",
+      "text": "The loop still stops at the first unexpired lock, but that is now the second entry: the matured one in front of it is counted, so newUser has 1 available token."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "occurrence": 6,
+      "title": "The grief fails",
+      "text": "The PoC's own check availableTokens(newUser) == 0 fails and run() reverts with \"grief failed: matured locks still available\"."
+    }
+  ]
+}

@@ -397,6 +397,84 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Pay the mining reward only on the balance held for the whole period.** `doReward()` now
+multiplies `mineBalance`, the lowest balance the address held since its reward clock started,
+instead of its current `_balances`. Outgoing transfers lower `mineBalance`; tokens received after
+the clock started do not raise it until the next claim, when it is reset to the full balance.
+The change appends one private mapping after the last state variable; the existing storage
+layout, the constructor and the external interface are unchanged. This is remediation item 1
+above; the token keeps its 1.5%-per-day rate, its free eligibility and its sell rules.
+
+```diff
+     uint256 public burnPeriod = 3600;
++    mapping (address => uint256) private mineBalance; // FIX: balance held since mineStartTime
+ 
+     function doTransfer(address sender, address recipient, uint256 amount) internal {
+         _balances[sender] = _balances[sender].sub(amount, "BEP20: transfer amount exceeds balance");
++        if(mineBalance[sender] > _balances[sender]) mineBalance[sender] = _balances[sender]; // FIX: outflows lower the held balance
+         _balances[recipient] = _balances[recipient].add(amount);
++        if(mineStartTime[recipient] == block.timestamp) mineBalance[recipient] = _balances[recipient]; // FIX: only tokens received when the period starts count
+         emit Transfer(sender, recipient, amount);
+     }
+ 
+     function doReward(address _sender)internal {
+         ...
+         if(dayss>0){
+-            uint256 reward = _balances[_sender].mul(15).div(1000).mul(dayss);
++            uint256 reward = mineBalance[_sender].mul(15).div(1000).mul(dayss); // FIX: reward the balance held for the whole period
+             _balances[_sender] += reward;
+             emit Transfer(address(0), _sender, reward);
+             _totalSupply += reward;
+             mineStartTime[_sender] = block.timestamp;
++            mineBalance[_sender] = _balances[_sender]; // FIX: the next period starts from the current balance
+         }
+```
+
+**Why it stops the exploit.** The attack pays out because every helper is rewarded on the
+2.29M NCD stack the attacker hands it a moment before it claims. With the fix a helper is paid
+on what it held through the day: it sent all its NCD back during registration, so its reward is
+0, and the stack passes through all 100 helpers without growing. The only reward left in the
+run is the attacker's own legitimate one: 1.5% of the 4,289.19 NCD seed it really held for the
+day (64.34 NCD; stack 2,286,312.97 → 2,286,377.31 NCD instead of → 10,282,792.87 NCD). Selling
+that stack back returns 9,326.46 USDT for the 10,010 USDT spent, so the 10,030 USDT repayment
+reverts with `BEP20: transfer amount exceeds balance`; the pool ends with more USDT than it
+started with (11,205.65 → 11,889.19 USDT) instead of losing 6,516.24 USDT.
+
+**Provenance.** The only public analysis is SlowMist's alert (the reference at the end of
+this page); no NCD post-mortem, fix commit or
+patched redeploy was found, so the patch is derived. It takes the first item of the remediation
+list (time-weighted, snapshotted principal) in its simplest form, a running minimum, rather than
+replacing the minted reward with a funded pot. Addresses that were already mining when such a
+patch is deployed start with `mineBalance = 0`, so their first claim after it pays nothing.
+
+**Verified with Foundry.** The patched source ([patch/src/NCD.sol](patch/src/NCD.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `NCD` at
+the fork block ([patch/runtime/](patch/runtime/0x9601313572ecd84b6b42dbc3e47bc54f8177558e.hex)).
+[test/NCD_patch.sol](test/NCD_patch.sol) runs the PoC's attack against both versions. The
+attack is split into several calls (seed and register, then after the 1-day warp: load and
+cycle, dump in rounds of 40, repay) because each call from the test is capped at the fork
+block's gas limit, and the attacker is deployed with CREATE2 because the test contract's CREATE
+addresses already hold code in `anvil_state.json` (the same `CreateCollision` that makes the
+original `testExploit()` fail offline).
+
+```bash
+_shared/run_poc.sh 2024-06-NCD_exp --match-path test/NCD_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPool` (control, original code) | PASS: stack 2,286,312.97 → 10,282,792.87 NCD; profit 6,496.24 USDT; pool USDT 11,205.65 → 4,689.40 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: stack grows only by the 64.34 NCD seed reward; dump returns 9,326.46 USDT; repayment reverts with `BEP20: transfer amount exceeds balance`; pool USDT 11,205.65 → 11,889.19 |
+| `test_patched_holderStillEarnsDailyReward` (mining still works) | PASS: a buyer holding 42,811.95 NCD for a day earns 642.18 NCD (1.5%); 1,000,000 NCD received after its clock started earns nothing that day and is rewarded the next day |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the first helper's claim, where
+the reward is computed on its held balance (0) instead of the stack it holds at that moment.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

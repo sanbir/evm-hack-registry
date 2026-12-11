@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay out burns from the cached pool balance, not the live one",
+  "summary": "In the INVESTED `burn()`, the payout is `poolCached_ * burnt / totalSupply_` instead of `pool.balanceOf(address(this)) * burnt / totalSupply_`. Pool tokens sent straight to the strategy are no longer paid to the next burner, so the donate-then-burn cycle returns only what the attacker put in.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yieldprotocol/strategy-v2/commit/8571b75ed711f8ff7cd464244506de2b6a3d6360",
+    "note": "Yield's own 'fix: burn bug' commit of 22 May 2023 in yieldprotocol/strategy-v2 (src/Strategy.sol), the same one-line change that the sibling Strategy at 0x7012aF already carries at its burn(). Applied verbatim to the verified source of the exploited Strategy 0x3b4FFD, which still ran the pre-fix code at the fork block."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3b4ffd93ce5fcf97e61aa8275ec241c76cc01a47",
+      "chainId": 42161,
+      "contractName": "Strategy",
+      "files": [
+        "@yield-protocol/strategy-v2/src/Strategy.sol"
+      ]
+    }
+  ],
+  "test": "test/Yield_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with ERC20: transfer amount exceeds balance: the cycle returns 399,999.999997 USDC, 3 units short of the 400,000 USDC loan, and the strategy keeps its 95,117.91 pool tokens"
+  },
+  "fix": {
+    "contract": "0x3b4ffd93ce5fcf97e61aa8275ec241c76cc01a47",
+    "file": "@yield-protocol/strategy-v2/src/Strategy.sol",
+    "line": 363,
+    "occurrence": 1,
+    "title": "Fix: burn() pays from the cached pool balance",
+    "text": "The payout is now `poolCached_ * burnt / totalSupply_`. The 153,824.986787 pool tokens the attacker just donated are in `balanceOf` but not in `poolCached`, so they no longer count. Burn #1 returns 153,824.986786 pool tokens, the attacker's own deposit minus 1 unit, instead of 248,875.406415 on the vulnerable code, and `poolCached` stays at 95,117.907444 instead of crashing to dust."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-loan 400k USDC",
+      "text": "`Balancer.flashLoan` lends 400,000 USDC at zero fee, exactly as in the vulnerable run. 308,000 USDC buys 307,649.973574 pool tokens from YieldStrategy_1."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "Deposit half, donate the other half",
+      "text": "153,824.986787 pool tokens are minted into 153,782.702251 strategy shares; the other 153,824.986787 are sent straight to the strategy. Its live balance now exceeds `poolCached` by the donation."
+    },
+    {
+      "contract": "0x3b4ffd93ce5fcf97e61aa8275ec241c76cc01a47",
+      "file": "@yield-protocol/strategy-v2/src/Strategy.sol",
+      "line": 363,
+      "occurrence": 1,
+      "title": "Fix: burn #1 pays from the cache",
+      "text": "`poolCached_ * burnt / totalSupply_` = 248,942.894230 x 153,782.702251 / 248,874.462989 = 153,824.986786 pool tokens: the deposit minus 1 unit. The donation stays in the strategy and `poolCached` stays at 95,117.907444."
+    },
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Mint #2 runs against a healthy cache",
+      "text": "`mint()` sees the 153,824.986787 donated tokens as a deposit, but divides by a normal cache, so it mints an ordinary 153,782.702249 shares, not 216 trillion."
+    },
+    {
+      "contract": "0x3b4ffd93ce5fcf97e61aa8275ec241c76cc01a47",
+      "file": "@yield-protocol/strategy-v2/src/Strategy.sol",
+      "line": 363,
+      "occurrence": 5,
+      "title": "Burn #2 returns only the donation",
+      "text": "The second burn pays 153,824.986786 pool tokens, the attacker's own donation minus 1 unit. Nothing of the other holders' 95,117.91 pool tokens leaves the strategy."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Exit to USDC: 3 units short",
+      "text": "`burnDivested` turns the 307,649.973572 pool tokens back into 307,999.999997 USDC. With the 92,000 USDC held aside the attacker has 399,999.999997 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "The loan cannot be repaid",
+      "text": "Repaying 400,000 USDC reverts with `ERC20: transfer amount exceeds balance`, and the whole flash loan unwinds. The strategy keeps its pool tokens and its accounting."
+    }
+  ]
+}

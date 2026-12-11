@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Hold only EOAs to the same-address rule in send()",
+  "summary": "`send()` now reverts with `NonTransferrable` only when the caller has no code, i.e. an EOA that names a destination other than itself. A contract wallet such as a Safe, whose address differs from chain to chain, can bridge to its own wallet on the destination chain; spending is still limited to the caller's own balance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.md",
+    "note": "The finding's first recommendation keeps the msg.sender != _to branch but adds a check whether msg.sender is a multisig wallet before reverting; the patch implements that check as msg.sender.code.length == 0 (only EOAs, whose address is the same on every chain, must bridge to themselves). TempleDAO did not change this: TempleGold.send() on TempleDAO/temple's stage branch still has the check, with only a burn exception for _to == address(0). The finding's other options (remove the check outright, or an owner-kept allow-list) were not taken: removing it would let any holder bridge TGLD to any address, against TGLD's stated non-transferability; an allow-list needs an admin entry per wallet before the user's first bridge."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol",
+      "patched": "patch/src/test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func.sol"
+    }
+  ],
+  "test": "test/35290-incompatibility-with-multisig-wallets-in-templegoldsend-func_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: multisig cross-chain send unexpectedly succeeded",
+    "label": "Reverts with the PoC's own check: the multisig's bridge to its Arbitrum wallet succeeded, so there is no DoS to show"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 90,
+    "occurrence": 2,
+    "title": "Fix: a contract wallet may name its own destination-chain wallet",
+    "text": "msg.sender (the mainnet multisig) still differs from _to (the same user's multisig on Arbitrum), but the caller has code, so send() no longer reverts with NonTransferrable. It goes on to debit 1 TEMPLE from the multisig's own balance and emit OFTSent. An EOA naming a different address would still revert here."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same run: the multisig bridges 1 TEMPLE to itself",
+      "text": "run() starts exactly as before. The mainnet multisig, holding 100 TEMPLE, sends 1 TEMPLE with _to set to its own address. msg.sender == _to, so this control send passes on the patched code too and the multisig holds 99 TEMPLE."
+    },
+    {
+      "contract": "exploit",
+      "line": 164,
+      "title": "The ordinary bridge to its own Arbitrum wallet",
+      "text": "The same user now bridges 1 TEMPLE to their multisig as deployed on Arbitrum, a different address with the same owners. This is the call that reverted with NonTransferrable on the original code."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 90,
+      "occurrence": 2,
+      "title": "Fix: the caller is a contract wallet, so no revert",
+      "text": "msg.sender != _to is still true, but msg.sender has code (it is the multisig), so the NonTransferrable revert is skipped. An EOA naming another address would still revert here."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 95,
+      "occurrence": 3,
+      "title": "1 TEMPLE is debited from the multisig's own balance",
+      "text": "send() continues as a normal bridge: balanceOf[msg.sender] drops from 99 to 98 TEMPLE and OFTSent is emitted. Only the caller's own balance can be spent."
+    },
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "No DoS: the PoC's own check fails",
+      "text": "The run requires the multisig's bridge to have reverted. It succeeded, so require(!ok2) reverts with \"harm not demonstrated: multisig cross-chain send unexpectedly succeeded\" and the run is rolled back."
+    }
+  ]
+}

@@ -71,3 +71,63 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **post 100e18 collateral, borrow 1000e18, netting 900e18 drained from honest suppliers**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Check the borrower's collateral against the hypothetical debt itself.** `CoreRouter.borrow()`
+now requires `collateral >= borrowed`, the debt `getHypotheticalAccountLiquidityCollateral`
+computes for this borrow, and the `borrowAmount` expression that rescaled it by the market's
+borrow index is removed (its three lines become a comment, so the rest of the function keeps its
+line numbers). `currentBorrow` is still read: the record update after the borrow needs it.
+Storage layout and interface are unchanged.
+
+```diff
+         LendStorage.BorrowMarketState memory currentBorrow = lendStorage.getBorrowBalance(msg.sender, _lToken);
+ 
+-        uint256 borrowAmount = currentBorrow.borrowIndex != 0
+-            ? ((borrowed * LTokenInterface(_lToken).borrowIndex()) / currentBorrow.borrowIndex)
+-            : 0;
++        // FIX: `borrowed` is already the hypothetical total USD debt including this borrow.
++        // The old `borrowAmount` rescaled it by this market's borrow index and was 0 on a
++        // first borrow (currentBorrow.borrowIndex == 0), so the check never bit.
+ 
+-        require(collateral >= borrowAmount, "Insufficient collateral"); // @> VULN: checks `collateral >= borrowAmount` (==0 on first borrow) instead of `collateral >= borrowed`; solvency check bypassed
++        require(collateral >= borrowed, "Insufficient collateral"); // FIX: compare collateral with the hypothetical debt itself
+```
+
+**Why it stops the exploit.** The attack relies on the guard comparing collateral with a value
+that is 0 on a first borrow. With the fix the guard sees the real figures:
+`getHypotheticalAccountLiquidityCollateral` returns `borrowed = 1000e18` against
+`collateral = 100e18`, so `borrow()` reverts with `Insufficient collateral` before the lToken pays
+anything out. The attacker receives nothing, no debt is booked and the lToken reserve keeps all
+2000e18 of the honest suppliers' lUSD. The fix also removes the finding's second problem: for an
+existing borrower the old check scaled a USD total by one market's interest index, which is not a
+meaningful debt figure either.
+
+**Provenance.** Sherlock issue
+[#1010](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1010) (H-27)
+recommends comparing the `collateral` and `borrowed` values returned by
+`getHypotheticalAccountLiquidityCollateral` directly and removing the borrow-index recalculation
+from the check; the patch does exactly that. LEND confirmed the issue ("Will Fix") and Sherlock
+links a fix commit (`tenfinance/Lend-V2@8df0853`), but that repository is not public, so the
+shipped change could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check.sol](patch/src/test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check.sol);
+[test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check_patch.sol](test/58396-lend-corerouter-borrow-has-an-incorrect-collateral-check_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58396-lend-corerouter-borrow-has-an-incorrect-collateral-check_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zeroBorrowIndexBypass_drainsReserve` (control, original code) | PASS: 100e18 collateral posted, 1000e18 borrowed, reserve drained by 1000e18, net 900e18 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Insufficient collateral`; reserve keeps 2000e18, attacker receives 0, no debt booked |
+| `test_patched_collateralizedFirstBorrowWorks` (functionality) | PASS: first borrows of 80e18 and 100e18 against 100e18 collateral are paid and booked; 100e18 + 1 wei is refused |
+| `test_patched_repeatBorrowerStillChecked` (functionality) | PASS: a second borrow (existing-borrower branch) of 30e18 after 50e18 is paid and the principal becomes 80e18; a 1000e18 borrow is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `borrow()`. "Go to the fix" stops on the solvency check that now
+refuses the borrow.

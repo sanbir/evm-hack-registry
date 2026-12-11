@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add a 1 wei buffer to the admin-fee maxAmountsIn and take it from the LP's amount out",
+  "summary": "Before the proportional `addLiquidity` that redeposits the admin fee, `onAfterRemoveLiquidity` adds 1 wei to each `accruedQuantAMMFees` entry and subtracts 1 wei from the hook-adjusted amount out. The cap becomes 2 wei, the vault's rounded-up `amountInRaw` of 2 fits under it, and the LP's withdrawal is no longer aborted by `AmountInAboveMax`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/c742f09fea9980a93046148fa8805145cc507ba8",
+    "note": "QuantAMM commit c742f09 (branch uplift-only-corrections, message 'H-06 admin fee divide') adds exactly the auditor's first recommendation inside the adminFeePercent > 0 branch: accruedQuantAMMFees[i] += 1 and hookAdjustedAmountsOutRaw[i] -= 1 before the addLiquidity. The same commit also changes an unrelated swap-fee split, which is not part of this patch. Later commits on that branch (a08cd729) replaced the admin-fee addLiquidity with a vault sendTo and mulUp rounding. One model repair goes with the fix: the PoC's removeLiquidity paid the LP with token.transfer from the hook, which holds no tokens, so even a successful callback would underflow. The patched copy pays the hook-adjusted amount from the vault (vault.pay, already in the file), as the Balancer V3 vault pays hookAdjustedAmountsOutRaw."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol",
+      "patched": "patch/src/test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in.sol"
+    }
+  ],
+  "test": "test/49682-slight-miscalculation-in-maxamountsin-for-admin-fee-logic-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "removed",
+    "label": "Reverts with removed: the withdrawal went through, so the run's check that it was locked fails. The LP is paid 1,000 tokens minus the 1 wei buffer instead of 0"
+  },
+  "fix": {
+    "contract": "0x43039a758f4d2b68a2daff26e6c35b75d9c35893",
+    "line": 117,
+    "title": "Fix: the admin-fee cap gets a 1 wei buffer",
+    "text": "mulDown still prices the admin fee at 1 wei, but the hook now adds 1 wei to maxAmountsIn before the proportional add and takes that wei from the LP's amount out. The cap is 2, the same as the vault's rounded-up amountInRaw."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Same run: the LP's 1,000 tokens are in the vault",
+      "text": "Admin fee is 50 percent. Removing liquidity still redeposits that fee with a proportional add."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "mulDown still gives a 1 wei cap",
+      "text": "exitFee is 2 and adminFeePercent is 0.5e18, so mulDown returns 1, as before. The fix does not change this rounding."
+    },
+    {
+      "contract": "0x43039a758f4d2b68a2daff26e6c35b75d9c35893",
+      "line": 117,
+      "title": "Fix: maxAmountsIn becomes 2",
+      "text": "The hook adds 1 wei to the admin-fee cap and subtracts 1 wei from the LP's amount out, so the cap is 2 and the LP is owed 1,000 tokens minus 1 wei."
+    },
+    {
+      "contract": "0xccf053818930adc04df9726ad5f11943a535729a",
+      "line": 64,
+      "title": "The vault accepts the 2 wei add",
+      "text": "amountInRaw is 2 and maxAmountsIn is now 2, so AmountInAboveMax does not fire. The vault books 2 wei in and mints 2 BPT for the admin."
+    },
+    {
+      "contract": "0x43039a758f4d2b68a2daff26e6c35b75d9c35893",
+      "line": 136,
+      "title": "The LP is paid",
+      "text": "The callback returned, so the vault pays the hook-adjusted amount: 1,000 tokens minus the 1 wei buffer. 1 wei stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "occurrence": 7,
+      "title": "removeLiquidity returns true: no lock",
+      "text": "The removal completed, so removed is true. The run requires it to be false, so require(!removed) reverts with removed and the run is rolled back. In the same calls without that check the LP ends with 1,000 tokens minus 1 wei instead of 0."
+    }
+  ]
+}

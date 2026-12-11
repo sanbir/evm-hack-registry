@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Carry the liquidator's repay amount back to Chain B instead of seizeTokens",
+  "summary": "`_executeLiquidationCore` now also sends `params.repayAmount` (in the payload's unused `collateral` field) next to `seizeTokens`, and `_handleLiquidationExecute` returns that repay amount to Chain B instead of reusing `payload.amount`. Chain A still seizes 540e18 of collateral, but the borrower's debt is cut by the 500e18 actually repaid, not by the seize amount.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/836",
+    "note": "The finding recommends sending params.repayAmount back to Chain B in the LiquidationSuccess message. The sponsor's fix (tenfinance/Lend-V2 commit 8df0853, linked in the issue thread) is in a private repository and could not be read. The recommendation's sample code cannot compile as written: params does not exist on Chain A in _handleLiquidationExecute. The patch keeps its intent by carrying params.repayAmount through the seize hop in the payload's collateral field, which is 0 and unused in liquidation messages, and sending it back in place of payload.amount. Storage layout, the payload encoding and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58388-lend-cross-chain-liquidation-reduces-debt-by-collateral-seized.sol",
+      "patched": "patch/src/test/58388-lend-cross-chain-liquidation-reduces-debt-by-collateral-seized.sol"
+    }
+  ],
+  "test": "test/58388-lend-cross-chain-liquidation-reduces-debt-by-collateral-seized_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "debt not reduced by seize amount",
+    "label": "Reverts with \"debt not reduced by seize amount\": the debt fell by the 500e18 repaid, not the 540e18 seized, so no 40e18 DEBTERR is marked"
+  },
+  "fix": {
+    "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+    "line": 375,
+    "title": "Fix: the return hop carries the repay amount",
+    "text": "Chain A's LiquidationSuccess message now sends payload.collateral, which holds params.repayAmount (500e18), instead of payload.amount (seizeTokens, 540e18). Chain B passes that amount to repayCrossChainBorrowInternal, so the 1000e18 debt is cut by the 500e18 the liquidator repays."
+  },
+  "story": [
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 320,
+      "title": "Same liquidation: seizeTokens is 540e18",
+      "text": "The run starts as before: a cross-chain liquidation repaying 500e18 of the borrower's 1000e18 debt. The seize math scales 500e18 by the 1.08 incentive: seizeTokens = 540e18 of collateral."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 329,
+      "title": "The repay amount travels with the seize",
+      "text": "The seize message to Chain A still carries seizeTokens (540e18) in amount, and now also params.repayAmount (500e18) in the collateral field, which liquidation messages left at 0."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 368,
+      "title": "Chain A seizes 540e18 as before",
+      "text": "Chain A splits the 540e18 seize into the 2.8% protocol share (15.12e18) and the liquidator's 524.88e18, and emits LiquidateBorrow. The seize side is unchanged."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 375,
+      "title": "Fix: the return hop carries the repay amount",
+      "text": "The LiquidationSuccess message back to Chain B now carries payload.collateral = 500e18, not payload.amount = 540e18."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 501,
+      "title": "Debt cut by the 500e18 repaid",
+      "text": "repayCrossChainBorrowInternal pulls 500e18 from the liquidator and stores the borrower's principle as 1000e18 - 500e18 = 500e18."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 506,
+      "title": "Outcome: the run's check reverts",
+      "text": "The DestRepay message reports the 500e18 repaid. Back in run(), the debt fell by 500e18, not by seizeTokens (540e18), so require(debtReducedBy == seizeTokens) reverts with \"debt not reduced by seize amount\" and the whole run is rolled back: no 40e18 DEBTERR is marked to the sink."
+    }
+  ]
+}

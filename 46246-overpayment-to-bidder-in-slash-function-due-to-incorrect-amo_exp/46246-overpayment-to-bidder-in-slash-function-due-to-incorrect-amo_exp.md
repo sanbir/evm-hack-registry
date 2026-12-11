@@ -87,6 +87,56 @@ flowchart TD
 Repeated slashes with decay drain the registry's ETH balance (other providers'
 stakes / protocol float).
 
+## Fix
+
+**Pay the bidder the decayed residual amount, not the full slash amount.** The payment in
+`slash()` uses `residualAmt`, the amount (plus fee) it already debits from the provider's stake.
+That one line is the only change: the residual and fee arithmetic, the storage layout and the
+interface are as before. This is the fix Primev shipped
+([mev-commit commit 81cfa8a](https://github.com/primev/mev-commit/commit/81cfa8a59aec5036b3be7d0250907cdcb8e84cfa), PR #521).
+
+```diff
+         providerStake[provider] -= totalDeduct;
+ 
+         // FIX: (bool ok, ) = bidder.call{value: residualAmt}("");
+-        (bool ok, ) = bidder.call{value: amt}(""); // @> VULN: pays full `amt` to bidder instead of the decayed `residualAmt`
++        (bool ok, ) = bidder.call{value: residualAmt}(""); // FIX: pay the decayed `residualAmt` that was debited, not the full `amt`
+         require(ok, "send bidder");
+```
+
+**Why it stops the exploit.** The harm is the gap between what the bidder is paid and what the
+provider is debited: a 1 ETH slash at 50% residual debits 0.5 ETH + 0.025 ETH fee but paid out
+1 ETH, leaving the registry with 1 ETH against a 1.475 ETH remaining stake. With the fix the
+bidder receives 0.5 ETH, so the run's check that it got the full 1 ETH
+(`require(received == SLASH_AMT)`) reverts with `bidder should get full amt (bug)` and the whole
+run is rolled back. Repeating the same slash on the patched registry leaves it holding 1.5 ETH
+against a 1.475 ETH stake.
+
+**Provenance.** Primev's commit changes `payable(bidder).send(amt)` to `send(residualAmt)` in
+`ProviderRegistry.slash`, together with the amount used by its failed-send fallback
+(`TransferToBidderFailed` event and `bidderSlashedAmount` credit). The PoC's reduced `slash`
+pays with `call` and has no fallback, so the patch makes the same `amt` → `residualAmt` change
+on its single payment line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol](patch/src/test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol);
+[test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo_patch.sol](test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: bidder receives the full 1 ETH for a 50% residual slash (0.5 ETH overpaid) |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `bidder should get full amt (bug)`; bidder 0, Exploit keeps its 3 ETH; the same slash then pays 0.5 ETH, stake 1.475 ETH, registry 1.5 ETH |
+| `test_patched_slashPaysResidualAndKeepsOtherStakesBacked` (functionality) | PASS: 100% residual pays the full 1 ETH; 0.5 ETH at 30% pays 0.15 ETH; the registry pays out exactly 1.15 ETH and the other provider's 3 ETH stake stays backed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed registry. "Go to the fix" stops on the payment that now sends
+`residualAmt`.
+
 ## Sources
 
 - [AuditVault finding #46246](https://github.com/Auditware/AuditVault/blob/main/findings/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.md)

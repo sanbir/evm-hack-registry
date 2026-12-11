@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the accrued interest returned by mint to rawDebtBalance",
+  "summary": "`borrow()` now keeps the `balanceIncrease` that `DebtToken.mint` returns and adds it to `rawDebtBalance` together with the new principal. Resetting `positionIndex` to the current `usageIndex` then no longer drops the interest: after the 20 crvUSD dust borrow the tracked debt is 1070 crvUSD, not 1020.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov Audit Group recommends adding the interest increase to rawDebtBalance. The finding is marked Resolved at fixes-review commit 824afcb of RegnumAurumAcquisitionCorp/contracts, but that repository is not public (GitHub 404), so the shipped code could not be checked. The patch implements the recommendation in place: the third return value of mint is captured on line 141 and added on line 149. Layout and interface are unchanged; the PoC file's LendingPoolFixed control already used the same line."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63402-h-02-borrowers-can-avoid-paying-interest-for-lenders-pashov.sol",
+      "patched": "patch/src/test/63402-h-02-borrowers-can-avoid-paying-interest-for-lenders-pashov.sol"
+    }
+  ],
+  "test": "test/63402-h-02-borrowers-can-avoid-paying-interest-for-lenders-pashov_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no interest erased",
+    "label": "Reverts with no interest erased: the dust borrow keeps the 50 crvUSD of interest (debt 1070, as in the fixed control), so no UNPAID-crvUSD is marked"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 149,
+    "occurrence": 11,
+    "title": "Fix: the dust borrow adds the accrued interest too",
+    "text": "In the 20 crvUSD dust borrow, `mint` has just returned `balanceIncrease` = 50 crvUSD, the interest accrued on the first 1000 since index 1.0. The patched line adds it with the principal, so `rawDebtBalance` goes from 1000 to 1070 while `positionIndex` is reset to 1.05, and `rawDebtBalance * usageIndex / positionIndex` stays at 1070 crvUSD."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 139,
+      "occurrence": 32,
+      "title": "Same run: borrow 1000 crvUSD at index 1.0",
+      "text": "`run()` starts as before: the borrower takes 1000 crvUSD from the patched pool while `usageIndex` is 1.0. The position is new, so `mint` reports no accrued interest and `rawDebtBalance` becomes 1000."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 139,
+      "occurrence": 85,
+      "title": "5% accrues, then the 20 crvUSD dust borrow",
+      "text": "`usageIndex` moves to 1.05, so the tracked debt is 1000 * 1.05 / 1.0 = 1050 crvUSD, the same as in the vulnerable run. The borrower now calls `borrow(20 crvUSD)`, which resets `positionIndex` to 1.05."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 149,
+      "occurrence": 11,
+      "title": "Fix: principal and interest go into rawDebtBalance",
+      "text": "`mint` returned the principal (20) and `balanceIncrease` (50). The patched `borrow()` adds both: `rawDebtBalance += underlyingAmount + balanceIncrease`."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 139,
+      "occurrence": 125,
+      "title": "rawDebtBalance is stored as 1070",
+      "text": "The write through the `position` storage pointer stores 1000 + 20 + 50 = 1070 crvUSD. With `positionIndex` = `usageIndex` = 1.05 the tracked debt is 1070, not the 1020 of the vulnerable pool. The fixed control pool in the exploit also ends at 1070, so `erasedInterest` is 0 and `run()` reverts with \"no interest erased\": no UNPAID-crvUSD reaches the sink."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol
++++ b/test/37794-h-05-closetrademarket-providing-wrong-value-when-triggering.sol
+@@ -88,8 +88,8 @@
+     function closeTradeMarket() external {
+         require(open, "open");
+         require(trader == msg.sender, "trader");
+-        uint256 positionSize = (collateralAmount * leverage) / 1e3 / PRECISION_DELTA / PRECISION;
+-        // @> VULN: getPrice is given a notional already divided by precisionDelta and PRECISION, so the LINK fee is 0
++        uint256 positionSize = (collateralAmount * leverage) / 1e3;
++        // FIX (H-05): getLinkFee receives the notional in collateral precision, as getPrice expects
+         linkPaid = getLinkFee(positionSize);
+         if (linkPaid > 0) require(link.transfer(oracle, linkPaid), "link");
+         pending = true;

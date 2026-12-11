@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Approve TokenizedLp for the zapped WETH before calling deposit",
+  "summary": "`zapWETH` now calls `weth.approve(address(tokenizedLpToken), amount)` after pulling the caller's WETH and before `deposit`. TokenizedLp's `transferFrom` on the helper then has an allowance, so the zap mints LP instead of reverting.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Radiant-security-review-June.md",
+    "note": "Pashov Audit Group (C-01) recommends approving UniV3TokenizedLp from UniV3PoolHelper. The report lists a fixes-review commit (radiant-capital/v2-core d64d0bb) but that repository is not public, so the shipped code could not be checked. The patch approves exactly the pulled amount right before deposit, in place of the VULN comment, so no allowance is left behind and no line moves; layout, interface and access control are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol",
+      "patched": "patch/src/test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol"
+    }
+  ],
+  "test": "test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zap",
+    "label": "Reverts with zap: the zap no longer fails, so the run's check that it did fails. On its own the same zap mints 100 LP for 100 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 91,
+    "title": "Fix: the helper approves TokenizedLp",
+    "text": "After pulling the caller's 100 WETH, zapWETH approves TokenizedLp for exactly that amount. The deposit on the next line can now pull the WETH from the helper."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same run: the caller is funded with 100 WETH",
+      "text": "run() starts as before. This is the amount the zap should turn into LP."
+    },
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "LockZap calls zapWETH",
+      "text": "The caller has approved the helper for 100 WETH and holds the LockZap role."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "100 WETH moves into the helper (unchanged)",
+      "text": "safeTransferFrom succeeds. The helper now holds the tokens deposit will pull."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 91,
+      "title": "Fix: the helper approves TokenizedLp",
+      "text": "weth.approve(address(tokenizedLpToken), amount) gives TokenizedLp an allowance of 100 WETH on the helper."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "TokenizedLp pulls the WETH",
+      "text": "transferFrom on the helper now passes the allowance check. TokenizedLp receives 100 WETH and mints 100 LP to the caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The caller received 100 LP, so the run's check fails",
+      "text": "lpMinted is 100 ether and the caller's WETH balance is 0: the zap did its job. The next check, require(zapReverted, \"zap\"), expects the vulnerable revert, so it reverts and the whole run is rolled back."
+    }
+  ]
+}

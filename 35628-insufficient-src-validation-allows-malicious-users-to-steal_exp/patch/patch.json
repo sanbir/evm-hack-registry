@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the allowance in transferFrom, as WETH9 does",
+  "summary": "`transferFrom` now skips the allowance only for an infinite approval and otherwise requires `allowance[src][msg.sender] >= wad` before deducting it, the check WETH9 has. A zero allowance no longer skips the check, so the attacker's pull of the victim's 1,000 WSHIDO reverts with `allowance`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-05-28-Shido.md",
+    "note": "Zokyo recommends refactoring transferFrom to account for src != msg.sender and deduct accordingly; the finding is Resolved and the retest says the updated WSHIDO stops the exploit, but the fixed WSHIDO source is not published with the report. The finding says WSHIDO is a fork of mainnet WETH9, so the patch restores WETH9's transferFrom branch (skip only for type(uint256).max, otherwise require allowance >= wad, then deduct) with the reason string the PoC's own WSHIDOFixed uses. The balance move, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol",
+      "patched": "patch/src/test/35628-insufficient-src-validation-allows-malicious-users-to-steal.sol"
+    }
+  ],
+  "test": "test/35628-insufficient-src-validation-allows-malicious-users-to-steal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allowance",
+    "label": "Reverts with allowance: the zero allowance is checked, nothing moves and the attacker ends with 0 WSHIDO"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 33,
+    "title": "Fix: a zero allowance fails the allowance check",
+    "text": "The allowance branch now runs for every spender that is not src, unless the approval is infinite, and it starts with require(allowance >= wad). The victim's allowance to the attacker is 0 and wad is 1,000 WSHIDO, so the call reverts with allowance before either balance changes. The revert unwinds run(), so the attacker holds 0 WSHIDO."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "Same attack: mint 1,000 WSHIDO to the victim",
+      "text": "run() starts as before. The victim has never approved the attacker."
+    },
+    {
+      "contract": "exploit",
+      "line": 72,
+      "title": "Allowance is 0",
+      "text": "The attacker reads its allowance from the victim: 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "transferFrom the victim for 1,000",
+      "text": "The same call as in the vulnerable run: src is the victim, dst is the attacker, wad is 1,000 WSHIDO."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 32,
+      "title": "The allowance branch is entered",
+      "text": "src is not msg.sender and the allowance is not infinite. The old condition also required a non-zero allowance; that is gone, so a zero allowance no longer skips the branch."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "Fix: the allowance check reverts",
+      "text": "require(0 >= 1,000 WSHIDO) fails with allowance. The victim's balance is never debited and run() is rolled back."
+    }
+  ]
+}

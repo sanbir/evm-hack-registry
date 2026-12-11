@@ -81,6 +81,57 @@ flowchart TD
 
 The bridge cannot announce a deposit. Every call from the authorized deposit contracts reverts, so the destination credit stays 0. Users cannot complete the messaging step the deposit contracts exist to perform. This is a liveness break of `sendMessage`, not a permissionless drain. The fixed modifier shows the two intended callers succeed.
 
+## Fix
+
+**Reject a caller only when it is neither deposit contract.** The condition in `onlyDeposit` changes
+from `||` to `&&`: the modifier reverts only when `msg.sender` is not `depositETH` and not
+`depositUSD`. That is the only change: the storage layout, the interface and the PoC's own
+`fixedMode` control branch are as before.
+
+```diff
+         if (fixedMode) {
+             // FIX: reject only when the caller is neither deposit contract
+             if (msg.sender != depositETH && msg.sender != depositUSD) revert NotDepositContract(msg.sender);
+-        } else if (msg.sender != depositETH || msg.sender != depositUSD) {
+-            revert NotDepositContract(msg.sender); // @> VULN: OR is true for every caller, including both deposit contracts
++        } else if (msg.sender != depositETH && msg.sender != depositUSD) {
++            revert NotDepositContract(msg.sender); // FIX: AND rejects only a caller that is neither deposit contract
+         }
+         _;
+```
+
+**Why it stops the exploit.** The harm is that `sendMessage` reverts for the two contracts allowed to
+call it, so no deposit is ever announced. With `&&`, DepositETH fails only the first comparison
+(`msg.sender != depositETH` is false), the conjunction is false and the call goes through; the same
+holds for DepositUSD. In the same run both bridge calls succeed and `sent` reaches 2, so the run's
+check that DepositETH was rejected reverts with `depositETH was accepted`. Repeating the two bridge
+calls after that revert delivers both messages (`sent` = 2, last payload `usd-user`). Any other
+caller still reverts with `NotDepositContract`.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01: replace `||` with `&&` in
+`onlyDeposit` of `Messaging` and `MessagingBera`. The report names a fixes-review commit of
+Nexus-2023/NativeYield, but that repository is not public and H-01 has no status line, so the
+shipped code could not be checked. The patch applies the recommendation to the PoC's vulnerable
+branch in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol](patch/src/test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol);
+[test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier_patch.sol](test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_both_deposit_contracts_are_rejected` (control, original code) | PASS: both bridge calls revert, `sent` = 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `depositETH was accepted`; the same two bridge calls then succeed, `sent` = 2 |
+| `test_patched_onlyDepositContractsCanSend` (functionality) | PASS: both deposit contracts deliver (`sent` = 2); the test contract and a stranger revert with `NotDepositContract` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed modifier. "Go to the fix" stops on the `&&` check letting DepositETH through.
+
 ## How to reproduce
 
 ```bash

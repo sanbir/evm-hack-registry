@@ -238,6 +238,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Run the account health check at the end of donateToReserves().** After burning the donated
+eTokens and crediting the reserve, `donateToReserves()` now calls `checkLiquidity(account)`, the
+same health check `withdraw()`, `mint()`, `burn()` and `transferFrom()` in the same module already
+run. That one line is the whole change: no storage layout change, no interface change, and
+`liquidate()` is untouched.
+
+```diff
+         assetStorage.users[account].balance = encodeAmount(newBalance);
+         assetStorage.reserveBalance = assetCache.reserveBalance = encodeSmallAmount(assetCache.reserveBalance + amount);
+ 
+         emit Withdraw(assetCache.underlying, account, amount);
+         emitViaProxy_Transfer(proxyAddr, account, address(0), amount);
++
++        checkLiquidity(account);
+ 
+         logAssetStatus(assetCache);
+     }
+```
+
+**Why it stops the exploit.** The attack needs the violator account to make itself insolvent:
+both `mint(200M)` calls pass their own health checks, and only `donateToReserves(100M)` pushes the
+violator's eDAI below its 390M dDAI debt. With the fix that donation is checked like any other
+balance decrease, so it reverts with `e/collateral-violation`. The revert unwinds the violator's
+setup and the Aave flash loan with it; there is no insolvent account to self-liquidate, no
+discount yield, and no withdrawal. Euler keeps all 8,904,507.35 DAI it held, and the attacker ends
+with 0 DAI instead of 8,877,507.35 DAI. Donations that leave the donor healthy still go through.
+
+**Provenance.** Euler's own account of the exploit
+([War & Peace: behind the scenes of Euler's $240M exploit recovery](https://www.euler.finance/blog/war-peace-behind-the-scenes-of-eulers-240m-exploit-recovery))
+says `donateToReserves()`, added in eIP-14 to fix a "first depositor" bug, lacked a health check,
+so a user could donate their collateral, become unhealthy and self-liquidate for a bonus larger
+than the donation. Euler's incident response was operational: it disabled the EToken module
+(blocking deposits and donations), and Euler v1 was never relaunched, so there is no shipped code
+fix to copy. The patch is ours: the protocol's existing `checkLiquidity(account)` call, placed as in
+`withdraw()`. Two corrections to the sections above: the Remediation's "forbid self-liquidation"
+(`underlying == collateral`) is not the fix Euler identified and was not tested here; Euler's
+response disabled the EToken module rather than a self-liquidation path. And at the fork block
+Euler held 8,904,507.35 DAI; the 38.9M DAI the liquidator withdraws includes the 30M DAI the
+attacker itself paid in (20M deposit + 10M repay).
+
+**Verified with Foundry.** The patched module
+([patch/src/contracts/modules/EToken.sol](patch/src/contracts/modules/EToken.sol)) is compiled
+with the on-chain EToken module's exact compiler settings (the bytecode match is checked),
+immutables carried over, and etched over the EToken module implementation at the fork block
+([patch/runtime/](patch/runtime/0xbb0d4bb654a21054af95456a3b29c63e8d1f4c0a.hex)); eDAI reaches it
+through Euler's module dispatcher. [test/Euler_patch.sol](test/Euler_patch.sol) runs the same
+attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-03-Euler_exp --match-path test/Euler_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsDaiReserves` (control, original code) | PASS: Euler DAI 8,904,507.35 → 0; attacker keeps 8,877,507.35 DAI |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `e/collateral-violation`; Euler still holds 8,904,507.35 DAI, reserves unchanged, attacker 0 DAI |
+| `test_patched_healthyDonationsStillWork` (functionality) | PASS: a leveraged account donates 1,000 eDAI and stays healthy (reserve credited); donating 1M of its collateral reverts; a debt-free depositor donates its whole balance (48,920.31 eDAI) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `donateToReserves()`. "Go to the fix" jumps to the new
+`checkLiquidity(account)` line, where the donation reverts.
+
+---
+
 ## How to reproduce
 
 The PoC lives in a standalone Foundry project:

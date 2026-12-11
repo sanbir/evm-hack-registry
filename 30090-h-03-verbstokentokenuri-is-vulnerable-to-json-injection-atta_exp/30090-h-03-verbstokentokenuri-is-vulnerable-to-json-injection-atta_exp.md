@@ -203,6 +203,118 @@ free-text metadata fields) using a JSON-safe sanitizer such as the
 persisting them, or escape embedded quotes/backslashes when constructing the
 JSON string in `Descriptor.constructTokenURI()`.
 
+## Fix
+
+**Escape quotes and backslashes in every tokenURI JSON field.** The Descriptor
+now passes `name`, `description`, `image` and `animation_url` through an internal
+`escape()` that puts a backslash before every `"` and `\` before concatenating
+the JSON. `CultureIndex.createPiece()`, the storage layout and every external
+function are unchanged. This is the fix Revolution shipped in its
+[`Descriptor.constructTokenURI()`](https://github.com/collectivexyz/revolution-protocol/blob/ea6cf4d3fb6330dd118790e2337aa60199f0f0d1/packages/revolution/src/Descriptor.sol#L102-L150).
+
+```diff
+             abi.encodePacked(
+                 '{"name":"',
+-                name,
++                escape(name),
+                 '", "description":"',
+-                description,
++                escape(description),
+                 '", "image": "',
+-                image,
+-                // @> VULN: animation_url is attacker-controlled and concatenated with
+-                // NO escaping — a value containing `", "image": "..."` breaks out of
+-                // its own field and injects a brand-new "image" key. Descriptor.sol:L106.
++                escape(image),
++                // FIX: every field is passed through escape(), so a `"` in attacker
++                // input becomes `\"` and stays inside its own JSON string value
++                // (the fix Revolution shipped in Descriptor.constructTokenURI()).
+                 '", "animation_url": "',
+-                animation_url,
++                escape(animation_url),
+                 '"}'
+             )
+         );
+     }
++
++    /// @notice FIX (Revolution's shipped Descriptor.escape(), "altered from
++    ///         Uniswap V3"): backslash-escape every `"` and `\` so a field can
++    ///         never close its own JSON string. The counter is uint256 here
++    ///         (upstream uses uint8, which reverts on 256+ quotes).
++    function escape(string memory str) internal pure returns (string memory) {
++        bytes memory strBytes = bytes(str);
++        uint256 quotesCount = 0;
++        uint256 len = strBytes.length;
++        for (uint256 i = 0; i < len; i++) {
++            if (strBytes[i] == '"') {
++                quotesCount++;
++            } else if (strBytes[i] == "\\") {
++                quotesCount++;
++            }
++        }
++        if (quotesCount > 0) {
++            bytes memory escapedBytes = new bytes(len + (quotesCount));
++            uint256 index;
++            for (uint256 i = 0; i < len; i++) {
++                if (strBytes[i] == '"') {
++                    escapedBytes[index++] = "\\";
++                } else if (strBytes[i] == "\\") {
++                    escapedBytes[index++] = "\\";
++                }
++                escapedBytes[index++] = strBytes[i];
++            }
++            return string(escapedBytes);
++        }
++        return str;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack depends on the `"` at the start of the
+`animationUrl` payload closing the `animation_url` string so that
+`"image": "ipfs://fakeMonaLisa` becomes a second key. With the fix, the 4 quotes in
+the payload are escaped and the minted token's JSON is
+
+```json
+{"name":"Mona Lisa", "description":"A renowned painting by Leonardo da Vinci", "image": "ipfs://realMonaLisa", "animation_url": "\", \"image\": \"ipfs://fakeMonaLisa"}
+```
+
+It has one `image` key, `ipfs://realMonaLisa` (the image voters approved), and a
+JSON parser returns the payload as the literal `animation_url` text. The piece is
+still accepted and minted; what changes is that its metadata can no longer
+contradict what was voted on.
+
+**Provenance.** The sponsor confirmed the finding; the report recommends
+sanitizing input with the OWASP JSON Sanitizer. Revolution's published
+`Descriptor` escapes on output instead, wrapping all four fields of
+`constructTokenURI()` in `escape()`. The public repository's history is one
+squashed commit, so the link above points at the shipped file rather than a
+separate fix commit. The patch copies `escape()` into this PoC's `Descriptor` and
+applies it in `buildJSON()`, the concatenation `constructTokenURI()` uses. One
+deviation: the quote counter is `uint256` rather than upstream's `uint8`, which
+would revert (and make `tokenURI()` unusable for that token) on a field with 256
+or more quotes and backslashes.
+
+**Verified with Foundry.** Patched source:
+[patch/src/test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol](patch/src/test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta.sol);
+test:
+[test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta_patch.sol](test/30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta_patch.sol).
+
+```bash
+cd 30090-h-03-verbstokentokenuri-is-vulnerable-to-json-injection-atta_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: the minted token's raw JSON contains both `ipfs://realMonaLisa` and the injected `ipfs://fakeMonaLisa` (Node's `JSON.parse` on that JSON returns `image` = `ipfs://fakeMonaLisa`) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the JSON equals the escaped string above, has exactly one `"image": "` key, `vm.parseJsonString(".image")` = `ipfs://realMonaLisa`, `.animation_url` = the payload, and `tokenURI()` is its base64 data URI |
+| `test_patched_honestPieceUnchanged` (functionality) | PASS: an honest piece's JSON and `tokenURI()` are byte-for-byte what the unpatched code produced |
+| `test_patched_quotesInTextRoundTrip` (functionality) | PASS: a title `The "Kiss"` and a description with `\` and quotes parse back to the original text |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to
+replay the same attack against the fixed code. "Go to the fix" stops in `escape()`
+where a backslash is written before each quote of the `animation_url` payload.
+
 ## How to reproduce
 
 ```bash

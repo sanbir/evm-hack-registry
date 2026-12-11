@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Execute a vote only after its voting period has ended",
+  "summary": "`Voting._canExecute()` no longer returns `true` while a vote is still open just because yea already exceeds the support threshold of the snapshot supply. A vote now executes only after its 30-day `voteTime` has run out, so `vote(id, true, true)` records the YES but cannot mint in the same transaction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://ambcrypto.com/governance-takeover-lets-attacker-mint-10b-top-tokens-in-1-5m-exploit/",
+    "note": "Blockaid's analysis of the incident (quoted by AMBCrypto; also covered by The Defiant) names the cause: the Aragon Voting app allowed create, vote and execute in a single transaction with no timelock. No fix by the Token of Power team or Aragon was published. The code fix is ours: remove Aragon Voting's early-execution shortcut in `_canExecute()`, the same change Lido made in its Aragon Voting fork (lidofinance/aragon-apps, apps/voting/contracts/Voting.sol: `_canExecute` requires the vote to be closed, and `_executesIfDecided` was 'deprecated to introduce a proper lock period between decision and execution'). Storage layout and the external interface are unchanged; the removed lines are replaced by comment lines so line numbers stay put."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb935c3d80229d5d92f3761b17cd81dc2610e3a45",
+      "chainId": 1,
+      "contractName": "Voting",
+      "files": [
+        "Voting.sol"
+      ]
+    }
+  ],
+  "test": "test/TOPBPool_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "654002006332029602963",
+    "label": "No TOP minted: drain() can only sell the 8,192 TOP the address already held, for ~654.00 WETH (exactly what selling that position without any vote gives); the pool keeps ~290.24 WETH plus the TOP it bought"
+  },
+  "fix": {
+    "contract": "0xb935c3d80229d5d92f3761b17cd81dc2610e3a45",
+    "file": "Voting.sol",
+    "line": 2159,
+    "title": "Fix: an open vote cannot execute",
+    "text": "With the early-execution return gone, `_canExecute()` reaches the `_isVoteOpen` check first. Vote 0 was created in this transaction and its 30-day `voteTime` has barely started, so it returns `false`: `_vote()` records the 8,192 TOP YES but does not run the mint script. The vote can only execute after the voting period ends, which leaves 30 days in which the mint proposal is public and holders and LPs can exit."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same attack: stage the mint vote",
+      "text": "drain() forwards a script through the TokenManager that opens an Aragon vote whose execution script calls `TokenManager.mint(thisAddress, 10,000,000,000 TOP)`, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Vote YES and ask to execute",
+      "text": "`vote(0, true, true)` casts the address's 8,192.000001 TOP snapshot stake, just over 50% of the 16,384 TOP snapshot supply, and asks Voting to execute the script if the vote is decided."
+    },
+    {
+      "contract": "0xb935c3d80229d5d92f3761b17cd81dc2610e3a45",
+      "file": "Voting.sol",
+      "line": 2159,
+      "title": "Fix: the vote is still open",
+      "text": "`_canExecute()` no longer short-circuits on yea > 50% of the snapshot. The vote is open for another 30 days, so it returns `false`: the YES is recorded, the mint script does not run and no TOP is minted."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Only the held TOP is left to sell",
+      "text": "The sell loop now has just the 8,192 TOP the address already owned. Two swaps (3,359 TOP, then the remaining 4,833 TOP) sell all of it into the pool for ~654.00 WETH: the market value of the existing position, not free-minted supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "No drain",
+      "text": "~654.00 WETH (including the contract's ~0.045 WETH dust) goes to the attacker EOA, exactly what a plain sale of the 8,192 TOP yields with no vote at all. The pool keeps ~290.24 WETH and the TOP it bought, instead of being emptied to 6.9e-7 WETH."
+    }
+  ]
+}

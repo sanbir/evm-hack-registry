@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a value + fee sum that overflows in transferProxy's balance guard",
+  "summary": "The balance guard now reverts when `_feeSmt + _value` wraps (`_feeSmt + _value < _value`), before comparing it with `balances[_from]`. The sum can no longer wrap to 0, so `_from` must really hold `_value + _feeSmt`, and the debit at the end of the function subtracts the full amount.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://peckshield.com/2018/04/25/proxyOverflow/",
+    "note": "PeckShield's proxyOverflow advisory (CVE-2018-10376) names the unchecked `_feeSmt + _value` in transferProxy as the cause. SmartMesh's response was operational: exchanges suspended SMT and the SmartMesh Foundation said it would burn SMT equal to the counterfeit amount to keep the total supply at 3,141,592,653 (https://www.coindesk.com/markets/2018/04/25/crypto-exchanges-pause-services-over-contract-bugs). No fixed redeploy of SMT was found, so the code change is ours: a SafeMath-style overflow check on the sum, in place on line 206."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x55f93985431fc9304077687a35a1ba103dc1e081",
+      "chainId": 1,
+      "contractName": "SMT",
+      "files": [
+        "SMT.sol"
+      ]
+    }
+  ],
+  "test": "test/SmartMesh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "transferProxy reverts (no reason string): no SMT is minted, the attacker's SMT balance stays 0"
+  },
+  "fix": {
+    "contract": "0x55f93985431fc9304077687a35a1ba103dc1e081",
+    "file": "SMT.sol",
+    "line": 206,
+    "title": "Fix: the overflowing value + fee sum is rejected",
+    "text": "The attacker's `_value` (0x8fff…ffff) and `_feeSmt` (0x7000…0001) add up to exactly 2^256, which wraps to 0. The patched guard first checks `_feeSmt + _value < _value`: the wrapped sum 0 is smaller than `_value`, so the call reverts before the signature check, before any balance is credited, and before the nonce is bumped."
+  },
+  "story": [
+    {
+      "contract": "0x55f93985431fc9304077687a35a1ba103dc1e081",
+      "file": "SMT.sol",
+      "line": 204,
+      "title": "Same attack: one forged call to transferProxy",
+      "text": "The attacker EOA sends the same call as before: `_from = _to = 0xDF31…B46F` (the address ecrecover returns for its chosen v, r, s), `_value = 0x8fff…ffff` and `_feeSmt = 0x7000…0001`, which sum to exactly 2^256. The `transferAllowed(_from)` modifier passes as in the vulnerable run."
+    },
+    {
+      "contract": "0x55f93985431fc9304077687a35a1ba103dc1e081",
+      "file": "SMT.sol",
+      "line": 206,
+      "title": "Fix: the sum wraps, so the guard reverts",
+      "text": "`_feeSmt + _value` still wraps to 0, but the patched guard now compares it with `_value`: 0 < 0x8fff…ffff, so the call reverts. Before the fix this line only checked `balances[_from] < 0`, which never reverts. Lines 214, 217 and 220 never run: `_to` is not credited ~6.51e58 SMT, the attacker is not credited ~5.07e58 SMT, the nonce of `_from` is not bumped, and the attacker's SMT balance stays 0."
+    }
+  ]
+}

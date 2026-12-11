@@ -156,6 +156,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Take the slippage floor from a Chainlink stETH/ETH oracle instead of Curve's get_dy.** This is
+the fix Sablier shipped ([2e0abaf](https://github.com/sablier-labs/lockup/commit/2e0abaf7b026126895443b416bd4bf3e7d6c9bea),
+plus the zero-price check from [7fae842](https://github.com/sablier-labs/lockup/commit/7fae8429bdb2b88d4b0e63dcf25eb8a1477e5a8a)):
+`_wstETHToWeth` prices the unstaked stETH with the oracle, applies the 0.5% tolerance to that fair
+output, and reverts if the oracle price is zero. The swap itself, the post-swap check and
+`unstakeFullAmount` are unchanged.
+
+```diff
+-        // Get expected amount of ETH to receive from swapping stETH for ETH via Curve.
+-        // @> VULN: minEthOut is derived from get_dy, which reads the same
+-        //    current (attacker-manipulable) reserves that exchange reads.
+-        //    Slippage only guards price movement BETWEEN get_dy and exchange
+-        //    in the same tx (always zero). Sandwich front-run depresses both.
+-        //    FIX: use Chainlink stETH/ETH oracle (or caller-supplied minOut).
+-        uint256 expectedEthOut = CURVE_POOL.get_dy(1, 0, stETHAmount);
++        // Get the stETH/ETH price from the Chainlink oracle in its native 18 decimals.
++        // FIX: the reference price no longer comes from get_dy on the Curve pool the swap
++        //    trades against, so a front-run that skews the pool's reserves cannot pull
++        //    minEthOut down with the swap.
++        uint128 oraclePrice = _safeOraclePrice(stETHETHOracle);
+ 
++        // Check: the oracle price is not zero.
++        if (oraclePrice == 0) {
++            revert("oracle price zero");
++        }
++
++        // Calculate the fair ETH output using the oracle price as a manipulation-resistant reference.
++        uint256 fairEthOut = (stETHAmount * oraclePrice) / 1e18;
++
+         // Calculate minimum acceptable output with slippage tolerance.
+-        // ud(expectedEthOut).mul(UNIT.sub(slippageTolerance)).unwrap() → plain math
+-        uint256 minEthOut = (expectedEthOut * (UNIT - slippageTolerance)) / UNIT;
++        // ud(fairEthOut).mul(UNIT.sub(slippageTolerance)).unwrap() → plain math
++        uint256 minEthOut = (fairEthOut * (UNIT - slippageTolerance)) / UNIT;
+```
+
+The rest of the diff is wiring: a `stETHETHOracle` address appended after `sablierBob` with a
+one-time `setStETHETHOracle`, a `_safeOraclePrice` helper (Sablier's `SafeOracle.safeOraclePrice`
+with `normalize: false`: 0 for an unset oracle, a failed call, 0 or more than 36 decimals, a
+non-positive or oversized price, or an `updatedAt` in the future), a fixed-answer
+`MockStETHETHFeed`, and one line in the `Exploit` constructor that deploys the feed at
+1 stETH = 1 ETH and sets it.
+
+**Why it stops the exploit.** The sandwich works because the front-run lowers the quote and the
+swap together. After the fix the front-run still makes the pool pay 96 WETH for 100 stETH, but the
+floor is 0.995 × 100 stETH × 1.0 = 99.5 WETH from the oracle (95.52 in the vulnerable run). The
+pool's `min_dy` check (`require(actualOutput >= minDy, "slippage")`) rejects the swap and the whole
+unstake reverts: no WETH amount is recorded for the vault, it keeps its 100 wstETH, the attacker
+gets no WETH, and a later unstake at the fair price pays the full 100 WETH.
+
+**Provenance.** Cyfrin recommended a Chainlink stETH/ETH oracle or a caller-supplied `minEthOut`;
+Sablier shipped the oracle, adding an immutable `STETH_ETH_ORACLE` constructor argument, and after
+the mitigation review added the zero-price revert. Cyfrin marked it Verified, noting that there is
+no staleness check, a design choice so users can still exit when the oracle lags. The patch keeps
+that choice. This PoC's reduced adapter already sets `sablierBob` through a one-time setter
+instead of the constructor, so the feed is set the same way; the `Exploit` deploys the feed after
+`SablierBob`, so the six contracts of the original run keep their addresses, and `run()` is
+unchanged. The adapter keeps the PoC's plain-math stand-in for `UD60x18` and its revert strings.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol](patch/src/test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.sol);
+[test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow_patch.sol](test/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_sandwichOnUnstaking` (control, original code) | PASS: vault records 96 WETH instead of 100, attacker keeps 4 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `slippage`; nothing recorded, vault keeps 100 wstETH, attacker 0 WETH; a later fair unstake pays 100 WETH |
+| `test_patched_unstakeAtFairPricePaysFull` (functionality) | PASS: unskewed pool, unstake pays 100 WETH |
+| `test_patched_smallPoolMoveWithinToleranceStillUnstakes` (functionality) | PASS: a 0.3% pool move stays within the 0.5% tolerance, unstake pays 99.7 WETH |
+| `test_patched_zeroOraclePriceReverts` (the 7fae842 check) | PASS: a zero oracle price reverts with `oracle price zero` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops on `minEthOut`, now 99.5 WETH from
+the oracle instead of 95.52 from the skewed pool.
+
+---
+
 ## Sources
 
 - [AuditVault finding #65583](https://github.com/Auditware/AuditVault/blob/main/findings/65583-circular-slippage-protection-in-sablierlidoadapter-wstethtow.md)

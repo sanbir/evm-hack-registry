@@ -1,0 +1,13 @@
+--- a/test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol
++++ b/test/57138-wrong-amount-is-minted-to-user-when-they-deposit-into-the-le.sol
+@@ -106,8 +106,8 @@
+             balanceIncrease = scaledBalance.rayMul(index_) - scaledBalance.rayMul(userIndex[onBehalfOf]);
+         }
+         userIndex[onBehalfOf] = index_.toUint128();
+-        // @> VULN: mints amountToMint (underlying) instead of the scaled share amountScaled
+-        _mint(onBehalfOf, amountToMint.toUint128());
++        // FIX: mint the scaled share amountToMint.rayDiv(index_), as Aave _mintScaled does
++        _mint(onBehalfOf, amountScaled.toUint128());
+         lastBalanceIncrease = balanceIncrease;
+         lastBalanceIncrease = caller == address(0) ? lastBalanceIncrease : balanceIncrease;
+         return (isFirstMint, amountToMint, totalSupply, amountScaled);

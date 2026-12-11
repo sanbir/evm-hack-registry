@@ -1,0 +1,40 @@
+--- a/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol
++++ b/test/63541-c-01-receivefromdepositpool-does-not-track-assets-transferre.sol
+@@ -80,12 +80,12 @@
+         depositPool = _depositPool;
+     }
+ 
+-    function receiveFromDepositPool(address asset) external onlyDepositPool {
++    function receiveFromDepositPool(address asset, uint256 amount) external onlyDepositPool {
+         // All assets are now ERC20 tokens (including WHYPE)
+-        uint256 balanceBefore = IERC20(asset).balanceOf(address(this));
+-        // Assets should be transferred before calling this function
+-        uint256 balanceAfter = IERC20(asset).balanceOf(address(this));
+-        uint256 received = balanceAfter - balanceBefore; // @> balanceBefore and balanceAfter are read with NO transfer between them, so received is ALWAYS 0
++        // FIX: the deposit pool transfers the assets BEFORE this call, so a balance read
++        // before and after inside this call always differs by 0. The deposit pool now
++        // passes the amount it transferred, and the vault credits exactly that amount.
++        uint256 received = amount;
+         claimableAssets[asset] += received;
+         emit AssetsReceivedFromDepositPool(asset, received);
+     }
+@@ -178,7 +178,7 @@
+         // Deposit pool transfers the user's withdrawal assets into the vault
+         // (transferAssetToUnstakingVault), then tells the vault to track them.
+         asset.mint(address(vault), AMOUNT);
+-        vault.receiveFromDepositPool(address(asset));
++        IElytraUnstakingVaultV1Old(address(vault)).receiveFromDepositPool(address(asset));
+ 
+         // Bug: claimableAssets stays 0 despite 10e18 sitting in the vault.
+         buggyClaimable = vault.claimableAssets(address(asset));
+@@ -206,3 +206,10 @@
+         sinkMarkerBalance = marker.balanceOf(SINK);
+     }
+ }
++
++// The pre-fix one-argument entry point. The deposit pool in this run keeps sending the
++// same calldata (same selector and argument) as in the vulnerable run; the patched
++// ElytraUnstakingVaultV1 only has receiveFromDepositPool(address,uint256).
++interface IElytraUnstakingVaultV1Old {
++    function receiveFromDepositPool(address asset) external;
++}

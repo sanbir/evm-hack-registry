@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Convert the probe royalty back into basis points before applying it",
+  "summary": "`_getRoyaltyPercentage` now returns `royaltyAmount * 10_000 / PROBE`: the 10 that `royaltyInfo(0, 1000)` reports for a 1% royalty becomes 100 bps. A 1 ether sale then pays the creator 0.01 ether, not 0.001 ether, and the seller no longer keeps the 0.009 ether gap.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf",
+    "note": "Cantina (finding 3.2.1) recommends that _getRoyaltyPercentage return the real royalty percentage derived from the sale price passed to royaltyInfo. Sweep n' Flip fixed it in snf-bridge-contracts-v1 PR 12, which is not public; Cantina verified the fix and noted it still probes token ID 0. The patch implements the recommendation in place: the probe amount is scaled back to basis points of the probe price. The probe price, token ID 0, storage and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol",
+      "patched": "patch/src/test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi.sol"
+    }
+  ],
+  "test": "test/46495-incorrect-casting-in-bridge-getroyaltypercentage-leads-to-mi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "callback paid 0.001 ether",
+    "label": "Reverts with \"callback paid 0.001 ether\": the creator now gets the full 0.01 ether royalty, so the seller cannot keep 0.999 ether"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 67,
+    "title": "Fix: the probe amount is turned back into basis points",
+    "text": "royaltyInfo(0, 1000) still returns 10 for a 1% royalty. _getRoyaltyPercentage now returns 10 * 10000 / 1000 = 100, the royalty in basis points, instead of the raw 10. executeSale applies 100 bps to the 1 ether sale: royaltyPaid = 1 ether * 100 / 10000 = 1e16."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "Same run: probe a 1% royalty at sale price 1000",
+      "text": "run() starts as before. royaltyInfo(0, 1000) returns 10, which is 1% of 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Settle the same 1 ether sale",
+      "text": "The buyer pays 1 ether through the bridge, with the seller (the exploit) as the recipient of the proceeds."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 67,
+      "title": "Fix: 10 becomes 100 bps",
+      "text": "_getRoyaltyPercentage returns royaltyAmount * 10_000 / PROBE = 10 * 10000 / 1000 = 100, the real percentage, not the probe amount. executeSale computes royaltyPaid = 1 ether * 100 / 10000 = 1e16."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 77,
+      "title": "The creator is paid 0.01 ether",
+      "text": "The buyer pays the creator 1e16 (0.01 ether), the amount royaltyInfo itself gives for a 1 ether sale, ten times the 1e15 of the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 78,
+      "title": "The seller receives 0.99 ether",
+      "text": "The creator was paid 0.01 ether; the seller gets 1 ether - 1e16, not the 0.999 ether of the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The underpayment never happens",
+      "text": "The run requires the creator to have received only 1e15. It received 1e16, so require reverts with \"callback paid 0.001 ether\" and the whole sale is rolled back."
+    }
+  ]
+}

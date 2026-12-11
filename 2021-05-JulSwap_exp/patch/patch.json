@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to price addBNB() from pool reserves that moved in the same block",
+  "summary": "`addBNB()` now reads the pair's `blockTimestampLast` and reverts if the JULb/WBNB reserves were updated in the current block. The protocol can then only pair its own JULb at a price that stood across a block boundary, so a flash-loan dump earlier in the same transaction can no longer set the rate.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://justliquidity.medium.com/important-news-for-jul-julb-holders-8a1090058382",
+    "note": "No technical post-mortem, code fix or fixed redeploy of JulProtocolV2 was found. JustLiquidity's public response (the linked Medium notice, as summarized on CoinMarketCap; the post itself returns 403 to scripts) asked holders to swap JUL/JULb into the new JULD token. The patch is derived from the root cause: addBNB() funds the JULb side of a liquidity add at the pool's instantaneous spot ratio. It rejects reserves updated in the current block, which removes the atomic (flash-loan) manipulation. A TWAP oracle would also cover a price held across blocks, but it needs stored price observations that an etched contract cannot initialize. The pair address is recomputed with pairFor, like the existing BSCswapLibrary.getReserves call, instead of reading the `pair` storage slot, which the PoC's offline state snapshot does not contain. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x41a2f9ab325577f92e8653853c12823b35fb35c4",
+      "chainId": 56,
+      "contractName": "JulProtocolV2",
+      "files": [
+        "JulProtocolV2.sol"
+      ]
+    }
+  ],
+  "test": "test/JulSwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Pool reserves changed in this block",
+    "label": "Reverts with \"Pool reserves changed in this block\": no profit, the protocol keeps its 148,525 JULb"
+  },
+  "fix": {
+    "contract": "0x41a2f9ab325577f92e8653853c12823b35fb35c4",
+    "file": "JulProtocolV2.sol",
+    "line": 997,
+    "title": "Fix: addBNB() rejects reserves that moved in this block",
+    "text": "addBNB() reads blockTimestampLast from the JULb/WBNB pair. The attacker's dump a moment earlier updated it to the current block's timestamp, so the require fails before quote() runs. The protocol never prices its JULb from the crashed reserves, and the revert unwinds the dump, the flash swap and everything else."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-borrow 70,000 JULb",
+      "text": "run() flash-borrows 70,000 JULb from the unrelated JULb pair, exactly as in the vulnerable run. The pair calls back BSCswapCall()."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Dump the JULb into the JULb/WBNB pool",
+      "text": "swapExactTokensForBNB still succeeds: the pool's reserves go from 15,123 JULb / 1,703.55 WBNB to 85,123 JULb / 303.41 WBNB, and the pair records this block's timestamp as blockTimestampLast."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "The attacker calls addBNB{value: 515 ether}",
+      "text": "In the vulnerable run this made the protocol pair 144,487 of its own JULb at the crashed price."
+    },
+    {
+      "contract": "0x41a2f9ab325577f92e8653853c12823b35fb35c4",
+      "file": "JulProtocolV2.sol",
+      "line": 996,
+      "title": "addBNB() asks when the reserves last changed",
+      "text": "The patched addBNB() reads blockTimestampLast from the JULb/WBNB pair before quoting. The dump above set it to the current block."
+    },
+    {
+      "contract": "0x41a2f9ab325577f92e8653853c12823b35fb35c4",
+      "file": "JulProtocolV2.sol",
+      "line": 997,
+      "title": "Fix: the deposit reverts",
+      "text": "The reserves changed in this block, so addBNB() reverts with \"Pool reserves changed in this block\". The revert unwinds the whole transaction: the pool is restored, no JULb leaves the protocol and the attacker ends with nothing."
+    }
+  ]
+}

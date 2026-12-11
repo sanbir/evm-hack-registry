@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the truncated stake remainder in a buffer that pays withdrawals",
+  "summary": "`stake()` adds the sub-1e10 remainder that L1 cannot book (`amount - truncatedAmount`) to a new `hypeBuffer` held by the manager, and unstakes are paid from that buffer first and from L1 only for the rest. Every kHYPE minted is then backed by L1 credit or buffered HYPE, so the full 1.5e10 exit succeeds.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/spearbit/portfolio/blob/master/pdfs/Kinetiq-Spearbit-Security-Review-March-2025.pdf",
+    "note": "Kinetiq fixed the finding in e2bac5c; Cantina's review note: the fix computes the amount that would be lost and stores it in the buffer as withdrawal liquidity. The post-fix StakingManager (code-423n4/2025-04-kinetiq, src/StakingManager.sol, _distributeStake) does `hypeBuffer += remainder; amount -= remainder;` and withdrawals draw on hypeBuffer before L1. The audit's first recommendation (record only truncatedAmount) was not what shipped. The PoC's manager had no buffer, so the patch adds one: the remainder is buffered in stake(), and unstake/unstakeAs pay through _payOut (buffer first, then L1). The new state variable is appended last; the external interface is unchanged apart from the hypeBuffer() getter."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58596-precision-truncation-on-stake-may-lead-to-improper-accountin.sol",
+      "patched": "patch/src/test/58596-precision-truncation-on-stake-may-lead-to-improper-accountin.sol"
+    }
+  ],
+  "test": "test/58596-precision-truncation-on-stake-may-lead-to-improper-accountin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "should be insolvent",
+    "label": "Reverts with should be insolvent: the full 1.5e10 exit succeeds (0.5e10 from the buffer, 1e10 from L1), so no kHYPE is left unbacked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 67,
+    "title": "Fix: the 0.5e10 remainder is kept as buffer",
+    "text": "Only the 1e10 quantum goes to L1, as before. The 0.5e10 that L1 cannot book now stays on the manager and is added to hypeBuffer, so the 1.5e10 of kHYPE minted on the next line is backed in full: 1e10 on L1, 0.5e10 in the buffer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Same run: the user stakes 1.5e10 wei",
+      "text": "run() starts as before. The amount is not a multiple of 1e10, so 0.5e10 of it cannot be booked on L1."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 64,
+      "title": "L1 still gets only the 1e10 quantum",
+      "text": "stake() sends truncatedAmount = 1e10 to L1, unchanged. The 0.5e10 remainder stays on the manager."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 67,
+      "title": "Fix: the remainder is buffered",
+      "text": "hypeBuffer += amount - truncatedAmount records the 0.5e10 as exit liquidity. L1 credit (1e10) plus the buffer (0.5e10) now equals the 1.5e10 totalStaked."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "The full exit is tried",
+      "text": "The user unstakes all 1.5e10 kHYPE, the exit that reverted with L1 insolvent on the vulnerable code."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 119,
+      "title": "Paid from the buffer, then L1",
+      "text": "_payOut takes 0.5e10 from hypeBuffer and pulls only the remaining 1e10 from L1, which holds exactly that. The user receives the whole 1.5e10."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "No insolvency to show",
+      "text": "The run requires the full exit to fail. It succeeded, so require(unstakeFailed) reverts with should be insolvent and the run is rolled back: no kHYPE is left without backing."
+    }
+  ]
+}

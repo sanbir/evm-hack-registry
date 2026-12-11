@@ -1,0 +1,34 @@
+--- a/yUSDT.sol
++++ b/yUSDT.sol
+@@ -284,6 +284,7 @@
+     function mint(address receiver, uint256 amount) external payable returns (uint256 mintAmount);
+     function burn(address receiver, uint256 burnAmount) external returns (uint256 loanAmountPaid);
+     function assetBalanceOf(address _owner) external view returns (uint256 balance);
++    function loanTokenAddress() external view returns (address);
+ }
+ 
+ interface ILendingPoolAddressesProvider {
+@@ -579,6 +580,7 @@
+     return b;
+   }
+   function balanceFulcrum() public view returns (uint256) {
++    if (Fulcrum(fulcrum).loanTokenAddress() != token) return 0; // only a venue that lends `token` is part of the pool
+     return IERC20(fulcrum).balanceOf(address(this));
+   }
+   function balanceAave() public view returns (uint256) {
+@@ -612,6 +614,7 @@
+     return b;
+   }
+   function _balanceFulcrum() internal view returns (uint256) {
++    if (Fulcrum(fulcrum).loanTokenAddress() != token) return 0; // only a venue that lends `token` is part of the pool
+     return IERC20(fulcrum).balanceOf(address(this));
+   }
+   function _balanceAave() internal view returns (uint256) {
+@@ -717,6 +720,7 @@
+       Aave(getAave()).deposit(token, amount, 0);
+   }
+   function supplyFulcrum(uint amount) public {
++      require(Fulcrum(fulcrum).loanTokenAddress() == token, "FULCRUM: wrong asset");
+       require(Fulcrum(fulcrum).mint(address(this), amount) > 0, "FULCRUM: supply failed");
+   }
+   function supplyCompound(uint amount) public {

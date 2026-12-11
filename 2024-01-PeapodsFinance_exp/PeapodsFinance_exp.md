@@ -325,6 +325,97 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Lock flash(), bond() and debond() against re-entry.** A shared `lock` modifier (a `bool _locked`
+flag) guards `flash()`, `bond()` and `debond()`; this is remediation item 1 above, in the form
+Peapods itself uses. Nothing else changes: the flag packs into the unused byte after `_swapOn`
+(slot 12), so no existing variable moves, and the external interface is the same.
+
+```diff
+   function flash(
+     address _recipient,
+     address _token,
+     uint256 _amount,
+     bytes calldata _data
+-  ) external override {
++  ) external override lock {
+...
+   receive() external payable {
+     _rescueETH(msg.value);
+   }
++
++  // Reentrancy lock shared by flash(), bond() and debond(), as in Peapods' later
++  // DecentralizedIndex. It packs into the free byte after _swapOn and starts as
++  // false, so no initializer is needed.
++  bool _locked;
++
++  modifier lock() {
++    require(!_locked, 'LOCKED');
++    _locked = true;
++    _;
++    _locked = false;
++  }
+ }
+```
+
+```diff
+-  function bond(address _token, uint256 _amount) external override noSwap {
++  function bond(address _token, uint256 _amount) external override lock noSwap {
+...
+   function debond(
+     uint256 _amount,
+     address[] memory,
+     uint8[] memory
+-  ) external override noSwap {
++  ) external override lock noSwap {
+```
+
+**Why it stops the exploit.** The attack repays each flash loan by calling `bond()` from inside
+the `callback()`, so the same PEAS both repay the loan and mint ppPP. With the fix, `flash()`
+holds the lock while the loan is out, and the `bond()` call from the callback reverts with
+`LOCKED` before it mints anything. The revert unwinds the whole first loop iteration (callback,
+PEAS transfer and the 10 DAI fee), so the attack transaction fails: the pod keeps its
+650.306918 PEAS, the ppPP supply stays at 293,877.89 and the attacker gets no WETH. A flash loan
+repaid with a plain transfer still works.
+
+**Provenance.** No official post-mortem for this pod was found. Peapods' rewritten
+`DecentralizedIndex` ([peapodsfinance/contracts @ 8bcb1c1](https://github.com/peapodsfinance/contracts/blob/8bcb1c1da08017564f3f7e7bd7c54b130027607f/contracts/DecentralizedIndex.sol#L56-L61),
+10 Jan 2024, the code reviewed in yAudit's January 2024 Peapods audit) already guards `flash()`,
+`bond()` and `debond()` with a `lock` modifier; the exploited ppPP pod is an older, immutable
+Solidity 0.7.6 deployment without it. The patch adopts only that lock, on the same three
+functions. Peapods stores `bool _unlocked = true`; the patch inverts it to `bool _locked`
+(default `false`), because the patched runtime is etched over the deployed pod and an initializer
+would never run. One correction to the numbers above: before the attack the pod's ppPP supply
+was 293,877.89 (read at the fork block), so the 12,876 ppPP the attacker minted raised it by
+about 4.4%, not ~20x.
+
+**Verified with Foundry.** The patched sources
+([patch/src/contracts/DecentralizedIndex.sol](patch/src/contracts/DecentralizedIndex.sol),
+[patch/src/contracts/WeightedIndex.sol](patch/src/contracts/WeightedIndex.sol)) are compiled with
+the on-chain contract's exact compiler settings, immutables carried over, and etched over the live
+ppPP pod at the fork block
+([patch/runtime/](patch/runtime/0xdbb20a979a92cccce15229e41c9b082d5b5d7e31.hex)).
+[test/PeapodsFinance_patch.sol](test/PeapodsFinance_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-01-PeapodsFinance_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintDrainsPod` (control, original code) | PASS: pod PEAS 650.306918 → 623.840244, attacker ends with 0.125588 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LOCKED`; pod keeps 650.306918 PEAS, no ppPP minted, attacker keeps its 200 DAI and gets no WETH |
+| `test_patched_bondAndDebondStillWork` (honest bond/debond) | PASS: 10 PEAS bond mints 9.9 ppPP (1% bond fee), a second bond works, debond pays exactly the pro-rata PEAS |
+| `test_patched_flashLoanRepaidByTransferStillWorks` (honest flash loan) | PASS: borrower gets all 650.306918 PEAS, repays by transfer, pays the 10 DAI fee; a later bond works |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pod. "Go to the fix" stops on the lock check that reverts when the
+callback calls `bond()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

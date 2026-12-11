@@ -1,0 +1,28 @@
+--- a/contracts/liquidity/LiquidityUnifier.sol
++++ b/contracts/liquidity/LiquidityUnifier.sol
+@@ -214,6 +214,9 @@
+         if (!(token0 == rewardToken && token1 == token || token0 == token && token1 == rewardToken)) {
+             revert("invalid pool");
+         }
++        if (pool != _computePoolV3(token0, token1, IUniswapV3Pool(pool).fee())) {
++            revert("invalid pool");
++        }
+     }
+ 
+     function _distribute(
+@@ -229,4 +232,15 @@
+         uint256 poolBalance = IERC20(rewardToken).balanceOf(pool);
+         RewardToken(rewardToken).burn(pool, poolBalance);
+     }
++
++    // the Uniswap V3 factory that deployed the rewardToken/WETH pool, and the Uniswap V3 pool init code hash
++    address internal constant UNISWAP_V3_FACTORY = 0x0Fd83557b2be93617c9C1C1B6fd549401C74558C;
++    bytes32 internal constant POOL_INIT_CODE_HASH = 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54;
++
++    /// @dev Address of the factory's pool for (token0, token1, fee), as in Uniswap's PoolAddress.computeAddress.
++    function _computePoolV3(address token0, address token1, uint24 fee) internal pure returns (address) {
++        return address(uint160(uint256(keccak256(abi.encodePacked(
++            hex"ff", UNISWAP_V3_FACTORY, keccak256(abi.encode(token0, token1, fee)), POOL_INIT_CODE_HASH
++        )))));
++    }
+ }

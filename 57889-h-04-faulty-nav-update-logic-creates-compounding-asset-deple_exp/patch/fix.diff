@@ -1,0 +1,23 @@
+--- a/test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol
++++ b/test/57889-h-04-faulty-nav-update-logic-creates-compounding-asset-deple.sol
+@@ -56,16 +56,16 @@
+         lastFee = managementFee;
+         _updateVaultState(withdrawAmount, managementFee);
+         token.transfer(msg.sender, withdrawAmount);
+-        token.transfer(feeReceiver, managementFee);
++        // FIX: the fee is inside withdrawAmount, so it is not transferred out a second time
+     }
+ 
+     // fundContract.sol _updateVaultState
+     function _updateVaultState(uint256 withdrawAmount, uint256 feeAmount) internal {
+         withdrawPoolAmount = withdrawAmount;
+-        // @> VULN: nav drops by withdrawAmount + feeAmount even though the fee is already inside withdrawAmount
+-        nav = nav - (withdrawAmount + feeAmount);
++        // FIX: the fee is already inside withdrawAmount, so NAV drops by withdrawAmount only
++        nav = nav - withdrawAmount;
+         // FIX: nav = nav - withdrawAmount
+-        navDrop = withdrawAmount + feeAmount;
++        navDrop = withdrawAmount;
+     }
+ }
+ 

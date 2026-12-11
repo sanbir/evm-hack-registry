@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Harvest pending rewards before every vault deposit",
+  "summary": "The strategy's `beforeDeposit()`, which `DysonVault.deposit()` calls before it prices new shares, now always runs `_harvest()` instead of only when the manager-set `harvestOnDeposit` flag is on. Pending DYS is turned into `want` and credited to the existing shareholders before a new depositor's shares are minted, so a deposit, `harvest()`, withdraw sandwich only returns the depositor's own LP.",
+  "provenance": {
+    "type": "derived",
+    "note": "No official post-mortem or fix was found: the DeFiHackLabs entry lists no reference, and the strategy proxy 0x2b9BDa58…4bB4 still points at the same implementation 0xaFF18b43…2a56 with harvestOnDeposit = false (checked on BSC in December 2026). The patch is the code form of the Beefy mechanism this Beefy fork already ships: beforeDeposit() harvests unconditionally instead of behind the harvestOnDeposit flag (the flag now only selects the withdrawal fee in setHarvestOnDeposit). harvest() stays permissionless, as in Beefy: once deposits are priced after the pending yield is realized, calling it in between gives a fresh depositor nothing. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xaff18b43dfb44d9b56c2b88e8569b3b0880c2a56",
+      "chainId": 56,
+      "contractName": "StrategyCommonSolidlyHybridPoolLPOvernight",
+      "files": ["contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol"]
+    }
+  ],
+  "test": "test/Dyson_money_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not enough tokens to redeem",
+    "label": "Reverts with \"Not enough tokens to redeem\": the attacker only gets its own 0.000823 LP back, so it never holds the 15,000 USDPlus it tries to redeem; the 87,796.69 DYS of yield stays with the vault's shareholders"
+  },
+  "fix": {
+    "contract": "0xaff18b43dfb44d9b56c2b88e8569b3b0880c2a56",
+    "file": "contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol",
+    "line": 129,
+    "title": "Fix: the deposit harvests before its shares are priced",
+    "text": "DysonVault.deposit() calls beforeDeposit() first and reads balance() only afterwards. The patched beforeDeposit() always runs _harvest(): it claims the 87,796.69 pending DYS and adds it to `want`, growing the strategy's LP from 1,020,386,490,758 to 16,326,774,056,779,915 wei before the attacker's deposit is priced. The attacker's 823,356,354,678,397 LP then buys only 50,264,539,112 shares (804,261,699,462,537 on the original code), a fair slice of the post-harvest balance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: wrap the seed into USD+ / USDPlus",
+      "text": "run() mints 900.6396 USD+ from 901 USDC and 900.6396 USDPlus from 901 USDT through the Overnight minters, exactly as in the vulnerable run. The fix does not touch these contracts."
+    },
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same tiny `want` position",
+      "text": "748 USDPlus + 900.6396 USD+ go to the pair and mint() returns 823,356,354,678,397 wei of LP (0.000823 LP), the same amount as before: the pair is minted before the vault is touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "depositAll() into the near-empty vault",
+      "text": "The strategy still holds only 1,020,386,490,758 wei of LP and 87,796.69 DYS is still pending. On the original code this deposit bought ~99.9% of the shares."
+    },
+    {
+      "contract": "0xaff18b43dfb44d9b56c2b88e8569b3b0880c2a56",
+      "file": "contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol",
+      "line": 129,
+      "title": "Fix: the pending yield is harvested first",
+      "text": "beforeDeposit() now always calls _harvest(): it claims the 87,796.69 DYS, takes the fees and adds the rest to `want`, so the strategy holds 16,326,774,056,779,915 wei of LP before balance() is read. The yield goes to the shares that existed before the deposit, and the attacker's LP buys only 50,264,539,112 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The public harvest() has nothing left",
+      "text": "harvest() is still callable by anyone, but getReward() returns nothing and outputBal is 0, so no value is injected after the attacker's shares were priced."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "withdrawAll() returns only the attacker's own LP",
+      "text": "Burning 50,264,539,112 shares pays out 823,356,354,663,265 wei of LP, the deposit itself (on the original code: 17,128,902,542,557,290 wei, the whole harvested position)."
+    },
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "The unwind reverts",
+      "text": "Burning the LP gives back 747.99 USDPlus + 900.55 USD+, so the attacker holds ~900.6 USDPlus. redeem(USDT, 15,000) reverts with \"Not enough tokens to redeem\" and the whole transaction unwinds."
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+--- a/test/58334-h-02-reward-token-in-gaugefactorycl-can-be-drained-by-anyone.sol
++++ b/test/58334-h-02-reward-token-in-gaugefactorycl-can-be-drained-by-anyone.sol
+@@ -138,7 +138,7 @@
+         trackedReward = reward;
+     }
+ 
+-    /// @notice NO access control — anyone may create gauges and seed farming.
++    /// @notice FIX: only the GaugeManager may create gauges and seed farming.
+     function createGauge(
+         address _rewardToken,
+         address, /*_ve*/
+@@ -149,9 +149,9 @@
+         bool, /*_isPair*/
+         FarmingParam memory farmingParam,
+         address _bonusRewardToken
+-    ) external returns (address) {
+-        createEternalFarming(_pool, farmingParam.algebraEternalFarming, _rewardToken, _bonusRewardToken); // @> VULN: ungated createGauge seeds 1e10 reward from factory balance into attacker-chosen farm
+-        // FIX: restrict createGauge to onlyOwner / voter / authorized factory caller.
++    ) external onlyGaugeManager returns (address) {
++        createEternalFarming(_pool, farmingParam.algebraEternalFarming, _rewardToken, _bonusRewardToken); // seeds 1e10 reward from the factory balance
++        // FIX: reached only through the GaugeManager (createGauge is onlyGaugeManager).
+         last_gauge = address(new GaugeCL(_rewardToken, _pool));
+         __gauges.push(last_gauge);
+         return last_gauge;
+@@ -193,6 +193,21 @@
+     function gaugeCount() external view returns (uint256) {
+         return __gauges.length;
+     }
++
++    // FIX (Blackhole's mitigation): new state is appended after the existing layout.
++    address public gaugeManager;
++    address public owner = msg.sender; // stands in for the real Ownable owner / GAUGE_ADMIN
++
++    modifier onlyGaugeManager() {
++        require(msg.sender == gaugeManager, "N_G_M");
++        _;
++    }
++
++    function setGaugeManager(address _gaugeManager) external {
++        require(msg.sender == owner, "ERR: GAUGE_ADMIN");
++        require(_gaugeManager != address(0), "ZA");
++        gaugeManager = _gaugeManager;
++    }
+ }
+ 
+ /// CREATE order: reward (1), api (2), farming (3), pool (4), factory (5).

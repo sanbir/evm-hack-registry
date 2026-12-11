@@ -378,6 +378,76 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Credit the SPORE the farm actually received on deposit.** `deposit()` reads the pool token's
+balance before and after `safeTransferFrom` and credits `user.amount` with the difference instead
+of the requested `_amount` (the `Deposit` event now logs that amount too). Nothing else changes:
+no storage slot or struct field is added, and every function signature stays the same.
+
+```diff
+             uint256 pending = user.amount.mul(pool.accRewardPerShare).div(1e12).sub(user.rewardDebt);
+             safeTokenTransfer(msg.sender, pending);
+         }
++        uint256 balanceBefore = pool.lpToken.balanceOf(address(this));
+         pool.lpToken.safeTransferFrom(address(msg.sender), address(this), _amount);
++        _amount = pool.lpToken.balanceOf(address(this)).sub(balanceBefore);
+         user.amount = user.amount.add(_amount);
+         user.rewardDebt = user.amount.mul(pool.accRewardPerShare).div(1e12);
+         emit Deposit(msg.sender, _pid, _amount);
+```
+
+**Why it stops the exploit.** The collapse loop works only because `deposit(x)` books `x` while
+the farm receives about `0.94x`, and `withdraw(x)` then pays the full `x` out of the other
+stakers' SPORE. With the fix, `deposit(x)` books what arrived, so the loop's first `withdraw(x)`
+fails `require(user.amount >= _amount, "withdraw: not good")`. That reverts both Pangolin flash
+swaps, and the farm's SPORE balance (the `lpSupply` that `updatePool()` divides by) stays at
+383,164.83 SPORE instead of falling to 3 wei. The PoC's harvest call (`withdraw` of the farm's
+whole SPORE balance against a 357-SPORE stake) reverts with the same message: the helper gets 0
+ZABU and the farm keeps all 4,526,637,643.79 ZABU. Because deposits now credit only what arrives
+and withdrawals pay out exactly what is debited, the farm's SPORE balance can no longer drop below
+the sum of the stakes.
+
+**Provenance.** [SlowMist's analysis](https://slowmist.medium.com/brief-analysis-of-zabu-finance-being-hacked-44243919ea29)
+gives the cause (the farm credits the amount the user submits, not what it received from the
+deflationary SPORE) and recommends recording the contract's actual balance change before and after
+the transfer; [Halborn](https://halborn.com/explained-the-zabu-finance-hack-september-2021/) says the
+same. ZABU's own response was operational (rewards set to zero so users could withdraw, a v2 token
+and farm announced) and no fixed farm source was published, so this code change is ours, following
+that recommendation. Remediation item 2 above (a stored per-pool total instead of
+`balanceOf(address(this))`) would need a new `PoolInfo` field, which shifts every `poolInfo[]`
+entry; once deposits credit only what arrives it is not needed to stop this attack. Correction to
+the sections above: the farm is not unverified. Its source is verified on Snowtrace/Routescan as
+`ZABUFarm` (solc 0.6.12, optimizer off) and recompiles to the deployed runtime apart from the
+metadata hash. Its names differ from the reconstruction (`accRewardPerShare`, `safeTokenTransfer`,
+`pendingRewards`), and `updatePool()` also pays a 25% dev/community share through
+`safeTokenTransferReward()`; the two lines this fix concerns (`lpSupply = balanceOf(address(this))`
+and `user.amount = user.amount.add(_amount)`) are as described.
+
+**Verified with Foundry.** The original verified source is
+[patch/verified/ZABUFarm.sol](patch/verified/ZABUFarm.sol), the patched copy
+[patch/src/ZABUFarm.sol](patch/src/ZABUFarm.sol) ([patch/fix.diff](patch/fix.diff)).
+[patch/build-runtime.py](patch/build-runtime.py) checks that the original reproduces the deployed
+runtime and compiles the patched copy into `patch/runtime/0xf61b…48c4.hex`, which
+[test/ZABU_patch.sol](test/ZABU_patch.sol) etches over the farm at the PoC's fork block.
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2021-09-ZABU_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_rewardReserveDrained` (control, original code) | PASS: farm SPORE churned to 3 wei; the seeded stake harvests 4,526,636,431.42 ZABU, farm left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: flash swap reverts with `withdraw: not good`; farm keeps 383,164.83 SPORE and 4,526,637,643.79 ZABU; helper gets 0 ZABU |
+| `test_patched_honestStakeCreditsReceivedAndHarvests` (functionality) | PASS: 380.02 SPORE sent, 357.30 received and credited; after 900 blocks the full position withdraws and harvests 2.14 ZABU, equal to `pendingRewards()` |
+
+The EVM Playground above has no Patched mode for this page: the farm's source is verified on
+Snowtrace/Routescan but not available through the explorer API the Playground uses, so the
+Playground has no source view of the farm to patch.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restore the reward-token checks in withdrawLPToken",
+  "summary": "`withdrawLPToken` again reverts `HoneyLocker__HasToBeLPToken` for a token that `HoneyQueen` flags as a reward token, or that was never deposited as LP (`expirations` is 0). Reward tokens can then only leave through `withdrawERC20`, which takes the 10 percent fee.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xHoneyJar/interpol-contracts/commit/81d531bc90da3f9840449f5a95e7aa6a248f9877",
+    "note": "Pashov recommended uncommenting both checks. InterPol did exactly that in commit 81d531b ('H-01: fix') and, in the same commit, made an unlocked LP deposit record expiration 1 instead of 0 so that unlocked LP tokens can still use withdrawLPToken. The PoC's HoneyLocker has no deposit function, so only the two restored checks apply here; the patch test models an unlocked deposit by storing expiration 1."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol",
+      "patched": "patch/src/test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit.sol"
+    }
+  ],
+  "test": "test/45074-h-01-reward-tokens-can-be-withdrawn-without-fee-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "HoneyLocker__HasToBeLPToken",
+    "maxProfitWei": "0",
+    "label": "Reverts with HoneyLocker__HasToBeLPToken: the 1000 reward tokens stay in the locker, so none leave without the fee"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 101,
+    "title": "Fix: withdrawLPToken refuses a reward token",
+    "text": "The restored check asks HoneyQueen whether the token is a reward token. It is, so withdrawLPToken reverts HoneyLocker__HasToBeLPToken before the approve and the transferFrom. The 1000 reward tokens stay in the locker; the only way out for them is withdrawERC20, which sends 100 of them to the beekeeper."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: the token is a registered reward token",
+      "text": "run() starts exactly as before. isRewardToken is true, so withdrawERC20 is the path that should charge the fee."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "The owner calls withdrawLPToken for the full 1000",
+      "text": "The Exploit is the locker's owner, so onlyOwnerOrOperator passes, and the token is not blocked."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 101,
+      "title": "Fix: the reward-token check is live again",
+      "text": "honeyQueen.isRewardToken(_LPToken) is true, so the call reverts HoneyLocker__HasToBeLPToken. The expiry check, the approve and the transferFrom never run, and the revert unwinds run(): the owner gets 0 reward tokens and the locker keeps all 1000."
+    }
+  ]
+}

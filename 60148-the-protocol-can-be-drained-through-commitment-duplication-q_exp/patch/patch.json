@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the verified proof input to be exactly the list of input nullifiers",
+  "summary": "`transact()` now checks the shape of the call data against the circuit before spending: every slot of the verified input must come from `inputNullifiers` (`inputNullifiers.length == input.length`). Moving nullifier 7 into `tokenIds` no longer passes, so a proof can only be used by inserting its nullifiers and the old note cannot stay spendable.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://certificate.quantstamp.com/full/hinkal-protocol/66b9b783-8b42-4a4e-89ed-3ef2a2df5958/index.html",
+    "note": "Quantstamp recommended validating the circomData object and its dimensions. Hinkal marked the finding Fixed (commits ce73084, 95bb18d, 7a13bf4, 'Validated Dimensions against Circom Data'); its HinkalHelper.dimensionsCheck enforces that the circomData array lengths equal the circuit's dimensions (tokens, nullifiers per input, outputs). The fix commits are in a private repository. This PoC models a single transfer circuit whose public input is nullifiers only, so the dimension check becomes one require: the verified input must be exactly inputNullifiers (no token-id slots). It replaces a comment line, so line numbers are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60148-the-protocol-can-be-drained-through-commitment-duplication-q.sol",
+      "patched": "patch/src/test/60148-the-protocol-can-be-drained-through-commitment-duplication-q.sol"
+    }
+  ],
+  "test": "test/60148-the-protocol-can-be-drained-through-commitment-duplication-q_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dimensions",
+    "label": "Reverts with dimensions: no duplicate note is created, Alice withdraws nothing and the other depositor's 1,000,000 USDC stays in the pool"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 110,
+    "title": "Fix: the input shape is checked against the nullifier list",
+    "text": "The proof input is [7], but it came from tokenIds; inputNullifiers is empty. The new require compares inputNullifiers.length (0) with input.length (1) and reverts with dimensions before any commitment is written. The revert unwinds the whole run, including both deposits."
+  },
+  "story": [
+    { "contract": "exploit", "line": 216, "title": "Same attack: a proof is registered for nullifier 7", "text": "The honest public input is the single nullifier of Alice's 1,000,001 USDC note, as before." },
+    { "contract": "exploit", "line": 219, "title": "Another depositor locks 1,000,000 USDC", "text": "The pool holds funds besides Alice's note, exactly as in the vulnerable run." },
+    { "contract": "exploit", "line": 223, "title": "Alice deposits 1,000,001 USDC", "text": "Commitment 7 is worth 1,000,001 USDC." },
+    { "contract": "exploit", "line": 238, "title": "Alice submits the proof with the nullifier moved into tokenIds", "text": "inputNullifiers is empty and tokenIds is [7]. The concatenated input is still [7], so verifyProof passes as before." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 110, "title": "Fix: the swapped call is rejected", "text": "The verified input has 1 slot but inputNullifiers has 0 entries, so require(inputNullifiers.length == input.length) reverts with dimensions. No new note is inserted, nullifier 7 cannot be skipped, and the run rolls back: Alice withdraws nothing beyond her own deposit and the other 1,000,000 USDC is not taken." }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject a new long that is already liquidatable at the TWAP mark",
+  "summary": "`openLong()` now values the freshly bought PERP at the hook's 300-second TWAP mark and reverts with `UnhealthyOpen()` if the position's health is below `LIQUIDATION_HEALTH_BPS` (105%), the same test the auto-liquidator applies. A leveraged buy filled at a same-transaction pumped spot price is worth far less than its debt at the TWAP mark, so the attacker's first `openLong()` reverts and the whole flash-loan transaction unwinds.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/weekly-web3-security-roundup-2026-05-17",
+    "note": "BlockSec's analysis names the root cause: BoostHook used the pool's slot0 spot price as the entry price of leveraged positions with no bound against a manipulation-resistant reference, and recommends constraining the open's ETH->PERP swap against a TWAP. No protocol statement, fix commit or patched redeploy was found. The code fix is ours: it implements that recommendation (and the write-up's remediation item 1) as a post-open health check at the hook's own existing TWAP, reusing _twapTick, _tokenValueInEth and LIQUIDATION_HEALTH_BPS exactly as _scanAndLiquidate does. It adds one custom error and one internal view function; no storage, immutable, constructor or interface change. MAX_LIQS_PER_BLOCK is left as is: with toxic opens rejected there is nothing for the cap to leave behind."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+      "chainId": 1,
+      "contractName": "BoostHook",
+      "files": [
+        "src/hook/BoostHook.sol"
+      ]
+    }
+  ],
+  "test": "test/BoostHook_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnhealthyOpen",
+    "label": "Reverts with UnhealthyOpen() at the first openLong: no position, no new bad debt (stays 1.889 ETH), attacker gains 0 WETH"
+  },
+  "fix": {
+    "contract": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+    "file": "src/hook/BoostHook.sol",
+    "line": 551,
+    "title": "Fix: the new position fails the health test at the TWAP mark",
+    "text": "The first open borrowed 8 ETH and bought about 3,496 PERP at the pumped spot price. Valued at the hook's 300-second TWAP mark (about 2,345 PERP per ETH, which the same-block pump cannot move) that PERP is worth about 1.49 ETH, a health of about 19% against the 105% liquidation threshold. `_requireHealthyAtTwap` reverts with `UnhealthyOpen()`, the revert unwinds the Morpho flash loan and the pump, and no position is stored."
+  },
+  "story": [
+    {
+      "contract": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "file": "src/Morpho.sol",
+      "line": 423,
+      "title": "Same attack: Morpho flash-loans 120 WETH",
+      "text": "flashLoan sends 120 WETH to the attack contract and calls back into it, exactly as in the vulnerable run. The callback unwraps the WETH and buys PERP through the swap router, pumping the PERP spot price."
+    },
+    {
+      "contract": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+      "file": "src/hook/BoostHook.sol",
+      "line": 495,
+      "title": "First 5x openLong at the pumped price",
+      "text": "openLong{value: 2 ETH}(5) computes borrowEth = 8 ETH. The hook pulls 8 ETH out of its bands and swaps 9.92 ETH for PERP at the manipulated spot, as before."
+    },
+    {
+      "contract": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+      "file": "src/hook/BoostHook.sol",
+      "line": 519,
+      "title": "New: the open is checked before it is stored",
+      "text": "After the slippage check, openLong calls `_requireHealthyAtTwap(swapTokensOut, actualBorrowed)` before writing the Position. In the vulnerable code the Position was written straight from the spot fill."
+    },
+    {
+      "contract": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+      "file": "src/hook/BoostHook.sol",
+      "line": 548,
+      "title": "The mark is the TWAP, not spot",
+      "text": "`_twapTick(TWAP_SECONDS)` averages the hook's own tick observations over 300 seconds. A swap's resulting tick only starts to count from its observation onward, so the pump earlier in this transaction carries no weight: the mark is still tick 77,604 (about 2,345 PERP per ETH), as before the attack."
+    },
+    {
+      "contract": "0x3db1ebb71c735980d12422f153987d89f4d7eacc",
+      "file": "src/hook/BoostHook.sol",
+      "line": 551,
+      "title": "Fix: about 19% health, below 105% - revert",
+      "text": "About 3,496 PERP is worth about 1.49 ETH at the TWAP mark against 8 ETH of debt. The open reverts with `UnhealthyOpen()`; the flash loan, the pump and the whole transaction unwind. The bands keep their ETH and totalBadDebtETH stays at 1.889 ETH."
+    }
+  ]
+}

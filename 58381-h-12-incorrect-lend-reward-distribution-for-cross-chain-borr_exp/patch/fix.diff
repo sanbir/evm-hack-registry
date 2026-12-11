@@ -1,0 +1,28 @@
+--- a/test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol
++++ b/test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol
+@@ -145,7 +145,7 @@
+             borrowerIndex = LEND_INITIAL_INDEX;
+         }
+         Double memory deltaIndex = Double({mantissa: sub_(borrowIndex, borrowerIndex)});
+-        uint256 borrowerAmount = div_(add_(borrowWithInterest(borrower, lToken_), borrowWithInterestSame(borrower, lToken_)), Exp({mantissa: LToken(lToken_).borrowIndex()})); // @> VULN: borrowWithInterest counts crossChainBorrows and ignores borrows executed on this chain
++        uint256 borrowerAmount = div_(add_(borrowWithInterestExecutedHere(borrower, lToken_), borrowWithInterestSame(borrower, lToken_)), Exp({mantissa: LToken(lToken_).borrowIndex()})); // FIX: reward base is debt executed on this chain, not crossChainBorrows
+         uint256 borrowerDelta = mul_(borrowerAmount, deltaIndex);
+         lendAccrued[borrower] = add_(lendAccrued[borrower], borrowerDelta); // STORY: accrue
+     }
+@@ -155,6 +155,16 @@
+         lendAccrued[user] = 0;
+         lend.mint(user, amount); // STORY: mint
+     }
++
++    // FIX: cross-chain borrows executed on this chain are the crossChainCollaterals rows with destEid == here
++    function borrowWithInterestExecutedHere(address borrower, address _lToken) public view returns (uint256 borrowedAmount) {
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][lTokenToUnderlying[_lToken]];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == CURRENT_EID) {
++                borrowedAmount += (collaterals[i].principle * LToken(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++    }
+ }
+ 
+ contract Exploit {

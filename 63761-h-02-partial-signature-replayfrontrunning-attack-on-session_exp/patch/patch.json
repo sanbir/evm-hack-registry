@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sign each session call over the full payload hash and its index",
+  "summary": "The wallet now verifies each session signature against `keccak256(payloadHash, callIdx)`, where `payloadHash` covers every call of the batch, as Sequence shipped in PR #89. A signature for call A of `[A, B]` no longer verifies inside the trimmed batch `[A]`, so the attacker's partial replay reverts with `InvalidSignature`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/0xsequence/wallet-contracts-v3/pull/89",
+    "note": "Code4rena recommended binding session call signatures to the complete payload hash. Sequence's audit response (audits/code4rena-audit-response.md) records H-02 as fixed in PR #89: SessionSig.hashCallWithReplayProtection became hashPayloadCallIdx(wallet, payload, callIdx) = keccak256(Payload.hashFor(payload, wallet), callIdx). The patch applies that change to the reduction. Like the PoC's own per-call digest, the reduction's payload hash leaves out `to` and the wallet address so the precomputed signatures stay independent of CREATE addresses; the real hashFor covers both. Nonce handling is unchanged, as in the real fix. The patched Exploit carries the session signer's signatures for [A, B] under the new scheme (same key 0xA11CE, same calls); with the old signatures even the legitimate batch would fail validation and the run would show nothing."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63761-h-02-partial-signature-replayfrontrunning-attack-on-session.sol",
+      "patched": "patch/src/test/63761-h-02-partial-signature-replayfrontrunning-attack-on-session.sol"
+    }
+  ],
+  "test": "test/63761-h-02-partial-signature-replayfrontrunning-attack-on-session_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidSignature()",
+    "label": "Reverts with InvalidSignature on the trimmed replay: the attacker gets 0 WETH and the wallet keeps its 100 WETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 123,
+    "occurrence": 9,
+    "title": "Fix: the trimmed batch gets a different digest",
+    "text": "For the replay the wallet hashes the batch it actually received, `[A]`, into `payloadHash` and signs over `keccak256(payloadHash, 0)`. The session signer signed `keccak256(payloadHash([A, B]), 0)`, so SigA is a signature over a different digest and no longer recovers the session signer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: the signed batch [A, B] is submitted",
+      "text": "run() starts as before. The session signer's batch is call A, transfer 100 WETH to `0xA77AC`, then call B, `alwaysRevert()`, both with REVERT_ON_ERROR."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 123,
+      "occurrence": 3,
+      "title": "The signatures verify for the full batch",
+      "text": "Each call's digest is now `keccak256(payloadHash, callIdx)`, and `payloadHash` covers both calls. The signer signed exactly this batch, so SigA and SigB both recover the session signer."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 105,
+      "title": "Call B fails: the whole batch reverts",
+      "text": "`alwaysRevert()` fails with REVERT_ON_ERROR, so `execute` reverts with `Reverted(1)`. Call A's transfer and the nonce bump are rolled back, as before: the nonce stays 0 and the wallet still holds 100 WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The attacker replays only [A] + [SigA]",
+      "text": "Same step as in the vulnerable run: the failing call B is dropped and call A is resubmitted with its original signature at the still-unused nonce 0."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 123,
+      "occurrence": 9,
+      "title": "Fix: the trimmed batch hashes differently",
+      "text": "`payloadHash` is now computed over `[A]` alone, so call 0's digest differs from the one the signer signed over `[A, B]`."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 92,
+      "occurrence": 6,
+      "title": "SigA is rejected: InvalidSignature",
+      "text": "ecrecover returns an address other than the session signer, so `execute` reverts with `InvalidSignature` and `run()` reverts with it. The attacker gets 0 WETH and the wallet keeps its 100 WETH."
+    }
+  ]
+}

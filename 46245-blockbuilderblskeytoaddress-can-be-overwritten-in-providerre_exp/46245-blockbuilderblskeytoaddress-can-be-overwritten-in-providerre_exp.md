@@ -80,6 +80,66 @@ The honest provider's bid-token balance stays 0. The attacker holds 10 ether. Th
 
 Revert in `_registerAndStake` when `blockBuilderBLSKeyToAddress[key]` is already non-zero. The report notes a front-run of the honest registration remains a separate discussion.
 
+## Fix
+
+**Reject a BLS key that is already mapped to a provider.** `_registerAndStake` now requires
+`blockBuilderBLSKeyToAddress[key] == address(0)` before it stores each key, so a key can be
+claimed only once. Nothing else changes: same storage layout, same `registerAndStake(bytes[])`
+interface, and `providerRegistered` is still checked per address.
+
+```diff
+         for (uint256 i = 0; i < numKeys; ++i) {
+             bytes memory key = blsPublicKeys[i];
+             require(key.length == 48, "len");
+-            blockBuilderBLSKeyToAddress[key] = provider; // @> VULN: an existing BLS key is overwritten
++            require(blockBuilderBLSKeyToAddress[key] == address(0), "key taken"); // FIX: a mapped BLS key cannot be claimed again
++            blockBuilderBLSKeyToAddress[key] = provider;
+         }
+```
+
+**Why it stops the exploit.** The attack needs the second `registerAndStake` to replace the honest
+provider in `blockBuilderBLSKeyToAddress`, so that `recordL1Block` names the attacker as the
+winner of block 1. With the fix that call finds the key already mapped and reverts with
+`key taken`. The revert unwinds the whole `run()`: no winner is recorded for the attacker, the
+attacker is not registered and holds 0 of the 10 ether bid. In the step-by-step flow the key
+still names the honest provider, `recordL1Block` records it as the winner and its
+`openCommitment` collects the 10 ether.
+
+**Provenance.** The fix is the recommendation of Cantina finding 3.1.1 (amaron): revert if
+`blockBuilderBLSKeyToAddress[key]` is already populated. The report records no protocol response
+and notes that the check still lets a front-runner copy a pending registration's keys and block
+the honest provider. Primev did not ship this check in `_registerAndStake`. It removed the keys
+from `registerAndStake` and added `addVerifiedBLSKey`, which accepts a key only with a BLS
+signature over the provider's address, checked by the mev-commit chain's `0xf0` precompile
+([primev/mev-commit PR #523](https://github.com/primev/mev-commit/pull/523), commit
+[33c187a](https://github.com/primev/mev-commit/commit/33c187af305b424176234494d994553f7b9a9bce)).
+That proof of possession also closes the front-run, but it needs the precompile and a new
+interface, so this patch applies the report's recommendation. Primev later put the same
+occupancy check (`BLSKeyAlreadyExists`) on its owner-only `overrideAddBLSKey`
+([commit cfb5ee0](https://github.com/primev/mev-commit/commit/cfb5ee0fe3f95c2833b171cc285efe9f2c1a3648)).
+The report PDF dates the competition 3 to 8 December 2024, not October 2024 as stated above.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol](patch/src/test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre.sol);
+[test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre_patch.sol](test/46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 46245-blockbuilderblskeytoaddress-can-be-overwritten-in-providerre_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_overwrite_pays_bid_to_the_second_registrant` (control, original code) | PASS: honest open blocked, attacker holds 10 ether, `winnerOf(1)` is the attacker |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `key taken`; attacker holds 0 bid tokens, no winner recorded, attacker not registered |
+| `test_patched_honestWinnerIsPaid` (functionality) | PASS: attacker's copy of the key reverts, the honest provider is the winner and is paid 10 ether |
+| `test_patched_distinctKeysRegister` (functionality) | PASS: two providers register three distinct keys, each key maps to its owner |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed registry. "Go to the fix" stops on the new check as the attacker's
+registration of the honest provider's key reverts.
+
 ## How to reproduce
 
 ```bash

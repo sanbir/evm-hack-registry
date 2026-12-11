@@ -370,6 +370,109 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Accept a flash loan callback only while the strategy's own flash loan is in progress.**
+`_flashLoan` becomes `nonReentrant`, and `receiveFlashLoan` now requires that guard to be entered,
+so the callback only runs for a loan the strategy itself requested from Balancer. `upgradeTo` now
+goes through `_flashLoan` (otherwise its own loan would be rejected), and
+`_payDebtAndTransferCollateral` re-checks that `newStrategy` is an active vault strategy. This is
+the fix Affine shipped five days after the exploit
+([commit 22076e4, "Fix the upgrade bug in lev strategy"](https://github.com/AffineLabs/contracts/commit/22076e4a59f16f8321b6a9874800832a6a6ab77e)).
+The existing storage slots and the external interface are unchanged.
+
+```diff
+-    function _flashLoan(uint256 amount, LoanType loan, address recipient) internal {
++    function _flashLoan(uint256 amount, LoanType loan, address recipient) internal nonReentrant {
+@@
+         if (msg.sender != address(BALANCER)) revert onlyBalancerVault();
++        require(_reentrancyGuardEntered(), "LLV3: Invalid FL origin");
+@@
+     function upgradeTo(LidoLevV3 newStrategy) external onlyGovernance {
+         _checkIfStrategy(newStrategy);
+-        ERC20[] memory tokens = new ERC20[](1);
+-        tokens[0] = WETH;
+-        uint256[] memory amounts = new uint256[](1);
+-        amounts[0] = debtToken.balanceOf(address(this));
+-        BALANCER.flashLoan({
+-            recipient: IFlashLoanRecipient(address(this)),
+-            tokens: tokens,
+-            amounts: amounts,
+-            userData: abi.encode(LoanType.upgrade, address(newStrategy))
+-        });
++        _flashLoan(debtToken.balanceOf(address(this)), LoanType.upgrade, address(newStrategy));
+     }
+ 
+     /// @dev Pay debt and transfer collateral to new strategy.
+     function _payDebtAndTransferCollateral(LidoLevV3 newStrategy) internal {
++        _checkIfStrategy(newStrategy);
+@@
++    uint256 private constant NOT_ENTERED = 1;
++    uint256 private constant ENTERED = 2;
++
++    uint256 private _status;
++
++    error ReentrancyGuardReentrantCall();
++
++    modifier nonReentrant() {
++        if (_status == ENTERED) revert ReentrancyGuardReentrantCall();
++        _status = ENTERED;
++        _;
++        _status = NOT_ENTERED;
++    }
++
++    function _reentrancyGuardEntered() internal view returns (bool) {
++        return _status == ENTERED;
++    }
+```
+
+**Why it stops the exploit.** The attack never goes through `_flashLoan`: it calls
+`Balancer.flashLoan(LidoLevV3, …)` itself, so `msg.sender == BALANCER` holds but the guard is not
+entered. The first callback (the 318.97 WETH `divest`) reverts with `LLV3: Invalid FL origin`
+before `userData` is decoded, Balancer bubbles the revert, and the attack transaction fails. The
+strategy keeps all 340.79 aEthwstETH of collateral and its 353.98 WETH debt; the attacker gets
+nothing. Even a loan the strategy did start can no longer send the collateral to an address the
+vault does not list as a strategy.
+
+**Provenance.** Affine's commit makes `LidoLevV3` inherit a new `src/utils/ReentrancyGuard.sol`
+(OpenZeppelin v5). Inheriting it would put its `_status` slot in front of `slippageBps` and
+`borrowBps` and shift them, so the patch declares the same guard (same names and logic) at the end
+of `LidoLevV3`, where it takes a new slot after `borrowBps`. Affine's constructor line
+`_status = NOT_ENTERED` is left out: the patched runtime is placed over the deployed contract, and
+the guard only tests `_status == ENTERED`, so the unset slot counts as not entered. Of the
+Remediation items above, the shipped fix is item 3(a) (a flag set by `_flashLoan` and checked in
+the callback) plus the `newStrategy` check of item 2; it does not verify the debt delta after
+`createAaveDebt`.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/strategies/LidoLevV3.sol](patch/src/src/strategies/LidoLevV3.sol)) is compiled
+with the on-chain contract's exact compiler settings, immutables carried over, and etched over
+`LidoLevV3` at the fork block
+([patch/runtime/](patch/runtime/0xcd6ca2f0d0c182c5049d9a1f65cde51a706ae142.hex)).
+[test/AffineDeFi_patch.sol](test/AffineDeFi_patch.sol) runs the same two flash loans against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-02-AffineDeFi_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsCollateral` (control, original code) | PASS: attacker gets 33.6988 aEthwstETH; strategy collateral 340.7882 → 0, debt → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `LLV3: Invalid FL origin`; strategy keeps 340.7882 aEthwstETH and 353.9768 WETH debt, attacker 0 |
+| `test_patched_vaultDivestStillWorks` (vault withdrawal) | PASS: `divest(10 ether)` from the vault repays 88.89 WETH of debt and sends 9.967 WETH to the vault; a second divest also works |
+| `test_patched_upgradeToRegisteredStrategyStillWorks` (governance upgrade) | PASS: `upgradeTo` moves all 340.7882 aEthwstETH to the new strategy and asks it to take over the 353.9768 WETH debt |
+| `test_patched_upgradeToUnregisteredStrategyReverts` | PASS: `upgradeTo` an unregistered address reverts with `NotAStrategy()` |
+
+The local fork state holds only the accounts the original attack touched, which does not include
+the Affine vault, so the two upgrade tests mock the vault's `governance()` and `strategies()` reads.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the new `require` in
+`receiveFlashLoan` that rejects the attacker's first flash loan.
+
+---
+
 ## How to reproduce
 
 ```bash

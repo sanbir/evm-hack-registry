@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Stop acting on the unverified data passed to onERC721Received",
+  "summary": "`onERC721Received` no longer calls `_pushBasedNftSupply`: it only acknowledges the transfer. Anyone can call the receiver directly with a fake collection, a forged `from` and forged lien data, so the push-based accept-bid branch can no longer be driven to credit `accountBalance` with ETH that was never deposited.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x110e3f8d23489fc03a44ec29b5adc0c56c99b989#code",
+    "note": "About 1,250 blocks after the attack (block 19,232,698, 15 Feb 2024; the proxy's Upgraded event), Particle upgraded the proxy 0x7c5C9AfE… to a new verified ParticleExchange implementation, 0x110e3f8d…. That version comments out `_pushBasedNftSupply(from, tokenId, data);` in `onERC721Received`. It also comments out the bodies of nearly every other user entry point (supply/withdraw NFT, sell/buy, swap, repay, refinance, bid, accept-bid and auction functions), leaving withdrawAccountBalance and the admin functions, which winds the contract down. We adopt only the onERC721Received line, verbatim: it removes the path this exploit used, the receiver acting on unverified caller input. The other entry points stay as they were."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe4764f9cd8ecc9659d3abf35259638b20ac536e4",
+      "chainId": 1,
+      "contractName": "ParticleExchange",
+      "files": [
+        "contracts/protocol/ParticleExchange.sol"
+      ]
+    }
+  ],
+  "test": "test/ParticleTrade_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "No profit: both onERC721Received calls are no-ops, accountBalance stays 0 and withdrawAccountBalance() pays nothing"
+  },
+  "fix": {
+    "contract": "0xe4764f9cd8ecc9659d3abf35259638b20ac536e4",
+    "file": "contracts/protocol/ParticleExchange.sol",
+    "line": 981,
+    "occurrence": 1,
+    "title": "Fix: the receiver only acknowledges the transfer",
+    "text": "The `if (!isEntered())` branch of `onERC721Received` is now empty: `_pushBasedNftSupply(from, tokenId, data)` is commented out, so the receiver just returns the ERC-721 selector. The forged lien, the fake collection (`msg.sender`) and the zero `from` that the exploit sends are never decoded or acted on, so no lien is rewritten and nothing is credited."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same attack: mint a free lien",
+      "text": "offerBid(collection = self, margin = 0, price = 0, rate = 0) still creates a lien for free. The patch does not touch offerBid."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "First onERC721Received call with the forged lien",
+      "text": "The exploit calls the receiver directly, from its own fake collection, with from = 0 and a 50.126827091960426151 \"tokenId\". In the vulnerable run this pass rewrote the lien so that its tokenId carries that number as margin."
+    },
+    {
+      "contract": "0xe4764f9cd8ecc9659d3abf35259638b20ac536e4",
+      "file": "contracts/protocol/ParticleExchange.sol",
+      "line": 981,
+      "occurrence": 1,
+      "title": "Fix: the receiver ignores the data",
+      "text": "onERC721Received checks isEntered() and then does nothing: _pushBasedNftSupply is no longer called. The free lien is not rewritten into a 50.12 ETH-margin lien, and accountBalance is not touched."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Second call presents a lien that was never written",
+      "text": "The second pass sends the lien as the vulnerable run had rewritten it (tokenId = 50.12 ETH, loanStartTime = now). On the patched code that lien does not exist, and the receiver does not check it anyway."
+    },
+    {
+      "contract": "0xe4764f9cd8ecc9659d3abf35259638b20ac536e4",
+      "file": "contracts/protocol/ParticleExchange.sol",
+      "line": 981,
+      "occurrence": 3,
+      "title": "Ignored again: no credit",
+      "text": "The second onERC721Received also returns only its selector. The line that minted 50.126827091960426151 ETH of accountBalance in the vulnerable run is never reached."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The balance is still zero",
+      "text": "accountBalance(address(this)) returns 0. No credit was created."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Outcome: nothing to withdraw",
+      "text": "withdrawAccountBalance() returns early on a zero balance. The proxy's pooled ETH stays where it is and the exploit ends with 0 ETH."
+    }
+  ]
+}

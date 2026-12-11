@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the internal-trade swap fees from the basket's total USD value",
+  "summary": "`_processInternalTrades` now receives the basket's `totalValue` and subtracts the USD value of the swap fee it charges, as Cove shipped for this finding. `_isTargetWeightMet` then divides the post-fee balances by the real $9,995 instead of the stale $10,000, so the over-deviated rebalance is rejected with `TargetWeightsNotMet`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Storm-Labs-Inc/cove-contracts-core/commit/c394cfc44acf9a37313548e68831694640e44275",
+    "note": "Cove's fix (PR #194, \"fix(PASHOV-H01): decrease the total values when fees are taken out on internal trades\") passes totalValues into _processInternalTrades and, inside the fee block, subtracts feeValue = sellValue * swapFee / 20_000 from both the from- and to-basket's total. This reproduction tracks and checks only fromBasket's total (a scalar, not the totalValues array), so the patch applies the fromBasket half and returns the adjusted scalar to the caller. The PoC's second, side-by-side 'corrected' check would now subtract the fee twice, so it reuses the fee-adjusted total."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57953-h-01-incorrect-basket-usd-value-will-cause-incorrect-results.sol",
+      "patched": "patch/src/test/57953-h-01-incorrect-basket-usd-value-will-cause-incorrect-results.sol"
+    }
+  ],
+  "test": "test/57953-h-01-incorrect-basket-usd-value-will-cause-incorrect-results_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TargetWeightsNotMet()",
+    "label": "Reverts with TargetWeightsNotMet: the over-deviated rebalance is rejected, no fees taken, no DRIFT recorded"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 195,
+    "title": "Fix: the swap fee leaves the basket's total value",
+    "text": "In the sell-leg fee block the patched code prices the 1000 B sold ($1,000) and subtracts its fee value, 1000 * 100 / 20,000 = $5, from fromBasket's totalValue: $10,000 becomes $9,995. The adjusted total is handed back to proposeRebalance, so the deviation check no longer divides by a value that still counts the fees."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 184,
+      "title": "Same attack: internal trades now get totalValue",
+      "text": "run() proposes the same rebalance as before: fromBasket (A=5500, B=3000, C=1500, $10,000) sells 1000 B for 1000 C at 0.5% per leg. proposeRebalance now passes the basket's $10,000 totalValue into _processInternalTrades."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 195,
+      "title": "Fix: totalValue drops by the fee",
+      "text": "feeOnSell = 5 B is charged as before, and its USD value ($5) is now subtracted from totalValue, which becomes $9,995, the basket's real post-fee value."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 200,
+      "title": "Buy-leg swap fee charged",
+      "text": "feeOnBuy = 1000 * 100 / 20,000 = 5 C, unchanged: fromBasket receives 995 C instead of 1000."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 217,
+      "title": "In-memory balances reflect the fees",
+      "text": "basketBalances now reads A=5500, B=2000, C=2495, the same post-fee holdings as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 237,
+      "title": "Deviation check uses the fee-adjusted total",
+      "text": "_isTargetWeightMet divides by $9,995: asset A's weight is 5500 / 9995 = 55.03%, 5.03% off its 50% target and above _MAX_WEIGHT_DEVIATION (5%), so the check returns false."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 276,
+      "title": "Rebalance rejected",
+      "text": "proposeRebalance reverts with TargetWeightsNotMet. The revert unwinds the trade and the fees, and run() never reaches the DRIFT mint: the SINK keeps 0."
+    }
+  ]
+}

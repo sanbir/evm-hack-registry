@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "AugustusV6 0x00000000fdac7708d0d360bddc1bc7d097f47439 is verified on Etherscan, but Etherscan flags it as a proxy (it is a Diamond with its facets compiled into its own runtime), so the Playground bundle has no source view for it (no contractSources entry) and build-poc-patch.mjs cannot build an overlay. The patched runtime is the verified source with the fix, compiled with the settings that reproduce the on-chain bytecode byte-for-byte (solc 0.8.22, viaIR, optimizer 1,000,000 runs, evm shanghai, no CBOR metadata), immutables carried over, and is verified with Foundry only.",
+  "title": "Check that the callback's caller is the pool named in data before any branch runs",
+  "summary": "uniswapV3SwapCallback() now verifies `msg.sender` against the CREATE2 address of the UniswapV3 pool encoded in `data` at the top of the function, for every data length. Before, the check ran only in the single-pool branch, so a direct call with multi-hop-sized `data` started a real pool swap paid for by whichever approver `data` named; with the check first, such a call reverts with `InvalidCaller()`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x000db803a70511e09da650d4c0506d0000100000#code",
+    "note": "ParaSwap's AugustusV6.1 (deployed 2024-05-27, block 19,960,914, after the March 2024 incident) moves this exact InvalidCaller() block out of the single-pool `else` branch to the start of uniswapV3SwapCallback(), so the multi-hop branch is covered too (src/util/UniswapV3Utils.sol, diffed against V6's verified source). The patch adopts only that move, verbatim. V6.1's other changes to the same function are left out: the `whenNotPaused` modifier (PauseUtils is new state and logic, not this bug) and the Permit2 refactor, which removes the PERMIT_2 immutable and changes the constructor (not possible on an etched runtime) and also fixes an unrelated Permit2 payer field. No storage, immutable or interface changes."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x00000000fdac7708d0d360bddc1bc7d097f47439",
+      "chainId": 1,
+      "contractName": "AugustusV6",
+      "files": [
+        "src/util/UniswapV3Utils.sol"
+      ]
+    }
+  ],
+  "test": "test/Paraswap_patch.sol"
+}

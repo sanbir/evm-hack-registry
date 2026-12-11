@@ -1,0 +1,21 @@
+--- a/ZZF.sol
++++ b/ZZF.sol
+@@ -756,6 +756,7 @@
+ interface burnToken {
+     function zongziToholder(address to,uint256 amount,uint256 balance) external payable;
+     function launch() external view returns (bool);
++    function uniswapPair() external view returns (address);
+ }
+ contract ZZF is Context, IERC20, Ownable {
+     using SafeMath for uint256;
+@@ -1342,6 +1343,10 @@
+         address[] memory path = new address[](2);
+         path[0] = address(_burnToken);
+         path[1] = uniswapRouter.WETH();
++        // A swap earlier in this block (e.g. a flash-loan pump in the same transaction)
++        // must not set the price at which the ZONGZI treasury pays BNB for burned ZONGZI.
++        (, , uint32 reservesUpdatedAt) = IUniswapV2Pair(_burnToken.uniswapPair()).getReserves();
++        require(reservesUpdatedAt != uint32(block.timestamp % 2 ** 32), "price moved this block");
+         uint256 deserved = 0;
+         deserved = uniswapRouter.getAmountsOut(amount, path)[path.length - 1];
+         require(payable(address(_burnToken)).balance>=deserved,'not enough balance');

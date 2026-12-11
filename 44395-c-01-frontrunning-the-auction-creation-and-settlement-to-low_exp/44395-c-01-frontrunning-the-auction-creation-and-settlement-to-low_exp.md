@@ -65,6 +65,85 @@ flowchart TD
 
 The NFT owner is underpaid by 90 WETH on a 100 WETH floor. That 90 WETH is what the attacker's newly claimed NFTs redeem for. A creation that is not front-run pays the owner the full 100 WETH.
 
+## Fix
+
+**Lock claim() while an NFT is queued or on auction.** The treasury gets two appended state
+variables, `auctionHouse` and `claimsLocked`. Only the auction house can set the flag. It turns
+the flag on when the owner's NFT is committed to the auction and off at the end of `settle()`,
+and `claim()` reverts while it is on. The floor formula, the existing storage layout and every
+existing function signature stay as they were; the only new functions are the two setters.
+
+```diff
+     mapping(address => uint256) public nftOf;
++    address public auctionHouse; // FIX: the auction house allowed to lock claims (appended state)
++    bool public claimsLocked; // FIX: true while an NFT is queued or on auction
+ 
++    function setAuctionHouse() external {
++        require(auctionHouse == address(0), "auction house set"); // FIX: one-time wiring
++        auctionHouse = msg.sender;
++    }
++
++    function setClaimsLocked(bool locked) external {
++        require(msg.sender == auctionHouse, "only auction house"); // FIX
++        claimsLocked = locked;
++    }
++
+     function claim() external {
++        if (claimsLocked) revert("claims locked during auction"); // FIX: float cannot grow while an NFT is being auctioned
+         uint256 remainingClaimable = claimable[msg.sender];
+         claimable[msg.sender] = 0;
+         _mint(msg.sender, remainingClaimable); // @> VULN: frontrun mint raises float and cuts the floor
+-        // FIX: reject claim() while an auction is being priced, or snapshot float first
+     }
+ 
+         originalOwner = _owner;
++        _treasury.setAuctionHouse(); // FIX: wire the treasury to this auction house
++        _treasury.setClaimsLocked(true); // FIX: the owner's NFT is queued, so claims stay locked until settlement
+     }
+ 
+     function settle() external {
+         uint256 redeemedValue = treasury.redeemItem(apdaoId); // pays the depressed floor
+         require(weth.transfer(originalOwner, redeemedValue), "owner");
+         ownerReceived = redeemedValue;
++        treasury.setClaimsLocked(false); // FIX: auction settled, claims open again
+     }
+```
+
+**Why it stops the exploit.** The attack needs `claim()` to raise `float` from 1 to 10 after the
+owner's NFT is up for auction and before the auction reads the floor. With the fix that claim
+reverts with `claims locked during auction`, and the whole `run()` is rolled back: no NFTs are
+minted, `float` stays 1, the floor stays 100 WETH, the treasury keeps all 100 WETH and the
+attacker redeems nothing. An honest auction lists and settles at the full 100 WETH, and claims
+work again right after settlement.
+
+**Provenance.** Pashov's recommendation is to disallow claiming between `_createAuction()` and
+settlement. The report itself points out that this leaves the frontrun open when the queue is
+empty and the auction is created directly, and a claim placed in front of the creating
+transaction is also outside that window. The patch therefore starts the lock earlier, when the
+NFT is committed to the auction (in this model, when the `Auction` listing for the owner's NFT is
+deployed), and ends it at settlement as recommended. The report lists a fixes-review commit
+(`a1d5172`) in `0xHoneyJar/apdao-contracts`, but that repository is not public and no public fix
+or verified redeploy was found, so the shipped fix could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol](patch/src/test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol);
+[test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low_patch.sol](test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_frontrun_pays_owner_10_and_attacker_90` (control, original code) | PASS: listed at 10 WETH, owner paid 10, attacker redeems 90 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `claims locked during auction`; float stays 1, floor 100 WETH, treasury keeps 100 WETH, attacker holds 0 |
+| `test_patched_auctionPaysFullFloorThenClaimsReopen` (functionality) | PASS: listed at 100 WETH, a claim during the auction reverts, owner is paid 100, the 9 NFTs can be claimed after settlement |
+| `test_patched_onlyAuctionHouseControlsLock` (functionality) | PASS: only the wired auction house can toggle the lock; the wiring cannot be redone |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `claim()` check that now reverts.
+
 ## How to reproduce
 
 ```bash

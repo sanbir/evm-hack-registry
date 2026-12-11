@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the fee from the total value without scaling it by 1e18 again",
+  "summary": "`price()` now computes `(totalValue - fee) * 1 ether / supply`. `fee` and `totalValue` are both 18-decimal amounts, so the fee is subtracted as is: 1,050 ether - 5 ether, no underflow, and `redeem` pays 1,045 ASSET for 1,000 shares.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group, Elytra review (H-02, marked Resolved): remove the extra 1e18 multiplication, newElyAssetPrice = (totalValueInProtocol - protocolFeeInHYPE) * 1e18 / elyAssetSupply. The report lists fixes review commit 0722d6f6 in ElytraProtocol/contracts, but that repository is not public, so the shipped code could not be checked; the patch applies the recommendation verbatim to the model's price(). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol",
+      "patched": "patch/src/test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol"
+    }
+  ],
+  "test": "test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reverted",
+    "label": "Reverts with reverted: the redeem no longer underflows and pays 1,045 ASSET, so the run's check that it reverted fails and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 47,
+    "title": "Fix: the fee is subtracted unscaled",
+    "text": "price() returns (totalValue - fee) * 1e18 / supply. Both values are 18 decimals: (1,050 ether - 5 ether) * 1e18 / 1,000 ether = 1.045 ether. No underflow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same run: 1,050 ASSET goes into the vault",
+      "text": "This is totalValueInProtocol. The holder will redeem 1,000 shares against it, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Redeem calls the price",
+      "text": "The holder has 1,000 shares. redeem asks price() before it transfers anything."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 47,
+      "title": "Fix: the fee is subtracted unscaled",
+      "text": "(1,050 ether - 5 ether) * 1e18 / 1,000 ether = 1.045 ether. The vulnerable code subtracted 5e36 here and reverted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 52,
+      "title": "The payout is 1,045 ASSET",
+      "text": "1,000 shares times 1.045 is 1,045 ether. The shares are burned and the 1,045 ASSET is transferred to the holder; 5 ASSET of fee stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The vault keeps only the 5 ASSET fee",
+      "text": "stuck reads the vault balance: 5 ether, the fee. The vulnerable run read 1,050 ether here."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "The holder received 1,045 ASSET, so the run reverts",
+      "text": "received is 1,045 ether. The run then requires the redeem to have reverted; it paid out instead, so require(reverted) fails with reverted and the whole run is rolled back. Nothing is left stuck."
+    }
+  ]
+}

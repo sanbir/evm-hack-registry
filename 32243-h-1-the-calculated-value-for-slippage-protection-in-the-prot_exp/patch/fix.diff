@@ -1,0 +1,13 @@
+--- a/test/32243-h-1-the-calculated-value-for-slippage-protection-in-the-prot.sol
++++ b/test/32243-h-1-the-calculated-value-for-slippage-protection-in-the-prot.sol
+@@ -41,8 +41,8 @@
+ 
+     function getExpectedExchange(address debtToken) external returns (uint256) {
+         if (debtToken == alUsd) {
+-            // @> VULN: OP/USD treats alUSD as $1
+-            expectedExchange = totalToSwap * uint256(opToUsd) / 1e8;
++            // FIX: price OP in alUSD (OP/USD over alUSD/USD), not in USD
++            expectedExchange = totalToSwap * uint256(opToUsd) / uint256(alUsdToUsd);
+         }
+         return expectedExchange;
+     }

@@ -380,6 +380,153 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Value the bonus payout at the pair's time-weighted average price, not its live reserves.**
+`getITokenBonusAmount` no longer calls `getReserves()`. It multiplies the pending BXH by a per-pool
+time-weighted average price (TWAP) of BXH in USDT. `updatePool` maintains that price from the
+pair's `price1CumulativeLast`, the standard Uniswap V2 oracle, over windows of at least one hour.
+A new pool, a new pair set with `setBonus`, or a freshly upgraded contract has no average yet, and
+until it has one the bonus harvest reverts with `bonus price not ready`. The only new state is one
+mapping (`bonusPrice`), declared after the last existing variable, so the storage layout is
+unchanged. There are no new immutables and no constructor change. Every existing function keeps
+its signature; the contract gains a `BONUS_PRICE_PERIOD` constant and a public `bonusPrice` getter.
+
+```diff
+     function getITokenBonusAmount( uint256 _pid, uint256 _amountInToken ) public view returns (uint256){
+-        PoolInfo storage pool = poolInfo[_pid];
+-
+-        (uint112 _reserve0, uint112 _reserve1, ) = IUniswapV2Pair(pool.swapPairAddress).getReserves();
+-        uint256 amountTokenOut = 0; 
+-        uint256 _fee = 0;
+-        if(IUniswapV2Pair(pool.swapPairAddress).token0() == address(iToken)){
+-            amountTokenOut = getAmountOut( _amountInToken , _reserve0, _reserve1, _fee);
+-        } else {
+-            amountTokenOut = getAmountOut( _amountInToken , _reserve1, _reserve0, _fee);
+-        }
+-        return amountTokenOut;
++        // Value iToken at the pair's time-weighted average price (kept by updatePool), not at its live reserves,
++        // which anyone can move inside one transaction.
++        uint256 _priceAverage = bonusPrice[_pid].priceAverage;
++        require(_priceAverage > 0, "bonus price not ready");
++        return _priceAverage.mul(_amountInToken) >> 112;
+     }
+```
+
+`updatePool` refreshes the price before any payout, and `setBonus` resets it when the pair changes:
+
+```diff
+     function updatePool(uint256 _pid) public {
+         PoolInfo storage pool = poolInfo[_pid];
++        updateBonusPrice(_pid);
+         if (block.number <= pool.lastRewardBlock) {
+```
+
+```diff
+         pool.swapPairAddress = _swapPairAddress;
++        delete bonusPrice[_pid]; // a new pair needs a fresh TWAP window
+```
+
+Appended at the end of the contract:
+
+```diff
++    uint256 public constant BONUS_PRICE_PERIOD = 1 hours;
++
++    struct BonusPrice {
++        uint256 priceCumulativeLast; // pair's cumulative iToken price at timestampLast
++        uint256 timestampLast;       // 0 = no observation yet
++        uint256 priceAverage;        // UQ112x112 TWAP of iToken in bonusToken; 0 = not ready
++    }
++
++    mapping(uint256 => BonusPrice) public bonusPrice;
++
++    function updateBonusPrice(uint256 _pid) private {
++        PoolInfo storage pool = poolInfo[_pid];
++        if (pool.enableBonus == false) {
++            return;
++        }
++        BonusPrice storage obs = bonusPrice[_pid];
++        uint256 elapsed = block.timestamp.sub(obs.timestampLast);
++        if (obs.timestampLast != 0 && elapsed < BONUS_PRICE_PERIOD) {
++            return;
++        }
++        uint256 priceCumulative = currentITokenPriceCumulative(pool);
++        if (obs.timestampLast != 0) {
++            unchecked { obs.priceAverage = (priceCumulative - obs.priceCumulativeLast) / elapsed; }
++        }
++        obs.priceCumulativeLast = priceCumulative;
++        obs.timestampLast = block.timestamp;
++    }
++
++    // UniswapV2OracleLibrary.currentCumulativePrices, iToken side. Reserves set earlier in this block
++    // (e.g. by a flash-loan swap) are already accounted in the pair's cumulative and count for 0 seconds.
++    function currentITokenPriceCumulative(PoolInfo storage pool) private view returns (uint256 priceCumulative) {
++        IUniswapV2Pair pair = IUniswapV2Pair(pool.swapPairAddress);
++        bool iTokenIs0 = pair.token0() == address(iToken);
++        priceCumulative = iTokenIs0 ? pair.price0CumulativeLast() : pair.price1CumulativeLast();
++        (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast) = pair.getReserves();
++        uint32 blockTimestamp = uint32(block.timestamp % 2**32);
++        if (blockTimestampLast != blockTimestamp && reserve0 > 0 && reserve1 > 0) {
++            unchecked {
++                uint256 price = iTokenIs0 ? (uint256(reserve1) << 112) / reserve0 : (uint256(reserve0) << 112) / reserve1;
++                priceCumulative += price * (blockTimestamp - blockTimestampLast);
++            }
++        }
++    }
+```
+
+**Why it stops the exploit.** The attack swaps 3,177,994 USDT into the BXH/USDT pair and harvests
+in the same transaction, so `getReserves()` returns the skewed 3,203,142 USDT / 1,181 BXH and a
+~15 BXH reward is paid out as 40,821 USDT. The patched contract never reads the live reserves for
+the payout. The pair accumulates `price1CumulativeLast` with the reserves that held *before* each
+block's first swap, and reserves set earlier in the current block count for zero seconds. The
+attacker's skew therefore does not enter the average at all. Replayed as is, at the fork block, the
+patched pool has no average yet, so `deposit(0, 0)` reverts with `bonus price not ready`. The
+swaps and the flash loan unwind with it, and the pool keeps all 40,030.76 USDT. With a one-hour
+window already in place, the same skew followed by `deposit(0, 0)` pays 2.6037 USDT for
+15.5353 BXH. That is exactly the value at the honest reserves, against the 40,821 USDT the
+original code paid. The full attack then reverts at the flash-loan repayment (`BEP20: transfer
+amount exceeds balance`), because nothing covers the ~9,200 USDT it costs.
+
+**Provenance.** Fairyproof's incident summary
+([Weekly Blockchain Security Watch 082](https://fairyproof.substack.com/p/weekly-blockchain-security-watch-082))
+names the cause: `getITokenBonusAmount` reads `getReserves()` at the moment of the call. No BXH
+post-mortem, fix commit or patched redeploy of `TokenStakingPoolDelegate` was found, so this code
+fix is ours. It applies remediation item 1 above with the standard Uniswap V2 cumulative-price
+oracle (the `ExampleOracleSimple` / `UniswapV2OracleLibrary` pattern), not a Chainlink feed or an
+admin-set price. A TWAP needs a starting observation, which is why the harvest reverts until the
+first window closes: anyone can call the public `updatePool` once to open it and again an hour
+later. The one-hour window is our choice. A longer window is costlier to bias by holding the
+price over several blocks, but it reacts more slowly to real price moves. `getAmountOut` is left
+in place, unused.
+
+**Verified with Foundry.** The patched source
+([patch/src/TokenStakingPoolDelegate.sol](patch/src/TokenStakingPoolDelegate.sol)) is compiled
+with the on-chain contract's exact compiler settings (Solidity 0.8.7, optimizer 200 runs). It is
+etched over the live pool at the fork block
+([patch/runtime/](patch/runtime/0x27539b1dee647b38e1b987c41c5336b1a8dce663.hex)).
+[test/BXH_patch.sol](test/BXH_patch.sol) runs the attack against both versions, using the same
+attack contract the Playground places at the staker address `0x4e77…`:
+
+```bash
+_shared/run_poc.sh 2022-09-BXH_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_bonusReserveDrained` (control, original code) | PASS: pool USDT 40,030.76 → 15.34; attacker profit 31,637.89 USDT |
+| `test_patched_exploitBlocked` (same attack, same block, patched code) | PASS: reverts with `bonus price not ready`; pool keeps 40,030.76 USDT; the staker's reward is not consumed |
+| `test_patched_exploitBlockedWithTwap` (same attack after a one-hour TWAP window) | PASS: reverts at the flash-loan repayment (`BEP20: transfer amount exceeds balance`); pool keeps 40,030.76 USDT |
+| `test_patched_skewDoesNotMovePayout` (skew the pair to 3,203,142 USDT / 1,181 BXH, then harvest) | PASS: 15.5353 BXH pays 2.6037 USDT, the value at the honest reserves |
+| `test_patched_honestHarvestPaysBonus` (functionality) | PASS: an honest harvest pays 2.6037 USDT from the bonus reserve, equal to the `getITokenBonusAmount` quote and the market price |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" jumps to the `require` in
+`getITokenBonusAmount`. In this replay the pool has just been upgraded and has no price window
+yet, so the harvest stops there and the whole transaction reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -200,6 +200,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Consume the transient init flag on its first check.** `Initializable.requireInitializable()`
+clears `INIT_SLOT` with `tstore(slot, 0)` as soon as the check passes (and so loses `view`).
+Nothing else changes: `initializeAccount`, `AccountProxy`, the factory, storage layout and the
+external interface are as before. This is the `Initializable.sol` Startale shipped in its v1.0.1
+implementation ([`0x000006B2…6951`](https://etherscan.io/address/0x000006B2874cf8a9bbe24fA1C3A32225AE826951#code));
+the patched file is byte-identical to that verified file.
+
+```diff
+-  /// @dev Checks if the initializable flag is set in the transient storage slot, reverts with NotInitializable if not
+-  function requireInitializable() internal view {
++  /// @dev Checks if the initializable flag is set in the transient storage slot, reverts with
++  /// NotInitializable if not. Immediately clears the flag as part of the same check, before
++  /// returning to the caller, so it is consumed exactly once - even across reentrancy - rather
++  /// than remaining set for the rest of the transaction.
++  function requireInitializable() internal {
+     bytes32 slot = INIT_SLOT;
+-    // Load the current value from the slot, revert if 0
+     assembly {
+       let isInitializable := tload(slot)
+       if iszero(isInitializable) {
+         mstore(0x0, 0xaed59595) // NotInitializable()
+         revert(0x1c, 0x04)
+       }
++      tstore(slot, 0)
+     }
+   }
+```
+
+**Why it stops the exploit.** The attack needs the flag that `AccountProxy`'s constructor sets to
+still be 1 when the attacker calls `initializeAccount` a second time in the same transaction. With
+the fix, the constructor's own `initializeAccount` (called from the factory, so it goes through
+`requireInitializable()`) uses the flag up. The attacker's second call reads `tload(INIT_SLOT) == 0`
+and reverts with `NotInitializable()` before the malicious bootstrap is delegatecalled. The revert
+unwinds the whole deployment: the collector gets 0 USDC and the three pre-funded counterfactual
+accounts keep all 32.555561 USDC.
+
+**Provenance.** Startale deployed the v1.0.1 implementation (block 25,702,358, 2026-08-07) and
+factory [`0x00000Be7…c15F`](https://etherscan.io/address/0x00000Be75c267EFE9ddD7044d1F236959aF4c15F#code)
+about six weeks before this attack, and its SDK made 1.0.1 the default on 2026-08-19
+([scs-aa-sdk #25](https://github.com/StartaleGroup/scs-aa-sdk/commit/c75846d329)). The attack used
+the legacy v1.0.0 factory, which still deploys proxies of the vulnerable implementation, against
+accounts pre-funded at v1.0.0 addresses. The patch takes only the `Initializable.sol` change from the
+v1.0.0 → v1.0.1 diff; the other changes (a new `StartaleAccountInitialized` event, version strings,
+formatting) do not affect this bug. It differs from the Remediation list above: the flag is consumed
+at the check rather than replaced by a storage latch or a factory-only caller check, which is enough
+because only the proxy constructor ever sets it.
+
+**Verified with Foundry.** The patched source ([patch/src/src/lib/Initializable.sol](patch/src/src/lib/Initializable.sol))
+is compiled with the on-chain implementation's exact compiler settings (v0.8.30, via-IR, Cancun),
+immutables carried over, and etched over the live implementation at the fork block
+([patch/runtime/](patch/runtime/0x000000b8f5f723a680d3d7ee624fe0bc84a6e05a.hex)); every account
+proxy delegates to it. [test/Startale_patch.sol](test/Startale_patch.sol) runs the PoC's
+`StartaleExploit` against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-Startale_exp --match-path test/Startale_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitSweepsPrefundedAccounts` (control, original code) | PASS: collector receives 32.555561 USDC, all three accounts emptied |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: deployment reverts with `NotInitializable()`; collector 0 USDC, the three accounts keep 32.555561 USDC |
+| `test_patched_batchCreateInitializesAndExecutes` (accounts still work) | PASS: three accounts created in one transaction are each initialized with their owner and keep their USDC; an EntryPoint `execute` moves account 0's 10.1 USDC to its owner; a later external `initializeAccount` reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed implementation. "Go to the fix" stops in `requireInitializable()` on
+the attacker's second `initializeAccount`, where the flag is already 0.
+
+---
+
 ## How to reproduce
 
 The test file sets `forge-config: default.evm_version = "cancun"` because the deployed bytecode uses TSTORE/TLOAD. Offline, from the committed `anvil_state.json`:

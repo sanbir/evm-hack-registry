@@ -79,6 +79,63 @@ The borrower owes an extra 1,000 WETH at 10,000 bps on NFT 42 and receives no WE
 
 Require `msg.sender == loan.borrower` before the signature check, which is the mitigation Gondi applied.
 
+## Fix
+
+**Require the borrower to be the caller of addNewTranche.** `addNewTranche` now starts with
+`require(msg.sender == loan.borrower, "caller")`. The lender's signature check stays as it was, so
+a new tranche needs both sides: the lender signs the offer and the borrower submits it. No other
+function, storage variable or signature changes. This is the caller check Gondi shipped for H-12
+(PR #379 in its contracts repo, quoted in the
+[mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/90)).
+
+```diff
+     {
++        require(msg.sender == loan.borrower, "caller"); // FIX: only the borrower may add a tranche to their loan
+         uint256 loanId = offer.loanId;
+         _baseLoanChecks(loanId, loan);
+         _baseRenegotiationChecks(offer);
+-        // @> VULN: only the lender signature is checked. The borrower does not authorize the tranche.
++        // The lender signature authorizes the lender; the caller check above authorizes the borrower.
+         this.checkSignature(offer.lender, hashOffer(offer), signature);
+-        // FIX: require(msg.sender == loan.borrower).
+         require(loan.tranche.length != getMaxTranches, "max");
+```
+
+**Why it stops the exploit.** The attack needs a valid lender signature and nothing from the
+borrower. With the fix, the Exploit contract's call to `addNewTranche` is rejected on its first
+line, because the caller is not the borrower `0xB0Bb`. It reverts with `caller` before the
+signature check, before the tranche is appended and before either `transferFrom`. The revert
+unwinds `run()`. The protocol receives 0 WETH instead of 1,000 WETH, and the loan is not
+replaced by a 2,000 WETH one. When the borrower submits a fair offer it still goes through.
+
+**Provenance.** The warden recommended
+`if (msg.sender != _loan.borrower) revert InvalidCallerError();` at the top of `addNewTranche`.
+Gondi shipped the same check ("Added caller check", PR #379). The mitigation review by oakcobalt
+quotes the shipped code and confirms the mitigation. The PR's repository is not public. This
+reduction uses require strings instead of custom errors, so the check reverts with `caller`, the
+same reason as the PoC's guarded control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol](patch/src/test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena.sol).
+[test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena_patch.sol](test/35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 35214-h-12-addnewtranche-no-authorization-from-borrower-code4rena_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_tranche_added_without_the_borrower` (control, original code) | PASS: 1,000 WETH pulled from the lender to the protocol, borrower paid 0, NFT 42 still escrowed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `caller`; protocol 0 WETH, borrower 0, nothing pulled or paid |
+| `test_patched_nonBorrowerCallerRejected` (same offer, loan seeded) | PASS: the lender and a third party both revert with `caller`; the lender keeps 1,000 WETH, the protocol gets 0 |
+| `test_patched_borrowerCanAddTranche` (functionality) | PASS: the borrower adds a 1,000 WETH tranche with a 10 WETH fee at 1,000 bps. They receive 990 WETH, the protocol 10 WETH, and the new loan id 2 carries 2,000 WETH. Loan id 1 is retired |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed loan contract. "Go to the fix" stops on the caller check in
+`addNewTranche`, which reverts with `caller`.
+
 ## How to reproduce
 
 ```bash

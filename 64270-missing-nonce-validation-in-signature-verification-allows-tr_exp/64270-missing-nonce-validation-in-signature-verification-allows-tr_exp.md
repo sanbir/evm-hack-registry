@@ -74,6 +74,62 @@ Every previously valid authorization can be replayed until the investor's availa
 
 Before signature recovery and the destination call, require `txData.nonce == noncePerInvestor[txData.senderInvestor]`; then increment it exactly once. Reject mismatched or stale nonces.
 
+## Fix
+
+**Accept a pre-approved transaction only at the investor's current nonce.** `executePreApprovedTransaction`
+now requires `txData.nonce == noncePerInvestor[txData.senderInvestor]` before it consumes the
+nonce and calls the destination, reverting with `InvalidEIP712SignatureError` otherwise. The
+require takes the place of the PoC's `// FIX:` comment line; storage layout, interface and line
+numbers are unchanged.
+
+```diff
+         bytes32 digest = hashTx(txData);
+         require(signature.length != 0 && digest != bytes32(0), "InvalidEIP712SignatureError");
+-        // FIX: require(txData.nonce == noncePerInvestor[txData.senderInvestor], "invalid nonce");
+-        noncePerInvestor[txData.senderInvestor] = noncePerInvestor[txData.senderInvestor] + 1; // @> VULN: stored nonce is incremented but txData.nonce is never validated, so an old valid signature replays.
++        require(txData.nonce == noncePerInvestor[txData.senderInvestor], "InvalidEIP712SignatureError"); // FIX: the signed nonce must be the investor's current nonce
++        noncePerInvestor[txData.senderInvestor] = noncePerInvestor[txData.senderInvestor] + 1; // consumes the nonce just checked on the line above, so the same txData cannot run twice
+         (bool ok,) = txData.destination.call(txData.data);
+         require(ok, "destination call failed");
+```
+
+**Why it stops the exploit.** The first submission of the nonce-0 subscription matches the stored
+nonce 0 and runs; it moves the stored nonce to 1. The replay carries the same nonce 0, so the new
+check fails and the call reverts with `InvalidEIP712SignatureError` before the destination is called
+a second time. The revert unwinds the whole `Exploit.run()`: 0 DS issued instead of 200, the
+stored nonce stays 0 and no USDC reaches the destination. Fresh transactions with the next nonce
+still execute.
+
+**Provenance.** Cyfrin's recommendation (finding 7.1.1 in the
+[report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-23-cyfrin-securitize-onofframp-bridge-v2.1.md))
+is this explicit check with `InvalidEIP712SignatureError`. Securitize shipped a different change in
+[commit 65179bc](https://github.com/securitize-io/bc-on-off-ramp-sc/commit/65179bcf41ed859106069dcaa751f5a2cec3038e):
+`hashTx` hashes `noncePerInvestor[txData.senderInvestor]` instead of `txData.nonce`, so a signature
+over a used nonce recovers a non-signer and the call reverts with the same error. Both accept a
+signature only for the investor's current nonce. This reduction stands in a placeholder byte for the
+ECDSA recovery, which does not bind the digest, so the shipped change would have no effect here;
+the patch enforces the same condition explicitly, as Cyfrin recommended.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol](patch/src/test/64270-missing-nonce-validation-in-signature-verification-allows-tr.sol);
+[test/64270-missing-nonce-validation-in-signature-verification-allows-tr_patch.sol](test/64270-missing-nonce-validation-in-signature-verification-allows-tr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_replaysOneSignedSubscription` (control, original code) | PASS: one nonce-0 authorization runs twice, 200 DS issued, stored nonce 2 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidEIP712SignatureError`; 0 DS issued, nonce 0, destination holds 0 USDC |
+| `test_patched_replayRejectedAfterOneExecution` (replay alone) | PASS: first execution issues 100 DS; the replay reverts, leaving 100 DS, nonce 1 and 100 USDC unspent |
+| `test_patched_sequentialNoncesStillWork` (functionality) | PASS: nonces 0, 1, 2 execute (300 DS); nonce 3 submitted early reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed on-ramp. "Go to the fix" stops on the nonce check that rejects the
+replayed nonce 0.
+
 ## How to reproduce
 
 ```bash

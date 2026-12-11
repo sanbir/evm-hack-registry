@@ -1,0 +1,18 @@
+--- a/test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol
++++ b/test/35789-centrifuge-router-can-perform-untrusted-actions-on-behalf-of.sol
+@@ -129,13 +129,13 @@
+         payable
+         protected
+     {
++        // FIX: only the owner itself (or the router, for assets it holds) may be the owner of the request.
++        require(owner == msg.sender || owner == address(this), "CentrifugeRouter/invalid-owner");
+         if (owner == address(this)) {
+             asset.approve(vault, type(uint256).max);
+         }
+         require(topUpAmount == 0, "topup");
+-        // @> VULN: any caller can pass another owner's address. The router is already that owner's operator.
+         IVault(vault).requestDeposit(amount, controller, owner);
+-        // FIX: require(owner == _initiator() || owner == address(this));
+     }
+ }
+ 

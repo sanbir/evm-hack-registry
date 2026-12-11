@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the staked tokens from the caller, not from the beneficiary",
+  "summary": "`deligateStake` now calls `safeTransferFrom(msg.sender, address(this), _amount)`. `_account` only names who is credited with the stake, so a caller can stake on someone's behalf with its own tokens but can no longer spend another account's open allowance to StakingKo.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md",
+    "note": "Shieldify H-01 recommends using the caller's funds when staking on behalf of someone (its text says `msg.value`, which is a slip for `msg.sender`: the staking token is an ERC-20). The team marked it Fixed, but the report lists no fixes-review commit and the Beraji-Labs/staking-ko repository is no longer public, so the shipped code could not be checked. The patch changes the `from` argument of the one transfer; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49513-h-01-attacker-can-redirect-funds-to-staking-via-allowances-s.sol",
+      "patched": "patch/src/test/49513-h-01-attacker-can-redirect-funds-to-staking-via-allowances-s.sol"
+    }
+  ],
+  "test": "test/49513-h-01-attacker-can-redirect-funds-to-staking-via-allowances-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "from",
+    "label": "Reverts with from: the attacker has no KO and no allowance, so nothing moves and the victim keeps its 2000 KO"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 101,
+    "title": "Fix: the transfer pulls from the caller",
+    "text": "safeTransferFrom now takes msg.sender as the source. The caller is the attacker's contract, which holds no KO and has approved nothing, so the token's transferFrom reverts with from. The victim's approval to StakingKo is never used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same setup: mint 2000 KO to the victim",
+      "text": "run() starts exactly as before. The victim holds 2000 KO."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "The victim approves StakingKo for 1000",
+      "text": "The standing allowance is still there. On the original code this is what the attacker spends."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The attacker calls deligateStake for the victim",
+      "text": "Same call: _account is the victim, the amount is 1000, the caller is the attacker's contract."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 101,
+      "title": "Fix: the caller has to pay",
+      "text": "safeTransferFrom(msg.sender, staking, 1000) tries to take 1000 KO from the attacker, who has none and no allowance. transferFrom reverts with from, and the whole run is rolled back: StakingKo receives nothing and no stake is forced on the victim."
+    }
+  ]
+}

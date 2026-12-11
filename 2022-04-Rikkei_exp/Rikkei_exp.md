@@ -434,6 +434,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Only the oracle admin may change a market's price feed.** `setOracleData()` now starts with
+`require(msg.sender == admin, "only admin can set")`. Nothing else changes: `getUnderlyingPrice()`,
+the storage layout and the external interface stay as they were (`admin` is a constant, so it
+takes no storage slot). This is the check Rikkei shipped in the `SimplePriceOracle` it later
+redeployed ([0xeb63c09b…](https://bscscan.com/address/0xeb63c09babd91e6085cc673f836ec558d8f4f565#code)).
+
+```diff
+     mapping(address => oracleChainlink) public oracleData;
+ 
++    // Admin of Rikkei's redeployed oracle; a constant here because no constructor runs.
++    address public constant admin = 0x631eC3da0980Eeb4d6656Fe2e478a32b4c8bf9f8;
++
+     constructor() public {
+     }
+     function setOracleData(address rToken, oracleChainlink _oracle) external {
++        require(msg.sender == admin, "only admin can set");
+         oracleData[rToken] = _oracle;
+     }
+```
+
+**Why it stops the exploit.** The attack needs one call: `setOracleData(rBNB, attacker)`, which
+swaps rBNB's price source for the attacker's fake feed. With the fix the attack contract is not
+the admin, so that call reverts with `only admin can set`. rBNB stays on the Chainlink BNB/USD
+feed (416.25 USD per BNB at the fork block), 0.0001 BNB of collateral cannot cover a borrow of
+346,199.78 USDC, and the revert unwinds the whole transaction. The rUSDC market keeps all
+346,199.780826500224370302 USDC of cash.
+
+**Provenance.** At the attack block the Cointroller (`oracle()` on the Unitroller) used
+0xD55f01…; today it uses a new, verified `SimplePriceOracle`, 0xeb63c09b…, whose
+`setOracleData()` begins with this `require`. The patch adopts that check verbatim. The
+redeployed contract keeps `admin` and `pendingAdmin` in new storage slots placed before `prices`
+and sets `admin = msg.sender` in its constructor. The patch is etched over the original runtime,
+which runs no constructor and must keep the original layout, so `admin` is a constant holding the admin
+the redeployed oracle reports on-chain (`0x631eC3da…`, an EOA). The redeploy's admin-transfer
+functions and its `OracleChanged` event are not needed to close this bug and are left out. As in
+Rikkei's own fix, `getUnderlyingPrice()` still trusts the configured feed; the other hardening
+items under Remediation (a timelock, answer sanity checks) are not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/SimplePriceOracle.sol](patch/src/contracts/SimplePriceOracle.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`SimplePriceOracle` at the fork block
+([patch/runtime/](patch/runtime/0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5.hex)).
+[test/Rikkei_patch.sol](test/Rikkei_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-04-Rikkei_exp --match-path test/Rikkei_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_oracleHijackDrainsRUsdc` (control, original code) | PASS: all 346,199.780826500224370302 USDC of rUSDC cash drained, market cash 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `only admin can set`; rUSDC cash stays 346,199.78 USDC, no debt, rBNB feed and price (416.25) unchanged |
+| `test_patched_adminSetsFeedAndHonestBorrowWorks` (oracle and market still work) | PASS: a stranger is rejected, the admin repoints and restores the rBNB feed, and an honest user mints 1 BNB of rBNB and borrows 100 USDC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" stops on the admin check that rejects the
+attack contract's `setOracleData` call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo

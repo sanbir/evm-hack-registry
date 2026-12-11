@@ -1,0 +1,31 @@
+--- a/test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol
++++ b/test/49235-h-6-malicious-user-can-leverage-flash-loans-to-claim-all-cou.sol
+@@ -47,8 +47,12 @@
+     }
+ 
+     mapping(address => IndexedUserAssets) public userAssets;
++    // FIX: bond balances are frozen for a few blocks after a period is turned (Plaza's flash-loan protection)
++    uint256 public constant AUCTION_START_TRANSFERS_PAUSE = 3;
++    uint256 public transfersResumeBlock;
+ 
+     function mint(address to, uint256 amount) external {
++        require(block.number >= transfersResumeBlock, "AuctionRecentlyStarted"); // FIX
+         balanceOf[to] += amount;
+         if (balanceOf[to] == amount) {
+             userAssets[to].lastUpdatedPeriod = currentPeriod;
+@@ -56,6 +60,7 @@
+     }
+ 
+     function burn(address from, uint256 amount) external {
++        require(block.number >= transfersResumeBlock, "AuctionRecentlyStarted"); // FIX
+         balanceOf[from] -= amount;
+     }
+ 
+@@ -66,6 +71,7 @@
+     function increaseIndexedAssetPeriod(uint256 sharesPerToken) external {
+         sharesPerTokenAt[currentPeriod] = sharesPerToken;
+         currentPeriod += 1;
++        transfersResumeBlock = block.number + AUCTION_START_TRANSFERS_PAUSE; // FIX: no mint/burn until 3 blocks later
+     }
+ 
+     function markUpdated(address user, uint256 period) external {

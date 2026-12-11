@@ -1,0 +1,13 @@
+--- a/test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol
++++ b/test/49175-rewardscontroller-uses-inconsistent-scaling-in-handleaction.sol
+@@ -50,8 +50,8 @@
+     function handleAction(address user, uint256, uint256 userBalance) external {
+         if (isMini[user] == true) {
+             (uint256 assetID,) = IAERC6909(user).getIdForUnderlying(IAToken(msg.sender).WRAPPER_ADDRESS());
+-            // @> VULN: scaledTotalSupply is minipool-scaled; userBalance is main-pool-scaled
+-            uint256 totalSupplyAsset = IAERC6909(user).scaledTotalSupply(assetID);
++            // FIX: totalSupply is main-pool-scaled, the same units as userBalance
++            uint256 totalSupplyAsset = IAERC6909(user).totalSupply(assetID);
+             uint256 diff = totalSupplyAsset - userBalance;
+             totalDiff[msg.sender] = totalDiff[msg.sender] - lastReportedDiff[msg.sender][user] + diff;
+             lastReportedDiff[msg.sender][user] = diff;

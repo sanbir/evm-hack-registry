@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pass the loan's protocol fee to loanLiquidation instead of 0",
+  "summary": "`_handleLoanManagerCall` now forwards the loan's protocol fee (2,000 bps) to `Pool.loanLiquidation` instead of a hardcoded 0. The pool removes the same post-fee APR from `sumApr` that origination added, so the loan that stays open keeps its 80 YIELD of booked yield and nothing is written off.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/12",
+    "note": "Gondi's mitigation for H-11 (code-423n4/2024-05-gondi-mitigation, 'Passing protocol fee'; florida-contracts PR #378, private) threads _loan.protocolFee from distribute() into _handleLoanManagerCall and passes it to loanLiquidation; the mitigation review (bin2chen #12, oakcobalt #89, minhquanym #59) confirmed it. This matches the C4 recommendation. The reduction has no Loan struct and the exploit calls _handleLoanManagerCall directly, so the patch passes Terms.FEE, the fee both loans were originated with (validateOffer(..., Terms.FEE)) and the fee the reduced Pool already treats as the loan's fee; the signature and the exploit are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol",
+      "patched": "patch/src/test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta.sol"
+    }
+  ],
+  "test": "test/35213-h-11-incorrect-protocol-fee-implementation-results-in-outsta_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee",
+    "label": "Reverts with fee: the pool was told the real 2,000 bps fee, so sumApr keeps 800,000 units for the open loan and 0 YIELD is written off"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 142,
+    "title": "Fix: liquidation passes the loan's protocol fee",
+    "text": "loanLiquidation is now called with the 2,000 bps protocol fee the loan was originated at, not 0. The pool computes the same net APR of 800 that validateOffer added to sumApr, so it removes exactly this loan's share."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Same run: two loans are booked after the fee",
+      "text": "Principal 1,000, APR 1,000 bps, protocol fee 2,000 bps, twice. Each loan adds a net APR of 800 times principal to sumApr and mints 80 YIELD. sumApr is 1,600,000 units and the pool holds 160 YIELD."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Loan 2 is liquidated in the same block",
+      "text": "The tranche start time is block.timestamp, so accrued interest is zero. The distributor is called exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 142,
+      "title": "Fix: the protocol fee is forwarded",
+      "text": "loanLiquidation receives 2,000 bps instead of 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 97,
+      "title": "The pool records the real fee",
+      "text": "lastProtocolFee becomes 2,000. _netApr(1000, 2000) is 800, the APR this loan was booked at."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 109,
+      "title": "Only the net APR is subtracted",
+      "text": "sumApr loses 800 times 1,000 TOKEN, the amount origination added. 800,000 units are left, 80 YIELD a year: exactly the loan that is still open."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 117,
+      "title": "The closed loan takes its 80, nothing is written off",
+      "text": "Removed yield (80) equals the yield minted for the loan, so the write-off branch is not taken. 80 YIELD goes to the closed loan and the pool keeps 80."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The fee-0 liquidation never happens",
+      "text": "The run requires the pool to have seen fee 0. It saw 2,000, so require(lastProtocolFee == 0) reverts with fee and the run is rolled back: 0 YIELD written off."
+    }
+  ]
+}

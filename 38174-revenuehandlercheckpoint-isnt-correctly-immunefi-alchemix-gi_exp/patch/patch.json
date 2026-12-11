@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record only the balance that arrived since the last checkpoint",
+  "summary": "checkpoint() now records `thisBalance - lastCheckpointedBalance[token]` as the epoch's revenue and then stores `thisBalance` in the new `lastCheckpointedBalance` mapping. Unclaimed revenue from earlier epochs is already counted, so a checkpoint with no new deposits records 0 and claimable can no longer exceed the DAI the handler holds.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://reports.immunefi.com/alchemix/31263-sc-critical-revenuehandlercheckpoint-counts-unclaimed-rewar...",
+    "note": "jasonxiale's report (Immunefi Alchemix Boost #31253, AuditVault 38174) gives no fix, and alchemix-v2-dao still has `amountReceived = thisBalance` in RevenueHandler.checkpoint() on main and no public branch changes the file after 2024-04-16 (before the May 2024 report), so there is no shipped fix to copy. A duplicate report of the same bug (linked) recommends recording only the newly received balance instead of the whole balance; the patch implements that as a delta against the balance recorded at the previous checkpoint, as the write-up's Remediation describes. In the full contract, claim() would also have to subtract the claimed amount from the tracker; this reduction has no claim()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol",
+      "patched": "patch/src/test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi.sol"
+    }
+  ],
+  "test": "test/38174-revenuehandlercheckpoint-isnt-correctly-immunefi-alchemix-gi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: claimable should double after checkpoint #2",
+    "label": "Reverts at run()'s harm check: the second checkpoint records 0 new DAI, so claimable stays at the 1000 DAI the handler holds"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 70,
+    "occurrence": 3,
+    "title": "Fix: the second checkpoint records only new revenue (0)",
+    "text": "The balance is still 1000 DAI, but lastCheckpointedBalance already holds the 1000 recorded by the first checkpoint. amountReceived is 1000 - 1000 = 0, so epochRevenues for epoch 2 stays 0 and claimable stays at 1000 instead of jumping to 2000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Same attack: first checkpoint records the 1000 DAI",
+      "text": "run() starts as before. 1000 DAI sits in the handler and nothing was recorded yet, so the first checkpoint() records 1000 - 0 = 1000. claimable == balance == 1000."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 76,
+      "title": "The handler remembers what it recorded",
+      "text": "lastCheckpointedBalance[DAI] is set to 1000: this much of the balance is now accounted for as revenue, claimed or not."
+    },
+    {
+      "contract": "exploit",
+      "line": 111,
+      "title": "Second checkpoint, no new DAI arrived",
+      "text": "The exploit opens a new epoch and calls checkpoint() again, expecting the unchanged 1000 DAI balance to be recorded a second time."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 70,
+      "occurrence": 3,
+      "title": "Fix: only the difference is recorded",
+      "text": "amountReceived = 1000 - 1000 = 0. The unclaimed 1000 DAI from epoch 1 is not counted again, so epoch 2's revenue is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Harm check fails: claimable is still 1000",
+      "text": "run() requires claimable to have doubled to 2000. It is 1000, matching the real balance, so the call reverts and no phantom revenue exists."
+    }
+  ]
+}

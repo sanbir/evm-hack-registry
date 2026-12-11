@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The fix acts on the Chainlink reporter's price posts in validate(), which all happen before the attack: in blocks 19,290,889-19,290,919 the original view rejected every UNI post ($8.62-$9.71) with PriceGuarded. The Playground replays only the attack against the fork state at block 19,290,920, where the stale $8.34 is already stored, and the correct price lives only in the Chainlink aggregator, which is not part of the fork state. A Patched mode would replay the attack against the same stale price and show it succeeding, so there is no overlay. The forge test etches the patched runtime (built from the verified source with the exact on-chain settings, immutables carried over) and replays the last Chainlink post (round 9227, $9.713) through the UNI reporter before running the unchanged attack.",
+  "title": "Store the Chainlink-reported price without the Uniswap anchor check",
+  "summary": "`validate()` no longer rejects a Chainlink post that is more than 15% away from the 30-minute Uniswap TWAP: the reported price is stored as posted (the TWAP is only read when failover is active). During UNI's Feb 23, 2024 jump the lagging TWAP made every post fail the band, so the oracle kept the old $8.34; with the fix the stored price follows Chainlink ($9.713 at the fork block), the attacker can borrow only 16,990 UNI, which sells for 166,919.86 USDC, and the 193,020.25 USDC flash loan cannot be repaid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://www.comp.xyz/t/cip-4-upgrade-compound-v2-oracle-to-disable-uav/4728",
+    "note": "Compound Proposal 327 (\"Upgrade Compound v2 Oracle To Disable UAV\", executed Sep 17, 2024, block 20,768,392) replaced UniswapAnchoredView 0x50ce...741e with PriceOracle 0x8cf4...55d9, which returns the Chainlink feed's latestRoundData answer with no Uniswap anchor. The forum post motivating it cites the anchor blocking accurate Chainlink prices during volatility and leaving stale prices; a reply in the thread cites the February 2024 UNI surge and its bad debt. Our patch is the same change made inside the anchored view (the verified contract the PoC attacks): the reported price is stored as posted instead of being guarded, so no new contract, storage or interface. The on-chain PriceGuarded/PriceUpdated events (UNI symbol hash, blocks 19,290,886-19,290,984) show the cause: the reporter kept posting; the anchor rejected the posts."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x50ce56a3239671ab62f185704caedf626352741e",
+      "chainId": 1,
+      "contractName": "UniswapAnchoredView",
+      "files": ["contracts/Uniswap/UniswapAnchoredView.sol"]
+    }
+  ],
+  "test": "test/CompoundUni_patch.sol"
+}

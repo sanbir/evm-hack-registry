@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make the long-term cancel match only long-term rentals",
+  "summary": "`cancelReservationBeforeApprovalForLongTerm` now also requires `item.rentalType` (true = long-term) when it looks up the caller's booking. A short-term booking paid in the cheap coin is no longer found there, so it can never be refunded in the long-term listing's USDC.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-10-coded-estate-findings/issues/7",
+    "note": "The finding (Code4rena 2024-10 Coded Estate H-04, nnez) recommends using the rental_type flag to differentiate rental types and enforce each function's type. The sponsor confirmed and replied \"We check rental types at every functions related rental logics\"; no fix commit is public. The patch applies that check to the long-term cancel of this PoC's model, a one-condition change; layout and interface are unchanged. The type-agnostic cancelInBookedDenom (the PoC's control) is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol",
+      "patched": "patch/src/test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol"
+    }
+  ],
+  "test": "test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not reserved",
+    "label": "Reverts with not reserved: the long-term cancel finds no long-term booking, the attacker gets 0 USDC and the contract keeps the users' 10000 USDC"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 98,
+    "title": "Fix: the lookup skips the short-term booking",
+    "text": "The booking matches sender, start and end, but its rentalType is false (short-term). The patched condition also requires rentalType, so the long-term cancel does not select it and position stays unset."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same attack: short-term listing in useless coin",
+      "text": "run() starts as before. price_per_day is 1000 of the cheap denom."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Long-term listing in USDC",
+      "text": "Same property, other denom. The contract holds 10000 USDC from other users."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "Reserve one short-term day",
+      "text": "The renter pays 1000 useless coin. The booking is stored with rentalType false."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Cancel through the long-term function",
+      "text": "Same call as in the vulnerable run, with the same start and end."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 98,
+      "title": "Fix: the short-term booking is not a match",
+      "text": "Sender and dates match, but rentalType is false. The long-term cancel only selects long-term rentals."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "Reverts with not reserved",
+      "text": "No long-term booking was found, so no USDC is sent. The revert rolls back the whole run: the attacker keeps 0 USDC and the contract keeps all 10000."
+    }
+  ]
+}

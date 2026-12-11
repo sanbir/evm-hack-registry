@@ -96,6 +96,81 @@ Pieces created during an auction face a higher-than-configured quorum relative t
 
 ---
 
+## Fix
+
+**Leave the NFTs held by the token minter out of the art piece's vote supply.** `createPiece`
+subtracts `erc721VotingToken.balanceOf(erc721VotingToken.minter())` from the ERC721 supply it
+snapshots, so both `totalVotesSupply` and the `quorumVotes` derived from it count only NFTs that
+can vote. The PoC's mock token stands in for `VerbsToken` but had no minter, so the patched mock
+gains VerbsToken's `minter` field and a setter, and the deployment setup in the `Exploit`
+constructor points it at the AuctionHouse. The `CultureIndex` storage layout and interface, the
+deployment order and `run()` are unchanged.
+
+```diff
+     mapping(uint256 => address) public ownerOf;
++    address public minter; // FIX: as in VerbsToken, the minter is the AuctionHouse
+ 
++    function setMinter(address minter_) external {
++        minter = minter_;
++    }
++
+     ...
+     function createPiece() external returns (uint256 pieceId) {
+         ...
+         newPiece.totalVotesSupply = _calculateVoteWeight(
+             erc20VotingToken.totalSupply(),
+-            erc721VotingToken.totalSupply() // @> VULN: includes ERC721 on auction — inaccessible voting power
++            erc721VotingToken.totalSupply() - erc721VotingToken.balanceOf(erc721VotingToken.minter()) // FIX: the minter's (AuctionHouse's) NFTs cannot vote
+         );
+     ...
+     constructor() {
+         ...
+         auctionHouse = address(new AuctionHouse());
++        erc721.setMinter(auctionHouse); // protocol wiring: the AuctionHouse is the token minter
+```
+
+**Why it stops the exploit.** The harm is the inflated snapshot: with 1000e18 ERC20 supply and one
+weight-100 NFT sitting in the AuctionHouse, the vulnerable `createPiece` records a 1100e18 vote
+supply and a 550e18 quorum, so an honest 500e18 (50% of what can vote) fails. With the fix the
+NFT count is `1 - 1 = 0`: the piece records 1000e18 and a 500e18 quorum. The run's check that it
+got the inflated 1100e18 (`require(totalVotesSupply == expectedInflated, ...)`) reverts with
+`inflated totalVotesSupply` and the run is rolled back. Replaying the same steps on the patched
+code, the honest 500e18 vote reaches quorum.
+
+**Provenance.** The sponsor confirmed the finding, and the judge notes it received its own fix,
+separate from the one for #409. Revolution's shipped `CultureIndex`
+([`quorumVotesForPiece`](https://github.com/collectivexyz/revolution-protocol/blob/0bfc57985bbe1d61b637747e9db06165bfb92b0d/packages/revolution/src/culture-index/CultureIndex.sol#L693-L732))
+subtracts the token votes held by `votingPower.getTokenMinter()`, the ERC721's `minter()` (the
+AuctionHouse), from the vote supply before applying `quorumVotesBPS`. The fix commit itself is not
+recoverable because the public repository's history was later squashed, so the link is to the
+current code. The audit recommendation subtracts `erc721VotingToken.balanceOf(auctionHouse)` and
+needs a new `auctionHouse` field in `CultureIndex`. The patch subtracts where the recommendation
+does, so both the stored supply and the quorum are corrected, and finds the AuctionHouse the way
+the shipped code does, through the token's minter. The shipped code also moved the quorum into a
+vote-time view over past checkpoints. That change is the fix for the separate same-block issue
+(#409) and is not modelled here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol](patch/src/test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol);
+[test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in_patch.sol](test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `totalVotesSupply` 1100e18, quorum 550e18, the honest 500e18 fails quorum |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `inflated totalVotesSupply`, no piece created; the same steps give `totalVotesSupply` 1000e18 and quorum 500e18, and the 500e18 vote reaches quorum |
+| `test_patched_quorumCountsVotableNFTs` (functionality) | PASS: no NFTs gives 1000e18 / 500e18; one NFT sold and one on auction gives 1100e18 / 550e18 (549e18 fails, 550e18 passes); no auction counts both NFTs (1200e18 / 600e18) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `CultureIndex`. "Go to the fix" stops on the line that subtracts the
+minter's NFT from the snapshotted supply.
+
+---
+
 ## How to reproduce
 
 ```bash

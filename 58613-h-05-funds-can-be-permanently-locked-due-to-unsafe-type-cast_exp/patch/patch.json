@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the stake to fit in uint64 before casting it for the L1 delegation",
+  "summary": "`_distributeStake` now requires `amount <= type(uint64).max` before `uint64(amount)` is passed to `L1Write.sendTokenDelegate`, the bound check Kinetiq added in front of every uint64 L1 cast after the audit. A stake of 2^64 wei can no longer mint kHYPE while delegating 0: `stake()` reverts with `Amount exceeds uint64 max` and the HYPE goes back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/main/src/StakingManager.sol#L736-L741",
+    "note": "Pashov (H-05) recommends OpenZeppelin SafeCast. The audited repo (kinetiq-research/lst, fixes commit 48cfade) is private, so the fix commit itself could not be read. Kinetiq's later public code (the Code4rena 2025-04 snapshot of StakingManager) guards every uint64 L1 cast with require(x <= type(uint64).max, \"Amount exceeds uint64 max\"): before sendTokenDelegate in processL1Operations (L738), in _convertTo8Decimals (L424), the SpotDeposit path (L488), withdrawals (L690) and executeEmergencyWithdrawal (L1055). The patch adds that check, verbatim, before the cast in the PoC's _distributeStake. That code also converts amounts to 8 decimals and queues the delegation; that is a separate change and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol",
+      "patched": "patch/src/test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol"
+    }
+  ],
+  "test": "test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Amount exceeds uint64 max",
+    "label": "Reverts with Amount exceeds uint64 max: no kHYPE minted, no HYPE left on the manager"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 75,
+    "title": "Fix: the stake must fit in uint64 before the cast",
+    "text": "amount is 18446744073709551616 (type(uint64).max + 1). On the vulnerable code uint64(amount) silently kept the low 64 bits, 0, so 0 was delegated. Here require(amount <= type(uint64).max) fails with Amount exceeds uint64 max before the cast runs. The revert unwinds stake(): the kHYPE mint and totalStaked update are rolled back and the 18.45 HYPE returns to the caller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Same attack: stake type(uint64).max + 1",
+      "text": "run() stakes 18446744073709551616 wei (about 18.45 HYPE), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 63,
+      "title": "The cap is still unlimited",
+      "text": "maxStakeAmount is 0, so stake() accepts the oversized amount. The fix does not touch the cap."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 67,
+      "title": "kHYPE is minted for the full amount (for now)",
+      "text": "stake() books totalStaked and mints 18446744073709551616 kHYPE before it distributes the stake, as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 75,
+      "title": "Fix: the oversized amount is rejected",
+      "text": "_distributeStake requires amount <= type(uint64).max before uint64(amount). The check fails with Amount exceeds uint64 max, so the whole stake() reverts: no kHYPE stays minted, nothing is delegated as 0 and no HYPE is left on the manager."
+    }
+  ]
+}

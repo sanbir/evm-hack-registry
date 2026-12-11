@@ -1,0 +1,11 @@
+--- a/test/45459-autonomint-cross-chain-price.sol
++++ b/test/45459-autonomint-cross-chain-price.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 45459: Autonomint cross-chain price desync. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public lastEthPriceA = 100; uint256 public lastEthPriceB = 100; function setA(uint256 p) external { lastEthPriceA = p; } function priceB() external view returns (uint256) { return lastEthPriceB; }
++    uint256 public lastEthPriceA = 100; uint256 public lastEthPriceB = 100; function setA(uint256 p) external { lastEthPriceA = p; lastEthPriceB = p; /* FIX: sync lastEthPrice to the other chain */ } function priceB() external view returns (uint256) { return lastEthPriceB; }
+ }
+ 
+ contract Exploit {

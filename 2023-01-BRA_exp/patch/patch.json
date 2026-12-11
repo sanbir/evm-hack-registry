@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Tax a transfer at most once: make the sell-tax branch an else-if",
+  "summary": "In `_transfer()` the sell-tax `if` becomes `else if`, so a transfer is taxed as a buy or as a sell, never both. A pair-to-pair transfer (`skim(pair)`) then credits one tax that was also subtracted from `finalAmount`, so it no longer mints ~3% extra BRA into the pair.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1612701106982862849",
+    "note": "BlockSec's analysis (also quoted in the PoC header) names the cause: BRA's _transfer() charges a double tax to the LP pair, without sync(), so skim() collects the imbalance. No fix commit or fixed BRA redeploy was found. The code fix is ours: it makes the buy and sell tax branches mutually exclusive, which removes the double credit (on a pair-to-pair transfer both branches ran; the sell branch overwrote taxAmount, so it was subtracted once but credited twice). The PoC's suggested 'sync() in _transfer()' is not used: skim() and swap() move tokens while the pair holds its lock, so a sync() from inside _transfer() would revert them. The tax destinations (BuyTaxTo/SellTaxTo in ConfigBRA, set to the pair) are configuration of another contract and are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x449fea37d339a11efe1b181e5d5462464bba3752",
+      "chainId": 56,
+      "contractName": "BRAToken",
+      "files": [
+        "BRAToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BRA_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x01)",
+    "label": "Reverts with Panic(0x01) at the exploit's own assert: 101 skim(pair) calls leave the pair at 19,130.49 BRA, the dump returns 963.18 BNB, the 1,400 WBNB flash loan cannot be repaid, and the pair keeps its 206,163.67 USDT"
+  },
+  "fix": {
+    "contract": "0x449fea37d339a11efe1b181e5d5462464bba3752",
+    "line": 445,
+    "occurrence": 5,
+    "title": "Fix: a transfer is taxed as a buy or a sell, never both",
+    "text": "This is the first skim(pair): BRA moves from the pair to the pair. The buy branch on this line still charges 3%, but the sell branch below is now an `else if`, so it is skipped. The one tax credited to the pair is the same one subtracted from `finalAmount`, so the pair's BRA balance does not change."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 60,
+      "title": "Same attack: flash-loan 1,400 WBNB from DODO",
+      "text": "go() borrows 1,400 WBNB from the DODO DPP pool exactly as in the vulnerable run; DODO calls back into DPPFlashLoanCall()."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 79,
+      "title": "Buy BRA with 1,000 BNB",
+      "text": "The callback swaps 1,000 BNB through WBNB -> USDT -> BRA and receives 10,539.35 BRA after the 3% buy tax, as before."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 87,
+      "title": "Dump the BRA into the pair",
+      "text": "The 10,539.35 BRA go to the pair. This is a plain sell: taxed once, as in the original code. The pair now holds 19,130.49 BRA against a cached reserve of 8,591.14, a skimmable surplus of 10,539.35 BRA."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 91,
+      "title": "skim(pair) 101 times",
+      "text": "Each skim(pair) is a pair-to-pair transfer of the surplus, which the original code taxed twice and so grew by 3% per call."
+    },
+    {
+      "contract": "0x449fea37d339a11efe1b181e5d5462464bba3752",
+      "line": 445,
+      "occurrence": 5,
+      "title": "Fix: only the buy tax applies",
+      "text": "The pair is the sender, so the buy branch runs; the sell branch is now an `else if` and is skipped. One 3% tax is subtracted and one is credited back to the pair: net zero. After 101 skims the pair still holds 19,130.49 BRA."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 104,
+      "title": "Only the original surplus can be sold",
+      "text": "The exploit swaps the surplus (10,539.35 BRA, not 208,628 BRA) for 262,967.92 USDT, which then buys back only 963.18 BNB."
+    },
+    {
+      "contract": "exploit",
+      "file": "test/BRA_exp.sol",
+      "line": 113,
+      "title": "The flash loan cannot be repaid",
+      "text": "The exploit holds 400 + 963.18 = 1,363.18 BNB, less than the 1,400 it owes, so its own assert fails with Panic(0x01) and the whole transaction reverts. The pair keeps its USDT."
+    }
+  ]
+}

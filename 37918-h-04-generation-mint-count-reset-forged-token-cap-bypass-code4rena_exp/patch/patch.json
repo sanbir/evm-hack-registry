@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the new generation's mint count when the generation rolls over",
+  "summary": "`_incrementGeneration()` no longer writes `generationMintCounts[currentGeneration] = 0`. Entities forged into the next generation before it became active stay in its counter, so the ordinary mints that follow close the generation at `maxTokensPerGen` entities in total.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-07-traitforge-findings/issues/219",
+    "note": "Code4rena TraitForge H-04 (inzinko) recommends: do not reset the genMintCount of the generation. TraitForge confirmed the issue; neither the report nor the issue thread links a fix commit (the one commit referenced on the issue is the findings-repo bot import). The patch removes the reset line and leaves a comment in its place so no other line moves; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol",
+      "patched": "patch/src/test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena.sol"
+    }
+  ],
+  "test": "test/37918-h-04-generation-mint-count-reset-forged-token-cap-bypass-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "counter was not reset",
+    "maxProfitWei": "0",
+    "label": "Reverts with counter was not reset: generation 2 keeps its count of 1 for the forged token, so it can never hold more than 3 entities"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 56,
+    "title": "Fix: the rollover advances the generation and keeps its count",
+    "text": "_incrementGeneration() moves currentGeneration from 1 to 2 and stops there: the line that zeroed generationMintCounts[2] is gone. The count stays at 1, the token forged into generation 2 before it was active."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Same attack: forge a next-generation entity",
+      "text": "run() starts as before. forge() assigns token 1 to generation 2 while generation 1 is still active."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 48,
+      "title": "The forged token is counted in generation 2",
+      "text": "generationMintCounts[2] goes from 0 to 1, unchanged from the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 36,
+      "title": "Three mints fill generation 1",
+      "text": "The third mintToken() brings generationMintCounts[1] to the cap of 3 and calls _incrementGeneration()."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 56,
+      "title": "Fix: generation 2 starts with its count intact",
+      "text": "currentGeneration becomes 2 and nothing resets generationMintCounts[2]: it is still 1. Only two more ordinary mints fit before generation 2 closes."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "The wiped counter never appears",
+      "text": "The exploit needs generationMintCounts(2) == 0 to squeeze in three more mints. It reads 1, so require reverts with counter was not reset and the whole run rolls back: no token is minted and generation 2 holds no entities."
+    }
+  ]
+}

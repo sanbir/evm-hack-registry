@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the OFT action from Magnetar.burst()",
+  "summary": "`burst()` no longer accepts `MagnetarAction.OFT`, as Tapioca did in its fix: an action no branch handles reverts with `Magnetar_ActionNotValid`, so Magnetar can no longer be made to call itself (or any whitelisted target) with arbitrary calldata. The reduced asset-module path also checks the burst caller with `_checkSender`, as the real module does under delegatecall.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-02-tapioca-findings/issues/170#issuecomment-2009731108",
+    "note": "The warden recommended checking the target function selector in _processOFTOperation. Tapioca instead deleted the OFT action: commit d4bb69d (tapioca-periph PR 206, 'issue 174 fix - Magnetar OFT operations') removes the MagnetarAction.OFT branch of burst() and _processOFTOperation, so an OFT action falls through to burst()'s final revert Magnetar_ActionNotValid. The reduced burst() had no such fallback (unknown actions were silently skipped), so the patch adds that revert. Second change, a correction of the reduction: the PoC's _processAssetModule reaches withdrawCollateral through an external self-call, so _checkSender always saw Magnetar (whitelisted) and a plain AssetModule action could drain any user even without the OFT wrapper. The real MagnetarAssetModule runs under delegatecall and calls _checkSender(data.user) against the burst caller; the patch adds that check, which alone does not stop the OFT attack (the nested burst's caller is Magnetar)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/32317-h-06-attacker-can-use-magnetaractionoft-action-of-the-magnet.sol",
+      "patched": "patch/src/test/32317-h-06-attacker-can-use-magnetaractionoft-action-of-the-magnet.sol"
+    }
+  ],
+  "test": "test/32317-h-06-attacker-can-use-magnetaractionoft-action-of-the-magnet_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Magnetar_ActionNotValid",
+    "label": "Reverts with Magnetar_ActionNotValid: the victim keeps all 100 tokens of collateral, the attacker gets nothing"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 141,
+    "title": "Fix: burst() rejects the OFT action",
+    "text": "The patched `burst()` only handles the asset-module action; the OFT branch and `_processOFTOperation` are gone. The attacker's outer action is `MagnetarAction.OFT`, so it reaches the final `revert(\"Magnetar_ActionNotValid\")`. Magnetar never calls itself, `_checkSender` is never reached with Magnetar as the caller, and the victim's 100 tokens of collateral stay in the market."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: run() starts",
+      "text": "The attacker runs the same exploit. The victim has 100 tokens of collateral in the market, and Magnetar is approved to withdraw it."
+    },
+    {
+      "contract": "exploit",
+      "line": 207,
+      "title": "The inner burst is built as before",
+      "text": "The exploit encodes a `burst()` call with an asset-module withdraw of the victim's 100 tokens to the attacker, to be sent by Magnetar to itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 217,
+      "title": "The outer OFT action goes to Magnetar",
+      "text": "`magnetar.burst(outer)` sends one `MagnetarAction.OFT` action whose target is Magnetar and whose calldata is the inner burst, the same call as in the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 136,
+      "title": "burst() only knows the asset-module action",
+      "text": "The patched `burst()` checks the action id. It is not `AssetModule`, and there is no OFT branch any more."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 141,
+      "title": "Fix: the OFT action reverts",
+      "text": "`revert(\"Magnetar_ActionNotValid\")` ends the call before Magnetar can call itself. `run()` reverts with it: the victim keeps 100 tokens of collateral and the attacker receives 0."
+    }
+  ]
+}

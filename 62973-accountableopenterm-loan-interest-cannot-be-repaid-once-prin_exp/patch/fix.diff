@@ -1,0 +1,45 @@
+--- a/test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol
++++ b/test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol
+@@ -96,7 +96,7 @@
+     address public borrower;
+ 
+     LoanState public loanState = LoanState.Ongoing;
+-    uint256 public outstandingPrincipal;
++    uint256 public outstandingPrincipal; // FIX: debt shares, valued at scaleFactor
+     uint256 public scaleFactor = PRECISION;
+     uint256 public interestRate; // PRECISION-scaled additive growth per second
+ 
+@@ -124,24 +124,24 @@
+     function borrow(uint256 assets) external {
+         _requireLoanOngoing();
+         require(msg.sender == borrower, "borrower");
+-        outstandingPrincipal += assets;
++        outstandingPrincipal += (assets * PRECISION + scaleFactor - 1) / scaleFactor; // FIX: mint debt shares (rounded up)
+         vault.pull(borrower, assets);
+     }
+ 
+-    /// @notice Repay assets. First reduces outstandingPrincipal; when principal
+-    /// hits zero the loan is marked Repaid — accrued interest is never required.
++    /// @notice Repay assets. Burns debt shares at the current scaleFactor; the
++    /// loan is Repaid only once every share (principal + interest) is burned.
+     function repay(uint256 assets) external {
+         _requireLoanOngoing();
+         require(msg.sender == borrower, "borrower");
++        // FIX: the debt is the debt shares valued at the current scaleFactor (rounded up)
++        uint256 debt = (outstandingPrincipal * scaleFactor + PRECISION - 1) / PRECISION;
++        if (assets > debt) assets = debt;
+         asset.transferFrom(msg.sender, address(vault), assets);
+         vault.push(assets);
+ 
+-        if (assets >= outstandingPrincipal) {
+-            // FIX: track debt shares; only mark Repaid when debtShares == 0 after burning at current scaleFactor
+-            outstandingPrincipal = 0;
+-            loanState = LoanState.Repaid; // @> VULN: principal hits zero → loan marked Repaid WITHOUT requiring interest (scaleFactor) to be paid
+-        } else {
+-            outstandingPrincipal -= assets;
++        outstandingPrincipal -= (assets * PRECISION) / scaleFactor; // FIX: burn debt shares at the current scaleFactor, not 1:1
++        if (outstandingPrincipal == 0) {
++            loanState = LoanState.Repaid; // FIX: Repaid only once no debt (principal + interest) is left
+         }
+     }
+ 

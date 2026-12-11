@@ -1,0 +1,17 @@
+--- a/test/40668-when-dp2pdtokenathbalance-is-increased-the-power-of-almost.sol
++++ b/test/40668-when-dp2pdtokenathbalance-is-increased-the-power-of-almost.sol
+@@ -66,11 +66,13 @@
+         if (tokenBalance[msg.sender] > athBalance) {
+             athBalance = tokenBalance[msg.sender];
+         }
+-        // @> VULN: athBalance just moved, but only the staking pool's booster is recomputed.
++        // Only the staking pool's booster is recomputed here; claim() refreshes both pools before paying.
+         _reCalBooster(msg.sender);
+     }
+ 
+     function claim(address pool, address other) external returns (uint256 share) {
++        _reCalBooster(pool); // FIX: recompute against the current athBalance before the booster is used
++        _reCalBooster(other); // FIX: same for the other pool in the split
+         uint256 mine = booster[pool];
+         uint256 theirs = booster[other];
+         share = POT * mine / (mine + theirs);

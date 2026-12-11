@@ -1,0 +1,14 @@
+--- a/test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol
++++ b/test/36311-h-01-broken-mint-if-market-pre-mint-less-than-p-pashov-audit.sol
+@@ -76,9 +76,9 @@
+         MarketParameters memory _marketParams = marketParams[tokenId];
+         (gross, net) = getBuyPrice(tokenId, amount);
+         require(msg.value >= gross, "underpaid");
++        uint256 p = _marketParams.priceCurve.decodeP(_marketParams.curveParameters); // FIX: the curve's free prefix
+         if (
+-            // @> VULN: stored premint can be below the curve's free p, so a still-free mint reverts
+-            totalSupply[tokenId] + amount > _marketParams.premint && (amount < MINIMUM_TRADE_SIZE || net == 0)
++            totalSupply[tokenId] + amount > p && (amount < MINIMUM_TRADE_SIZE || net == 0) // FIX: compare to p, not the stored premint
+         ) {
+             revert TradeSizeOutOfRange();
+         }

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the bidder the decayed residual amount, not the full slash amount",
+  "summary": "`slash()` now sends `residualAmt` to the bidder, the same amount (plus fee) it debits from the provider's stake. The bidder no longer receives `amt - residualAmt` (0.5 ETH here) out of other providers' stake.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/primev/mev-commit/commit/81cfa8a59aec5036b3be7d0250907cdcb8e84cfa",
+    "note": "Primev fixed this in mev-commit PR #521 (\"fix: audit 2 issues\", commit 81cfa8a): ProviderRegistry.slash changed `payable(bidder).send(amt)` to `send(residualAmt)`, and the failed-send fallback (emit + bidderSlashedAmount credit) to `residualAmt` as well. The PoC's reduced slash pays with `call` and has no fallback, so the patch makes the same `amt` -> `residualAmt` change on that one line. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol",
+      "patched": "patch/src/test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo.sol"
+    }
+  ],
+  "test": "test/46246-overpayment-to-bidder-in-slash-function-due-to-incorrect-amo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bidder should get full amt (bug)",
+    "label": "Reverts with \"bidder should get full amt (bug)\": the bidder is paid the 0.5 ETH residual, not 1 ETH, so the run's overpayment check fails and nothing is paid out"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 68,
+    "title": "Fix: the bidder is paid residualAmt",
+    "text": "slash() computed residualAmt = 1 ETH x 50% = 0.5 ETH and debited 0.5 ETH plus the 0.025 ETH fee from the provider's stake. The payment now uses that same residualAmt, so the bidder receives 0.5 ETH instead of the full 1 ETH and the registry keeps the provider's remaining 1.475 ETH stake fully backed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Same run: the provider stakes 2 ETH",
+      "text": "run() starts as before. The provider registers with 2 ETH, which is all the ETH the registry holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "Slash 1 ETH with 50% residual",
+      "text": "The preconf manager calls slash(1 ETH, provider, bidder, 50%), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 68,
+      "title": "Fix: the bidder gets residualAmt",
+      "text": "The provider's stake drops by 0.5 ETH + 0.025 ETH fee, and the bidder is sent the same 0.5 ETH residual, not the full 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 127,
+      "title": "No overpayment: the run reverts",
+      "text": "The bidder received 0.5 ETH, not 1 ETH, so require(received == SLASH_AMT) reverts with \"bidder should get full amt (bug)\". The whole run is rolled back: nothing staked, nothing paid out."
+    }
+  ]
+}

@@ -357,6 +357,66 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse sell() when the pool's reserves moved in the same block.** `sell()` now also reads
+`blockTimestampLast` from `getReserves()` and reverts if the pair was updated in the current block.
+Nothing else changes: same storage layout, same interface, no new state.
+
+```diff
+     function sell(uint256 amount) external {
+         eve_token_erc20.transferFrom(msg.sender, address(this), amount);
+-        (, uint256 r1, ) = inner_pair.getReserves();
++        (, uint256 r1, uint32 lastUpdate) = inner_pair.getReserves();
++        require(lastUpdate != uint32(block.timestamp % 2**32), "MineSTM: pool moved this block");
+         uint256 lpAmount = amount*inner_pair.totalSupply()/(2*r1);
+         uniswapV2Router.removeLiquidity(address(usdt_token_erc20),address(eve_token_erc20),lpAmount,0,0,msg.sender,block.timestamp);
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because `sell()` sizes the LP burn from an STM
+reserve `r1` that the attacker moved a moment earlier in the same transaction (the 500,000 BUSD swap
+takes it from about 2.74M to about 426k STM). Every reserve update in the pair, including the
+attacker's own `sync()` and swap, stamps `blockTimestampLast` with the current block's timestamp. So
+the first `sell(788,457 STM)` now reverts with `MineSTM: pool moved this block` before any LP is
+burned; the revert unwinds the swap and the flash loan. In the test the attacker ends with 0 BUSD and
+MineSTM keeps all 499,338.33 of its LP (the vulnerable run leaves it 184.16 LP and the attacker
+91,488.40 BUSD). A manipulation now has to survive into the next block, where arbitrage can correct
+it and no flash loan can fund it.
+
+**Provenance.** No post-mortem, protocol statement or fixed redeploy of MineSTM was found: the
+DeFiHackLabs entry links only a SlowMist alert on X (it is the `provenance.url` in
+[patch/patch.json](patch/patch.json)), and the web search budget ran out before more sources could be checked. The fix is ours and the same
+patch as on the sibling MineSTM page (same contract, same address). It targets the reserve
+manipulation (remediation item 3 above) with the smallest change. Paying `sell()` out of MineSTM's
+own LP is kept: it is the intended exit for STM holders (STM's `_transfer` lets only whitelisted
+senders send STM into the pair), and the functionality test below shows it pays the fair spot value
+once the price cannot be moved within the transaction. A TWAP or a per-user LP ledger (items 1 and 3)
+would also remove the cause but needs new storage and a redesign of `sell()`. The check costs honest
+users only this: a `sell()` in a block where someone already traded in the pair reverts and has to
+be sent again.
+
+**Verified with Foundry.** The patched source ([patch/src/MineSTM.sol](patch/src/MineSTM.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `MineSTM` at
+the fork block ([patch/runtime/](patch/runtime/0xb7d0a1adafa3e9e8d8e244c20b6277bee17a09b6.hex)).
+[test/SteamSwap_patch.sol](test/SteamSwap_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-06-SteamSwap_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_lpDrained` (control, original code) | PASS: attacker profit 91,488.40 BUSD; MineSTM's LP 499,338.33 → 184.16 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MineSTM: pool moved this block`; attacker 0 BUSD; MineSTM keeps 499,338.33 LP; pool reserves and flash lender unchanged |
+| `test_patched_honestSellNextBlock` (functionality) | PASS: a user buys 29,467.20 STM for 1,000 BUSD; `sell()` in the same block reverts, in the next block it pays 504.19 BUSD + 14,733.60 STM (half the spot value each) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sell()`. "Go to the fix" jumps to the new `require`, where the first
+`sell()` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

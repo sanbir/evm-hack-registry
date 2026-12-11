@@ -1,0 +1,42 @@
+--- a/test/30259-h-03-fillorder-executor-can-be-front-run-by-the-order-creato.sol
++++ b/test/30259-h-03-fillorder-executor-can-be-front-run-by-the-order-creato.sol
+@@ -134,7 +134,8 @@
+         });
+     }
+ 
+-    /// @notice updateOrder freely rewrites limitPrice_e36 (the attack vector).
++    /// @notice FIX (INIT's cancelAndCreateNewOrder): an update cancels the order and
++    ///         creates a new one, so the terms behind an order id never change.
+     function updateOrder(
+         uint256 _posId,
+         uint256 _orderId,
+@@ -142,16 +143,24 @@
+         address _tokenOut,
+         uint256 _limitPrice_e36,
+         uint256 _collAmt
+-    ) external {
++    ) external returns (uint256 newOrderId) {
+         require(_collAmt != 0, "ZERO_VALUE");
+         Order storage order = __orders[_orderId];
+         require(order.status == 1, "INVALID_INPUT");
+         uint256 initPosId = initPosIds[msg.sender][_posId];
+         require(initPosId != 0, "POSITION_NOT_FOUND");
+-        order.triggerPrice_e36 = _triggerPrice_e36;
+-        order.limitPrice_e36 = _limitPrice_e36;
+-        order.collAmt = _collAmt;
+-        order.tokenOut = _tokenOut;
++        require(order.initPosId == initPosId, "INVALID_INPUT"); // only the order's own position (INIT's cancelOrder)
++        order.status = 2; // FIX: Cancelled - a fillOrder(_orderId) already in flight now reverts
++        newOrderId = ++lastOrderId; // FIX: the new terms get a new order id
++        __orders[newOrderId] = Order({
++            initPosId: initPosId,
++            triggerPrice_e36: _triggerPrice_e36,
++            tokenOut: _tokenOut,
++            limitPrice_e36: _limitPrice_e36,
++            collAmt: _collAmt,
++            status: 1,
++            recipient: msg.sender
++        });
+     }
+ 
+     /// @notice VERBATIM spirit of MarginTradingHook._calculateFillOrderInfo

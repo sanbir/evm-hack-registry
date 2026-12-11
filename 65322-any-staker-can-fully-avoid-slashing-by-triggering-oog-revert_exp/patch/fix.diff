@@ -1,0 +1,32 @@
+--- a/test/65322-any-staker-can-fully-avoid-slashing-by-triggering-oog-revert.sol
++++ b/test/65322-any-staker-can-fully-avoid-slashing-by-triggering-oog-revert.sol
+@@ -72,6 +72,7 @@
+     }
+ 
+     uint256 internal constant SCALE_FACTOR = 1e18;
++    uint256 public constant maxVaultsPerUser = 10; // FIX: per-user vault limit (StatusL2 fix 6697432)
+ 
+     mapping(address account => address[]) public vaults; // accountVaults
+     mapping(address vault => VaultData) public vaultData;
+@@ -84,6 +85,7 @@
+     uint256 public totalSeized;
+ 
+     error StakeManager__VaultAlreadyRegistered();
++    error StakeManager__MaxVaultsPerUserReached();
+ 
+     /// @notice Test helper: set the stake a slash is meant to seize.
+     function setSlashableStake(address account, uint256 amount) external {
+@@ -104,10 +106,12 @@
+     }
+ 
+     function _registerVault(address vault, address owner) internal {
++        if (vaults[owner].length >= maxVaultsPerUser) {
++            revert StakeManager__MaxVaultsPerUserReached(); // FIX: an account can no longer grow its vault list without bound
++        }
+         if (vaultOwners[vault] != address(0)) {
+             revert StakeManager__VaultAlreadyRegistered();
+         }
+-        // @> AUDITED STATE: no `maxVaultsPerUser` cap here — attacker can register unbounded vaults
+         vaultOwners[vault] = owner;
+         vaults[owner].push(vault);
+     }

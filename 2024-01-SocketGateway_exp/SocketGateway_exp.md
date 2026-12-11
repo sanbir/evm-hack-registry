@@ -354,6 +354,84 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Build the wrap/unwrap calldata in the route instead of forwarding the caller's `swapExtraData`.**
+`performAction()` and `performActionWithIn()` of `WrappedTokenSwapperImpl` now call
+`withdraw(amount)` on the wrapped token (wrapped → native) and `deposit()` with `amount` ETH
+(native → wrapped), with calldata the route encodes itself. The caller's `swapExtraData` is no
+longer sent anywhere. This is remediation item 1 above, applied at all four call sites; the
+function signatures (including the now-unused `swapExtraData` parameter) and the balance checks
+are unchanged, and no state is added.
+
+```diff
+         // Swap Native to Wrapped Token
+         if (fromToken == NATIVE_TOKEN_ADDRESS) {
+             _initialBalanceTokenOut = ERC20(toToken).balanceOf(socketGateway);
+-            (bool success, ) = toToken.call{value: amount}(swapExtraData);
++            (bool success, ) = toToken.call{value: amount}(abi.encodeWithSelector(WrappedToken.deposit.selector));
+ 
+             if (!success) {
+                 revert SwapFailed();
+ ...
+                 amount
+             );
+ 
+-            (bool success, ) = fromToken.call(swapExtraData);
++            (bool success, ) = fromToken.call(abi.encodeWithSelector(WrappedToken.withdraw.selector, amount));
+ 
+             if (!success) {
+                 revert SwapFailed();
+```
+
+The same two replacements are made in `performActionWithIn()` (lines 122 and 144), which had the
+same arbitrary call and is reachable through `executeRoute` in the same way.
+
+**Why it stops the exploit.** The attack needs the gateway to send `USDC.transferFrom(victim,
+attacker, 656424984436)`, and the only way to get those bytes out of the gateway was
+`swapExtraData`. With the fix the route sends `withdraw(0)` to `fromToken` (USDC) instead. USDC has
+no `withdraw(uint256)`, so the call fails, the route reverts with `SwapFailed()`, `executeRoute`
+bubbles the revert, and the victim keeps all 656,424.98 USDC and its approval to the gateway. A
+caller can still choose `fromToken`, but the gateway will only ever ask it to `withdraw` or
+`deposit`, and the existing balance checks then require exactly `amount` native ETH or wrapped
+tokens to arrive.
+
+**Provenance.** Socket's
+[incident report](https://sockettech.notion.site/Socket-Incident-Report-16-Jan-9aba3bbf08814fc49e4f2ffb58284912)
+names the cause: the module made a call to an external contract with both `fromToken` and
+`swapExtraData` taken from user input, and a pre-review build of `WrappedTokenSwapperImpl` was
+attached to the gateway instead of the reviewed one. The response was operational: route 406 was
+disabled on all chains within 14 minutes. The reviewed module was never published (Socket's public
+`bungee-contracts-public` repository still contains the vulnerable call), so the code change here is
+ours: it removes the caller-controlled calldata that the report identifies as the cause.
+
+**Verified with Foundry.** The patched source
+([patch/src/src/swap/wrappedTokenSwapper/swapWrappedImpl.sol](patch/src/src/swap/wrappedTokenSwapper/swapWrappedImpl.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.7, 1,000,000 optimizer
+runs), immutables carried over, and etched over the route implementation at the fork block
+([patch/runtime/](patch/runtime/0xcc5fda5e3ca925bd0bb428c8b2669496ee43067e.hex)).
+[test/SocketGateway_patch.sol](test/SocketGateway_patch.sol) runs the same attack against both
+versions. The fork state holds only the accounts the attack touches, so the functionality tests use
+a WETH9-style token deployed in the test (the route takes the wrapped token as a parameter):
+
+```bash
+_shared/run_poc.sh 2024-01-SocketGateway_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsApprovedUser` (control, original code) | PASS: attacker 0 → 656,424.984436 USDC, victim 656,424.984436 → 0 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `SwapFailed()`; attacker 0 USDC, victim keeps 656,424.984436 USDC and its approval |
+| `test_patched_swapExtraDataIgnoredForWrappedToken` | PASS: with a real wrapped token as `fromToken`, a smuggled `transferFrom` of another user's 5 WETH is ignored; she keeps all 5 WETH |
+| `test_patched_wrapAndUnwrapStillWork` (functionality) | PASS: 2 ETH wraps to 2 WETH, then 1.5 WETH unwraps to 1.5 ETH, all paid to the user |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed route. "Go to the fix" jumps to line 71, where the route now sends
+`withdraw(0)` to USDC instead of the attacker's `transferFrom`, and the run reverts at
+`SwapFailed()` on line 74.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

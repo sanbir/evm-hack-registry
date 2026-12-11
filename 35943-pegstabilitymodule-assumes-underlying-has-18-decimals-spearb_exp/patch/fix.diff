@@ -1,0 +1,24 @@
+--- a/test/35943-pegstabilitymodule-assumes-underlying-has-18-decimals-spearb.sol
++++ b/test/35943-pegstabilitymodule-assumes-underlying-has-18-decimals-spearb.sol
+@@ -77,7 +77,7 @@
+ 
+ contract PegStabilityModule {
+     uint256 public constant BPS_SCALE = 10_000;
+-    uint256 public priceScale = 1e18;
++    uint256 public priceScale; // conversion price: underlying units per 1e18 synth, 10**underlyingDecimals = 1:1 peg
+     uint256 public constant TO_UNDERLYING_FEE = 0;
+ 
+     Synth public synth;
+@@ -86,10 +86,11 @@
+     constructor(Synth synth_, Underlying underlying_) {
+         synth = synth_;
+         underlying = underlying_;
++        priceScale = 10 ** underlying_.decimals(); // FIX: 1:1 peg in underlying units (1e6 for USDC), not 1e18
+     }
+ 
+     function quoteToUnderlyingGivenIn(uint256 amountIn) public view virtual returns (uint256) {
+-        // @> VULN: 18-decimal priceScale, underlying.decimals() is never applied
++        // FIX: priceScale is 10**underlying.decimals(), so 1e18 synth wei quotes as 1e6 USDC units
+         return amountIn * (BPS_SCALE - TO_UNDERLYING_FEE) / BPS_SCALE * priceScale / 1e18;
+     }
+ 

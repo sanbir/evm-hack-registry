@@ -393,6 +393,72 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the payload's delegate to be the caller.** After decoding the payload, `_processPayload()`
+now requires `_getDelegate() == delegate`: the delegate whose permissions the actions use must be the
+account calling the module, directly or through the module's own `DelegateBundler` (which verifies the
+delegate's EIP-712 signature and exposes it as `currentDelegate()`). That is the binding the same-chain
+path already applies. Two lines are added; storage layout, constructor and external interface are
+unchanged.
+
+```diff
+         require(module == address(this), InvalidModuleAddress(module));
++        // The payload's delegate must be the caller (directly or via the DelegateBundler)
++        require(_getDelegate() == delegate, "caller is not the delegate");
+ 
+         // Send all bridged tokens to the safe
+         bridgedToken.safeTransfer(safe, bridgedTokenAmount);
+```
+
+**Why it stops the exploit.** The attack works because the module takes the Safe and the delegate
+from a payload any caller can write, and only checks that the named delegate holds `APPROVE` and
+`SWAP` on the Safe. With the fix, the attacker EOA `0x9BDC…5b91` still reaches `_processPayload()`
+through the express path and still passes the source-string check, but it is not the delegate
+`0x0f7aAa84…` it names, so the call reverts with `caller is not the delegate` before any action
+runs. No approval is granted, nothing is swapped, and the Safe keeps its 5,805.95 USDC. The fix does
+not depend on the `sourceAddress` check or on disabling the express path. Neither of those would be
+enough alone: the Squid router's `bridgeCall` passes its caller's `payload` unchanged to
+`gateway.callContractWithToken` (verified
+[`SquidRouter` implementation](https://etherscan.io/address/0xd1373e7ffc30486079f7215b90c49c2251c0d8f8#code)),
+so a gateway-validated message "from" `squidRouter` can carry a forged payload too. One consequence of the fix: a third-party
+Axelar relayer can no longer execute a bridged action bundle for a delegate. The delegate (or its
+`DelegateBundler`) has to execute it. Both `executeWithToken` and `expressExecuteWithToken` can be
+called by anyone, so the delegate can do this itself.
+
+**Provenance.** We found no fix commit, patched redeploy or post-mortem from New Market Trading. Its
+public response was a bounty offer to the attacker. The
+[rekt.news analysis](https://rekt.news/newmarkettrading-rekt) and
+[QuillAudits](https://quillaudits.com/blog/hack-analysis/new-market-trading-exploit) both name the
+missing check as `require(msg.sender == delegate)`. This patch adds that check (remediation item 1
+above) and is our code. It is written as `_getDelegate() == delegate`, not `msg.sender == delegate`,
+so that a delegate acting through the `DelegateBundler` passes, as it does on the same-chain path.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/modules/SquidRouterModule.sol](patch/src/contracts/modules/SquidRouterModule.sol))
+is compiled with the on-chain contract's exact compiler settings, with the immutables carried over, and etched over the
+live module at the fork block
+([patch/runtime/](patch/runtime/0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca.hex)).
+[test/NewMarketTrading_patch.sol](test/NewMarketTrading_patch.sol) runs the same forged express call
+against both versions:
+
+```bash
+_shared/run_poc.sh 2026-05-NewMarketTrading_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedPayloadDrainsSafe` (control, original code) | PASS: Safe USDC 5,805.953651 → 0; the attacker pool gains 5,805.953651 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `caller is not the delegate`; Safe keeps 5,805.953651 USDC, pool gains nothing, no allowance granted |
+| `test_patched_delegateExecutesOwnPayload` (bridged-actions path) | PASS: the real delegate executes a payload naming itself; the USDC→Permit2 and Permit2→UniversalRouter approvals (1,000 USDC) are set on the Safe |
+| `test_patched_sameChainActionsStillWork` (same-chain path) | PASS: the delegate's `executeSameChainActions` still runs; a non-delegate is still refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same forged `expressExecuteWithToken` call against the fixed module. "Go to the fix" jumps to the new
+`require` in `_processPayload()`, where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

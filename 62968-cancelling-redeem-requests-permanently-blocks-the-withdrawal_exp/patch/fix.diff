@@ -1,0 +1,22 @@
+--- a/test/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal.sol
++++ b/test/62968-cancelling-redeem-requests-permanently-blocks-the-withdrawal.sol
+@@ -139,8 +139,8 @@
+             (uint256 shares_, uint256 assets_, bool processed_) =
+                 _processRequest(request_, liq, remaining);
+ 
+-            if (shares_ == 0) break; // @> VULN: empty/deleted head returns (0,0,true) but break skips ++nextRequestId → permanent deadlock
+-            // FIX: if (shares_ == 0) { if (processed_) { ++nextRequestId; continue; } break; }
++            if (shares_ == 0) { if (processed_) { ++nextRequestId; continue; } break; } // FIX: skip a deleted head
++            // (a deleted entry returns processed_ = true: advance past it; a request short of liquidity still stops the loop)
+ 
+             liq -= assets_;
+             remaining -= shares_;
+@@ -163,7 +163,7 @@
+             (uint256 shares_, uint256 assets_, bool processed_) =
+                 _processRequest(request_, liq, type(uint256).max);
+ 
+-            if (shares_ == 0) break; // @> VULN: same head-deadlock on empty slot
++            if (shares_ == 0) { if (processed_) { ++nextRequestId; continue; } break; } // FIX: same skip of a deleted head
+ 
+             liq -= assets_;
+             sharesOut += shares_;

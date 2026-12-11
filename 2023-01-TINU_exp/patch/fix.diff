@@ -1,0 +1,11 @@
+--- a/TomInu.sol
++++ b/TomInu.sol
+@@ -912,7 +912,7 @@
+             return _tFeeTotal;
+         }
+ 
+-        function deliver(uint256 tAmount) public {
++        function deliver(uint256 tAmount) public onlyOwner() {
+             address sender = _msgSender();
+             require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+             (uint256 rAmount,,,,,) = _getValues(tAmount);

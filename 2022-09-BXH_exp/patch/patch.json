@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the bonus payout at the pair's time-weighted average price, not its live reserves",
+  "summary": "`getITokenBonusAmount` now converts the pending BXH into USDT with a per-pool TWAP that `updatePool` builds from the pair's `price1CumulativeLast` over at least one hour, instead of `getReserves()` at the moment of harvest. Reserves moved earlier in the same transaction count for zero seconds in that average, so a flash-loan skew no longer changes the payout.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://fairyproof.substack.com/p/weekly-blockchain-security-watch-082",
+    "note": "The Fairyproof incident summary names the cause (getITokenBonusAmount reads getReserves() at the moment of the call, an easily manipulated price) but no BXH post-mortem, fix commit or patched redeploy of TokenStakingPoolDelegate was found. The fix is ours: the standard Uniswap V2 cumulative-price TWAP (ExampleOracleSimple / UniswapV2OracleLibrary pattern), remediation item 1 of the write-up. New state is one mapping appended after the last variable; no immutables, no constructor or interface change (one new public getter, bonusPrice, and a constant)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x27539b1dee647b38e1b987c41c5336b1a8dce663",
+      "chainId": 56,
+      "contractName": "TokenStakingPoolDelegate",
+      "files": ["TokenStakingPoolDelegate.sol"]
+    }
+  ],
+  "test": "test/BXH_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bonus price not ready",
+    "label": "Reverts with \"bonus price not ready\": the pool has no price window yet, so the harvest pays nothing and the whole flash-loan transaction unwinds; the pool keeps its ~40,031 USDT"
+  },
+  "fix": {
+    "contract": "0x27539b1dee647b38e1b987c41c5336b1a8dce663",
+    "file": "TokenStakingPoolDelegate.sol",
+    "line": 1607,
+    "title": "Fix: no live-reserve price for the payout",
+    "text": "getITokenBonusAmount no longer reads getReserves(). It multiplies the pending BXH by the pool's stored time-weighted average price, which updatePool builds from the pair's cumulative price over at least one hour. Right after the upgrade there is no window yet, so the harvest reverts instead of guessing a price. Once the window exists, reserves the attacker moved earlier in this transaction count for zero seconds in it, so the skew does not change the payout."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-borrow 3,178,800 USDT",
+      "text": "run() borrows 3,178,800 USDT from the USDT/WBNB pair exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The BXH/USDT pair is still skewed",
+      "text": "~3.178M USDT is swapped to BXH, leaving the pair at ~3,203,142 USDT / ~1,181 BXH. The live spot price of BXH jumps ~16,000x, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Harvest with deposit(0,0)",
+      "text": "The staker's ~15.24 BXH reward is harvested, as before."
+    },
+    {
+      "contract": "0x27539b1dee647b38e1b987c41c5336b1a8dce663",
+      "file": "TokenStakingPoolDelegate.sol",
+      "line": 1774,
+      "title": "updatePool records a price observation",
+      "text": "updatePool now first updates the pool's TWAP observation from the pair's cumulative price. This pool has none yet, so this call only stores the starting point; an average needs at least one hour between observations."
+    },
+    {
+      "contract": "0x27539b1dee647b38e1b987c41c5336b1a8dce663",
+      "file": "TokenStakingPoolDelegate.sol",
+      "line": 1607,
+      "title": "Fix: no TWAP, no payout",
+      "text": "getITokenBonusAmount requires a time-weighted average price and never looks at the skewed reserves. With no average yet it reverts \"bonus price not ready\": the harvest, the swaps and the flash loan all unwind and the pool keeps its USDT."
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require inner proof id 0 on escape-hatch proofs",
+  "summary": "processRollupProof() now reads the inner transaction's `proof_id` from a rollup-size-0 (escape hatch) proof and reverts unless it is 0. The escape hatch circuit only proves a join-split but publishes `proof_id` as an unconstrained public witness, and a non-zero value made `processDepositsAndWithdrawals()` skip settling the public input that funded the new note.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/adria0/aztec-2-bug-bounty/blob/master/barretenberg/src/aztec/rollup/proofs/escape_hatch/escape_hatch_circuit.cpp",
+    "note": "No protocol fix exists for this bug: it was disclosed after the June 2026 incident (https://x.com/ivanbogatyy/status/2069159603942596830), and Aztec Labs' incident report (https://aztec-labs.com/blog/aztec-2-incident.html) says the contract is immutable and admin control was renounced in April 2024. The root fix belongs in escape_hatch_circuit.cpp (publish proof_id as a constrained constant 0 instead of `public_witness_ct(&composer, 0)`), but that needs a new verification key and cannot be expressed in the deployed contract. The patch is ours: RollupProcessor enforces the value the circuit was meant to fix, for the one proof shape (rollup size 0) that comes from that circuit. Proofs from the regular rollup circuits are untouched. Aztec later deleted the escape hatch circuit altogether (aztec-connect PR #402, https://github.com/AztecProtocol/aztec-connect/commit/8c3953a4d79e3130508389ff4a55a5dfd2fb3c49); that would also block this attack but removes the escape hatch path for every proof, so it is not the minimal fix for this bug."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "chainId": 1,
+      "contractName": "RollupProcessor",
+      "files": ["contracts/RollupProcessor.sol"]
+    }
+  ],
+  "test": "test/AztecEscapeHatch_exp2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Rollup Processor: ESCAPE_HATCH_PROOF_ID_NOT_ZERO",
+    "label": "Reverts with ESCAPE_HATCH_PROOF_ID_NOT_ZERO on the first escape proof: no forged note, 0 DAI to the receiver, the rollup keeps its 150,095.7 DAI"
+  },
+  "fix": {
+    "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+    "file": "contracts/RollupProcessor.sol",
+    "line": 402,
+    "title": "Fix: an escape-hatch proof must carry inner proof id 0",
+    "text": "The first escape proof declares rollup size 0 and publishes inner proof_id = 1 next to a 150,000 DAI public input. On the original contract that proof verified, inserted the note it funded, and processDepositsAndWithdrawals() skipped it because it only settles proof_id 0. The patched processRollupProof() refuses a size-0 proof whose proof_id is not 0 before the verifier runs, so the note is never created and the second proof has nothing to spend."
+  },
+  "story": [
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 352,
+      "title": "Same attack: the escape hatch is open",
+      "text": "The same first escape proof is submitted to escapeHatch(). At fork block 25,295,800 the hatch window is open (200 blocks remaining), so the call proceeds exactly as before: the patch does not close the escape hatch."
+    },
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 355,
+      "title": "The proof goes to processing",
+      "text": "escapeHatch() hands the proof to processRollupProof(), where the patched code now inspects the public inputs before the proof is verified."
+    },
+    {
+      "contract": "0x737901bea3eeb88459df9ef1be8ff3ae1b42a2ba",
+      "file": "contracts/RollupProcessor.sol",
+      "line": 402,
+      "title": "Fix: proof_id 1 is refused",
+      "text": "The proof declares rollup size 0 (the escape hatch circuit) and inner proof_id = 1, with public_input = 150,000 DAI. require(rollupSize != 0 || innerProofId == 0) fails with ESCAPE_HATCH_PROOF_ID_NOT_ZERO. No roots are written, no forged note exists, and the rollup's 150,095.7 DAI stay put."
+    }
+  ]
+}

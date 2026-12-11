@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the unsubscribe claim to the LP recorded at subscribe, not the post-transfer owner",
+  "summary": "`notifyUnsubscribeWithContext` now calls `_claimRewards(posKey, subscriber[posKey])` instead of `_claimRewards(posKey, ownerAddr)`. The position manager still passes the buyer as `ownerAddr`, but the gauge pays the LP that subscribed the position, so a sale settles the accrued 1,000 BMX to the seller and the buyer gets nothing.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/useboardwalk/deli-swap-contracts/pull/26",
+    "note": "The finding (Sherlock judging issue 184) recommends paying the position owner recorded at subscription. BMX implemented exactly that in PR #26 ('fix: auto-claim BMX rewards on unsub to stored owner': _claimRewards(posKey, positionOwner[posKey]) and the ownerAddr parameter removed), then closed it unmerged as superseded by PR #30 (https://github.com/useboardwalk/deli-swap-contracts/pull/30), which fixed the unsubscribe gas-limit issue 27 by removing the auto-claim from unsubscribe altogether: rewards are forfeited on unsubscribe and must be claimed before. This model has no claim-before-transfer path, so the shipped forfeit would leave the LP's 1,000 BMX stranded in the gauge (the loss the finding is about); the patch therefore applies the PR #26 / recommendation fix. subscriber[posKey] is this model's positionOwner. The ownerAddr parameter is kept (now unused) so the interface and line numbers stay unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol",
+      "patched": "patch/src/test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s.sol"
+    }
+  ],
+  "test": "test/62813-h-6-reward-token-loss-for-lps-during-nft-position-transfer-s_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "old LP still holds rewards",
+    "label": "Reverts with old LP still holds rewards: the sale pays the 1,000 BMX to the LP who accrued it, the buyer gets 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "title": "Fix: the claim goes to the recorded subscriber",
+    "text": "notifyUnsubscribeWithContext ignores ownerAddr, which the position manager read after transferFrom had already written the buyer. It claims to subscriber[posKey], the old LP recorded when the position was subscribed, so the 1,000 BMX goes to the LP who accrued it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 240,
+      "title": "Same run: 1,000 BMX of accrued rewards",
+      "text": "run() starts as before. The gauge is funded with N = 1,000 BMX, the old LP's unclaimed position reward, and the LP subscribes the position."
+    },
+    {
+      "contract": "exploit",
+      "line": 243,
+      "title": "The LP NFT is sold to the buyer",
+      "text": "transferFrom moves token 1 from the old LP to the buyer, then unsubscribes, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "title": "The gauge is still told the buyer is the owner",
+      "text": "The position manager is unchanged: ownerOf is already the buyer, and that address is passed as ownerAddr."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Fix: claim to the recorded subscriber",
+      "text": "The gauge ignores ownerAddr and claims to subscriber[posKey], the old LP recorded at subscribe."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 88,
+      "title": "1,000 BMX goes to the old LP",
+      "text": "positionRewards.claim returns the 1,000 BMX and the transfer pays it to the old LP. The buyer receives nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 244,
+      "title": "The old LP holds 1,000 BMX, so the run reverts",
+      "text": "oldBalance reads the old LP's balance: 1,000 BMX, not 0. The run's own check require(oldBalance == 0) then reverts with old LP still holds rewards, and the whole run is rolled back: the buyer holds 0 BMX."
+    }
+  ]
+}

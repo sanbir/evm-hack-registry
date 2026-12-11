@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct the user's whole remaining deposit from the CDS total on withdrawal",
+  "summary": "`withdrawUser` now subtracts the withdrawing user's full remaining deposit (`amount`) from `totalCdsDepositedAmount` instead of a fraction of it (`amount / 10`). The total then drops by exactly what leaves the pool, so it no longer overstates the CDS deposits that every later cumulative-value and withdrawal calculation is based on.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/563",
+    "note": "The finding's mitigation is `totalCdsDepositedAmount -= depositedAmount - (initialLiquidationAmount - liquidationAmount)`: deduct what is left of the user's deposit after the part already used in liquidations, not `depositedAmount - liquidationAmount` (liquidationAmount is the part still AVAILABLE for liquidations, so the buggy code under-deducts). The Sherlock bot links Autonomint's fix PR (github.com/Autonomint/Blockchain/pull/15), but that repository is private, so the shipped code could not be checked. The reduced model has no liquidation state: the user's remaining deposit is `amount` and the buggy under-deduction is modelled as `amount / 10`, so the recommendation reduces to deducting `amount`. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45460-autonomint-withdraw-accounting.sol",
+      "patched": "patch/src/test/45460-autonomint-withdraw-accounting.sol"
+    }
+  ],
+  "test": "test/45460-autonomint-withdraw-accounting_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: withdrawing the 10-unit deposit lowers the total from 100 to 90, not to the buggy 99, so success stays false"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 2,
+    "title": "Fix: the whole 10-unit deposit is deducted from the total",
+    "text": "`bug.withdrawUser(10)` now runs `totalCdsDepositedAmount -= amount`, so the total drops from 100 to 90 by exactly the deposit that leaves. On the original code it dropped by only `10 / 10 = 1`, to 99."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs the same steps as in the vulnerable run: withdraw a 10-unit CDS deposit, then read the total. The pool's `totalCdsDepositedAmount` starts at 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "Fix: the withdrawal deducts the full deposit",
+      "text": "`bug.withdrawUser(10)` subtracts the whole remaining deposit, 10, so the total becomes 90 and matches the deposits still in the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "The total is read back",
+      "text": "The exploit calls `bug.totalCdsDepositedAmount()`. It returns 90: the 90 units still deposited, not the 99 the original code reported."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 5,
+      "title": "The inflated total never appears",
+      "text": "The exploit checks for the buggy 99. It got 90, so `success` stays false: the total no longer overstates the remaining CDS deposits by 9."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+--- a/test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol
++++ b/test/58391-h-22-the-liquidation-validation-logic-is-wrong-sherlock-lend.sol
+@@ -68,8 +68,8 @@
+     }
+ 
+     function _checkLiquidationValid(LZPayload memory payload) internal view returns (bool) {
+-        // @> VULN: payload.amount is the seize size, but it is passed as borrowAmount
+-        (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(payload.sender, LToken(payable(payload.destlToken)), 0, payload.amount);
++        // FIX: payload.amount is the seize size, not a new borrow, so the extra borrow is 0
++        (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(payload.sender, LToken(payable(payload.destlToken)), 0, 0);
+         return borrowed > collateral;
+     }
+ 

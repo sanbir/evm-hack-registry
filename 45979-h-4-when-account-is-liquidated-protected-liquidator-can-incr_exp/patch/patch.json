@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a protected liquidation order that increases the position",
+  "summary": "`liquidate` now reverts with `MarketInvalidProtectionError` when `newLong` is larger than the position left after the pending close (`latestMagnitude - pendingNegative`), as Perennial's `InvariantLib` does since PR 554. A liquidator can still close an account but can no longer write a `2**62-1` long into it, so there is no huge position for the next price to mark against the makers.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/equilibria-xyz/perennial-v2/pull/554",
+    "note": "Sherlock 2025-01 Perennial V2 update, issue 32 (panprog) recommends requiring the liquidation order to only decrease the position. Equilibria fixed it in perennial-v2 PR 554 by adding `!newOrder.pos().eq(UFixed6Lib.ZERO)` (\"the order is increasing position\") to the conditions that revert a protected order with MarketInvalidProtectionError. The model has no order struct, so the order's increasing part is `newLong` above the position left after the pending close; the check replaces the VULN comment line, so no other line moves. The PoC's own MarketFixed control uses the looser `newLong > latestMagnitude`; the patch follows the shipped fix, which also rejects re-opening the closed size."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol",
+      "patched": "patch/src/test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol"
+    }
+  ],
+  "test": "test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "MarketInvalidProtectionError",
+    "label": "Reverts with MarketInvalidProtectionError: no long is stored, the market keeps its 2**62-1 of maker cash"
+  },
+  "fix": {
+    "contract": "0x6070b32d63cbad95c4a6dfce6dc6fbcb1e983933",
+    "line": 120,
+    "title": "Fix: a protected order may not increase the position",
+    "text": "The pending close already takes the account from 10 to 0, so the liquidation may leave at most 0. newLong is 2**62-1, so liquidate reverts with MarketInvalidProtectionError before the long, the zeroed pending close or the entry price are written."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Same attack: liquidate the pending close with a max long",
+      "text": "run() starts as before. The account has magnitude 10 and pending negative 10, and liquidate is called with 2**62-1."
+    },
+    {
+      "contract": "0x6070b32d63cbad95c4a6dfce6dc6fbcb1e983933",
+      "line": 112,
+      "title": "liquidate loads the account",
+      "text": "The pending close and the latest magnitude are copied into the protection context, unchanged."
+    },
+    {
+      "contract": "0x6070b32d63cbad95c4a6dfce6dc6fbcb1e983933",
+      "line": 108,
+      "title": "The pending full close still passes the equality check",
+      "text": "neg() equals magnitude(), both 10, so the account may be liquidated. The fix does not change this rule."
+    },
+    {
+      "contract": "0x6070b32d63cbad95c4a6dfce6dc6fbcb1e983933",
+      "line": 119,
+      "title": "The account is not maintained",
+      "text": "maintained is false, so liquidation is allowed, as in the vulnerable run."
+    },
+    {
+      "contract": "0x6070b32d63cbad95c4a6dfce6dc6fbcb1e983933",
+      "line": 120,
+      "title": "Fix: the increase is rejected",
+      "text": "latestMagnitude - pendingNegative is 0 and newLong is 2**62-1, so liquidate reverts with MarketInvalidProtectionError. The whole run() reverts: no long is stored, the price is never committed, and the market keeps all 2**62-1 of maker cash."
+    }
+  ]
+}

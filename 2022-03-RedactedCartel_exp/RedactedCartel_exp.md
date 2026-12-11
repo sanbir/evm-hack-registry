@@ -88,6 +88,60 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Spend the caller's own allowance in transferFrom.** `FrozenToken.transferFrom()` now reads
+`allowance(sender, msg.sender)` instead of `allowance(sender, recipient)` before it writes the
+caller's new allowance, which is what OpenZeppelin's `ERC20.transferFrom()` does. One argument
+changes; the `onlyAuthorisedOperators` gate, the storage layout and the interface stay the same.
+
+```diff
+   function transferFrom(address sender, address recipient, uint256 amount) public virtual override onlyAuthorisedOperators returns (bool) {
+     _transfer(sender, recipient, amount);
+-    _approve(sender, msg.sender, allowance(sender, recipient ).sub(amount, "ERC20: transfer amount exceeds allowance"));
++    _approve(sender, msg.sender, allowance(sender, msg.sender).sub(amount, "ERC20: transfer amount exceeds allowance"));
+     return true;
+   }
+```
+
+**Why it stops the exploit.** The attack relies on the zero-amount call
+`transferFrom(Alice, AliceContract, 0)` writing `allowance(Alice, AliceContract)` into
+`allowance(Alice, Bob)`. With the fix that call reads `allowance(Alice, Bob)`, which is 0, and
+writes 0 back, so Bob gets no allowance and Alice's approval to `AliceContract` is untouched. Bob's
+follow-up `transferFrom(Alice, Bob, 89011248549237373700)` then reverts with
+`ERC20: transfer amount exceeds allowance`: Alice keeps all 89.0112 wxBTRFLY and Bob gains nothing.
+
+**Provenance.** The bug was reported through Immunefi, and Immunefi's
+[bugfix review](https://immunefi.com/blog/bug-fix-reviews/redacted-cartel-custom-approval-logic-bugfix-review/)
+describes the shipped fix: a new wxBTRFLY version without the `FrozenToken` contract, relying on
+OpenZeppelin's ERC-20 `transferFrom()`. That redeploy drops the freeze state and changes the storage
+layout, so it cannot replace the code at the old address. The patch here is our in-place version of
+the same fix: the override's allowance read becomes the OpenZeppelin one, and the freeze gate stays.
+
+**Verified with Foundry.** The patched source ([patch/src/wxBTRFLY.sol](patch/src/wxBTRFLY.sol))
+is compiled with the on-chain contract's exact compiler settings, immutables carried over, and
+etched over the live wxBTRFLY at the fork block
+([patch/runtime/](patch/runtime/0x186e55c0bebd2f69348d94c4a27556d93c5bd36c.hex)).
+[test/RedactedCartel_patch.sol](test/RedactedCartel_patch.sol) runs the same calls against both
+versions:
+
+```bash
+_shared/run_poc.sh 2022-03-RedactedCartel_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_allowanceHijackDrainsAlice` (control, original code) | PASS: `allowance(Alice, Bob)` becomes 89.0112 wxBTRFLY after the 0-amount call; Bob takes Alice's full 89.0112 wxBTRFLY |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `allowance(Alice, Bob)` stays 0; the drain reverts with `ERC20: transfer amount exceeds allowance`; Alice keeps 89.0112 wxBTRFLY, Bob 0 |
+| `test_patched_approvedSpenderTransferFrom` (functionality) | PASS: an approved spender moves tokens and its own allowance is decremented; going over it, or calling with no allowance, reverts |
+| `test_patched_freezeGateUnchanged` (functionality) | PASS: while the token is frozen an unauthorised `transferFrom` still reverts with the `Frozen:` message |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the corrected allowance read in
+Bob's zero-amount `transferFrom`.
+
+---
+
 ## How to reproduce
 
 ```bash

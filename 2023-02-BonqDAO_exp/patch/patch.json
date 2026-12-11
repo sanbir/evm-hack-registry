@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price wALBT only from Tellor values older than a 15-minute dispute window",
+  "summary": "`TellorPriceFeed.price()` now reads `oracle.getDataBefore(queryId, block.timestamp - 15 minutes)` instead of `oracle.getCurrentValue(queryId)`. A value the attacker reports in the same transaction is never used, so the 0.1 wALBT trove is valued at an older, undisputed report and the 100,000,000 BEUR borrow reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/bonq-rekt/",
+    "note": "rekt.news (quoting Omniscia's post-mortem, https://medium.com/@omniscia.io/bonq-protocol-incident-post-mortem-4fd79fe5c932, which returned 403 to us) names the cause: BonqDAO used the instant Tellor value, so a value reported in the same transaction priced the collateral. Bonq shipped no code fix: it dropped these contracts and said it would move to Chainlink. The code fix is ours. It follows Tellor's consumer guidance (sampleUsingTellor, https://github.com/tellor-io/sampleUsingTellor/blob/16521077d38956f864b16253473ed43a8388a9f7/hardhat/contracts/SampleUsingTellor.sol: `_getDataBefore(queryId, block.timestamp - 15 minutes)`) and the PoC's own suggested mitigation (use getDataBefore with a dispute window). We left out the sample's 24-hour staleness cap and its last-stored-timestamp cache: both are separate concerns, and the cache needs state that the view-only price() does not have."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa1620af6138d2754f7250299dc9024563bd1a5d6",
+      "chainId": 137,
+      "contractName": "TellorPriceFeed",
+      "files": ["contracts/tellor-price-feed.sol"]
+    }
+  ],
+  "test": "test/BonqDAO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "41670 TCR must be > MCR",
+    "label": "Reverts with \"41670 TCR must be > MCR\": the 5e9 report is not used, no BEUR is minted"
+  },
+  "fix": {
+    "contract": "0xa1620af6138d2754f7250299dc9024563bd1a5d6",
+    "file": "contracts/tellor-price-feed.sol",
+    "line": 40,
+    "title": "Fix: the price comes from a report older than the dispute window",
+    "text": "price() now asks TellorFlex for the newest value reported before block.timestamp - 15 minutes, not the newest value overall. The attacker's 5e9 was reported in this same transaction, so it is skipped. On Polygon this read would have returned the honest 0.1072 USD/wALBT report from 78 minutes earlier. This replay's state snapshot does not hold the feed's older reports (the original exploit never read them), so here the read comes back empty and the price is 0. Either way the fabricated price never reaches the trove."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: deploy a PriceReporter and fund its 10 TRB stake",
+      "text": "run() starts exactly as before: it deploys a fresh PriceReporter and sends it TellorFlex's required stake of 10 TRB."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "The 5e9 wALBT price is still reported",
+      "text": "The reporter stakes and submits wALBT/USD = 5,000,000,000. TellorFlex is unchanged and accepts it as its newest value. The fix is in how BonqDAO reads that value."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Open a 0.1 wALBT trove and borrow 100,000,000 BEUR",
+      "text": "The exploit creates a trove, deposits 0.1 wALBT and asks to borrow 100M BEUR. The trove has to price its collateral to check its collateralization."
+    },
+    {
+      "contract": "0xa1620af6138d2754f7250299dc9024563bd1a5d6",
+      "file": "contracts/tellor-price-feed.sol",
+      "line": 40,
+      "title": "Fix: the feed skips the report made seconds ago",
+      "text": "TellorPriceFeed.price() asks for the newest value reported before now - 15 minutes. The attacker's report is younger, so it is ignored. On Polygon the answer would have been 0.1072 USD. In this replay it is 0, because the snapshot does not store the older reports."
+    },
+    {
+      "contract": "0xdc12de6f80bdc1aa053618c8a8d921b0a240ce7a",
+      "file": "Trove.sol",
+      "line": 2129,
+      "occurrence": 6,
+      "title": "The collateralization check fails and the borrow reverts",
+      "text": "At a real price, 0.1 wALBT is worth about one cent, nowhere near 100M BEUR of debt. insertTrove() requires the trove's collateralization to be at least the MCR and reverts with \"41670 TCR must be > MCR\". No BEUR is minted, and the whole run() rolls back."
+    }
+  ]
+}

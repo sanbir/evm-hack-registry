@@ -67,3 +67,55 @@ flowchart TD
     D --> E["PnL equals the maker deposit"]
     E --> F["Maker cash is paid to the liquidated account"]
 ```
+
+## Fix
+
+**Reject a protected liquidation order that increases the position.** This is the fix
+Equilibria shipped ([perennial-v2 PR 554](https://github.com/equilibria-xyz/perennial-v2/pull/554)):
+a protected order with an increasing component now reverts with `MarketInvalidProtectionError`.
+In the PoC's `Market` the order's increasing part is `newLong` above the position left after the
+pending close, so `liquidate` gets one check in place of the VULN comment line. The storage layout,
+the interface and every other line are unchanged.
+
+```diff
+         if (!_validateProtection(context)) return false;
+         if (L.maintained) return false;
+-        // @> VULN: pending.negative == latest magnitude passed the check, so the liquidation stores a larger long
++        if (newLong > L.latestMagnitude - L.pendingNegative) revert("MarketInvalidProtectionError"); // FIX: the order is increasing position
+         L.latestMagnitude = newLong;
+         L.pendingNegative = 0;
+         L.entryPrice = price;
+```
+
+**Why it stops the exploit.** The attack needs the liquidation to store a long of `2**62-1` at
+the old price. The pending close already takes the account from 10 to 0, so the patched
+`liquidate` allows at most 0 and reverts on `2**62-1`. `run()` reverts as a whole: no long is
+stored, no price is committed, and the market keeps all `2**62-1` of maker cash. An honest
+liquidation of the pending close (`newLong = 0`) still succeeds.
+
+**Provenance.** panprog's recommendation was to require the liquidation order to only decrease
+the position. PR 554 does this in `InvariantLib` by adding `!newOrder.pos().eq(UFixed6Lib.ZERO)`
+("the order is increasing position") to the conditions that revert a protected order. The model
+has no order struct, so the patch computes the increase from `newLong` and the post-close
+position. The PoC's own `MarketFixed` control uses the looser `newLong > latestMagnitude`; the
+patch follows the shipped fix, which also rejects re-opening the old size of 10.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol](patch/src/test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr.sol);
+[test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr_patch.sol](test/45979-h-4-when-account-is-liquidated-protected-liquidator-can-incr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_liquidation_sets_max_long_and_drains_makers` (control, original code) | PASS: long of `2**62-1` stored, `2**62-1` of maker cash paid out, market empty |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `MarketInvalidProtectionError`; market keeps `2**62-1`, account gets 0, position stays 10 |
+| `test_patched_liquidationOfPendingCloseStillWorks` (functionality) | PASS: liquidation with `newLong = 0` accepted, position 0, settle after a 2x price pays 0 |
+| `test_patched_otherProtectionRulesUnchanged` (functionality) | PASS: maintained and not-closing accounts still return false; re-opening to 10 reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the new check in `liquidate`, which
+reverts before the huge long is written.

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse bucket takes from buckets priced above the auction's neutral price",
+  "summary": "`ERC20Pool.bucketTake()` now reverts with `BucketPriceGtNeutralPrice()` when the bucket's price is above the auctioned loan's neutral price. A bucket take makes that bucket's lenders pay the bucket price for the collateral (directly in a deposit take, through the taker's LP reward in an arb take), so bucket 2000 (~46,777 WETH per cbETH) can no longer repay 49.34 WETH of the borrower's debt for 1.5 cbETH.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem with a code fix was found: Ajna pools are immutable and ungoverned, ajna-core has no commit after Feb 2024, and the latest TakerActions._takeBucket on master still only checks auction price <= bucket price. The Ajna X post linked from the write-up could not be read. The fix is ours: it bounds the price a bucket take may make lenders pay by the auction's own neutral price (the price above which Ajna already penalizes the kicker), checked in ERC20Pool.bucketTake because the TakerActions library is a separately deployed contract with no source view in the bundle. Storage layout, interface and linked libraries are unchanged; one new custom error."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x05bb4f6362b02f17c1a3f2b047a8b23368269a21",
+      "chainId": 1,
+      "contractName": "ERC20Pool",
+      "files": [
+        "src/ERC20Pool.sol"
+      ]
+    }
+  ],
+  "test": "test/AjnaFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BucketPriceGtNeutralPrice()",
+    "label": "bucketTake reverts with BucketPriceGtNeutralPrice(): bucket 2000 keeps its 49.34 WETH, the borrower's 48.13 cbETH stay pledged, the taker gets 0 cbETH"
+  },
+  "fix": {
+    "contract": "0x05bb4f6362b02f17c1a3f2b047a8b23368269a21",
+    "file": "src/ERC20Pool.sol",
+    "line": 459,
+    "title": "Fix: a bucket priced above the neutral price cannot take the auction",
+    "text": "Bucket 2000 is priced at ~46,777 WETH per cbETH; the auction's neutral price is 1.0268. Before any deposit moves, bucketTake() compares the two and reverts with BucketPriceGtNeutralPrice(). In the vulnerable pool this call spent the bucket's whole 49.34 WETH deposit on 1.51 cbETH at the 32.7 WETH/cbETH auction price and handed that collateral to the taker as LP."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "Same attack: bucketTake against bucket 2000",
+      "text": "bucketTakeLeg() calls bucketTake(borrower, false, 2000) exactly as in the vulnerable run, one hour after the attacker's own kick, while the auction price is still ~32.7 WETH per cbETH."
+    },
+    {
+      "contract": "0x05bb4f6362b02f17c1a3f2b047a8b23368269a21",
+      "file": "src/ERC20Pool.sol",
+      "line": 458,
+      "title": "The pool reads the auction's neutral price",
+      "text": "The patched bucketTake() loads the neutral price stored when the loan was kicked: 1.0268 WETH per cbETH, the price at which Ajna considers the liquidation fair."
+    },
+    {
+      "contract": "0x05bb4f6362b02f17c1a3f2b047a8b23368269a21",
+      "file": "src/ERC20Pool.sol",
+      "line": 459,
+      "title": "Fix: bucket 2000 is far above it, so the take reverts",
+      "text": "Bucket 2000's price (~46,777 WETH per cbETH) is above the neutral price, so bucketTake() reverts with BucketPriceGtNeutralPrice() before TakerActions runs. No deposit is spent, no LP is awarded, and the approval made in the same leg is rolled back."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "The settling take now has to be paid in full",
+      "text": "settleLeg() calls take() on the untouched auction. With nothing repaid by bucket 2000, the pool now asks the taker for the whole 52.82 WETH of debt (including the 7% take penalty) from its own WETH; leg 1's approval was rolled back with the revert, so transferFrom fails and the take reverts."
+    },
+    {
+      "contract": "0x05bb4f6362b02f17c1a3f2b047a8b23368269a21",
+      "file": "src/ERC20Pool.sol",
+      "line": 225,
+      "title": "The borrower cannot pull its collateral",
+      "text": "repayDebt(borrower, 0, 48.13 cbETH, taker, 7388) reverts with AuctionActive(): the loan is still in auction. The 48.13 cbETH stay pledged and bucket 2000 keeps its 49.34 WETH."
+    }
+  ]
+}

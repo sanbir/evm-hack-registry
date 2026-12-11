@@ -1,0 +1,25 @@
+--- a/test/30258-h-02-orders-creator-can-update-tokenout-to-arbitrary-token-c.sol
++++ b/test/30258-h-02-orders-creator-can-update-tokenout-to-arbitrary-token-c.sol
+@@ -145,14 +145,14 @@
+         MarginPos memory marginPos = __marginPositions[initPosId];
+         uint256 collAmt = collAmtOf[initPosId]; // stand-in for IPosManager.getCollAmt
+         require(_collAmt <= collAmt, "INPUT_TOO_HIGH");
+-        // @> VULN: order.tokenOut is assigned from the caller-supplied
+-        // `_tokenOut` with NO check that it is still baseAsset or quoteAsset.
+-        // createOrder enforces that invariant; updateOrder does not. A
+-        // malicious creator can front-run fillOrder and rewrite tokenOut to
+-        // any high-value token the executor has pre-approved the hook to
+-        // spend — fillOrder then transferFrom's that token from the executor.
+-        // FIX (per finding):
+-        //   require(_tokenOut == marginPos.baseAsset || _tokenOut == marginPos.quoteAsset, "INVALID_INPUT");
++        // FIX: the new `_tokenOut` must still be the position's baseAsset or
++        // quoteAsset — the same invariant createOrder enforces. Without this
++        // check a malicious creator could front-run fillOrder and rewrite
++        // tokenOut to any high-value token the executor has pre-approved the
++        // hook to spend, and fillOrder would transferFrom that token from the
++        // executor. INIT's shipped hook re-runs this check on every new
++        // tokenOut (cancelAndCreateNewOrder -> _createOrder).
++        require(_tokenOut == marginPos.baseAsset || _tokenOut == marginPos.quoteAsset, "INVALID_INPUT");
+         order.triggerPrice_e36 = _triggerPrice_e36;
+         order.limitPrice_e36 = _limitPrice_e36;
+         order.collAmt = _collAmt;

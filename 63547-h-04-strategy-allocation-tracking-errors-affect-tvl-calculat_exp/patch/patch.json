@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Value strategy holdings at their live balance in getTotalAssetTVL",
+  "summary": "`getTotalAssetTVL` now sums `IElytraStrategy(strategy).balanceOf(asset)` over every strategy the asset was allocated to (recorded on allocation), instead of the static `assetsAllocatedToStrategies` tracker. Yield, losses and slashing inside a strategy count at once, so the 20 USDC of yield is in the TVL (120, not 100) and `elyAsset` is not mispriced.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Elytra-security-review_2025-07-10.md",
+    "note": "Pashov Audit Group H-04, Option A: replace the static assetsAllocatedToStrategies term in getTotalAssetTVL with a live IElytraStrategy(strategy).balanceOf(asset) view. The report marks the finding Resolved at fixes commit 0722d6f of ElytraProtocol/contracts, but that repository is private (GitHub returns 404), so the shipped code could not be checked. The PoC's vault keeps no strategy list, so the patch records each strategy on allocation (two mappings appended after the tracker) and sums their balances. The tracker is kept as principal bookkeeping; TVL no longer reads it. Interface and the existing storage slot are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63547-h-04-strategy-allocation-tracking-errors-affect-tvl-calculat.sol",
+      "patched": "patch/src/test/63547-h-04-strategy-allocation-tracking-errors-affect-tvl-calculat.sol"
+    }
+  ],
+  "test": "test/63547-h-04-strategy-allocation-tracking-errors-affect-tvl-calculat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unexpected reported TVL",
+    "label": "Reverts with unexpected reported TVL: getTotalAssetTVL reports the real 120 USDC (pool 60 + strategy 60), so no 20 USDC TVL gap is marked at the sink"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 122,
+    "title": "Fix: TVL reads the strategy's live balance",
+    "text": "strategyAllocated is now the sum of balanceOf(asset) over the strategies the asset was allocated to: 60 USDC, the 20 of yield included, instead of the stale tracker's 40."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "Same run: allocate 100 USDC",
+      "text": "run() starts as before: the vault holds the depositors' 100 USDC and allocates all of it to the strategy."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 133,
+      "title": "Fix: the strategy is recorded",
+      "text": "allocateToStrategy now records the strategy for this asset, so the TVL view knows whose balance to read."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 144,
+      "title": "Deallocate 60: tracker still drops to 40",
+      "text": "After +20 yield the operator deallocates 60. The tracker is still decremented to 40, but it is now only principal bookkeeping."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 122,
+      "title": "Fix: TVL reads the live balance",
+      "text": "getTotalAssetTVL sums the strategy's real balance, 60 USDC, instead of the tracker's 40."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 125,
+      "title": "Reported TVL is 120",
+      "text": "Pool 60 + strategy 60 + unstaking 0 = 120 USDC, exactly what the protocol holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "The 20 USDC gap never appears",
+      "text": "The run requires the short TVL of 100. It got 120, so it reverts with unexpected reported TVL and is rolled back: the sink holds 0 TVL-GAP."
+    }
+  ]
+}

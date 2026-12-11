@@ -400,6 +400,86 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Refuse to price the Alpaca ibBNB position while Alpaca's work() is running.**
+`StrategyAlpacaWBNB.getAlpacaVaultPricePerFullShare()` now checks Alpaca's execution-scope
+variable `POSITION_ID()` before it reads `totalToken()`. Alpaca sets `POSITION_ID` to the
+position being worked on for the duration of `work()` and resets it to `uint256(-1)` at the
+end. While it is set, the strategy reverts instead of returning a price. Both the strategy's
+valuation (`balanceOfPool()`) and its withdraw path (`_withdrawSome()`) go through this
+function. Nothing else changes: no storage, constructor or external-interface change (one
+view is added to the file's local `IAlpacaVault` interface).
+
+```diff
+     function totalToken() external view returns (uint256);
+ 
+     function totalSupply() external view returns (uint256);
++
++    // @dev Position being worked on; uint256(-1) when no work() is in progress.
++    function POSITION_ID() external view returns (uint256);
+ }
+@@
+     function getAlpacaVaultPricePerFullShare() public view returns (uint256) {
+         IAlpacaVault _alpacaVault = IAlpacaVault(alpacaVault);
++        // During work() the loan has left the Alpaca vault but is not yet in vaultDebtVal, so totalToken() is understated.
++        require(_alpacaVault.POSITION_ID() == uint256(-1), "Strategy: Alpaca vault in work()");
+         return _alpacaVault.totalToken().mul(1e18).div(_alpacaVault.totalSupply());
+     }
+```
+
+**Why it stops the exploit.** Alpaca's `Vault.work()` transfers principal + loan
+(393,653.74 WBNB) to the worker and books the new debt only after the worker returns, so during
+the callback `totalToken() = WBNB held + vaultDebtVal - reservePool` is short by the whole loan:
+411,678 instead of 805,331 WBNB. On the original code the vSafe strategy priced its 60,955
+staked ibBNB at 0.519 instead of 1.015 WBNB, the controller reported 57,054 WBNB of strategy
+value, and `depositFor()` minted 396.17 vSafeWBNB for 273.81 WBNB. At the vault's settled
+price (1.0558 WBNB/share) those shares are worth 418.28 WBNB. With the patch, the
+controller's valuation call (made from the attacker token's `approve()` hook, before
+`depositFor()`) reaches the new check while `POSITION_ID` is 12392 and reverts with
+`Strategy: Alpaca vault in work()`. Alpaca's add-base-token strategy wraps that `approve()`
+in `SafeToken.safeApprove`, so the whole `work()` reverts with `!safeApprove`. No vSafeWBNB is
+minted, and the vault's 82,549 shares keep their 1.0576 WBNB price.
+
+**Provenance.** Inspex's analysis
+([ValueDeFi's Invalid Share Calculation Exploit](https://inspexco.medium.com/value-defis-invalid-share-calculation-exploit-in-depth-analysis-1c8f97c1416e))
+names the cause: inside Alpaca's `work()` the vault's WBNB has already gone to the worker but
+its debt value has not been updated, so the balance the vSafe strategy reads is too low. No
+Value DeFi fix commit or patched redeploy of `StrategyAlpacaWBNB` was found, so the code fix
+is ours. It removes that cause where Value reads Alpaca's state, rather than adding a TWAP or
+an issuance cap to the vault. The trace in this PoC matches Inspex's account. The side-pool
+`sync()` calls in the attack walkthrough above route the borrowed WBNB to the attacker; they
+do not change the strategy's inputs. What the strategy misreads is Alpaca's own
+`totalToken()` while the loan is outstanding.
+
+**Verified with Foundry.** The patched source
+([patch/src/StrategyAlpacaWBNB.sol](patch/src/StrategyAlpacaWBNB.sol)) is compiled with the
+on-chain contract's exact compiler settings (it reproduces the deployed bytecode when unpatched)
+and etched over the live strategy at the fork block
+([patch/runtime/](patch/runtime/0xb43410a271c71f2fda2d1ed9c1165e924be159d9.hex)).
+[test/ValueDefi_patch.sol](test/ValueDefi_patch.sol) replays the same `work()` call against both
+versions. In the offline `anvil_state.json` the attacker EOA is stored with a one-byte code
+(`0x00`). The vault's `checkContract()` then treats it as a contract, so the original
+`testExploit()` fails offline with `!safeApprove` ("contract not support" inside). The
+patch test restores the empty code of this EOA in `setUp()`.
+
+```bash
+_shared/run_poc.sh 2021-05-ValueDefi_exp --match-path test/ValueDefi_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sharesOverMinted` (control, original code) | PASS: 273.81 WBNB deposited, 396.17 vSafeWBNB minted, worth 418.28 WBNB at the settled 1.0558 price |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `!safeApprove`; attacker has 0 vSafeWBNB and still 273.81 WBNB; vault supply and `balance()` unchanged |
+| `test_patched_honestDepositStillWorks` (functionality) | PASS: with Alpaca idle the strategy valuation, ibBNB price and vault price (1.0576) are unchanged; 100 WBNB mints 94.5567 shares at the honest price |
+| `test_patched_strategyRefusesPricingDuringWork` (functionality) | PASS: with `POSITION_ID` set, `balanceOf()` and the vault's `getPricePerFullShare()` revert; once it is reset to `uint256(-1)`, the valuation is back to the original value |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the new `POSITION_ID` check in
+`getAlpacaVaultPricePerFullShare()`, where the run reverts before any share is minted.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

@@ -1,0 +1,19 @@
+--- a/test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol
++++ b/test/63168-h-2-all-taker-collateral-and-collected-fees-can-be-stolen-by.sol
+@@ -94,12 +94,14 @@
+ 
+     function newMaker(address payer) external {
+         (uint256 charge0, uint256 charge1) = pool.quote();
++        uint256 quotedPrice = pool.price(); // FIX: remember the price the charge was computed at
+         charged0 = charge0;
+         if (charge0 > 0) token0.pull(payer, charge0);
+         if (charge1 > 0) token1.pull(payer, charge1);
+         IPayer(payer).tokenRequestCB();
+-        (, uint256 spent) = pool.mintFrom(address(this));
+-        // @> VULN: the minted token1 is not checked against the amount quoted and charged
++        require(pool.price() == quotedPrice, "stale pool price"); // FIX: the callback may not move the pool
++        (uint256 spent0, uint256 spent) = pool.mintFrom(address(this));
++        require(spent0 <= charge0 && spent <= charge1, "mismatched settlement balance"); // FIX: spend <= charge
+         spent1 = spent;
+     }
+ }

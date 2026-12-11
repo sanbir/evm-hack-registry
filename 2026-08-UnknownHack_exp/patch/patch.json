@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never let approveAndCall or paidCall call the LayerZero endpoint as the OFT",
+  "summary": "approveAndCall() and paidCall() now ask a new `_isCallTargetAllowed(target)` hook before the low-level call, and OFTSand answers false for its own `endpoint`. The token can no longer call `EndpointV2.setDelegate` (or any other endpoint function that trusts `msg.sender` as the OApp), so the attacker never becomes the delegate and cannot rewrite the DVN config or forge a packet.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/blockaid_/status/2091016046555582891",
+    "note": "The alert and the registry write-up name the cause (approveAndCall/paidCall on the OApp is an arbitrary CALL as the OFT, used to reach EndpointV2.setDelegate). The incident response we know of was operational (bridging to/from Base and BSC disabled); no fix commit appears in thesandboxgame/sandbox-smart-contracts (packages/oft-sand history ends Jul 2024) and no fixed redeploy was found. The code fix is ours: it implements the write-up's remediation of blocking the Endpoint as a call target. LayerZero V2 routes every msg.sender-authorized OApp action (setDelegate, setConfig, send libraries, send, skip/clear/nilify/burn, sendCompose) through the Endpoint, so excluding that one address removes the OApp privilege from the helper while keeping approveAndCall/paidCall for ordinary spenders. No storage, immutable, constructor or external-interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "chainId": 8453,
+      "contractName": "OFTSand",
+      "files": [
+        "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+        "@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol"
+      ]
+    }
+  ],
+  "test": "test/UnknownHack_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CallTargetNotAllowed()",
+    "label": "Reverts with CallTargetNotAllowed(): the endpoint delegate is never changed and no SAND is minted"
+  },
+  "fix": {
+    "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+    "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+    "line": 25,
+    "title": "Fix: approveAndCall refuses to call the LayerZero endpoint",
+    "text": "The first-parameter check still passes (the first word of the calldata is the exploit's own address), but the new target check asks OFTSand whether `target` may be called as the token. The target is EndpointV2, so the call reverts with `CallTargetNotAllowed()` before `setDelegate` can run with `msg.sender` = the OFT. Without the delegate role the attacker cannot change the DVN config, so no forged packet can be verified or delivered."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Same attack: call approveAndCall with setDelegate(this)",
+      "text": "The exploit calls `OFTSand.approveAndCall(Endpoint, 0, setDelegate(this))` exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+      "line": 21,
+      "title": "The first-parameter check still passes",
+      "text": "The first word of the calldata is the exploit's address, so `doFirstParamEqualsAddress` returns true. The patch leaves this check as it was: it guards allowances, not targets."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol",
+      "line": 130,
+      "title": "OFTSand rejects its own LayerZero endpoint as a target",
+      "text": "`_isCallTargetAllowed` returns `target != address(endpoint)`. The target is EndpointV2, the contract that authorizes this OApp by `msg.sender`, so the answer is false."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+      "line": 25,
+      "title": "Fix: the call to the endpoint reverts",
+      "text": "approveAndCall reverts with `CallTargetNotAllowed()`. `delegates[OFTSand]` keeps its owner-set value, the exploit cannot `setConfig` the receive library, and the attacker's SAND balance stays at 70,000,000: nothing is minted."
+    }
+  ]
+}

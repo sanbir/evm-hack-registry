@@ -1,0 +1,20 @@
+--- a/contracts/router/BabySmartRouter.sol
++++ b/contracts/router/BabySmartRouter.sol
+@@ -71,7 +71,7 @@
+             (address input, address output) = (path[i], path[i + 1]);
+             (address token0,) = BabyLibrarySmartRouter.sortTokens(input, output);
+             uint amountOut = amounts[i + 1];
+-            if (swapMining != address(0)) {
++            if (swapMining != address(0) && factories[i] == factory) {
+                 ISwapMining(swapMining).swap(msg.sender, input, output, amountOut);
+             }
+             (uint amount0Out, uint amount1Out) = input == token0 ? (uint(0), amountOut) : (amountOut, uint(0));
+@@ -220,7 +220,7 @@
+             amounts[0] = IERC20(input).balanceOf(address(pair)).sub(reserveInput);
+             amounts[1] = BabyLibrarySmartRouter.getAmountOutWithFee(amounts[0], reserveInput, reserveOutput, fees[i]);
+             }
+-            if (swapMining != address(0)) {
++            if (swapMining != address(0) && factories[i] == factory) {
+                 ISwapMining(swapMining).swap(msg.sender, input, output, amounts[1]);
+             }
+             (amounts[0], amounts[1]) = input == token0 ? (uint(0), amounts[1]) : (amounts[1], uint(0));

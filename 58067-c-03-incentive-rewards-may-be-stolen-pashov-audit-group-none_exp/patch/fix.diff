@@ -1,0 +1,19 @@
+--- a/test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol
++++ b/test/58067-c-03-incentive-rewards-may-be-stolen-pashov-audit-group-none.sol
+@@ -93,6 +93,7 @@
+ contract VotingReward is ReentrancyGuard {
+     error NotWhitelistedRewardToken();
+     error NotApprovedOrOwner();
++    error PeriodNotStarted(); // FIX: a period's rewards cannot be claimed before it starts
+ 
+     uint256 public constant WEEK = 7 days;
+ 
+@@ -166,7 +167,7 @@
+         // Only owner or approved can get rewards.
+         if (!veKitten.isApprovedOrOwner(msg.sender, _tokenId))
+             revert NotApprovedOrOwner();
+-        // @> VULN: _period is not checked against getCurrentPeriod(), so the next period is claimable now
++        if (_period > getCurrentPeriod()) revert PeriodNotStarted(); // FIX: no claims on a future period
+         _getReward(_period, _tokenId, _token, msg.sender);
+     }
+ }

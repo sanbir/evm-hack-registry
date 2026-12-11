@@ -104,6 +104,81 @@ The depositor pays **10,000** and is treated as if they had paid **9,000**. The 
 
 Use `msg.sender` for the entry-fee decision in both `previewDeposit` and `_deposit`. Do the same for the exit fee in `previewWithdraw`, `previewRedeem`, and `_withdraw`, which the finding shows making the same `msg.sender` versus `_owner` mistake.
 
+## Fix
+
+**Price the entry fee off the receiver, the account the fee ledger uses.** `previewDeposit` takes
+the receiver and checks `exemptionList[_receiver]`, the account `_deposit` already books
+`claimableAssetFees` for, and `deposit` previews for its `_receiver`. The one-argument ERC4626
+`previewDeposit(uint256)` stays as a wrapper that passes `address(0)`, so no exemption is assumed
+when there is no receiver. `_deposit`, the storage layout and the other functions are unchanged.
+This is the fix Astrolab shipped
+([commit 30fe4db](https://github.com/AstrolabDAO/strats/commit/30fe4db25416db63d87962460fd48c7942a3a02f),
+with the ERC4626 wrappers from [commit 04dca56](https://github.com/AstrolabDAO/strats/commit/04dca56e0e14a7832f4ae0d621cdd99eaa5f937c)).
+
+```diff
+-    function previewDeposit(uint256 _amount) public view returns (uint256 shares) {
++    function previewDeposit(uint256 _amount, address _receiver) public view returns (uint256 shares) {
+         uint256 gross = convertToShares(_amount);
+-        if (exemptionList[msg.sender]) {
++        if (exemptionList[_receiver]) { // FIX: the receiver's exemption, the account _deposit books the fee for
+             return gross;
+         }
+-        // FIX: price this fee off the same account _deposit uses.
+-        shares = subBp(gross, ENTRY); // @> VULN: entry fee is priced off msg.sender, not the receiver
++        // The same account decides the share haircut and the claimableAssetFees booking.
++        shares = subBp(gross, ENTRY);
+     }
+ 
+-    /// @dev Verbatim target from As4626._deposit. FIX: exemptionList[msg.sender].
++    /// @dev ERC4626 preview with no receiver: As4626 passes address(0), so no exemption is assumed.
++    function previewDeposit(uint256 _amount) external view returns (uint256 shares) {
++        return previewDeposit(_amount, address(0)); // FIX: the caller's exemption no longer prices the deposit
++    }
++
++    /// @dev Verbatim target from As4626._deposit. Unchanged: it already keys the fee off _receiver.
+
+     function deposit(uint256 _amount, address _receiver) external returns (uint256 shares) {
+-        shares = previewDeposit(_amount);
++        shares = previewDeposit(_amount, _receiver); // FIX: price the deposit for the receiver
+         shares = _deposit(_amount, shares, _receiver);
+     }
+```
+
+**Why it stops the exploit.** The harm needs the share haircut and the fee booking to look at
+different accounts: a non-exempt caller is charged 10% in shares while the exempt receiver makes
+`_deposit` book nothing. With the fix, both use the receiver. The run first asks for the exempt
+account's quote through the one-argument preview. That now ignores the caller and quotes the
+non-exempt 9,000 shares, so the run's check that it was quoted 10,000 reverts with
+`exempt preview`. Nothing is deposited, no shares are minted and the fee ledger stays 0. Made
+directly on the patched vault, the same deposit (non-exempt caller, exempt receiver, 10,000
+assets) mints 10,000 shares, exactly `previewDeposit(10,000, receiver)`, with no fee taken and
+none booked. Those shares are worth the full 10,000 paid, not 9,500.
+
+**Provenance.** Pashov's recommendation was the opposite direction: key the fee off `msg.sender`
+in `_deposit` and `_withdraw`, which the Remediation section above repeats. Astrolab instead keyed
+the previews off the receiver (deposit, mint) and the owner (withdraw, redeem), the accounts the
+fee booking already used. The PoC's vault only has `deposit`, so the patch applies the deposit
+half of that fix.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and.sol](patch/src/test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and.sol);
+[test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and_patch.sol](test/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_pays_10000_receives_shares_priced_as_9000` (control, original code) | PASS: exempt quote 10,000, 9,000 shares minted, fee ledger 0, position worth 9,500 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `exempt preview`; nothing deposited, fee ledger 0. The same deposit made directly mints 10,000 shares = the receiver's preview, worth 10,000 |
+| `test_patched_feeChargedAndBookedForReceiver` (functionality) | PASS: non-exempt receiver gets 9,000 shares = preview and 1,111.11 fee is booked; an exempt caller paying a non-exempt receiver is charged and booked too |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the receiver-less preview that now
+passes `address(0)`.
+
 ## Sources
 
 - [AuditVault finding 58103](https://github.com/Auditware/AuditVault/blob/main/findings/58103-h-06-fee-target-mismatch-in-deposit-mint-withdraw-redeem-and.md)

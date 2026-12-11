@@ -1,0 +1,13 @@
+--- a/test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol
++++ b/test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol
+@@ -167,8 +167,8 @@
+         _locked.end = block.timestamp + MAXTIME;
+ 
+         int128 _splitAmount = int128(uint128(_amount));
+-        // @audit - underflow is possible
+-        _locked.amount = value - _splitAmount; // already checks for underflow here in ^0.8.0  // @> VULN: no require(_amount <= uint128(value)); signed int128 sub to a NEGATIVE result does NOT revert in ^0.8.0, so token2 below is minted the full arbitrary _splitAmount (e.g. 100x the deposit) — ve balance/voting power created from nothing.
++        require(_amount <= uint(uint128(value)), "Split amount exceeds locked"); // FIX: cap the split at the locked balance
++        _locked.amount = value - _splitAmount; // now >= 0: _splitAmount <= value is checked on the line above
+         _tokenId1 = _createSplitNFT(msgSender, _locked);
+ 
+         _locked.amount = _splitAmount;

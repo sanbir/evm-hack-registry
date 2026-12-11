@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay a call only from buyToken that is not locked for puts",
+  "summary": "`_payout` now measures the buyToken it may spend as `balanceOf(pool) - lockedBuy` instead of `totalRewards`, and requires that unlocked balance to cover `pnl` after the swap. A call can no longer be paid out of the put lock, so the exercise reverts and the locker keeps its 1000.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov H-04 recommends tracking available and locked buyToken separately and swapping the underlying instead of treating totalRewards as free liquidity. The report says the fixes review was not completed and the Hyperhyperfi/protocol repository is not public, so no shipped fix could be checked. The patch applies recommendation 2 in this model: the free balance is balanceOf - lockedBuy, the swap is still asked for the shortfall, and the payout reverts if the free balance still does not cover pnl."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol",
+      "patched": "patch/src/test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin.sol"
+    }
+  ],
+  "test": "test/57741-h-04-improper-use-of-locked-funds-as-liquidity-in-positionin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "payout exceeds unlocked buyToken",
+    "label": "Reverts with \"payout exceeds unlocked buyToken\": the call gets nothing, the 1000 locked for the put stays in the pool"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 82,
+    "title": "Fix: the payout must fit in the unlocked balance",
+    "text": "After the swap the pool holds 1000 buyToken and all 1000 are lockedBuy, so the unlocked balance is 0. require(balance - lockedBuy >= pnl) fails for pnl 1000 and the exercise reverts before token.transfer can send the put lock to the call holder."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: a put locker posts 1000 buyToken",
+      "text": "run() starts as before. The locker deposits 1000, so lockedBuy and the pool balance are both 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "The 1000 is recorded as locked",
+      "text": "lockedBuy increases by the deposit. The patched payout reads this value."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "A call is exercised for pnl of 1000",
+      "text": "exerciseCall(1000) enters _payout, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 76,
+      "title": "Spendable buyToken is now balance minus the lock",
+      "text": "availablePayoutToken is balanceOf(pool) - lockedBuy = 1000 - 1000 = 0, not totalRewards. The shortfall is still the full 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 88,
+      "title": "The swap is asked for 1000 and produces nothing",
+      "text": "There is no free underlying to swap into buyToken, so no new buyToken arrives."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "title": "Fix: the call cannot be paid from the lock",
+      "text": "The unlocked balance is still 0, below pnl of 1000. The require reverts with \"payout exceeds unlocked buyToken\", so the transfer never runs and the 1000 stays locked for the put."
+    }
+  ]
+}

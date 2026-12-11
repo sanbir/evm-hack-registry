@@ -393,6 +393,87 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price the LP token from the reserve product, not the reserve sum.** `JLPWAVAXUSDCOracle._get()`
+now values one JLP as `2·sqrt(reserveWAVAX·reserveUSDC·pAVAX·pUSDC) / totalSupply` (the fair-LP
+formula), computed as `sqrt(k)·sqrt(prices)` to keep the intermediate products small. The only other
+change is an internal `_sqrt` helper (Uniswap V2's `Math.sqrt`). The oracle stays a stateless view with the
+same constants and the same `IOracle` interface; `CauldronV2` is untouched.
+
+```diff
+         (uint112 wavaxReserve, uint112 usdcReserve, ) = joePair.getReserves();
+ 
+-        uint256 price = (wavaxReserve * avaxPrice + usdcReserve * usdcPrice * 1e12) / uint256(joePair.totalSupply());
++        uint256 price = 2 * _sqrt(uint256(wavaxReserve) * usdcReserve) * _sqrt(avaxPrice * usdcPrice * 1e12) / uint256(joePair.totalSupply());
+ 
+         return 1e26 / price;
+     }
+     ...
+     function symbol(bytes calldata) public pure override returns (string memory) {
+         return "WAVAX-USDC JLP/USD";
+     }
++
++    // Babylonian square root (Uniswap V2 Math.sqrt), for the fair LP price 2*sqrt(k*pAVAX*pUSDC)/totalSupply
++    function _sqrt(uint256 y) internal pure returns (uint256 z) {
++        if (y > 3) {
++            z = y;
++            uint256 x = y / 2 + 1;
++            while (x < z) {
++                z = x;
++                x = (y / x + x) / 2;
++            }
++        } else if (y != 0) {
++            z = 1;
++        }
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack inflates the LP price with a corner swap: ~50.46M USDC goes
+into the pair, the USDC reserve balloons and the reserve *sum* per LP jumps to ~$30.58M. A swap
+moves the reserves along the curve `reserveWAVAX·reserveUSDC = k` and only the 0.3% fee grows `k`, so
+the fair price barely moves: in the test, a 50M USDC swap into the pool moves it from $11,207,918 to
+$11,221,581 per LP (+0.12%). At that price the attacker's 0.0453 LP is worth ~$508,685, and the
+market's `COLLATERIZATION_RATE` of 75% allows ~$381k of debt, not 998,000 NXUSD. `cook()` fails its
+solvency check with `Cauldron: user insolvent`, the whole flash-loan transaction reverts, the
+Cauldron lends nothing and the attacker keeps 0 USDC.
+
+**Provenance.** [Nereus's post-mortem](https://medium.com/nereus-protocol/post-mortem-flash-loan-exploit-in-single-nxusd-market-343fa32f0c6)
+blames a missed step in the JLP price calculation: the oracle priced the LP from the pool's live
+reserves and `totalSupply`, so one flash-loan-funded swap could move it. The response was
+operational: the exploited JLP market was liquidated and paused and the bad debt was covered from
+the treasury; no fixed oracle was published. The code fix here is ours. It removes that cause with
+the fair-LP valuation from item 1 of the Remediation above, and adds no state. A TWAP (item 2) would
+need new storage and a keeper to update it. The Chainlink AVAX and USDC feeds stay as they are,
+since a swap in this pool cannot move them. The fair price also corrects the size of the loss
+described earlier on this page: the 0.0453 LP the attacker posted was worth about $508k (Nereus put
+it at $508,000), not "~$0.5" or "a few hundred dollars". The attack worked because 998,000 NXUSD is
+far more than 75% of that.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/oracles/JLPWAVAXUSDCOracle.sol](patch/src/contracts/oracles/JLPWAVAXUSDCOracle.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.4, optimizer off) and
+etched over the live oracle at the fork block
+([patch/runtime/](patch/runtime/0xf955a6694c6f5629f5ecd514094b3bd450b59000.hex)).
+[test/NXUSD_patch.sol](test/NXUSD_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-09-NXUSD_exp --match-path test/NXUSD_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsCauldron` (control, original code) | PASS: attacker keeps 371,406.64 USDC; the Cauldron lends out 998,000 NXUSD (debt 1,002,990 NXUSD including the opening fee) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Cauldron: user insolvent`; attacker holds 0 USDC, no debt, the Cauldron's NXUSD balance is unchanged |
+| `test_patched_priceMatchesAndResistsSwap` (functionality) | PASS: on the untouched pool the patched and original oracles agree ($11,207,918 vs $11,207,919 per LP); a 50M USDC swap moves the patched price by 0.12% |
+| `test_patched_honestBorrowStillWorks` (functionality) | PASS: a user adds $200,112 of liquidity, posts the LP and borrows 100,056 NXUSD (50% LTV) through `cook()`; borrowing 2× the collateral value reverts with `Cauldron: user insolvent` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the new price line in
+`JLPWAVAXUSDCOracle`, where `updateExchangeRate()` now reads a price the corner swap could not move.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

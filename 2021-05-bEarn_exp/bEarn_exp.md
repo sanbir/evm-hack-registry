@@ -353,6 +353,75 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Convert the BUSD amount to ibBUSD shares before withdrawing from Alpaca.**
+`BvaultsStrategy.withdraw()` passed the BUSD amount `_wantAmt` straight to
+`FairLaunch.withdraw()` and Alpaca's `Vault.withdraw()`, and both of those take **ibBUSD
+shares**. The patch converts `_wantAmt` to shares at the Alpaca vault's own rate
+(`_wantAmt * totalSupply / totalToken`, rounded up so the vault still pays out at least
+`_wantAmt`) and redeems only that. Nothing else changes: same storage layout, same interface,
+and `BvaultsBank` is untouched.
+
+```diff
+         if (isAutoComp && !strategyStopped) {
+-            IFairLaunch(farmContractAddress).withdraw(address(this), pid, _wantAmt);
+-            IVault(vaultContractAddress).withdraw(_wantAmt);
++            uint256 _totalToken = IVault(vaultContractAddress).totalToken();
++            uint256 _ibAmt = _wantAmt.mul(IERC20(vaultContractAddress).totalSupply()).add(_totalToken.sub(1)).div(_totalToken); // want -> ibToken shares, rounded up
++            IFairLaunch(farmContractAddress).withdraw(address(this), pid, _ibAmt);
++            IVault(vaultContractAddress).withdraw(_ibAmt);
+         }
+```
+
+**Why it stops the exploit.** The "profitable Alpaca redeem" described above is this unit bug:
+redeeming `_wantAmt` ibBUSD shares returns about 2.7% more BUSD than `_wantAmt` (ibBUSD is worth
+more than 1 BUSD), the strategy pays the bank only `_wantAmt`, and the surplus sits idle until
+the next `deposit()`, whose `_farm()` adds the strategy's whole BUSD balance to
+`wantLockedTotal`. That is what made `wantLockedTotal` climb while `sharesTotal` stayed flat.
+With the conversion, each `emergencyWithdraw` redeems only the ibBUSD its payout is worth, no
+surplus is left behind, and the ratio the bank reads does not move between rounds. The same
+attack gets back what it deposited (less a wei of rounding per round), cannot pay Cream's
+2,341.27 BUSD fee, and the repayment reverts with `BEP20: transfer amount exceeds balance`.
+Funded with 10,000 BUSD of its own to cover the fee, the attacker ends with 7,658.73 BUSD: it
+loses exactly the fee and gains nothing.
+
+**Provenance.** bEarn's post-mortem
+([Medium](https://bearndao.medium.com/bvaults-busd-alpaca-strategy-exploit-post-mortem-and-bearn-s-compensation-plan-b0b38c3b5540),
+summarised by [rekt.news](https://rekt.news/bearn-rekt)) puts the cause in the strategy's
+`withdraw(address, uint256 wantAmount)`: the amount was treated as BUSD where Alpaca expects
+ibBUSD. This places the root cause in `BvaultsStrategy`, not in `BvaultsBank.emergencyWithdraw`
+as the sections above frame it; the bank's live `wantLockedTotal / sharesTotal` pricing is the
+standard pattern and only paid out the inflation the strategy created. bEarn's response was
+operational (pause, blacklist, and rescue of the stuck funds to a compensation contract, as the
+later `BvaultsBank` implementation in [sources/](sources/BvaultsBank_406cfa/BvaultsBank.sol)
+shows); no fixed strategy was published, so the code fix is ours.
+
+**Verified with Foundry.** The patched source
+([patch/src/BvaultsStrategy.sol](patch/src/BvaultsStrategy.sol)) is compiled with the on-chain
+contract's exact compiler settings and etched over the live strategy at the fork block
+([patch/runtime/](patch/runtime/0x21125d94cfe886e7179c8d2fe8c1ea8d57c73e0e.hex)).
+[test/bEarn_patch.sol](test/bEarn_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-05-bEarn_exp --match-path test/bEarn_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker ends with 123,089.10 BUSD |
+| `test_vulnerable_emergencyWithdrawLeavesSurplus` (control) | PASS: a 1,000 BUSD deposit + `emergencyWithdraw` leaves 27.13 BUSD of surplus idle in the strategy |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; attacker 0 BUSD; `wantLockedTotal`, `sharesTotal`, staked ibBUSD and Cream's BUSD unchanged |
+| `test_patched_fundedLoopGainsNothing` | PASS: with 10,000 BUSD to pay the fee the loop completes; attacker ends with 7,658.73 BUSD, `wantLockedTotal` moves by 10 wei |
+| `test_patched_emergencyWithdrawPaysDepositWithoutSurplus` (functionality) | PASS: 1,000 BUSD in, 999.999999999999999999 BUSD out, 0 BUSD left idle in the strategy |
+| `test_patched_depositThenWithdrawAll` (functionality) | PASS: 5,000 BUSD deposit, `withdrawAll` after the unstaking freeze returns 4,999.999999999999999999 BUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the share conversion in
+`BvaultsStrategy.withdraw()`, the first time `emergencyWithdraw` reaches it.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

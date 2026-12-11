@@ -1,0 +1,30 @@
+--- a/test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol
++++ b/test/66344-h-03-debttoken-total-supply-is-inflated-pashov-audit-group-n.sol
+@@ -46,14 +46,14 @@
+ 
+     address internal _lendingPool;
+     mapping(address => uint256) internal userIndex;
+-
++    uint256 internal _scaledPrincipalSupply; // FIX: scaled borrowed principal, tracked apart from minted interest
+     function setLendingPool(address pool) external {
+         require(_lendingPool == address(0), "pool set");
+         _lendingPool = pool;
+     }
+ 
+     function totalSupply() public view override(ERC20Scaled) returns (uint256) {
+-        return super.totalSupply().rayMul(ILendingPool(_lendingPool).getNormalizedDebt());
++        return _scaledPrincipalSupply.rayMul(ILendingPool(_lendingPool).getNormalizedDebt()); // FIX: only principal is scaled by the index
+     }
+ 
+     /// @notice `positionIndex` / `rawDebtBalance` names match the reported mint body.
+@@ -65,8 +65,8 @@
+         if (positionIndex != 0 && positionIndex < poolUsageIndex) {
+             scaledBalanceIncrease = rawDebtBalance.rayMul(poolUsageIndex) - rawDebtBalance.rayMul(positionIndex); // @> VULN: interest already expressed in index units is minted into the scaled supply
+         }
+-        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // @> VULN: totalSupply() rayMuls this sum again, compounding the interest
+-        // FIX: mint only `amountScaled`. Leave interest inside the usage index.
++        uint256 amountToMint = amountScaled + scaledBalanceIncrease; // unchanged: the balance still holds it, but totalSupply() no longer reads this sum
++        _scaledPrincipalSupply += amountScaled; // FIX: interest stays in the usage index, not in the supply
+         _mint(onBehalfOf, uint256(amountToMint.toUint128()));
+         userIndex[onBehalfOf] = poolUsageIndex;
+     }

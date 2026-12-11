@@ -97,6 +97,76 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require mint() to receive the FTM collateral that calcMint() asks for.** `mint()` now keeps
+the second return value of `calcMint()`, `_minFtmIn`, and checks it against `msg.value` next to
+the existing FSM check. Nothing else changes: `calcMint()`, the storage layout and the external
+interface are untouched.
+
+```diff
+     function mint(uint256 _fantasmIn, uint256 _minXftmOut) external payable nonReentrant {
+         require(!mintPaused, "Pool::mint: Minting is paused");
+         uint256 _ftmIn = msg.value;
+         address _minter = msg.sender;
+ 
+-        (uint256 _xftmOut, , uint256 _minFantasmIn, uint256 _ftmFee) = calcMint(_ftmIn, _fantasmIn);
++        (uint256 _xftmOut, uint256 _minFtmIn, uint256 _minFantasmIn, uint256 _ftmFee) = calcMint(_ftmIn, _fantasmIn);
+         require(_minXftmOut <= _xftmOut, "Pool::mint: slippage");
++        require(_minFtmIn <= _ftmIn, "Pool::mint: Not enough FTM input");
+         require(_minFantasmIn <= _fantasmIn, "Pool::mint: Not enough Fantasm input");
+         require(maxXftmSupply >= xftm.totalSupply() + _xftmOut, "Pool::mint: > Xftm supply limit");
+```
+
+**Why it stops the exploit.** With `msg.value == 0`, `calcMint(0, 100 FSM)` takes its FSM-only
+branch: it prices the whole mint from the FSM side, `xFTM = FSM value / (1 - CR)`, and returns
+the FTM that must back the rest, `_minFtmIn = FSM value * CR / (1 - CR)`. At the fork block the
+collateral ratio is 98.1%, so 100 FSM were quoted 27,808.38 xFTM against 27,362.11 FTM of
+required collateral. The original `mint()` dropped `_minFtmIn`, credited the 27,808.38 xFTM for
+the 100 FSM alone (and even paid the 0.3% minting fee, about 82 FTM, out of the reserve), and
+`collect()` minted it a block later. With the check the same `pool.mint(100e18, 1)` reverts with
+`Pool::mint: Not enough FTM input`: nothing is credited, `collect()` mints nothing, the 100 FSM
+are not burned and the reserve is unchanged.
+
+**Provenance.** [CertiK's incident analysis](https://www.certik.com/blog/fantasm-finance) gives
+the cause: the minimum FTM input was never checked when minting xFTM. The deployed Pool's source,
+in Fantasm's own repository
+([`contracts/Pool.sol` at 38d243b](https://github.com/FantasmFinance/fantasm-contracts/blob/38d243b575fbd0b55513cf0d7c1b848c7bf044f5/contracts/Pool.sol#L256-L284)),
+shows exactly that: `mint()` discards `_minFtmIn`. Fantasm did not patch this function; it
+redeployed a redesigned Pool whose `mint()` takes only ETH and buys the FSM share itself
+([commit 655a5a9](https://github.com/FantasmFinance/fantasm-contracts/commit/655a5a974ce0ab707803dcc352031fe5d1b748d1),
+10 March 2022). The one-line check above is ours: the minimal change that enforces the missing
+condition in the deployed code. Note that the arithmetic in `calcMint()` is not the bug: the
+"decimal mismatch" described in Root cause and Remediation item 1 above does not appear in the
+source. The quoted 27,808 xFTM is the correct amount for a mint that also pays the 27,362 FTM; it
+becomes over-issuance only because that FTM was never collected.
+
+**Verified with Foundry.** The Pool has no verified source in this page's bundle (Fantom is not
+served by the explorer API the Playground uses), so the patch is built from the repository source.
+[patch/build-runtime.sh](patch/build-runtime.sh) compiles the original `Pool.sol` with the
+repository's settings (solc 0.8.4, optimizer 200 runs, `@openzeppelin/contracts` 4.5.0), checks
+that it reproduces the deployed runtime byte for byte apart from the metadata hash, then compiles
+[patch/src/contracts/Pool.sol](patch/src/contracts/Pool.sol) into
+[patch/runtime/0x880672ab1d46d987e5d663fc7476cd8df3c9f937.hex](patch/runtime/0x880672ab1d46d987e5d663fc7476cd8df3c9f937.hex),
+which [test/Fantasm_patch.sol](test/Fantasm_patch.sol) etches over the Pool before running the
+same calls as the PoC:
+
+```bash
+bash patch/build-runtime.sh
+_shared/run_poc.sh 2022-03-Fantasm_exp --match-path test/Fantasm_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_fsmOnlyMintIssuesUnbackedXftm` (control, original code) | PASS: 100 FSM and 0 FTM mint 27,808.38 xFTM; 27,362.11 FTM of collateral was owed |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `mint` reverts with `Pool::mint: Not enough FTM input`; attacker 0 xFTM, xFTM and FSM supply and the reserve unchanged |
+| `test_patched_mintWithFtmAndFsmStillWorks` (functionality) | PASS: 1,000 FTM plus 3.65 FSM mint the quoted 1,016.31 xFTM; the FTM (less the fee) lands in the reserve and the FSM is burned |
+
+The EVM Playground above has no **Patched** mode for this hack: it needs the Pool's verified
+source to show and recompile, and the bundle has none.
+
+---
+
 ## How to reproduce
 
 ```bash

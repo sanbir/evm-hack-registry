@@ -1,0 +1,13 @@
+--- a/test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol
++++ b/test/57822-h-01-faulty-deposit-for-check-pashov-audit-group-none-hypers.sol
+@@ -67,8 +67,8 @@
+ 
+     function deposit_for(uint256 tokenId, uint256 value) external {
+         LockedBalance memory _locked = locked[tokenId];
+-        // @> VULN: perpetual locks keep end at 0, so this require rejects the reward deposit.
+-        require(_locked.end > block.timestamp || (allowPerpetual && _locked.perpetuallyLocked), "Cannot add to expired lock. Withdraw");
++        // FIX: a perpetual lock (end = 0) is live, so it accepts deposits like an unexpired lock.
++        require(_locked.end > block.timestamp || _locked.perpetuallyLocked, "Cannot add to expired lock. Withdraw");
+         if (_locked.perpetuallyLocked) perpetuallyLockedBalance += value;
+         locked[tokenId].amount = _locked.amount + value;
+         require(token.transferFrom(msg.sender, address(this), value), "pull");

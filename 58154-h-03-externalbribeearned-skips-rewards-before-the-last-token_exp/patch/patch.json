@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Run the earned() reward loop through the last checkpoint",
+  "summary": "The loop in `ExternalBribe.earned` now runs `i <= _endIndex` instead of `i <= _endIndex - 1`. Each epoch's reward is added one iteration late, so the extra iteration adds the reward of checkpoint `_endIndex - 1` that the old bound dropped: the voter's `earned()` is 200e18, not 100e18.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-05-07.md",
+    "note": "Pashov Audit Group's H-03 recommendation: change the loop bound to include `_endIndex`. The report lists a fixes-review commit (Kittenswap/contracts bb528db) but that repository is private, and the deployed HyperEVM voting contracts are unverified, so the shipped code could not be checked. The patch is the recommended one-line bound change; it is the same loop as the PoC's own `earnedFixed` reference. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58154-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol",
+      "patched": "patch/src/test/58154-h-03-externalbribeearned-skips-rewards-before-the-last-token.sol"
+    }
+  ],
+  "test": "test/58154-h-03-externalbribeearned-skips-rewards-before-the-last-token_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no shortfall in earned()",
+    "label": "Reverts with no shortfall in earned(): earned() reports the full 200e18, so no skipped epoch is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 192,
+    "occurrence": 16,
+    "title": "Fix: the loop runs through _endIndex",
+    "text": "earned() is called for tokenId 1, which has 3 checkpoints (_endIndex = 2). The bound is now i <= _endIndex, so the loop runs 3 times instead of 2. A reward is added one iteration after it is computed, so the extra iteration is the one that adds checkpoint 1's epoch (100e18), the epoch the old bound skipped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 368,
+      "title": "Same run: three epochs bribed with 100e18 each",
+      "text": "run() starts as before: the bribe is funded with 100e18 of KITTEN for each of three consecutive epochs, 300e18 in total. Next, tokenId 1 gets a 1e18 balance checkpoint in each epoch, with total supply 1e18, so each epoch is worth the full 100e18 to it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 192,
+      "occurrence": 16,
+      "title": "Fix: the loop runs through _endIndex",
+      "text": "The run reads earned() for tokenId 1. With _endIndex = 2 the loop now covers checkpoints 0, 1 and 2; the vulnerable bound stopped after checkpoint 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 192,
+      "occurrence": 37,
+      "title": "Third pass: checkpoint 1's epoch is added",
+      "text": "In the third iteration the epoch moves forward again, so reward += prevRewards.balance adds the 100e18 computed for checkpoint 1. The vulnerable loop exited before this pass, which is how one epoch was lost."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 231,
+      "title": "earned() returns 200e18",
+      "text": "Epochs 1 and 2 are both counted: 200e18, the same as the reference earnedFixed(). Epoch 3 has not ended yet, so neither function pays it. The run then requires earned() to fall short of the correct value; it does not, so require reverts with no shortfall in earned() and the whole run is rolled back with nothing marked as lost at the sink."
+    }
+  ]
+}

@@ -351,6 +351,65 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make doBuyback() private, as its own comment says.** One keyword changes: `doBuyback()` goes
+from `public` to `private`, the visibility its `//set to private` comment asks for. Nothing else
+changes: same storage layout, same constructor, every other function untouched. The contract's
+own scheduler still calls it (`doWork()` task 3), so the buyback keeps working; it just cannot be
+fired by an outside caller any more.
+
+```diff
+ //throws an exception when the receiving address is the contract of the native token.
+-function doBuyback() public returns (bool) //set to private
++function doBuyback() private returns (bool) //set to private
+ {
+    if((_isLaunched == true)&&(N_holders >= NextBuybackMemberCount)) 
+    {
+```
+
+**Why it stops the exploit.** The attack only pays if the attacker decides *when* the
+protocol-funded buy happens: right after its own pre-positioning buy and right before its sell.
+With `doBuyback()` private there is no external function behind that selector, and the contract
+has no `fallback` (only `receive()`), so the attacker's `doBuyback()` call inside the flash-loan
+callback reverts with empty data. The revert unwinds the pre-positioning swaps and the flash loan:
+the attacker gains 0 BNB (2.1327 BNB on the original code), `BuybackPotBNB` keeps all
+6.5787 BNB, and `NextBuybackMemberCount` stays at 8,616. The 395 dust transfers still inflate
+`N_holders`, but that alone moves no funds.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of `EthernalFinanceII` was found;
+the DeFiHackLabs entry has no post-mortem link. The patch is remediation item 1 above and follows
+the developer's own intent: the source marks `doBuyback()` `//set to private`, and its neighbour
+`AirdropPayout()`, marked `////set to private` the same way, really is `private`. Two limits
+remain that this patch does not address (remediation items 2–4): `N_holders` is still a sybil-able
+counter, and the scheduler can still reach `doBuyback()` from the public `CheckforWork` functions
+(`ClaimMyRewards`, `setMyAutoPayout`, …) whenever `_AutoCalcRewards` is on. At the fork block
+`_AutoCalcRewards` is `false` (an admin switch), so in this state only the admin's `WorkHelper`
+runs the buyback.
+
+**Verified with Foundry.** The patched source
+([patch/src/EthernalFinanceII.sol](patch/src/EthernalFinanceII.sol)) is compiled with the
+on-chain contract's exact compiler settings (solc 0.8.6, optimizer 30 runs) and etched over the
+live token at the fork block
+([patch/runtime/](patch/runtime/0x17bd2e09fa4585c15749f40bb32a6e3db58522ba.hex)).
+[test/ETHFIN_patch.sol](test/ETHFIN_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-ETHFIN_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_buybackPotDrained` (control, original code) | PASS: attacker gains 2.132705597170077488 BNB; `BuybackPotBNB` 6.5787 → 3.9472 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; attacker gains 0; `BuybackPotBNB` stays 6.578705288172237949 BNB; a direct `doBuyback()` call also reverts |
+| `test_patched_schedulerStillRunsBuyback` (buyback still works) | PASS: after holder growth past 8,616, the admin's `WorkHelper(8)` runs the private `doBuyback()`: 2.6315 BNB buys ETHFIN, which is burned; pot 6.5787 → 3.9472 BNB, threshold 8,616 → 9,614; an outsider's direct call reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the attacker's `doBuyback()` call,
+which now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

@@ -1,0 +1,23 @@
+--- a/test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol
++++ b/test/31527-c-02-attackers-can-steal-unclaimed-rewards-from-glpstrategy.sol
+@@ -66,7 +66,7 @@
+     }
+ 
+     function pendingRewards() public view returns (uint256) {
+-        return harvestedUnswapped;
++        return harvestedUnswapped + gmx.claimable(address(this)); // FIX: add rewards still claimable on GMX
+     }
+ 
+     function currentBalance() external view returns (uint256) {
+@@ -74,9 +74,9 @@
+     }
+ 
+     /// Audited body. `pendingRewards` is WETH already harvested and not yet swapped.
+-    /// Rewards still claimable on GMX are not here.
++    /// pendingRewards now also counts rewards still claimable on GMX.
+     function _currentBalance() internal view virtual returns (uint256 amount) {
+-        // @> VULN: sGLP on hand is the whole share price. GMX claimable is not added.
++        // sGLP on hand plus pendingRewards, which now includes GMX claimable.
+         amount = sglp.balanceOf(address(this));
+         amount += pendingRewards();
+     }

@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price RWA vault shares with a virtual share and reject zero-share deposits",
+  "summary": "`_deposit` and `withdraw` now use `supply + 1` and `assets + 1`, so a donation is shared with a share nobody can redeem, and `_deposit` reverts with `ZeroShares` when a deposit would mint nothing. The victim's 10000 crvUSD deposit, which rounds to 0 shares, now reverts instead of being kept.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.md",
+    "note": "Pashov's H-18 recommendation (take minDy as an input in the liquidation swap) addresses the liquidation consequence, not the vault share math this PoC models. Regnum Aurum's code is private and no fix commit for the vault is public; the 2025-05-06 report is no longer in pashov/audits, and the later Regnum reviews only show a minSharesOut parameter added to liquidateBorrower. The patch applies the standard inflation-attack defence: OpenZeppelin ERC4626's virtual share and asset (decimals offset 0) in both conversions, plus the zero-share revert the PoC's own control uses. Storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol",
+      "patched": "patch/src/test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol"
+    }
+  ],
+  "test": "test/66180-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ZeroShares()",
+    "label": "Reverts with ZeroShares: the victim keeps its 10000 crvUSD and the attacker ends with only its own 1000000 crvUSD + 1 wei"
+  },
+  "fix": {
+    "contract": "0x7ca5bbf3fca6197ca49a1a2ec941759a218c55d4",
+    "line": 124,
+    "occurrence": 2,
+    "title": "Fix: a deposit that mints no shares reverts",
+    "text": "The victim's deposit computes 10000 crvUSD times (supply 1 + 1) divided by (1000000 crvUSD + 1 wei + 1), which is still 0. The patched _deposit checks the result and reverts with ZeroShares instead of minting 0 shares and keeping the tokens. The revert unwinds the token pull, the victim's deposit and the attacker's whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same attack: the attacker deposits 1 wei for 1 share",
+      "text": "run() starts as before. Supply is 0, so the first branch mints 1 share for 1 wei. The new zero-share check passes."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "1000000 crvUSD is donated into the adapter",
+      "text": "The transfer still raises totalAssets to 1000000 crvUSD plus 1 wei with supply 1. The donation itself cannot be stopped; what changes is how deposits are priced against it."
+    },
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "The victim deposits 10000 crvUSD",
+      "text": "The victim approves the adapter and calls deposit, as in the vulnerable run. The adapter pulls the 10000 crvUSD before the shares are computed."
+    },
+    {
+      "contract": "0x7ca5bbf3fca6197ca49a1a2ec941759a218c55d4",
+      "line": 122,
+      "title": "Shares are priced with the virtual share",
+      "text": "sharesMinted = 10000 crvUSD times (1 + 1) divided by (1000000 crvUSD + 1 wei + 1). The virtual share doubles the result, but it is still 0."
+    },
+    {
+      "contract": "0x7ca5bbf3fca6197ca49a1a2ec941759a218c55d4",
+      "line": 124,
+      "occurrence": 2,
+      "title": "Fix: the zero-share deposit reverts",
+      "text": "sharesMinted is 0, so _deposit reverts with ZeroShares. The token pull is undone, the victim keeps 10000 crvUSD, and the attacker never reaches withdraw."
+    }
+  ]
+}

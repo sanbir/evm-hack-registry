@@ -1,0 +1,38 @@
+--- a/src/swap/wrappedTokenSwapper/swapWrappedImpl.sol
++++ b/src/swap/wrappedTokenSwapper/swapWrappedImpl.sol
+@@ -43,7 +43,7 @@
+         // Swap Native to Wrapped Token
+         if (fromToken == NATIVE_TOKEN_ADDRESS) {
+             _initialBalanceTokenOut = ERC20(toToken).balanceOf(socketGateway);
+-            (bool success, ) = toToken.call{value: amount}(swapExtraData);
++            (bool success, ) = toToken.call{value: amount}(abi.encodeWithSelector(WrappedToken.deposit.selector));
+ 
+             if (!success) {
+                 revert SwapFailed();
+@@ -68,7 +68,7 @@
+                 amount
+             );
+ 
+-            (bool success, ) = fromToken.call(swapExtraData);
++            (bool success, ) = fromToken.call(abi.encodeWithSelector(WrappedToken.withdraw.selector, amount));
+ 
+             if (!success) {
+                 revert SwapFailed();
+@@ -119,7 +119,7 @@
+         // Swap Native to Wrapped Token
+         if (fromToken == NATIVE_TOKEN_ADDRESS) {
+             _initialBalanceTokenOut = ERC20(toToken).balanceOf(socketGateway);
+-            (bool success, ) = toToken.call{value: amount}(swapExtraData);
++            (bool success, ) = toToken.call{value: amount}(abi.encodeWithSelector(WrappedToken.deposit.selector));
+ 
+             if (!success) {
+                 revert SwapFailed();
+@@ -141,7 +141,7 @@
+                 amount
+             );
+ 
+-            (bool success, ) = fromToken.call(swapExtraData);
++            (bool success, ) = fromToken.call(abi.encodeWithSelector(WrappedToken.withdraw.selector, amount));
+ 
+             if (!success) {
+                 revert SwapFailed();

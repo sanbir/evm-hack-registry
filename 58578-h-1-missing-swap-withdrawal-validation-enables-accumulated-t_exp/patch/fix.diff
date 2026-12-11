@@ -1,0 +1,16 @@
+--- a/test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol
++++ b/test/58578-h-1-missing-swap-withdrawal-validation-enables-accumulated-t.sol
+@@ -82,11 +82,11 @@
+         // Pull input (already credited to gateway in the real flow; attacker
+         // pre-transfers or we pull from msg.sender for the synthetic).
+         require(MockERC20(fromZRC20).transferFrom(msg.sender, address(this), amount), "in");
+-
++        require(toToken == targetZRC20, "INVALID_TOKEN_ADDRESS: TOKEN_NOT_MATCH"); // FIX: swap output must be the withdrawal token
+         // Swap occurs with params.toToken as output
+         uint256 outputAmount = _doMixSwap(fromZRC20, toToken, amount);
+ 
+-        // FIX: require(toToken == targetZRC20, "swap/target mismatch");
++        // targetZRC20 == toToken (checked above), so the withdrawal pays out the swap output
+         // _handleBitcoinWithdraw / _handleEvmOrSolanaWithdraw:
+         _withdraw(targetZRC20, receiver, outputAmount - GAS_FEE); // @> VULN: withdraws targetZRC20 using swap outputAmount with no check that targetZRC20 == toToken — drains accumulated high-value balances
+     }

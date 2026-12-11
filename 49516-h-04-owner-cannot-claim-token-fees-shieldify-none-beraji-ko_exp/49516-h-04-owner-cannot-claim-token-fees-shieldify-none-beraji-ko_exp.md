@@ -65,6 +65,57 @@ flowchart TD
 
 The owner cannot collect the 1000 staking fee. The tokens remain in the contract with no remaining balance to claim. The control pays the owner 1000.
 
+## Fix
+
+**Cache the token fee before clearing it and transfer the cached amount.** `claimTokenFee`
+copies `lock.tokenFeeBalance` into a local `fee` before the slot is set to 0, and
+`safeTransfer` sends `fee`. The slot is still cleared, so a fee cannot be paid twice. Storage
+layout, interface and the owner check are unchanged.
+
+```diff
+             if (lock.tokenFeeBalance != 0) {
+                 lock.tokenFeeClaimed += lock.tokenFeeBalance;
+-                // @> VULN: the fee is cleared before it is used as the transfer amount
++                uint256 fee = lock.tokenFeeBalance; // FIX: cache the fee before it is cleared
+                 lock.tokenFeeBalance = 0;
+-                pool.stakingToken.safeTransfer(msg.sender, lock.tokenFeeBalance);
++                pool.stakingToken.safeTransfer(msg.sender, fee); // FIX: transfer the cached fee
+             }
+```
+
+**Why it stops the exploit.** The harm is the zero payout: the transfer read the slot the line
+before had just cleared. With the fix the transfer sends the cached 1000, so the owner is paid
+1000 and StakingKo keeps nothing. The run's own check that the owner was paid 0
+(`require(paidVuln == 0)`) then reverts with `owner was paid`, and the whole run is rolled back.
+Replaying the same steps as the owner on the patched contract pays 1000, leaves 0 in StakingKo
+and books 1000 in `tokenFeeClaimed`.
+
+**Provenance.** Shieldify's recommendation for H-04: cache `tokenFeeBalance` and transfer the
+cached value. The team answered "Fixed", but the report lists no fixes-review commit and the
+`Beraji-Labs/staking-ko` repository is no longer public, so the shipped change could not be
+checked. The patch implements the recommendation in place; it is the same change as the PoC's
+`StakingKoFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol](patch/src/test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko.sol);
+[test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko_patch.sol](test/49516-h-04-owner-cannot-claim-token-fees-shieldify-none-beraji-ko_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_ownerIsPaidZeroAndFeeStays` (control, original code) | PASS: owner paid 0, 1000 stuck in StakingKo, fee balance 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `owner was paid`; replaying the steps pays the owner 1000, StakingKo holds 0, `tokenFeeClaimed` is 1000 |
+| `test_patched_claimPaysEachFeeOnce` (functionality) | PASS: non-owner reverts, first claim pays 1000, a second claim pays nothing more, a later 500 accrual is paid, `tokenFeeClaimed` equals the 1500 paid |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the token transfer, which now
+sends the cached 1000 (the via-IR build attributes the patched lines to the transfer inside
+`safeTransfer`).
+
 ## How to reproduce
 
 ```bash

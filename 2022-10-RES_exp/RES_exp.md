@@ -352,6 +352,71 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning RES out of the PancakeSwap pair after the tax sell.** `_thisAToB()` still sells
+the contract's accumulated tax RES through the router (RES → USDT → ALL), but the
+`_burn(_swapV2Pair, burnNumber)` and `IPancakePair(_swapV2Pair).sync()` that followed are removed
+(replaced by a comment, so no other line moves). Nothing else changes: no storage layout change,
+no constructor change, the public `thisAToB()` and every other function keep their interface.
+
+```diff
+                 _pathAToB,
+                 address(this),
+                 block.timestamp);
+-            _burn(_swapV2Pair, burnNumber);
+-            IPancakePair(_swapV2Pair).sync();
++            // Fix: no _burn(_swapV2Pair, ...) here. The RES just sold stays in the pair, which paid USDT for it;
++            // burning it out of the pair and sync()ing would cut the RES reserve with no USDT leaving (x*y=k broken).
+         }
+     }
+```
+
+**Why it stops the exploit.** The profit came from the burn: right after the sweep's sell, it
+deleted the same 118,713.30 RES from the pair and `sync()`ed, cutting the RES reserve with no USDT
+leaving, so the attacker's RES bought before the burn could be dumped for 1,905,851.85 USDT. With
+the fix the pair keeps the RES it paid for. The attacker's dump still asks for 1,905,851.85 USDT,
+which would now break `x·y = k`, so the pair reverts with `Pancake: K` and the whole flash-loan
+transaction unwinds: the RES/USDT pool keeps its 260,015.85 USDT and the ALL/USDT pool its
+41,761.13 USDT. Asking for the most USDT the intact pair will pay does not help either: the
+attacker ends 64,161.88 USDT short of the 10,039,256.33 USDT flash-loan repayment.
+
+**Provenance.** BlockSec called it a price-manipulation attack whose root cause is the externally
+controllable `thisAtoB()` ([BlockSec](https://twitter.com/BlockSecTeam/status/1578041521273962496));
+QuillAudits notes that the burn inside it moved the pair's reserve ratio
+([QuillAudits](https://quillaudits.medium.com/res-token-290k-flash-loan-exploit-quillaudits-9300657fff7b)).
+No fix commit or fixed redeploy of RES was found, so the code change is ours. It removes the step
+that does the damage (remediation items 1 and 2 above) rather than only gating `thisAToB()`
+(item 3): `_thisAToB()` also runs on every plain RES transfer, so an access check on the external
+function alone would leave the same burn reachable.
+
+**Verified with Foundry.** The patched source ([patch/src/BEP20TokenA.sol](patch/src/BEP20TokenA.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.5.16, optimizer off) and
+etched over the live RES token at the fork block
+([patch/runtime/](patch/runtime/0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21.hex)).
+[test/RES_patch.sol](test/RES_patch.sol) runs the same attack against both versions. Its `setUp()`
+gives four EOAs empty code: `anvil_state.json` stores them with code `0x00`, which makes RES's
+`isContract` check reject transfers to them, so the original `testExploit` currently fails offline
+with `Pancake: TRANSFER_FAILED` before reaching the bug.
+
+```bash
+_shared/run_poc.sh 2022-10-RES_exp --match-path test/RES_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker nets 180,757.72 USDT; RES/USDT pool USDT 260,015.85 → 69,131.78, ALL/USDT pool 41,761.13 → 26,752.03 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pancake: K`; attacker 0 USDT, both pools keep their USDT |
+| `test_patched_bestCaseDumpCannotRepayLoan` (dump for the most the pair pays) | PASS: 9,975,094.45 USDT on hand vs 10,039,256.33 owed, 64,161.88 short |
+| `test_patched_sweepConvertsTaxWithoutShrinkingPool` (sweep still works) | PASS: after an honest 10,000 USDT buy, `thisAToB()` sells all 4,633.22 tax RES for ALL; the pair's RES reserve grows by exactly that amount and `x·y` does not shrink |
+| `test_patched_plainTransferStillWorks` (transfers) | PASS: a plain transfer, which also calls `_thisAToB()`, moves the exact amount |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the router sell that is now the
+whole of `_thisAToB()`; the walkthrough follows the attack to the `Pancake: K` revert.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

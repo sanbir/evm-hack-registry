@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the token's owner poke its votes",
+  "summary": "`poke(id)` now starts with `require(owner[id] == msg.sender)`. A caller who does not own the token ID can no longer re-cast its votes, so the attacker's `poke(1)` reverts and the vote state of token 1 stays clean.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/EYWA/DAO/README.md#3-protocol-dos-via-escrowvotemanagerv1poke",
+    "note": "MixBytes recommended restricting EscrowVoteManagerV1.poke() to the owner of the tokenId. The report marks the finding 'Fixed in' commit 39fba4b of EYWA's GitLab repository (gitlab.ubertech.dev), which is not publicly readable, so the shipped diff could not be checked; the patch implements the recommendation in the reduced model. The real contract's fix would check ownership (or approval) through EscrowManager; the reduced model keeps ownership in its own owner mapping, so the check reads that."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44337-eywa-poke-dos.sol",
+      "patched": "patch/src/test/44337-eywa-poke-dos.sol"
+    }
+  ],
+  "test": "test/44337-eywa-poke-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "poke: caller is not the token owner",
+    "label": "Reverts with \"poke: caller is not the token owner\": token 1's vote state is never poisoned"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "title": "Fix: poke() rejects a caller who does not own the token",
+    "text": "The exploit calls `bug.poke(1)`, but token 1 belongs to `address(1)`. The patched `poke` first checks `owner[id] == msg.sender`, so the call reverts with \"poke: caller is not the token owner\" before any vote state is touched, and `blocked` stays false."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack: poke a token the attacker does not own",
+      "text": "`attack()` starts as before. Token 1 was minted to `address(1)`; the exploit contract owns no token at all."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Fix: the foreign poke reverts",
+      "text": "`bug.poke(1)` now hits the ownership check. The exploit is not the owner of token 1, so `poke` reverts with \"poke: caller is not the token owner\". The whole `attack()` call is rolled back: `blocked` stays false, so no voting lock is left on a token that is not the caller's."
+    }
+  ]
+}

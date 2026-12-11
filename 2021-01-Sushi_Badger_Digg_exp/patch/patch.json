@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Revert when a token has no bridge instead of defaulting to WETH",
+  "summary": "`bridgeFor()` now reverts with `SushiMaker: No bridge set` when `_bridges[token]` is empty, instead of silently returning WETH. A token is only ever swapped through a bridge the owner chose with `setBridge()`, so an attacker can no longer make the SushiMaker trade its fee tokens on a `getPair(token, WETH)` pool they just created.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/badgers-digg-sushi/",
+    "note": "The post-mortems (rekt.news, cmichel.io, SlowMist) name the cause: no bridge was set for DIGG, so bridgeFor() fell back to WETH and _swap() traded on the attacker-created DIGG/WETH pair. SushiSwap's response was operational: the owner set a bridge for DIGG through the maker (rekt.news), and the SushiMaker.sol history in sushiswap/sushiswap shows no code change for this. The code fix is ours: an unset bridge becomes an error, so every token must be configured the way Sushi configured DIGG by hand. One line changes; no storage, constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+      "chainId": 1,
+      "contractName": "SushiMaker",
+      "files": [
+        "contracts/SushiMaker.sol"
+      ]
+    }
+  ],
+  "test": "test/Sushi_Badger_Digg_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SushiMaker: No bridge set",
+    "label": "convert() reverts with SushiMaker: No bridge set: the fee LP stays with the SushiMaker, nothing is sold into the attacker's pool, and the attacker ends with 0.000994 WETH, its own 0.001 ETH seed minus swap fees"
+  },
+  "fix": {
+    "contract": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+    "file": "contracts/SushiMaker.sol",
+    "line": 55,
+    "occurrence": 1,
+    "title": "Fix: a token without a bridge is an error, not WETH",
+    "text": "bridgeFor() finds no entry in _bridges for the token and now reverts with \"SushiMaker: No bridge set\" instead of returning WETH. In this fork state neither WBTC nor DIGG has a bridge, so the first lookup (WBTC) already reverts. The revert undoes the whole convert(): the LP burn, and the DIGG swap into the attacker's pool never happens. With a bridge for WBTC set by the owner, the same check stops the call at DIGG."
+  },
+  "story": [
+    {
+      "contract": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+      "file": "contracts/SushiMaker.sol",
+      "line": 85,
+      "title": "Same attack: convert(WBTC, DIGG) from the attacker EOA",
+      "text": "The attacker has created its own DIGG/WETH pair and seeded it with 0.0005 WETH and a little DIGG, exactly as in the vulnerable run. It calls convert(WBTC, DIGG) as an EOA; the onlyEOA check passes as before."
+    },
+    {
+      "contract": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+      "file": "contracts/SushiMaker.sol",
+      "line": 109,
+      "title": "The fee LP is sent to the pair",
+      "text": "_convert() sends the SushiMaker's whole WBTC/DIGG LP balance (528,628,937 LP) to the pair and burns it for WBTC and DIGG. This part is unchanged; the revert below undoes it."
+    },
+    {
+      "contract": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+      "file": "contracts/SushiMaker.sol",
+      "line": 146,
+      "title": "_convertStep() asks for the bridges",
+      "text": "Neither WBTC nor DIGG is SUSHI or WETH, so _convertStep() looks up bridge0 = bridgeFor(WBTC) and then bridge1 = bridgeFor(DIGG). In the vulnerable run both returned WETH, and DIGG was swapped on the attacker's pool."
+    },
+    {
+      "contract": "0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50",
+      "file": "contracts/SushiMaker.sol",
+      "line": 55,
+      "title": "Fix: no bridge, no swap",
+      "text": "_bridges[WBTC] is empty, so bridgeFor() reverts with \"SushiMaker: No bridge set\". convert() reverts as a whole: the LP stays with the SushiMaker and no DIGG reaches the attacker's DIGG/WETH pool, so there is nothing to pull out with removeLiquidity."
+    }
+  ]
+}

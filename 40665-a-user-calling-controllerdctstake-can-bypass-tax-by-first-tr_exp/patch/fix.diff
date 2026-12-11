@@ -1,0 +1,25 @@
+--- a/test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol
++++ b/test/40665-a-user-calling-controllerdctstake-can-bypass-tax-by-first-tr.sol
+@@ -76,14 +76,14 @@
+             dct.transferFrom(msg.sender, address(this), amount_);
+         }
+ 
+-        // @> VULN Controller.sol#L430: tax is computed from the CALLER-SUPPLIED
+-        //    amount_, not from the controller's actual DCT balance. A caller
+-        //    who pre-funds the controller directly and passes amount_ = 0
+-        //    pays ZERO tax while _stake() below still locks the full
+-        //    pre-funded balance.
+-        //    FIX: compute taxA from the controller's actual balance change
+-        //    (or require amount_ == the balance delta caused by this call).
+-        uint256 taxA = _getPercentA(amount_, DCT_TAX_PERCENT);
++        // FIX (Goat's shipped fix): tax the controller's whole DCT balance,
++        //    the same balance _stake() below locks, instead of the
++        //    caller-supplied amount_. DCT sent to the controller directly
++        //    before the call is now taxed like DCT pulled in by transferFrom,
++        //    so dctStake(0, ...) on a pre-funded balance still burns 1%.
++        //    (Goat: `uint taxA = LPercentage.getPercentA(_thisDctBalance(),
++        //    _dctTaxPercent);`)
++        uint256 taxA = _getPercentA(dct.balanceOf(address(this)), DCT_TAX_PERCENT); // FIX: tax the staked balance
+         if (taxA > 0) {
+             dct.transfer(DEAD, taxA);
+         }

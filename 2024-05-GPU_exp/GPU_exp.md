@@ -324,6 +324,59 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Read the recipient's balance after the sender's debit is written.** In the inherited base
+`ERC20._transfer`, the read of `_balances[recipient]` moves below the debit write, so the credit
+starts from the live balance. This is remediation item 1 above, applied with a reorder of three
+lines: no storage layout change, no interface change, and GPU's tax override is untouched.
+
+```diff
+         uint256 senderAmount = _balances[sender];
+-        uint256 recipientAmount = _balances[recipient];
+         require(senderAmount >= amount, "ERC20: transfer amount exceeds balance");
+         _balances[sender] = senderAmount.sub(amount);
++        uint256 recipientAmount = _balances[recipient]; // read after the debit: self-transfer safe
+         _balances[recipient] = recipientAmount.add(amount);
+         emit Transfer(sender, recipient, amount);
+```
+
+**Why it stops the exploit.** The attack relies on `transfer(self, ~balance)` adding `amount` to
+the attacker's balance, because the credit was computed from a copy of the slot taken before the
+debit. With the fix, on a self-transfer the credit reads the already-debited slot, so
+`balance - amount + amount` leaves the balance unchanged. The 87 hops keep the attacker at the
+~12,240 GPU it bought, the dump of `type(uint112).max` GPU fails the balance check, and the router
+reverts with `TransferHelper: TRANSFER_FROM_FAILED`. The flash swap unwinds and the GPU/BUSD pool
+keeps its 32,666.06 BUSD.
+
+**Provenance.** PeckShield's alert (linked below) and the DeFiHackLabs entry ("GPU - self
+transfer") name the cause. No fix commit or patched redeploy of GPU was found, so the code fix is
+ours. It removes the stale cached balance in the base `_transfer`, the root cause, instead of only
+adding a `sender != recipient` check to the `transfer()` path (remediation item 2), which would
+leave the base function unsafe for any other caller.
+
+**Verified with Foundry.** The patched source ([patch/src/GPU.sol](patch/src/GPU.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `GPU`
+token at the fork block ([patch/runtime/](patch/runtime/0xf51cbf9f8e089ca48e454eb79731037a405972ce.hex)).
+[test/GPU_patch.sol](test/GPU_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-GPU_exp --match-path test/GPU_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_selfTransferDrainsPool` (control, original code) | PASS: pool BUSD 32,666.06 → 0.0000002; attacker profit 32,598.08 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: TRANSFER_FROM_FAILED`; pool keeps 32,666.06 BUSD and its GPU, attacker gets 0 BUSD, GPU total supply unchanged |
+| `test_patched_selfTransferKeepsBalance` (self-transfer) | PASS: 888.258 GPU before and after 5 full-balance self-transfers |
+| `test_patched_transferAndSellStillWork` (token still works) | PASS: a transfer debits the sender and credits the recipient exactly; the recipient sells half for 475.57 BUSD |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_transfer`. "Go to the fix" stops on the first self-transfer, where
+the recipient's balance is now read after the debit.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

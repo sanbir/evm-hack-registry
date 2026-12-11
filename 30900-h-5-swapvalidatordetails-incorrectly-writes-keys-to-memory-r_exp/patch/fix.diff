@@ -1,0 +1,22 @@
+--- a/test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol
++++ b/test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol
+@@ -109,15 +109,15 @@
+         }
+         require(!isEmpty, "empty");
+         assembly {
+-            mstore(add(key1, 0x20), part1a) // Store bytes 0..31
++            mstore(add(key1, 0x30), shr(128, part2a)) // Store bytes 16..47
+         }
+-        // @> VULN: shr(128, _part2) is written 16 bytes into part1, so bytes 16..31 of the 48-byte BLS key become zero
++        // FIX: store the shifted tail first, then part1, so part1 overwrites the tail's 16 zero bytes
+         assembly {
+-            mstore(add(key1, 0x30), shr(128, part2a)) // Store bytes 16..47
++            mstore(add(key1, 0x20), part1a) // Store bytes 0..31
+         }
+         assembly {
+-            mstore(add(key2, 0x20), part1b) // Store bytes 0..31
+             mstore(add(key2, 0x30), shr(128, part2b)) // Store bytes 16..47
++            mstore(add(key2, 0x20), part1b) // Store bytes 0..31
+         }
+         corruptedKey1 = key1;
+         corruptedKey2 = key2;

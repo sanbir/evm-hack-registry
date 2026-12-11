@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract vault losses from pending revenue before any revenue withdrawal",
+  "summary": "Revenue is now computed by Tenbin's shipped `_getRevenue`: a gain is added to `pendingRevenue`, a drop in the vault's `totalAssets` below the checkpoint is subtracted from it (or zeroes it). After the 100 -> 120 -> 105 sequence only 5 is revenue, so the 20-unit withdrawal reverts with `ExceedsPendingRevenue` and no principal leaves the manager.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/tenbinlabs/tenbin-contracts/blob/d04a30df7e3cc7e3fbed6a125435eab87f53493b/src/CollateralManager.sol#L431-L448",
+    "note": "Spearbit recommended folding loss handling into _realizeRevenue. Tenbin replied 'Fixed in commit d04a30df' and Spearbit verified that it 'updates _getRevenue to subtract losses from pendingRevenue'. The public tenbin-contracts repo has commit d04a30df ('Spearbit final review'); its CollateralManager.sol computes revenue with _getRevenue (gain added, loss subtracted or zeroed), and every caller stores the result. The patch copies that function verbatim, with _totalAssets(vault) written as vault.totalAssets() because this reduction models the vault's assets directly, and makes _realizeRevenue store its result. withdrawRevenue, the storage layout and the interface are unchanged; _computeNewRevenue (internal) is replaced by _getRevenue, which moves the later lines down by 5."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol",
+      "patched": "patch/src/test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf.sol"
+    }
+  ],
+  "test": "test/64974-revenue-accounting-ignores-losses-spearbit-none-tenbin-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExceedsPendingRevenue",
+    "maxProfitWei": "0",
+    "label": "Reverts with ExceedsPendingRevenue: only 5 of net yield is revenue, the manager keeps its 1000 of principal and no LOST-collateral is marked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 163,
+    "occurrence": 11,
+    "title": "Fix: pending revenue is recomputed net of the 15 loss",
+    "text": "On the 20-unit withdrawal, _realizeRevenue stores _getRevenue's result. The vault is at 105, below the 120 checkpoint, so _getRevenue takes the loss branch: revenue = 20 - 15 = 5. The vulnerable code added nothing here and left pendingRevenue at 20. With 5 pending, the 20-unit withdrawal fails the amount check and reverts with ExceedsPendingRevenue."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 163,
+      "occurrence": 1,
+      "title": "Same attack: the 20 gain is still booked",
+      "text": "run() starts as before: the manager is registered at totalAssets 100 and holds 1000 of principal. The vault rises to 120 and withdrawRevenue(0) realizes the gain: _getRevenue returns 0 + 20, so pendingRevenue becomes 20 and the checkpoint moves to 120, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 163,
+      "occurrence": 11,
+      "title": "Fix: the 15 loss is subtracted",
+      "text": "The vault drops to 105 (net yield since registration is 5) and the collector calls withdrawRevenue(20). This time _getRevenue sees 105 < 120 and subtracts the 15 loss: pendingRevenue = 20 - 15 = 5."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "occurrence": 1,
+      "title": "Only 5 is revenue, so the 20-unit withdrawal reverts",
+      "text": "After _realizeRevenue, pendingRevenue is 5. The check on line 174 sees 20 > 5 and reverts with ExceedsPendingRevenue before any transfer. The whole run is rolled back: the manager keeps its 1000 of principal and no LOST-collateral is marked at the sink."
+    }
+  ]
+}

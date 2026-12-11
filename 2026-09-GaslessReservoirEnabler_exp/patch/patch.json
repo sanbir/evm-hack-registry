@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Bind a module call's transferFrom to the caller",
+  "summary": "`_executeInternal()` now decodes any `transferFrom` call data before forwarding it and requires its `from` to be `_msgSender()` (the caller, or the signer of a meta-transaction). A caller can still pull its own tokens through a module, but can no longer spend the standing approvals other users gave the enabler, so the drain reverts `UnauthorizedTransferFrom`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2102227043979313539",
+    "note": "No post-mortem, fix commit or patched redeploy from the enabler's deployer was found (searched the web, GitHub and the SlowMist alert coverage; the alert describes unauthorized spending of token allowances, about 997 addresses, ~$23K). The patch is ours: it binds the `from` of a forwarded `transferFrom` to `_msgSender()`, the same subject the contract's own transfer loop pulls from (write-up remediation item 4). No storage, immutable, constructor or interface change; one new custom error declared at the end of the contract. Removing WETH from `moduleWhitelist` (remediation item 1) is an admin action, not a code change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x9b58fdadc16e30fba313e044bf9e88689c3f163e",
+      "chainId": 137,
+      "contractName": "GaslessReservoirEnabler",
+      "files": [
+        "contracts/normal_deployment/GaslessReservoirEnabler.sol"
+      ]
+    }
+  ],
+  "test": "test/GaslessReservoirEnabler_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "UnauthorizedTransferFrom()",
+    "label": "Reverts with UnauthorizedTransferFrom on the first module call: the three victims keep their 2.354604103666610298 WETH"
+  },
+  "fix": {
+    "contract": "0x9b58fdadc16e30fba313e044bf9e88689c3f163e",
+    "file": "contracts/normal_deployment/GaslessReservoirEnabler.sol",
+    "line": 120,
+    "occurrence": 1,
+    "title": "Fix: the transferFrom must pull from the caller",
+    "text": "Before forwarding the call, `_executeInternal()` sees the `transferFrom` selector, decodes the call data and compares its `from` (victim 1) with `_msgSender()` (the attacker's contract). They differ, so it reverts `UnauthorizedTransferFrom` instead of letting the enabler spend victim 1's approval. The revert unwinds the whole batch."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same attack: one ExecutionInfo per victim",
+      "text": "The unprivileged driver builds the same ExecutionInfo array as in the vulnerable run, one entry per victim."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "module = WETH, data = transferFrom(victim -> attacker)",
+      "text": "Each entry still names the whitelisted WETH token as the module and encodes transferFrom(victim, attacker, amount) as the call data."
+    },
+    {
+      "contract": "exploit",
+      "line": 175,
+      "title": "Call the entrypoint with empty transfers",
+      "text": "erc20WithTransfersAndExecute is still callable by anyone. The patch leaves its signature, the nonReentrant guard and the transfer loop unchanged."
+    },
+    {
+      "contract": "0x9b58fdadc16e30fba313e044bf9e88689c3f163e",
+      "file": "contracts/normal_deployment/GaslessReservoirEnabler.sol",
+      "line": 108,
+      "title": "The whitelist check still passes",
+      "text": "moduleWhitelist[WETH] is still true and WETH is a contract, so the old checks let the call through, as before."
+    },
+    {
+      "contract": "0x9b58fdadc16e30fba313e044bf9e88689c3f163e",
+      "file": "contracts/normal_deployment/GaslessReservoirEnabler.sol",
+      "line": 118,
+      "title": "New: the call data is a transferFrom",
+      "text": "The first four bytes of the data are the transferFrom selector, so the enabler decodes the arguments before making the call."
+    },
+    {
+      "contract": "0x9b58fdadc16e30fba313e044bf9e88689c3f163e",
+      "file": "contracts/normal_deployment/GaslessReservoirEnabler.sol",
+      "line": 120,
+      "occurrence": 1,
+      "title": "Fix: from is not the caller, so it reverts",
+      "text": "from is victim 1, _msgSender() is the attacker's contract. The call reverts UnauthorizedTransferFrom before WETH is called: no allowance is spent and the three victims keep their 2.354604103666610298 WETH."
+    }
+  ]
+}

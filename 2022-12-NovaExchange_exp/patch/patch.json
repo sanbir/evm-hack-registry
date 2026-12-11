@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Cap the owner mint at the token's fixed 100M supply",
+  "summary": "`rewardHolders()` now requires `_totalSupply + amount <= _MAX_SUPPLY`, a new constant equal to the 100,000,000 NOVA the constructor mints. The owner can no longer create NOVA beyond the advertised fixed supply, so the `1e28`-raw self-mint reverts and there is nothing new to dump into the NOVA/WBNB pool.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BeosinAlert/status/1601168659585454081",
+    "note": "Nova Exchange was a rug by the token's own owner (Beosin alert above): there is no post-mortem fix, fix commit or patched redeploy, and none can be expected. The root cause named in the alert and in the write-up is the uncapped owner-only mint in rewardHolders(). The code fix is ours and follows the write-up's remediation item 1 (enforce a max supply): one require in rewardHolders() plus a constant equal to the constructor's initial supply. No storage, constructor, immutable or interface change; the Transfer event and the separate _marketersAndDevs sell-exemption are left as they are."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb5b27564d05db32cf4f25813d35b6e6de9210941",
+      "chainId": 56,
+      "contractName": "Nova",
+      "files": ["Nova.sol"]
+    }
+  ],
+  "test": "test/NovaExchange_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Nova: max supply exceeded",
+    "label": "Reverts with \"Nova: max supply exceeded\": no NOVA minted, the owner's balance and the total supply are unchanged"
+  },
+  "fix": {
+    "contract": "0xb5b27564d05db32cf4f25813d35b6e6de9210941",
+    "file": "Nova.sol",
+    "line": 416,
+    "title": "Fix: the mint is checked against the fixed supply",
+    "text": "rewardHolders() now first requires `_totalSupply + amount <= _MAX_SUPPLY` (100,000,000 NOVA, the supply the constructor mints). At the fork block `_totalSupply` is already 10000000000100000000000000000 raw (about 1e19 NOVA, 9 decimals) from earlier owner mints, far above the cap even before this call, so adding another 1e28 raw fails the check and the call reverts before any balance or supply is written."
+  },
+  "story": [
+    {
+      "contract": "0xb5b27564d05db32cf4f25813d35b6e6de9210941",
+      "file": "Nova.sol",
+      "line": 415,
+      "title": "Same call: the owner asks for 1e28 raw NOVA",
+      "text": "The owner EOA calls rewardHolders(1e28), exactly as in the vulnerable run. onlyOwner still passes: the fix does not take the function away from the owner, it bounds what it can do."
+    },
+    {
+      "contract": "0xb5b27564d05db32cf4f25813d35b6e6de9210941",
+      "file": "Nova.sol",
+      "line": 416,
+      "title": "Fix: the supply cap rejects the mint",
+      "text": "_totalSupply (1.00000000001e28 raw) + 1e28 raw is far above the cap of 1e17 raw (100,000,000 NOVA), so the require fails with \"Nova: max supply exceeded\". The two writes below it never run: the owner's balance stays at 10000000000020000000000000000 raw and no new NOVA exists to sell into the pool."
+    }
+  ]
+}

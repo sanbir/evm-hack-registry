@@ -386,6 +386,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop burning RES out of the USDT/RES pair after the fee sweep.** `_thisAToB()` still sells the
+token contract's parked fee RES through the router along `[RES, USDT, ALL]`, but the two lines
+after the sale are removed: no `_burn(_swapV2Pair, burnNumber)`, no `IPancakePair(_swapV2Pair).sync()`.
+Nothing else changes: same storage layout, same constructor, same external interface
+(`thisAToB()` stays public), and the edited lines keep their line numbers.
+
+```diff
+     function _thisAToB() internal{
+         if (_balances[address(this)] > _minAToB){
+             uint256 burnNumber = _balances[address(this)];
+             _approve(address(this),_pancakeRouterToken, _balances[address(this)]);
+             IPancakeRouter(_pancakeRouterToken).swapExactTokensForTokensSupportingFeeOnTransferTokens(
+                 _balances[address(this)],
+                 0,
+                 _pathAToB,
+                 address(this),
+                 block.timestamp);
+-            _burn(_swapV2Pair, burnNumber);
+-            IPancakePair(_swapV2Pair).sync();
++            // Fix: no _burn(_swapV2Pair, burnNumber) + sync() here. The pair paid USDT for the RES just sold;
++            // burning that RES back out of the pair and syncing would shrink one reserve with nothing in return.
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack still runs to the end: the same seed, the same flash
+loans, the same four corner buys (pair at 9,270,740.79 USDT / 31,174.22 RES) and the same
+`thisAToB()` call, which sells the 118,383.94 parked RES for 7,334,496.42 USDT. What is gone is the
+step that erased that RES again. The pair keeps it (1,936,244.37 USDT / 149,558.16 RES instead of
+31,174 RES), so the attacker's 776,661.88 RES dump returns 1,622,939.26 USDT instead of 1,861,345.
+The ALL dump still returns 7,344,818.36 USDT, and the two together no longer cover the ~9.01M USDT
+the four buys cost. The attacker ends with 7,886,517.73 USDT, 42,967.32 less than its
+7,929,485.05 USDT seed, and the two pairs end with 344,744.29 USDT instead of 301,776.98 (on the
+original code they lose 195,442.92).
+
+**Provenance.** BlockSec and Ancilia traced the loss to the permissionless `thisAToB()`; QuillAudits
+attributes the price move to the burn inside it (references at the end of this page). No fix commit
+or fixed redeploy of RES was found, so the code change is ours: it removes the step that breaks
+`x·y = k` (remediation item 1 above). Gating `thisAToB()` (item 3) alone would not remove the cause,
+because `_thisAToB()` also runs on every plain RES transfer. The sweep still sells into the pool the
+token is paired against (item 2); without the burn that is an ordinary, `k`-preserving sale, and in
+this attack it leaves the attacker at a loss.
+
+**Verified with Foundry.** The patched source ([patch/src/BEP20TokenA.sol](patch/src/BEP20TokenA.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.5.16, optimizer off)
+and etched over the live RES token at the fork block
+([patch/runtime/](patch/runtime/0xeccd8b08ac3b587b7175d40fb9c60a20990f8d21.hex)).
+[test/RES_exp2_patch.sol](test/RES_exp2_patch.sol) runs the Playground's exploit contract
+([test/RES_exp2.sol](test/RES_exp2.sol)) against both versions. The test clears the one-byte code
+that `anvil_state.json` stores for four EOAs (RES's `_lpAddress` and three fee/referral wallets);
+without that, RES and ALL treat them as contracts and revert `no white contract` on both versions.
+
+```bash
+_shared/run_poc.sh 2022-10-RES_exp2 -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_poolBurnDrainsPairs` (control, original code) | PASS: attacker receives 8,124,927.97 USDT, 195,442.92 over the seed; the pairs lose 195,442.92 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: attacker receives 7,886,517.73 USDT, 42,967.32 under the seed; the pairs go from 301,776.98 to 344,744.29 USDT; RES total supply unchanged |
+| `test_patched_buySweepSellStillWork` (functionality) | PASS: an honest 20,000 USDT buy parks fee RES; `thisAToB()` sells all 8,808.26 of it for 2,374.56 USDT, the pair keeps that RES, nothing is burned and `k` does not drop; the contract receives ALL; a later sell pays USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_thisAToB()`. "Go to the fix" jumps to the sale that is now the
+whole sweep; the walkthrough follows the attack to its loss.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

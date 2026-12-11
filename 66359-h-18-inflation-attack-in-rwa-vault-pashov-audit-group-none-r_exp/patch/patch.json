@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Price vault shares with virtual shares and a virtual asset",
+  "summary": "`depositAsset` and `redeem` now compute shares against `supply + VIRTUAL_SHARES` (1e3) and `totalAssets() + 1`, and the empty-vault 1:1 branch is gone. A 1 wei first deposit mints 1000 shares, so a 1000 ether donation can no longer round the victim's 1000 ether deposit down to 0 shares; the donation is shared with the virtual shares, so the attacker loses it.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.md",
+    "note": "Pashov H-18's recommendation (take minDy as an input in the liquidation swap) addresses the liquidation side of the donation; this PoC models the share-price side, which the recommendation does not fix. The 2025-05-06 report is no longer in pashov/audits (later Regnum Aurum reviews are) and Regnum Aurum's contracts repository (RegnumAurumAcquisitionCorp/contracts) is not public, so the shipped fix could not be checked. The patch applies the write-up's Remediation (a virtual offset) the way OpenZeppelin's ERC-4626 does: on both conversions, with 1e3 virtual shares and 1 virtual asset. The write-up's sample diff ((supply + 1) / (assets + 1) in the mint only) is not used: with it a 2000 ether donation still rounds the victim's 1000 ether deposit to 0 shares (1000 ether * 2 / (2000 ether + 2) = 0)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol",
+      "patched": "patch/src/test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r.sol"
+    }
+  ],
+  "test": "test/66359-h-18-inflation-attack-in-rwa-vault-pashov-audit-group-none-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim shares",
+    "label": "Reverts with victim shares: the victim's 1000 ether deposit mints 1999 shares, not 0; nothing is extracted and the profit is 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 93,
+    "occurrence": 10,
+    "title": "Fix: the victim's deposit mints 1999 shares, not 0",
+    "text": "sharesMinted = depositedAssetValue * (supplyBefore + VIRTUAL_SHARES) / (assetsBefore + 1). After the 1 wei deposit and the 1000 ether donation that is 1000 ether * (1000 + 1000) / (1000 ether + 2) = 1999 shares. The donation is split with the 1000 virtual shares, so it can no longer price the victim out of the vault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same attack: deposit 1 wei first",
+      "text": "run() starts as before. The attacker deposits 1 wei into the empty vault, expecting a lone 1 wei share that owns the whole vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "1 wei mints 1000 shares",
+      "text": "There is no 1:1 branch for an empty vault any more. The mint is 1 * (0 + 1000) / (0 + 1) = 1000 shares, next to 1000 virtual shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "1000 ether is still transferred into the adapter",
+      "text": "No shares are minted for the transfer and totalAssets() still reads the adapter balance, now 1000 ether + 1 wei."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 109,
+      "title": "Victim approves the adapter and deposits 1000 ether",
+      "text": "The victim's deposit runs exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "occurrence": 10,
+      "title": "Fix: the victim's deposit mints 1999 shares",
+      "text": "1000 ether * (1000 + 1000) / (1000 ether + 1 wei + 1) = 1999 shares. Half of the donation now backs the virtual shares, not the attacker's."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The attack's check fails",
+      "text": "run() requires the victim to hold 0 shares. It holds 1999, so require reverts with victim shares and the whole run is rolled back: nothing reaches the extracted-deposit contract and the profit is 0."
+    }
+  ]
+}

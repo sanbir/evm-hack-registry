@@ -1,0 +1,18 @@
+--- a/contracts/zaps/MigrateTroveZap.sol
++++ b/contracts/zaps/MigrateTroveZap.sol
+@@ -60,13 +60,14 @@
+ 
+     /// @notice Flashloan callback function
+     function onFlashLoan(
++        address initiator,
+         address,
+-        address,
+         uint256 amount,
+         uint256 fee,
+         bytes calldata data
+     ) external returns (bytes32) {
+         require(msg.sender == address(debtToken), "!DebtToken");
++        require(initiator == address(this), "!Initiator");
+         (
+             address account,
+             address troveManagerFrom,

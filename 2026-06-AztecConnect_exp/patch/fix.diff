@@ -1,0 +1,13 @@
+--- a/src/core/processors/RollupProcessorV3.sol
++++ b/src/core/processors/RollupProcessorV3.sol
+@@ -1182,8 +1182,8 @@
+             // Also skip over the rollup header.
+             proofDataPtr := add(ROLLUP_HEADER_LENGTH, add(_proofData, 0x20))
+ 
+-            // compute the position of proofDataPtr after we iterate through every transaction
+-            end := add(proofDataPtr, mul(_numTxs, TX_PUBLIC_INPUT_LENGTH))
++            // settle every tx slot decodeProof() hashed into the proof (whole inner-rollup chunks), not only _numTxs
++            end := add(add(_proofData, 0x20), mload(_proofData))
+         }
+ 
+         // This is a bit of a hot loop, we iterate over every tx to determine whether to process deposits or withdrawals.

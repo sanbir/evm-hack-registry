@@ -1,0 +1,32 @@
+--- a/src/Facets/GasZipFacet.sol
++++ b/src/Facets/GasZipFacet.sol
+@@ -4,12 +4,13 @@
+ import { ILiFi } from "../Interfaces/ILiFi.sol";
+ import { LibSwap } from "../Libraries/LibSwap.sol";
+ import { LibAsset } from "../Libraries/LibAsset.sol";
++import { LibAllowList } from "../Libraries/LibAllowList.sol";
+ import { ReentrancyGuard } from "../Helpers/ReentrancyGuard.sol";
+ import { SwapperV2 } from "../Helpers/SwapperV2.sol";
+ import { Validatable } from "../Helpers/Validatable.sol";
+ import { SafeTransferLib } from "solady/utils/SafeTransferLib.sol";
+ import { ERC20 } from "solady/tokens/ERC20.sol";
+-import { NativeAssetTransferFailed, InvalidCallData } from "lifi/Errors/GenericErrors.sol";
++import { NativeAssetTransferFailed, InvalidCallData, ContractCallNotAllowed } from "lifi/Errors/GenericErrors.sol";
+ 
+ interface IGasZip {
+     function deposit(
+@@ -117,6 +118,14 @@
+         uint256 _destinationChains,
+         address _recipient
+     ) public {
++        // only allow-listed DEXs and selectors may be called (same check as SwapperV2._executeSwaps)
++        if (
++            !((LibAsset.isNativeAsset(_swapData.sendingAssetId) ||
++                LibAllowList.contractIsAllowed(_swapData.approveTo)) &&
++                LibAllowList.contractIsAllowed(_swapData.callTo) &&
++                LibAllowList.selectorIsAllowed(bytes4(_swapData.callData[:4])))
++        ) revert ContractCallNotAllowed();
++
+         // get the current native balance
+         uint256 currentNativeBalance = address(this).balance;
+ 

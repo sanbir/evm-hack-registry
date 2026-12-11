@@ -1,0 +1,63 @@
+--- a/test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol
++++ b/test/44395-c-01-frontrunning-the-auction-creation-and-settlement-to-low.sol
+@@ -34,6 +34,8 @@
+     uint256 public floatSupply = 1; // the listed NFT is already circulating
+     mapping(address => uint256) public claimable;
+     mapping(address => uint256) public nftOf;
++    address public auctionHouse; // FIX: the auction house allowed to lock claims (appended state)
++    bool public claimsLocked; // FIX: true while an NFT is queued or on auction
+ 
+     constructor(WETH _weth) {
+         weth = _weth;
+@@ -43,6 +45,16 @@
+         claimable[user] = amount;
+     }
+ 
++    function setAuctionHouse() external {
++        require(auctionHouse == address(0), "auction house set"); // FIX: one-time wiring
++        auctionHouse = msg.sender;
++    }
++
++    function setClaimsLocked(bool locked) external {
++        require(msg.sender == auctionHouse, "only auction house"); // FIX
++        claimsLocked = locked;
++    }
++
+     function realFloorValue() public view returns (uint256) {
+         uint256 backing_ = weth.balanceOf(address(this));
+         uint256 backingLoanedOut_ = 0;
+@@ -52,10 +64,10 @@
+     }
+ 
+     function claim() external {
++        if (claimsLocked) revert("claims locked during auction"); // FIX: float cannot grow while an NFT is being auctioned
+         uint256 remainingClaimable = claimable[msg.sender];
+         claimable[msg.sender] = 0;
+         _mint(msg.sender, remainingClaimable); // @> VULN: frontrun mint raises float and cuts the floor
+-        // FIX: reject claim() while an auction is being priced, or snapshot float first
+     }
+ 
+     function _mint(address to, uint256 amount) internal {
+@@ -92,11 +104,13 @@
+         treasury = _treasury;
+         weth = _weth;
+         originalOwner = _owner;
++        _treasury.setAuctionHouse(); // FIX: wire the treasury to this auction house
++        _treasury.setClaimsLocked(true); // FIX: the owner's NFT is queued, so claims stay locked until settlement
+     }
+ 
+     function createAuction() external {
+         uint256 currentRFV = treasury.realFloorValue(); // @> VULN: list price is the live floor, already diluted by a frontrun claim
+-        // FIX: use a floor snapshotted before claim() can land in front of this call
++        // FIX: claims are locked from queueing until settle, so nothing can raise float in front of this call
+         listedPrice = currentRFV;
+     }
+ 
+@@ -104,6 +118,7 @@
+         uint256 redeemedValue = treasury.redeemItem(apdaoId); // pays the depressed floor
+         require(weth.transfer(originalOwner, redeemedValue), "owner");
+         ownerReceived = redeemedValue;
++        treasury.setClaimsLocked(false); // FIX: auction settled, claims open again
+     }
+ }
+ 

@@ -1,0 +1,55 @@
+--- a/test/63547-h-04-strategy-allocation-tracking-errors-affect-tvl-calculat.sol
++++ b/test/63547-h-04-strategy-allocation-tracking-errors-affect-tvl-calculat.sol
+@@ -119,7 +119,7 @@
+     // VERBATIM from the finding: TVL = pool balance + static tracker + unstaking.
+     function getTotalAssetTVL(address asset) public view returns (uint256 totalTVL) {
+         uint256 poolBalance = IERC20(asset).balanceOf(address(this));
+-        uint256 strategyAllocated = assetsAllocatedToStrategies[asset];
++        uint256 strategyAllocated = _getStrategiesBalance(asset); // FIX: live strategy balances (yield, P&L, slashing), not the static tracker
+         uint256 unstakingVaultBalance = _getUnstakingVaultBalance(asset);
+ 
+         return poolBalance + strategyAllocated + unstakingVaultBalance;
+@@ -130,7 +130,7 @@
+     function allocateToStrategy(address asset, address strategy, uint256 amount) external {
+         IERC20(asset).transfer(strategy, amount);
+         IElytraStrategy(strategy).deposit(asset, amount);
+-
++        _trackStrategy(asset, strategy); // FIX: remember the strategy so TVL can read its live balance
+         // Called during allocation
+         assetsAllocatedToStrategies[asset] += amount;
+     }
+@@ -141,7 +141,7 @@
+         // Called during deallocation
+         uint256 withdrawn = IElytraStrategy(strategy).withdraw(asset, amount);
+         if (withdrawn <= assetsAllocatedToStrategies[asset]) {
+-            assetsAllocatedToStrategies[asset] -= withdrawn; // @> VULN: tracker decremented by tokens withdrawn, never reconciled to the strategy's real balance, so in-strategy yield/P&L is silently dropped from getTotalAssetTVL
++            assetsAllocatedToStrategies[asset] -= withdrawn; // principal bookkeeping only: getTotalAssetTVL no longer reads this tracker
+         } else {
+             assetsAllocatedToStrategies[asset] = 0;
+         }
+@@ -151,6 +151,25 @@
+     function _getUnstakingVaultBalance(address /*asset*/ ) internal pure returns (uint256) {
+         return 0;
+     }
++
++    // FIX (state appended after the tracker): the strategies each asset was allocated
++    // to, so getTotalAssetTVL reads what they really hold instead of a static mirror.
++    mapping(address => address[]) internal assetStrategies;
++    mapping(address => mapping(address => bool)) internal isAssetStrategy;
++
++    function _trackStrategy(address asset, address strategy) internal {
++        if (!isAssetStrategy[asset][strategy]) {
++            isAssetStrategy[asset][strategy] = true;
++            assetStrategies[asset].push(strategy);
++        }
++    }
++
++    function _getStrategiesBalance(address asset) internal view returns (uint256 total) {
++        address[] storage strategies = assetStrategies[asset];
++        for (uint256 i = 0; i < strategies.length; i++) {
++            total += IElytraStrategy(strategies[i]).balanceOf(asset);
++        }
++    }
+ }
+ 
+ /// @dev 6-decimal marker token used to record the silent integrity loss (the TVL

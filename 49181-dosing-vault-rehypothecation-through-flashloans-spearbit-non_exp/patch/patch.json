@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Put the repaid underlying back into the vault in handleRepayment",
+  "summary": "`handleRepayment` now sends the repaid amount back into the rehypothecation vault after booking it, the reduction of the `_rebalance(0)` call Cod3x added there. A repaid flash loan leaves the vault holding the deposit again, so the depositor's withdraw pays out instead of reverting.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Astera-Finance/astera/commit/c5b28c181ffee86d85480a49b1d88251ab7eaf92",
+    "note": "Cod3x Lend (now Astera) added `_rebalance(0)` at the end of AToken.handleRepayment in commit c5b28c1 (\"Rehypothecation fuzzing + handleRepayment fixed\"). The commit the Spearbit report cites, 4605e906 (\"Spearbit fix: H61 (2)\", https://github.com/Astera-Finance/astera/commit/4605e90666f97517dd3b873de58211b669966079), wraps the vault deposit/withdraw inside `_rebalance` in try/catch so a paused or capped vault cannot DoS repayments, which was the concern behind Spearbit's recommendation to rebalance only on flash loans. In this reduction `_rebalance` only pulls from the vault and the vault cannot be paused, so the deposit direction of `_rebalance(0)` is written directly as a transfer of the repaid amount back to the vault. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol",
+      "patched": "patch/src/test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non.sol"
+    }
+  ],
+  "test": "test/49181-dosing-vault-rehypothecation-through-flashloans-spearbit-non_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "depositor withdrew from an empty vault",
+    "label": "Reverts with depositor withdrew from an empty vault: the repayment refilled the vault to 1000 and the depositor's withdraw paid out, so nothing is stuck on the aToken"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 125,
+    "title": "Fix: the repayment is sent back into the vault",
+    "text": "After booking the repayment in _underlyingAmount, handleRepayment transfers the 1000 the borrower returned from the aToken to the vault. That is the deposit direction of the _rebalance(0) call Cod3x added: the flash loan's outbound leg pulled 1000 from the vault, and the inbound leg now puts it back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same run: deposit 1000 into the vault",
+      "text": "run() starts as before. The depositor's credit is 1000 and the vault holds 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 165,
+      "title": "Flash-loan 1000 through transferUnderlyingTo (unchanged)",
+      "text": "The aToken still rebalances by pulling the vault, then sends 1000 to the borrower. The vault holds 0 for the length of the loan."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "Rebalance pulls 1000 from the vault",
+      "text": "vault.pull moves the deposit onto the aToken so the flash loan can be sent, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 167,
+      "title": "Repay 1000 and call handleRepayment",
+      "text": "The borrower has transferred 1000 back to the aToken and now calls the repayment hook."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 125,
+      "title": "Fix: the 1000 goes back into the vault",
+      "text": "_underlyingAmount returns to 1000 and the aToken transfers the repaid 1000 to the vault. The vault holds 1000 again and the aToken holds 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "The depositor withdraws 1000",
+      "text": "balanceOf(vault) is 1000, so withdraw passes the vault empty check and pays the depositor."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The withdraw was not blocked",
+      "text": "The run requires the withdraw to have failed. It succeeded, so require(withdrawBlocked) reverts with depositor withdrew from an empty vault and the whole run is rolled back."
+    }
+  ]
+}

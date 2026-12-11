@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let hil's registered minter burn without an allowance",
+  "summary": "`Hil.burnFrom` now skips the allowance check when the caller is the registered `minter`, as it already does for the holder and the owner. The owner registers the Minter with `setMinter`, so `realizeLosses(30)` burns the loss from the vault and the share price falls to 270 / 300 before anyone redeems.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/SyntetikaLabs/monorepo/commit/9cdb8d745a8b3279a188639a0ee7958b63b68f44",
+    "note": "Syntetika fixed the finding in commit 9cdb8d7; Cyfrin verified it as 'Allowance skipped when spender is minter', the third option of the report's Recommended Mitigation. The monorepo is private (the commit returns 404), so the patch implements that verified description rather than copying the diff. The model's Hil has no minter role, so the patch appends a `minter` variable and an owner-only `setMinter` (the real HilToken registers its minter through an admin two-step), and the Exploit's deployment registers its Minter, as the real deploy does. Exploit.run(), the attack, is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol",
+      "patched": "patch/src/test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol"
+    }
+  ],
+  "test": "test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "realized",
+    "label": "Reverts with realized: realizeLosses burns the 30 hil loss, so no redeem runs at the stale 300 / 300 price and the vault keeps its 270 base"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 59,
+    "title": "Fix: burnFrom skips the allowance for the minter",
+    "text": "The caller is the Minter, which the owner registered as hil's minter. The allowance check is skipped for it, as for the holder and the owner, so the vault's zero allowance no longer matters and the 30 hil loss is burned."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Same run: the vault's allowance to the minter is still 0",
+      "text": "run() starts as before. The vault never approved the Minter, and with the fix it does not need to."
+    },
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "The admin calls realizeLosses(30)",
+      "text": "Custody is 270 base against 300 hil. The call is low-level, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "title": "realizeLosses calls burnFrom(vault, 30) (unchanged)",
+      "text": "The Minter code is the same. The admin check passed; the burn is the step that used to revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Fix: the minter is exempt from the allowance check",
+      "text": "msg.sender is the registered minter, so the ERC20InsufficientAllowance check is skipped."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "30 hil is burned from the vault",
+      "text": "The vault's hil balance drops from 300 to 270, matching the 270 base in custody. A redeem now prices 200 shares at 180."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "realizeLosses succeeded, so the run reverts",
+      "text": "ok is true, so lossesReverted is false and the next line's require(lossesReverted, \"realized\") reverts. The whole run is rolled back before any redeem: the vault keeps its 270 base and the redeemer gets nothing at the stale 300 / 300 price."
+    }
+  ]
+}

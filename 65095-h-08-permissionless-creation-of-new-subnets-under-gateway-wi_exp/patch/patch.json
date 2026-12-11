@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require one native payment to cover both the supply and the collateral lock",
+  "summary": "`register()` now checks `msg.value >= genesisCircSupply + collateral` before either `lock()` runs. Each `lock()` still compares `msg.value` with its own amount, but a payment of 1000 can no longer pass both a 1000 supply lock and a 1000 collateral lock, so the gateway cannot book 2000 against 1000 of cash.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://code4rena.com/reports/2025-02-recall",
+    "note": "The finding (C4 2025-02-recall H-08) recommends restricting who may call register(); IPC upstream shipped exactly that as an owner-approved subnet allowlist (consensus-shipyard/ipc PR #1344, https://github.com/consensus-shipyard/ipc/pull/1344). That fix does not remove the double count this PoC models: lock() on upstream main still does require(msg.value >= value) per asset, and in this synthetic model the Exploit deploys the Gateway, so any deployer-set owner would be the attacker approving itself. The fix here removes the modeled root cause instead: register() requires the payment to cover the sum, as the PoC's own GatewayFixed control does. In the real facet only the amounts whose asset kind is Native would be summed; in this model both assets are native."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi.sol",
+      "patched": "patch/src/test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi.sol"
+    }
+  ],
+  "test": "test/65095-h-08-permissionless-creation-of-new-subnets-under-gateway-wi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Insufficient funds",
+    "maxProfitWei": "0",
+    "label": "Reverts with Insufficient funds: 1000 paid for 2000 of locks, nothing is booked and no shortfall is marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 21,
+    "title": "Fix: the payment must cover supply plus collateral",
+    "text": "register() is asked for 1000 of genesis supply and 1000 of collateral but carries only 1000 of value. The new check needs msg.value >= 2000, so it reverts with Insufficient funds before either lock() runs. The revert unwinds the whole run: nothing is booked as supply or stake, and the 1000 goes back to the caller."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same attack: the exploit deploys the gateway",
+      "text": "run() starts as before and is called with 1000 of value."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "register(1000, 1000) with 1000 of value",
+      "text": "The exploit asks the gateway to lock 1000 of supply and 1000 of collateral while paying 1000, as in the vulnerable run."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 21,
+      "title": "Fix: 1000 does not cover 2000",
+      "text": "The new check adds the two amounts before any lock() runs. 1000 < 2000, so register() reverts with Insufficient funds; no supply, no stake and no over-booked marker are recorded."
+    }
+  ]
+}

@@ -163,6 +163,79 @@ sequenceDiagram
   effectively zero regardless of which variant they run, making this
   trivially repeatable against any number of victims.
 
+## Fix
+
+**Restrict lockOnBehalf to the MigrationManager.** `lockOnBehalf` now reverts with
+`UnauthorisedError` unless the caller is the MigrationManager, so no stranger can write
+another user's `unlockTime` or `lockDuration`. Nothing else changes: the `LockedToken` layout,
+`lock`, `setLockDuration` and `withdraw` are untouched, and the function keeps its signature.
+This is the fix Munchables shipped: the sponsor wrote "We locked the lockOnBehalf function to
+only be called by the MigrationManager"
+([issue #115](https://github.com/code-423n4/2024-05-munchables-findings/issues/115#issuecomment-2140973480)),
+and the [later LockManager](https://github.com/code-423n4/2024-07-munchables/blob/main/src/managers/LockManager.sol#L278-L294)
+carries `onlyConfiguredContract(StorageKey.MigrationManager)` on `lockOnBehalf`.
+
+```diff
+-    /// @notice Donate tokens "on behalf of" an arbitrary recipient. Verbatim
+-    ///         reduction of the report's blamed line: no access control, no
+-    ///         minimum quantity, and it unconditionally resets the
+-    ///         RECEIVER's unlockTime -- not the caller's.
++    /// @notice Stands in for configStorage.getAddress(StorageKey.MigrationManager), set by the protocol admin.
++    address public constant MIGRATION_MANAGER = address(uint160(uint256(keccak256("munchables.MigrationManager"))));
++    /// @notice Lock tokens on behalf of a user being migrated. Only the
++    ///         MigrationManager may call it, so no stranger can reset another user's unlockTime.
+     function lockOnBehalf(address tokenContract, uint256 quantity, address onBehalfOf) external payable {
++        // FIX: Munchables' onlyConfiguredContract(StorageKey.MigrationManager) guard
++        if (msg.sender != MIGRATION_MANAGER) revert("UnauthorisedError");
+         LockedToken storage lockedToken = lockedTokens[onBehalfOf][tokenContract];
+         lockedToken.quantity += quantity;
+         uint32 _lockDuration = lockedToken.lockDuration == 0 ? DEFAULT_LOCK_DURATION : lockedToken.lockDuration;
+         lockedToken.lockDuration = _lockDuration;
+-        // @> VULN: resets the RECEIVER's unlockTime. Callable by ANY address,
+-        // for ANY other address, with `quantity` as low as 0 -- the caller
+-        // gives up nothing to grief the recipient.
++        // Still resets the RECEIVER's unlockTime, but only the trusted migration path reaches this line.
+         lockedToken.unlockTime = uint32(block.timestamp) + uint32(_lockDuration);
+     }
+```
+
+**Why it stops the exploit.** The attack needs a stranger's `lockOnBehalf(token, 1, alice)` to
+push Alice's `unlockTime` 30 days out. With the fix the attacker's `Exploit` is not the
+MigrationManager, so that call reverts with `UnauthorisedError` before `lockedTokens[alice]` is
+written and the whole `run()` rolls back. Alice's slot stays empty (quantity 0, `unlockTime` 0),
+and her `setLockDuration(1 hours)` still succeeds. The same guard closes the report's other
+vector: nobody but the MigrationManager can re-extend a victim's `unlockTime` before it expires.
+
+**Provenance.** The shipped fix (sponsor comment on issue #115; the fix PR in Munchables' repo is
+private) puts `onlyConfiguredContract(StorageKey.MigrationManager)` on `lockOnBehalf`, as the
+re-audited code in `code-423n4/2024-07-munchables` shows. The reduction has no `ConfigStorage`
+and the PoC's `Exploit` deploys the `LockManager` itself, so a deployer-set role would make the
+attacker the MigrationManager. The configured address is therefore a constant standing in for
+`configStorage.getAddress(StorageKey.MigrationManager)`, and the check is inlined with the
+modifier's error name. The report's other suggestions (leave the recipient's lock settings alone,
+or a two-step accept) are not what Munchables shipped. The patch only rewrites the comments
+around the changed lines, so every line number in the file stays the same.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol](patch/src/test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.sol);
+[test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend_patch.sol](test/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd evm-hack-registry/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_lockOnBehalf_griefsVictimsSetLockDuration` (control, original code) | PASS: a 1-quantity donation sets Alice's `unlockTime` 30 days out and her `setLockDuration(1 hours)` reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `UnauthorisedError`; Alice's quantity, `unlockTime` and `lockDuration` stay 0, and her `setLockDuration(1 hours)` succeeds |
+| `test_patched_migrationManagerAndOwnLocksStillWork` (functionality) | PASS: the MigrationManager locks 5 for Alice (30-day default); Bob sets 1 hour, locks 10, cannot withdraw early, withdraws after 1 hour |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LockManager`. "Go to the fix" stops on the MigrationManager check
+in `lockOnBehalf`, where the stranger's donation reverts.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/33594-h-01-malicious-user-can-call-lockonbehalf-repeatedly-extend.md

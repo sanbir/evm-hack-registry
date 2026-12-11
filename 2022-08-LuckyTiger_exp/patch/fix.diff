@@ -1,0 +1,69 @@
+--- a/luckytiger.sol
++++ b/luckytiger.sol
+@@ -1349,6 +1349,9 @@
+     event NEWLucky(uint256 _tokenId, bool lucky);
+     mapping(address => bool) whiteLists;
+     mapping(uint256 => bool) tokenId_luckys;
++    // FIX: a mint only commits to a roll; revealLucky() resolves it from a later block
++    struct LuckyTicket { address minter; uint64 mintBlock; bool freeMint; }
++    mapping(uint256 => LuckyTicket) luckyTickets;
+     /**
+      * lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！
+      */
+@@ -1399,13 +1402,8 @@
+         require(supply + 1 <= maxTotal, "Exceeds maximum supply");
+         _safeMint(msg.sender, 1);
+         whiteLists[_user] = false;
+-        bool randLucky = _getRandom();
+         uint256 tokenId = _totalMinted();
+-        emit NEWLucky(tokenId, randLucky);
+-        tokenId_luckys[tokenId] = lucky;
+-        if(tokenId_luckys[tokenId] == true){
+-        require(payable(msg.sender).send((price * 95) / 100));
+-        require(payable(withdrawAddress).send((price * 5) / 100));}
++        luckyTickets[tokenId] = LuckyTicket(msg.sender, uint64(block.number), true); // FIX: commit only, roll in revealLucky()
+     }
+     /**
+      * lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！
+@@ -1416,13 +1414,23 @@
+         require(msg.value >= price, "Ether sent is not correct");
+         require(supply + 1 <= maxTotal, "Exceeds maximum supply");
+         _safeMint(msg.sender, 1);
+-        bool randLucky = _getRandom();
+         uint256 tokenId = _totalMinted();
++        luckyTickets[tokenId] = LuckyTicket(msg.sender, uint64(block.number), false); // FIX: commit only, no roll and no payout here
++    }
++    /**
++     * FIX: the roll is resolved in a later block, from the hash of the mint's block.
++     */
++    function revealLucky(uint256 tokenId) public {
++        LuckyTicket memory ticket = luckyTickets[tokenId];
++        require(ticket.mintBlock != 0, "No pending ticket");
++        require(block.number > ticket.mintBlock, "Reveal from the next block");
++        delete luckyTickets[tokenId];
++        bool randLucky = _getRandom(tokenId, ticket.mintBlock);
+         emit NEWLucky(tokenId, randLucky);
+         tokenId_luckys[tokenId] = lucky;
+         if(tokenId_luckys[tokenId] == true){
+-        require(payable(msg.sender).send((price * 190) / 100));
+-        require(payable(withdrawAddress).send((price * 10) / 100));}
++        require(payable(ticket.minter).send((price * (ticket.freeMint ? 95 : 190)) / 100));
++        require(payable(withdrawAddress).send((price * (ticket.freeMint ? 5 : 10)) / 100));}
+     }
+     /**
+      * lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！
+@@ -1433,10 +1441,11 @@
+     /**
+      * lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！ lucky！
+      */  
+-    function _getRandom() private returns(bool) {
+-        uint256 random = uint256(keccak256(abi.encodePacked(block.difficulty, block.timestamp)));
++    function _getRandom(uint256 tokenId, uint256 mintBlock) private returns(bool) {
++        bytes32 seed = blockhash(mintBlock); // FIX: hash of the mint's block, unknown while the mint executes
++        uint256 random = uint256(keccak256(abi.encodePacked(seed, tokenId)));
+         uint256 rand = random%2;
+-        if(rand == 0){return lucky = false;}
++        if(rand == 0 || seed == bytes32(0)){return lucky = false;} // older than 256 blocks: no prize
+         else         {return lucky = true;}
+     }
+     /**

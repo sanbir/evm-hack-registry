@@ -89,6 +89,79 @@ The depositor cannot withdraw. The 100 tokens are frozen in CDS for as long as `
 
 Restrict `updateDownsideProtected` to the admin, and reject an amount that would make `downsideProtected` larger than `totalCdsDepositedAmount`.
 
+## Fix
+
+**Restrict updateDownsideProtected to the borrowing contract.** `updateDownsideProtected` gets an
+`onlyBorrowingContract` check. The borrowing contract is wired by the admin through a new
+`setBorrowingContract`, as in the real CDS. The new `borrowing` slot is declared after the last
+existing state variable, so the layout does not change. `deposit`, `withdraw` and
+`_updateCurrentTotalCdsDepositedAmount` are untouched.
+
+```diff
+-    function updateDownsideProtected(uint128 downsideProtectedAmount) external {
+-        downsideProtected += downsideProtectedAmount; // @> VULN: no access control; any caller can push this above totalCdsDepositedAmount
+-        // FIX: require(msg.sender == admin)
++    function updateDownsideProtected(uint128 downsideProtectedAmount) external onlyBorrowingContract {
++        downsideProtected += downsideProtectedAmount; // FIX: only the borrowing contract can reach this line now
++        // FIX: onlyBorrowingContract, the modifier the real CDS uses for its other borrowing-only entry points
+     }
+@@
+         token.transfer(msg.sender, amount);
+     }
++
++    // FIX (appended after the last state variable, layout unchanged): the borrowing
++    // contract is the only legitimate caller of updateDownsideProtected. The admin
++    // wires it, as setBorrowingContract does in the real CDS.
++    address public borrowing;
++
++    modifier onlyBorrowingContract() {
++        require(msg.sender == borrowing, "CDS: only borrowing"); // FIX: any other caller reverts
++        _;
++    }
++
++    function setBorrowingContract(address _address) external {
++        require(msg.sender == admin, "CDS: only admin");
++        require(_address != address(0) && _address.code.length > 0, "CDS: EOA or zero address");
++        borrowing = _address;
++    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs an outside caller to add 101 to `downsideProtected`
+while the deposit total is 100. With the fix, the attacker's `updateDownsideProtected(101 ether)`
+reverts with `CDS: only borrowing` before the value changes. `run()` reverts with it, so the
+deposit is rolled back too. `downsideProtected` stays 0, the depositor still holds its 100 tokens,
+and a fresh deposit and withdraw return all 100.
+
+**Provenance.** The Sherlock issue recommends access control on `updateDownsideProtected()`.
+Autonomint confirmed the issue and Sherlock records it as fixed in Autonomint/Blockchain PR 15.
+That repository is not public, so the shipped code could not be checked. In the
+[audited code](https://github.com/sherlock-audit/2024-11-autonomint/blob/main/Blockchain/Blockchian/contracts/Core_logic/CDS.sol)
+the only legitimate caller is the borrowing contract (`borrowing.sol` line 737). It calls the
+function only when `getTotalCdsDepositedAmount()` covers the amount. CDS already has an
+`onlyBorrowingContract` modifier and an admin-only `setBorrowingContract`, so the patch reuses that
+pattern. The admin check shown under "The vulnerable code" would not block this PoC's model: the
+`Exploit` deploys CDS and passes itself as `admin`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol](patch/src/test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside.sol);
+[test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside_patch.sol](test/45461-h-8-malicious-users-can-dos-the-protocol-by-setting-downside_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_downside_underflow_locks_100` (control, original code) | PASS: `downsideProtected` 101, CDS keeps 100 tokens, depositor 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `CDS: only borrowing`; `downsideProtected` 0; deposit and withdraw return all 100 tokens |
+| `test_patched_outsiderCannotSetDownside` | PASS: a direct call from an outside account reverts, a non-admin cannot wire the borrowing contract, and the depositor exits with 100 |
+| `test_patched_borrowingCanUpdateDownside` (functionality) | PASS: the wired borrowing contract books 40; the next withdraw nets both totals to 60 and returns the depositor's 100 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed CDS. "Go to the fix" stops on the caller check that now reverts.
+
 ## How to reproduce
 
 ```bash

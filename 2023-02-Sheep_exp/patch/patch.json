@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Burn in reflection units and shrink _rTotal with _tTotal",
+  "summary": "`_burn()` now converts the burned amount to reflection units at the current rate (`rValue = _value * _getRate()`), debits that from the burner's `_rOwned` and from `_rTotal`, and still debits `_value` from `_tTotal` (and from `_tOwned` for an excluded burner). Both supplies shrink in proportion, so the rate and every other holder's `balanceOf`, including the pair's, stay where they were.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://twitter.com/BlockSecTeam/status/1623999717482045440",
+    "note": "No SHEEP team post-mortem, fix commit or fixed redeploy was found: SHEEP is a token-generator `CoinToken` and the only incident references are the BlockSec alerts cited by the PoC (X is not readable without a login) and the DeFiHackLabs entry, which name the unit mismatch in `_burn()` but give no code. The code change is ours: remediation item 1 of the registry write-up, implemented the way the token's own `deliver()` and `_reflectFee()` already handle reflection amounts (`tAmount * currentRate` taken off both `_rOwned` and `_rTotal`), plus the `_tOwned` debit an excluded holder needs so its `balanceOf` also drops. No storage layout, interface or constructor change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x0025b42bfc22cbba6c02d23d4ec2abfcf6e014d4",
+      "chainId": 56,
+      "contractName": "CoinToken",
+      "files": [
+        "CoinToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Sheep_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (out of gas): the pair's SHEEP balance never moves, the burn loop never ends, and the flash loan unwinds; the pair keeps its 38.47 WBNB"
+  },
+  "fix": {
+    "contract": "0x0025b42bfc22cbba6c02d23d4ec2abfcf6e014d4",
+    "line": 643,
+    "title": "Fix: the burn is converted to reflection units",
+    "text": "`_burn()` multiplies the burned amount by the current rate before touching `_rOwned`, then takes the same `rValue` off `_rTotal` and `_value` off `_tTotal`. Both sides of `currentRate = _rTotal / _tTotal` shrink in proportion, so the rate does not move and the pair's `balanceOf` stays at ~2.797 SHEEP however often the attacker burns."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: flash-loan 380 WBNB",
+      "text": "run() starts exactly as before with a DODO DPP flash loan of 380 WBNB; DODO calls DPPFlashLoanCall() back on the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Buy SHEEP with the borrowed WBNB",
+      "text": "The 380 WBNB is swapped for ~25.91 SHEEP through PancakeRouter, as in the vulnerable run. The pair is left with ~2.797 SHEEP against ~418.47 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Burn the whole SHEEP balance",
+      "text": "The pair's SHEEP balanceOf is above 2, so the loop burns the attacker's entire balance, 25.909852936496774794 SHEEP, exactly as before."
+    },
+    {
+      "contract": "0x0025b42bfc22cbba6c02d23d4ec2abfcf6e014d4",
+      "line": 643,
+      "title": "Fix: the burn is converted to reflection units",
+      "text": "The patched _burn() first computes rValue = _value * _getRate(), the burned amount in the same reflection units that _rOwned is kept in. The require and the _rOwned debit now use rValue, so the burner really loses the 25.91 SHEEP it burned."
+    },
+    {
+      "contract": "0x0025b42bfc22cbba6c02d23d4ec2abfcf6e014d4",
+      "line": 647,
+      "title": "_rTotal shrinks together with _tTotal",
+      "text": "The same rValue comes off _rTotal while _value comes off _tTotal. Both sides of currentRate = _rTotal / _tTotal shrink in proportion, so the rate stays put and the pair's balanceOf stays at ~2.797 SHEEP."
+    },
+    {
+      "contract": "exploit",
+      "line": 86,
+      "occurrence": 4,
+      "title": "The loop now burns nothing, forever",
+      "text": "The attacker's balance is 0 after the first burn, but the pair still reports ~2.797 SHEEP, so the loop keeps calling burn(0). Nothing changes, sync() and the sell are never reached, and after about 4,760 empty burns the call runs out of gas: the flash loan reverts and the pair keeps all of its WBNB."
+    }
+  ]
+}

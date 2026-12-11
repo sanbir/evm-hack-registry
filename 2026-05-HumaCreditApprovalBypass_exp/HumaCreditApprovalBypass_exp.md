@@ -482,6 +482,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Leave credit lines that were never approved out of `_updateDueInfo()`.** One check is added at
+the top of `_updateDueInfo()`: if the line is `Deleted` or `Requested` (state below `Approved`),
+the function returns the record unchanged. Lines that are `Approved`, `GoodStanding`, `Delayed`
+or `Defaulted` are processed exactly as before, including the first drawdown from `Approved`. No
+storage variable, function signature or access rule changes.
+
+```diff
+     ) internal virtual returns (BS.CreditRecord memory cr) {
+         cr = _getCreditRecord(borrower);
++        // A line that is not active (never approved by the EA, or closed) has no bill to bring current
++        if (cr.state < BS.CreditState.Approved) return cr;
+         if (isFirstDrawdown) cr.dueDate = 0;
+         bool alreadyLate = cr.totalDue > 0 ? true : false;
+```
+
+**Why it stops the exploit.** The attack needs `refreshAccount()` to turn the attacker's
+`Requested` line into a `GoodStanding` one. With the fix, `_updateDueInfo()` returns before it
+sets a due date or reaches `cr.state = BS.CreditState.GoodStanding`, so the line stays
+`Requested` (due date 0, 10 periods left). `drawdown(82,315.571243 USDC)` then fails in
+`_checkDrawdownEligibility()` with `creditLineNotInStateForDrawdown()`, which accepts only
+`Approved` or `GoodStanding` lines. The native-USDC pool keeps its 82,315.571243 USDC and the
+attacker gains nothing. The only way to make a line drawable is again `approveCredit()`, which
+requires the Evaluation Agent. The check sits in `_updateDueInfo()` rather than only in
+`refreshAccount()` because `_updateDueInfo()` is the function that writes `GoodStanding`, and
+`triggerDefault()`, `changeCreditLine()`, `_initiateCredit()` and `_makePayment()` call it too.
+
+**Provenance.** Blockaid's analysis, as reported in the press
+([Crypto Times](https://www.cryptotimes.io/2026/05/11/huma-finance-v1-exploit-on-polygon-drains-101k-in-usdc/)),
+names `refreshAccount()` in the V1 `BaseCreditPool` moving a `Requested` line to `GoodStanding`
+without an approval check. Huma's response was to pause all remaining V1 contracts on Polygon,
+which it was already winding down; it published no fix commit or patched V1 deployment, and its
+V2 on Solana is separate code. The code change is ours. It follows item 1 of the Remediation
+section above (leave `Requested`/`Deleted` lines untouched). The patch replaces only
+implementation `0x57107d02…`, which backs the native-USDC pool and USDC.e pool A. USDC.e pool B
+runs on the second implementation `0x2cffaaf7…`, whose `BaseCreditPool.sol` has the same
+`_updateDueInfo()` and differs only in `makePayment()`. It needs the same one-line change but is
+not replaced here (both implementations use the same source file name, and the patch kit keeps
+one patched copy per file name). In the Patched replay below, the pool B steps, which are not
+scored, therefore still run the original code.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/BaseCreditPool.sol](patch/src/contracts/BaseCreditPool.sol))
+is compiled with the implementation's exact settings (solc 0.8.4,
+optimizer 200 runs; the original source reproduces the deployed bytecode) and is etched over
+implementation `0x57107d02…` ([patch/runtime/](patch/runtime/0x57107d02c2b70e09ad77240dbde7ad77fe91ea1c.hex)).
+[test/HumaCreditApprovalBypass_patch.sol](test/HumaCreditApprovalBypass_patch.sol) runs the PoC's
+attack against both versions at fork block 86,725,403:
+
+```bash
+_shared/run_poc.sh 2026-05-HumaCreditApprovalBypass_exp --match-path test/HumaCreditApprovalBypass_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_unapprovedLineDrainsPools` (control, original code) | PASS: attacker gains 82,315.571243 USDC and 19,074.730601 USDC.e; the native-USDC pool is left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts with `creditLineNotInStateForDrawdown()`; the native-USDC pool still holds 82,315.571243 USDC, the USDC.e pools are unchanged, the attacker gains nothing |
+| `test_patched_refreshLeavesRequestedLineUndrawable` (patched code) | PASS: on the native-USDC pool and USDC.e pool A, `refreshAccount()` leaves the line `Requested` with due date 0 and 10 periods, and `drawdown()` reverts |
+| `test_patched_approvedLineDrawsAndRefreshes` (functionality) | PASS: an EA-approved 5,000 USDC line draws 1,000 USDC (paid from the pool), moves to `GoodStanding`, and after its due date `refreshAccount()` still bills the next 30-day period |
+
+The functionality test writes three storage values that the offline snapshot does not contain
+(the EA service account in `HumaConfig`, and `pool` and `humaConfig` in the pool's
+`BasePoolConfig`): a test EA address, and the on-chain values for the other two.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new check in `_updateDueInfo()`
+during `refreshAccount()`, where the `Requested` line is returned unchanged.
+
+---
+
 ## How to reproduce
 
 The PoC runs **offline** against a local anvil fork (state served from the project's `anvil_state.json`;

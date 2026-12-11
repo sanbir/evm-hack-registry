@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the calculated payout as uint128 and cast the sum with toUint128",
+  "summary": "`Status.calculatedPayout` is widened from `uint64` to `uint128` and `payoutBalance` casts the summed payout with `SafeCast.toUint128`. A 50e18 distribution plus the four 50e6 ones (about 5e19) fits, so the claim pays the whole pot instead of reverting.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.md",
+    "note": "Cyfrin's Remora Pledge review (Dacian, 2025-07-04) recommends changing calculatedPayout to at least uint128, and additionally normalizing internal accounting to fixed decimals in PaymentSettler. Remora fixed it in commits a0b277f and ced21ba and Cyfrin verified, but remora-projects/remora-smart-contracts is not public (GitHub returns 404) and Cyfrin's public summary PDF omits finding detail, so the shipped code could not be read. The patch applies the type widening, which removes the overflow in this PoC's model; the PoC has no PaymentSettler, so the decimal normalization part is not modelled. The PoC's SafeCast stand-in gets toUint128 in place of toUint64 (only payoutBalance used it), which keeps every line number."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.sol",
+      "patched": "patch/src/test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay.sol"
+    }
+  ],
+  "test": "test/61173-distribution-of-payouts-will-revert-due-to-overflow-when-pay_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim reverted",
+    "label": "Reverts with claim reverted: the claim no longer fails, so the PoC's check that it did fails; the 50e18 + 200e6 pot is claimable"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 87,
+    "title": "Fix: the sum is cast to uint128",
+    "text": "payoutAmount is 50e18 + 4 * 50e6 = 50000000000200000000, about 5e19. uint64 max is about 1.84e19, uint128 max about 3.4e38. SafeCast.toUint128 accepts it and calculatedPayout, now a uint128, stores it, so payoutBalance returns instead of reverting."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same pot: four payouts of 50e6 plus one of 50e18",
+      "text": "run() starts as before. Distributions 0 through 3 are 50e6, distribution 4 is 50e18 from the 18-decimal token. The holder owns the whole supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The holder claims every unpaid distribution",
+      "text": "The same claim call as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 80,
+      "title": "The loop sums the five distributions (unchanged)",
+      "text": "payoutBalance walks index 4 down to 0 and adds each payout at its face amount, 50e18 first, then four times 50e6."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 87,
+      "title": "Fix: the sum fits in uint128",
+      "text": "SafeCast.toUint128 accepts 50000000000200000000 and calculatedPayout records it. On the original code toUint64 reverted here."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 96,
+      "title": "The pot is paid to the holder",
+      "text": "claim marks the claim and transfers 50e18 + 200e6 to the holder. The manager is left with 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 131,
+      "title": "The PoC's revert check fails",
+      "text": "claim returned, so reverted is false. The run requires the claim to have reverted (that require is compiled into this try statement under via-IR), so it reverts with claim reverted and the run is rolled back. The forge test then claims the same pot directly and the holder receives all of it.",
+      "occurrence": 13
+    }
+  ]
+}

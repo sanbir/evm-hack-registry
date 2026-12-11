@@ -86,6 +86,54 @@ The referrer receives 100 that the taker never paid. That 100 comes out of the L
 
 Subtract pending intent fees from collateral inside the margin and maintenance checks, which is the mitigation in the Sherlock report. `MarketFixed.withdraw` does that subtraction and the full withdrawal reverts.
 
+## Fix
+
+**Subtract the pending intent fee from collateral in the withdraw margin check.** `Market.withdraw`
+compares the requested amount with `collateral - pendingFee[user]` instead of `collateral`. One
+line changes. The storage layout, the interface, the over-close gate and the fee settlement in
+`commit` stay as they were. This is the fix Perennial shipped
+([equilibria-xyz/perennial-v2 PR 566](https://github.com/equilibria-xyz/perennial-v2/pull/566)).
+
+```diff
+         int256 collateral = collateralOf[user];
+-        // @> VULN: pendingFee is not subtracted from collateral, so a guaranteed intent can withdraw the entire deposit
+-        require(collateral >= int256(amount), "MarketInsufficientMarginError");
++        // FIX: check against effective collateral, i.e. collateral minus the pending intent fee
++        require(collateral - int256(pendingFee[user]) >= int256(amount), "MarketInsufficientMarginError");
+         collateralOf[user] = collateral - int256(amount);
+```
+
+**Why it stops the exploit.** The attack depends on withdrawing the whole 100 margin while the 500
+fee is still pending. With the fix the effective collateral is 100 - 500 = -400, so
+`withdraw(100)` reverts with `MarketInsufficientMarginError`. The revert unwinds `run()` before
+`commit` and `claimFee`. No referral is paid, no bad debt is created, and the market keeps the
+LP's 1000 DSU. Withdrawals of collateral above the pending fee still go through.
+
+**Provenance.** The protocol fixed Sherlock issue 31 in PR 566 (merge commit `08a72b9`).
+`InvariantLib` gained `_effectiveCollateral()`, which subtracts the pending taker fees (an upper
+bound on the intent fees) from collateral in the margin, maintenance and collateral-below-zero
+checks. That is panprog's recommended mitigation. In this model `withdraw` is the only margin
+check, so the patch applies the same subtraction there. The PoC's `MarketFixed` control contract
+is unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol](patch/src/test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th.sol).
+[test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th_patch.sol](test/45978-h-3-intent-orders-are-guaranteed-to-execute-but-fees-from-th_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraws_margin_and_claims_referral` (control, original code) | PASS: 100 referral claimed, taker debt -500, taker holds 200, market holds 900 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `MarketInsufficientMarginError`. The market keeps 1000, the taker keeps 100, nothing is claimable |
+| `test_patched_withdrawFreeCollateralAndSettleFee` (functionality) | PASS: a full withdrawal with no fee pending works. With 700 deposited and 500 pending, 200 can be withdrawn and 200 + 1 reverts. Commit leaves collateral at 0 and the 100 referral is paid |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Market`. "Go to the fix" stops on the margin check that now reverts.
+
 ## How to reproduce
 
 ```bash

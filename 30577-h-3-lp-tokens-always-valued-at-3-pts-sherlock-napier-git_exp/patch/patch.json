@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale base LP into PT by N_COINS times the live Curve virtual price",
+  "summary": "`NapierPool` now reads `tricrypto.get_virtual_price()` when it loads the pool state, and `PoolMath` converts base LP into PT-units with `mulWadUp(amount, virtualPrice * N_COINS)` instead of a flat `* 3`. 10 LP are quoted at the 60 DAI they redeem for, so the attacker's 30 DAI allowance is short and the purchase reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-01-napier-judging/issues/90",
+    "note": "Sherlock records that Napier fixed this in napierfi/v1-pool PR #159 (private repo) and the Lead Senior Watson signed off. The fixed code is public in the follow-up contest repo (sherlock-audit/2024-05-napier-update, metapool-router/lib/v1-pool): PoolState gains a virtualPrice field, _loadState reads tricrypto.get_virtual_price() and sets totalBaseLptTimesN = totalBaseLpt * N_COINS * virtualPrice / WAD, and swapUnderlyingForExactBaseLpToken uses FixedPointMathLib.mulWadUp(exactBaseLptOut, pool.virtualPrice * N_COINS). The patch applies that fix to this PoC's reduced PoolMath and NapierPool; mulWadUp is written inline because the synthetic file has no FixedPointMathLib. frozenScale is renamed liveScale and takes the virtual price as an argument; nothing else changes."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol",
+      "patched": "patch/src/test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git.sol"
+    }
+  ],
+  "test": "test/30577-h-3-lp-tokens-always-valued-at-3-pts-sherlock-napier-git_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allow",
+    "label": "Reverts with allow: the quote is the live 60 DAI, the attacker approved only 30, the pool keeps its 20 LP"
+  },
+  "fix": {
+    "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+    "line": 201,
+    "title": "Fix: 10 LP become 60 PT-units, not 30",
+    "text": "liveScale multiplies the LP amount by virtualPrice * N_COINS and divides by 1e18, rounding up: 10e18 * (2e18 * 3) / 1e18 = 60e18 PT-units. At par that is a 60 DAI charge, the same 60 DAI the LP redeem for on Curve, instead of the 30 DAI the flat `* 3` produced."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 341,
+      "title": "Same attack: read the Curve basket first",
+      "text": "run() starts exactly as before. The snapshot shows virtual price 2e18, so 10 LP are worth 60 DAI of PT, and the pool's 20 LP are worth 120 DAI."
+    },
+    {
+      "contract": "exploit",
+      "line": 343,
+      "title": "Approve the stale 30 DAI",
+      "text": "The attacker approves only fairIn minus 30, the 30 DAI the frozen 3 PT price would charge."
+    },
+    {
+      "contract": "exploit",
+      "line": 344,
+      "title": "Buy 10 LP from the Napier pool",
+      "text": "Same call as in the vulnerable run: swapUnderlyingForExactBaseLpToken(10e18)."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 263,
+      "title": "The pool reads the live virtual price",
+      "text": "Loading the state now calls tricrypto.get_virtual_price() and gets 2e18. The reserve becomes 20 LP * 3 * 2 = 120 PT-units instead of 60, and the price is passed to PoolMath in the state."
+    },
+    {
+      "contract": "0xaf38a9c57edb015692b40ce99ec8d53985ebbbec",
+      "line": 201,
+      "title": "Fix: the quote uses N_COINS times the virtual price",
+      "text": "10e18 * (2e18 * 3) / 1e18, rounded up, is 60e18 PT-units. At par the attacker owes 60 DAI for the 10 LP."
+    },
+    {
+      "contract": "0xd3760b841516e2ee3df88f566cf628013cea4a05",
+      "line": 279,
+      "title": "The pool tries to pull 60 DAI",
+      "text": "transferFrom asks for the 60 DAI quote. The allowance is the 30 DAI the attacker set."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 87,
+      "title": "The pull reverts with allow",
+      "text": "30 DAI of allowance is less than 60. The whole run reverts: the pool keeps its 20 LP worth 120 DAI, takes no DAI, and the attacker keeps its 30 DAI with no LP and no profit."
+    }
+  ]
+}

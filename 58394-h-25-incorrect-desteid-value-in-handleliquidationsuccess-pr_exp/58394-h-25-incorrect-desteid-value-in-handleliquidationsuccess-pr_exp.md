@@ -78,6 +78,78 @@ flowchart TD
 
 Pass the row's real `destEid`, or stop requiring `destEid` when the handler does not know it yet. Do not revert the success path in a way that skips the refund of escrowed tokens.
 
+## Fix
+
+**Match the collateral row on the fields the success handler knows instead of destEid 0.**
+`handleLiquidationSuccess` stops calling the exact-match `findCrossChainCollateral` with a
+placeholder `destEid` of 0. It loads the user's rows with `getCrossChainCollaterals` and compares
+`srcEid`, the borrowed lToken and the source token, which are the fields it does know. The model's
+`LendStorage` gains that getter; `findCrossChainCollateral`, the storage layout and the handler's
+interface are unchanged.
+
+```diff
++    function getCrossChainCollaterals(address user, address underlying) external view returns (Borrow[] memory) {
++        return collaterals[user][underlying];
++    }
+ }
+ ...
+     function handleLiquidationSuccess(Payload memory payload) external {
+         address underlying = lendStorage.lTokenToUnderlying(payload.destlToken);
+-        // @> VULN: destEid is hardcoded to 0, so the stored collateral row is never found
+-        (bool found, uint256 index) = lendStorage.findCrossChainCollateral(
+-            payload.sender, underlying, currentEid, 0, payload.destlToken, payload.srcToken
+-        );
+-        index;
++        // FIX: destEid is not known here, so match the row on the fields that are known
++        LendStorage.Borrow[] memory rows = lendStorage.getCrossChainCollaterals(payload.sender, underlying);
++        bool found;
++        for (uint256 i = 0; i < rows.length && !found; ++i) {
++            found = rows[i].srcEid == currentEid && rows[i].borrowedlToken == payload.destlToken
++                && rows[i].srcToken == payload.srcToken;
++        }
+         require(found, "Borrow position not found");
+         usd.transfer(payload.liquidator, payload.amount);
+     }
+```
+
+**Why it stops the exploit.** The harm is the success message reverting on `Borrow position not
+found` while 500 sits escrowed in the router. With the fix, the first success message finds the row
+stored at srcEid 101 / destEid 2 and pays the 500 to the liquidator, so nothing is left in the router.
+The run requires the first call to have failed, so `require(first == false)` reverts with
+`first liquidation reverts` and the whole run is rolled back. Rebuilding the same state (row at
+destEid 2, 500 escrowed) and delivering the same message pays the liquidator 500 and leaves 0 in the
+router.
+
+**Provenance.** The lead issue
+([#979](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/979)) has no
+mitigation section. Sherlock records that the LEND team fixed it in `tenfinance/Lend-V2` commit
+`8df0853`, but that repository is not public, so the shipped change could not be checked. The patch
+follows duplicate
+[#328](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/328): do not call
+`findCrossChainCollateral` with relaxed requirements, give the handler its own loop, as
+`_handleBorrowCrossChainRequest` does. The real `LendStorage` already has `getCrossChainCollaterals`,
+and the real `_handleLiquidationSuccess` calls it right after the failing lookup; the model lacked it,
+so the patch adds it. The model never used `index`, so it is dropped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol](patch/src/test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr.sol);
+[test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr_patch.sol](test/58394-h-25-incorrect-desteid-value-in-handleliquidationsuccess-pr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_escrow_stuck` (control, original code) | PASS: 500 left in the router; the liquidator is paid 500 only by the control path |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `first liquidation reverts`; with the same state rebuilt, the success message pays the liquidator 500 and leaves 0 in the router |
+| `test_patched_successMatchesKnownFieldsOnly` (functionality) | PASS: picks the matching row among two, still reverts `Borrow position not found` for an unknown source token, a repeated message cannot pay twice, and the result matches the PoC's own destEid-2 path |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the comparison that now finds the row
+without `destEid`.
+
 ## How to reproduce
 
 ```bash

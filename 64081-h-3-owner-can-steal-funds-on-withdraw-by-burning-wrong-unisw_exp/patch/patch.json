@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only unwind positions whose pool holds the vault's stNXM",
+  "summary": "`decreaseLiquidity` now first requires the position's pool to contain the vault's own token (stNXM, as `token0`), the check EaseDeFi added to `stNXM.decreaseLiquidity`. A position from another pool, like the attacker's position 1, is rejected with `Dex token ID is not valid.` before any liquidity is removed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/EaseDeFi/stNXM-Contracts/commit/807170825a6b993412c51e569cd35a191842685e",
+    "note": "Sherlock issue 176 recommends checking that tokenId belongs to the wNXM/stNXM pool. EaseDeFi's fix commit 8071708 reads the position's token0/token1 from nfp.positions(tokenId) and requires the stNXM side (token0 if isToken0, else token1) to be the stNXM contract itself, reverting with \"Dex token ID is not valid.\"; its comment notes this does not pin the exact pool but guarantees the stNXM it burns was really withdrawn from the position. The synthetic PositionManager.decreaseLiquidity(uint256,uint128) stands in for stNXM.decreaseLiquidity and there is no real NonfungiblePositionManager, so the patch stores each position's token0 (stNXM is token0, modelled as address(this)) and runs the same require at the top of the function instead of after the burn (the whole call reverts either way). To give the patched model an honest position, the constructor also registers position 2 as the vault's own stNXM position; position 1, the one the exploit unwinds, has no stNXM side."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw.sol",
+      "patched": "patch/src/test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw.sol"
+    }
+  ],
+  "test": "test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Dex token ID is not valid.",
+    "label": "Reverts with Dex token ID is not valid.: position 1 keeps its 1000 liquidity and no harm is recorded"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 12,
+    "title": "Fix: decreaseLiquidity rejects a position from another pool",
+    "text": "The exploit calls `nfp.decreaseLiquidity(1, 1000)` exactly as before. The patched function first checks `token0[tokenId] == address(this)`: position 1 does not hold the vault's stNXM, so the call reverts with `Dex token ID is not valid.` before any liquidity is removed, and `run()` reverts with the same reason."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 10,
+      "title": "Same attack: the position manager is deployed",
+      "text": "run() starts as before and deploys the PositionManager. Position 1 holds 1000 liquidity in a pool that does not contain stNXM; the patched constructor also registers position 2, the vault's own stNXM position."
+    },
+    {
+      "contract": "exploit",
+      "line": 12,
+      "title": "The attacker unwinds the arbitrary position",
+      "text": "It calls `decreaseLiquidity(1, 1000)`, the same call that removed all 1000 liquidity in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 12,
+      "title": "Fix: the position's pool is checked first",
+      "text": "decreaseLiquidity requires the position's token0 to be the vault's stNXM. Position 1 fails the check, so the call reverts with `Dex token ID is not valid.`; the revert unwinds run(), `stolen` stays 0 and no Proof event is emitted."
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price Curve LP collateral from the pool's cached virtual_price, not the live get_virtual_price()",
+  "summary": "`CurvePoolOracle._price()` values the Curve LP token with the pool's cached `virtual_price` instead of the live `get_virtual_price()`. The live view is recomputed from `D / totalSupply` and reads ~6.1x too high from the `receive()` callback inside `remove_liquidity`; the cached value is only written once the pool's state is consistent, so the reentrant `borrow(250,000 MAI)` is priced at the real collateral value and rejected.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.theblock.co/post/179333/decentralized-exchange-quickswap-exploited-for-220k-plans-to-close-lending-markets",
+    "note": "QuickSwap and the published analyses attribute the loss to Market's Curve LP oracle reading get_virtual_price() during a Curve remove_liquidity callback (read-only reentrancy). The incident response was operational (QuickSwap closed the Market lending markets); no fixed oracle was published. The code fix is ours: the oracle reads the pool's cached virtual_price (the crypto pool writes virtual_price only together with D, in tweak_price, claim_admin_fees and the first deposit, never in remove_liquidity's payout loop; the pool's own lp_price() uses it), falling back to get_virtual_price() for pools that have no cached value. The oracle stays a view function, so a reentrancy-lock probe (calling a @nonreentrant pool function) is not possible here."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x75a06c8e0e4a8c5b1677a3e5c4e57bfed1c21022",
+      "chainId": 137,
+      "contractName": "CurvePoolOracle",
+      "files": [
+        "contracts/oracles/CurvePoolOracle.sol",
+        "contracts/external/curve/ICurvePool.sol"
+      ],
+      "allowUnmatched": true
+    }
+  ],
+  "test": "test/Market_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "liquidate failed",
+    "label": "Reverts with \"liquidate failed\": the reentrant 250,000 MAI borrow is rejected (error 1004, insufficient liquidity), so there is no debt to self-liquidate and nothing leaves the mMAI market"
+  },
+  "fix": {
+    "contract": "0x75a06c8e0e4a8c5b1677a3e5c4e57bfed1c21022",
+    "file": "contracts/oracles/CurvePoolOracle.sol",
+    "line": 81,
+    "title": "Fix: the oracle reads the cached virtual price",
+    "text": "Inside the reentrant borrow, the oracle now reads the pool's cached `virtual_price` (1.0019) instead of `get_virtual_price()`, which at this moment returns 6.1214 because the LP supply is already burned but `D` is not yet reduced. The collateral is priced at 0.000664 instead of 0.004059, so the comptroller sees insufficient liquidity."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same attack: flash-loan WMATIC and stMATIC",
+      "text": "The exploit borrows 15.42M WMATIC from Aave and 34.58M WMATIC + 19.66M stMATIC from Balancer, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "add_liquidity mints 34.64M Curve LP",
+      "text": "The flash-loaned assets go into the Curve stMATIC/WMATIC pool, giving the attacker most of the LP supply."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Supply the Beefy shares as collateral",
+      "text": "90,000 LP go into Beefy and the 85,901 moo shares are supplied to Market's collateral market (429,507 cTokens). At this point the collateral is priced normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "remove_liquidity opens the reentrancy window",
+      "text": "Curve burns the 34.55M LP first, then sends native MATIC to the exploit before reducing `D`. From here until the payout loop ends, `get_virtual_price()` reads 6.1214 instead of ~1.002."
+    },
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Re-enter: borrow 250,000 MAI",
+      "text": "`receive()` calls `mMAI.borrow(250_000 ether)`, as before. The comptroller asks the oracle chain for the collateral price."
+    },
+    {
+      "contract": "0x75a06c8e0e4a8c5b1677a3e5c4e57bfed1c21022",
+      "file": "contracts/oracles/CurvePoolOracle.sol",
+      "line": 81,
+      "title": "Fix: the cached virtual price is used",
+      "text": "The patched oracle reads the pool's cached `virtual_price` (1.0019), not the inflated live view. The collateral is worth 0.000664 per cToken, not 0.004059, so `borrow` returns error 1004 (insufficient liquidity) and no MAI is sent."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Self-liquidation fails, the attack reverts",
+      "text": "The exploit's Liquidator calls `liquidateBorrow`, but there is no debt to liquidate. It reverts with \"liquidate failed\", which unwinds the whole transaction: the attacker keeps nothing and the mMAI market keeps its 250,027.8 MAI."
+    }
+  ]
+}

@@ -384,6 +384,83 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Stop pricing Yearn vault tokens from pricePerShare (freeze yvToken prices).** Cream's
+`PriceOracleProxy.getYvTokenPrice()` now reverts with `yvToken freeze` right after it confirms the
+asset is a registered Yearn vault token, instead of returning `underlyingPrice × pricePerShare()`.
+That is the whole change: one line in the oracle, same storage layout, same interface, and every
+other price path (Chainlink, v1 oracle, Curve LP, Uniswap LP, xSUSHI, ETH) is untouched. This is
+the fix Cream wrote on the day of the exploit
+([CreamFi/compound-protocol commit `679352c`](https://github.com/CreamFi/compound-protocol/commit/679352c4356c100d552ed4a29f5aa7fc5f6d8162),
+"freeze yvToken"), applied verbatim to the verified oracle
+[`0x338EEE…1f1d`](https://etherscan.io/address/0x338EEE1F7B89CE6272f302bDC4b952C13b221f1d#code)
+that the Comptroller used at the fork block.
+
+```diff
+     function getYvTokenPrice(address token) internal view returns (uint256) {
+         YvTokenInfo memory yvTokenInfo = yvTokens[token];
+         require(yvTokenInfo.isYvToken, "not a Yvault token");
++        revert("yvToken freeze");
+ 
+         uint256 pricePerShare;
+         address underlying;
+```
+
+**Why it stops the exploit.** The attack needs Cream to value crYUSD at `pricePerShare()` twice: to
+let the second contract borrow yUSD from crYUSD in its recursive loop, and to accept the doubled
+price after the withdraw-and-donate step. With the freeze, the first `crYUSD.borrow()` makes
+`borrowAllowed()` call `getUnderlyingPrice(crYUSD)`, which reverts with `yvToken freeze`. That
+unwinds the yUSD borrow, the crETH mint and the whole 524,102 WETH Aave flash loan; the exploit's
+low-level call to the second contract returns `false`, and when its MakerDAO callback tries to
+unwind the Curve position it holds crYUSD instead of Curve LP, so `remove_liquidity_imbalance`
+reverts with `Slippage screwed you` and the whole transaction reverts. `pricePerShare` is never
+pumped and nothing is borrowed: crETH keeps its 5,105.85 ETH and crDAI its 1,325,841.97 DAI,
+against 2,748.02 WETH of attacker profit and both markets drained to 0 on the original oracle.
+The cost of this fix is that yvToken markets (crYUSD here) can no longer be priced, so they can
+neither be borrowed nor count as collateral until a manipulation-resistant price replaces it; the
+Remediation section above lists such alternatives.
+
+**Provenance.** Cream's commit `679352c` (branch `freeze_yv_token`, 27 Oct 2021). It sits one line
+lower in the verified source than in the repository. The companion commit `fd33eeb` on that branch
+(a hardcoded pause of crYUSD redemptions in the Comptroller) does not touch pricing and is not
+part of this patch. We found no on-chain record that the freeze was deployed: the Comptroller
+emitted no `NewPriceOracle` after the exploit and the oracle at `0x338EEE…1f1d` emitted no
+configuration events in the weeks after it. Cream's public statement was that it had "paused our
+v1 lending markets on Ethereum" and patched the vulnerability
+([The Register](https://www.theregister.com/2021/10/28/cream_ethereum_theft/)); its
+[post-mortem](https://medium.com/cream-finance/post-mortem-exploit-oct-27-507b12bb6f8e) names the
+manipulated yUSD `pricePerShare` as the root cause.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/PriceOracle/PriceOracleProxy.sol](patch/src/contracts/PriceOracle/PriceOracleProxy.sol))
+compiles with the oracle's exact settings (solc 0.5.17, optimizer 200 runs; the original verified
+source reproduces the deployed bytecode) and is etched over the oracle
+([patch/runtime/](patch/runtime/0x338eee1f7b89ce6272f302bdc4b952c13b221f1d.hex)).
+[test/Cream_2_patch.sol](test/Cream_2_patch.sol) runs the Playground's exploit contract (a
+self-contained copy of the PoC's inline attack) against both oracle versions at the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2021-10-Cream_2_exp --match-path test/Cream_2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsCream` (control, original code) | PASS: exploit keeps 2,748.02 WETH; crETH cash 5,105.85 ETH → 0, crDAI cash 1,325,841.97 DAI → 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Slippage screwed you` after the oracle's `yvToken freeze`; exploit WETH 0, crETH, crDAI and crUSDC cash unchanged |
+| `test_patched_yvTokenPriceFrozen` (functionality) | PASS: `getUnderlyingPrice(crYUSD)` returns 279,300,989,046,321 on the original oracle and reverts with `yvToken freeze` on the patched one |
+| `test_patched_otherMarketsStillPriceAndLend` (functionality) | PASS: ETH, DAI and USDC prices unchanged; a user who supplies 100 ETH to crETH borrows 10,000 DAI from crDAI |
+
+The original `test/Cream_2_exp.sol` fails offline with `CreateCollision` (the fork state already
+has an account at the test contract's first CREATE address), independently of this patch; the
+patch test deploys the exploit with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed oracle. "Go to the fix" jumps to the `revert("yvToken freeze")` line
+in `getYvTokenPrice()`, reached from the second contract's first yUSD borrow.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated PoCs

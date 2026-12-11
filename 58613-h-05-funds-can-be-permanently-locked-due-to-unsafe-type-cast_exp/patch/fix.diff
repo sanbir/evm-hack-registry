@@ -1,0 +1,10 @@
+--- a/test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol
++++ b/test/58613-h-05-funds-can-be-permanently-locked-due-to-unsafe-type-cast.sol
+@@ -72,6 +72,7 @@
+         address delegateTo = currentDelegation;
+         require(delegateTo != address(0), "No delegation set");
+         // Source: StakingManager — l1Write.sendTokenDelegate(delegateTo, uint64(amount), false);
++        require(amount <= type(uint64).max, "Amount exceeds uint64 max"); // FIX: refuse amounts the uint64 L1 delegation cannot carry (Kinetiq post-audit code)
+         l1Write.sendTokenDelegate(delegateTo, uint64(amount), false); // @> VULN: unsafe uint256→uint64 cast; amount > type(uint64).max truncates (e.g. max+1 → 0)
+         // FIX: l1Write.sendTokenDelegate(delegateTo, SafeCast.toUint64(amount), false);
+     }

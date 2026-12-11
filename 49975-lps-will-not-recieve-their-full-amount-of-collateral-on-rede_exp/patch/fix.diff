@@ -1,0 +1,13 @@
+--- a/test/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede.sol
++++ b/test/49975-lps-will-not-recieve-their-full-amount-of-collateral-on-rede.sol
+@@ -52,8 +52,8 @@
+     function getIndexTokenSwapRate(uint256 sharesIn) public view returns (uint256 previewAssetsOut) {
+         uint8 decimalOffset = SYSTEM_DECIMALS - indexToken.decimals();
+         uint256 totalAssetsMinusVaultDebt = collateral.balanceOf(address(this));
+-        // @> VULN: totalSupply is added to 10**decimalOffset instead of multiplied, so the redeem quote is not 18-decimal collateral
+-        previewAssetsOut = sharesIn * totalAssetsMinusVaultDebt / (indexToken.totalSupply() + 10 ** uint256(decimalOffset));
++        // FIX: scale the 6-decimal supply up to 18 decimals (multiply by 10**decimalOffset) instead of adding the offset
++        previewAssetsOut = sharesIn * totalAssetsMinusVaultDebt / (indexToken.totalSupply() * 10 ** uint256(decimalOffset));
+     }
+ 
+     function redeem(uint256 sharesIn) external returns (uint256 paid) {

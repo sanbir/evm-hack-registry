@@ -64,6 +64,58 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Value the maker deposit at the larger of the spot and TWAP prices.** `depositMaker` now prices
+the deposit at `max(spotPrice, twapPrice)` instead of the spot price alone. `manipulate`, which
+stands for a Uniswap swap, now also records the pool's oracle observation the way Uniswap V3
+does: once per block, with the price from before the swap. The two new state variables are
+appended after `liquidity`; the functions and their signatures are unchanged.
+
+```diff
+ contract Vulnerable {
+-    uint256 public spotPrice = 100; uint256 public liquidity; function manipulate(uint256 p) external { spotPrice = p; } function depositMaker(uint256 amount) external returns (uint256) { liquidity += amount; return amount * spotPrice; }
++    uint256 public spotPrice = 100; uint256 public liquidity; uint256 public twapPrice = 100; uint256 public twapBlock; function manipulate(uint256 p) external { if (block.number > twapBlock) { twapPrice = spotPrice; twapBlock = block.number; } spotPrice = p; } function depositMaker(uint256 amount) external returns (uint256) { liquidity += amount; return amount * (spotPrice > twapPrice ? spotPrice : twapPrice); }
+ }
+```
+
+**Why it stops the exploit.** The attack swaps the spot price from 100 down to 1 and deposits in
+the same transaction, so the deposit is valued at the manipulated price (100 units valued at 100
+instead of 10000). With the fix the swap still moves the spot price to 1, but the TWAP keeps the
+pre-swap 100, and the deposit is priced at `max(1, 100) = 100`: it is valued at 10000, the check
+`== 100` fails and `success` stays `false`. A price move that has settled over a block is still
+honoured, so honest deposits follow the market.
+
+**Provenance.** The Sherlock report recommends dropping the fee "equivalent liquidity" on maker
+deposits and taking a share of fees from the depositor instead. Ammplify shipped a different fix
+in its public repository: `PoolLib.getEquivalentLiq` now also takes a TWAP price and returns the
+larger of the spot-based and TWAP-based equivalent liquidity
+([AmmplifyPublic commit 79ab2f9](https://github.com/itos-finance/AmmplifyPublic/commit/79ab2f9283ad4989a7feea7682e15b17cd48ec03),
+following "use twap in equivalent price"). The larger value raises the share price a new maker
+pays, so a same-block swap can no longer make the deposit cheaper for the depositor. The reduced
+model has no fee/share split, so the same rule is applied to the one price-dependent value it
+has, the deposit's valuation. The model's swap had no oracle at all; the observation write added
+to `manipulate` is what Uniswap V3 itself does on the first swap of a block.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63167-ammplify-maker-spot-price.sol](patch/src/test/63167-ammplify-maker-spot-price.sol);
+[test/63167-ammplify-maker-spot-price_patch.sol](test/63167-ammplify-maker-spot-price_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: after the swap to price 1, `depositMaker(100)` returns 100 and `success` is `true` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: spot price is 1, TWAP stays 100, the deposit is valued at 10000; `success` stays `false` |
+| `test_patched_depositValuedAtFairPrice` (functionality) | PASS: an unmanipulated deposit is valued at the spot price 100; after a real move to 80 settles over a block, the TWAP is 80 and deposits are valued at 80 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `bug.depositMaker(100)` call,
+which now prices the deposit at the TWAP instead of the pushed-down spot price.
+
 ## How to reproduce
 
 ```bash

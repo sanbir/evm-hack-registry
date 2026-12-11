@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Send the treasury share through Treasury.deposit instead of a raw transfer",
+  "summary": "`_processDistributions` now approves the Treasury for `shares[3]` and calls `ITreasury(treasury).deposit(...)` instead of `safeTransfer`. `deposit()` is the only path that raises `_balances`, so the 1000 RAAC is booked as it arrives and `withdraw` can spend it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://codehawks.cyfrin.io/c/2025-02-raac/s/2864",
+    "note": "The CodeHawks report (nikikiki, 2025-02-raac) recommends safeApprove + treasury.deposit in _processDistributions and emergencyWithdraw. No fix commit for the audited FeeCollector was found; RAAC's later core-contracts snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) redesigned fee delivery around an IDistributionTarget interface and documents that a raw-transfer fallback can lock funds, but its FeeCollector source is not public there. The patch applies the recommendation to the only transfer this model has: approve then deposit, on the two existing lines. The model's Token has no safeApprove, so its plain approve is used; emergencyWithdraw does not exist in this model. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57207-treasury-balance-tracking-bypass-in-feecollector-codehawks-r.sol",
+      "patched": "patch/src/test/57207-treasury-balance-tracking-bypass-in-feecollector-codehawks-r.sol"
+    }
+  ],
+  "test": "test/57207-treasury-balance-tracking-bypass-in-feecollector-codehawks-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "accounted",
+    "label": "Reverts with accounted: the Treasury books the 1000 RAAC (getBalance = 1000), so nothing is left unaccounted or locked"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 118,
+    "title": "Fix: the treasury share goes in through deposit()",
+    "text": "After approving the Treasury, the collector calls deposit(RAAC, 1000 ether). deposit pulls the tokens with transferFrom and adds them to _balances[RAAC] and _totalValue, so the Treasury's books and its token balance both read 1000 RAAC."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same run: a user pays 1000 RAAC into the fee collector",
+      "text": "run() starts as before. collectFee pulls 1000 RAAC from the payer into the FeeCollector."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The fee admin distributes collected fees",
+      "text": "distributeCollectedFees puts the whole 1000 RAAC into shares[3], the treasury bucket, and calls _processDistributions."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 117,
+      "title": "The collector approves the Treasury",
+      "text": "Instead of transferring, the collector lets the Treasury pull shares[3] = 1000 RAAC."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "Fix: deposit() is called for the treasury share",
+      "text": "The collector calls Treasury.deposit(RAAC, 1000 ether), the path the Treasury's accounting is built on."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 77,
+      "title": "The Treasury books the 1000 RAAC",
+      "text": "After pulling the tokens, deposit adds 1000 RAAC to _balances[RAAC]. The accounted balance now equals the token balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "No unaccounted balance: the run reverts",
+      "text": "The run requires getBalance(RAAC) to still be 0. It is 1000 RAAC, so require reverts with accounted and the whole run is rolled back. With the fix, withdraw can spend the full 1000 RAAC."
+    }
+  ]
+}

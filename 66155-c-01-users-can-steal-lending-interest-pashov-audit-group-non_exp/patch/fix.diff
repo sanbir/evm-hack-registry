@@ -1,0 +1,36 @@
+--- a/test/66155-c-01-users-can-steal-lending-interest-pashov-audit-group-non.sol
++++ b/test/66155-c-01-users-can-steal-lending-interest-pashov-audit-group-non.sol
+@@ -137,8 +137,10 @@
+             // Update rewards for recipient before transfer
+             ILendingPool(_lendingPool).updateUserReward(to);
+         }
+-        // actual share amount is
+-        // @> VULN: raw RToken moves without accruing interest or writing either account's index
++        // FIX: mint each account's pending interest into its raw balance and set its index to now
++        uint256 currentLiquidityIndex = ILendingPool(_lendingPool).getNormalizedIncome();
++        if (from != address(0)) _mintUserInterest(from, currentLiquidityIndex);
++        if (to != address(0)) _mintUserInterest(to, currentLiquidityIndex);
+         super._update(from, to, amount);
+     }
+ 
+@@ -154,6 +156,20 @@
+         require(usd.transfer(account, paid), "pay");
+         if (raw > 0) super._update(account, address(0), raw);
+     }
++
++    function _mintUserInterest(address user, uint256 currentPoolIndex) internal {
++        uint256 userBalance = super.balanceOf(user);
++        // If user has no balance, just update index
++        if (userBalance == 0) {
++            _userState[user].index = currentPoolIndex;
++            return;
++        }
++        uint256 userIndex = currentPoolIndex - _userState[user].index;
++        // Update user index to the current liquidity index to prevent interest exploitation
++        _userState[user].index = currentPoolIndex;
++        // Mint the accrued interest into the raw balance
++        if (userIndex > 0) _mint(user, userBalance.rayMul(userIndex));
++    }
+ }
+ 
+ contract RTokenFixed is RToken {

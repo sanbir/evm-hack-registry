@@ -1,0 +1,18 @@
+--- a/test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol
++++ b/test/48699-dos-by-draining-creditsbonds-using-clearunusedbond-ottersec.sol
+@@ -49,6 +49,7 @@
+     function sendToVault(address user, uint256 payload) external {
+         uint256 epoch = currentEpoch - 1;
+         userCredit[epoch][user] -= payload;
++        totalCreditPerEpoch[epoch] -= payload; // FIX: spent credit leaves the epoch total
+         (bool ok,) = vault.call{value: payload}("");
+         require(ok, "vault");
+     }
+@@ -56,7 +57,6 @@
+     function clearUnusedBond(uint256 epoch) external {
+         require(!epochCleared[epoch], "cleared");
+         epochCleared[epoch] = true;
+-        // @> VULN: totalCreditPerEpoch still includes bonds already sent to the vault
+         uint256 payout = totalCreditPerEpoch[epoch];
+         delete totalCreditPerEpoch[epoch];
+         (bool ok,) = msg.sender.call{value: payout}("");

@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the router's own caller against the vault's payout-manager role",
+  "summary": "`batchSetMerkleRootsStrict()` now requires `msg.sender` to be a payout manager or the owner of each target vault before it forwards to `setMerkleRoots()`. The vault's check only ever sees the router, so the router has to apply the same check to its own caller; an outsider's forged root is refused even though the router itself holds the role.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/AmpleEarn-security-review_2025-12-12.md",
+    "note": "Pashov recommended to \"enforce authorization inside batchSetMerkleRootsStrict() or call the setMerkleRoots() through EVC\". The finding is marked Resolved (fixes review commit 18d3067 of layer3xyz/ample-earn), but that repository is private (raw.githubusercontent.com and github.com return 404), so the shipped code could not be read. The patch takes the first option and reuses the vault's own rule (`isPayoutManager[caller] || caller == owner`), read through the vault's public getters; the reduction has no EVC, so the second option cannot be modelled. Nothing else changes: the vault, the storage layout and the router's interface are as before."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol",
+      "patched": "patch/src/test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol"
+    }
+  ],
+  "test": "test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NotPayoutManagerRole()",
+    "label": "Reverts with NotPayoutManagerRole: no root is set, the vault keeps its 100 USDC"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "file": "test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol",
+    "line": 170,
+    "title": "Fix: the router checks who is calling it",
+    "text": "Before forwarding, the router asks the target vault whether `msg.sender` (the Attacker contract) is a payout manager or the owner. It is neither, so the router reverts with `NotPayoutManagerRole` and `setMerkleRoots()` is never called. The router keeping its own payout-manager role no longer helps an outsider."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 247,
+      "title": "Same setup: the router is still a payout manager",
+      "text": "The deployment is unchanged: the vault owner registered the router as a payout manager and funded the vault with 100 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Same attack: forged root through the router",
+      "text": "The Attacker calls `batchSetMerkleRootsStrict` with a designated-recipient root that pays itself 100 USDC, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol",
+      "line": 169,
+      "title": "The router looks up the target vault",
+      "text": "For each entry the router now reads the vault it is about to call, so it can apply that vault's own role check to its caller."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "file": "test/64041-c-01-unrestricted-router-allows-unauthorized-merkle-root-set.sol",
+      "line": 170,
+      "title": "Fix: the caller is not authorized",
+      "text": "`isPayoutManager(Attacker)` is false and the owner is the owner helper, so the router reverts with `NotPayoutManagerRole`. No root is stored, the claim never runs, and the vault keeps all 100 USDC; the Attacker ends with 0."
+    }
+  ]
+}

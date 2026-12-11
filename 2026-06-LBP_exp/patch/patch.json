@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Never pay mining rewards to the LBP/USDT pair",
+  "summary": "`LBPHashrate._harvest()` now returns early for the AMM pair, as it already does for `DEAD`. The pair can still end up holding hashrate, but harvesting it no longer mints LBP into the pool's balance, so there is no unbacked LBP for the attacker to sell for the pool's USDT.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2067424733747122259",
+    "note": "SlowMist's analysis names the cause: a zero-value LBPHashrate.transferFrom(pair, DEAD, 0) needs no allowance and runs _harvest(pair), which calls LBP.mintReward(pair, reward); the minted LBP raises the pair's balance but not its reserve, and the attacker swaps it out for the pool's USDT. No fix, redeploy or statement from the project was found (LBP is immutable and has no admin keys). The code fix of the named cause is ours: _harvest() skips the pair, the protocol's own rule ('pair holds no hashrate by construction', LBP Layer 8 skips harvesting the pair, LBP.balanceOf(pair) ignores pending rewards). The zero-value transferFrom itself is left alone: harvesting another holder only pays that holder its own reward. No storage, constructor, immutable or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5e3cbc82d020be91a989eb747934104e9ab585fe",
+      "chainId": 56,
+      "contractName": "LBPHashrate",
+      "files": [
+        "src/LBPHashrate.sol"
+      ]
+    }
+  ],
+  "test": "test/LBP_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with transferFrom reverted: no LBP is minted into the pair, the dump returns ~427,190 USDT less than the attacker owes, and Moolah's 7,772,960 USDT repayment fails"
+  },
+  "fix": {
+    "contract": "0x5e3cbc82d020be91a989eb747934104e9ab585fe",
+    "file": "src/LBPHashrate.sol",
+    "line": 713,
+    "occurrence": 19,
+    "title": "Fix: _harvest(pair) returns before paying anything",
+    "text": "The zero-value transferFrom(pair, DEAD, 0) still reaches _harvest(pair), but the new first line (712, `user == address(pair)`) returns at once; the via-IR build attributes that check to this line. The pair's 10,737,333 hashrate earns it nothing: no mintReward, no StaticReward, no ~115,092 LBP appearing in the pool's balance, and no ~92,074 LBP dynamic share minted to RefVault."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "Same attack: borrow all of Moolah's USDT",
+      "text": "run() flash-borrows Moolah's 7,772,960 USDT exactly as before; inside the callback it also takes the Pancake Vault's 34,088,305 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Pump: 15M USDT buys 10,436 LBP",
+      "text": "The pump buy crushes the pair's LBP reserve to ~307.78 LBP against ~15,441,282 USDT, unchanged by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 209,
+      "title": "The pair is still credited 10,737,333 hashrate",
+      "text": "The skim in the second LP add made the pair the staged LP source, so this zero-value transfer settles the add and notifyCredit mints 10,737,333 hashrate to the pair. The patch does not touch crediting."
+    },
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Poke the pair's harvest",
+      "text": "hashrate.transferFrom(pair, dead, 0) needs no allowance and runs _harvest(pair). On the original code this minted ~115,092 LBP straight into the pair."
+    },
+    {
+      "contract": "0x5e3cbc82d020be91a989eb747934104e9ab585fe",
+      "file": "src/LBPHashrate.sol",
+      "line": 713,
+      "occurrence": 19,
+      "title": "Fix: the pair is never paid",
+      "text": "_harvest() returns for the pair before reading its hashrate. Nothing is minted; the pair's LBP balance stays equal to its reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "The dump only sells the attacker's own LBP",
+      "text": "With no minted LBP in the pool, only the attacker's own 9,705.66 LBP (after the 5% sell tax) goes in, for 20,365,209 USDT out instead of 21,161,734."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Repay the Vault, then Moolah's pull fails",
+      "text": "The Vault's 34,088,305 USDT is settled, leaving the attacker ~427,190 USDT short of the 7,772,960 USDT Moolah pulls back. That transferFrom fails and the whole attack reverts with \"transferFrom reverted\"."
+    }
+  ]
+}

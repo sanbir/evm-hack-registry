@@ -390,6 +390,86 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Zero the channel's balances before refunding partyA.** `LCOpenTimeout()` copies partyA's ETH
+and token balances into locals, writes 0 to `ethBalances[0]` and `erc20Balances[0]`, and only
+then makes the two refund transfers, which now send the cached amounts. This is the fix
+SpankChain wrote the day after the attack ([virtual-channels commit `55d5e6d`](https://github.com/SpankChain/virtual-channels/commit/55d5e6dedd02addd3a75777c46dfb31f616414f4),
+"reentrancy fixes", `contracts/LedgerChannel.sol`), applied verbatim to the verified source.
+Nothing else changes: same storage layout, same interface, the `delete` at the end stays.
+
+```diff
+         require(msg.sender == Channels[_lcID].partyAddresses[0] && Channels[_lcID].isOpen == false);
+         require(now > Channels[_lcID].LCopenTimeout);
+ 
+-        if(Channels[_lcID].initialDeposit[0] != 0) {
+-            Channels[_lcID].partyAddresses[0].transfer(Channels[_lcID].ethBalances[0]);
++        //reentry
++        uint256 ethBalance = Channels[_lcID].ethBalances[0];
++        uint256 erc20Balance = Channels[_lcID].erc20Balances[0];
++
++        Channels[_lcID].ethBalances[0] = 0;
++        Channels[_lcID].erc20Balances[0] = 0;  
++
++        if(ethBalance != 0) {
++            Channels[_lcID].partyAddresses[0].transfer(ethBalance);
+         } 
+-        if(Channels[_lcID].initialDeposit[1] != 0) {
+-            require(Channels[_lcID].token.transfer(Channels[_lcID].partyAddresses[0], Channels[_lcID].erc20Balances[0]),"CreateChannel: token transfer failure");
++        if(erc20Balance != 0) {
++            require(Channels[_lcID].token.transfer(Channels[_lcID].partyAddresses[0], erc20Balance),"CreateChannel: token transfer failure");
+         }
+ 
+-        emit DidLCClose(_lcID, 0, Channels[_lcID].ethBalances[0], Channels[_lcID].erc20Balances[0], 0, 0);
++        emit DidLCClose(_lcID, 0, ethBalance, erc20Balance, 0, 0);
+ 
+         // only safe to delete since no action was taken on this channel
+         delete Channels[_lcID];
+```
+
+**Why it stops the exploit.** The attack works because every re-entrant `LCOpenTimeout()` call
+reads the same untouched `ethBalances[0] = 5 ETH` and pays it out again. With the fix the outer
+call zeroes the stored balances before its first transfer. The helper's `transfer()` still
+re-enters once, but the nested call reads 0 for both balances and skips both transfers; with no
+token transfer there is no further re-entry, so the loop ends after one nested call instead of 32.
+In the replay the helper gets back only its own 5 ETH deposit, and `LedgerChannel` keeps its
+161.925 ETH (the vulnerable run loses 155 ETH of it).
+
+**Provenance.** SpankChain's post-mortem ["We Got Spanked: What We Know So Far"](https://medium.com/spankchain/we-got-spanked-what-we-know-so-far-d5ed3a0f38fe)
+names the cause: `LCOpenTimeout` deletes the channel data only after the token transfer. The
+patch is the `LCOpenTimeout()` hunk of commit `55d5e6d` (branch `reentrancy-fix`); that commit's
+other edits (reordering in `createChannel`/`joinChannel`, moving `numChannels--`, TODO comments)
+are not part of this bug and are left out. The later `reentrancy-protection` branch went further
+(a channel status enum, a single whitelisted token, SafeMath for the timeout); those change the
+storage layout and are not needed to remove this root cause. The patch also leaves the
+`now + _confirmTime` overflow (remediation item 4) in place: it lets the attacker skip the
+waiting period, but on its own it only refunds the caller's own deposit.
+
+**Verified with Foundry.** The patched source ([patch/src/LedgerChannel.sol](patch/src/LedgerChannel.sol))
+compiles with the on-chain contract's exact settings (solc 0.4.24, optimizer 500 runs; the
+original source reproduces the deployed bytecode) and is etched over `LedgerChannel` at the
+PoC's fork block ([patch/runtime/](patch/runtime/0xf91546835f756da0c10cfa0cda95b15577b84aa7.hex)).
+[test/SpankChain_patch.sol](test/SpankChain_patch.sol) runs the PoC's own
+`SpankChainExploitHelper` against both versions:
+
+```bash
+_shared/run_poc.sh 2018-10-SpankChain_exp --match-path test/SpankChain_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reentrancyDrainsLedgerChannel` (control, original code) | PASS: the helper pays the attacker 160 ETH for a 5 ETH deposit; `LedgerChannel` loses 155 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attacker gets back exactly its 5 ETH; `LedgerChannel` stays at 161.925383694080109779 ETH; the channel is deleted |
+| `test_patched_openTimeoutRefundsDeposit` (functionality) | PASS: an unjoined channel with 2 ETH and 100 tokens cannot be reclaimed before its timeout, is refunded exactly once after it, and a second call reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `LCOpenTimeout()`. "Go to the fix" jumps to the line that zeroes
+the balance before the first refund; the walkthrough follows the single nested call that finds
+nothing left to send.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

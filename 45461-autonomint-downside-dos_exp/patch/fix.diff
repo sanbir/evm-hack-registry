@@ -1,0 +1,15 @@
+--- a/test/45461-autonomint-downside-dos.sol
++++ b/test/45461-autonomint-downside-dos.sol
+@@ -4,7 +4,11 @@
+ // AuditVault 45461: Autonomint downsideProtected DoS. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public downsideProtected; function setDownside(uint256 p) external { downsideProtected = p; } function settle(uint256 pnl) external view returns (uint256) { return pnl - downsideProtected; }
++    error CDS_OnlyBorrowCancall();
++    // FIX: downside protection is booked only by the protocol's borrowing contract (CDS onlyBorrowingContract).
++    address public constant BORROWING = address(0xB022);
++    modifier onlyBorrowingContract() { if (msg.sender != BORROWING) revert CDS_OnlyBorrowCancall(); _; }
++    uint256 public downsideProtected; function setDownside(uint256 p) external onlyBorrowingContract { downsideProtected = p; } function settle(uint256 pnl) external view returns (uint256) { return pnl - downsideProtected; }
+ }
+ 
+ contract Exploit {

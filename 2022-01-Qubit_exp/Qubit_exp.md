@@ -142,6 +142,68 @@ sequenceDiagram
 5. **Cap and time-delay large mints** on the destination so an attacker cannot extract the full amount
    before the off-chain relayers notice the anomaly.
 
+## Fix
+
+**Reject the native-ETH resource in the ERC20 deposit path.** `QBridgeHandler.deposit()`, the
+ERC20 entry point, now requires `tokenAddress != ETH` before the whitelist check. Native ETH must
+use `depositETH()`, which checks `msg.value`. Nothing else changes: no storage layout, constructor
+or interface change, and `depositETH()`, ERC20 deposits and `executeProposal()` work as before.
+
+```diff
+         address tokenAddress = resourceIDToTokenContractAddress[resourceID];
++        require(tokenAddress != ETH, "QBridgeHandler: use depositETH for ETH");
+         require(contractWhitelist[tokenAddress], "provided tokenAddress is not whitelisted");
+```
+
+**Why it stops the exploit.** The attacker's `resourceID` is the bridge's ETH resource, whose
+token address is the handler's `ETH = address(0)` constant. In `deposit()` that address reached
+`safeTransferFrom`, a low-level `transferFrom` call to an address with no code. Such a call
+succeeds and returns no data, which `SafeToken` accepts, so a Deposit for 190e18 was recorded
+with nothing paid. With the fix, `deposit()` reverts on that resource with
+"QBridgeHandler: use depositETH for ETH". The revert also undoes QBridge's nonce bump. The deposit
+nonce stays at 85 and no `Deposit` event is emitted, so the relayers have nothing to mint against
+on BSC.
+
+**Provenance.** The cause is the one named in Qubit's exploit report
+(<https://medium.com/@QubitFin/protocol-exploit-report-305c34540fa3>, quoted by
+[rekt.news](https://rekt.news/qubit-rekt)). The handler's resource first pointed at WETH. When
+`depositETH()` was added, the token address became the zero address that stands for ETH, but the
+legacy `deposit()` stayed callable, and `safeTransferFrom` on the zero address does not revert.
+
+The chain confirms this. `QBridge.setResource(handler, 0x…2f422fe9…7f01, WETH)` ran at block
+13,708,310, and the same `resourceID` was re-pointed to `address(0)` at block 13,797,391. That
+second call also set `contractWhitelist[address(0)] = true` through `setResource`, and
+`tokenContractAddressToResourceID[address(0)]` is the attack's `resourceID`.
+
+This corrects the sections above in two places. The `resourceID` is registered, not unknown: it is
+the bridge's ETH resource. `address(0)` is whitelisted on purpose, as the ETH sentinel, not
+through a deployment slip.
+
+Qubit replaced the QBridge proxy's logic at block 14,092,291, about 2,100 blocks after the attack,
+but that contract is unverified and the handler was never upgraded. No published code fix exists,
+so this change is ours: it removes the named cause by refusing the ETH sentinel in `deposit()`.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/bridge/QBridgeHandler.sol](patch/src/contracts/bridge/QBridgeHandler.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the handler's
+logic contract `0x80D148…a629b` at the fork block
+([patch/runtime/](patch/runtime/0x80d1486ef600cc56d4df9ed33baf53c60d5a629b.hex)).
+[test/Qubit_patch.sol](test/Qubit_patch.sol) runs the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2022-01-Qubit_exp --match-path test/Qubit_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_depositRecordedWithoutPayment` (control, original code) | PASS: deposit nonce 85 → 86, one `Deposit` event, attacker paid 0 ETH and the handler received nothing |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with "QBridgeHandler: use depositETH for ETH"; nonce stays 85, no `Deposit` event |
+| `test_patched_depositETHStillWorks` (functionality) | PASS: an honest `depositETH` of 1 ETH locks 1 ETH in the handler and records a deposit |
+| `test_patched_erc20DepositStillWorks` (functionality) | PASS: an ERC20 resource registered by the bridge owner still pulls 100 tokens into the handler through `deposit()` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `deposit()`. "Go to the fix" jumps to the new `require` in
+`QBridgeHandler.deposit`, where the call reverts.
+
 ---
 
 ## How to reproduce

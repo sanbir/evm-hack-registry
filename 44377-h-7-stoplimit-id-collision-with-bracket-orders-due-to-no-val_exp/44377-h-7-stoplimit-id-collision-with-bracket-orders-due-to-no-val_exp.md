@@ -97,6 +97,71 @@ Direct loss of other users' escrow. Here the numbers are 15,000 USDT deposited, 
 
 Put the calling contract and a monotonic nonce into `generateOrderId`, and reject `fillStopLimitOrder` when `orders[existingOrderId]` is already populated. The sponsor fixed the id derivation in [gfx-labs/oku-custom-order-types#1](https://github.com/gfx-labs/oku-custom-order-types/pull/1).
 
+## Fix
+
+**Give every order id its own per-sender nonce.** `AutomationMaster` gains a
+`mapping(address => uint96) nonces`, and `generateOrderId` consumes `nonces[sender]++` and
+hashes `(sender, nonce, previous blockhash)` instead of `(sender, block.timestamp)`. The function
+is no longer `view`. Bracket and StopLimit are unchanged. This is the fix Oku shipped
+([commit 9128d1e](https://github.com/gfx-labs/oku-custom-order-types/commit/9128d1e4ad45d6713c455ed9771cc49cdab15347),
+"rework order ID generation", listed for issue 761 in
+[gfx-labs/oku-custom-order-types#1](https://github.com/gfx-labs/oku-custom-order-types/pull/1)).
+
+```diff
+ contract AutomationMaster is IOrderIdMaster {
++    mapping(address => uint96) private nonces; // FIX: per-sender order nonce, shared by Bracket and StopLimit
+     ///@notice generate a random and unique order id
+-    function generateOrderId(address sender) external view override returns (uint96) {
++    function generateOrderId(address sender) external override returns (uint96) {
++        uint96 nonce = nonces[sender]++; // FIX: every id consumes the sender's next nonce
+         uint256 hashedValue = uint256(
+-            // @> VULN: id is keccak(sender, block.timestamp) only — no calling contract, no nonce — so Bracket and StopLimit collide
+-            keccak256(abi.encodePacked(sender, block.timestamp))
++            keccak256(abi.encodePacked(sender, nonce, blockhash(block.number == 0 ? 0 : block.number - 1))) // FIX: nonce + previous blockhash
+         );
+         return uint96(hashedValue);
+-        // FIX: keccak(sender, block.timestamp, msg.sender, ++nonce) so each contract and each order is distinct
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the attacker's bracket order and stop-limit,
+opened in the same block, to share one id. With the fix the bracket order takes nonce 0 and the
+stop-limit nonce 1, so the two hashes differ. The stop fill would open its own bracket order
+instead of overwriting the 5,000 USDT one and pushing its id a second time, and a repeated cancel
+of one id reverts with `Order not active`. In the PoC's run the check that the ids collided
+(`require(stopOrderId == bracketOrderId)`) reverts with `ids diverged` and the whole run is rolled
+back: the attacker keeps its own 15,000 USDT and no more, and Bracket still holds and books the
+victim's 5,000 USDT.
+
+**Provenance.** Oku's shipped change, applied to the PoC's `AutomationMaster`. One deviation:
+the EVM Playground replays the PoC at block 0, where the shipped `block.number - 1` underflows,
+so the patch reads `blockhash(block.number == 0 ? 0 : block.number - 1)`; on every block from 1
+on it is the shipped expression. The watson's recommendation (pass the calling contract and a
+global nonce) was not what Oku merged, and the existence check on `orders[existingOrderId]`
+suggested in Remediation above was not shipped either: the merged `Bracket._createOrder` still
+writes the order unchecked. The per-sender nonce alone already removes the collision.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol](patch/src/test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val.sol);
+[test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val_patch.sol](test/44377-h-7-stoplimit-id-collision-with-bracket-orders-due-to-no-val_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_cancel_steals_victim_escrow` (control, original code) | PASS: ids collide, attacker deposits 15,000 and gets 20,000 USDT, Bracket left at 0 while the victim order books 5,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ids diverged`; attacker holds 15,000 USDT, profit 0; Bracket keeps 5,000 USDT and the victim withdraws it |
+| `test_patched_bracketAndStopFillGetDistinctIds` (functionality) | PASS: same-block bracket and stop ids differ, the fill opens a third order, cancels refund 5,000 and 10,000, a repeated cancel reverts, the victim gets 5,000 back |
+| `test_patched_sameBlockIdsAreUnique` (functionality) | PASS: three ids for one sender in one block are all different |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `AutomationMaster`. "Go to the fix" stops on the hash that gives the
+stop-limit a different id from the attacker's bracket order.
+
 ## How to reproduce
 
 ```bash

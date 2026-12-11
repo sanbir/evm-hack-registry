@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale the reward share by the boost instead of replacing it",
+  "summary": "`_calculatePendingRewards` now sets `userShare` to `userShare * boost / WEIGHT_PRECISION` when the boost is non-zero, the formula `_updateUserReward` already uses. Alice's 100 ether share with a 2x boost becomes 200 ether instead of 20000 wei.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.md",
+    "note": "Pashov Audit Group C-03 recommends replacing `boost > 0 ? boost : userShare` with `boost > 0 ? (userShare * boost) / WEIGHT_PRECISION : userShare`. No protocol fix could be checked: the Pashov report the finding links (RegnumAurum-security-review_2025-05-06.md) is no longer in pashov/audits, and the Regnum Aurum contracts repository is private. The patch applies the recommended line in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol",
+      "patched": "patch/src/test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i.sol"
+    }
+  ],
+  "test": "test/66157-c-03-incorrect-boost-application-leads-to-inflated-rewards-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "preview was not the boost bps",
+    "label": "Reverts with preview was not the boost bps: the pending reward is 200 ether, so no 20000 wei payout happens and the gauge keeps the 200 ether Alice is owed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: the boost scales the share",
+    "text": "With boost = 20000 (2x), userShare becomes 100 ether * 20000 / 10000 = 200 ether. The basis-point value is a multiplier again, not the reward itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same run: preview the pending reward",
+      "text": "Alice staked 1000 ether, the gauge accrued 100 ether of rewards and her boost is 2x, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "The base share is 100 ether (unchanged)",
+      "text": "userStake * accrued / totalStake is 1000 ether * 100 ether / 1000 ether = 100 ether."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: the share is scaled by the boost",
+      "text": "_applyBoost still returns 20000. The patched line multiplies: 100 ether * 20000 / 10000 = 200 ether, instead of storing 20000 as the share."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "The 20000 wei preview never appears",
+      "text": "The run requires the preview to be the 20000 basis points. It is 200 ether, so require reverts with preview was not the boost bps and nothing is paid: the gauge keeps the 200 ether Alice is owed, which getReward now pays her in full."
+    }
+  ]
+}

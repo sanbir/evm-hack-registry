@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint 1e6 shares per wei on the first deposit and refuse deposits that mint 0 shares",
+  "summary": "The empty pocket now mints `assets * DECIMAL_OFFSET` (1e6 shares per wei) instead of `assets`, and `deposit` reverts with `zero shares` when the division rounds to 0. Bob's 1 wei becomes 1e6 shares, so his 1e18 donation leaves Alice's 1e18 deposit worth 999999 shares instead of 0.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/cryptexfinance/tcapv2.0/commit/18949206bfb56b47a5b0bf555e531778f4a1a572",
+    "note": "Cryptex's fix for this Cantina finding is commit 18949206 ('implement share decimals to mitigate inflation attacks'): BasePocket.registerDeposit mints amountOverlying * Constants.DECIMAL_OFFSET (1e6) shares on the first deposit. The decimal offset alone only raises the donation needed to zero a deposit to 1e6 x its size, so the patch also adopts Cryptex's later `if (shares == 0) revert ZeroSharesMinted();` from BasePocket (commit e5b73f33, Pashov audit L-07), written as require(shares != 0, \"zero shares\") in this file's style. The OpenZeppelin-style virtualShares branch of the PoC's control is left unchanged; layout and interface are unchanged (one constant added)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant.sol",
+      "patched": "patch/src/test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant.sol"
+    }
+  ],
+  "test": "test/40210-depositing-to-pocket-is-vulnerable-to-inflation-attacks-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "alice shares",
+    "label": "Reverts with alice shares: Alice minted 999999 shares, not 0, so the run is rolled back and she keeps her 1e18"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 43,
+    "occurrence": 1,
+    "title": "Fix: the first wei mints 1e6 shares",
+    "text": "The empty pocket mints assets * DECIMAL_OFFSET (1e6). Bob's 1 wei deposit now gives him 1,000,000 shares instead of 1. After his 1e18 donation a share is worth about 1e12 wei, so Alice's 1e18 deposit still buys 999999 shares; rounding can cost her at most one share."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: Bob deposits 1 wei",
+      "text": "run() starts exactly as before. The pocket is empty, so this is the first deposit."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 43,
+      "occurrence": 1,
+      "title": "Fix: 1 wei mints 1e6 shares",
+      "text": "The first-deposit branch multiplies by DECIMAL_OFFSET. Total supply is 1,000,000 shares backed by 1 wei, not 1 share."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Bob donates 1e18 collateral directly",
+      "text": "As before, the transfer is not a deposit. Assets become 1e18 + 1 while supply stays 1e6."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Alice deposits 1e18",
+      "text": "She approves the pocket and calls deposit, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "Alice's shares no longer round to 0",
+      "text": "The same division now computes 1e18 * 1e6 / (1e18 + 1) = 999999. Her deposit is booked with a real claim on the pocket."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "occurrence": 2,
+      "title": "The zero-share check passes",
+      "text": "require(shares != 0) would refuse a deposit that mints nothing. Alice minted 999999 shares, so her 1e18 is pulled in against them."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "occurrence": 9,
+      "title": "The attack's check fails",
+      "text": "After Bob's withdraw, run() requires Alice to have received 0 shares. She received 999999, so it reverts with alice shares and the whole run is rolled back: Alice keeps her 1e18 and Bob gains nothing."
+    }
+  ]
+}

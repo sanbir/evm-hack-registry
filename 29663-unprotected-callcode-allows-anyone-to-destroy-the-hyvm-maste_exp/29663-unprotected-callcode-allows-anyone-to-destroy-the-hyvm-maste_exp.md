@@ -88,6 +88,89 @@ sequenceDiagram
     Note over HyVM: every later user payload now succeeds but runs no code
 ```
 
+## Fix
+
+**Make HyVM's CALLCODE opcode revert.** The HyVM master's `op_callcode` handler now runs
+`0x00 0x00 revert` instead of executing a real `CALLCODE`. This is the fix Nested Finance shipped
+([NestedFi/HyVM@5ede72f](https://github.com/NestedFi/HyVM/commit/5ede72f6cf856bd0331c960f13cbbe533dba23d2),
+"fix: revert for callcode opcode (#39)"). Every other opcode handler, the jump table and the
+`Exploit` are unchanged.
+
+The source-level change in `HyVM.huff`, as shipped:
+
+```diff
+     op_callcode:
+-        // takes            // [gas, address, value, argsOffset, argsSize, retOffset, retSize]
+-        // fix argsOffset
+-        swap3               // [argsOffset, address, value, gas, argsSize, retOffset, retSize]
+-        FIX_MEMOFFSET()     // [hyvmArgsOffset, address, value, gas, argsSize, retOffset, retSize]
+-        swap3               // [gas, address, value, hyvmArgsOffset, argsSize, retOffset, retSize]
+-
+-        // fix retOffset
+-        swap5               // [retOffset, address, value, hyvmArgsOffset, argsSize, gas, retSize]
+-        FIX_MEMOFFSET()     // [hyvmRetOffset, address, value, hyvmArgsOffset, argsSize, gas, retSize]
+-        swap5               // [gas, address, value, hyvmArgsOffset, argsSize, hyvmRetOffset, retSize]
+-
+-        // check can call
+-        CHECK_CALLCODE()    // [gas, address, value, hyvmArgsOffset, argsSize, hyvmRetOffset, retSize]
+-
+-        callcode            // [success]
+-        CONTINUE()
++        // callcode is deprecated and generally considered unsafe
++        0x00 0x00 revert
+```
+
+The PoC deploys the audited runtime from the hex constant `HYVM_MASTER_RUNTIME`, so the patch
+applies the same change to that bytecode (hex shortened here; full line in `patch/fix.diff`):
+
+```diff
+-
+-    bytes internal constant HYVM_MASTER_RUNTIME = hex"6000602061…5b926103400192946103400194f2600051803560f81c…f01c565b61034001f3…";
++    // FIX (NestedFi/HyVM@5ede72f): op_callcode (handler at 0x11c9) is now PUSH1 0 PUSH1 0 REVERT; the rest of the old handler is unreachable, filled with INVALID (0xfe).
++    bytes internal constant HYVM_MASTER_RUNTIME = hex"6000602061…5b" hex"60006000fd" hex"fefe…fe" hex"5b61034001f3…";
+```
+
+The 39 body bytes of the handler (offsets `0x11ca`–`0x11f0`, reached through jump-table entry
+`0xf2` → `0x11c9`) held `SWAP3 FIX_MEMOFFSET SWAP3 SWAP5 FIX_MEMOFFSET SWAP5 CALLCODE CONTINUE()`.
+They become `PUSH1 0 PUSH1 0 REVERT` followed by 34 unreachable `INVALID` bytes. The runtime stays
+5376 bytes long, so no offset moves.
+
+**Why it stops the exploit.** The attack needs HyVM to execute a real `CALLCODE` into the
+`Destroyer`, so that its `SELFDESTRUCT` runs as the master. Now, when the interpreter dispatches
+the program's `0xf2` byte, the whole HyVM call reverts before any foreign code runs.
+`hyvm.call(program)` returns `false` and `run()` reverts at
+`require(ok, "hyvm accepted the malicious callcode program")`. The master keeps its 5376 bytes of
+code, no ETH moves, and the next user's program still runs. In the direct-call model the master
+keeps its 5 ETH after the transaction ends.
+
+**Provenance.** Trail of Bits' short-term recommendation (TOB-NESTED, 2023-02 review) was to
+remove the `callcode` opcode and document the removal. Nested did that in commit `5ede72f`: the
+handler reverts and the README lists it as a HyVM/EVM divergence. The patch adopts that commit's
+`HyVM.huff` change only. No Huff compiler is available in this setup, so the change was not
+recompiled from source. It was applied in place to the deployed bytecode. A recompile would also
+shift every later handler offset and the jump table. Behaviour is the same either way: the
+`0xf2` handler reverts with empty data.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste.sol](patch/src/test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste.sol);
+[test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste_patch.sol](test/29663-unprotected-callcode-allows-anyone-to-destroy-the-hyvm-maste_patch.sol)
+runs the same attack against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_anyone_can_destroy_the_hyvm_master` (control, original code) | PASS: master code 5376 → 0 bytes, its 5 ETH sent to the attacker, later calls run no code |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run{value: 5 ether}()` reverts with `hyvm accepted the malicious callcode program`; master code still 5376 bytes, attacker keeps its 10 ETH, master still returns 42 for a program |
+| `test_patched_directCallcodeProgramCannotDestroyMaster` (attacker calls HyVM directly) | PASS: the CALLCODE program returns `false`; after the transaction the master still has 5376 bytes of code and its 5 ETH, the attacker gets 0 |
+| `test_patched_honestProgramsStillRun` (functionality) | PASS: a RETURN program gives 42 by direct call and by delegatecall (the Nested wallet pattern); a CALL program gets 7 back from its callee |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed HyVM. "Go to the fix" stops on `hyvm.call(program)`, the call that
+now fails because HyVM refuses the CALLCODE opcode.
+
 ## Reproduction
 
 ```bash

@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give post-only backstop bids a one-tick buffer against the best ask",
+  "summary": "For BACKSTOP orders, `_executeBuyOrder` now treats a post-only bid as crossing only when it is priced above the best ask (`getBestAsk() < price`), so a bid at the minimum tick can rest next to a min-tick ask. Standard-book bids keep the non-strict `<=` check.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-08-gte-perps-and-launchpad",
+    "note": "Code4rena GTE Perps H-02 recommends adding a one-tick buffer for post-only backstop orders. The published report lists no sponsor fix PR or mitigation review for H-02 and the findings repository was not accessible, so the patch implements the recommendation: on the backstop book the crossing threshold for a post-only bid moves up one tick (prices are tick multiples, so `bestAsk < price` means `price >= bestAsk + tick`). It is scoped to backstop books because a post-only standard bid at the best ask would really be filled. The sell side is left as it was: an ask can always be placed one tick above any best bid, so it has no comparable trap. Three lines change; the PoC's separate CLOBLibFixed/BackstopMarketFixed contracts are untouched."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64835-h-02-backstop-bid-side-frozen-by-tick-size-constraint-code4r.sol",
+      "patched": "patch/src/test/64835-h-02-backstop-bid-side-frozen-by-tick-size-constraint-code4r.sol"
+    }
+  ],
+  "test": "test/64835-h-02-backstop-bid-side-frozen-by-tick-size-constraint-code4r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "min-tick backstop bid should be frozen",
+    "label": "Reverts with \"min-tick backstop bid should be frozen\": the min-tick backstop bid posts, so no frozen-bid liquidity is marked (0 FROZEN-BID at the sink)"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 124,
+    "occurrence": 4,
+    "title": "Fix: a backstop bid at the best ask is not crossing",
+    "text": "This is the backstop book, so the crossing test is the strict getBestAsk() < newOrder.price. The best ask is the attacker's 1e15 (one tick) and the bid is also 1e15, so the bid is not treated as crossing and PostOnlyOrderWouldBeFilled is not raised."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 299,
+      "title": "Same attack: park a SELL at the minimum tick",
+      "text": "run() starts as before: the attacker places a post-only backstop SELL of 5,000 at price 1e15, the smallest legal grid point."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 132,
+      "title": "The attacker's ask posts (unchanged)",
+      "text": "The sell path is unchanged. There is no bid to cross, so the ask rests and askMin becomes 1e15."
+    },
+    {
+      "contract": "exploit",
+      "line": 303,
+      "occurrence": 2,
+      "title": "The best ask is one tick",
+      "text": "getBestAsk() returns 1e15. The only legal minimum bid price is also 1e15, which the vulnerable check treated as crossing."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 124,
+      "occurrence": 4,
+      "title": "Fix: the one-tick buffer lets the bid through",
+      "text": "The run now places a backstop BUY at 1e15. For a backstop order the check is getBestAsk() < newOrder.price: 1e15 < 1e15 is false, so the post-only bid is not crossing and does not revert."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 127,
+      "occurrence": 2,
+      "title": "The bid posts, so the freeze never happens",
+      "text": "bidMax becomes 1e15 and numBids goes to 1: the backstop bid side stays open next to the attacker's ask. run() requires the bid to have been blocked, so it reverts with \"min-tick backstop bid should be frozen\" and 0 FROZEN-BID is marked at the sink."
+    }
+  ]
+}

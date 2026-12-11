@@ -1,0 +1,22 @@
+--- a/test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol
++++ b/test/35122-h-9-wrong-decimal-precision-resulted-in-the-price-being-infl.sol
+@@ -188,13 +188,13 @@
+         // Overflow and div by zero not possible
+         if (invertBase) baseToUSD = (baseToUSDDecimals * baseToUSDDecimals) / baseToUSD;
+ 
+-        // Past expiration, hardcode the PT oracle price to 1. It is no longer tradable and
+-        // is worth 1 unit of the underlying SY at expiration.
+-        int256 ptRate = expiry <= block.timestamp ? ptDecimals : _getPTRate();
++        // FIX: Pendle's oracle quotes the PT rate in 1e18 (rateDecimals), also past expiry,
++        // so the post-expiry fallback to ptDecimals (the PT token's scale) is dropped.
++        int256 ptRate = _getPTRate();
+ 
+-        // @> VULN: ptRate is 18 decimals; dividing by ptDecimals (10**pt decimals) inflates the price.
+-        answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * ptDecimals);
+-        // FIX: answer = (ptRate * baseToUSD * rateDecimals) / (baseToUSDDecimals * rateDecimals);
++        // FIX: ptRate is always returned in 1e18 decimals (rateDecimals)
++        answer = (ptRate * baseToUSD) / baseToUSDDecimals;
++        // (* rateDecimals / rateDecimals cancels out; no division by the PT token's decimals)
+     }
+ 
+     function latestAnswer() external view returns (int256 answer) {

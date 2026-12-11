@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay withdrawals from hypeBuffer first and undelegate only the shortfall",
+  "summary": "queueWithdrawal() now takes `min(amount, hypeBuffer)` out of the buffer and calls `_withdrawFromValidator` only for what is left. A 40 HYPE withdrawal with 50 HYPE in the buffer is paid from the buffer, so it no longer needs the empty current validator and the staker can exit.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/main/src/StakingManager.sol",
+    "note": "Pashov recommended servicing withdrawals from the buffer before validator exits. The audited repo (kinetiq-research/lst, fixes review at 48cfade) is private; Kinetiq's later StakingManager, published for the Code4rena audit of April 2025, does exactly that in _withdrawFromValidator: for a UserWithdrawal it takes Math.min(amount, hypeBuffer) from the buffer, returns if that covers it, and queues only the rest on the validator. The patch puts the same logic at the call site in queueWithdrawal, because in this reduction _withdrawFromValidator is shared with the PoC's control path queueWithdrawalFixed, which already debits the buffer itself. Three lines change in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol",
+      "patched": "patch/src/test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a.sol"
+    }
+  ],
+  "test": "test/58614-h-06-some-stakers-may-fail-to-withdraw-staking-hype-pashov-a_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "queue should fail without buffer use",
+    "label": "Reverts with queue should fail without buffer use: the 40 HYPE withdrawal succeeded from the buffer, so the staker is not stuck"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 115,
+    "title": "Fix: the withdrawal is paid from the buffer first",
+    "text": "queueWithdrawal() takes min(40, hypeBuffer) = 40 HYPE from the 50 HYPE buffer, leaving 10. Nothing is left to undelegate, so the empty VAL_B is never asked for stake and the withdrawal is queued."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "Same run: stake 100 HYPE",
+      "text": "run() starts as before. With targetBuffer = 50, 50 HYPE fills hypeBuffer and 50 HYPE is delegated to VAL_A."
+    },
+    {
+      "contract": "exploit",
+      "line": 211,
+      "title": "Delegation switches to the empty VAL_B",
+      "text": "The operator step is unchanged: currentDelegation becomes VAL_B, which holds 0 stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "The staker queues 40 HYPE",
+      "text": "The buffer holds 50 HYPE. queueWithdrawal locks the 40 kHYPE and records 40 pending, as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 115,
+      "title": "Fix: the buffer pays first",
+      "text": "fromBuffer = min(40, 50) = 40, and hypeBuffer drops to 10 on the next line."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 117,
+      "title": "No shortfall, no validator exit",
+      "text": "amount equals fromBuffer, so _withdrawFromValidator is not called. VAL_B's empty stake no longer matters and queueWithdrawal returns normally."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The withdrawal did not fail",
+      "text": "The run needs the withdrawal to fail. tryQueue returned true, so require(withdrawFailed) reverts with queue should fail without buffer use and the whole run is rolled back."
+    }
+  ]
+}

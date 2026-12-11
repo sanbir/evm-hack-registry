@@ -1,0 +1,26 @@
+--- a/test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol
++++ b/test/40196-permissions-can-drain-approvals-given-to-certain-paymasters.sol
+@@ -75,8 +75,9 @@
+         isPaymasterEnabled[paymaster] = enabled;
+     }
+ 
+-    /// Validation phase. The audited validateUserOp path does not read the paymaster.
+-    function validateUserOp(Permission calldata, address, address) external pure returns (uint256 validationData) {
++    /// Validation phase. FIX: reads the paymaster allowlist before EntryPoint calls the paymaster.
++    function validateUserOp(Permission calldata, address paymaster, address) external view returns (uint256 validationData) {
++        if (!isPaymasterEnabled[paymaster]) revert DisabledPaymaster(paymaster); // FIX: allowlist checked in validation
+         return 0;
+     }
+ 
+@@ -92,9 +93,8 @@
+     {
+         require(permission.account != address(0), "account");
+         require(userOpCosigner == userOpCosigner, "cosigner");
+-        // @> VULN: paymaster allowlist is enforced only in this execution-phase hook, after a paymaster can already have charged
+-        if (!isPaymasterEnabled[paymaster]) revert DisabledPaymaster(paymaster);
+-        // FIX: perform this check inside validateUserOp, before validatePaymasterUserOp
++        // FIX: the paymaster allowlist check moved to validateUserOp. Here it ran after
++        // validatePaymasterUserOp, when an ERC-20 paymaster had already charged the account.
+     }
+ }
+ 

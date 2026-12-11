@@ -433,6 +433,58 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the owner or the marketing wallet trigger the marketing sell.** `sweepTokenForMarketing()`
+gets one `require`: the caller must be `owner()` or `addressForMarketing`, the wallet that receives
+the sale proceeds. Nothing else changes: same storage layout, same external interface, same swap.
+
+```diff
+     function sweepTokenForMarketing() public nonReentrant {
++        require(_msgSender() == owner() || _msgSender() == addressForMarketing, "Binemon: caller cannot sweep");
+         uint256 contractTokenBalance = balanceOf(address(this));
+         if (contractTokenBalance >= tokenForMarketing) {
+             swapTokensForEth(tokenForMarketing);
+```
+
+**Why it stops the exploit.** The attack starts by calling `sweepTokenForMarketing()` 12 times to
+dump the contract's 12.05M BIN fee pile into the pair and halve the BIN price before buying. On the
+patched code the first of those calls reverts with `Binemon: caller cannot sweep`, so the whole
+attack unwinds: the pair keeps its 70.40 WBNB / 29.65M BIN reserves, the fee pile stays at
+12,048,305.95 BIN, and the attacker ends with its 1 WBNB seed and no profit.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of Binemon was found (DeFiHackLabs
+lists the incident only with the attack transaction, labelled "precision loss"). The fix is
+Remediation item 1, gating the trigger, with one deviation: plain `onlyOwner` was not used because
+ownership had been renounced by the fork block (`owner()` returns `address(0)` at block 36,864,394),
+so `onlyOwner` would make the sweep uncallable and strand the fee pile for good. The marketing
+wallet (`0x621f…b453`, an EOA) is the party the sale pays, so it can still convert the fees; a
+trusted caller can still be sandwiched by MEV bots, but a stranger can no longer pick the moment and
+fire the dumps back to back.
+
+**Verified with Foundry.** The patched source ([patch/src/Binemon.sol](patch/src/Binemon.sol)) is
+compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces the
+on-chain bytecode) and etched over the live `Binemon` at the fork block
+([patch/runtime/](patch/runtime/0xe56842ed550ff2794f010738554db45e60730371.hex)).
+[test/Binemon_patch.sol](test/Binemon_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-03-Binemon_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_sweepSandwichProfits` (control, original code) | PASS: attacker 1 → 1.207952 WBNB after 12 free sweeps |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Binemon: caller cannot sweep`; attacker keeps 1 WBNB, fee pile and pair reserves unchanged |
+| `test_patched_marketingWalletCanSweep` (sweep still works) | PASS: a stranger's call reverts; the marketing wallet sells one 1,000,000 BIN lot and receives 2.291 BNB |
+| `test_patched_tradingStillWorks` (trading unchanged) | PASS: a user buys and sells through PancakeSwap and the sell fee still accrues to the contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `sweepTokenForMarketing()`. "Go to the fix" jumps to the new caller
+check, where the attack's first sweep reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

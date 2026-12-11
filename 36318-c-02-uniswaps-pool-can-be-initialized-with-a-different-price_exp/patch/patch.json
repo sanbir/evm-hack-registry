@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Always initialize the pool in createPoolAndAddLiquidity instead of skipping an existing one",
+  "summary": "createPoolAndAddLiquidity() drops the \"only if it does not already exist\" branch and always calls `pool.initialize(NORMAL_PRICE)`. If anyone initialized the pool first, that call reverts with `AI`, so the market never adds its fixed WETH/token amounts at a price it did not set.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Serious-security-review.md",
+    "note": "Pashov C-02 recommends removing the pool-existence check (Uniswap's initialize reverts if the pool is already initialized) and creating the token inside createPoolAndAddLiquidity with create2 and a salt, so the call is not a no-op and the pool cannot be pre-computed. The report lists a fixes-review commit (55a4664) in serious-market/serious-core, but that repository is not public, so the shipped code could not be checked. The patch applies the part that fits this reduction: the PoC's token is deployed beforehand, so the create2 half has no counterpart here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol",
+      "patched": "patch/src/test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price.sol"
+    }
+  ],
+  "test": "test/36318-c-02-uniswaps-pool-can-be-initialized-with-a-different-price_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AI",
+    "label": "Reverts with AI: the market adds no liquidity, keeps its 10 WETH and 1M tokens, nothing is drained"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 143,
+    "title": "Fix: the market's own initialize() reverts on a pre-initialized pool",
+    "text": "createPoolAndAddLiquidity() no longer checks whether the pool exists. It always calls pool.initialize(NORMAL_PRICE), and the pool only accepts one initialization. The attacker already set the price to 7x, so this call reverts with AI before any approve or mint: the market's 10 WETH never reach the pool and the attack transaction unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "Same attack: the attacker initializes the pool at a skewed price",
+      "text": "run() starts exactly as before. The attacker initializes the pool first, at 7 WETH per token instead of the market's intended 1:1."
+    },
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "The market is asked to launch the pool",
+      "text": "The attacker calls createPoolAndAddLiquidity(). In the vulnerable version the market would see an initialized pool, skip initialization and deposit 10 WETH at the 7x price."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 143,
+      "title": "Fix: initialize() reverts with AI",
+      "text": "The patched market always initializes the pool at NORMAL_PRICE. The pool was already initialized, so the call reverts with AI. No liquidity is added, the market keeps its 10 WETH and 1,000,000 tokens, and the attacker's 1-token swap never happens: 0 WETH drained."
+    }
+  ]
+}

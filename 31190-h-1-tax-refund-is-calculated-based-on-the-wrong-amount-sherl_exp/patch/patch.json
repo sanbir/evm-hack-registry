@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund tax on the unused principal plus the tax-free allocation",
+  "summary": "When the tax-free allocation is below the share, `claim` now refunds `((left + taxFreeAllc) * tax) / POINT_BASE` instead of `(left * tax) / POINT_BASE`. The 400 USDC tax-free allocation is back in the base, so the oversold 1,000 USDC stake gets 90 USDC of its 100 USDC tax back, not 50.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-03-zap-protocol-judging/issues/57",
+    "note": "Sherlock H-1 recommends refundTaxAmount = ((left + taxFreeAllc) * tax) / POINT_BASE; the escalation against it was rejected and the issue stayed High. The sponsor labelled it Won't Fix and said in the thread that a later PR instead removes the tax-free branch and always refunds (left * tax) / POINT_BASE; no commit for it is linked, and that formula would still pay 50 USDC here, so it does not remove this finding's shortfall. The patch applies the recommendation verbatim on the vulnerable line; it is the same formula the PoC's TokenSaleFixed control uses. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol",
+      "patched": "patch/src/test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl.sol"
+    }
+  ],
+  "test": "test/31190-h-1-tax-refund-is-calculated-based-on-the-wrong-amount-sherl_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "paid refund",
+    "label": "Reverts with paid refund: claim refunds the fair 90 USDC, not the short 50, so the run that requires the 50 USDC shortfall is rolled back"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 188,
+    "title": "Fix: the refund base includes the tax-free allocation",
+    "text": "The tax-free allocation (400 USDC) is still below the 500 USDC share, so the partial-refund branch runs as before. Its base is now left plus the tax-free allocation: ((500 + 400) USDC * 100) / 1000 = 90 USDC instead of 50."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 281,
+      "title": "Same run: a 1,000 USDC stake on a sale that oversold by half",
+      "text": "run() starts as before. The investor paid 100 USDC of tax into the marketing wallet, and the oversell splits the stake into a 500 USDC share and 500 USDC left."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 183,
+      "title": "Tax-free allocation 400 USDC against a 500 USDC share (unchanged)",
+      "text": "_maxTaxfreeAllocation returns 400, scaled to 400 USDC. It is below the share, so the full-refund branch is skipped, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 188,
+      "title": "Fix: the refund is 90 USDC",
+      "text": "refundTaxAmount = ((left + taxFreeAllc) * tax) / POINT_BASE = ((500 + 400) USDC * 100) / 1000 = 90 USDC. Only the tax on the 100 USDC of share above the tax-free allocation is kept."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 190,
+      "title": "Marketing sends 90 USDC back",
+      "text": "safeTransferFrom pulls 90 USDC from the marketing wallet to the investor. Marketing keeps 10 USDC, not 50."
+    },
+    {
+      "contract": "exploit",
+      "line": 291,
+      "title": "The paid refund is 90 USDC",
+      "text": "Marketing started the claim with 100 USDC and now holds 10, so paidRefund is 90 USDC, equal to the fair refund."
+    },
+    {
+      "contract": "exploit",
+      "line": 294,
+      "title": "The short refund never happens",
+      "text": "The run requires the paid refund to be the short 50 USDC. It is 90, so require(paidRefund == PAID_REFUND) reverts with paid refund and the whole run is rolled back. No 40 USDC shortfall stays in the marketing wallet."
+    }
+  ]
+}

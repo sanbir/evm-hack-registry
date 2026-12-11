@@ -1,0 +1,15 @@
+--- a/test/64142-h-03-lp-pool-cap-may-be-exceeded-on-drawing-settlement-code4.sol
++++ b/test/64142-h-03-lp-pool-cap-may-be-exceeded-on-drawing-settlement-code4.sol
+@@ -69,9 +69,9 @@
+         uint256 postDrawLpValue = currentLP.lpPoolTotal + _lpEarnings - _userWinnings - _protocolFeeAmount; // @> VULN: no cap on post-draw LP
+         // ... intermediate withdrawal accounting simplified ...
+         uint256 withdrawalsInUSDC = currentLP.pendingWithdrawals;
+-        // FIX: newLPValue = min(postDrawLpValue + pendingDeposits - withdrawals, governancePoolCap)
+-        //      and clamp against the calculated safe lpPoolCap as deposits do.
+-        newLPValue = postDrawLpValue + currentLP.pendingDeposits - withdrawalsInUSDC; // @> VULN: uncapped newLPValue
++        uint256 poolCap = lpPoolCap < governancePoolCap ? lpPoolCap : governancePoolCap; // FIX: the cap deposits obey
++        uint256 uncappedLPValue = postDrawLpValue + currentLP.pendingDeposits - withdrawalsInUSDC;
++        newLPValue = uncappedLPValue > poolCap ? poolCap : uncappedLPValue; // FIX: settled LP value never exceeds the cap
+         newAccumulator = 0;
+         // Persist for next drawing (real code advances drawing id).
+         lpDrawingState[_drawingId + 1].lpPoolTotal = newLPValue;

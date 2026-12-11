@@ -1,0 +1,13 @@
+--- a/GrimBoostVault.sol
++++ b/GrimBoostVault.sol
+@@ -1112,8 +1112,8 @@
+         IERC20(_token).safeTransfer(msg.sender, amount);
+     }
+ 
+-    function depositFor(address token, uint _amount,address user ) public {
+-
++    function depositFor(address token, uint _amount,address user ) public nonReentrant {
++        require(token == address(want()), "!token");
+         uint256 _pool = balance();
+         IERC20(token).safeTransferFrom(msg.sender, address(this), _amount);
+         earn();

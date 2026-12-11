@@ -378,6 +378,78 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Accrue the reward on the staked GNIMB instead of re-pricing it through the AMM at claim time.**
+`earnedByNonce()` computes the reward from `stakingTokenAmount` and converts
+`stakingToken -> rewardsPaymentToken`, instead of computing it from the NIMB-denominated
+`rewardsTokenAmount` and converting `rewardsToken -> rewardsPaymentToken` at the claim-time price.
+The same two lines change in `StakingRewardFixedAPY` and in `LockStakingRewardFixedAPY` (both
+deployments share one source); no storage, immutable, constructor or interface change.
+
+```diff
+     function earnedByNonce(address account, uint256 nonce) public view returns (uint256) {
+-        uint256 amount = stakeNonceInfos[account][nonce].rewardsTokenAmount * 
++        uint256 amount = stakeNonceInfos[account][nonce].stakingTokenAmount * 
+             (block.timestamp - stakeNonceInfos[account][nonce].stakeTime) *
+              stakeNonceInfos[account][nonce].rewardRate / (100 * rewardDuration);
+-        return getTokenAmountForToken(address(rewardsToken), address(rewardsPaymentToken), amount);
++        return getTokenAmountForToken(address(stakingToken), address(rewardsPaymentToken), amount);
+     }
+```
+
+**Why it stops the exploit.** The attack works because the payout is a NIMB amount converted into
+GNIMB at whatever NIMB price the claimant has just set. In all three contracts `stakingToken` and
+`rewardsPaymentToken` are both GNIMB (the patch test asserts this), so the new conversion is the
+identity: `getTokenAmountForToken()` returns the amount without calling `PriceFeed.queryRate` or the
+router. The reward is the fixed APY on the staked GNIMB, and pumping NIMB changes nothing. Replaying
+the same attack (same stakes, 8 days, same top-ups, same flash loans and pump) against the patched
+contracts, the three claims pay 164.67 + 28.32 + 28.21 = 221.19 GNIMB instead of 10,973,332 GNIMB,
+the attacker cannot repay the DODO flash loan, and the transaction reverts. The stake-side quote
+(`getEquivalentAmount`) still feeds `rewardsTokenAmount` and the `*RewardEquivalent` totals, but those
+no longer decide any payout.
+
+**Provenance.** Derived. No Nimbus post-mortem, fix commit or patched redeploy was found: the
+protocol's public repo `nimbusplatformorg/nim-smartcontract` was last pushed in April 2022 and still
+has the vulnerable `earnedByNonce()`, and `nimbusplatformorg/nimbusplatform` holds no staking fix.
+The fix removes the cause named in [BlockSec's analysis](https://twitter.com/BlockSecTeam/status/1602877048124735489)
+and is remediation item 2 above (accrue in payment-token units). It relies on the staking and payment
+token being the same, as they are in these deployments; if the owner pointed `rewardsPaymentToken` at a
+different token, the conversion would read a price again and would need a manipulation-resistant
+source (item 1).
+
+**Verified with Foundry.** The patched sources
+([StakingRewardsFixedAPY.sol](patch/src/contracts/contracts_BSC/Staking/StakingRewardsFixedAPY.sol),
+[LockStakingRewardFixedAPY.sol](patch/src/contracts/contracts_BSC/Staking/LockStakingRewardFixedAPY.sol))
+are compiled with each on-chain contract's exact compiler settings, immutables carried over, and
+etched over the three staking contracts at the fork block ([patch/runtime/](patch/runtime/)).
+[test/Nmbplatform_patch.sol](test/Nmbplatform_patch.sol) runs the attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-12-Nmbplatform_exp --match-path test/Nmbplatform_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStakingRewards` (control, original code) | PASS: the three contracts pay out 10,973,332.42 GNIMB; attacker nets 349.76 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: honest reward owed is 221.19 GNIMB; the attack reverts, the staking contracts keep their GNIMB, attacker WBNB 0 |
+| `test_patched_rewardIgnoresNimbSpotPrice` (patched code) | PASS: a 59,000 NBU_WBNB dump into the NIMB pool leaves `earned()` unchanged in all three contracts |
+| `test_patched_honestStakerEarnsFixedApy` (staking still works) | PASS: 100,000 GNIMB staked for 30 days earns 410.96 GNIMB (#1) and 575.34 GNIMB (#2), paid by `getReward()`; principal withdrawn |
+
+The control profit (349.76 WBNB) differs from the PoC's 323.57 WBNB because the patch test tops up
+the staking contracts with `deal` rather than from the attacker's own GNIMB. The original
+`test/Nmbplatform_exp.sol` fails offline with `CreateCollision` (the fork state already has code at
+its first CREATE address), so the patch test deploys its attacker with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contracts. "Go to the fix" stops on the conversion in
+`earnedByNonce()`; the claims pay nothing and the attack reverts with
+`NimbusLibrary: INSUFFICIENT_INPUT_AMOUNT` when it tries to sell GNIMB it never received. (The
+Playground seeds the attacker's stakes with only the fields the original formula reads, so the staked
+amount, and with it the honest reward, is 0 there.)
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -102,6 +102,64 @@ One matured stake of 100 SQD is paid out twice. The registry was funded with 200
 
 Delete `stakes[peerId]` in `unregister`, which is the fix in the report. After that, re-registering the same peerId starts from an empty array, `_unstakeable` returns 0, and the second unstake cannot transfer.
 
+## Fix
+
+**Delete the gateway's stake rows when it is unregistered.** `unregister` gains one statement,
+`delete stakes[peerIdHash];`, after the gateway itself is deleted. Nothing else changes: the
+storage layout, the interface, `register`, `_unstakeable` and the stake/unstake paths are as before.
+
+```diff
+-    /// @dev Unregister gateway. Audited body deletes the gateway and not stakes[].
++    /// @dev Unregister gateway. Deletes the gateway and its stakes[] (Subsquid fix 2649d5b).
+     function unregister(bytes calldata peerId) external {
+         (Gateway storage gateway, bytes32 peerIdHash) = _getGateway(peerId);
+         _requireOperator(gateway);
+         require(gateway.totalStaked == gateway.totalUnstaked, "Gateway has staked tokens");
+         delete gatewayByAddress[gateway.ownAddress];
+         delete gateways[peerIdHash];
+-        // FIX: delete stakes[peerIdHash];
++        delete stakes[peerIdHash]; // FIX: clear the stake rows so a re-registered peerId cannot unstake them again
+     }
+```
+
+**Why it stops the exploit.** The double payout needs the withdrawn 100 SQD row to survive
+`unregister`, so that the re-registered gateway's `totalUnstaked: 0` sits against it. With the fix
+the row is deleted together with the gateway: after the first, legitimate unstake and the
+unregister, `stakeCount` for Alice's peerId is 0, a re-registered peerId has `unstakeable` 0, and a
+second `unstake` of 100 SQD reverts with `Not enough funds to unstake`. In the replayed run the
+exploit's own check that the row is still there fails, so `run()` reverts with
+`stakes array survived unregister` and is rolled back: the attacker receives 0 SQD and the registry
+keeps both stakes, 200 SQD. Step by step, the operator keeps only its own 100 SQD and the other
+gateway can still withdraw its 100 SQD.
+
+**Provenance.** This is the fix Subsquid shipped in
+[commit 2649d5b](https://github.com/subsquid/subsquid-network-contracts/commit/2649d5bfe22f004461a0c2b88a85085ef767ba09)
+("fix gateway bugs (#37)", 2024-02-12), which adds `delete stakes[peerIdHash];` to
+`GatewayRegistry.unregister`, as the Pashov report recommends. The same commit also changes
+`computationUnitsAvailable` and `setGatewayAddress` for other findings; only the `unregister` line
+belongs to this bug and only it is applied here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol](patch/src/test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol);
+[test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol](test/31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 31545-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_double_unstake_drains_registry` (control, original code) | PASS: first and second payout 100 SQD each, registry 200 SQD → 0, attacker holds 200 SQD, other gateway's withdrawal reverts |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `stakes array survived unregister`; registry keeps 200 SQD, attacker 0, second payout 0 |
+| `test_patched_secondUnstakeReverts` (same steps one by one) | PASS: first unstake pays 100 SQD, `stakeCount` 0 after unregister, second unstake reverts with `Not enough funds to unstake`, other gateway withdraws its 100 SQD |
+| `test_patched_reRegisterAndStakeAgainWorks` (functionality) | PASS: unregister with stake still reverts, re-registered peerId stakes 50 SQD and unstakes exactly that; all 300 SQD returned once, registry ends at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed registry. "Go to the fix" stops where the registry reports 0 stake rows
+for Alice's peerId after `unregister`; the via-IR build gives the added line 119 no step of its own.
+
 ## How to reproduce
 
 ```bash

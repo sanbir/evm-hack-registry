@@ -81,6 +81,53 @@ Holders cannot redeem. **1,050 ASSET** remains in the vault. The fair redemption
 
 Subtract `fee` without the extra `1e18` scale, then scale the result by `1e18 / supply`.
 
+## Fix
+
+**Subtract the fee from the total value without scaling it by 1e18 again.** `price()` now
+subtracts `fee` as it is: `(totalValue - fee) * 1 ether / supply`. That is the only change: the
+storage layout, the interface and `redeem` are as before.
+
+```diff
+     function price() public view returns (uint256) {
+-        // @> VULN: protocolFeeInHYPE is already 18 decimals; multiplying by 1e18 underflows the subtraction
+-        return (totalValue - (fee * 1 ether)) * 1 ether / supply;
++        // FIX: protocolFeeInHYPE is already 18 decimals, so it is subtracted without another 1e18 scale
++        return (totalValue - fee) * 1 ether / supply;
+     }
+```
+
+**Why it stops the exploit.** The harm is the underflow: `1,050e18 - 5e36` reverts every redeem
+and leaves 1,050 ASSET in the vault. With the fix the price is `(1,050e18 - 5e18) * 1e18 / 1,000e18`
+= 1.045 ether, so the same redeem pays the holder **1,045 ASSET**, burns the 1,000 shares and leaves
+the **5 ASSET** fee in the vault. The run's check that the redeem reverted (`require(reverted)`)
+fails with `reverted` and the whole run is rolled back. Re-building the same position after the
+revert, the patched vault pays 1,045 ASSET.
+
+**Provenance.** Pashov Audit Group's recommendation for H-02 (marked _Resolved_): remove the extra
+`1e18` multiplication, `(totalValueInProtocol - protocolFeeInHYPE) * 1e18 / elyAssetSupply`. The
+report names a fixes review commit (`0722d6f6`) in `ElytraProtocol/contracts`, but that repository
+is not public, so the shipped code could not be checked. The patch applies the recommendation
+verbatim to the model's `price()`; it is the same formula as the PoC's `ElyVaultFixed` control.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol](patch/src/test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.sol);
+[test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever_patch.sol](test/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_price_underflow_leaves_funds_stuck` (control, original code) | PASS: redeem reverts, 1,050 ASSET stuck, holder receives 0, 1,000 shares remain |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `reverted`; the same position redeems at price 1.045 ether, holder receives 1,045 ASSET, vault keeps the 5 ASSET fee, shares burned |
+| `test_patched_redeemPaysProRata` (functionality) | PASS: price equals the reference formula; 600 and 400 shares redeem for 627 and 418 ASSET, 5 ASSET fee remains |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the price formula that now subtracts the
+fee unscaled.
+
 ## Sources
 
 - [AuditVault finding 63545](https://github.com/Auditware/AuditVault/blob/main/findings/63545-h-02-elyasset-price-calculation-errors-cause-underflow-rever.md)

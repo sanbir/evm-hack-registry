@@ -76,6 +76,55 @@ flowchart TD
 
 Every DAO that passes a non-zero `_mintToDao` permanently loses that allocation. The tokens are visible on the contract and cannot be moved to the manager, to a treasury, or to any holder. The manager's balance stays 0.
 
+## Fix
+
+**Mint the DAO allocation to the DAO manager.** The recipient of the `_mintToDao` mint in
+`finalize` changes from `address(this)` to `daoManager`, the manager address DaosLive already
+stores. That is the only change: the storage layout, the interface and the rest of `finalize` are
+as before.
+
+```diff
+         uint256 mintToDao = _mintToDao;
+         if (mintToDao > 0) {
+-            // @> VULN: minted to this contract. There is no withdraw, so the DAO manager can never move these tokens.
+-            IDaosToken(token).mint(address(this), mintToDao);
++            // FIX: mint the DAO allocation straight to the DAO manager, who can use it. Nothing is left on this contract.
++            IDaosToken(token).mint(daoManager, mintToDao);
+         }
+```
+
+**Why it stops the exploit.** The harm is 1,000 tokens credited to a contract that cannot move
+them. With the fix the same `finalize("Live", "DAO", 1000e18, 0)` credits the 1,000 to the
+manager and `balanceOf(DaosLive)` stays 0. The run's check that the allocation landed on the
+contract (`require(stuck == MINT_TO_DAO)`) reverts with `mint missed the contract` and the run is
+rolled back. Calling the same `finalize` from the owner without that check leaves the manager
+with 1,000 and DaosLive with 0.
+
+**Provenance.** Shieldify's recommendation for H-02: add a function that transfers the tokens to
+the DAO manager, or have `finalize()` mint directly to the DAO manager. The team marked the
+finding Fixed (fixes review commit `f65c39d`), but the `daoslive-sc` repository is not public, so
+the shipped change could not be checked. The patch takes the second option, since the manager
+address is already in the contract and minting there leaves nothing behind to recover.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol](patch/src/test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.sol);
+[test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane_patch.sol](test/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_mintToDao_stuck_with_no_withdraw` (control, original code) | PASS: 1,000 on DaosLive, manager 0, no `withdraw` |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `mint missed the contract`; DaosLive holds 0; the same `finalize` gives the manager 1,000 |
+| `test_patched_finalizeMintsAllocationToManager` (functionality) | PASS: non-owner refused; a zero allocation mints nothing; 250 goes to the manager, 0 to the contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed DaosLive. "Go to the fix" stops on the mint that now credits the DAO
+manager.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/57869-h-02-in-finalize-the-minttodao-amount-of-tokens-are-permane.md

@@ -358,6 +358,123 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Pay the LP fee only to escrowed LP, settled against a per-holder claim ledger.**
+`swapAndSendLPFee()` no longer pays `amountLPFee * LP.balanceOf(caller) / totalSupply` to whoever
+holds LP tokens at that moment. LP earns the fee only while it is escrowed in `MICToken`
+(new `stakeLP` / `unstakeLP`), and a claim pays just what accrued since that holder's last claim
+(`accLPFeePerLP` / `lpFeeDebt`, MasterChef-style). These are remediation items 1 and 2 above. Storage
+is only appended (five variables after `swapTokensAtAmount`); the constructor, the existing
+functions' signatures and the callers of `swapAndSendLPFee` (`swapManual()` and the buy path in
+`_transfer`) are unchanged.
+
+```diff
+     function swapAndSendLPFee(address _addr) private {
+         if(blackListed[_addr] && blackListSwitch) {
+             return;
+         }
+-        uint256 balance = IUniswapV2Pair(uniswapPair).balanceOf(_addr);
++        _updateLPFee();
++        uint256 balance = lpStaked[_addr];
+         if(amountLPFee>=1*(10**18) && balance>0){ 
+-            uint256 total = IUniswapV2Pair(uniswapPair).totalSupply();
+-            uint256 fee = amountLPFee.mul(balance).div(total);
++            uint256 total = accLPFeePerLP.mul(balance).div(1e18);
++            uint256 fee = total > lpFeeDebt[_addr] ? total - lpFeeDebt[_addr] : 0;
+             if(fee>=1*(10*13)){
++                lpFeeDebt[_addr] = total;
+                 uint256 initialCAKEBalance = IERC20(usdt).balanceOf(address(this));
+                 swapTokensForCake(fee);
+                 uint256 newBalance = (IERC20(usdt).balanceOf(address(this))).sub(initialCAKEBalance);
+                 IERC20(usdt).transfer(_addr, newBalance);
+                 amountLPFee = amountLPFee.sub(fee);
++                amountLPFeeAllocated = amountLPFeeAllocated.sub(fee);
+                 emit swapAndSendLPFeeEvent(_addr, fee);
+             }
+     function setlimitation() public onlyOwner{
+         limitation = true;
+     }
++
++    // LP-fee claim ledger: LP earns the LP fee only while escrowed here, so the
++    // same LP tokens cannot be presented by several holders.
++    mapping (address => uint256) public lpStaked;
++    mapping (address => uint256) public lpFeeDebt;
++    uint256 public totalLPStaked;
++    uint256 public accLPFeePerLP;
++    uint256 public amountLPFeeAllocated;
++
++    function _updateLPFee() private {
++        if(amountLPFee > amountLPFeeAllocated) {
++            // fees that accrue while nothing is staked are credited to no one
++            if(totalLPStaked > 0) accLPFeePerLP = accLPFeePerLP.add((amountLPFee - amountLPFeeAllocated).mul(1e18).div(totalLPStaked));
++            amountLPFeeAllocated = amountLPFee;
++        }
++    }
++
++    function stakeLP(uint256 _amount) external {
++        _updateLPFee();
++        IERC20(uniswapPair).transferFrom(msg.sender, address(this), _amount);
++        lpStaked[msg.sender] = lpStaked[msg.sender].add(_amount);
++        totalLPStaked = totalLPStaked.add(_amount);
++        lpFeeDebt[msg.sender] = lpFeeDebt[msg.sender].add(accLPFeePerLP.mul(_amount).div(1e18));
++    }
++
++    function unstakeLP(uint256 _amount) external {
++        _updateLPFee();
++        swapping = true;
++        swapAndSendLPFee(msg.sender);
++        swapping = false;
++        lpStaked[msg.sender] = lpStaked[msg.sender].sub(_amount);
++        totalLPStaked = totalLPStaked.sub(_amount);
++        lpFeeDebt[msg.sender] = accLPFeePerLP.mul(lpStaked[msg.sender]).div(1e18);
++        IERC20(uniswapPair).transfer(msg.sender, _amount);
++    }
+```
+
+**Why it stops the exploit.** The attack works because eligibility is the caller's live
+`LP.balanceOf()`, so the same 10.01 LP can be moved to ten fresh contracts and each one draws another
+9.07% of the remaining `amountLPFee`. With the fix, only LP escrowed in the token earns, and escrowed
+LP cannot be handed to another address while it keeps earning; a staker who claims twice gets only
+what accrued in between. The attacker's LP sits in its own wallets, so all 11 claims pay nothing and
+no `swapAndSendLPFeeEvent` is emitted. Without the stolen fees the attacker cannot cover the buy taxes
+and swap fees it paid: after unwinding it holds 1,555.41 BUSDT of the 1,700.17 BUSDT it owes, the
+flash-loan repayment reverts with `BEP20: transfer amount exceeds balance`, and `amountLPFee` keeps its
+275.79 MIC.
+
+**Provenance.** MetaSec's alert (https://x.com/MetaSec_xyz/status/1742484748239536173) names the cause:
+an LP holder can claim the LP fees repeatedly. No code fix, fixed redeploy or project statement from MIC
+was found, so the code change is ours. `MICToken` cannot see transfers of the pair's LP token, so a
+smaller change (a "claimed" flag, an epoch, a once-per-block limit) would still let fresh addresses
+present the same LP; escrow is what ties a claim to the LP units. Two consequences of the design:
+fees that accrue while nothing is staked, including the 275.79 MIC already accrued at the fork block,
+are credited to no one (crediting them to the first staker would let anyone flash-stake the backlog);
+and a staker who unstakes while the pool is below the existing 1 MIC payout threshold forfeits that
+small pending amount.
+
+**Verified with Foundry.** The patched source ([patch/src/MICToken.sol](patch/src/MICToken.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `MICToken` at
+the fork block ([patch/runtime/](patch/runtime/0xb38c2d2d6a168d41aa8eb4cead47e01badbdcf57.hex)).
+[test/MIC_patch.sol](test/MIC_patch.sol) runs the same attack against both versions (the attacker is
+deployed with CREATE2 because the fork state already has code at the test contract's CREATE addresses):
+
+```bash
+_shared/run_poc.sh 2024-01-MIC_exp --match-path test/MIC_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsLPFee` (control, original code) | PASS: `amountLPFee` 275.79 → 96.95 MIC, attacker ends with 1,876.86 BUSDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; `amountLPFee` stays 275.79 MIC, the token keeps its MIC, the attacker keeps only its 0.0033 BUSDT dust |
+| `test_patched_unstakedLPEarnsNothing` | PASS: `swapManual()` from an address holding 10 LP (not escrowed) pays 0 |
+| `test_patched_stakersEarnLPFeeOnce` (LP fee still works) | PASS: two stakers of 10 LP each split the 0.0874 MIC fee of a 500 BUSDT buy evenly (0.0437 MIC each, alice receives 0.83 BUSDT); alice's second claim pays nothing; bob is paid on `unstakeLP` and gets his 10 LP back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops at the attacker's first `swapManual()`
+claim, where the payout is now sized by the attacker's escrowed LP (none) instead of its LP balance.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

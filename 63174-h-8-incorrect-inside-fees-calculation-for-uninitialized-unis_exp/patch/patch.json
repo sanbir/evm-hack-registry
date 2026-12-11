@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read an uninitialized Uniswap tick as Uniswap would initialize it",
+  "summary": "`getInsideFees` now checks each tick's `initialized` flag: an uninitialized tick at or below the current tick gets `feeGrowthOutside = feeGrowthGlobal` (the value Uniswap's `Tick.update` writes on initialization), one above it keeps 0. A range with no liquidity yet then has inside growth 0 instead of `feeGrowthGlobal`, so the position's snapshot is not inflated and a later `compound` cannot underflow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/itos-finance/AmmplifyPublic/commit/2d0d9daebea43bd0ae78671317654507f9ca4418",
+    "note": "Sherlock issue 422 says the team fixed it in itos-finance/Ammplify PR #32 (private repo). The same change is public as commit 2d0d9da (\"... handle uninitialized ticks correctly\") in itos-finance/AmmplifyPublic, on the 422-UninitTicksAndNoFullBorrow branch: PoolLib.getInsideFees reads the ticks' initialized flag and, when !init && currentTick >= tick, uses feeGrowthGlobal as that tick's outside growth. The patch applies that part to the PoC's PoolLib. The protocol passes currentTick and the globals in as arguments; here they are read at the top of the function from the mock pool. The finding's own suggestion (return 0 when either tick is uninitialized, plus a base-inside-fees scheme) is not what shipped. The same commit's other change (1 extra liquidity on first settle) is not part of this bug and is not modelled."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol",
+      "patched": "patch/src/test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol"
+    }
+  ],
+  "test": "test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated to feeGrowthGlobal",
+    "label": "Reverts with inflated to feeGrowthGlobal: the snapshot on the uninitialized range is 0, not 1e30, so no inflated value is stored and the position can still be adjusted"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "file": "test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol",
+    "line": 56,
+    "title": "Fix: the uninitialized lower tick reads as feeGrowthGlobal",
+    "text": "Tick 720 is not initialized and the price (tick 840) is above it. Uniswap would set its outside growth to feeGrowthGlobal when it is initialized, so getInsideFees now uses 1e30 for it instead of the 0 that ticks() returns. Tick 960 is above the price and keeps 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 143,
+      "title": "Same run: feeGrowthGlobal is 1e30",
+      "text": "run() starts as before: the pool's global fee growth is set to 1e30, as after donations, and the price is moved to tick 840, inside the 720-960 range whose ticks are not initialized."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "openPosition snapshots inside fees",
+      "text": "The position is opened on the empty range and the walker stores getInsideFees as its fee checkpoint, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol",
+      "line": 56,
+      "title": "Fix: uninitialized tick 720 reads as 1e30",
+      "text": "lowerInit is false and 840 >= 720, so the lower tick's outside growth is feeGrowthGlobal (1e30), the value Uniswap gives it on initialization. The upper tick 960 is above the price and stays 0."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "file": "test/63174-h-8-incorrect-inside-fees-calculation-for-uninitialized-unis.sol",
+      "line": 70,
+      "title": "Inside growth is 0, not 1e30",
+      "text": "feeGrowthGlobal - lowerOutside - upperOutside = 1e30 - 1e30 - 0 = 0. The vulnerable code computed 1e30 - 0 - 0 = 1e30 here and stored it as the snapshot."
+    },
+    {
+      "contract": "exploit",
+      "line": 149,
+      "title": "No inflated snapshot: the run reverts",
+      "text": "The run requires the snapshot to equal feeGrowthGlobal (1e30). It is 0, so require reverts with inflated to feeGrowthGlobal. With a 0 snapshot, a later compound computes 0 - 0 and the position stays adjustable."
+    }
+  ]
+}

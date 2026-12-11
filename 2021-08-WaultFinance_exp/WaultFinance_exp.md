@@ -359,6 +359,130 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Deliver minted WUSD and redeemed USDT/WEX one block later.** `stake()` no longer mints WUSD on
+the spot: it records a claim that the new `claimWusd()` pays out from the next block, and an
+address with an open claim cannot stake again. `redeem()` burns the WUSD and records a claim that
+the new `claimUsdt()` pays out (89.3% in USDT plus the pro-rata WEX) from the next block. This is
+the mint/redeem timelock Wault shipped after the incident
+([WaultFinance/WUSD commit 91c541c](https://github.com/WaultFinance/WUSD/commit/91c541c2f1c0ac781ddcfb2be6a62555a5e1e8d1)).
+The four claim mappings are appended after the last state variable; `stake(uint256)` and
+`redeem(uint256)` keep their signatures.
+
+```diff
+     uint256 public maxStakeAmount;
++    
++    mapping(address => uint256) public wusdClaimAmount;
++    mapping(address => uint256) public wusdClaimBlock;
++    mapping(address => uint256) public usdtClaimAmount;
++    mapping(address => uint256) public usdtClaimBlock;
+ ...
+     function stake(uint256 amount) external nonReentrant {
++        require(amount > 0, 'amount cant be zero');
++        require(wusdClaimAmount[msg.sender] == 0, 'you have to claim first');
+         require(amount <= maxStakeAmount, 'amount too high');
++        
+         usdt.safeTransferFrom(msg.sender, address(this), amount);
+ ...
+-        wusd.mint(msg.sender, amount);
+         
++        wusdClaimAmount[msg.sender] = amount;
++        wusdClaimBlock[msg.sender] = block.number;
++        
+         emit Stake(msg.sender, amount);
+     }
+     
++    function claimWusd() external nonReentrant {
++        require(wusdClaimAmount[msg.sender] > 0, 'there is nothing to claim');
++        require(wusdClaimBlock[msg.sender] < block.number, 'you cant claim yet');
++        
++        uint256 amount = wusdClaimAmount[msg.sender];
++        wusdClaimAmount[msg.sender] = 0;
++        wusd.mint(msg.sender, amount);
++        
++        emit WusdClaim(msg.sender, amount);
++    }
++    
+     function redeem(uint256 amount) external nonReentrant {
++        require(amount > 0, 'amount cant be zero');
++        require(usdtClaimAmount[msg.sender] == 0, 'you have to claim first');
++        
++        wusd.burn(msg.sender, amount);
++        usdtClaimAmount[msg.sender] = amount;
++        usdtClaimBlock[msg.sender] = block.number;
++        
++        emit Redeem(msg.sender, amount);
++    }
++    
++    function claimUsdt() external nonReentrant {
++        require(usdtClaimAmount[msg.sender] > 0, 'there is nothing to claim');
++        require(usdtClaimBlock[msg.sender] < block.number, 'you cant claim yet');
++        
++        uint256 amount = usdtClaimAmount[msg.sender];
++        usdtClaimAmount[msg.sender] = 0;
++        
+         uint256 usdtTransferAmount = amount * (1000 - wexPermille - treasuryPermille) / 1000;
+         uint256 usdtTreasuryAmount = amount * treasuryPermille / 1000;
+-        uint256 wexTransferAmount = wex.balanceOf(address(this)) * amount / wusd.totalSupply();
+-        wusd.burn(msg.sender, amount);
++        uint256 wexTransferAmount = wex.balanceOf(address(this)) * amount / (wusd.totalSupply() + amount);
+         usdt.safeTransfer(treasury, usdtTreasuryAmount);
+         usdt.safeTransfer(msg.sender, usdtTransferAmount);
+         wex.safeTransfer(msg.sender, wexTransferAmount);
+         
+-        emit Redeem(msg.sender, amount);
++        emit UsdtClaim(msg.sender, amount);
+     }
+```
+
+**Why it stops the exploit.** The attack only pays because `stake()` turns USDT into WUSD 1:1 in
+the same transaction while its built-in 10% WEX buy pushes up the WEX/USDT price: the attacker
+recycles flash-loaned USDT through 68 stakes, uses the WUSD they mint to repay the 16.84M WUSD
+flash loan, and sells the WEX it got from `redeem()` and its own early buy at the pumped price.
+With the fix, the attacker's `redeem()` pays out nothing in that transaction, the first
+`stake(250,000)` mints no WUSD, and the second `stake()` reverts with `you have to claim first`.
+The revert unwinds both flash loans and every swap: the attacker ends with 0 BUSD, and
+`WUSDMaster` keeps its 107,739,444 WEX and 15,331,103 USDT with WUSD supply unchanged. On the
+original code the same attack nets 117,670.41 BUSD and leaves `WUSDMaster` with 13,571,369 WEX.
+
+**Provenance.** After the incident Wault announced a one-block mint timelock and a one-block
+redeem timelock (each, in its words, "prevents flash loan attacks"), plus a 0.2% minting fee and selling WEX on redeem
+([recap](https://waultfinance.medium.com/wusd-incident-recap-and-solution-1751a042e170)), and
+implemented them in commit 91c541c. The patch takes the two timelocks verbatim from that commit.
+It leaves out the fee/treasury permille initializer changes (initializers do not run on the
+etched runtime; the live values are in storage) and selling WEX on redeem, which adds a
+`swapPathReverse` variable in the middle of the storage layout and sets it in the constructor.
+Later commits also replaced the `amountOutMin = 0` of the stake swap with a caller-supplied
+minimum, which changes the `stake()` signature. Note that the
+[Inspex analysis](https://inspexco.medium.com/wault-finance-incident-analysis-wex-price-manipulation-using-wusdmaster-contract-c344be3ed376)
+and Wault's recap describe the 23M USDT swap and the 68 stakes as *raising* the WEX price (USDT
+in, WEX out), not crashing it, and place the flaw in `stake()` pumping WEX at almost no cost
+rather than in the `redeem()` pro-rata formula; Wault states no funds were incorrectly minted.
+The patch follows that analysis.
+
+**Verified with Foundry.** The patched source ([patch/src/WUSDMaster.sol](patch/src/WUSDMaster.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.6, optimizer off),
+immutables carried over, and etched over the live `WUSDMaster` at the fork block
+([patch/runtime/](patch/runtime/0xa79fe386b88fbee6e492eeb76ec48517d1ec759a.hex)).
+[test/WaultFinance_patch.sol](test/WaultFinance_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-08-WaultFinance_exp --match-path test/WaultFinance_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitProfits` (control, original code) | PASS: attacker nets 117,670.41 BUSD; `WUSDMaster` WEX 107,739,444 → 13,571,369 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `you have to claim first`; attacker 0 BUSD; `WUSDMaster` WEX, USDT and WUSD supply unchanged |
+| `test_patched_stakeAndRedeemWithOneBlockClaims` (functionality) | PASS: `stake(1,000)` mints nothing at once, a second stake and an early claim revert; next block `claimWusd()` mints 1,000 WUSD; `redeem` + next-block `claimUsdt()` pays 893 USDT and 6,324.78 WEX |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `WUSDMaster`. "Go to the fix" stops on the `require` in `stake()`
+where the attacker's second stake reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

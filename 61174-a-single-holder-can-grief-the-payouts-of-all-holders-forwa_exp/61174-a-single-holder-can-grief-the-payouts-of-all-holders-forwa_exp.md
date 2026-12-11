@@ -74,6 +74,60 @@ In `_removePayoutForwardAddress`, do not call `deleteUser` while the forwarded a
 
 Only delete a forwarder once every claim path is truly drained, so removing a forwarding link can never discard funds owed to third parties.
 
+## Fix
+
+**Keep a forwarder's record while it still holds forwarded payouts.** `_removePayoutForwardAddress()`
+now also requires the forwarder's `calculatedPayout` to be `0` before it calls `deleteUser()`. Nothing
+else changes: no storage layout change, no interface change, and the extra condition sits on line 160
+so the rest of the file keeps its line numbers.
+
+```diff
+         if (forwardedAddress != address(0)) {
+             if (
+                 balanceOf(forwardedAddress) == 0 &&
+-                payoutBalance(forwardedAddress) == 0
+-            ) deleteUser(forwardedAddress); // @> wipes forwarder.calculatedPayout still owed to other holders
++                payoutBalance(forwardedAddress) == 0 && _holderStatus[forwardedAddress].calculatedPayout == 0 // FIX
++            ) deleteUser(forwardedAddress); // only once nothing is still owed through this forwarder
+         }
+```
+
+**Why it stops the exploit.** The attack relies on `payoutBalance()` reading `0` for a forwarder that
+is no longer a holder, even though its `calculatedPayout` holds the payouts other holders forwarded to
+it. The new condition reads `calculatedPayout` directly. In the replayed attack it is `500e6` (400e6 of
+the victim's share, 100e6 of the attacker's), so `deleteUser()` is skipped: the attacker's
+`removePayoutForwardAddress()` only clears its own forwarding link, nothing is wiped, and the victim's
+loss is 0 instead of 400e6. Once the forwarder holds tokens again it can claim the full 500e6.
+
+**Provenance.** This is Cyfrin's Recommended Mitigation in the
+[Remora Pledge report](https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2025-07-04-cyfrin-remora-pledge-v2.0.md).
+Remora answered "Fixed in commit 7bd2691" and Cyfrin verified it, but the
+`remora-projects/remora-smart-contracts` repository is not public (the commit link returns 404), so the
+shipped code could not be compared. The recommendation's sample (and the Remediation diff above) passes
+`forwardedHolder` to `deleteUser()`, a name that does not exist in that function; the patch keeps
+`deleteUser(forwardedAddress)`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol](patch/src/test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa.sol);
+[test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa_patch.sol](test/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 61174-a-single-holder-can-grief-the-payouts-of-all-holders-forwa_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_griefWipesForwardedPayouts` (control, original code) | PASS: 500e6 wiped from the forwarder, victim loses 400e6 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: forwarder keeps `calculatedPayout` 500e6, attacker's link cleared, victim loss 0 |
+| `test_patched_preservedForwardedPayoutIsClaimable` (payouts recoverable) | PASS: the forwarder regains a token and claims the full 500e6 |
+| `test_patched_removeForwarderStillWorks` (removal still works) | PASS: an empty forwarder record is still deleted; the holder is then paid and claims 100e6 directly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `DividendManager`. "Go to the fix" stops on the delete condition, which
+is now false because the forwarder's `calculatedPayout` is 500e6.
+
 ## References
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/61174-a-single-holder-can-grief-the-payouts-of-all-holders-forward.md

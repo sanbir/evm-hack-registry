@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make totalETH() revert while work() has control handed to the goblin",
+  "summary": "`work()` now sets an `inWork` flag around its goblin call, and `totalETH()` requires the flag to be clear. Inside that call the Bank's balance is not final (ETH sent in is refunded at the end, loaned ETH is out, the position's debt is removed), so any read of the ibETH exchange rate from there, such as Rari's pool valuation, now reverts instead of returning the inflated value.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/rari-capital/5-8-2021-rari-ethereum-pool-post-mortem-60aab6a6f8f9",
+    "note": "Rari's post-mortem names the cause: ibETH.totalETH() can be manipulated within ibETH.work(), and work() can call any contract. The response was operational (contracts paused, the rebalancer pulled all funds from Alpha); neither Rari nor Alpha shipped a code fix for the v1 Bank. PeckShield's Oct 2020 review of Alpha Homora v1 (PVE-003) had flagged that the permissionless fallback lets stray ETH distort totalETH() and suggested permission checks on it; Alpha left it as is. This code fix is ours: a read-only reentrancy guard on totalETH() for the duration of the goblin call, which covers the inflow the attacker used and the other in-flight distortions (loaned ETH out, the position's debt removed). One new bool appended after reservePool (slot 14, zero on chain); no constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x67b66c99d3eb37fa76aa3ed1ff33e8e39f0b9c7a",
+      "chainId": 1,
+      "contractName": "Bank",
+      "files": [
+        "Bank.sol"
+      ]
+    }
+  ],
+  "test": "test/RariCapital_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!safeApprove",
+    "label": "work() reverts (the Bank's \"Bank: totalETH read during work\" surfaces as the strategy's \"!safeApprove\"): no REPT minted, Rari keeps its 7,097.44 ETH NAV and its idle ETH; the attacker's 1,031 ETH seed just sits in its own contract"
+  },
+  "fix": {
+    "contract": "0x67b66c99d3eb37fa76aa3ed1ff33e8e39f0b9c7a",
+    "file": "Bank.sol",
+    "line": 762,
+    "occurrence": 7,
+    "title": "Fix: totalETH() refuses to answer mid-work()",
+    "text": "Rari's deposit, running inside the attacker's flash-loan callback, values its ibETH by calling Bank.totalETH(). work() set inWork before handing control to the goblin, so the require fails with \"Bank: totalETH read during work\". The revert climbs back through Rari's deposit, dYdX and the attacker's approve() hook; the strategy's safeApprove re-raises it as \"!safeApprove\" and the whole work() transaction is undone. Rari never prices a deposit or withdrawal off a Bank balance the attacker can top up and have refunded."
+  },
+  "story": [
+    {
+      "contract": "0x67b66c99d3eb37fa76aa3ed1ff33e8e39f0b9c7a",
+      "file": "Bank.sol",
+      "line": 811,
+      "title": "work() raises the flag before the goblin call",
+      "text": "Same attack: the attacker EOA calls Bank.work() with 1e8 wei, a new position, no loan, and data routing to SushiswapGoblin and StrategyAddTwoSidesOptimal. The patched work() sets inWork = true just before it hands ETH and control to the goblin."
+    },
+    {
+      "contract": "0x9eed7274ea4b614acc217e46727d377f7e6f9b24",
+      "file": "SushiswapGoblin.sol",
+      "line": 867,
+      "title": "The goblin runs the strategy, as before",
+      "text": "SushiswapGoblin.work() decodes the attacker's data and calls the approved StrategyAddTwoSidesOptimal with ext = (fToken = the attacker's own contract, 0, 0). Nothing here changed."
+    },
+    {
+      "contract": "0x81796c4602b82054a727527cd16119807b8c7608",
+      "file": "StrategyAddTwoSidesOptimal.sol",
+      "line": 706,
+      "title": "The 'farming token' is the attacker's contract",
+      "text": "The strategy calls fToken.safeApprove(router, 0). fToken is the attacker's contract, so its approve() runs attacker code: a 58,903 WETH dYdX flash loan whose callback deposits the ETH into Rari's ETH pool."
+    },
+    {
+      "contract": "0xec260f5a7a729bb3d0c42d292de159b4cb1844a3",
+      "file": "/home/david/repc-latest-latest/contracts/RariFundManager.sol",
+      "line": 435,
+      "title": "Rari values its pool to price the deposit",
+      "text": "Rari's _depositTo calls getFundBalance(), which values the pool's 6,694 ibETH through Bank.totalETH() / Bank.totalSupply(). In the vulnerable run this read, and the withdraw-side read after the attacker sent 1,063 ETH into the Bank, priced REPT off a Bank balance that work() would refund."
+    },
+    {
+      "contract": "0x67b66c99d3eb37fa76aa3ed1ff33e8e39f0b9c7a",
+      "file": "Bank.sol",
+      "line": 762,
+      "occurrence": 7,
+      "title": "Fix: totalETH() reverts while work() is running",
+      "text": "inWork is still set, so totalETH() reverts with \"Bank: totalETH read during work\". The revert unwinds the Rari deposit, the flash loan and the strategy (re-raised as \"!safeApprove\"), and work() itself: no REPT minted or burned, Rari's NAV stays 7,097.44 ETH and its 4.19 idle ETH stays put."
+    }
+  ]
+}

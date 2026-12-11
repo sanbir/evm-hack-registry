@@ -366,6 +366,60 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Restore the onlyOwner guard on transferOwnership.** `transferOwnership()` gets the token's own
+`onlyOwner` modifier, which `renounceOwnership()`, `lock()` and every setter already carry. This is
+remediation item 1 above, and nothing more: no storage layout change, no interface change, and the
+owner-only `includeInReward()` bookkeeping is left as it was.
+
+```diff
+-    function transferOwnership(address newOwner) public virtual {
++    function transferOwnership(address newOwner) public virtual onlyOwner {
+         require(newOwner != address(0), "Ownable: new owner is the zero address");
+         emit OwnershipTransferred(_owner, newOwner);
+         _owner = newOwner;
+```
+
+**Why it stops the exploit.** Every later step of the attack (`setTaxFeePercent(99)`,
+`excludeFromReward(self)`, `includeInReward(self)`) is `onlyOwner`, so the attack only works once
+`transferOwnership(attacker)` succeeds. With the fix that call reverts with
+`Ownable: caller is not the owner`, and the revert unwinds the whole attack, seed buy included.
+Ownership stays with the current owner (`0x231aADf4…`), the tax fee is unchanged, and the BUSD/ROI
+pool keeps its 49,570.78 BUSD and all its ROI. On the original code the same attack leaves the attacker with
+168.33 BNB and takes 45,718.91 BUSD out of the pool.
+
+**Provenance.** [ImmuneBytes' incident analysis](https://immunebytes.com/blog/?p=8601) names the
+missing access control on `transferOwnership()` as the cause and says applying the `onlyOwner`
+modifier there would have prevented the breach; the BlockSec and CertiK alerts referenced below point
+at the same broken access control. No ROI team post-mortem, fix commit or patched redeploy was found,
+so the code change is ours: it removes the named cause with the modifier the contract already
+defines. The `includeInReward()` asymmetry (remediation item 2) is only reachable by the owner and is
+not part of this minimal patch.
+
+**Verified with Foundry.** The patched source ([patch/src/ROIToken.sol](patch/src/ROIToken.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.4, 200 runs), immutables carried
+over, and etched over the live `ROIToken` at the fork block
+([patch/runtime/](patch/runtime/0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c.hex)).
+[test/ROI_patch.sol](test/ROI_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-09-ROI_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_ownershipSeizedAndPoolDrained` (control, original code) | PASS: attacker becomes owner, 5 → 168.33 BNB; the pool loses 45,718.91 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; owner, tax fee and pool balances unchanged, attacker keeps only its 5 BNB |
+| `test_patched_ownerCanStillTransferOwnership` (admin still works) | PASS: a stranger is rejected; the real owner hands over ownership and the new owner can set fees |
+| `test_patched_transfersStillWork` (token still works) | PASS: a user buys ROI through PancakeSwap and transfers it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ROIToken`. "Go to the fix" stops on `transferOwnership()`, where the
+`onlyOwner` check now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

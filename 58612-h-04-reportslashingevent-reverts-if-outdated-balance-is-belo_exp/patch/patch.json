@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record the slash without checking it against the stale stored balance",
+  "summary": "`reportSlashingEvent` no longer requires `val.balance >= amount`; it adds the slash to `totalSlashing` and `validatorSlashing[validator]`, the way rewards are recorded. A slash larger than the stale stored balance is booked instead of reverting, so `generatePerformance` completes for every validator.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-04-kinetiq/blob/a3913ca2b9d021df45a428e0185ee4f4f45509ae/src/ValidatorManager.sol#L427-L438",
+    "note": "Pashov's recommendation: handle slashing like rewards, or compare with the up-to-date balance. The fixes commit named in the report (kinetiq-research/lst 48cfade) is in a private repo; Kinetiq's later public code (the Code4rena 2025-04 snapshot) shows the shipped shape: reportSlashingEvent only adds the amount to totalSlashing and validatorSlashing, with no balance check, and the validator's balance is overwritten by the oracle's averaged balance in updateValidatorPerformance. The patch applies that change to the PoC's ValidatorManager; the two new state variables are declared after the last existing one (layout kept). The PoC has no balance report, so val.balance and totalBalance are left as stored."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol",
+      "patched": "patch/src/test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo.sol"
+    }
+  ],
+  "test": "test/58612-h-04-reportslashingevent-reverts-if-outdated-balance-is-belo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no DoS: generatePerformance did not revert",
+    "label": "Reverts with \"no DoS: generatePerformance did not revert\": the 110e18 slash is recorded, the hourly update completes and no unrecordable slash is marked at the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 135,
+    "title": "Fix: the slash is recorded, not checked against the stale balance",
+    "text": "reportSlashingEvent no longer compares the 110e18 slash with valA's stored 100e18. It adds the amount to totalSlashing and validatorSlashing[valA] and returns, so generatePerformance's loop carries on."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "Same run: valA is registered with a stale 100e18",
+      "text": "run() starts as before: valA is stored at 100e18 (its real balance grew to 500e18) and valB at 200e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 287,
+      "title": "The hourly update runs",
+      "text": "The oracle round averages a 110e18 slash for valA with 0 previously accounted, and generatePerformance calls reportSlashingEvent(valA, 110e18)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 130,
+      "title": "The zero-amount guard still applies",
+      "text": "require(amount > 0) passes for the 110e18 slash, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 135,
+      "title": "Fix: the slash is booked",
+      "text": "There is no require(val.balance >= amount) any more. totalSlashing and validatorSlashing[valA] become 110e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 299,
+      "title": "The update was not bricked",
+      "text": "generatePerformance returned true, so performanceReverted is false. The run's check that the update reverted fails with \"no DoS: generatePerformance did not revert\" and the whole run is rolled back: nothing is marked at the sink."
+    }
+  ]
+}

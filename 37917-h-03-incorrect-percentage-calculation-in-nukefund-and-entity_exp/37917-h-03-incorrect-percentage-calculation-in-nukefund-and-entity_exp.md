@@ -184,6 +184,95 @@ Implement a basis-point (BPS) system as recommended by the finding: introduce
 `10_000` (representing 10%), replace every `amount / taxCut` with
 `(amount * taxCut) / BPS`, and bound `setTaxCut` so `_taxCut <= BPS`.
 
+## Fix
+
+**Express taxCut in basis points and take it as a share, not a divisor.** Both contracts get a
+`BPS = 10_000` constant, compute the dev's cut as `(amount * taxCut) / BPS`, start at
+`taxCut = 1000` (10%, the same split as before) and reject `setTaxCut` values above `BPS`.
+`BPS` is a constant, so the storage layout is unchanged; the external interface is unchanged.
+This is the fix TraitForge shipped after the audit
+([traitforge-contracts `NukeFund.sol`](https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/NukeFund/NukeFund.sol),
+[`EntityForging.sol`](https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/EntityForging/EntityForging.sol)).
+
+```diff
+ contract NukeFund {
+     address public devAddress;
+-    uint256 public taxCut = 10; // default: owner intends 10% dev cut
++    uint256 private constant BPS = 10_000; // FIX: denominator of basis points
++    uint256 public taxCut = 1000; // FIX: 10% in basis points (was 10, used as a divisor)
+     uint256 private fundBalance;
+ 
+     function setTaxCut(uint256 _taxCut) external {
++        require(_taxCut <= BPS, "Tax cut cannot exceed 100%"); // FIX: a share cannot exceed 100%
+         taxCut = _taxCut;
+     }
+ 
+     receive() external payable {
+-        uint256 devShare = msg.value / taxCut; // @> VULN: intended "taxCut%" but computes 1/taxCut, not taxCut/100
+-        // FIX: uint256 devShare = (msg.value * taxCut) / 10_000; // taxCut expressed in basis points
++        uint256 devShare = (msg.value * taxCut) / BPS; // FIX: the dev's share is taxCut basis points of the deposit
+         uint256 remainingFund = msg.value - devShare; // Calculate remaining funds to add to the fund
+ 
+ contract EntityForging {
+     address public devAddress;
+-    uint256 public taxCut = 10; // default: owner intends 10% dev cut
++    uint256 public taxCut = 1000; // FIX: 10% in basis points (was 10, used as a divisor)
++    uint256 private constant BPS = 10_000; // FIX: denominator of basis points
+ 
+     function setTaxCut(uint256 _taxCut) external {
++        require(_taxCut <= BPS, "Tax cut cannot exceed 100%"); // FIX: a share cannot exceed 100%
+         taxCut = _taxCut;
+     }
+ 
+     function forgeWithListed(address forgerReceiver) external payable {
+         uint256 forgingFee = msg.value;
+-        uint256 devFee = forgingFee / taxCut; // @> VULN: same bug — 1/taxCut instead of taxCut%
+-        // FIX: uint256 devFee = (forgingFee * taxCut) / 10_000;
++        uint256 devFee = (forgingFee * taxCut) / BPS; // FIX: the dev's fee is taxCut basis points of the forging fee
+         uint256 forgerShare = forgingFee - devFee;
+```
+
+**Why it stops the exploit.** The harm comes from `1 / taxCut` shrinking as `taxCut` grows, so
+any value other than 10 gives a different cut than the owner set. With the fix the cut is
+proportional to `taxCut`: 500 is 5%, 1000 is 10%, 2000 is 20%. In the same run the owner's
+`setTaxCut(5)` now means 5 basis points, so each 1 ETH payment sends 0.0005 ETH to the dev
+instead of 0.2 ETH. The run's check that the dev's NukeFund share exceeds the intended 5% fails
+with `no harm: nuke dev share not inflated` and the whole run is rolled back: the dev collects
+nothing (0 instead of 0.4 ETH), the fund and the lister lose nothing, and the caller keeps its
+2 ETH. An owner who wants 5% sets 500 and gets exactly 0.05 ETH per 1 ETH.
+
+**Provenance.** The finding recommends a basis-point system and the sponsor confirmed it.
+TraitForge's post-audit contracts (first commit
+[790fa26](https://github.com/TraitForge/traitforge-contracts/commit/790fa26669c442b21bc6041aa9eeee8bfd04d4c6)
+of `TraitForge/traitforge-contracts`) ship exactly that in both contracts, with the default
+`taxCut = 1000` and the same `require` on `setTaxCut`. The patch follows that code. Two details of
+the recommendation's sample code are not adopted: it sets the default `taxCut` to `10_000`, which
+in basis points is 100% rather than 10% (the Remediation section above repeats this), and its
+EntityForging line is written as `devShare = (msg.value * taxCut) / BPS`; the patch keeps the
+PoC's `devFee` / `forgingFee` names. The PoC's setters have no `onlyOwner` (the owner is the
+Exploit itself), and the patch leaves that as it is.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol](patch/src/test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity.sol);
+[test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity_patch.sol](test/37917-h-03-incorrect-percentage-calculation-in-nukefund-and-entity_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_taxCutChanged_devOverchargesOnBothContracts` (control, original code) | PASS: with `taxCut = 5` the dev collects 0.4 ETH, the fund books 0.8 ETH, the lister gets 0.8 ETH |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `no harm: nuke dev share not inflated`; dev 0, fund 0, lister 0, caller keeps 2 ETH, `taxCut` still 1000 |
+| `test_patched_defaultTaxCutTakesTenPercent` (functionality) | PASS: default 1000 bps takes 0.1 ETH per 1 ETH on both contracts; fund 0.9 ETH, lister 0.9 ETH |
+| `test_patched_taxCutIsBasisPoints` (functionality) | PASS: 500 bps takes 0.05 ETH per 1 ETH on both contracts (fund 0.95, lister 0.95); 2000 bps takes 0.2 ETH |
+| `test_patched_setTaxCutBounded` (functionality) | PASS: `setTaxCut(10_001)` reverts with `Tax cut cannot exceed 100%` on both contracts; 10_000 is accepted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contracts. "Go to the fix" stops on NukeFund's `devShare` line, which
+now takes 5 basis points (0.0005 ETH) instead of 20%.
+
 ## How to reproduce
 
 ```bash

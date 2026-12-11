@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make finalizeWithdrawalBond non-reentrant and settle the bond before the transfer",
+  "summary": "`finalizeWithdrawalBond` gets a `nonReentrant` lock and now clears `withdrawalAmount`, reduces `totalLocked` and debits the relayer's `bondOf` before `token.transfer`. A token callback that calls back in is rejected with `reentrant`, so the relayer receives its 30 once and the other relayer's 70 stays bonded.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://certificate.quantstamp.com/full/pheasant-network/0b120935-78d1-45a1-88c4-f770c8e5fa52/index.html",
+    "note": "Quantstamp recommends a non-reentrant modifier plus Checks-Effects-Interactions; the report marks the finding addressed in commit b0faa8d93c7a7d91961db24753a322a3a8117ca0, which is not in any public repository we could find. A third-party upload of Pheasant Network's contracts (github.com/hosyanwar/contracts, contracts/bond-manager/BondManager.sol, Oct 2023) has finalizeWithdrawalBond debit the bond and delete the request before the transfer, without a reentrancy guard; it is unofficial, so the patch follows the recommendation: both state writes of the original function move above the transfer, and the lock lives in a new bool declared after the existing state. The PoC's synthetic BondManager never debited the relayer's own bondOf on finalize (the real contract debits its bond there, as does the PoC's BondManagerFixed), so the effects step also debits bondOf; without it a relayer could repeat the honest flow to reach the other relayer's 70. Interface unchanged; BondManagerFixed is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60329-reentrancy-lets-relayer-withdraw-more-than-expected-by-bond.sol",
+      "patched": "patch/src/test/60329-reentrancy-lets-relayer-withdraw-more-than-expected-by-bond.sol"
+    }
+  ],
+  "test": "test/60329-reentrancy-lets-relayer-withdraw-more-than-expected-by-bond_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pulled",
+    "label": "Reverts with pulled: the re-entry is rejected, the relayer gets only its 30, so the whole run rolls back and no BOND reaches the relayer"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 69,
+    "occurrence": 1,
+    "title": "Fix: the bond is settled before the token call",
+    "text": "Before token.transfer runs, the patched function has already cleared withdrawalAmount, and here reduces totalLocked from 100 to 70; the next line debits the relayer's bondOf from 30 to 0. The nonReentrant lock is held for the whole call. When the token's callback calls finalizeWithdrawalBond again, the lock rejects it with reentrant (and the request would read 0 anyway), so no second 30 leaves the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same setup: bonds of 30 and 70",
+      "text": "The relayer contract bonds 30 and another relayer bonds 70. totalLocked is 100, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 142,
+      "title": "The relayer requests a withdrawal of 30",
+      "text": "withdrawalAmount for the relayer is 30. finalizeWithdrawalBond is called next."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 69,
+      "occurrence": 1,
+      "title": "Effects first: the request is cleared and the bond debited",
+      "text": "With the nonReentrant lock taken, the patched function sets withdrawalAmount to 0, reduces totalLocked from 100 to 70 and the relayer's bondOf from 30 to 0 before it touches the token."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 71,
+      "occurrence": 4,
+      "title": "The 30 is transferred",
+      "text": "The callback token still notifies the relayer. The lock is held and the state already says the request is paid."
+    },
+    {
+      "contract": "exploit",
+      "line": 133,
+      "title": "The callback's re-entry is rejected",
+      "text": "70 is still in the bond, so the relayer calls finalizeWithdrawalBond again, exactly as in the vulnerable run. The lock is held, so require(!locked) reverts with reentrant; the try/catch swallows it and no second 30 is sent."
+    },
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "The relayer has 30, not 90",
+      "text": "pulled is 30, so require(pulled == 90 ether) reverts with pulled and the whole run rolls back. The other relayer's 70 was never at risk."
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Derive withdrawn from what was actually taken out, after both withdrawal branches",
+  "summary": "`PriorityPool._withdraw` no longer sets `withdrawn` only in the queue branch; after the queue and instant-withdraw branches it computes `withdrawn = _amount - toWithdraw`. The 500 tokens pulled from `StakingPool` now count as withdrawn and are transferred to the proxy instead of staying in PriorityPool.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/stakedotlink/contracts/commit/5f3d2829f86bc74d6b9e805d7e61d9392d6b21b1",
+    "note": "Cyfrin recommended updating `withdrawn` in the instant-withdraw branch. Stake.Link instead removed the per-branch tracking and derives `withdrawn = _amount - toWithdraw` after both branches (commit 5f3d282, verified by Cyfrin). The patch applies that shipped change to the PoC's reduced PriorityPool, where the payout to the account sits inside `_withdraw`, so `withdrawn` is computed just before that transfer."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45292-instant-withdrawals-in-priority-pool-can-result-in-loss-of-f.sol",
+      "patched": "patch/src/test/45292-instant-withdrawals-in-priority-pool-can-result-in-loss-of-f.sol"
+    }
+  ],
+  "test": "test/45292-instant-withdrawals-in-priority-pool-can-result-in-loss-of-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "proxy unexpectedly paid",
+    "label": "Reverts with proxy unexpectedly paid: the proxy receives its 500 tokens, nothing is stranded in PriorityPool"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 9,
+    "title": "Fix: withdrawn counts the instant withdrawal",
+    "text": "After both branches, withdrawn = _amount - toWithdraw. The instant branch took all 500 from StakingPool and left toWithdraw at 0, so withdrawn is 500 and PriorityPool transfers the 500 tokens to the proxy instead of keeping them."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 11,
+      "title": "Same run: instant withdrawals on, redeem 500 LST",
+      "text": "run() enables instant withdrawals and asks StakingProxy to redeem all 500 LST, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 7,
+      "title": "Liquidity is pulled from StakingPool (unchanged)",
+      "text": "Nothing is queued, so the instant branch has taken min(500, 500) = 500 from StakingPool into PriorityPool and now lowers toWithdraw to 0. No withdrawn counter is updated here any more.",
+      "occurrence": 5
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 9,
+      "title": "Fix: withdrawn = 500, the proxy is paid",
+      "text": "withdrawn is derived as _amount - toWithdraw = 500 - 0 = 500, so the final transfer sends 500 tokens to StakingProxy."
+    },
+    {
+      "contract": "exploit",
+      "line": 11,
+      "occurrence": 11,
+      "title": "The stranding never happens",
+      "text": "The run requires the proxy to have received nothing. It holds 500 tokens, so require reverts with proxy unexpectedly paid and the run is rolled back: the proxy keeps its 500 LST and the 500 tokens stay in StakingPool."
+    }
+  ]
+}

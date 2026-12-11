@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a second attestation from the same validator for the same batch",
+  "summary": "`submitBatchAttestation` now requires `!attestationsReceived[batch][msg.sender]` and records the flag before the vote is counted. Each validator gets one vote per batch, so a single validator can no longer reach the threshold of 2 alone; the re-vote reverts with `E40` and the settlement stays in escrow.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/powerloom/protocol-contracts/commit/b561103d11eff5e71df549fd199b3dd5280f540a",
+    "note": "Quantstamp POW-2 (Fixed) recommended require(!attestationsReceived[batchCid][tx.origin]). Powerloom shipped commit b561103: a validatorAttestationsReceived[validator][epochId][batchCid] flag checked with require(..., \"E40\") and set when the vote is counted; commit 60e7a84 (fix-review merge f0e7c3a, PR #39) then keyed it by the authenticated _sender instead of tx.origin (POW-5). In this PoC the batch key already hashes the market, batch cid and epoch, so the existing attestationsReceived[batch] mapping is that same per-validator, per-epoch, per-batch flag; the patch checks and sets it for msg.sender (the authenticated validator, as in the final fix) with Powerloom's error code E40. The flag is written before the vote and the settlement transfer rather than after them, which is equivalent here and follows checks-effects-interactions. No new state, no layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58812-validators-can-submit-multiple-attestations-to-maliciously-f.sol",
+      "patched": "patch/src/test/58812-validators-can-submit-multiple-attestations-to-maliciously-f.sol"
+    }
+  ],
+  "test": "test/58812-validators-can-submit-multiple-attestations-to-maliciously-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "E40",
+    "label": "Reverts with E40: the validator's second vote is rejected, the batch stays open and the 100 PLSET settlement stays in escrow"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 56,
+    "occurrence": 4,
+    "title": "Fix: the same validator's second attestation is rejected",
+    "text": "require(!attestationsReceived[batch][msg.sender]) fails: this validator already attested this batch (same market, batch cid and epoch). The call reverts with E40 before the vote is counted, so votes stays at 1, the threshold of 2 is never reached and no settlement is paid. The revert rolls back the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "Same attack: one validator is registered",
+      "text": "run() starts as before. The exploit contract is the only validator and the finalization threshold is 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The validator attests the malicious root",
+      "text": "First attestation for the attacker's root on batch cid QmbWq…MnX, epoch 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "First vote: the new check passes",
+      "text": "This validator has not attested this batch yet, so require(!attestationsReceived[batch][msg.sender]) passes and the flag is set on the next line."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "One vote is counted",
+      "text": "votes[batch][root] becomes 1. Below the threshold of 2, so the batch stays open."
+    },
+    {
+      "contract": "exploit",
+      "line": 117,
+      "title": "The same validator attests again",
+      "text": "The second call reuses the same batch cid, epoch and malicious root, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "occurrence": 4,
+      "title": "Fix: the re-vote reverts with E40",
+      "text": "attestationsReceived[batch][validator] is already true, so the call reverts before a second vote is counted. The whole run is rolled back: no finalized root, and the 100 PLSET settlement never leaves the DataMarket."
+    }
+  ]
+}

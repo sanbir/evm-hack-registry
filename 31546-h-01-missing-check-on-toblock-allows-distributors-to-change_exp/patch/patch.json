@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject reward spans whose toBlock is before fromBlock",
+  "summary": "`commit` now requires `toBlock >= fromBlock`, the check Subsquid shipped for this finding. A distributor can no longer commit blocks 1 through 0, so `distribute` never writes 0 back into `lastBlockRewarded` and the sequential rule stays closed.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/subsquid/subsquid-network-contracts/commit/2e169f2cf2a0beb35c4c646ba0dd3bb4a7591095",
+    "note": "Pashov recommended require(toBlock > fromBlock, \"Invalid block span\") in commit or distribute. Subsquid's post-audit commit 2e169f2 (PR #39, inside the report's fixes-review commit 4bcd8ee) added require(toBlock >= fromBlock, \"toBlock before fromBlock\") to commit instead, which still allows one-block spans; it is unchanged on main. The patch uses the shipped line verbatim, in place of the @audit comment just after the distributor check (upstream it sits just before it; the attacker is the distributor, so the order does not matter here). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31546-h-01-missing-check-on-toblock-allows-distributors-to-change.sol",
+      "patched": "patch/src/test/31546-h-01-missing-check-on-toblock-allows-distributors-to-change.sol"
+    }
+  ],
+  "test": "test/31546-h-01-missing-check-on-toblock-allows-distributors-to-change_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "toBlock before fromBlock",
+    "label": "Reverts with toBlock before fromBlock: nothing is credited and the reward contract keeps its 200 SQD"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 57,
+    "title": "Fix: a span that ends before it starts is rejected",
+    "text": "commit now requires toBlock >= fromBlock. The distributor's first commit is blocks 1 through 0, so it reverts with toBlock before fromBlock before anything is stored or distributed. lastBlockRewarded is never written back to 0, worker 1 is credited nothing and the reward contract keeps its 200 SQD."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Same attack: the reward cursor starts at block 0",
+      "text": "run() starts as before. lastBlockRewarded is 0 and the head block is 10, so a toBlock of 0 is not in the future."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "The distributor commits blocks 1 through 0 for 100 SQD",
+      "text": "Worker 1 is the only recipient and one approval is required, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "The caller is the distributor (unchanged)",
+      "text": "The length checks and the distributor check pass. The exploit contract is the distributor."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "Fix: toBlock 0 is before fromBlock 1",
+      "text": "require(toBlock >= fromBlock) fails and commit reverts with toBlock before fromBlock. distribute never runs, so the cursor is never written back to 0 and the second commit of the same blocks is never reached. The whole run is rolled back: worker 1 is owed 0 and the reward contract still holds 200 SQD."
+    }
+  ]
+}

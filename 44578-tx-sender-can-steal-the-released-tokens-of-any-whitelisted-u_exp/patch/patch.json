@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller of release to be the whitelisted receiver",
+  "summary": "`release(receiver)` now requires `msg.sender == receiver` right after the whitelist check, so the account whose allocation is checked and the account that is paid are always the same. A third party can no longer release someone else's vested tokens to itself.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2023-03-27-Global%20Interlink.md",
+    "note": "Zokyo recommends either checking that the transaction sender equals receiver or dropping the receiver parameter and using the caller. The report marks the issue Resolved but links no fix commit, and the Global Interlink Move sources are not public, so the patch applies the first option: one require in release(). The interface, the storage layout and releaseToReceiver are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44578-tx-sender-can-steal-the-released-tokens-of-any-whitelisted-u.sol",
+      "patched": "patch/src/test/44578-tx-sender-can-steal-the-released-tokens-of-any-whitelisted-u.sol"
+    }
+  ],
+  "test": "test/44578-tx-sender-can-steal-the-released-tokens-of-any-whitelisted-u_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not receiver",
+    "label": "Reverts with not receiver: the caller gets 0 and the vesting contract keeps the victim's 1000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 40,
+    "title": "Fix: only the receiver can release its own tokens",
+    "text": "release still checks that receiver is whitelisted, then requires msg.sender == receiver. The exploit contract names the victim but is not the victim, so the call reverts with not receiver before any state is written or any token moves."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: the victim is whitelisted",
+      "text": "run() starts exactly as before. The victim's whitelist entry is unchanged."
+    },
+    {
+      "contract": "exploit",
+      "line": 70,
+      "title": "The allocation is 1000",
+      "text": "The vesting contract holds those 1000 tokens, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The caller releases the victim",
+      "text": "The exploit calls release(victim) from its own address, which is not the victim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 39,
+      "title": "The whitelist check passes (unchanged)",
+      "text": "receiver is whitelisted, so this check alone would let the call through, as it did before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 40,
+      "title": "Fix: the caller is not the receiver",
+      "text": "require(msg.sender == receiver) fails and release reverts with not receiver. Nothing is marked released and no token moves: the caller holds 0 and the vesting contract keeps the victim's 1000."
+    }
+  ]
+}

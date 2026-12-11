@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the beneficiary Safe proxy to run the canonical Safe singleton",
+  "summary": "checkIfBeneficiaryIsATrustedSafe() now also reads the proxy's singleton with `masterCopy()`, which the verified v1.3.0 proxy code answers itself from slot 0 without delegatecalling, and requires it to equal the canonical `SAFE_SINGLETON_130`. A genuine proxy over a malicious singleton keeps the right codehash but reports the wrong singleton, so the trust check reverts and no collateral is released.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review-april.md",
+    "note": "Pashov recommended validating the singleton read from the proxy's slot 0 against the canonical Safe v1.3.0 singleton. The report lists a fixes-review commit (57e66c9) in moleculeprotocol/desci-ecosystem, but that repository is private, so the shipped code could not be checked. The recommendation's sample reads slot 0 with getStorageAt(), which the proxy delegatecalls to the singleton, so a malicious singleton could return the canonical address; the patch reads it with masterCopy(), which the proxy's own (codehash-verified) code answers. The canonical singleton is a hardcoded mainnet constant in the sample; this reduction passes chain-specific Safe values through the constructor (like SAFE_PROXY_130_CODEHASH), so the singleton is a new immutable constructor argument and the Exploit, which plays the protocol deployer, passes the honest singleton."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol",
+      "patched": "patch/src/test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf.sol"
+    }
+  ],
+  "test": "test/36310-c-01-withdrawing-collateral-and-fees-and-bypassing-trust-saf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BeneficiaryIsNotTrustful",
+    "maxProfitWei": "0",
+    "label": "Reverts with BeneficiaryIsNotTrustful: the look-alike Safe is rejected, the escrow keeps its 100 cCOL"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 238,
+    "occurrence": 11,
+    "title": "Fix: the proxy's singleton is checked and the look-alike Safe fails",
+    "text": "The attacker's proxy still has the genuine v1.3.0 codehash, so the first condition passes. masterCopy() is answered by that proxy code itself from slot 0, without asking the singleton, and returns the attacker's MaliciousSafeSingleton instead of SAFE_SINGLETON_130. The condition is true, so the check reverts with BeneficiaryIsNotTrustful; the owners and threshold the malicious singleton would report are never read."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 212,
+      "title": "Same attack: the honest Safe is checked first",
+      "text": "run() starts exactly as before. The honest reference Safe goes through the patched trust check: its proxy reports the canonical singleton, equal to SAFE_SINGLETON_130, so the threshold and owner checks run and pass."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 230,
+      "occurrence": 3,
+      "title": "The attacker's Safe is checked",
+      "text": "Next run() asks the trust check to accept the look-alike Safe: a genuine v1.3.0 proxy, same codehash as the honest one, over a malicious singleton."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 238,
+      "occurrence": 11,
+      "title": "Fix: the proxy reports the wrong singleton",
+      "text": "The codehash still matches, but masterCopy(), answered by the proxy's own code, returns MaliciousSafeSingleton instead of SAFE_SINGLETON_130."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 244,
+      "title": "The check reverts: nothing is withdrawn",
+      "text": "BeneficiaryIsNotTrustful. The revert unwinds run(): claimCollateral() never runs, the escrow keeps all 100 cCOL and the attacker gets nothing."
+    }
+  ]
+}

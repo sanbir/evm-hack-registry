@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let init() run only while the vesting contract has no owner",
+  "summary": "`init()` now starts with `require(owner == address(0), \"already initialized\")`. The proxy was initialized at deployment, so its `owner` slot is set and a second `init()` reverts: nobody can overwrite `owner`, so `withdraw()` stays closed to the attacker.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem was published (the DeFiHackLabs PoC header has none) and the proxy was never upgraded after the attack: its last Upgraded event (block 19,061,241) installed the vulnerable implementation 0xe58aCB..., which is still current. The fix is ours: a one-time guard on the existing owner slot. It adds no storage, so it also protects the already-initialized live proxy; an appended `_initialized` flag (the write-up's Remediation sample) would read false there and allow one more init()."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe58acb560fc33e283ab70c700a0f2eed0e333e0a",
+      "chainId": 1,
+      "contractName": "LinearVesting",
+      "files": ["contracts/LinearVesting.sol"]
+    }
+  ],
+  "test": "test/DN404_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "already initialized",
+    "label": "Reverts with \"already initialized\": the owner stays 0x5a57…f2df and the proxy keeps its 685,000 FLIX"
+  },
+  "fix": {
+    "contract": "0xe58acb560fc33e283ab70c700a0f2eed0e333e0a",
+    "file": "contracts/LinearVesting.sol",
+    "line": 60,
+    "title": "Fix: init() refuses to run on an initialized proxy",
+    "text": "The proxy's `owner` slot already holds the real owner set at deployment, so `require(owner == address(0))` fails with \"already initialized\". `owner`, `token`, `periods` and `interval` are never overwritten, the attacker never becomes owner, and the whole attack() reverts before `withdraw()` is reached."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Same attack: read the proxy's FLIX reserve",
+      "text": "attack() starts as before by reading FLIX.balanceOf(VICTIM): the 685,000 FLIX it wants to steal."
+    },
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Try to re-init the vesting proxy",
+      "text": "init(WETH, 1, 1e18) on the proxy delegatecalls into the patched LinearVesting, the call that made the attacker owner before."
+    },
+    {
+      "contract": "0xe58acb560fc33e283ab70c700a0f2eed0e333e0a",
+      "file": "contracts/LinearVesting.sol",
+      "line": 60,
+      "title": "Fix: the initialized proxy rejects init()",
+      "text": "owner is already 0x5a57…f2df, so the new guard reverts with \"already initialized\". Ownership does not change, withdraw() is never reached, and the proxy keeps all 685,000 FLIX."
+    }
+  ]
+}

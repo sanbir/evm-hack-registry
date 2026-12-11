@@ -1,0 +1,14 @@
+--- a/test/65418-oracle-void-outcome-leaves-predictionmarketv3managerclobvoid.sol
++++ b/test/65418-oracle-void-outcome-leaves-predictionmarketv3managerclobvoid.sol
+@@ -146,9 +146,9 @@
+ 
+         (int256 outcome, bool resolved) = IMarketOracle(market.oracle).getResult(marketId);
+         require(resolved, "oracle: not resolved");
+-        require(outcome == 0 || outcome == 1 || outcome == -1, "invalid outcome"); // @> accepts -1 (VOIDED) but never sets voidedPayouts[marketId], leaving it [0,0]
++        require(outcome == 0 || outcome == 1, "oracle: invalid outcome"); // FIX: -1 (VOIDED) rejected; voids go through adminVoidMarket, which sets voidedPayouts
+ 
+-        market.resolvedOutcome = outcome; // can be -1
++        market.resolvedOutcome = outcome; // 0 or 1 only
+         market.state = MarketState.resolved;
+         // voidedPayouts[marketId] is never set - defaults to [0, 0]
+         return outcome;

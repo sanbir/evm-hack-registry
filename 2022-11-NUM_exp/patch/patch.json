@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only pull underlying from the caller in the permit swap-out functions",
+  "summary": "The three `*WithPermit` swap-out functions now require `from == msg.sender`. The router no longer relies on `permit()` to authorize pulling a third party's underlying, so a no-op `permit` (NUM's proxy fallback) plus the victim's standing router approval can no longer be used to move someone else's NUM.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/anyswap/anyswap-v1-core/commit/36d85e128401f362c4d194714006914cf0cf6690",
+    "note": "This router (0x7652…9C61) is another deployment of the same verified AnyswapV4Router source as the January 2022 incident router (the files differ only by a 4-line FtmScan header comment). Multichain's post-mortem of that incident (https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8) and Dedaub's disclosure (https://dedaub.com/blog/phantom-functions-and-the-billion-dollar-no-op/) put the cause in the router plus an underlying whose missing permit() is accepted as a no-op; the old router stayed deployed, which is how NUM holders with standing approvals were drained in November 2022 (SlowMist: fake anyToken with underlying = NUM, NUM has no permit). The router Multichain shipped afterwards (AnyswapV6Router, added in commit 36d85e1) has no `from`-taking permit entry points and pulls underlying only from msg.sender. We enforce that same invariant in place (`require(from == msg.sender)` in the three `*WithPermit` functions) instead of deleting them, so the interface and the rest of the contract stay unchanged; the same patch as this registry's 2022-01-Anyswap page. The `*WithTransferPermit` variants are left as they are: they call transferWithPermit, which declares a bool return, so a phantom fallback (empty return data) reverts. No token whitelist was added (V6 has none either)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x765277eebeca2e31912c9946eae1021199b39c61",
+      "chainId": 1,
+      "contractName": "AnyswapV4Router",
+      "files": ["AnyswapV4Router.sol"]
+    }
+  ],
+  "test": "test/NUM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AnyswapV3Router: from is not sender",
+    "label": "Reverts with \"from is not sender\": the victim keeps its 557,754.45 NUM, the attacker gets no USDC"
+  },
+  "fix": {
+    "contract": "0x765277eebeca2e31912c9946eae1021199b39c61",
+    "line": 268,
+    "title": "Fix: the router only spends the caller's own underlying",
+    "text": "anySwapOutUnderlyingWithPermit now starts with `require(from == msg.sender)`. Here `from` is the NUM victim and `msg.sender` is the exploit contract, so the call reverts before `underlying()`, the no-op `permit` or the `transferFrom` run. The victim's standing MAX approval to the router can no longer be spent by anyone else."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 85,
+      "title": "Same attack: swap out the victim's NUM with a fake token",
+      "text": "run() calls anySwapOutUnderlyingWithPermit exactly as before: `from` = the victim, `token` = this contract (whose `underlying()` returns NUM), a dummy signature and the victim's full 557,754.45 NUM."
+    },
+    {
+      "contract": "0x765277eebeca2e31912c9946eae1021199b39c61",
+      "line": 257,
+      "title": "The router is asked to spend someone else's NUM",
+      "text": "anySwapOutUnderlyingWithPermit is entered with `from` = the victim (0x78AC…368c) while `msg.sender` is the exploit contract. In the vulnerable router nothing compares the two: the dummy-signature `permit` hits NUM's proxy fallback as a no-op and the victim's MAX approval to the router does the rest."
+    },
+    {
+      "contract": "0x765277eebeca2e31912c9946eae1021199b39c61",
+      "line": 268,
+      "title": "Fix: `from` must be the caller",
+      "text": "The new first line compares `from` (the victim) with `msg.sender` (the exploit contract). They differ, so the router reverts with \"AnyswapV3Router: from is not sender\". The phantom `permit` and the `transferFrom` that drained the victim never run, and the whole transaction is rolled back: the victim keeps its 557,754.45 NUM and no NUM is dumped for USDC."
+    }
+  ]
+}

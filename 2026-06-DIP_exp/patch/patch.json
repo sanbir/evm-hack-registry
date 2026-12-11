@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Return after the router transfer so it is not executed twice",
+  "summary": "In `DIP._transfer()` the `isRouter` branch called `super._transfer(from, to, amount)` and then fell through to the same call at the end of the function, so every transfer from or to the Pancake router moved `amount` twice. The patch adds the missing `return;` after the router transfer. `skim(router)` then takes only the pair's real surplus, so the DIP reserve can no longer be pushed down to 1 wei.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.gncrypto.news/news/missing-return-attacker-drain-111098-dip-token/",
+    "note": "SlowMist's incident alert (as reported by GNcrypto, Crypto Times and others) names the cause: a missing return statement in the router branch of DIP's _transfer(), so router transfers run twice; skim(router) then double-debits the pair and sync() sets the DIP reserve to almost nothing. No fix commit or patched redeploy of DIP was found; the one-line code fix (the missing return) is ours, taken from that diagnosis. The 6% sell fee on direct transfers into the pair is the token's intended sell tax and is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6c60bf5db0670ae94489d3dde2c60f271625db50",
+      "chainId": 56,
+      "contractName": "DIP",
+      "files": [
+        "contracts/flatten/nexus_dip.sol"
+      ]
+    }
+  ],
+  "test": "test/DIP_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with ERC20: transfer amount exceeds balance: the DIP reserve stays at 9,302,754.56, the drain swap returns only 12,659,165.94 AIC, the 19,047,619.05 AIC flash repayment fails and the whole attack unwinds"
+  },
+  "fix": {
+    "contract": "0x6c60bf5db0670ae94489d3dde2c60f271625db50",
+    "file": "contracts/flatten/nexus_dip.sol",
+    "line": 1720,
+    "title": "Fix: the router transfer runs once, then returns",
+    "text": "`skim(router)` sends the pair's surplus of 9,302,754.56 DIP to the router. That is a router transfer, so `_transfer()` takes the `isRouter` branch, moves the amount once and now returns here instead of falling through to the second `super._transfer()` at the end. The pair is debited 9,302,754.56 DIP, not twice that, and keeps a balance equal to its reserve.",
+    "occurrence": 3
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Same attack: flash-swap 19,000,000 AIC",
+      "text": "The attacker flash-swaps 19,000,000 AIC from the AIC/NEX pair. It must repay 19,047,619.05 AIC (the borrowed amount plus the 0.25% fee) before the callback returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Direct transfer into the pair",
+      "text": "After buying 17,564,897.93 DIP through the router, the attacker transfers 9,896,547.40 DIP straight to the pair. The 6% sell fee sends 593,792.84 DIP to the fee address and 9,302,754.56 DIP lands, so the pair now holds twice its 9,302,754.56 DIP reserve."
+    },
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "skim(router)",
+      "text": "The attacker calls `skim(router)` to push the surplus DIP to the router. On the original code this router transfer debited the pair twice and left it with 1 wei."
+    },
+    {
+      "contract": "0x6c60bf5db0670ae94489d3dde2c60f271625db50",
+      "file": "contracts/flatten/nexus_dip.sol",
+      "line": 1720,
+      "title": "The fix: one transfer, then return",
+      "text": "The `isRouter` branch moves 9,302,754.56 DIP to the router once and returns. The pair keeps 9,302,754.56 DIP, exactly its reserve.",
+      "occurrence": 3
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "sync() changes nothing",
+      "text": "`sync()` re-reads the balances: the reserves stay at 29,037,659.00 AIC and 9,302,754.56 DIP. The DIP reserve is not collapsed."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The drain swap buys far less AIC",
+      "text": "Selling the remaining 7,668,350.52 DIP into an intact pool returns only 12,659,165.94 AIC, instead of the 29,037,659.00 AIC the collapsed pool paid out."
+    },
+    {
+      "contract": "exploit",
+      "line": 126,
+      "title": "The flash repayment reverts",
+      "text": "The attacker must send back 19,047,619.05 AIC but holds 12,659,165.94. The AIC transfer reverts with `ERC20: transfer amount exceeds balance` and the whole transaction unwinds: the pair keeps 10,037,659.00 AIC and 26,867,652.48 DIP."
+    }
+  ]
+}

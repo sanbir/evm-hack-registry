@@ -91,6 +91,60 @@ A proposer who chose an ERC20 prover fee cannot propose. The assigned prover is 
 
 Pass the proposer as the `transferFrom` source. The proposer is the account that holds the fee and the approval.
 
+## Fix
+
+**Pull the ERC20 prover fee from the proposer, not from TaikoL1.** The `transferFrom` in the
+ERC20 branch of `onProposedBlock` now names `proposer` as the source instead of `msg.sender`.
+That is the only code change: the ETH branch, the tip check, the refund, the storage layout and
+the interface are as before. This is the fix Taiko shipped in
+[taiko-mono PR 15486](https://github.com/taikoxyz/taiko-mono/pull/15486).
+
+```diff
+             // Paying ERC20 tokens
+-            // @> VULN: transferFrom sender is msg.sender (TaikoL1), not the proposer
+-            IERC20(assignment.feeToken).transferFrom(msg.sender, blk.assignedProver, proverFee);
+-            // FIX: IERC20(assignment.feeToken).transferFrom(proposer, blk.assignedProver, proverFee);
++            // FIX: the fee is pulled from the block proposer, who holds it and approved the hook.
++            IERC20(assignment.feeToken).transferFrom(proposer, blk.assignedProver, proverFee);
++            // TaikoL1 (msg.sender) holds no FEE and gave no approval, so it is not the source.
+         }
+```
+
+**Why it stops the exploit.** The harm is the revert: the pull names `TaikoL1`, which holds
+0 FEE and no allowance, so `proposeBlock` fails and the prover is paid 0 while 100 FEE stays on
+the proposer. With the fix the pull names the proposer, who holds 100 FEE and approved the hook
+for 100, so `proposeBlock` completes and the prover receives 100 FEE. The PoC's `run()` requires
+the payment to have reverted; on the patched code it did not, so `run()` reverts with
+`payment should revert` and is rolled back. Replaying the same mint, approval and `proposeBlock`
+on the same contracts pays the prover 100 FEE and leaves the proposer at 0.
+
+**Provenance.** Sigma Prime recommended replacing `msg.sender` with the proposer. Taiko's
+PR 15486 (merge commit `a394abd`) changed the ERC20 branch to
+`safeTransferFrom(meta.coinbase, blk.assignedProver, proverFee)`; `LibProposing` sets
+`meta.coinbase` to the `msg.sender` of `proposeBlock`, i.e. the proposer. This synthetic hands
+the proposer to the hook as the `proposer` argument, so the patch uses that argument. The PR's
+other `AssignmentHook` changes (liveness-bond recipient, assignment hash fields, refund
+recipient) belong to other findings and are not included.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol](patch/src/test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.sol);
+[test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non_patch.sol](test/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_erc20_payment_reverts_and_fee_stays` (control, original code) | PASS: `proposeBlock` reverts; prover paid 0, 100 FEE stays on the proposer |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `payment should revert`; the same steps replayed pay the prover 100 FEE, proposer left at 0, `TaikoL1` charged 0 |
+| `test_patched_paymentPathsStillWork` (functionality) | PASS: ETH branch refunds 0.5 ETH and rejects a short payment; ERC20 branch pays 60 FEE with a 0.75 ETH refund; a pull beyond the allowance and a tip above `msg.value` still revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed hook. "Go to the fix" stops on the `transferFrom` that now pulls from
+the proposer.
+
 ## Sources
 
 - [AuditVault finding 36001](https://github.com/Auditware/AuditVault/blob/main/findings/36001-prover-payment-in-erc20-tokens-always-reverts-sigmaprime-non.md)

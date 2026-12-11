@@ -1,0 +1,11 @@
+--- a/test/63922-h-01-deprecated-safeapprove-usage-blocks-collateral-approval.sol
++++ b/test/63922-h-01-deprecated-safeapprove-usage-blocks-collateral-approval.sol
+@@ -351,7 +351,7 @@
+ 
+             //transfer tokens from the caller & approve pool contract to spend them
+             token.safeTransferFrom(msg.sender, address(this), amount);
+-            token.safeApprove(address(pool), type(uint256).max); // @> deprecated safeApprove reverts once allowance is non-zero, permanently bricking collateral supply for this token
++            token.forceApprove(address(pool), type(uint256).max); // FIX: forceApprove sets the allowance whatever its current value (resets to 0 first if the token requires it)
+ 
+             //supply tokens on behalf of the msg.sender
+             pool.supply(address(token), amount, msg.sender, 0);

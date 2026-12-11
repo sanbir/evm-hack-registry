@@ -1,0 +1,19 @@
+--- a/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol
++++ b/test/57915-missing-reward-accumulator-initialization-in-stake-creation.sol
+@@ -76,13 +76,15 @@
+         return true;
+     }
+ 
+-    /// @dev `_internalStakeForAddress` never writes `newStore.rewardAccumulator`.
++    /// @dev FIX: bring the global index up to date and start the new store at it.
+     function stake(uint256 amount) external virtual returns (uint256 index) {
++        _updateRewardAccumulator(); // FIX: accrue up to now before the snapshot
+         STAKING_TOKEN.transferFrom(msg.sender, address(this), amount);
+         stakingIndex++;
+         StakingStore storage newStore = stakingStores[stakingIndex];
+         newStore.principal = amount;
+         newStore.principalUnstaker = msg.sender;
++        newStore.rewardAccumulator = rewardAccumulator; // FIX: the user index starts at the global index
+         return stakingIndex;
+     }
+ 

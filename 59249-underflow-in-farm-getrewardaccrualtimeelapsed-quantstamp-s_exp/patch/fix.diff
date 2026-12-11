@@ -1,0 +1,39 @@
+--- a/test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol
++++ b/test/59249-underflow-in-farm-getrewardaccrualtimeelapsed-quantstamp-s.sol
+@@ -63,28 +63,32 @@
+     MiniToken public immutable farmToken;
+ 
+     uint256 public rewardRate; // reward tokens accrued per second (per share pool)
+-    uint256 public lastFundUpdateTime; // meant to track last update; set to farmStartTime at setup
++    uint256 public lastFundUpdateTime; // time of the last reward update (FIX: no longer holds the start time)
+     uint256 public accRewardPerShare; // scaled by PRECISION
+     uint256 public totalLiquidity;
+ 
+     mapping(address => uint256) public userLiquidity;
+     mapping(address => uint256) public userRewardDebt;
++    uint256 public farmStartTime; // FIX: the start time gets its own slot (appended, layout unchanged)
+ 
+     constructor(MiniToken _rewardToken, MiniToken _farmToken) {
+         rewardToken = _rewardToken;
+         farmToken = _farmToken;
+     }
+ 
+-    /// @notice Setup stores the (possibly future) start time into lastFundUpdateTime.
++    /// @notice Setup stores the (possibly future) start time into farmStartTime.
+     function setupFarm(uint256 _farmStartTime, uint256 _rewardRate) external {
+-        lastFundUpdateTime = _farmStartTime;
++        farmStartTime = _farmStartTime; // FIX: was `lastFundUpdateTime = _farmStartTime`
+         rewardRate = _rewardRate;
+     }
+ 
+     // ----- VERBATIM VULNERABLE FUNCTION (finding 59249) -----------------------
+     function _getRewardAccrualTimeElapsed() internal view returns (uint256) {
++        if (farmStartTime > block.timestamp || lastFundUpdateTime == 0) {
++            return 0; // FIX: nothing accrues before the farm starts or before the first update
++        }
+         unchecked {
+-            return block.timestamp - lastFundUpdateTime; // @> underflows when lastFundUpdateTime is a FUTURE start time
++            return block.timestamp - lastFundUpdateTime; // lastFundUpdateTime is only ever a past block.timestamp now
+         }
+     }
+     // --------------------------------------------------------------------------

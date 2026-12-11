@@ -1,0 +1,30 @@
+--- a/test/48953-h-14-users-might-get-less-assets-than-expected-upon-migratio.sol
++++ b/test/48953-h-14-users-might-get-less-assets-than-expected-upon-migratio.sol
+@@ -135,10 +135,10 @@
+     }
+ }
+ 
+-/// @dev V2Migrator.migrate — no slippage protection on V2 mint.
++/// @dev V2Migrator.migrate — PATCHED: the V2 mint is bounded by a redeem-simulation slippage check.
+ contract V2Migrator {
+     mapping(address => address) public v1ToV2Pools;
+-
++    uint256 public constant MAX_SLIPPAGE_BPS = 100; // FIX: a migration may lose at most 1% of the underlying
+     function setPool(address v1, address v2) external {
+         v1ToV2Pools[v1] = v2;
+     }
+@@ -154,10 +154,10 @@
+         address bathTokenV2 = v1ToV2Pools[address(bathTokenV1)];
+ 
+         underlying.approve(bathTokenV2, amountWithdrawn);
+-        // @> VULN: mint has no minSharesOut — inflated exchangeRate can mint 0 shares
+-        require(BathV2(bathTokenV2).mint(amountWithdrawn) == 0, "migrate: MINT FAILED"); // @> VULN
+-        // FIX: require(shares >= minOut) or redeem-simulation slippage bound.
+-
++        // FIX: after the mint, simulate redeeming the minted V2 shares and bound what the migration may lose
++        require(BathV2(bathTokenV2).mint(amountWithdrawn) == 0, "migrate: MINT FAILED");
++        uint256 redeemable = (BathV2(bathTokenV2).balanceOf(address(this)) * BathV2(bathTokenV2).exchangeRateStored()) / 1e18;
++        require(redeemable >= (amountWithdrawn * (10_000 - MAX_SLIPPAGE_BPS)) / 10_000, "migrate: SLIPPAGE");
+         BathV2 v2 = BathV2(bathTokenV2);
+         v2.transfer(msg.sender, v2.balanceOf(address(this)));
+     }

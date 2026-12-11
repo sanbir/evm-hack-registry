@@ -1,0 +1,47 @@
+--- a/contracts/liquidityProviders/LidoProvider.sol
++++ b/contracts/liquidityProviders/LidoProvider.sol
+@@ -21,6 +21,7 @@
+   struct LidoProviderStorage {
+     address lidoLocatorAddress;
+     bool isLidoProviderInitialized;
++    uint256 investedShares; // stETH shares this provider staked, net of withdrawal requests
+   }
+ 
+   function _lidoProviderStorage()
+@@ -149,7 +150,9 @@
+     uint256 totalInWithdrawals = withdrawalData.preparingAmount +
+       withdrawalData.preparedAmount;
+ 
+-    return lido.balanceOf(address(this)) + totalInWithdrawals;
++    return
++      lido.getPooledEthByShares(_lidoProviderStorage().investedShares) +
++      totalInWithdrawals;
+   }
+ 
+   function invest(
+@@ -159,7 +162,9 @@
+     ILido lido = _getLido();
+     require(!lido.isStakingPaused(), "Staking is paused");
+     require(lido.getCurrentStakeLimit() > amount, "Amount exceeds stake limit");
+-    lido.submit{value: amount}(address(0));
++    _lidoProviderStorage().investedShares += lido.submit{value: amount}(
++      address(0)
++    );
+     emit Invested(address(this), asset, amount);
+   }
+ 
+@@ -170,8 +175,13 @@
+     ILido lido = _getLido();
+     IWithdrawalQueue withdrawalQueue = _getWithdrawalQueue();
+ 
+-    uint256 balance = lido.balanceOf(address(this));
++    LidoProviderStorage storage ds = _lidoProviderStorage();
++    uint256 balance = lido.getPooledEthByShares(ds.investedShares);
+     require(balance >= amount, "Insufficient balance");
++    uint256 sharesOut = lido.getSharesByPooledEth(amount);
++    ds.investedShares = sharesOut > ds.investedShares
++      ? 0
++      : ds.investedShares - sharesOut;
+     uint256 stEthAllowance = lido.allowance(
+       address(this),
+       address(withdrawalQueue)

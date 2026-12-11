@@ -68,6 +68,72 @@ flowchart TD
 
 The staker loses 1000 aSugar. The claim that should pay it returns 0. The same stake and the same 10 day gap on the control contract pays the staker 1000.
 
+## Fix
+
+**Mint the accrued aSugar to the staker before a second stake moves lastPrintedAt.**
+`deligateStake` reads `pending(_account)` on the old balance and adds it to the aSugar minted to
+the staker for this stake. Only then does `lastPrintedAt` move to the current clock, so the window
+since the previous stamp is paid instead of dropped. The reduction's forfeit mint (which recorded
+the wiped window) goes away; the storage layout and interface are unchanged, and the `wiped`
+counter stays at 0.
+
+```diff
+     function deligateStake(address _account, uint256 _amount) external {
+         require(_amount != 0, "amount = 0");
+         require(stakingToken.transferFrom(_account, address(this), _amount), "pull");
+-        uint256 lost = pending(_account);
+-        wiped += lost;
+-        if (lost != 0) sugar.mint(forfeit, lost);
++        // FIX: settle the aSugar accrued on the old balance since lastPrintedAt
++        uint256 accrued = pending(_account);
++        // (nothing is wiped any more: no forfeit mint)
+         staked[_account] += _amount;
+-        // @> VULN: lastPrintedAt jumps to clock and the pending aSugar is not minted to the staker
++        // lastPrintedAt may move now: the window up to clock is minted to the staker below
+         lastPrintedAt[_account] = clock;
+         uint256 asgAmount = 0;
+-        uint256 totalASugar = _buffAmount(asgAmount);
++        uint256 totalASugar = _buffAmount(asgAmount) + accrued; // FIX: mint the accrued aSugar with this stake's
+         _mintASugar(_account, totalASugar);
+     }
+```
+
+**Why it stops the exploit.** The loss happens when the second stake overwrites `lastPrintedAt`
+while 1000 aSugar (100 staked for 10 days) is still pending. With the fix that 1000 is computed
+before the stamp moves and minted to the staker in the same call, so the later `fullyClaim`
+correctly pays 0 and nothing is wiped. The run's check that 1000 was wiped
+(`require(wiped == LOST)`) reverts with `wiped aSugar was not 1000` and the run is rolled back:
+the forfeit address holds 0 aSugar. Replaying the same steps on the patched contract leaves the
+staker with the full 1000.
+
+**Provenance.** Shieldify's recommendation for H-03
+([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Beraji-KO-Security-Review.md)):
+calculate the aSugar accrued from previous stakes in `deligateStake()` and mint it together with
+the aSugar of the current stake. The team marked the finding Fixed, but the fix commit is not
+public (the `Beraji-Labs/staking-ko` repository is not reachable on GitHub), so the patch
+implements the recommendation. In the real contract the same settlement goes before
+`cheque.lastPrintedAt = block.timestamp`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol](patch/src/test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol);
+[test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber_patch.sol](test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_secondStakeWipesPendingASugar` (control, original code) | PASS: 1000 aSugar wiped to the forfeit address, `fullyClaim` pays 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `wiped aSugar was not 1000`; forfeit gets 0; replayed step by step the staker receives the 1000 on the second stake and `wiped` stays 0 |
+| `test_patched_restakeThenClaimPaysEveryWindow` (functionality) | PASS: 100 for 10 days then 200 for 5 days pays 1000 on the restake and 1000 on the claim, 2000 in total |
+| `test_patched_sameClockRestakeMintsNothing` (functionality) | PASS: a restake with no time elapsed mints nothing extra |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed StakingKo. "Go to the fix" stops on the line that reads the accrued
+1000 aSugar before `lastPrintedAt` moves; the next beat shows it minted to the staker.
+
 ## How to reproduce
 
 ```bash

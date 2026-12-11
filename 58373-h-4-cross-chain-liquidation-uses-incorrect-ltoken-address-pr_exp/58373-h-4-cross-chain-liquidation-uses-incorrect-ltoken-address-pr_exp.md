@@ -79,6 +79,76 @@ The liquidator holds 1000 collateral and the protocol still records 800 of unpai
 
 In the success handler, derive Chain B's lToken from `payload.srcToken` and pass that address to `findCrossChainCollateral`, along with the source and current endpoint ids. Do not pass `payload.destlToken`.
 
+## Fix
+
+**Find the Chain B borrow by the lToken of payload.srcToken, not the Chain A destlToken.**
+`_handleLiquidationSuccess` resolves Chain B's lToken with
+`lendStorage.underlyingTolToken(payload.srcToken)` and passes that lToken and `payload.srcToken`
+to `findCrossChainCollateral`. The PoC's `LendStorage` only had the forward map, so it gains the
+reverse `underlyingTolToken` map that LEND's own `LendStorage` keeps (a new mapping, filled by
+`setUnderlying`). Nothing else changes: the router's storage layout and interface, the seize and
+the `Exploit` are as before.
+
+```diff
+ contract LendStorage {
+     mapping(address => address) public lTokenToUnderlying;
+-
++    mapping(address => address) public underlyingTolToken; // FIX: reverse map, as LEND's LendStorage keeps
+     function setUnderlying(address lToken, address underlying) external {
+         lTokenToUnderlying[lToken] = underlying;
++        underlyingTolToken[underlying] = lToken; // FIX
+     }
+ }
+ 
+     function _handleLiquidationSuccess(Payload memory payload) private {
+-        address underlying = lendStorage.lTokenToUnderlying(payload.destlToken); // @> VULN: destlToken is the Chain A lToken, which Chain B does not map
+-        // FIX: look up Chain B's lToken from payload.srcToken and match srcEid/currentEid
++        address lToken = lendStorage.underlyingTolToken(payload.srcToken); // FIX: Chain B's lToken for the borrowed asset
++        // FIX: match the borrow on payload.srcToken and Chain B's lToken, never the Chain A destlToken
+         (bool found,) = findCrossChainCollateral(
+-            payload.sender, underlying, currentEid, 0, payload.destlToken, payload.srcToken
++            payload.sender, payload.srcToken, currentEid, 0, lToken, payload.srcToken
+         ); // S5
+         if (!found) return;
+         debt[payload.sender] = 0;
+```
+
+**Why it stops the exploit.** The harm is the seize without repayment: 1000 collateral leaves the
+router while the 800 debt stays open, because the handler searched for the borrow under the Chain A
+lToken. With the fix the handler looks up the borrowed asset's Chain B lToken, finds the position
+and sets the debt to 0 in the same call that seized the collateral. The run's check that the debt
+is still 800 (`require(debtLeft == debtBefore && debtLeft == DEBT, "debt repaid")`) reverts with
+`debt repaid`, the whole run is rolled back and the liquidator holds 0 COLL. Calling `liquidate`
+directly on the patched router transfers the 1000 collateral and leaves the debt at 0.
+
+**Provenance.** The recommendation in [Sherlock issue 308](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/308)
+(labelled Sponsor Confirmed, Will Fix): replace `lTokenToUnderlying(payload.destlToken)` with
+`underlyingTolToken(payload.srcToken)` and match on that lToken and `payload.srcToken`. Sherlock's
+bot lists the protocol's fix as commit `9149a86` in `tenfinance/Lend-V2`, but that repository is
+not public, so the shipped code could not be checked. The recommendation also switches the eid
+arguments to the message's `srcEid` and `currentEid`; this PoC's payload carries no `srcEid` and
+its position is recorded under `currentEid`, so those arguments are left as they are. The diff
+and Remediation above include that eid change; the patch here does not need it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol](patch/src/test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr.sol);
+[test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr_patch.sol](test/58373-h-4-cross-chain-liquidation-uses-incorrect-ltoken-address-pr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_seize_without_repayment` (control, original code) | PASS: liquidator holds 1000 collateral, debt stays 800, repayment not applied |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `debt repaid`; liquidator holds 0, router keeps 1000; a direct `liquidate` then seizes 1000 and leaves debt 0 |
+| `test_patched_successHandlerFindsChainBBorrow` (functionality) | PASS: both map directions are set, the Chain A lToken stays unmapped, the position is found by the Chain B lToken, liquidation clears the debt |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router. "Go to the fix" stops on the lookup of Chain B's lToken from
+`payload.srcToken`.
+
 ## How to reproduce
 
 ```bash

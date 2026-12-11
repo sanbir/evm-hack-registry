@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay holder dividends only on balances held for at least 60 seconds",
+  "summary": "CRB2 now stamps `_recipientTime[to]` whenever an address receives CRB2, and the holder-dividend loop skips any holder whose balance arrived less than 60 seconds ago. A balance bought inside the attack transaction no longer collects the dividend pot, so the attacker cannot repay the flash loan.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md#20240616-crb2---business-logic-flaw",
+    "note": "No post-mortem, fix commit or fixed redeploy of CRB2 was found (the DeFiHackLabs entry has no analysis links). A run with balance logging shows where the profit comes from. The 70 wash sells make _checkHodlerSell sell CRB2 from the maxHodler reserve (943B CRB2, 94% of supply at the fork block) into the pair, and 65% of the USDT it raises is booked as holder dividends: the pending pot grows from 4,146 to 41,076 USDT. The attacker then buys 737.7B CRB2 (74% of supply) onto its EOA for 6,635 USDT. The dust transfer(token, x) calls trigger dividend rounds that pay that EOA 34,593.78 + 6,340.67 USDT, pro rata to its spot balance; the USDT that sellToken realises from the contract's own CRB2 goes to _marketAddress, not to the caller. The fix re-enables the holding timer the developers left commented out (`_recipientTime`, with the 60-second window of the commented-out sellToken check) and applies it to dividend eligibility. The mapping is declared at the end of the contract so the storage layout is unchanged. Limits: this stops same-transaction (flash-loan) dividend capture; a time-weighted or per-share dividend tracker would also stop an attacker who holds across blocks, but that is a rewrite, not a minimal patch. Any CRB2 transfer to a holder restarts its 60-second window."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
+      "chainId": 56,
+      "contractName": "ATOKEN",
+      "files": [
+        "ATOKEN.sol"
+      ]
+    }
+  ],
+  "test": "test/Crb2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": no dividends reach the attacker, so it cannot repay the 50,025 USDT flash loan"
+  },
+  "fix": {
+    "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
+    "file": "ATOKEN.sol",
+    "line": 1361,
+    "occurrence": 2053,
+    "title": "Fix: the freshly bought balance earns no dividend",
+    "text": "The dividend round reaches the attacker's EOA, which holds 737.7B CRB2 bought in this same transaction. `_recipientTime[user] + 60` is later than `block.timestamp`, so the EOA is skipped and nothing is paid to it. In the vulnerable run these rounds paid the EOA 40,934 USDT in total."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Same attack: flash-borrow 50,000 USDT",
+      "text": "run() borrows 50,000 USDT from the PancakeV3 pool exactly as in the vulnerable run. pancakeV3FlashCallback must repay 50,025 USDT before it returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Wash trades still fill the dividend pot",
+      "text": "The 70 buy/sell round-trips run unchanged. The sells make CRB2 sell part of its maxHodler reserve into the pair, and 65% of the USDT that raises is booked as holder dividends: about 41,076 USDT are pending when the wash trades end."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Buy 75% of the tokens onto the EOA",
+      "text": "With the pool full of CRB2, 6,635 USDT buys 737.7B CRB2 (74% of supply) for the attacker's EOA, already a registered holder. The patched _transfer stamps `_recipientTime` for the EOA with this block's timestamp."
+    },
+    {
+      "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
+      "file": "ATOKEN.sol",
+      "line": 1083,
+      "title": "Fix: every receipt is time-stamped",
+      "text": "`_transfer` now records `_recipientTime[to] = block.timestamp` before anything else. The dividend loop compares against it."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Dust transfers trigger dividend rounds",
+      "text": "Each `transfer(CRB2, dust)` runs sellToken(), which pays out a dividend round to the next 10 holders. In the vulnerable run this is what paid the EOA its share of the pot."
+    },
+    {
+      "contract": "0xee6de822159765daf0fd72d71529d7ab026ec2f2",
+      "file": "ATOKEN.sol",
+      "line": 1361,
+      "occurrence": 2053,
+      "title": "Fix: the EOA is skipped",
+      "text": "The round reaches the EOA, but its 737B CRB2 arrived less than 60 seconds ago, so `_recipientTime[user].add(60) <= block.timestamp` is false and nothing is paid. The pot stays with the holders who held before the attack."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The flash loan cannot be repaid",
+      "text": "Without the dividends the attack contract holds far less than 50,025 USDT, so USDT's transfer reverts with \"BEP20: transfer amount exceeds balance\" and the whole transaction unwinds."
+    }
+  ]
+}

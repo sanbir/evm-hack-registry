@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Quote the HYPE payout at confirm time instead of paying the amount stored at queue time",
+  "summary": "`_processConfirmation` now returns `kHYPEToHYPE(request.kHYPEAmount)` at the live rate instead of the `hypeAmount` stored by `queueWithdrawal`. A request queued before a slash is paid its post-slash share (53.57 HYPE for 50 kHYPE), so it can no longer take the whole 75 HYPE reserve and the later 20 kHYPE is paid its 21.43 HYPE.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-kinetiq",
+    "note": "Code4rena 2025-04 Kinetiq H-02 recommends not using the stored hypeAmount when confirming, and recalculating with the current ratio. Kinetiq disputed the finding (the rate is fixed while a withdrawal waits) and the report lists no fix commit or mitigation review for it. The patch applies the recommendation in place: one line in _processConfirmation, computed before the request's kHYPE is burned so the quote uses the same totals as kHYPEToHYPE; the comments on the confirm path are updated. Layout and interface are unchanged; queueWithdrawal still stores hypeAmount, which is no longer used for the payout."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol",
+      "patched": "patch/src/test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa.sol"
+    }
+  ],
+  "test": "test/58554-h-02-users-who-queue-withdrawal-before-a-slashing-event-disa_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "early took 75",
+    "label": "Reverts with early took 75: the early withdrawal is paid 53.57 HYPE, not the stored 75, and the later 20 kHYPE gets its 21.43"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 131,
+    "occurrence": 1,
+    "title": "Fix: confirm quotes the kHYPE at the post-slash rate",
+    "text": "_processConfirmation returns kHYPEToHYPE(50 ether) at 75 HYPE per 70 kHYPE, 53571428571428571428 wei, instead of the 75 ether stored at queue time. The early withdrawal takes its share of the reserve, not all of it."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 116,
+      "title": "Same attack: the request still stores 75 HYPE",
+      "text": "run() starts as before. 50 kHYPE is queued at 105 HYPE per 70 kHYPE and the request records hypeAmount = 75 ether. The fix leaves queueWithdrawal unchanged; confirm no longer pays that field."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 126,
+      "title": "Slash: the reserve falls to 75",
+      "text": "30 HYPE is burned and totalHYPE is 75 ether for 70 kHYPE. The later 20 kHYPE is queued at the post-slash quote, 21428571428571428571 wei."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 131,
+      "occurrence": 1,
+      "title": "Fix: the early confirm is quoted at the live rate",
+      "text": "kHYPEToHYPE(50 ether) is 50 * 75 / 70 = 53571428571428571428 wei, not the stored 75 ether."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 143,
+      "title": "The reserve keeps the later user's share",
+      "text": "totalHYPE falls by 53.57 HYPE, leaving 21428571428571428572 wei in the contract for the 20 kHYPE still queued."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 131,
+      "occurrence": 4,
+      "title": "The later withdrawal is paid too",
+      "text": "The second confirm quotes 20 kHYPE at the remaining reserve: 21428571428571428572 wei. The balance check passes and the transfer goes through."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "The 75 HYPE grab never happens",
+      "text": "The run requires the early confirm to have taken 75 ether. It received 53571428571428571428, so require reverts with early took 75 and the run is rolled back."
+    }
+  ]
+}

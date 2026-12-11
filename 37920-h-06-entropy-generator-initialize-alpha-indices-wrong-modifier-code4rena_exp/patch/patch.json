@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Guard initializeAlphaIndices with onlyAllowedCaller instead of onlyOwner",
+  "summary": "`initializeAlphaIndices()` now admits the configured `allowedCaller` (the `TraitForgeNft` contract) instead of the owner. The NFT's call during a generation rollover succeeds, so `mintToken` no longer reverts at the generation cap.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/TraitForge/traitforge-contracts/blob/790fa26669c442b21bc6041aa9eeee8bfd04d4c6/contracts/EntropyGenerator/EntropyGenerator.sol#L131",
+    "note": "The Code4rena finding (H-06, sponsor confirmed) recommends replacing onlyOwner with onlyAllowedCaller. TraitForge's post-audit code (traitforge-contracts commit 790fa26, 'Initial commit with the latest code', 2024-08-28) declares initializeAlphaIndices() public onlyAllowedCaller. That commit also drops whenNotPaused from the function; the patch adopts only the modifier swap that addresses this finding and keeps whenNotPaused. One line changes; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol",
+      "patched": "patch/src/test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena.sol"
+    }
+  ],
+  "test": "test/37920-h-06-entropy-generator-initialize-alpha-indices-wrong-modifier-code4rena_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "mint unexpectedly succeeded",
+    "label": "Reverts with mint unexpectedly succeeded: the capped mint went through (generation 1 to 2, alpha indices initialized by the NFT), so the DoS the run asserts does not happen"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 46,
+    "title": "Fix: onlyAllowedCaller admits the NFT",
+    "text": "initializeAlphaIndices is now guarded by onlyAllowedCaller. msg.sender is TraitForgeNft, which the constructor set as allowedCaller, so the check passes where onlyOwner used to revert."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same run: the first mint reaches the generation cap",
+      "text": "run() calls mintToken() on the NFT exactly as before. maxTokensPerGen is 1, so this mint triggers a generation rollover."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 80,
+      "title": "Rollover calls initializeAlphaIndices (unchanged)",
+      "text": "_incrementGeneration() raises currentGeneration to 2 and calls entropyGenerator.initializeAlphaIndices() from the NFT address."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "title": "Fix: onlyAllowedCaller admits the NFT",
+      "text": "The guard compares msg.sender with allowedCaller. Both are TraitForgeNft, so the call proceeds instead of reverting with the owner check."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 47,
+      "title": "Alpha indices are initialized",
+      "text": "alphaIndexVersion goes from 0 to 1. The call returns and the mint completes: totalMinted is 1, currentGeneration is 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The DoS does not happen",
+      "text": "The run requires the mint to have reverted. It succeeded, so require(!ok) reverts with mint unexpectedly succeeded and the run is rolled back. Minting across the generation boundary works on the patched code."
+    }
+  ]
+}

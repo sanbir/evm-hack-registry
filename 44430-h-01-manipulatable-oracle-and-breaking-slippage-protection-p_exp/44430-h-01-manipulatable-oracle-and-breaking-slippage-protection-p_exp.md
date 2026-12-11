@@ -75,6 +75,66 @@ The protocol spends its 100 WETH and receives less than 1 BEAM. The attacker ext
 
 Stop deriving `amountOutMin` from `getAmountsOut` in the same transaction. Take the minimum BEAM out from the caller, or quote a price that a single swap cannot set.
 
+## Fix
+
+**Take the minimum BEAM out from the buyer instead of a percentage of the spot quote.** `buy`
+gains a `minBeamOut` argument and checks the swap's output against it; it no longer computes the
+floor as 99% of `router.getAmountsOut` on the pair's current reserves. Nothing else changes:
+`slippageBps`, `_getTokenAmountPrice` and the public `_getAmountOutMin` view stay as they were
+(same storage layout), and the swap and the `slippage` check are untouched.
+
+```diff
+-    function buy(uint256 amountIn) external {
+-        uint256 minOut = _getAmountOutMin(amountIn);
++    function buy(uint256 amountIn, uint256 minBeamOut) external {
++        uint256 minOut = minBeamOut; // FIX: the buyer states the minimum BEAM, not a % of the spot quote
+         weth.approve(address(pair), amountIn);
+         uint256 outAmt = pair.swap(address(weth), amountIn, address(this));
+         require(outAmt >= minOut, "slippage");
+```
+
+**Why it stops the exploit.** The sandwich works because the floor is read from the reserves the
+frontrun just moved: after 10000 WETH goes in, 100 WETH buys 0.819 BEAM and 99% of that quote is
+an even smaller floor. With the fix the floor is a fixed BEAM amount chosen before the
+transaction, which a swap in the same block cannot lower. Quoted on the 1000/1000 pool it is
+`89999999999999999999` (99% of 90.909 BEAM), so the sandwiched buy's 0.819 BEAM fill reverts with
+`slippage` and the protocol keeps its 100 WETH. In the PoC's own run the Exploit still sends the
+old one-argument `buy(100 WETH)`; the patched BuyBurner has no such function, so that call reverts
+with empty data and the frontrun swap is rolled back with it (profit 0, pool back at
+1000/1000).
+
+**Provenance.** Pashov Audit Group's
+[BuyBurner review](https://github.com/pashov/audits/blob/master/team/md/BuyBurner-security-review_2024-12-14.md)
+(H-01) recommends either a less manipulable oracle (a TWAP or Chainlink) or passing the expected
+**amount** of BEAM into `buy()` instead of a slippage percentage. The report lists a fixes review
+commit (`4f22ab9` in `avierauy/buyburner`), but that repository is not public, so the shipped
+change could not be checked. The patch implements the second option, which needs no new oracle.
+In the audited contract `buy` is `onlyRole(BUYER_ROLE)` (report L-01), so the floor comes from a
+trusted buyer. The PoC's model lets the Exploit call `buy` itself; the patched Exploit reaches
+the old selector with the same calldata through a one-function interface (`IBuyBurnerV1`), its
+only change.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol](patch/src/test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p.sol);
+[test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p_patch.sol](test/44430-h-01-manipulatable-oracle-and-breaking-slippage-protection-p_patch.sol)
+runs the same `Exploit` against it, and the real-world order (floor quoted, then frontrun, then
+buy).
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_sandwich_buys_dust_beam` (control, original code) | PASS: profit 99.180327868852459007 WETH, protocol receives 0.819 BEAM for 100 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; protocol keeps 100 WETH and 0 BEAM, pool stays 1000/1000, profit 0 |
+| `test_patched_sandwichedBuyRevertsOnSlippage` (floor quoted before a 10000 WETH frontrun) | PASS: `buy(100 WETH, 89999999999999999999)` reverts with `slippage` instead of accepting 0.819 BEAM |
+| `test_patched_buyAtFairPriceStillWorks` (functionality) | PASS: an unmanipulated buy receives 90.909090909090909090 BEAM and spends the 100 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed BuyBurner. "Go to the fix" stops on the protocol's `buy` call, which
+now reverts right after the frontrun swap.
+
 ## How to reproduce
 
 ```bash

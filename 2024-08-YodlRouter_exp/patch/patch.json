@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make transferFee() internal",
+  "summary": "`transferFee()` changes from `public` to `internal`, as Yodl did in its router repository right after the incident. The fee helper stays callable from the router's own `yodlWith*` functions, but outsiders can no longer reach it, so nobody can pick an arbitrary `from` and spend other users' allowances to the router.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/yodlpay/router/commit/898cdfbdff784790ea8520a932e2c75144bdd84a",
+    "note": "Yodl's commit 898cdfb (\"fix public/internal\", 13 Aug 2024) changes transferFee from public to internal in src/AbstractYodlRouter.sol and nothing else. The repository's later code differs (the function sits at line ~276 there); the patch applies only that visibility change to the verified source of the exploited router. No public post-mortem was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe3a0bc3483ae5a04db7ef2954315133a6f7d228e",
+      "chainId": 1,
+      "contractName": "YodlRouter",
+      "files": [
+        "src/AbstractYodlRouter.sol"
+      ]
+    }
+  ],
+  "test": "test/YodlRouter_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "All four transferFee() calls revert: no USDC moves, the victims keep 47,809.36 USDC and the attacker gets 0"
+  },
+  "fix": {
+    "contract": "0xe3a0bc3483ae5a04db7ef2954315133a6f7d228e",
+    "file": "src/chains/EthereumYodlRouter.sol",
+    "line": 10,
+    "title": "Fix: the router has no external transferFee() any more",
+    "text": "transferFee() is now internal: the router's own yodlWithToken() and swap paths still call it, but it is no longer in the router's external interface. The attacker's transferFee(...) selector matches no function, the router has only a receive() for plain ETH and no fallback, so the dispatcher reverts with empty data. safeTransferFrom(USDC, victim, attacker, fee) is never reached."
+  },
+  "story": [
+    {
+      "contract": "0xe3a0bc3483ae5a04db7ef2954315133a6f7d228e",
+      "file": "src/chains/EthereumYodlRouter.sol",
+      "line": 10,
+      "title": "Same attack: call transferFee() on the router",
+      "text": "The attacker EOA sends the same call as before: transferFee(45,588.747326 USDC, feeBps 10000, USDC, victim 1, attacker). Victim 1 still has its large USDC allowance to the router; the fix does not touch allowances."
+    },
+    {
+      "contract": "0xe3a0bc3483ae5a04db7ef2954315133a6f7d228e",
+      "file": "src/chains/EthereumYodlRouter.sol",
+      "line": 10,
+      "title": "Fix: no function matches, the call reverts",
+      "text": "transferFee() is internal now, so the router's dispatcher finds no match for the selector and reverts with empty data. No transferFrom is sent: victim 1 keeps its 45,588.75 USDC. The attacker's three other calls (victims 2-4) end the same way, so its USDC balance stays at 0."
+    }
+  ]
+}

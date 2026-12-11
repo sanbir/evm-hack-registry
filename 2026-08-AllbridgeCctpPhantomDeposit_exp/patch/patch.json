@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only credit CCTP messages addressed to Circle's TokenMessengerV2",
+  "summary": "receiveCctpMessage() now requires the CCTP header recipient (`message[76:108]`) to be Circle's `TOKEN_MESSENGER`, the only contract that mints USDC when `receiveMessage` delivers a burn. A generic `sendMessage` addressed to the attacker's own contract mints nothing and is no longer booked as a deposit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://defimon.xyz/blog/allbridge-hack-august-2026",
+    "note": "Allbridge's incident response was operational (it deregistered the CCTP and LayerZero messengers); Defimon reports receiveCctpMessage unchanged. Defimon names two fixes: measure the router's balance across receiveMessage, or require message[76:108] to name Circle's TokenMessengerV2. The code fix is ours and implements the second option, which uses the messenger's existing TOKEN_MESSENGER immutable and adds no state."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xf9b710e427bf4d93598e0f80a84de22c7ad9b577",
+      "chainId": 8453,
+      "contractName": "CCTPTokenMessenger",
+      "files": [
+        "src/CCTPTokenMessenger.sol"
+      ]
+    }
+  ],
+  "test": "test/2026-08-AllbridgeCctpPhantomDeposit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid message recipient",
+    "label": "Reverts with Invalid message recipient: no phantom credit, the router keeps its 191,155.98 USDC"
+  },
+  "fix": {
+    "contract": "0xf9b710e427bf4d93598e0f80a84de22c7ad9b577",
+    "file": "src/CCTPTokenMessenger.sol",
+    "line": 168,
+    "title": "Fix: the message must be addressed to Circle's TokenMessengerV2",
+    "text": "The header recipient of the forged message is the attacker's harness, not Circle's TokenMessengerV2 (`TOKEN_MESSENGER`). Only TokenMessengerV2 mints USDC when MessageTransmitterV2 delivers a message, so a message sent anywhere else is a generic message that moved no value. The new check reverts before receiveMessage is called and before any credit is written."
+  },
+  "story": [
+    {
+      "contract": "0xf9b710e427bf4d93598e0f80a84de22c7ad9b577",
+      "file": "src/CCTPTokenMessenger.sol",
+      "line": 161,
+      "title": "Same attack: the forged message arrives",
+      "text": "The harness's initcode calls receiveCctpMessage with the attested Polygon message exactly as before. The body still declares 1,000,000 USDC that was never burned."
+    },
+    {
+      "contract": "0xf9b710e427bf4d93598e0f80a84de22c7ad9b577",
+      "file": "src/CCTPTokenMessenger.sol",
+      "line": 167,
+      "title": "The Router hash is read from hookData",
+      "text": "messageHash is still parsed from message[376:408]: the Router message hash the attacker computed offline for a 1,000,000 USDC payout to its harness."
+    },
+    {
+      "contract": "0xf9b710e427bf4d93598e0f80a84de22c7ad9b577",
+      "file": "src/CCTPTokenMessenger.sol",
+      "line": 168,
+      "title": "Fix: the header recipient is checked",
+      "text": "message[76:108] is the attacker's harness, not Circle's TokenMessengerV2, so the call reverts with \"Invalid message recipient\". No receivedMessages entry is written, the flash loan never starts and Router.receiveToken never pays."
+    }
+  ]
+}

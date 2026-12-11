@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require Cozy governance to confirm a settled YES before the trigger pays out",
+  "summary": "An undisputed UMA YES no longer flips the trigger to TRIGGERED on its own: `priceSettled` leaves the market FROZEN, and only the Cozy owner (`manager.owner()`) can confirm the event with `confirmAffirmativeAnswer(true)` or reject it, which returns the market to ACTIVE and resubmits the query. A self-proposed, unchallenged YES therefore never opens `claim`.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://nexusmutual.io/blog/onchain-security-roundup-aug-31-sep-6",
+    "note": "No Cozy post-mortem, fix commit or patched trigger redeploy was found. Cozy's public response (per the Nexus Mutual roundup) was operational: the affected Sets were paused for deposits and purchases, with a full account promised; Cozy attributed the loss to the unchallenged UMA answer, not to a contract bug. The code fix is ours: it implements the write-up's remediation item 2 (a second, guardian signal before payout). A proposer allowlist inside priceProposed would not hold, because OptimisticOracleV2.proposePriceFor lets any caller name an arbitrary proposer. Only UMATrigger changes (both attacked triggers run the same source); storage layout, immutables and the existing interface are unchanged, and one function is added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xeb6613fac35fed17c276e3fe45d67da67685f1ef",
+      "chainId": 10,
+      "contractName": "UMATrigger",
+      "files": [
+        "UMATrigger.sol"
+      ]
+    },
+    {
+      "kind": "etch",
+      "address": "0xacd105feea362d5c27caaba0b45f53d91b92de27",
+      "chainId": 10,
+      "contractName": "UMATrigger",
+      "files": [
+        "UMATrigger.sol"
+      ]
+    }
+  ],
+  "test": "test/CozyFinance_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidState()",
+    "label": "TX2 reverts with InvalidState() at claim(): the settled fake YES leaves both markets FROZEN, so the CPT cannot be redeemed and the Set keeps its 162,313 USDC.e reserve (plus the premiums paid in TX1)"
+  },
+  "fix": {
+    "contract": "0xeb6613fac35fed17c276e3fe45d67da67685f1ef",
+    "file": "UMATrigger.sol",
+    "line": 1062,
+    "title": "Fix: a settled YES keeps the market FROZEN",
+    "text": "runProgrammaticCheck() settles the undisputed proposal and UMA calls priceSettled() with the YES answer, as before. The patched callback no longer calls _updateTriggerState(TRIGGERED) on that answer: an unchallenged YES only proves that nobody disputed it within 5 days. The market stays FROZEN until the Cozy owner (manager.owner()) confirms the event with confirmAffirmativeAnswer(true) or rejects it with confirmAffirmativeAnswer(false)."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Same attack: buy protection covering the whole Set",
+      "text": "buyAndPropose() buys 96,597 + 65,716 USDC.e of protection on markets 5 and 0 at the normal ~1.3% premium, exactly as in the vulnerable run. Purchasing is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 233,
+      "title": "Propose a fake YES on both UMA requests",
+      "text": "proposePrice(..., 1e18) is still permissionless: the exploit posts the bond and claims that Aave v2 was hacked."
+    },
+    {
+      "contract": "0xeb6613fac35fed17c276e3fe45d67da67685f1ef",
+      "file": "UMATrigger.sol",
+      "line": 1022,
+      "title": "priceProposed still freezes the market",
+      "text": "The proposal callback is unchanged. A pending YES freezes markets 5 and 0, which is the intended safety reaction while an answer is being checked."
+    },
+    {
+      "contract": "exploit",
+      "line": 241,
+      "title": "After 5 days, settle the oracle",
+      "text": "The Playground warps past the 432,000 s liveness. runProgrammaticCheck() calls OO.settle(), which calls the trigger's priceSettled() with the undisputed YES."
+    },
+    {
+      "contract": "0xeb6613fac35fed17c276e3fe45d67da67685f1ef",
+      "file": "UMATrigger.sol",
+      "line": 1062,
+      "title": "Fix: the YES does not trigger the market",
+      "text": "priceSettled() sees the affirmative answer but no longer moves the trigger to TRIGGERED. Both markets stay FROZEN, waiting for the Cozy owner's confirmAffirmativeAnswer(), which the attacker cannot call."
+    },
+    {
+      "contract": "exploit",
+      "line": 254,
+      "title": "claim() reverts: nothing is paid out",
+      "text": "Set.claim() only pays out on a TRIGGERED market. On the FROZEN market it reverts with InvalidState(), TX2 is rolled back, and the Set keeps its whole reserve."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the canceled order's own id from the price list",
+  "summary": "`cancelOrder` now removes `orderId` from `lists[price]` (keeping the other orders in time order) instead of popping the tail and unlinking whichever order sits there. Canceling B removes B only, so A stays on the book and its 100 TOKEN can still be canceled or filled.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Talentir/talentir-contracts/commit/29e5bc9a49f3af07714752fc458398b1052e8459",
+    "note": "Talentir's fix for Quantstamp's finding replaces `markets[tokenId][side].orderList[price].pop(false)` with `.remove(_orderId)` in `_removeOrder`. The PoC models the linked list as an array with push-front and pop-back helpers, so the patch replaces the `_popBack` call (and the line that unlinked the popped order) with `_removeId(o.price, orderId)`, which deletes that id and shifts the later entries down, preserving the remaining order like a linked-list remove. The now unused `_popBack` helper is replaced by `_removeId`. Storage layout and the external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde.sol",
+      "patched": "patch/src/test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde.sol"
+    }
+  ],
+  "test": "test/60731-incorrect-accounting-in-removeorder-leading-to-loss-of-orde_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "A stayed on the book",
+    "label": "Reverts with A stayed on the book: canceling B removes only B, so A keeps its place and no TOKEN is locked in the market"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 87,
+    "title": "Fix: cancel removes the requested id, not the tail",
+    "text": "cancelOrder now calls _removeId(o.price, orderId). The list is [B, A]; _removeId finds B at index 0, shifts A down and pops, leaving [A]. A is never touched: it stays active and on the book with its 100 TOKEN escrow."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: place order A for 100 TOKEN",
+      "text": "run() starts exactly as before. A is the older order at this price and ends up at the tail once B is pushed in front."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "A's 100 TOKEN is escrowed",
+      "text": "The market pulls the sell amount, unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "Place order B for 40 TOKEN",
+      "text": "Same token, price and side, added later. The list is B then A."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "The maker cancels B",
+      "text": "The caller asks to remove B, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "B's 40 TOKEN is refunded",
+      "text": "The refund uses the requested order, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 87,
+      "title": "Fix: only B leaves the list",
+      "text": "_removeId deletes B's id and keeps A. Nothing else is marked off-book, so A stays active and on the book."
+    },
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "The run reads A back: still on the book",
+      "text": "market.orders(idA) returns active = true and onBook = true. The run expected A to be unlinked, so its require(!onBookA) check fails with A stayed on the book and the whole run is rolled back: no TOKEN is left locked in the market."
+    }
+  ]
+}

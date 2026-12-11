@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the initialization flag in the slot the live bridge already set",
+  "summary": "`TokenBridge` reads its `initialized` flag from the slot its original initialization wrote, as Linea restored by making `TokenBridgeBase` inherit `Initializable` again. The upgraded bridge then still counts as initialized with Linea's admin, so the attacker's `initialize()` reverts and it can never install its own message service.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Consensys/linea-monorepo/pull/2007/commits/4882f33de707085f01e54c89d090c6fba76f33a4",
+    "note": "Cyfrin recommended that TokenBridgeBase inherit Initializable again; Linea did exactly that in commit 4882f33 ('use correct layout for initialization'), which puts _initialized back in slot 0 where the live proxy holds 1, and later wiped the stale slot 1 with a reinitializer (commit d99f590, not modeled here). The synthetic deploys a fresh TokenBridge from the attacker's own contract and has no proxy, so the patched copy models the restored slot as state the bridge comes up with: initialized = true and admin = LINEA_ADMIN, a fixed stand-in for Linea's existing admin. Taking the admin from msg.sender would make the attacker's contract admin, because it is the deployer in this model."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65618-after-the-upgrade-permissionless-attacker-can-fully-drain-th.sol",
+      "patched": "patch/src/test/65618-after-the-upgrade-permissionless-attacker-can-fully-drain-th.sol"
+    }
+  ],
+  "test": "test/65618-after-the-upgrade-permissionless-attacker-can-fully-drain-th_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "initialized",
+    "label": "Reverts with initialized: the attacker never becomes admin and the bridge's locked tokens stay put"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 8,
+    "title": "Fix: the upgraded bridge is still initialized",
+    "text": "With the initialization flag back in the slot the live bridge set long ago, `initialized` reads true after the upgrade. The attacker's `initialize(attacker)` fails `require(!initialized)` with `initialized`, so it never becomes admin, cannot point the bridge at its own message service, and the whole `run()` (mint included) is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 19,
+      "title": "Same attack: the bridge holds 1000 tokens",
+      "text": "run() starts as before by minting the 1000 ERC20 units the bridge is meant to hold. The patched bridge already counts as initialized, with LINEA_ADMIN as its admin."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "The attacker tries to reinitialize the bridge",
+      "text": "The exploit calls bridge.initialize(address(this)) to make itself admin, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 8,
+      "title": "Fix: initialize() reverts",
+      "text": "require(!initialized) fails: the flag set by the live bridge's original initialization is visible again. The call reverts with initialized, run() reverts with it, and no malicious message service is ever installed."
+    }
+  ]
+}

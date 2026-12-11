@@ -1,0 +1,32 @@
+--- a/contracts/oracles/vGHSTOracle.sol
++++ b/contracts/oracles/vGHSTOracle.sol
+@@ -50,7 +50,7 @@
+         ) = ghstFeed.latestRoundData();
+  
+         int256 price = int(
+-            (toUint256(data) * uint(answer)) / 10 ** vGHSTDecimals
++            (_capRate(toUint256(data)) * uint(answer)) / 10 ** vGHSTDecimals
+         );
+ 
+ 
+@@ -69,6 +69,20 @@
+         return ghstFeed.version();
+     }
+ 
++    // Exchange-rate cap. convertVGHST() is derived from live balances that anyone can
++    // inflate by donating GHST, so never report more GHST per vGHST than the rate at
++    // deployment grown by at most MAX_YEARLY_GROWTH_BPS a year (vGHST grew ~3% a year).
++    uint256 constant SNAPSHOT_RATIO = 1036711978692472868; // convertVGHST(1e18) at deployment, block 40442389
++    uint256 constant SNAPSHOT_TIMESTAMP = 1679037442; // timestamp of block 40442389
++    uint256 constant MAX_YEARLY_GROWTH_BPS = 500; // 5% a year
++
++    function _capRate(uint256 rate) internal view returns (uint256) {
++        uint256 maxRate = SNAPSHOT_RATIO +
++            (SNAPSHOT_RATIO * MAX_YEARLY_GROWTH_BPS * (block.timestamp - SNAPSHOT_TIMESTAMP)) /
++            (10000 * 365 days);
++        return rate > maxRate ? maxRate : rate;
++    }
++
+     // UTILS
+     function toUint256(
+         bytes memory _bytes

@@ -71,6 +71,65 @@ flowchart TD
 
 The depositor asked to withdraw 400 and can receive only 300. The other 100 remains in `BondManager` and is not tracked by `bonds` or by `bondWithdrawal`, so a later finalize of the remaining 600 does not return it.
 
+## Fix
+
+**Deduct the bond when the withdrawal is finalized, not when it is requested.** `executeWithdrawBond`
+now only checks the amount against `bonds` and records the request; `finalizeWithdrawalBond`
+subtracts the amount it actually pays. Storage layout, the interface and the one-request-per-caller
+record are unchanged. This is the change Pheasant shipped after the Quantstamp review (public copy
+of its contracts: [BondManager.sol](https://github.com/hosyanwar/contracts/blob/9544c373b87de2ab11b58c9559b298c51a8855a0/contracts/bond-manager/BondManager.sol)).
+
+```diff
+     function executeWithdrawBond(uint256 tokenId, uint256 amount) external {
+-        bonds[tokenId] -= amount;
+-        bondWithdrawal[msg.sender] = Withdrawal(block.timestamp, tokenId, amount); // @> VULN: overwrites the pending withdrawal; the earlier amount stays deducted and is never paid
++        require(bonds[tokenId] >= amount, "Insufficient bond balance to withdraw"); // FIX: check only; bonds is no longer reduced here
++        bondWithdrawal[msg.sender] = Withdrawal(block.timestamp, tokenId, amount); // FIX: only records the request, so replacing it loses nothing
+     }
+ 
+     function finalizeWithdrawalBond() external {
+         Withdrawal memory w = bondWithdrawal[msg.sender];
+         require(w.amount != 0, "none");
++        bonds[w.tokenId] -= w.amount; // FIX: the deduction happens here, for the amount actually paid
+         delete bondWithdrawal[msg.sender];
+         token.transfer(msg.sender, w.amount);
+     }
+```
+
+**Why it stops the exploit.** The loss needs a request whose amount has already left `bonds` and
+is then overwritten. With the fix a request takes nothing from `bonds`, so replacing it only
+cancels it. The PoC's `run()` requires `bonds` to be 900 after the 100 request; it stays 1000, so
+the run reverts with `after first` and no STUCK-BOND is marked. Replaying the same sequence step by
+step on the patched manager (deposit 1000, request 100, request 300, finalize) pays 300 and leaves
+`bonds` = 700 = the manager's balance: 0 stuck instead of 100.
+
+**Provenance.** Quantstamp recommended either rejecting a new request while one is pending or a
+withdrawal queue. Its update says Pheasant moved the deduction from `executeWithdrawBond()` to
+`finalizeWithdrawalBond()`; the shipped code does exactly that and adds the `bonds >= amount`
+check, but does not reject a second pending request (it replaces it). The patch follows the
+shipped code, including its revert message. The TL;DR above describes the fix as rejecting a new
+request while one is pending; that is the PoC's own `BondManagerFixed` (recommendation 1), not
+what Pheasant shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol](patch/src/test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol);
+[test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network_patch.sol](test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_run_overwrittenRequestLocks100` (control, original code) | PASS: 300 paid, 100 bond tokens stuck |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `after first`; the same 100-then-300 sequence pays 300, `bonds` 700 = balance 700, 0 stuck |
+| `test_patched_sequentialWithdrawalsPayInFull` (functionality) | PASS: 100 and 300 finalized in turn pay 400, `bonds` 600 = balance; an over-request reverts; the last 600 can be withdrawn |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the request that now leaves
+`bonds` untouched.
+
 ## How to reproduce
 
 ```bash

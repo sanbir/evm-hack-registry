@@ -1,0 +1,17 @@
+--- a/test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol
++++ b/test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol
+@@ -51,10 +51,10 @@
+             uint256 founderPct = fp.percent;
+             uint256 schedule = 100 / founderPct;
+ 
+-            // @> VULN: seeded directly from reservedUntilTokenId, no % 100 —
+-            // if reservedUntilTokenId > 100 the first slot below is unreachable
+-            // FIX: `uint256 baseTokenId = 0;` or `uint256 baseTokenId = reservedUntilTokenId % 100;`
+-            uint256 baseTokenId = reservedUntilTokenId;
++            // FIX (nouns-protocol PR #122): the schedule always starts at token id 0,
++            // inside the [0, 99] range isForFounder looks up; reservedUntilTokenId
++            // no longer seeds the founder schedule
++            uint256 baseTokenId = 0;
+ 
+             for (uint256 j; j < founderPct; ++j) {
+                 baseTokenId = _getNextTokenId(baseTokenId);

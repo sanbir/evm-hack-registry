@@ -1,0 +1,24 @@
+--- a/test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol
++++ b/test/40714-getowedfee-can-incorrectly-return-zero-because-of-fee-growth.sol
+@@ -68,17 +68,18 @@
+         uint256 _feeGrowthInside1LastX128,
+         uint128 _liquidity
+     ) public pure returns (uint128 token0Owed, uint128 token1Owed) {
+-        // @> VULN: wrapped growth is not greater than last, so the owed fee stays 0.
+-        if (_feeGrowthInside0X128 > _feeGrowthInside0LastX128) {
++        unchecked { // FIX: fee growth wraps like Uniswap's; subtract unchecked, skip only when equal.
++        if (_feeGrowthInside0X128 != _feeGrowthInside0LastX128) {
+             token0Owed = uint128(
+                 FullMath.mulDiv(_feeGrowthInside0X128 - _feeGrowthInside0LastX128, _liquidity, FixedPoint128.Q128)
+             );
+         }
+-        if (_feeGrowthInside1X128 > _feeGrowthInside1LastX128) {
++        if (_feeGrowthInside1X128 != _feeGrowthInside1LastX128) {
+             token1Owed = uint128(
+                 FullMath.mulDiv(_feeGrowthInside1X128 - _feeGrowthInside1LastX128, _liquidity, FixedPoint128.Q128)
+             );
+         }
++        }
+     }
+ 
+     /// The report's fix: subtract in unchecked math, and skip only when equal.

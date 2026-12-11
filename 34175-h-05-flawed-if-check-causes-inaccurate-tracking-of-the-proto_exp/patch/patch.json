@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require both the shorter and the Short Record id to match the claimed proposal",
+  "summary": "`claimRemainingCollateral` now reverts with `CanOnlyClaimYourShort` if the caller is not the proposal's shorter OR `id` is not the proposal's `shortId` (`||` instead of `&&`). A shorter can no longer use one redeemer's elapsed dispute window to close a Short Record from another redeemer's still-open proposal, so the later honest dispute never credits the asset totals for a Closed record.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-07-dittoeth/blob/main/contracts/facets/ClaimRedemptionFacet.sol#L71",
+    "note": "The Code4rena recommendation for [H-05] is `||` instead of `&&`; DittoETH confirmed the finding and its next audited codebase (Code4rena 2024-07-dittoeth, where RedemptionFacet was split into ClaimRedemptionFacet) has exactly that check in claimRemainingCollateral. The patch changes the operator on the PoC's line 119 and rewrites the comment block around it; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol",
+      "patched": "patch/src/test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto.sol"
+    }
+  ],
+  "test": "test/34175-h-05-flawed-if-check-causes-inaccurate-tracking-of-the-proto_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CanOnlyClaimYourShort",
+    "label": "Reverts with CanOnlyClaimYourShort: SR#2 is not closed early, so the asset totals stay equal to the sum of active Short Records"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 119,
+    "title": "Fix: the claim must name the proposal's own Short Record",
+    "text": "The check is now `claimProposal.shorter != msg.sender || claimProposal.shortId != id`. The shorter is the caller of redeemer's proposal, but that proposal is about SR#1 and the call passes id 2, so the second half is true and the call reverts with CanOnlyClaimYourShort. SR#2 stays open until redeemer2's own window elapses."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 210,
+      "title": "Same attack: the shorter opens SR#1, SR#2 and SR#3",
+      "text": "run() starts exactly as before: two Short Records of 10 ETH collateral / 5000 debt for the two redeemers, and a third (50 / 8000) for the sum check."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Redeemer proposes SR#1 with a 1-second dispute window",
+      "text": "SR#1's debt is redeemed and the clock is advanced by 2, so redeemer's window has elapsed."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "Redeemer2 proposes SR#2 with a 1,000,000-second window",
+      "text": "SR#2's debt is redeemed too; its own dispute window is still open."
+    },
+    {
+      "contract": "exploit",
+      "line": 225,
+      "title": "The shorter claims with redeemer's window and SR#2's id",
+      "text": "claimRemainingCollateral(redeemer, 0, 2): the same call that closed SR#2 early on the vulnerable code."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 114,
+      "title": "Redeemer's dispute window has elapsed (unchanged)",
+      "text": "The time check is against the named redeemer, whose window ended, so it passes as before."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 119,
+      "title": "Fix: id 2 is not this proposal's Short Record",
+      "text": "Redeemer's proposal is for SR#1. With `||` the mismatched id alone triggers CanOnlyClaimYourShort. The whole run reverts: SR#2 is never closed, no collateral is paid out, and the later dispute can only restore an active Short Record."
+    }
+  ]
+}

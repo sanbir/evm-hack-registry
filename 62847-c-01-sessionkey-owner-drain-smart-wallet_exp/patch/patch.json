@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only accept a session approve whose spender is the module itself",
+  "summary": "validateApproval() now reads the approve's spender and returns `spender == address(this)`, the check Etherspot added to CredibleAccountModule. A session key can no longer approve itself, so the wallet's executeApprove reverts and the transferFrom drain never happens.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/c82e4a1a6ae093492ffc96793a0b06040f2480a5",
+    "note": "Shieldify recommended decoding the approve calldata and requiring the CredibleAccountModule as spender in _validateSingleCall() and _validateBatchCall(). Etherspot's 'Audit Fixes' commit c82e4a1 (reviewed at fixes commit 4d4babe) did exactly that via _validateApproveCall(), which returns spender == address(this) and does not cap the amount. The PoC reduces both call paths to one validateApproval(spender, amount), so the patch applies that same spender check there."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol",
+      "patched": "patch/src/test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol"
+    }
+  ],
+  "test": "test/62847-c-01-sessionkey-owner-drain-smart-wallet_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "session call rejected",
+    "label": "Reverts with \"session call rejected\": no approval to the attacker, the wallet keeps all 1000 tokens"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 58,
+    "title": "Fix: the session's approve for the attacker is rejected",
+    "text": "executeApprove() asks CredibleAccountModule.validateApproval() (line 30 of this file), which now returns spender == address(this). The spender here is the attacker contract, not the module, so validation returns false and the wallet reverts with \"session call rejected\". No allowance is set and transferFrom on the next line never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 56,
+      "title": "Same attack: the wallet holds 1000 tokens",
+      "text": "run() starts exactly as before and mints 1000 token units to the smart wallet."
+    },
+    {
+      "contract": "exploit",
+      "line": 58,
+      "title": "Fix: the approve for the attacker is rejected",
+      "text": "The session key again asks the wallet to approve the attacker contract for 1000 units. The patched validateApproval() (line 30) only accepts the module itself as spender, so the wallet reverts with \"session call rejected\": no allowance, no transferFrom, and the wallet keeps all 1000 tokens."
+    }
+  ]
+}

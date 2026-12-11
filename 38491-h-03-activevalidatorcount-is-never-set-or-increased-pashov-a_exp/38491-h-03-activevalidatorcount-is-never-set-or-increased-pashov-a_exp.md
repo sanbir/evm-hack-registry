@@ -69,3 +69,59 @@ cd 38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: a node registers a 32 ETH validator, `activeValidatorCount` stays 0, `startSnapshot` seeds `remainingProofs = 0`, and the first `validateSnapshotProofs` reverts with an arithmetic underflow (`Panic 0x11`) — the node can never finalize its snapshot, permanently freezing the restaked ETH. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Increment activeValidatorCount when a validator's withdrawal credentials are verified.**
+`NativeVaultLib.validateWithdrawalCredentials` gains one line, `activeValidatorCount++`, right
+after it writes the ACTIVE validator to storage. The PoC's `@> VULN` comment on the line above is
+dropped. Nothing else changes: the storage layout, the interface and the snapshot code are as
+before. This is the fix Karak shipped: the code Karak submitted to the Code4rena July 2024 audit
+has the same line in the same place
+([NativeVaultLib.sol L177-L182](https://github.com/code-423n4/2024-07-karak/blob/d19a4de35bcaf31ccec8bccd36e2d26594d05aad/src/entities/NativeVaultLib.sol#L177-L182)).
+
+```diff
+         validatorDetails.validatorIndex = validatorFieldsProof.validatorProof.validatorIndex;
+         validatorDetails.lastBalanceUpdateTimestamp = updateTimestamp;
+         validatorDetails.restakedBalanceWei = restakedBalanceWei;
+-        self.ownerToNode[nodeOwner].validatorPubkeyHashToDetails[validatorPubkeyHash] = validatorDetails; // @> VULN: activeValidatorCount is never set/incremented here — missing `self.ownerToNode[nodeOwner].activeValidatorCount++;`
++        self.ownerToNode[nodeOwner].validatorPubkeyHashToDetails[validatorPubkeyHash] = validatorDetails;
++        self.ownerToNode[nodeOwner].activeValidatorCount++; // FIX: count the newly ACTIVE validator
+     }
+```
+
+**Why it stops the exploit.** The harm comes from `startSnapshot` seeding `remainingProofs` with a
+count of 0 while the node has a live 32 ETH validator, so the first `remainingProofs--` underflows.
+With the fix the victim's count is 1, the snapshot expects one proof, the proof takes
+`remainingProofs` from 1 to 0, and `_updateSnapshot` finishes the snapshot and credits the node's
+32 ETH. The run's check that the count stayed 0 reverts with
+`precondition: activeValidatorCount must stay 0`, so the whole run is rolled back and no frozen
+ETH is marked at the sink. Repeating the victim's sequence on the patched vault ends with
+`creditedNodeETH = 32e18` and no snapshot in progress. Counting validators also closes the
+report's second impact: an empty `validateSnapshotProofs` batch no longer finalizes a snapshot
+(and credits `creditedNodeETH` again) while proofs are still owed.
+
+**Provenance.** Pashov Audit Group's recommendation for H-03 is this exact line; the report
+records no per-finding fix status. The Code4rena July 2024 audit code
+([code-423n4/2024-07-karak](https://github.com/code-423n4/2024-07-karak)) contains it at
+`NativeVaultLib.sol` L182, so the patch is Karak's shipped fix. The `validateWithdrawalCredentialsFixed`
+control twin in the PoC file is left as it was.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol](patch/src/test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a.sol);
+[test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a_patch.sol](test/38491-h-03-activevalidatorcount-is-never-set-or-increased-pashov-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_missingActiveValidatorCount_bricksSnapshot` (control, original code) | PASS: victim count 0, snapshot proof reverts with `Panic(0x11)`, 32e18 frozen and marked at the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `precondition: activeValidatorCount must stay 0`; 0 marked at the sink; the victim's sequence then gives count 1, snapshot finished, `creditedNodeETH = 32e18` |
+| `test_patched_snapshotCountsEveryValidator` (functionality) | PASS: two validators give count 2; an empty proof batch credits nothing; the snapshot finishes only after both proofs; an exited validator (balance 0) drops the count to 1 and the next snapshot finishes with one proof |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the new `activeValidatorCount++` line,
+executed when the victim's validator is registered.

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject the zero address that ecrecover returns for an invalid signature",
+  "summary": "recoverSigner() now stores the result of `ecrecover` and requires it to be non-zero before returning it. A forged (r = 0, s = 0, v = 27) signature makes `ecrecover` return `address(0)`, so the claim reverts with \"invalid signature\" even though `admin` is the zero address on-chain.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2060205558687486441",
+    "note": "The only public analysis is SlowMist's alert (the X post could not be fetched: HTTP 402). A web search found no post-mortem, fix commit or fixed redeploy of LegendaryMoneyMonNft. The patch is the write-up's remediation item 1, the standard `signer != address(0)` check after `ecrecover` (what OpenZeppelin's ECDSA.recover enforces). A zero-address guard in changeadmin() alone would not help the deployed contract, whose admin is already address(0)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+      "chainId": 56,
+      "contractName": "LegendaryMoneyMonNft",
+      "files": [
+        "LegendaryMoneyMonNft.sol"
+      ]
+    }
+  ],
+  "test": "test/LegendaryMoneyMonNft_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid signature",
+    "label": "Reverts with \"invalid signature\": the NFT contract keeps its 24,306.53 MON, the attacker gets no USDT"
+  },
+  "fix": {
+    "contract": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+    "file": "LegendaryMoneyMonNft.sol",
+    "line": 943,
+    "title": "Fix: an address(0) signer is rejected",
+    "text": "recoverSigner() now requires the recovered signer to be non-zero. ecrecover returns address(0) for the forged r = 0, s = 0, v = 27 signature, so the call reverts with \"invalid signature\" before verify() can compare it with the zeroed admin. cliamRewred() reverts as a whole and no MON leaves the contract."
+  },
+  "story": [
+    {
+      "contract": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+      "file": "LegendaryMoneyMonNft.sol",
+      "line": 887,
+      "title": "Same attack: claim the whole MON balance",
+      "text": "The attacker calls cliamRewred(MON, 24,306.53 MON, 0, time, \"\", sig) with the same forged 65-byte signature (r = 0, s = 0, v = 27). The only gate is still require(verify(...))."
+    },
+    {
+      "contract": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+      "file": "LegendaryMoneyMonNft.sol",
+      "line": 932,
+      "title": "verify() still compares against a zero admin",
+      "text": "admin is still address(0) on-chain, and verify() still checks recoverSigner(...) == admin. The patch does not change this line."
+    },
+    {
+      "contract": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+      "file": "LegendaryMoneyMonNft.sol",
+      "line": 942,
+      "title": "ecrecover returns address(0)",
+      "text": "For r = s = 0 the ecrecover precompile recovers no signer and returns address(0), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x92d60629ff5d53a0098b51e9b1d59546d1d8e5b6",
+      "file": "LegendaryMoneyMonNft.sol",
+      "line": 943,
+      "title": "Fix: the zero signer reverts",
+      "text": "require(signer != address(0), \"invalid signature\") fails. The whole cliamRewred() call reverts: the contract keeps its 24,306.53 MON and there is nothing to swap for USDT."
+    }
+  ]
+}

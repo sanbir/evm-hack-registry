@@ -83,6 +83,70 @@ The position loses **50** collateral that a cash-only withdrawal would have left
 
 Cap a withdrawal at liquid cash. Do not close the position inside `requestWithdrawal`.
 
+## Fix
+
+**Reject a withdrawal that does not fit in liquid cash instead of closing the position.**
+`requestWithdrawal` now requires the asset value of the shares to be at most `liquid`; the branch
+that sold the position to raise the difference is removed. That is the only change: the storage
+layout (including `loss`, now never written) and the interface are as before.
+
+```diff
+     function requestWithdrawal(uint256 shares) external {
+         require(balanceOf[msg.sender] >= shares, "shares");
+         uint256 assets = shares * (liquid + position) / totalShares;
+-        if (assets > liquid) {
+-            uint256 received = position * 75 / 100;
+-            // @> VULN: the withdrawal closes the position and the haircut is lost collateral
+-            loss = position - received;
+-            position = 0;
+-            liquid += received;
+-            asset.mint(address(this), received);
+-        }
++        // FIX: a withdrawal must fit in liquid cash; it never closes the position
++        require(assets <= liquid, "liquidity");
+         uint256 pay = assets;
+         liquid -= pay;
+         asset.transfer(msg.sender, pay);
+```
+
+**Why it stops the exploit.** The 400 shares are worth 100 ASSET and the vault holds 50 liquid.
+On the original code that gap made `requestWithdrawal` sell the 200 position for 150 and book a
+loss of 50. With the fix the request reverts with `liquidity`, the run is rolled back, the
+position stays 200, `loss` stays 0 and the withdrawer is paid nothing. A request worth at most the
+liquid cash (200 shares = 50 ASSET) is paid in full at the fair share value.
+
+**Provenance.** Shieldify's H-01 ([report](https://github.com/shieldify-security/audits-portfolio-md/blob/main/PearProtocol-Vault-Security-Review.md))
+says `requestWithdrawal` checks the share count but not whether the asset value of the shares
+fits the vault's liquid capital, and marks the issue Fixed (fix review commit `5d154f0` of
+`pear-protocol/pear-vault-smartcontracts`, a repository that is not public, so the shipped code
+could not be read). The report's one-line recommendation, "only allow them to request withdrawal
+for their shares", is aimed at repeated requests over the same shares; this one-call synthetic
+does not model a queue, and here the caller does own the 400 shares. The patch therefore enforces
+the check the finding's description names as missing, which is also what the same report's M-01
+recommends (a balance sufficiency check in `requestWithdrawal`). The fix is ours. The PoC's
+`PearVaultFixed` control caps the payout at liquid cash but still burns all 400 shares, so the
+caller would receive 50 ASSET for shares worth 100; the patch rejects the request instead, so the
+caller keeps their shares.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol](patch/src/test/65287-h-01-forced-premature-position-liquidation-through-withdrawa.sol);
+[test/65287-h-01-forced-premature-position-liquidation-through-withdrawa_patch.sol](test/65287-h-01-forced-premature-position-liquidation-through-withdrawa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_withdraw_liquidates_the_position` (control, original code) | PASS: position 200 closed to 0, `loss` 50, withdrawer paid 100 ASSET |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `liquidity`; position 200, `loss` 0, withdrawer paid 0; the same 400-share request reverts on its own and the caller keeps the shares |
+| `test_patched_withdrawalWithinLiquidityIsPaid` (functionality) | PASS: 200 shares pay 50 ASSET and 100 shares pay 25 ASSET with the position untouched; requesting more shares than held still reverts with `shares` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the `require` that now rejects the
+100 ASSET withdrawal.
+
 ## Sources
 
 - [AuditVault finding 65287](https://github.com/Auditware/AuditVault/blob/main/findings/65287-h-01-forced-premature-position-liquidation-through-withdrawa.md)

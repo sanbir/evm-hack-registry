@@ -1,0 +1,15 @@
+--- a/test/63222-withdrawers-of-susde-always-incur-a-loss-because-parameters.sol
++++ b/test/63222-withdrawers-of-susde-always-incur-a-loss-because-parameters.sol
+@@ -205,9 +205,9 @@
+         totalSupply -= shares;
+         balanceOf[owner] -= shares;
+ 
+-        // Sends baseAssets first and then tokenAssets — inverted vs CDO signature
+-        cdo.withdraw(address(this), token, baseAssets, tokenAssets, receiver); // @> VULN: inverted (baseAssets, tokenAssets); CDO expects (tokenAmount, baseAssets)
+-        // FIX: cdo.withdraw(address(this), token, tokenAssets, baseAssets, receiver);
++        // Sends tokenAssets first and then baseAssets — the order of the CDO signature
++        cdo.withdraw(address(this), token, tokenAssets, baseAssets, receiver); // FIX: (tokenAmount, baseAssets), as CDO/Strategy expect
++        // (was: cdo.withdraw(address(this), token, baseAssets, tokenAssets, receiver);)
+     }
+ }
+ 

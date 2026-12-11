@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint lpETH only for the ETH the claimer's own swap bought",
+  "summary": "_claim() records the contract's ETH balance before the LRT swap and sets `claimedAmount` to the balance increase, not to `address(this).balance`. ETH already sitting in PrelaunchPoints is no longer minted as lpETH to whoever claims next, so the 1-LRT claim mints 1 lpETH and the 10 stray ETH stays put.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/LoopFi/loop-prelaunch-contracts/commit/e1cd020b53f47475d0849bbd57fc9ffd47e307a2",
+    "note": "The auditor recommended setting claimedAmount to the ETH bought by the swap. LoopFi's post-audit code (loop-prelaunch-contracts) first gated receive() (commit 614cfd4), then moved the contract to WETH and, in commit e1cd020 'avoid weth laundering', snapshotted the WETH balance before _fillQuote and minted only the difference. The patch applies that balance-delta change in this ETH-based version of the contract (address(this).balance in place of WETH.balanceOf); the WETH migration, the receive() gate and the other audit fixes in those commits are left out. The snapshot replaces the stale comment 'At this point there should not be any ETH in the contract', as in the shipped commit, so no line moves."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33354-h-01-availability-of-deposit-invariant-can-be-bypassed-code4.sol",
+      "patched": "patch/src/test/33354-h-01-availability-of-deposit-invariant-can-be-bypassed-code4.sol"
+    }
+  ],
+  "test": "test/33354-h-01-availability-of-deposit-invariant-can-be-bypassed-code4_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no over-mint",
+    "label": "Reverts with \"no over-mint\": the claim mints only 1 lpETH, so the attack is rolled back and no lpETH is minted for the 10 stray ETH"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 291,
+    "title": "Fix: claimedAmount is the swap's output, not the whole balance",
+    "text": "After the swap the contract holds 11 ETH: the 10 stray ETH plus the 1 ETH the swap bought. claimedAmount is now address(this).balance minus the 10 ETH snapshot taken before the swap, so lpETH.deposit mints exactly 1 lpETH to the claimer. The 10 stray ETH is not minted to anyone and stays in the contract."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 664,
+      "title": "Same attack: 10 ETH lands in the closed contract",
+      "text": "run() starts exactly as before: 10 ETH is sent straight to PrelaunchPoints after the deposit window closed. receive() still accepts it."
+    },
+    {
+      "contract": "exploit",
+      "line": 676,
+      "title": "Claim the 1-LRT position",
+      "text": "The attacker claims 100% of its 1 LRT through the TransformERC20 route, with the same 0x calldata as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 286,
+      "title": "The ETH already held is recorded",
+      "text": "Before the swap _claim() snapshots address(this).balance: the 10 stray ETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 291,
+      "title": "Fix: only the swap output is minted",
+      "text": "The swap brings the balance to 11 ETH. claimedAmount = 11 - 10 = 1 ETH, so the attacker gets 1 lpETH, the fair 1:1 amount for its 1 LRT."
+    },
+    {
+      "contract": "exploit",
+      "line": 681,
+      "title": "The over-mint never happens",
+      "text": "The exploit holds 1 lpETH instead of 11, so its own check require(mintedLpETH == 11 ETH, \"no over-mint\") fails and the whole run is rolled back."
+    }
+  ]
+}

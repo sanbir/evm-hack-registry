@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the cash-back from the pair's settled reserves and refuse a price set in the same block",
+  "summary": "`getPriceOfUSDT()` now reads the YYDS/USDT pair's `getReserves()` instead of its live `balanceOf`, so a flash swap that has taken the pair's USDT out but not yet settled no longer moves the price, and it reverts with \"price moved this block\" when those reserves were last written in the current block, so a swap earlier in the same transaction or block cannot set the price either. The ~0.51 USDT cash-back is then paid at the fair rate and the attacker cannot repay the flash swap.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://hacked.slowmist.io/",
+    "note": "SlowMist Hacked (cited by the write-up) records the YYDS incident (BSC, Sep 2022, ~$398K) as price manipulation of consumptionReturnPool's getPriceOfUSDT(), which prices the payout from the pair's balanceOf; no YYDS post-mortem, fix commit or verified fixed redeploy of consumptionReturnPool was found (web searches for the incident and DeFiHackLabs entry turned up only the incident listing). The code fix is ours, aimed at the named cause and following the same pattern as other derived fixes for this bug class in the registry: read the settled reserves (unchanged while a flash swap is open) instead of the live balances, ordered by the pair's token0, and refuse reserves written in the current block, so no swap in the same transaction can set the payout price. A Uniswap-V2 cumulative-price TWAP would also resist a price held across blocks, but it needs stored observations and an update path that an etched contract cannot seed. Only getPriceOfUSDT() changes; the existing IUniswapV2Pair interface in the file is reused. Storage layout, constructor and external interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x970a76aea6a0d531096b566340c0de9b027dd39d",
+      "chainId": 56,
+      "contractName": "consumptionReturnPool",
+      "files": ["consumptionReturnPool.sol"]
+    }
+  ],
+  "test": "test/Yyds_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with \"BEP20: transfer amount exceeds balance\": the cash-back pays the fair 0.00071 YYDS, the flash swap cannot be repaid, and the pair keeps its 1,186,471 USDT"
+  },
+  "fix": {
+    "contract": "0x970a76aea6a0d531096b566340c0de9b027dd39d",
+    "file": "consumptionReturnPool.sol",
+    "line": 1217,
+    "title": "Fix: the price comes from the pair's settled reserves",
+    "text": "getPriceOfUSDT() reads PAIR.getReserves() instead of usdt.balanceOf(pair) and yyds.balanceOf(pair). Inside the flash swap the pair's balance holds 1 USDT, but its reserves are only written when swap() settles, so they still say 1,186,471 USDT / 1,656.94 YYDS and the price stays at the fair 716.47 USDT per YYDS. The next line refuses reserves written in the current block, so a swap earlier in the transaction cannot set the price either."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 57,
+      "title": "Same attack: flash-borrow ~all the pair's USDT",
+      "text": "run() flash-swaps reserve0 - 1 USDT out of the YYDS/USDT pair, exactly as in the vulnerable run: 1,186,470.12 USDT out, 1 USDT left in the pair's balance. pancakeCall must repay before swap() returns."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Claim the cash-back inside the flash swap",
+      "text": "claim() makes the claim router call withdrawReturnAmountByReferral(); its 0.51 USDT referral entitlement passes the totalReturnAmount > 0 check, as before."
+    },
+    {
+      "contract": "0x970a76aea6a0d531096b566340c0de9b027dd39d",
+      "file": "consumptionReturnPool.sol",
+      "line": 1217,
+      "title": "Fix: the oracle reads settled reserves",
+      "text": "getPriceOfUSDT() now asks the pair for getReserves(). The flash swap has not settled, so the reserves still hold 1,186,471 USDT and 1,656.94 YYDS. They were written in an earlier block, so the same-block check on the next line passes."
+    },
+    {
+      "contract": "0x970a76aea6a0d531096b566340c0de9b027dd39d",
+      "file": "consumptionReturnPool.sol",
+      "line": 1171,
+      "title": "The payout is the fair one",
+      "text": "yydsAmount = 0.51 USDT * 1e18 / 716.47 USDT per YYDS = 0.00071 YYDS, instead of the 844.56 YYDS the crushed balance price paid on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Only dust goes back to the pair",
+      "text": "The attacker sends its 0.00071 YYDS to the pair. That barely moves the YYDS side, so almost the whole USDT loan has to come back in USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "The repayment exceeds what the attacker holds: revert",
+      "text": "The constant-product repayment is now about 1,189,444 USDT (the borrowed USDT plus the 0.25% fee), nearly 3,000 more than the 1,186,470 USDT the attacker has. USDT reverts with \"BEP20: transfer amount exceeds balance\" and the whole transaction unwinds: the pair keeps its USDT, the pool its YYDS."
+    }
+  ]
+}

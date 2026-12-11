@@ -1,0 +1,13 @@
+--- a/Token.sol
++++ b/Token.sol
+@@ -143,8 +143,8 @@
+     }
+ 
+      function _basicTransfer(address sender, address recipient, uint256 value) internal returns (bool) {
+-        balanceOf[sender] -= value;
+-        balanceOf[recipient] += value;
++        balanceOf[sender] = balanceOf[sender].sub(value);
++        balanceOf[recipient] = balanceOf[recipient].add(value);
+         emit Transfer(sender, recipient, value);
+         return true;
+     }

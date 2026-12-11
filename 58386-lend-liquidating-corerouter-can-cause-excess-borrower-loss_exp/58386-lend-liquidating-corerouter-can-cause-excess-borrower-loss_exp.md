@@ -55,6 +55,87 @@ The EVM Playground pins each step to the exact executed source line in `0xbd4fd5
 6. **L214** — First redemption succeeds fully: `RedeemSuccess` fires for the first user's full 1000 payout, leaving the pool short exactly the collateral the liquidator seized.
 7. **L222** — Honest last redeemer steps in: The stranded second supplier calls redeem through its router, but CoreRouter now holds too few shares — the call reverts and their entire 1000 collateral is lost.
 
+## Fix
+
+**Pay each redeemer a pro-rata share of CoreRouter's actual LToken collateral.** `redeem()` now
+compares the LToken shares CoreRouter really holds with the total it owes its suppliers. When it
+holds fewer, the claim is scaled down by that ratio, and only the scaled shares are burned and paid.
+To know the total owed, `LendStorage` keeps a running sum of every user's `totalInvestment` per
+lToken, a new mapping appended after its existing state. Nothing else changes: the user's record is
+still reduced by the full `_amount` (the claim is settled at the haircut), and the external
+interface of `redeem()` is the same.
+
+```diff
+     mapping(address => mapping(address => uint256)) public totalInvestment;
++    // FIX: lToken => sum of every user's totalInvestment (the shares CoreRouter owes its suppliers)
++    mapping(address => uint256) public totalSupplied;
+ 
+     function seedInvestment(address user, address lToken, uint256 shares) external {
++        totalSupplied[lToken] = totalSupplied[lToken] - totalInvestment[user][lToken] + shares; // FIX: keep the sum
+         totalInvestment[user][lToken] = shares;
+     }
+ 
+     function updateTotalInvestment(address user, address lToken, uint256 amount) external {
++        totalSupplied[lToken] = totalSupplied[lToken] - totalInvestment[user][lToken] + amount; // FIX: keep the sum
+         totalInvestment[user][lToken] = amount;
+     }
+```
+
+```diff
+         // Get exchange rate before redeem
+         uint256 exchangeRateBefore = LTokenInterface(_lToken).exchangeRateStored();
+ 
++        // FIX: scale the claim to CoreRouter's actual LToken collateral, so a liquidation loss is shared pro-rata
++        uint256 routerShares = LToken(_lToken).balanceOf(address(this));
++        uint256 totalOwed = lendStorage.totalSupplied(_lToken);
++        uint256 redeemTokens = routerShares < totalOwed ? (_amount * routerShares) / totalOwed : _amount;
++
+         // Calculate expected underlying tokens
+-        uint256 expectedUnderlying = (_amount * exchangeRateBefore) / 1e18; // @> VULN: payout uses only the exchange rate, never CoreRouter's actual remaining collateral in the LToken — a liquidated CoreRouter overpays early redeemers and strands the last one
++        uint256 expectedUnderlying = (redeemTokens * exchangeRateBefore) / 1e18; // FIX: paid on the shares CoreRouter really holds
+ 
+         // Perform redeem
+-        require(LErc20Interface(_lToken).redeem(_amount) == 0, "Redeem failed");
++        require(LErc20Interface(_lToken).redeem(redeemTokens) == 0, "Redeem failed"); // FIX: burn only the scaled shares
+```
+
+**Why it stops the exploit.** The harm needs the first redeemer to be paid the full 1000 at the
+exchange rate after the liquidation left CoreRouter with 1500 shares for 2000 owed. With the fix the
+first redeem burns and pays `1000 * 1500 / 2000 = 750`, which leaves 750 shares for the 1000 still
+owed, so the last redeemer also gets `1000 * 750 / 1000 = 750` instead of a revert. The 500 seized
+by the liquidator is split evenly. The run's own check that the first redeemer got the full 1000
+(`require(firstRedeemerReceived == SUPPLY_EACH)`) then reverts with `first redeemer not paid in
+full`, and the whole run is rolled back. Without a liquidation the ratio is 1 and redeems pay in
+full, as before.
+
+**Provenance.** The Sherlock judging issue
+([#824](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/824)) recommends
+calculating the received amount from CoreRouter's collateral in LToken. The sponsor labelled it
+"Will Fix" and Sherlock links the fix commit `tenfinance/Lend-V2@de4765f`, but that repository is
+not public, so the shipped code could not be checked. The patch implements the recommendation. The
+real `LendStorage` has no per-lToken total of supplied shares, so the patch adds one, kept in step
+wherever `totalInvestment` is written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol](patch/src/test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss.sol);
+[test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss_patch.sol](test/58386-lend-liquidating-corerouter-can-cause-excess-borrower-loss_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_liquidatedCoreRouter_strandsLastRedeemer` (control, original code) | PASS: first redeemer receives 1000e18, the last redeemer's redeem reverts and their 1000e18 is lost |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `first redeemer not paid in full`; pool keeps 2000e18, nothing paid out; after the same liquidation the honest user redeems 750e18 |
+| `test_patched_liquidationLossSharedProRata` (functionality) | PASS: after the 500e18 seizure, first and last redeemer each receive 750e18; no claim left unpaid |
+| `test_patched_fullRedeemWithoutLiquidation` (functionality) | PASS: without a liquidation, partial and full redeems pay 1:1 (400 + 600 and 1000) and the total owed returns to 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed CoreRouter. "Go to the fix" stops on the line that scales the first
+redeemer's 1000 down to 750.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

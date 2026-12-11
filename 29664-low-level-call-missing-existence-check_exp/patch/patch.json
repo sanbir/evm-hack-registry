@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Treat a delegatecall to a codeless target as a failure",
+  "summary": "`functionDelegateCallUnverified` now verifies the result the way Nested's `functionDelegateCall` does: a successful delegatecall that returned no data is accepted only if `target.code.length > 0`. The delegatecall to the empty account 0xBEEF now reverts with `Address: call to non-contract`, so no success is recorded for a payload that never ran.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/trailofbits/publications/blob/master/reviews/2023-02-nestedfinance-smartcontracts-securityreview.pdf",
+    "note": "Trail of Bits fix review (appendix E, TOB-NESTED-2: partially resolved in PR #102, a private nested-core-tetris PR): Nested removed functionDelegateCallUnverified and used the verified functionDelegateCall for HyVM calls; Proxy.huff kept its unchecked calls. In this reduction the helper is called by name from run(), so instead of deleting it the patch gives it functionDelegateCall's result check (the OpenZeppelin Address.verifyCallResultFromTarget rule: empty returndata from a successful call requires target code). The revert message is OpenZeppelin's; the text of Nested's private CallHelper is not public."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29664-low-level-call-missing-existence-check.sol",
+      "patched": "patch/src/test/29664-low-level-call-missing-existence-check.sol"
+    }
+  ],
+  "test": "test/29664-low-level-call-missing-existence-check_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Address: call to non-contract",
+    "label": "Reverts with Address: call to non-contract: the empty-account delegatecall is no longer recorded as success"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 16,
+    "title": "Fix: success from a codeless target is rejected",
+    "text": "The delegatecall to 0xBEEF returned success = true with no return data, as the EVM does for an account without code. The new check sees returndata.length == 0 and 0xBEEF.code.length == 0, and reverts with Address: call to non-contract. run() never sets callbackReportedSuccess or confirmed."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "Same run: an empty payload",
+      "text": "run() starts as before with an empty calldata payload for the delegatecall."
+    },
+    {
+      "contract": "exploit",
+      "line": 24,
+      "title": "The helper is pointed at the empty account 0xBEEF",
+      "text": "run() calls functionDelegateCallUnverified(0xBEEF, empty). 0xBEEF has no code, like a destroyed HyVM in the report's scenario."
+    },
+    {
+      "contract": "exploit",
+      "line": 13,
+      "title": "The delegatecall still returns success",
+      "text": "The EVM returns success = true and empty return data for a call to an account with no code. Nothing ran."
+    },
+    {
+      "contract": "exploit",
+      "line": 15,
+      "title": "success is true (unchanged)",
+      "text": "The vulnerable helper returned here and the caller treated the payload as executed."
+    },
+    {
+      "contract": "exploit",
+      "line": 16,
+      "title": "Fix: the empty target is rejected",
+      "text": "returndata is empty, so the helper requires target.code.length > 0. 0xBEEF has 0 bytes of code: the call reverts with Address: call to non-contract and the whole run is rolled back, so no false success is recorded."
+    }
+  ]
+}

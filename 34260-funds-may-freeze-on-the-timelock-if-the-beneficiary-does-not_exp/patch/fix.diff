@@ -1,0 +1,13 @@
+--- a/test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol
++++ b/test/34260-funds-may-freeze-on-the-timelock-if-the-beneficiary-does-not.sol
+@@ -57,8 +57,8 @@
+     function claim(uint256 id) external {
+         Agreement storage a = agreements[id];
+         require(a.open, "closed");
+-        // @> VULN: a beneficiary contract with no way to call claim can never receive the tokens
+-        require(msg.sender == a.beneficiary, "beneficiary");
++        // FIX: any account may call claim. The tokens still go to the stored beneficiary,
++        // so a beneficiary contract that cannot call claim itself still receives them.
+         a.open = false;
+         token.transfer(a.beneficiary, a.amount);
+     }

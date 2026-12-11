@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pull the deposited VISR with transferFrom instead of trusting the `from` contract",
+  "summary": "`deposit()` drops the `isContract(from)` branch that checked the caller-supplied contract's `owner()` and asked it to push the VISR through `delegatedTransferERC20`. Every deposit now runs `visr.safeTransferFrom(from, address(this), visrDeposit)`, so shares are minted only after the claimed VISR has really moved into the hypervisor.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x26805021988F1a45dC708B5FB75Fc75F21747D8c#code",
+    "note": "After the hack Visor (now Gamma Strategies) retired RewardsHypervisor/vVISR and, five days later (block 13,882,716, 26 Dec 2021), deployed a new staking contract, xGamma, whose enter() pulls the staked token itself with transferFrom and has no delegated-transfer path. The patch applies that pattern to the original deposit(): the delegated branch is removed and the existing safeTransferFrom path is used for every depositor. xGamma also pulls only from msg.sender; that additionally closes a separate issue (anyone can deposit VISR that `from` approved to the hypervisor) which this exploit does not use, so the `from` parameter is kept unchanged. Visor's post-mortem (https://medium.com/visorfinance/post-mortem-for-vvisr-staking-contract-exploit-and-upcoming-migration-7920e1dee55a) names the IVisor delegatedTransferERC20 path as the cause."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc9f27a50f82571c1c8423a42970613b8dbda14ef",
+      "chainId": 1,
+      "contractName": "RewardsHypervisor",
+      "files": [
+        "contracts/RewardsHypervisor.sol"
+      ]
+    }
+  ],
+  "test": "test/Visor_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": no vVISR minted, the hypervisor keeps its 9,219,200 VISR"
+  },
+  "fix": {
+    "contract": "0xc9f27a50f82571c1c8423a42970613b8dbda14ef",
+    "file": "contracts/RewardsHypervisor.sol",
+    "line": 58,
+    "title": "Fix: the hypervisor pulls the VISR itself",
+    "text": "deposit() no longer asks the caller-chosen `from` contract to push the tokens. It calls visr.safeTransferFrom(from, hypervisor, 1e26) for every depositor. The exploit contract holds 0 VISR, so the VISR token reverts the pull and the whole deposit, including the share mint, never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 39,
+      "title": "Same attack: claim a 100M VISR deposit",
+      "text": "run() calls RewardsHypervisor.deposit(1e26, from=this, to=ATTACKER) exactly as before. The exploit contract still holds no VISR and still implements an owner() and an empty delegatedTransferERC20."
+    },
+    {
+      "contract": "0xc9f27a50f82571c1c8423a42970613b8dbda14ef",
+      "file": "contracts/RewardsHypervisor.sol",
+      "line": 53,
+      "title": "Shares are sized as before",
+      "text": "deposit() still prices the claimed 1e26 VISR at 9,000,242 vVISR / 9,219,200 VISR, about 97,624,975 vVISR. Nothing is minted yet."
+    },
+    {
+      "contract": "0xc9f27a50f82571c1c8423a42970613b8dbda14ef",
+      "file": "contracts/RewardsHypervisor.sol",
+      "line": 58,
+      "title": "Fix: the VISR is pulled, not delegated",
+      "text": "There is no isContract(from) branch any more, so the exploit's owner() and delegatedTransferERC20 are never called. The hypervisor calls visr.transferFrom(exploit, hypervisor, 1e26) itself."
+    },
+    {
+      "contract": "0xf938424f7210f31df2aee3011291b658f872e91e",
+      "line": 596,
+      "title": "The pull fails: the exploit holds no VISR",
+      "text": "The VISR token subtracts 1e26 from the exploit's balance of 0 and reverts with \"ERC20: transfer amount exceeds balance\". The revert unwinds deposit(): no vVISR is minted and the hypervisor keeps all 9,219,200 VISR."
+    }
+  ]
+}

@@ -382,6 +382,98 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Only dispatch cross-chain calls to allow-listed target contracts and methods.** The
+EthCrossChainManager gets an allow-list `whiteListContractMethodMap[toContract][method]`, a
+`whiteLister` role that manages it (set to the deployer in the constructor), and one new check in
+`verifyHeaderAndExecuteTx`: the decoded `toContract` and `method` must be on the list before
+`_executeCrossChainTx` makes the call. The two new state variables are appended after the existing
+ones (slots 2 and 3); no existing variable or function signature changes, and no other function's
+code changes. This is the
+check Poly Network shipped in its post-hack manager
+([verified on Etherscan](https://etherscan.io/address/0x14413419452Aaf089762A0c5e95eD2A13bBC488C#code)).
+
+```diff
+ contract EthCrossChainManager is IEthCrossChainManager, UpgradableECCM {
+     using SafeMath for uint256;
+ 
++    address public whiteLister;
++    mapping(address => mapping(bytes => bool)) public whiteListContractMethodMap;
++
+     ...
+-    constructor(address _eccd) UpgradableECCM(_eccd) public {}
++    constructor(address _eccd) UpgradableECCM(_eccd) public {
++        whiteLister = msg.sender;
++    }
++
++    modifier onlyWhiteLister() {
++        require(msg.sender == whiteLister, "Not whiteLister");
++        _;
++    }
++
++    function setContractMethodWhiteList(address toContract, bytes memory method, bool allowed) public onlyWhiteLister {
++        whiteListContractMethodMap[toContract][method] = allowed;
++    }
+     ...
+         // Obtain the targeting contract, so that Ethereum cross chain manager contract can trigger the executation of cross chain tx on Ethereum side
+         address toContract = Utils.bytesToAddress(toMerkleValue.makeTxParam.toContract);
+         
++        // only invoke PreWhiteListed Contract and method For Now
++        require(whiteListContractMethodMap[toContract][toMerkleValue.makeTxParam.method],"Invalid to contract or method");
++
+         //TODO: check this part to make sure we commit the next line when doing local net UT test
+         require(_executeCrossChainTx(toContract, toMerkleValue.makeTxParam.method, toMerkleValue.makeTxParam.args, toMerkleValue.makeTxParam.fromContract, toMerkleValue.fromChainID), "Execute CrossChain Tx failed!");
+```
+
+**Why it stops the exploit.** Message #1 is still accepted by the header signature and Merkle
+checks, but its target is EthCrossChainData with method `f1121318093`, which is not on the list, so
+`verifyHeaderAndExecuteTx` reverts with `Invalid to contract or method` before the colliding
+`putCurEpochConPubKeyBytes` call is made. The keeper set stays Poly's four keys. Message #2, signed
+by the attacker's key, then fails `Verify poly chain header signature failed!`, and LockProxy keeps
+all 2,857,486,346,845,890,372,134 wei (2,857.49 ETH). The selector is still derived from the
+`method` string, but a collision now only matters for a (target, method) pair the whiteLister has
+approved.
+
+**Provenance.** Poly Network's fix: the manager redeployed after the hack
+([0x1441…488C](https://etherscan.io/address/0x14413419452Aaf089762A0c5e95eD2A13bBC488C#code); its
+constructor arguments reuse the same EthCrossChainData and allow-list LockProxy for `unlock`), also
+in [polynetwork/eth-contracts@1011bf8](https://github.com/polynetwork/eth-contracts/commit/1011bf8ab21c620129190b229cca268ebbdc2b94).
+The allow-list, its `whiteLister` role and the check are taken verbatim. Left out: the
+`whiteListFromContract` list (it gates the outbound `crossChain` path, not this bug),
+`setWhiteLister`, and the batch `bytes[]` setters, which need `pragma experimental ABIEncoderV2`; a
+single `setContractMethodWhiteList(address, bytes, bool)` replaces them so the rest of the contract
+compiles with its original encoder. The manager at `0x838b…8270` is not verified on Etherscan. Its
+source is [polynetwork/eth-contracts@fe598ae](https://github.com/polynetwork/eth-contracts/blob/fe598aed785a90e11c08ce01128ea41f655570eb/contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol),
+which recompiles (solc 0.5.17, optimizer 200 runs) to the deployed runtime byte-for-byte apart from
+the metadata hash; the patch is applied to that file. (The links above in this write-up point at the
+later commit d16252b, whose `EthCrossChainManager.sol` differs in a few lines; the dispatch call is
+the same.)
+
+**Verified with Foundry.** The patched
+[EthCrossChainManager.sol](patch/src/contracts/core/cross_chain_manager/logic/EthCrossChainManager.sol)
+is compiled with the same settings into
+[patch/runtime/0x838bf9e95cb12dd76a54c9f9d2e3082eaf928270.hex](patch/runtime/0x838bf9e95cb12dd76a54c9f9d2e3082eaf928270.hex),
+which [test/PolyNetwork_patch.sol](test/PolyNetwork_patch.sol) etches over the deployed manager.
+`vm.etch` does not run the constructor, so the test stores `whiteLister` (slot 2) and allow-lists
+LockProxy `unlock` through the new setter, as the redeploy's constructor did.
+
+```bash
+_shared/run_poc.sh 2021-08-PolyNetwork_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_keeperKeyHijackedAndVaultDrained` (control, original code) | PASS: keeper bytes become the attacker's single key; exploiter gains 2,857,486,346,845,890,372,134 wei, LockProxy loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: message #1 reverts `Invalid to contract or method`, keepers unchanged; message #2 reverts `Verify poly chain header signature failed!`; LockProxy keeps 2,857,486,346,845,890,372,134 wei |
+| `test_patched_allowListedUnlockStillExecutes` (functionality) | PASS: with the keeper set rotated to the key that signed message #2, the allow-listed LockProxy `unlock` still executes and pays out |
+| `test_patched_onlyWhiteListerManagesAllowList` (functionality) | PASS: a non-whiteLister cannot add ECCD; the whiteLister can remove `unlock`, after which that message reverts `Invalid to contract or method` |
+
+The EVM Playground above has no **Patched** mode for this hack: the manager that needs the fix has no
+verified source on Etherscan, so the Playground cannot show or recompile it.
+
+---
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the open fee on the borrowed amount only",
+  "summary": "`openPosition` now computes `feeAmount` from `cache.amountFromBorrowed` alone, as the Cantina recommendation asks. `marginFrom`, the user's own collateral, leaves the fee base, so the 6000 marginFrom open with nothing borrowed is charged 0, the same as posting the collateral as `marginTo`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_competition_particle_feb2024.pdf",
+    "note": "Cantina finding (cccz, AuditVault 40715) recommends not charging fees on marginFrom: feeAmount = amountFromBorrowed * feeFactor / BASIS_POINT (alternative: also charge marginTo). Particle answered 'Mitigated' and kept the feeAmount calculation unchanged, relying on its server-side signature, so there is no protocol fix commit to adopt. The patch applies the first recommendation in place on the fee line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol",
+      "patched": "patch/src/test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge.sol"
+    }
+  ],
+  "test": "test/40715-openposition-should-not-charge-fees-on-marginfrom-or-charge_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "6000 marginFrom is charged 60",
+    "label": "Reverts with '6000 marginFrom is charged 60': the open is charged 0, so the book takes nothing and the trader keeps its 6000"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 65,
+    "title": "Fix: the fee branch charges only the borrowed amount",
+    "text": "Inside this branch the fee is now amountFromBorrowed * feeFactor / 10000 (line 67). marginFrom is 6000 but it is the trader's own collateral and is no longer in the base. Nothing is borrowed, so the fee is 0 * 100 / 10000 = 0; the compiler folds that constant product into this branch, which is why execution stops here rather than on line 67."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 94,
+      "title": "Same run: the trader holds 6000",
+      "text": "run() starts as before. ETH is 3000, and a long posts 6000 of the quote asset as marginFrom."
+    },
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "The book is approved",
+      "text": "The approval is unchanged. On the patched book it will not be used."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "Open with marginFrom 6000",
+      "text": "marginTo is 0 and amountFromBorrowed is 0, exactly the open that was charged 60 on the vulnerable book."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 65,
+      "title": "Fix: the fee base is the borrow only",
+      "text": "feeFactor is 100, so the fee branch runs, but its product is now (0 * 100) / 10000 = 0. marginFrom is not in it any more."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "No fee is pulled",
+      "text": "feeAmount is 0, so openPosition skips transferFrom. The book receives nothing and feesTaken stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 98,
+      "title": "The 60 overcharge never happens",
+      "text": "The run requires the open to have been charged 60. It was charged 0, so require reverts with '6000 marginFrom is charged 60'. The book holds 0 and the trader keeps all 6000."
+    }
+  ]
+}

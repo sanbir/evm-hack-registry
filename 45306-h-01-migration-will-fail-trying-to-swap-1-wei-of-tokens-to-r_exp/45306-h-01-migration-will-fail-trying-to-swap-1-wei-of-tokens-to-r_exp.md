@@ -89,6 +89,63 @@ The migration inventory of 1000 tokens never leaves the migrator. The Uniswap po
 
 Pass the amount that reaches `sqrtPriceX96`, not `1`, and compare the resulting price with a small tolerance instead of strict equality. That is the change recommended on H-01.
 
+## Fix
+
+**Swap the amount that reaches the target price, not 1 wei.** When the pool price is below the
+target, `_adjustPoolPrice` now swaps `sqrtPriceX96 - sqrtPriceX96Start` instead of
+`int256(uint256(1))`. That is the only change: the storage layout, the interface, the downward
+branch and the strict price check after the swap are as before.
+
+```diff
+         if (sqrtPriceX96Start > sqrtPriceX96) {
+             pool.swap(address(this), true, int256(uint256(tokenAmount)), sqrtPriceX96, "");
+         } else {
+-            // @> VULN: 1 wei stops at constrainedTickUpper and cannot reach sqrtPriceX96
+-            pool.swap(address(this), false, int256(uint256(1)), sqrtPriceX96, "");
++            // FIX: swap the amount that moves the price from sqrtPriceX96Start to sqrtPriceX96
++            pool.swap(address(this), false, int256(uint256(sqrtPriceX96 - sqrtPriceX96Start)), sqrtPriceX96, "");
+         }
+         (uint160 sqrtPriceX96New,,,,,,) = pool.slot0();
+         adjustFailed_ = sqrtPriceX96 != sqrtPriceX96New;
+```
+
+**Why it stops the exploit.** The harm is the stuck inventory: the 1 wei swap stops at the
+constrained tick 1001, `adjustFailed` is true and `migrate` returns with 1000 tokens still on the
+migrator. With the fix the swap amount is 5000 - 1000 = 4000, the pool runs to its price limit and
+the price is 5000. `adjustFailed` is false and `migrate` transfers all 1000 tokens into the pool.
+The run's check that adjustment failed (`require(migrator.adjustFailed(), "price not reached")`)
+reverts with `price not reached`. Replaying the same steps without that check leaves 0 tokens on
+the migrator and 1000 in the pool at price 5000.
+
+**Provenance.** Pashov Audit Group's recommendation on H-01
+([report](https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md)):
+calculate the exact amount required to reach the target price and swap it. The report lists a
+fixes review commit (`g8keep/audit-v2` `7759b78`) and the finding is recorded as fixed, but that
+repository is private, so the shipped code could not be checked. In this reduction the pool moves
+one price unit per unit swapped, so the exact amount is the price gap; on a real Uniswap V3 pool
+it is the token1 amount that moves the price to `sqrtPriceX96`. The recommendation's second part,
+a tolerance on the final price comparison, is not adopted here: with the right amount the swap
+stops exactly at its price limit, so the strict comparison already passes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol](patch/src/test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol);
+[test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r_patch.sol](test/45306-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_wei_swap_leaves_1000_tokens_unmigrated` (control, original code) | PASS: price stops at 1001, `adjustFailed` true, 1000 tokens on the migrator, 0 in the pool |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `price not reached`; the same steps reach price 5000, the pool holds 1000 tokens, the migrator 0 |
+| `test_patched_migratesFromAnyStartPrice` (functionality) | PASS: deposits of 250 tokens migrate from start prices 1000, 4999 and 6000 (the downward branch); each ends at 5000 with the pool holding 250 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed migrator. "Go to the fix" stops on the swap that now uses the gap to
+the target as its amount.
+
 ## How to reproduce
 
 ```bash

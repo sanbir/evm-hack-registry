@@ -1,0 +1,12 @@
+--- a/test/58157-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol
++++ b/test/58157-h-06-lack-of-access-control-in-clgauge-creation-allows-unaut.sol
+@@ -186,7 +186,8 @@
+         address _internal_bribe,
+         address _kitten,
+         bool _isPool
+-    ) external returns (address) { // @> VULN: no `require(msg.sender == voter)` — anyone can create a gauge and front-run Voter.createCLGauge
++    ) external returns (address) {
++        require(msg.sender == voter, "Only voter can create gauge"); // FIX: only the Voter may create a gauge and bind it to a pool
+         CLGauge newGauge = CLGauge(
+             address(
+                 new ERC1967Proxy(

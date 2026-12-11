@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Forbid proposals from calling the voting token the Governor holds in escrow",
+  "summary": "execute() now rejects any proposal whose `_target` is `votingToken`. The Governor holds every voter's locked BUILD, so a passed proposal can no longer `approve` or `transfer` that escrow away; proposals to any other target still run as before.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://beosin.com/resources/beosin-analysis-build-finances-governance-takeover-incident",
+    "note": "Build Finance shipped no fix: the attacker took the governance, minting keys and treasury, and the DAO stopped operating. Beosin's analysis blames the low voting thresholds and points to OpenZeppelin's Governor. Higher fixed thresholds would not stop this PoC, whose single voter locks 321,442 BUILD. The flaw the PoC exploits is that the contract escrowing voters' BUILD can spend that escrow through its own arbitrary-call execute(). The code fix is ours: one require on the blank line 264 of execute(). It changes no storage layout, no interface and no other line."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583",
+      "chainId": 1,
+      "contractName": "Governance",
+      "files": [
+        "Governance.sol"
+      ]
+    }
+  ],
+  "test": "test/BuildF_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Governance::execute: cannot call the voting token",
+    "label": "Reverts with \"cannot call the voting token\": no allowance granted, the Governor keeps all 329,224.64 BUILD"
+  },
+  "fix": {
+    "contract": "0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583",
+    "file": "Governance.sol",
+    "line": 264,
+    "title": "Fix: execute() refuses to call the voting token",
+    "text": "The proposal passed and its hash matches, so the original checks all pass. The new require then compares the target with votingToken. The target is BUILD, the token the Governor holds for its voters, so execute() reverts before the call that would have run BUILD.approve(attacker, max) as the Governor. No allowance is granted and the 329,224.64 BUILD stay locked for the voters who deposited them."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Same attack: execute the passed proposal",
+      "text": "run() calls Governance.execute(8, BUILD, 0, approve(this, max)) exactly as before. Setup has seeded and proposed, had the whale vote 321,442 BUILD FOR, and backdated the voting window, so proposal 8 has passed."
+    },
+    {
+      "contract": "0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583",
+      "file": "Governance.sol",
+      "line": 262,
+      "title": "The proposal hash matches",
+      "text": "keccak256(target, value, data) equals the hash stored by propose(), so this is a genuine, passed proposal. The patch does not change this check."
+    },
+    {
+      "contract": "0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583",
+      "file": "Governance.sol",
+      "line": 263,
+      "title": "The vote checks still pass",
+      "text": "state(8) is ReadyForExecution: forVotes is far above the 5,000 BUILD quorum and the execution period is over. The patch leaves quorum, threshold and timing as they were."
+    },
+    {
+      "contract": "0x5a6ebeb61a80b2a2a5e0b4d893d731358d888583",
+      "file": "Governance.sol",
+      "line": 264,
+      "title": "Fix: the target is the escrowed voting token",
+      "text": "The new require rejects _target == votingToken. The call that would have made the Governor approve the attacker for its own 329,224.64 BUILD never happens. The whole run() reverts, so the transferFrom drain is never reached."
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Set the quorum numerator to 25 so quorum is the documented 25% of supply",
+  "summary": "`TokenGovernor` now stores a quorum numerator of 25 instead of 4. With the OpenZeppelin-style denominator of 100, `quorum()` returns 25M of the 100M supply, so the attacker's 4M votes (4%) no longer meet quorum on their own.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-01-iq-ai",
+    "note": "Code4rena 2025-01 IQ AI, H-01 (DoD4uFN): the recommended mitigation is GovernorVotesQuorumFraction(25) in TokenGovernor's constructor. IQ AI disputed the finding as a stale comment; the report links no fix PR for it and it is not in the mitigation-review scope. The PoC's governor stores the numerator in quorumNumeratorValue, so the patch sets that value to 25 in its constructor; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/50064-h-01-adversary-can-win-proposals-with-voting-power-as-low-as.sol",
+      "patched": "patch/src/test/50064-h-01-adversary-can-win-proposals-with-voting-power-as-low-as.sol"
+    }
+  ],
+  "test": "test/50064-h-01-adversary-can-win-proposals-with-voting-power-as-low-as_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "quorum is 4%",
+    "label": "Reverts with quorum is 4%: quorum is 25M (25%), the attacker's 4M votes are not enough, no proposal is created and the Agent is not taken over"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 101,
+    "title": "Fix: quorum is 25% of supply",
+    "text": "quorum() computes supply * numerator / 100 as before, but the numerator set in the constructor is now 25 instead of 4. Of the 100M supply that is 25M votes, not 4M, so the attacker's 4M delegated votes fall far short."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Same attack: attacker self-delegates 4% of supply",
+      "text": "run() starts as before. The attacker holds 4M of the 100M tokens and delegates them to itself: 4M votes."
+    },
+    {
+      "contract": "exploit",
+      "line": 179,
+      "title": "The attack reads the quorum",
+      "text": "The exploit asks the governor for the quorum it has to meet."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 101,
+      "title": "Fix: quorum is 25% of supply",
+      "text": "With the numerator at 25, quorum() returns 100M * 25 / 100 = 25M votes instead of 4M."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "4% no longer meets quorum: the run reverts",
+      "text": "The attack depends on its 4M votes being the whole quorum. The quorum is 25M, so require(quorumAtVote == 4%) reverts with quorum is 4%. No takeover proposal is created and the Agent stays untouched. Proposing and voting anyway would fail in execute() with quorum (4M < 25M), as the Foundry test shows.",
+      "occurrence": 2
+    }
+  ]
+}

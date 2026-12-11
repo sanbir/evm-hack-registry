@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the Curve converter call a Curve pool's add_liquidity",
+  "summary": "`CurveProxyLogic.add_liquidity` now requires `curveFunctionSig` to be Curve's `add_liquidity(uint256[N],uint256)` for the given pool size (2, 3 or 4 coins), which its own comment already said it should be. Run through the Controller's `delegatecall`, the converter can then no longer make the Controller call `withdrawAll()`, `earn()` or `withdraw(address)` on the strategy and jar.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/banteg/evil-jar",
+    "note": "The Evil Jar technical post-mortem (banteg, samczsun et al.) names CurveProxyLogic as the approved jar converter that 'allows code injection': add_liquidity builds its call from a caller-supplied function signature. Pickle's response was operational: governance moved to the multisig and called revokeJarConverter(CurveProxyLogic); no code fix to the converter or to ControllerV4 was published (pickle-finance/protocol has no later commit to proxy-logic/curve.sol). The code fix here is ours: it enforces the selector the function's own comment requires, so the converter keeps its legitimate use and stops being an open relay. Validating _fromJar/_toJar against the jars registry (write-up Remediation item 4) was not adopted: it would only stop the exfiltration through a fake jar, while the Controller could still be driven to call privileged strategy functions."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x6186e99d9cfb05e1fdf1b442178806e81da21dd8",
+      "chainId": 1,
+      "contractName": "CurveProxyLogic",
+      "files": ["src/proxy-logic/curve.sol"]
+    }
+  ],
+  "test": "test/Pickle_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!curveFunctionSig",
+    "label": "Reverts with !curveFunctionSig on the first payload: the strategy keeps its Compound position, the attacker gets 0 cDAI"
+  },
+  "fix": {
+    "contract": "0x6186e99d9cfb05e1fdf1b442178806e81da21dd8",
+    "file": "src/proxy-logic/curve.sol",
+    "line": 37,
+    "title": "Fix: the converter only calls Curve's add_liquidity",
+    "text": "The first payload asks the converter to call `withdrawAll()` (selector `0x853828b6`) on the strategy, with a pool size of 1. The new check accepts only `add_liquidity(uint256[2|3|4],uint256)` with the matching pool size, so the call reverts with `!curveFunctionSig` before anything is called in the Controller's name. `_execute` bubbles the revert up, and the whole `swapExactJarForJar` call unwinds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 66,
+      "title": "Same attack: seven forged converter payloads",
+      "text": "`attack()` calls `swapExactJarForJar(fakeJarA, fakeJarB, 0, 0, [7x CurveProxyLogic], payloads)` exactly as in the vulnerable run. The first payload is `add_liquidity(strategy, withdrawAll(), 1, 0, cDAI)`."
+    },
+    {
+      "contract": "0x6847259b2b3a4c17e7c43c54409810af48ba5210",
+      "file": "src/controller-v4.sol",
+      "line": 316,
+      "title": "The Controller still delegatecalls the converter",
+      "text": "ControllerV4 is unchanged: CurveProxyLogic is still an approved converter, so `_execute` delegatecalls it with the attacker's first payload, in the Controller's context."
+    },
+    {
+      "contract": "0x6186e99d9cfb05e1fdf1b442178806e81da21dd8",
+      "file": "src/proxy-logic/curve.sol",
+      "line": 37,
+      "title": "Fix: withdrawAll() is not a Curve add_liquidity selector",
+      "text": "The converter now checks `curveFunctionSig` before it calls anything. `0x853828b6` with pool size 1 matches none of the three allowed `add_liquidity` signatures, so it reverts with `!curveFunctionSig`. The strategy's `withdrawAll()` is never reached; the Compound position, the jar's 33,056 DAI and the strategy's cDAI stay where they are, and the attacker gets 0 cDAI."
+    }
+  ]
+}

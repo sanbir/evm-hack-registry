@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Accept the flash-swap callback only for swaps the Liquidator started",
+  "summary": "`pancakeCall()` now also requires `sender == address(this)`: the pair reports who called `swap()`, and only the Liquidator's own `liquidate()` may open a flash swap that re-enters it. A swap opened by anyone else on any pair reverts before the callback approves or transfers a single token.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2022/README.md#20221119---annexfinance---verify-flashloan-callback",
+    "note": "No Annex Finance post-mortem, fix commit or patched redeploy was found (the annexfinance GitHub org has no Liquidator repo; the Ancilia analysis tweet the PoC cites has been deleted). DeFiHackLabs classifies the incident as 'Verify flashLoan Callback'. The patch adds the standard Uniswap-V2 flash-swap initiator check (remediation item 1 of the write-up) as one new line after the existing pair check. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe65e970f065643ba80e5822edff483a1d75263e3",
+      "chainId": 56,
+      "contractName": "Liquidator",
+      "files": [
+        "Liquidator.sol"
+      ]
+    }
+  ],
+  "test": "test/Annex_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Untrusted initiator",
+    "label": "Reverts with Untrusted initiator: the Liquidator keeps its 7.2259 WBNB, no profit"
+  },
+  "fix": {
+    "contract": "0xe65e970f065643ba80e5822edff483a1d75263e3",
+    "file": "Liquidator.sol",
+    "line": 993,
+    "title": "Fix: the callback checks who started the swap",
+    "text": "pancakeCall() still accepts the attacker's pair as a genuine factory pair (line 992), but the new check compares the pair's `sender` argument, the account that called swap(), with the Liquidator itself. Here sender is the attacker contract, so the callback reverts before it approves the attacker or pays the pair back. The revert unwinds the swap, the pair's WBNB transfer and the DODO flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: flash-borrow 8 WBNB from DODO",
+      "text": "run() mints the worthless 'Shit Coin' and flash-borrows 8 WBNB from DODO as working capital, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Seed an attacker-owned Shit/WBNB pair",
+      "text": "The DODO callback adds 8 Shit + 8 WBNB of liquidity, creating a new PancakeSwap pair that the attacker controls. It is a real factory pair."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Drive the Liquidator's callback from the fake pair",
+      "text": "The attacker calls pair.swap() for the Liquidator's entire WBNB balance with to = Liquidator and data = (attacker, attacker, attacker). The pair sends the WBNB and calls Liquidator.pancakeCall(sender = attacker, ...)."
+    },
+    {
+      "contract": "0xe65e970f065643ba80e5822edff483a1d75263e3",
+      "file": "Liquidator.sol",
+      "line": 992,
+      "title": "The pair check still passes",
+      "text": "msg.sender is the attacker's pair, and the factory confirms it is a registered pair, so the original check passes as before."
+    },
+    {
+      "contract": "0xe65e970f065643ba80e5822edff483a1d75263e3",
+      "file": "Liquidator.sol",
+      "line": 993,
+      "title": "Fix: sender is not the Liquidator, so the callback reverts",
+      "text": "sender is the attacker contract, not the Liquidator, so pancakeCall() reverts with 'Untrusted initiator'. No approval is granted and no WBNB is paid to the pair; the whole transaction, flash loan included, unwinds and the Liquidator keeps its 7.2259 WBNB."
+    }
+  ]
+}

@@ -366,6 +366,80 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Remove kill() and its suicide from the shared WalletLibrary.** The library's `kill(address)`
+function, the only place it runs `suicide`, is deleted. Nothing else changes: same storage layout,
+same other functions and selectors, and the `Wallet` proxies are untouched. This is the first of
+the two source changes in Parity's EIP-999 proposal to restore the library
+([EIP-999](https://eips.ethereum.org/EIPS/eip-999): "Remove the `selfdestruct()`"); the restored
+library it proposed is verified on Etherscan at
+[`0x21C9E434…27AC`](https://etherscan.io/address/0x21C9E434c669c4d73f55215A6F2130A185E127AC#code),
+and the same lines are absent there.
+
+```diff
+     initMultiowned(_owners, _required);
+   }
+ 
+-  // kills the contract sending everything to `_to`.
+-  function kill(address _to) onlymanyowners(sha3(msg.data)) external {
+-    suicide(_to);
+-  }
+-
+   // Outside-visible transact entry point. Executes transaction immediately if below daily spend limit.
+```
+
+**Why it stops the exploit.** The attack's first call is unchanged and still succeeds:
+`initWallet([attacker], 0, 0)` runs on the library's own, never-initialized storage
+(`m_numOwners == 0`), so the attacker becomes owner #1 of that storage with `m_required = 0`.
+That storage belongs to the library contract alone; every wallet keeps its own owners, and the
+library holds no funds. The second call, `kill(attacker)`, now matches no function: it lands in
+the library's fallback, which does nothing for a call without ETH. No `SELFDESTRUCT` runs and the
+library has no other path to one, so the code every Parity wallet `delegatecall`s into stays in
+place and the wallets keep working. The attacker gains 0 ETH in both runs (this was never a theft);
+on the original code the library's 5,919 bytes of code are deleted, on the patched code its
+5,800 bytes stay.
+
+**Provenance.** EIP-999 lists two changes: remove the `selfdestruct()` (adopted here, verbatim) and
+initialize the library's owner to `0x0` in a constructor, together with making `initWallet`,
+`initMultiowned` and `initDaylimit` `internal` and requiring `_required > 0` (not adopted). The
+second change cannot be applied as a patch of the deployed library: its runtime code is replaced in
+place and a constructor never runs, and an `internal` `initWallet` would stop new `Wallet` proxies
+from initializing, since their constructor `delegatecall`s `initWallet` by selector. Without it the
+library's own storage can still be taken over (item 1 of the Remediation above), but that owner no
+longer controls anything that affects the wallets. Parity's post-mortem
+([Medium](https://medium.com/paritytech/a-postmortem-on-the-parity-multi-sig-library-self-destruct-63daca3a4cf7))
+points out that the library still contained the wallet's original self-destruct function. The patched
+file is compiled with the on-chain library's settings (solc 0.4.10, optimizer 200 runs).
+
+**Verified with Foundry.** The patched source
+([patch/src/WalletLibrary.sol](patch/src/WalletLibrary.sol)) is compiled with the on-chain
+library's exact compiler settings and etched over the shared library at the fork block
+([patch/runtime/](patch/runtime/0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4.hex)).
+[test/Parity_kill_patch.sol](test/Parity_kill_patch.sol) runs the PoC's two calls, sent by
+devops199's address, against both versions. Two details make the harm measurable: the test switches
+the EVM to Shanghai, because under Cancun (EIP-6780) `SELFDESTRUCT` no longer deletes the code of a
+pre-existing contract, and it runs the attack in `setUp`, because code is deleted at the end of the
+transaction and the wallets broke in later transactions. A stand-in wallet (a `delegatecall`
+forwarder like the real `Wallet`'s fallback, one owner, 100 ETH) is created before the attack.
+
+```bash
+_shared/run_poc.sh 2017-11-Parity_kill_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_libraryDestroyedWalletFrozen` (control, original code) | PASS: library code 5,919 → 0 bytes; the wallet owner's 1 ETH payment "succeeds" but pays 0, the wallet keeps its 100 ETH with no way to move it |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: library code stays 5,800 bytes (the patched runtime); the attacker still owns the library's own storage, but the wallet owner pays 1 ETH (wallet 100 → 99 ETH) and the attacker is not an owner of the wallet |
+| `test_patched_killIsNoOp` (later `kill` attempt) | PASS: with 1 ETH on the library, `kill(attacker)` falls into the fallback; the balance and the code stay |
+| `test_patched_newWalletInitializesAndSpends` (functionality) | PASS: a new wallet initializes (2 owners, 1 ETH limit), a second `initWallet` reverts, the owner pays 0.5 ETH, a non-owner's `execute` sends nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed library. "Go to the fix" stops in the fallback where the `kill` call
+now ends up, doing nothing.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

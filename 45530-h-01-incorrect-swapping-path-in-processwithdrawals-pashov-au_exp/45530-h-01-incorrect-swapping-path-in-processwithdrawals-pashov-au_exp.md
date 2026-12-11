@@ -75,6 +75,60 @@ flowchart TD
 
 Withdrawers are paid in the asset token. This run pays them 0 WETH instead of 200. The 100 WETH that should have stayed, plus the 100 WETH the correct swap would have bought, never reaches the withdraw vault. The router keeps the 100 WETH it pulled.
 
+## Fix
+
+**Sell the base token along path0 when the asset token is token1.** The swap in
+`processWithdrawals` now passes `isAssetToken0 ? path1 : path0` instead of always `path1`, so the
+path follows the same switch that already picks `baseBalance`. That is the only change: the storage
+layout, the interface and the rest of the function are as before.
+
+```diff
+     function processWithdrawals(bytes memory path0, bytes memory path1) external {
+         uint256 baseBalance = isAssetToken0 ? token1.balanceOf(address(this)) : token0.balanceOf(address(this)); // S2
+         if (baseBalance > 0) {
+-            router.swapExactTokensForTokens(baseBalance, 0, path1, address(this), type(uint256).max); // @> VULN: S5 path1 even when asset is token1
++            router.swapExactTokensForTokens(baseBalance, 0, isAssetToken0 ? path1 : path0, address(this), type(uint256).max); // FIX: sell the base token along its own path (path0 when the asset is token1)
+             uint256 assetBalance = assetToken.balanceOf(address(this));
+             assetToken.transfer(withdrawVault, assetBalance);
+         }
+```
+
+**Why it stops the exploit.** The harm is the wrong-way swap: with WETH as token1, `path1` makes
+the router pull 100 WETH from the vault for the 100 USDC base amount, and the withdraw vault is paid
+0 WETH. With the fix the call uses `path0` (USDC to WETH): the router pulls the 100 USDC and pays
+100 WETH, the vault holds 200 WETH and forwards all of it. The run's check that the withdraw vault
+got 0 WETH (`require(received == 0)`) reverts with `withdraw vault got WETH`, so the router keeps
+its 200 WETH and takes none. Calling `processWithdrawals` on the same state outside the exploit's
+checks pays the withdraw vault 200 WETH.
+
+**Provenance.** Pashov Audit Group's recommendation for H-01
+([report](https://github.com/pashov/audits/blob/master/team/md/GammaSwap-security-review_2024-12-30.md)):
+choose the path from `isAssetToken0`. The report names a fixes-review commit in
+`gammaswap/v1-vaults`, but that repository is not public, so the change GammaSwap shipped could not
+be checked; the patch applies the recommendation as written. Note that the PoC's existing control
+test (`test_control_path0_delivers_200_weth`) runs the original, unpatched vault with the USDC-to-WETH
+path passed as `path1`; it shows the correct direction, not the patched contract. The patched
+contract is tested below.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol](patch/src/test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au.sol);
+[test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au_patch.sol](test/45530-h-01-incorrect-swapping-path-in-processwithdrawals-pashov-au_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_wrong_path_delivers_zero_weth` (control, original code) | PASS: withdraw vault gets 0 WETH, router holds 300 WETH, vault holds 200 USDC |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `withdraw vault got WETH`; router keeps 200 WETH; the same call then pays the withdraw vault 200 WETH |
+| `test_patched_assetToken0StillSellsAlongPath1` (functionality) | PASS: with WETH as token0 the base USDC is still sold along `path1`; withdraw vault gets 200 WETH |
+| `test_patched_assetToken1PaysWithdrawVault` (functionality) | PASS: 5 WETH held + 30 USDC sold pays 35 WETH; no base balance means no swap and no payout |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the swap call that now passes `path0`.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value the bonded LP from the pair's synced reserves, not its live balanceOf",
+  "summary": "`LpToToken()` and `TokenToLP()` read the non-INUKO side of the pair from `getReserves()` instead of `balanceOf(pair)`. USDT transferred straight into the pair no longer raises the LP's value, so `buyBond()` books the fair bond amount and `claim()` pays only that.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/AnciliaInc/status/1587848874076430336",
+    "note": "No fix commit, patched redeploy or official post-mortem from Inuko was found; Inuko later replaced the LP bond with a single INUKO-to-USDT bond market (https://inuko.substack.com/p/inukos-bond-market-goes-live). The code fix is ours: it removes the cause the analysis names (LP valued from the pair's live USDT balance) and follows the write-up's Remediation item 1."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538",
+      "chainId": 56,
+      "contractName": "Bond",
+      "files": [
+        "Bond.sol"
+      ]
+    }
+  ],
+  "test": "test/INUKO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "TransferHelper: TRANSFER_FROM_FAILED",
+    "label": "Reverts with TransferHelper: TRANSFER_FROM_FAILED: the bond paid only its fair ~2,375 INUKO, so the first 25,000-INUKO dump fails; no USDT profit"
+  },
+  "fix": {
+    "contract": "0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538",
+    "file": "Bond.sol",
+    "line": 708,
+    "title": "Fix: the bond pays only its fair value",
+    "text": "The fix itself ran in the unrecorded setup: during seed()'s buyBond(), LpToToken() (Bond.sol:639) now reads the USDT side of the 760.41 LP from the pair's synced reserve via _reserveOf() instead of USDT.balanceOf(pair). The 4.46M USDT the attacker had just transferred into the pair is not in the reserves, so the bond was booked at about 2,375 INUKO instead of 50,108. This is the line where that shows: claim() transfers the booked amount, and it is the fair one."
+  },
+  "story": [
+    {
+      "contract": "0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538",
+      "file": "Bond.sol",
+      "line": 704,
+      "title": "Same attack: redeem the bond",
+      "text": "attack() calls bond.claim(0) exactly as before. In the unrecorded setup the attacker ran the same flash-loan cascade, donated the borrowed USDT to the INUKO/USDT pair and called buyBond(760.41 LP), but the patched LpToToken() priced that LP from the pair's reserves, which the donation does not touch."
+    },
+    {
+      "contract": "0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538",
+      "file": "Bond.sol",
+      "line": 706,
+      "title": "The lock is cleared, as before",
+      "text": "The setup still sets releaseTimeStamp to 0 (the PoC's 3-day warp), so this guard passes. Nothing about claim() changed."
+    },
+    {
+      "contract": "0x09beddae85a9b5ada57a5bd7979bb7b3dd08b538",
+      "file": "Bond.sol",
+      "line": 708,
+      "title": "Fix: the payout is the fair amount",
+      "text": "claim() transfers the booked bondData.amount: about 2,375 INUKO, the reserve-based value of 760.41 LP plus the bond premium, instead of 50,108 INUKO. The donation bought the attacker nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "The 25,000-INUKO dump now fails",
+      "text": "The exploit still tries to sell 25,000 INUKO, sized for the inflated bond. It holds only about 2,375, so the router's transferFrom fails and the whole attack() reverts with TransferHelper: TRANSFER_FROM_FAILED. The Bond keeps its INUKO and the attacker gains no USDT."
+    }
+  ]
+}

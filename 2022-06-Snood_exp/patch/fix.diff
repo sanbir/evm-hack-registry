@@ -1,0 +1,11 @@
+--- a//contracts/imports/SchnoodleV9Base.sol
++++ b//contracts/imports/SchnoodleV9Base.sol
+@@ -55,7 +55,7 @@
+     }
+ 
+     function _spendAllowance(address owner, address spender, uint256 amount) internal override {
+-        super._spendAllowance(owner, spender, _getStandardAmount(amount));
++        super._spendAllowance(owner, spender, amount);
+     }
+ 
+     function _mint(address account, uint256 amount) internal {

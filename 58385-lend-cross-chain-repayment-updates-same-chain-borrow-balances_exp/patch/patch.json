@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Update the same-chain borrow record only on same-chain repayments",
+  "summary": "`repayBorrowInternal` now wraps the `// Update same-chain borrow balances` block in `if (_isSameChain)`. A cross-chain repayment still repays the market, but it no longer deletes or rewrites the borrower's separate same-chain `borrowBalance`, so Alice's 100e18 same-chain debt stays on the books.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/782",
+    "note": "Sherlock Lend H-16 mitigation: update same-chain borrow records only if `_isSameChain` is true. The sponsor marked the issue fixed in tenfinance/Lend-V2 commit 8df0853, but that repository is private (404), so the shipped code could not be checked. The recommendation's sample also adds an unconditional `removeUserBorrowedAsset` after the guarded block; it is left out because on a full cross-chain repay it would drop the lToken from the borrower's borrowed-asset list while the same-chain debt is still owed, and the cross-chain repay path (CrossChainRouter._updateRepaymentState) already maintains the cross-chain records and that list."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol",
+      "patched": "patch/src/test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol"
+    }
+  ],
+  "test": "test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "same-chain debt not wiped",
+    "label": "Reverts with \"same-chain debt not wiped\": Alice's 100e18 same-chain debt stays on the books, the same-chain lenders lose nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 295,
+    "title": "Fix: a cross-chain repay skips the same-chain record",
+    "text": "`_isSameChain` is false, so the same-chain block is skipped. The 30e18 has already been repaid to the market; Alice's `borrowBalance` (100e18 same-chain debt) is neither deleted nor rewritten."
+  },
+  "story": [
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 277,
+      "title": "Same attack: debt measured from the cross-chain records",
+      "text": "The exploit repays 30e18 with `_isSameChain = false`, as before. borrowedAmount therefore comes from borrowWithInterest: Alice's 30e18 cross-chain debt (unchanged code)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 285,
+      "title": "The repayer's 30e18 is pulled in",
+      "text": "The router takes 30e18 from the repayer and then repays it to the lToken market, whose total borrows drop from 130e18 to 100e18 (unchanged code)."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 295,
+      "title": "Fix: the same-chain block is skipped",
+      "text": "The new `if (_isSameChain)` guard is false, so removeBorrowBalance never runs and Alice's same-chain `borrowBalance` (100e18) is neither deleted nor rewritten."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 307,
+      "title": "Repay done, same-chain debt intact",
+      "text": "RepaySuccess is emitted for 30e18. Back in run(), Alice's same-chain debt still reads 100e18, so the exploit's check `require(sameChainDebtAfter == 0)` reverts with \"same-chain debt not wiped\" and the whole run is rolled back: the lenders lose nothing."
+    }
+  ]
+}

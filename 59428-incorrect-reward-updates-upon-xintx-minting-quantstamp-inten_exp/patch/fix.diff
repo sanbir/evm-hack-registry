@@ -1,0 +1,19 @@
+--- a/test/59428-incorrect-reward-updates-upon-xintx-minting-quantstamp-inten.sol
++++ b/test/59428-incorrect-reward-updates-upon-xintx-minting-quantstamp-inten.sol
+@@ -79,12 +79,12 @@
+     }
+ 
+     function _stake(address who, uint256 amount) internal returns (uint256) {
+-        uint256 _tokenId;
+-        // uninitialized, so the update above settles token id 0
+-        _updateReward(_tokenId);
+-        _tokenId = ++lastTokenId;
++        // FIX: assign the new id (lastTokenId) before it is used; token id 0 is no longer touched
++        uint256 _tokenId = ++lastTokenId;
+         ownerOf[_tokenId] = who;
+         staked[_tokenId] = amount;
++        // FIX: checkpoint the new id at the current accumulator, so it is owed nothing yet
++        rewardDebt[_tokenId] = (amount * accRewardPerToken) / 1e18;
+         totalStaked += amount;
+         stakeToken.transferFrom(who, address(this), amount);
+         return _tokenId;

@@ -70,6 +70,66 @@ The owner cannot execute. 1000 is stuck until some other path changes the policy
 
 When `newSigners.length == 1`, set `signerPolicy` to the single-signer policy inside `_resetSigners`.
 
+## Fix
+
+**Reject a signer reset that leaves a multi-signer policy with one owner.** `_resetSigners` gains
+one check, `signerPolicy == SINGLE_SIGNER || newSigners.length > 1`: the rule `setSignerPolicy`
+already enforces (`policy == 1 || owners.length > 1`), now applied to the new owner set. It
+replaces the VULN comment line, so no other line moves. The storage layout, the interface,
+`setSignerPolicy`, the validator and the control's `resetSignersFixed` are unchanged.
+
+```diff
+         require(newSigners.length > 0 && newSigners.length <= 3, "len");
+         require(newSigners[0] == owner0, "first");
+         owners = newSigners;
+-        // @> VULN: signerPolicy is left unchanged when the owner set shrinks
++        require(signerPolicy == SINGLE_SIGNER || newSigners.length > 1, "owners"); // FIX: same rule as setSignerPolicy
+         stepOwners = owners.length;
+     }
+```
+
+**Why it stops the exploit.** The harm needs the wallet to reach policy 2 with one owner. That
+state sends every signature to the three-signature branch, which reverts. With the fix, the
+reset to `[owner0]` under policy 2 reverts with `owners`. The revert unwinds `shrinkToOne` and
+the whole run, so 1000 is never minted into a bricked wallet. Run step by step, the failed reset
+leaves the wallet with two owners and policy 2. The 1000 minted afterwards is executed out to
+the owner with one valid signature out of two, and the wallet balance goes back to 0.
+
+**Provenance.** MixBytes marks the finding fixed in kinto-core
+[11d2848](https://github.com/KintoXYZ/kinto-core/commit/11d2848864325ab3cacb0e770b95e19963dfbf23).
+In the wallet at that commit, `resetSigners(newSigners, policy)` takes the policy as an argument
+and `_resetSigners` calls `setSignerPolicy(policy)` after replacing `owners`. The
+`policy == 1 || owners.length > 1` check therefore runs against the new owners. The call is
+skipped when the passed policy equals the current one, so `resetSigners([owner], 2)` on a policy-2
+wallet could still brick it. Current
+[kinto-core](https://github.com/KintoXYZ/kinto-core/blob/main/src/wallet/KintoWallet.sol) closes
+that with `_checkSignerPolicy(newPolicy, newSigners.length)`, which reverts for the n-1 and
+two-signer policies with a single signer. The patch keeps this PoC's one-argument
+`resetSigners` and applies that same check with the wallet's current policy. MixBytes
+recommended checking the policy and adjusting it, and the Remediation above suggests switching
+to the single-signer policy. Neither shipped version changes the policy silently: both reject the
+combination, and the patch follows them.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol](patch/src/test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown.sol);
+[test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown_patch.sol](test/30497-dos-kintowallet-contract-mixbytes-none-kinto-markdown_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_policy_stays_2_and_1000_is_stuck` (control, original code) | PASS: policy 2, owners 1, execute fails, 1000e18 stuck |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `owners`; wallet back at policy 1, one owner, balance 0; step by step the reset reverts, two owners and policy 2 stay, and the 1000e18 minted afterwards is paid to the owner |
+| `test_patched_singleSignerResetAndExecute` (functionality) | PASS: a policy-1 wallet resets to one owner and a 65-byte signature pays 1000e18 |
+| `test_patched_policyTwoStillWorks` (functionality) | PASS: under policy 2 a signature set with no valid owner reverts with `sig`, one valid signature out of two pays 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed wallet. "Go to the fix" stops on the new check in `_resetSigners`,
+where the reset to one owner reverts.
+
 ## How to reproduce
 
 ```bash

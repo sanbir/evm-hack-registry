@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let owners revoke blacklisted operators and stop blacklisted callers from approving",
+  "summary": "`setApprovalForAll` now refuses only a new grant (`approved == true`) to a blacklisted operator, so revoking always works, and `approve` reverts when `msg.sender` is blacklisted. The victim can clear the blacklisted router, and the router can no longer hand per-token approvals to an attacker.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Shiny-Security-Review.md",
+    "note": "Shieldify's H-02 recommendation, both parts: `if (_isBlacklisted[operator] && approved == true) revert` in setApprovalForAll and `if (_isBlacklisted[msg.sender]) revert` in approve. The report marks H-02 Fixed and names a fixes-review commit (55b0121) in ShinyUrban/SmartContracts, but that repository is not public (GitHub returns 404), so the shipped code could not be checked. The checks are written in place of the PoC's comment lines, so no line moves; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64682-h-02-blacklisted-operators-can-not-be-revoked-from-being-an.sol",
+      "patched": "patch/src/test/64682-h-02-blacklisted-operators-can-not-be-revoked-from-being-an.sol"
+    }
+  ],
+  "test": "test/64682-h-02-blacklisted-operators-can-not-be-revoked-from-being-an_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "revoke should have been blocked",
+    "maxProfitWei": "0",
+    "label": "Reverts with \"revoke should have been blocked\": the victim's revoke went through, so the victim keeps all 3 NFTs"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 111,
+    "title": "Fix: the revoke passes the blacklist check",
+    "text": "setApprovalForAll(router, false) is a revocation, so `_isBlacklisted[operator] && approved` is false and the call no longer reverts. The victim's operator flag for the blacklisted router is cleared. The run needed this revoke to fail, so it stops at its own check and rolls back; the router never gets to re-approve the attacker."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 197,
+      "title": "Same attack: the victim revokes the blacklisted router",
+      "text": "run() starts exactly as before. The victim holds 3 NFTs, the router is its operator and the admin has blacklisted the router. The victim calls setApprovalForAll(router, false)."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 111,
+      "title": "Fix: revoking is allowed",
+      "text": "The blacklist check now only refuses approved == true. This call passes approved == false, so it goes through instead of reverting Blacklisted."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 112,
+      "title": "The router's operator flag is cleared",
+      "text": "_setApprovalForAll(victim, router, false) removes the router as operator. From here it cannot approve or move the victim's tokens; the patched approve() would also refuse it as a blacklisted caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "occurrence": 3,
+      "title": "The attack needed the revoke to fail and reverts",
+      "text": "tryRevoke returned false, so require(revokeReverted) reverts with \"revoke should have been blocked\". No re-approval and no transferFrom happen: the victim keeps all 3 NFTs and the attacker gets none."
+    }
+  ]
+}

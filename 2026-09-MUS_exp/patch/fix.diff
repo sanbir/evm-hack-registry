@@ -1,0 +1,75 @@
+--- a/MUSystem.sol
++++ b/MUSystem.sol
+@@ -402,19 +402,15 @@
+         if(d.bonus>0){
+             d.userTokenObtain=d.userTokenObtain.add(d.bonus);
+             if(d.userTokenObtain>d.availableTokens){
+-                d.userAmtOverloadToSend=d.currentPackTokenPriceSellout*(d.userTokenObtain-d.availableTokens);
+-                d.bonusAmountRefunded=d.userAmtOverloadToSend;
++                d.bonus=d.bonus.sub(d.userTokenObtain-d.availableTokens); // FIX: drop bonus tokens the pack no longer has; never pay them out in ETH
+                 d.userTokenObtain=d.availableTokens;
+-                d.amtToSend=d.amtToSend.add(d.userAmtOverloadToSend);
+-                d.bonus=0;
+-            }else{
+-                d.bonusAmount=d.bonus*d.currentPackTokenPriceSellout;
+             }
++            d.bonusAmount=d.bonus*d.currentPackTokenPriceSellout;
+         }
+         if(d.userBuyTokenPackNum==0){
+             d.userContinued=1;
+             d.userBuyFirstDate=now;
+-            d.userFirstAmt=d.userAmt.add(d.bonusAmount);
++            d.userFirstAmt=d.userAmt; // FIX: the bonus is tokens, not ETH paid in: keep it out of the first-deposit refund base
+             d.userBuyFirstPack=d.currentPackNumber;
+             d.amtForfirstRefund=d.userFirstAmt*6/10;
+             OverallDisparityAmounts=OverallDisparityAmounts+d.userFirstAmt*7/10;
+@@ -432,7 +428,7 @@
+                 d.userContinued=1;
+             }
+         }
+-        d.userAmtToStore=d.userAmt.add(d.bonusAmount);
++        d.userAmtToStore=d.userAmt; // FIX: book only the ETH actually paid as the refundable deposit
+         d.userTotalAmtDepositCurrentPack=d.userTotalAmtDepositCurrentPack.add(d.userAmtToStore);
+         d.userTotalAmtDeposit=d.userTotalAmtDeposit.add(d.userAmtToStore);
+         d.userAmtDepositCurrentPackTRUE=d.userAmtDepositCurrentPackTRUE.add(d.userAmtToStore);
+@@ -450,6 +446,7 @@
+         user.UserTotalAmtDepositCurrentPack=d.userTotalAmtDepositCurrentPack;
+         user.UserTotalAmtDeposit=d.userTotalAmtDeposit;
+         user.UserAmtDepositCurrentPackTRUE=d.userAmtDepositCurrentPackTRUE;
++        UserBonusTokensCurrentPack[d.useraddress]=(d.userBuyTokenPackNum==d.currentPackNumber&&d.userBuyDate>=d.currentPackStartDate?UserBonusTokensCurrentPack[d.useraddress]:0).add(d.bonus); // FIX: bonus tokens stay locked until the pack moves on
+         restart(false);
+         if(balances[address(this)]==0){
+             nextPack(d.currentPackNumber);
+@@ -463,7 +460,7 @@
+ 
+     function withdraw(uint WithdrawAmount,uint WithdrawTokens,bool AllowToUseDisparity)public{
+         require(WithdrawTokens>0||WithdrawAmount>0);
+-        require(WithdrawTokens<=balances[msg.sender]);
++        require(WithdrawTokens<=balances[msg.sender].sub(lockedBonusTokens(msg.sender)),"MUS: bonus tokens locked until next pack"); // FIX
+         WithdrawTemp memory w;
+         w.useraddress=msg.sender;
+         w.userFirstAmt=users[w.useraddress].UserFirstAmt;
+@@ -497,7 +494,7 @@
+         }else{
+             w.dsp=0;
+         }
+-        w.userAvailableAmount=(balances[w.useraddress]-(w.withdrawAmtToCurrentPack/w.currentPackTokenPriceSellout))*w.currentPackTokenPriceBuyout+w.withdrawAmtToCurrentPack;
++        w.userAvailableAmount=(balances[w.useraddress].sub(lockedBonusTokens(w.useraddress))-(w.withdrawAmtToCurrentPack/w.currentPackTokenPriceSellout))*w.currentPackTokenPriceBuyout+w.withdrawAmtToCurrentPack;
+         if(w.thisBal>=w.dsp){
+             if(w.userAvailableAmount>w.thisBal-w.dsp){
+                 if(w.currentPackNumber==w.userBuyFirstPack){
+@@ -776,4 +773,14 @@
+     event Withdraw(address indexed addr,uint,uint,uint,uint,uint,uint,uint,uint,uint);
+     event Transfer(address indexed _from,address indexed _to,uint _value);
+     event NextPack(uint indexed CurrentPackTokenPriceSellout,uint indexed CurrentPackTokenPriceBuyout);
++
++    // FIX: early-deposit bonus tokens granted in the current pack (appended state; layout unchanged)
++    mapping (address => uint) private UserBonusTokensCurrentPack;
++
++    function lockedBonusTokens(address _user)internal view returns(uint){
++        if(users[_user].UserBuyTokenPackNum==CurrentPackNumber&&users[_user].UserBuyDate>=CurrentPackStartDate){
++            return UserBonusTokensCurrentPack[_user];
++        }
++        return 0;
++    }
+ }

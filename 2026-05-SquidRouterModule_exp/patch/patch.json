@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Require the payload's delegate to be the caller",
+  "summary": "`_processPayload()` now requires the `delegate` decoded from the payload to equal `_getDelegate()` (the caller, or the delegate whose signed batch the `DelegateBundler` is running), the same subject the same-chain path checks. A caller can then only spend its own permissions on a Safe, so naming another address's wildcard delegate reverts `InvalidDelegate`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://quillaudits.com/blog/hack-analysis/new-market-trading-exploit",
+    "note": "No fix commit, redeploy or official post-mortem from the module's deployer (attributed to New Market Trading) was found; rekt.news reports no code change, only a bounty offer. QuillAudits' analysis names the missing check `require(msg.sender == delegate)`. The patch adds that check in `_processPayload()`, using the module's own `_getDelegate()` (msg.sender, or the signature-verified `DelegateBundler.currentDelegate()`) so it matches the same-chain path. The code fix is ours; no storage, immutable, constructor or interface change (one new custom error)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "chainId": 1,
+      "contractName": "SquidRouterModule",
+      "files": [
+        "contracts/modules/SquidRouterModule.sol"
+      ]
+    }
+  ],
+  "test": "test/SquidRouterModule_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidDelegate",
+    "label": "Reverts with InvalidDelegate on the first express call: the Safe keeps its 0.25361701 WBTC, 0.293599251 wTAO and 0.0221 ETH"
+  },
+  "fix": {
+    "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+    "file": "contracts/modules/SquidRouterModule.sol",
+    "line": 170,
+    "title": "Fix: the payload's delegate must be the caller",
+    "text": "`_processPayload()` compares the `delegate` it decoded from the payload with `_getDelegate()`. The caller here is the attack contract, not `0x352C6a9f…`, so the check fails with `InvalidDelegate` before any permission is looked up or any Safe call is made. The revert unwinds the whole express call, and `attack()` with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 146,
+      "title": "Same attack: start with the Safe's WBTC",
+      "text": "`attack()` builds the first action list exactly as before: approve Permit2, Permit2-approve the Universal Router, then swap the Safe's whole 0.25361701 WBTC into `u`."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "The payload still names the wildcard delegate",
+      "text": "The payload is `(module, victim Safe, 0x352C6a9f…, actions)`. `0x352C6a9f…` holds `*` permissions on the Safe; the attacker does not control it."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 152,
+      "title": "The source-address string still passes",
+      "text": "`sourceAddress` is the caller-supplied string of the Squid router address, so `srcAddress == squidRouter` holds as before. The patch does not rely on this check."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 169,
+      "title": "The payload is decoded and the module check passes",
+      "text": "`_processPayload()` decodes `module`, `safe` and `delegate` from the payload; `module == address(this)`, unchanged."
+    },
+    {
+      "contract": "0x1f1d37a3bf840e35c6a860c7c2da71fe555123ca",
+      "file": "contracts/modules/SquidRouterModule.sol",
+      "line": 170,
+      "title": "Fix: the named delegate is not the caller",
+      "text": "`_getDelegate()` returns the attack contract, which is not `0x352C6a9f…`. The call reverts with `InvalidDelegate` before `hasPermission` is asked anything, so no approval and no swap runs and the Safe keeps all its assets."
+    }
+  ]
+}

@@ -355,6 +355,91 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Verify distributions against a signer stored by the distributor, not one named by the caller's source.**
+`_distribute()` no longer calls `source.poolState()` to find the signer. It checks the signature
+against `signer`, a new field at the end of the ERC-7201 `MureDistributionStorage` struct, which
+the admin sets once through `reinitialize(address)` (`reinitializer(2)`). The rest of the contract
+is unchanged: the existing storage fields stay where they are, `distribute()` keeps its interface,
+and the ERC-165 check on `source` is still there. This is the fix Mure shipped
+([implementation `0xc35c…7cd8`](https://etherscan.io/address/0xc35c629d68ea3ba30ce5d0842a3b6d34362c7cd8#code)).
+
+```diff
+     struct MureDistributionStorage {
+         mapping(bytes32 => DistributionHistory) distributions;
+         mapping(address => uint24) nonces;
++        address signer; // added with patch
+     }
+@@
+         _grantRole(DISTRIBUTION_ADMIN_ROLE, owner);
+     }
+ 
++    function reinitialize(address signer) external reinitializer(2) {
++        MureDistributionStorage storage $ = _getDistributionStorage();
++        $.signer = signer;
++    }
++
+@@
+         distributable(distribution)
+         nonReentrant
+     {
+-        PoolMetadata source = PoolMetadata(distribution.source);
+-        PoolState memory poolState = source.poolState(distribution.poolName);
++        MureDistributionStorage storage $ = _getDistributionStorage();
+ 
+-        _verifySignature(distribution, poolState.signer, to, signature);
++        _verifySignature(distribution, $.signer, to, signature);
+```
+
+**Why it stops the exploit.** The attack only worked because the attacker contract got to name
+the signer (`poolState().signer = itself`) and then approve its own empty signature through
+ERC-1271. The attacker contract still passes the ERC-165 check, but `source` no longer decides who
+the signer is. `_verifySignature()` checks the empty signature against the stored signer:
+`ECDSA.tryRecover` finds no address, and the signer (an EOA on mainnet) returns nothing to the
+ERC-1271 call. The call reverts with `Unauthorized()` before `transferFrom`, so the victim keeps
+all 4,848,683.803036 QUEST and the attacker gets 0 ETH instead of 5.4511 ETH. The attacker's
+`poolState()` and `isValidSignature()` are never called.
+
+**Provenance.** Mure upgraded the proxy five days after the exploit, on 26 May 2026
+(block 25,179,281), with
+[`upgradeToAndCall(0xc35c…7cd8, reinitialize(0x9990…c2d1))`](https://etherscan.io/tx/0x81e103b6e0c72467fa3d90fac1ad9c9c86260744cf24ed51b88ecb90707b413f).
+The verified source of the new implementation differs from the exploited one in the three places
+above, which are applied verbatim here. Left out: its pragma bump to `^0.8.30` (the patch compiles
+with the original 0.8.22 settings) and a new `NoAdmin` error and `DEFAULT_ADMIN_ROLE` constant
+that this code does not use. No public post-mortem was found. Two remarks on the shipped
+fix: `reinitialize()` has no role check, so it is only safe because the upgrade called it in the
+same transaction, and `repository` is still caller-chosen, so the stored signer's authorization
+is now the only thing protecting a wallet that has approved the distributor (remediation items 1
+and 3 above go further than Mure did).
+
+**Verified with Foundry.** The patched source ([patch/src/src/MureDistribution.sol](patch/src/src/MureDistribution.sol))
+is compiled with the exploited implementation's exact settings (solc 0.8.22, optimizer 200 runs,
+via-IR), with the `__self` immutable carried over, and etched over the logic contract `0xEc9C…4137`
+that the proxy delegatecalls into ([patch/runtime/](patch/runtime/0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137.hex)).
+[test/MureDistribution_patch.sol](test/MureDistribution_patch.sol) then calls `reinitialize()` as
+Mure's upgrade did and runs the Playground's exploit contract against both versions at the PoC's
+fork block:
+
+```bash
+_shared/run_poc.sh 2026-05-MureDistribution_exp --match-path test/MureDistribution_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_forgedSignerDrainsApprovedWallet` (control, original code) | PASS: victim loses 4,848,683.803036 QUEST, attacker ends with 5.451073450641245522 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code, Mure's real signer `0x9990…c2d1` stored) | PASS: reverts with `Unauthorized()`; victim keeps 4,848,683.803036 QUEST and its allowance, attacker has 0 ETH |
+| `test_patched_unsetSignerApprovesNothing` (patched code, `reinitialize()` not yet called) | PASS: same `Unauthorized()` revert; victim balance unchanged |
+| `test_patched_signedDistributionStillWorks` (functionality) | PASS: a distribution signed by the stored signer pays 1,000 QUEST from the repository to the depositor; the nonce advances and replaying the signature reverts |
+| `test_patched_otherSignerRejected` (functionality) | PASS: a signature from another key reverts with `Unauthorized()`; a second `reinitialize()` reverts with `InvalidInitialization()` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed logic. "Go to the fix" jumps to the `_verifySignature(..., $.signer, ...)`
+call. In the replay `reinitialize()` has not run yet at the fork block, so the stored signer is
+still the zero address, which approves nothing either, and the call reverts with `Unauthorized()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

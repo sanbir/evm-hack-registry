@@ -1,0 +1,53 @@
+--- a//C/Crypto/Projects/xstable/contracts/XST2.sol
++++ b//C/Crypto/Projects/xstable/contracts/XST2.sol
+@@ -146,7 +146,7 @@
+             } else {
+                 silentSyncPair(_mainPool);
+             }
+-            txType = _getTxType(sender, recipient, lpBurn);
++            txType = _getTxType(sender, recipient, lpBurn, amount);
+         }
+         // Buy Transaction from supported pools - requires mint, no utility fee
+         if (txType == 1) {
+@@ -165,7 +165,7 @@
+     }
+ 
+     function _implementBuy(address sender, address recipient, uint256 amount, uint256 largeAmount, uint256 currentFactor) private {
+-        (uint256 stabilizerMint, uint256 treasuryMint, uint256 totalMint, uint256 incentive) = getMintValue(sender, amount);
++        (uint256 stabilizerMint, uint256 treasuryMint, uint256 totalMint, uint256 incentive) = getMintValue(sender, _reserveDraw(sender, amount));
+         // uint256 mintSize = amount.div(100);
+         _largeBalances[sender] = _largeBalances[sender].sub(largeAmount);
+         _largeBalances[recipient] = _largeBalances[recipient].add(largeAmount);
+@@ -205,10 +205,10 @@
+         emit Transfer(sender, _liquidityReserve, sell.utilityFee);
+     }
+ 
+-    function _getTxType(address sender, address recipient, bool lpBurn) private returns(uint256) {
++    function _getTxType(address sender, address recipient, bool lpBurn, uint256 amount) private returns(uint256) {
+         uint256 txType = 2;
+         if (isSupportedPool(sender)) {
+-            if (lpBurn) {
++            if (lpBurn || _reserveDraw(sender, amount) == 0) {
+                 txType = 3;
+             } else {
+                 txType = 1;
+@@ -374,4 +374,19 @@
+         return (netBurn, netBurn.mul(currentFactor), potAmount, potAmount.mul(currentFactor));
+     }
+ 
++    // XST that a transfer out of a pool takes out of the pool's reserve. A swap pays the buyer
++    // out of the reserve; skim() only returns the surplus above it, which is not a purchase.
++    function _reserveDraw(address pool, uint256 amount) private view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2Pair(pool).getReserves();
++        uint256 reserve = IUniswapV2Pair(pool).token0() == address(this) ? reserve0 : reserve1;
++        uint256 balanceAfter = balanceOf(pool).sub(amount);
++        if (balanceAfter >= reserve) return 0;
++        uint256 drawn = reserve.sub(balanceAfter);
++        return drawn < amount ? drawn : amount;
++    }
++}
++
++interface IUniswapV2Pair {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

@@ -457,6 +457,80 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Restore the whitelist check and make burn() burn only the whitelisted caller's own tokens.**
+Two changes in the SafeMoon implementation: `onlyWhitelistMint` now requires the caller to
+*be* on the bridge whitelist (the vulnerable code had the check inverted), and `burn` is gated
+by the same modifier and burns `msg.sender`'s own SFM instead of a caller-chosen `from`
+(`burn(uint256)` replaces `burn(address,uint256)`). Storage layout is unchanged; `mint`'s
+signature and everything else stay as they were. This is the fix SafeMoon shipped in its later
+implementation behind the same proxy
+([`0xa35aae8d…`](https://bscscan.com/address/0xa35aae8d40da30bd4b524ae105c27430340b3618#code)).
+
+```diff
+     modifier onlyWhitelistMint() {
+-        require(!whitelistMint[msg.sender], "Invalid");
++        require(whitelistMint[msg.sender], "Invalid");
+         _;
+     }
+@@
+-    function burn(address from, uint256 amount) public {
+-        _tokenTransfer(from, bridgeBurnAddress, amount, 0, false);
++    function burn(uint256 amount) public onlyWhitelistMint {
++        _tokenTransfer(msg.sender, bridgeBurnAddress, amount, 0, false);
+     }
+```
+
+**Why it stops the exploit.** Both attacks rely on an unauthenticated `_tokenTransfer` that
+skips allowances, fees and `_maxTxAmount`. `mint` moves SFM out of `bridgeBurnAddress`; it was
+gated by `require(!whitelistMint[msg.sender])`, which every unlisted caller passes. With the
+`!` removed, the PoC's `mint(address(this), balanceOf(bridgeBurnAddress))` reverts with
+`Invalid`: the exploit ends with 0 SFM and `bridgeBurnAddress` keeps all
+81,804,509,291,616,467,966 wei (~81.8B SFM). `burn` can no longer name a `from`, so nobody
+can burn the SFM/WBNB pair's balance before `sync()`, and only whitelisted bridge accounts can
+burn at all. Without the pair burn, the reserve never collapses and the WBNB drain of
+`testBurn` has nothing to work with.
+
+**Provenance.** SafeMoon's later implementation
+([`0xa35aae8d…`](https://bscscan.com/address/0xa35aae8d40da30bd4b524ae105c27430340b3618#code),
+the current implementation of proxy `0x42981d…`) has
+`require(whitelistMint[msg.sender], "Invalid")` in `onlyWhitelistMint` and
+`burn(uint256 amount) public whenNotPaused onlyWhitelistMint` burning from `msg.sender`. The
+patch takes those two parts. It leaves out that version's unrelated additions: the
+`whenNotPaused` pause switch (new state) and a per-call `_maxTxAmount` cap on non-owner mints and
+burns. [Zellic's analysis](https://www.zellic.io/blog/safemoon-exploit-explained) documents
+both the inverted modifier, which left `mint` open for over a day, and the any-account
+`burn`. SafeMoon restricted `burn` to the bridge whitelist rather than adding the allowance
+check suggested under Remediation above. Correction to the vulnerable-code section above: it
+describes `mint` as gated by `onlyWhitelistMint`, but in this implementation that check is
+inverted and lets every unlisted caller through. That open `mint` is the bug the Playground
+replays.
+
+**Verified with Foundry.** Patched source: [patch/src/Safemoon.sol](patch/src/Safemoon.sol);
+test: [test/safeMoon_patch.sol](test/safeMoon_patch.sol). The test etches the patched runtime
+over the implementation `0x8e7877…` at block 26,854,757 (the block this state dump holds).
+`testBurn` cannot run on this dump (it rolls to block 26,864,889). The burn tests therefore
+use a funded stand-in account for the pair.
+
+```bash
+_shared/run_poc.sh 2023-03-safeMoon_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintDrainsBridgeBurnAddress` (control, original code) | PASS: the exploit mints 81,804,509,291,616,467,966 wei SFM to itself and `bridgeBurnAddress` ends at 0 |
+| `test_vulnerable_burnFromAnyAccount` (control, original code) | PASS: a stranger burns a holder's 1,000 SFM down to 1e9 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Invalid`; the exploit has 0 SFM and `bridgeBurnAddress` keeps 81,804,509,291,616,467,966 wei |
+| `test_patched_burnFromAnyAccountBlocked` | PASS: the old `burn(address,uint256)` selector reverts, a non-whitelisted `burn(uint256)` reverts with `Invalid`, and the holder's balance is untouched |
+| `test_patched_whitelistedMintAndBurnWork` (functionality) | PASS: after `setWhitelistMint`, a bridge account mints 1,000 SFM from `bridgeBurnAddress` to a user and burns its own 1,000 SFM back into it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the corrected
+`onlyWhitelistMint` check, where the exploit's `mint` call now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness, replaying against the local

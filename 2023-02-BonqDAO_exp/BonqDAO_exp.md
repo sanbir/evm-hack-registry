@@ -480,6 +480,94 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Price wALBT only from Tellor values older than a 15-minute dispute window.** BonqDAO's
+`TellorPriceFeed.price()` now reads `oracle.getDataBefore(queryId, block.timestamp - 15 minutes)`
+instead of `oracle.getCurrentValue(queryId)`, and reverts if no such value exists (as
+`getCurrentValue` did). This is remediation item 1 above, applied to the contract that consumed
+the price. TellorFlex is not changed. The storage layout and the external interface stay the
+same: the window is a private constant, and the existing immutables are kept.
+
+```diff
+ interface ITellorFeed {
+   function getCurrentValue(bytes32 _queryId) external view returns (bytes calldata _value);
++
++  function getDataBefore(bytes32 _queryId, uint256 _timestamp)
++    external
++    view
++    returns (bool _ifRetrieve, bytes memory _value, uint256 _timestampRetrieved);
+ }
+ 
+ contract TellorPriceFeed is IPriceFeed {
++  // Any staked reporter can submit a Tellor value and disputes need time, so only use a value
++  // that has been on chain for at least this long without being disputed (Tellor's guidance).
++  uint256 private constant DISPUTE_BUFFER = 15 minutes;
++
+   ITellorFeed public immutable oracle;
+@@
+   function price() public view virtual override returns (uint256) {
+-    return uint256(bytes32(oracle.getCurrentValue(queryId)));
++    (bool found, bytes memory value, ) = oracle.getDataBefore(queryId, block.timestamp - DISPUTE_BUFFER);
++    require(found, "e2637b no Tellor value older than the dispute buffer");
++    return uint256(bytes32(value));
+   }
+```
+
+**Why it stops the exploit.** Both transactions report a fake wALBT price and use it in the
+same transaction. With the fix, a value is only used once it is more than 15 minutes old, so
+the fake price is ignored. Until then it can be disputed and removed, and TellorFlex's
+`getDataBefore` skips disputed values. In Tx1 the 0.1 wALBT trove is valued at
+the honest report from 78 minutes earlier, 0.1072 USD/wALBT. That makes the collateral worth
+about one cent, so `borrow(100,000,000 BEUR)` reverts in the trove's collateralization check
+(`41670 TCR must be > MCR`) and nothing is minted. The Tx2 crash report is ignored in the same
+way. In the test, the first honest trove with debt stays above the MCR, and `liquidate()`
+reverts with `454f4 CR must lt MCR`.
+
+**Provenance.** The post-mortems name this cause: BonqDAO priced collateral with the instant
+Tellor value ([rekt.news](https://rekt.news/bonq-rekt/), quoting
+[Omniscia's post-mortem](https://medium.com/@omniscia.io/bonq-protocol-incident-post-mortem-4fd79fe5c932)).
+Bonq shipped no code fix. It did not continue with these contracts and said it would integrate
+Chainlink oracles instead. The code change is ours. It follows Tellor's own consumer example
+([sampleUsingTellor](https://github.com/tellor-io/sampleUsingTellor/blob/16521077d38956f864b16253473ed43a8388a9f7/hardhat/contracts/SampleUsingTellor.sol),
+`_getDataBefore(queryId, block.timestamp - 15 minutes)`) and the PoC's own suggested mitigation.
+The example also ignores values older than 24 hours and caches the last timestamp it stored. We
+left both out: staleness is a separate issue, and the cache needs storage that the view-only
+`price()` does not have.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/tellor-price-feed.sol](patch/src/contracts/tellor-price-feed.sol)) is
+compiled with the on-chain contract's exact settings (solc 0.8.17; the original bytecode is
+reproduced), with the immutables carried over, and etched over the live `TellorPriceFeed`
+`0xa1620Af6…1a5D6` at the PoC's fork block
+([patch/runtime/](patch/runtime/0xa1620af6138d2754f7250299dc9024563bd1a5d6.hex)).
+[test/BonqDAO_patch.sol](test/BonqDAO_patch.sol) runs Tx1 and the Tx2 liquidation against both
+versions. The offline snapshot only holds the newest wALBT/USD report, because that is all the
+original PoC read. The test therefore writes back the last ten real reports from Polygon at block
+38,792,977. It also moves the trove factory's nonce past two clone addresses that already have
+code in the snapshot.
+
+```bash
+_shared/run_poc.sh 2023-02-BonqDAO_exp --match-path test/BonqDAO_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintsHundredMillionBEUR` (control, original code) | PASS: price used 5,000,000,000; 100,000,000 BEUR minted; trove debt 100,514,098.34 BEUR |
+| `test_vulnerable_crashReportLiquidatesHonestTrove` (control, original code) | PASS: a fresh 1e-7 report lets anyone liquidate an honest trove (775 wALBT seized) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `41670 TCR must be > MCR`; price used 0.1072 USD; 0 BEUR minted, BEUR supply unchanged |
+| `test_patched_crashReportCannotLiquidate` | PASS: `liquidate()` reverts with `454f4 CR must lt MCR`; the trove keeps its 775 wALBT |
+| `test_patched_honestPriceAndBorrowStillWork` (functionality) | PASS: the feed uses the newest real report once it is more than 15 minutes old; an honest user borrows 1,000 BEUR against 100,000 wALBT |
+| `test_patched_freshReportWaitsForDisputeWindow` (functionality) | PASS: a new report is ignored for the next 15 minutes, then used |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay
+Tx1 against the fixed feed. "Go to the fix" stops in `TellorPriceFeed.price()`, where the
+attacker's same-transaction report is skipped. The Playground's snapshot does not hold the older
+reports either, so there the read returns 0 rather than 0.1072 USD; the borrow reverts at the
+same check.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness, which serves the Polygon fork from the

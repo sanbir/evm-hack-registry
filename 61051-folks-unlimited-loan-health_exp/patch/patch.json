@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ignore zero-amount collateral deposits so each collateral pool is counted once",
+  "summary": "Folks made `increaseCollateral` return early when the deposit's `fAmount` is 0, so dust deposits can no longer push the same pool into `colPools` again and `getLoanLiquidity` sums each collateral balance once. In the reduced model the over-count is `deposit * 1000`; the patched `getLoanLiquidity` returns `deposit`, so a 1-unit deposit no longer backs a 100-unit loan.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/folks-finance-xchain-contracts/commit/cb55809a6f2b30dccade1f295e11a57ac38cfacd",
+    "note": "The report (Immunefi Boost 33816) shows that a deposit rounding to 0 fAmount pushes the pool into loan.colPools while the balance stays 0, so later deposits add the same pool again and getLoanLiquidity counts one balance once per entry. Folks fixed it in PR #204 (commit cb55809, 'fix: handle zero deposits and zero borrows'): increaseCollateral starts with `if (fAmount == 0) return;`. The reduced model has no deposit path and no colPools array; it hard-codes the over-count as `deposit * 1000` in getLoanLiquidity. With no duplicate entries the sum is the deposit counted once, so the patch returns `deposit`. One expression on the same line changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61051-folks-unlimited-loan-health.sol",
+      "patched": "patch/src/test/61051-folks-unlimited-loan-health.sol"
+    }
+  ],
+  "test": "test/61051-folks-unlimited-loan-health_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "0",
+    "label": "Completes without effect: the 1-unit deposit is worth 1, not 1000, so it does not cover the 100-unit loan and success stays false (no ETH moves in this model, profit 0)"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 19,
+    "occurrence": 4,
+    "title": "Fix: the deposit is counted once",
+    "text": "`bug.getLoanLiquidity()` comes back with 1: the patched function returns `deposit`, counted once. On the original code it returned `deposit * 1000`, the model of getLoanLiquidity summing the same pool's balance once for every duplicate `colPools` entry that zero-fAmount deposits left behind."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 18,
+      "title": "Same attack starts",
+      "text": "`attack()` runs exactly as in the vulnerable run. The stand-in loan holds a minimal deposit of 1 against a loan of 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 2,
+      "title": "The loan is read",
+      "text": "`success = bug.getLoanLiquidity() > bug.debt()` evaluates its right side first: `bug.debt()` returns 100."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 3,
+      "title": "The exploit asks for the loan's collateral value",
+      "text": "It calls `bug.getLoanLiquidity()`, the model of `UserLoanLogic.getLoanLiquidity`, which `isLoanOverCollateralized` runs before every borrow and withdrawal."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 4,
+      "title": "Fix: the collateral is counted once",
+      "text": "The call returns 1, the deposit itself, instead of 1000. In the real code the fixed `increaseCollateral` ignores deposits that round to 0 fAmount, so the pool appears in `colPools` once and its balance is summed once."
+    },
+    {
+      "contract": "exploit",
+      "line": 19,
+      "occurrence": 5,
+      "title": "The loan is not covered",
+      "text": "1 is not greater than 100, so `success` is stored as false: the minimal deposit no longer backs an outsized loan. On the original code the same check compared 1000 with 100 and passed."
+    }
+  ]
+}

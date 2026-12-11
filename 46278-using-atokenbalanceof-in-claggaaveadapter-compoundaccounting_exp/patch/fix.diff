@@ -1,0 +1,10 @@
+--- a/test/46278-using-atokenbalanceof-in-claggaaveadapter-compoundaccounting.sol
++++ b/test/46278-using-atokenbalanceof-in-claggaaveadapter-compoundaccounting.sol
+@@ -47,6 +47,7 @@
+         if (poolInfo.totalSupply == 0) {
+             shares = assets;
+             poolInfo.totalLiquidity = assets;
++            poolInfo.totalSupply = 1e4; // FIX: 1e4 dead shares that nobody owns, minted on the first deposit
+         } else {
+             shares = assets * poolInfo.totalSupply / poolInfo.totalLiquidity;
+             poolInfo.totalLiquidity += assets;

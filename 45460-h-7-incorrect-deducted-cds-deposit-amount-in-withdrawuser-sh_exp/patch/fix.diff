@@ -1,0 +1,15 @@
+--- a/test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol
++++ b/test/45460-h-7-incorrect-deducted-cds-deposit-amount-in-withdrawuser-sh.sol
+@@ -51,9 +51,9 @@
+     function withdrawUser(address user) external {
+         uint256 deposit = depositedAmount[user];
+         uint256 leftLiquidation = liquidationAmount[user];
+-        // @> VULN: liquidationAmount is the remainder, so this deducts more than the deposit left
+-        totalCdsDepositedAmount -= (deposit - leftLiquidation);
+-        require(asset.transfer(user, deposit - leftLiquidation), "pay");
++        // FIX: liquidationAmount is the remainder; the deposit left is deposit - (initial - remainder)
++        totalCdsDepositedAmount -= deposit - (initialLiquidationAmount[user] - leftLiquidation);
++        require(asset.transfer(user, deposit - (initialLiquidationAmount[user] - leftLiquidation)), "pay");
+         depositedAmount[user] = 0;
+     }
+ 

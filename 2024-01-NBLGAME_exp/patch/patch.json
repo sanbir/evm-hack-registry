@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Apply the inherited nonReentrant guard to the withdraw functions",
+  "summary": "`withdrawNft()` and `emergencyWithdraw()` now carry the `nonReentrant` modifier of the `ReentrancyGuard` that `NblNftStake` already inherits. Both hand control to the caller through `nft.safeTransferFrom` while the slot still records the NBL deposit; with the guard, a call back into either function from `onERC721Received` reverts, so a deposit can only be paid out once.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/SlowMist_Team/status/1750526097106915453",
+    "note": "SlowMist identified the incident as a reentrancy exploit of the NblNftStake staking contract; NBLGAME's response was a USDT compensation plan (SlowMist Hacked archive, https://hacked.slowmist.io/?c=Optimism). The protocol's X account is gone and none of the contracts its deployer (0xcea80f94…51c73) created after the hack is verified, so no shipped code fix could be found. The code fix is ours: it applies the ReentrancyGuard the contract already inherits (and never used) to the two functions that pay out a slot after an ERC-721 callback. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x5499178919c79086fd580d6c5f332a4253244d91",
+      "chainId": 10,
+      "contractName": "NblNftStake",
+      "files": ["NblNftStake.sol"]
+    }
+  ],
+  "test": "test/NBLGAME_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ReentrancyGuard: reentrant call",
+    "label": "Reverts with ReentrancyGuard: reentrant call: nothing withdrawn twice, NblNftStake keeps its 1,773,100,000 NBL"
+  },
+  "fix": {
+    "contract": "0x5499178919c79086fd580d6c5f332a4253244d91",
+    "file": "NblNftStake.sol",
+    "line": 60,
+    "occurrence": 2,
+    "title": "Fix: the re-entrant withdrawNft() hits the guard",
+    "text": "The outer `withdrawNft(0)` entered `nonReentrant` and set the lock before sending NFT 737. When `onERC721Received` calls `withdrawNft(0)` again, the guard finds the lock taken and reverts with `ReentrancyGuard: reentrant call`. The stale `nblStakeAmount` is never read a second time; the revert unwinds the callback, the outer withdrawal and the flash loan."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 86,
+      "title": "Same attack: pull NFT 737 and flash-borrow the treasury",
+      "text": "run() takes NFT 737 and flash-borrows NblNftStake's entire 1,773,100,000 NBL from the NBL/USDT V3 pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Stake the NFT and all borrowed NBL in slot 0",
+      "text": "unlockSlot(), depositNft(737, 0) and depositNbl(0, 1,773,100,000 NBL) work as before: the patch does not touch the deposit path."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Call withdrawNft(0)",
+      "text": "The outer withdrawal now enters the `nonReentrant` modifier first, which sets the guard's lock for the rest of the call."
+    },
+    {
+      "contract": "0x5499178919c79086fd580d6c5f332a4253244d91",
+      "file": "NblNftStake.sol",
+      "line": 1913,
+      "title": "The NFT still leaves first",
+      "text": "withdrawNft() sends NFT 737 with safeTransferFrom while the slot still records the full deposit, so onERC721Received runs as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The callback tries to re-enter withdrawNft(0)",
+      "text": "onERC721Received sends the NFT back and calls withdrawNft(0) again, the call that paid the deposit a second time on the vulnerable contract."
+    },
+    {
+      "contract": "0x5499178919c79086fd580d6c5f332a4253244d91",
+      "file": "NblNftStake.sol",
+      "line": 60,
+      "occurrence": 2,
+      "title": "Fix: the guard reverts the re-entry",
+      "text": "The lock is still held by the outer call, so the inner withdrawNft(0) reverts with `ReentrancyGuard: reentrant call`. The whole transaction unwinds: no NBL leaves NblNftStake and the flash loan is never left unpaid."
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+--- a/contracts/oracles/CurvePoolOracle.sol
++++ b/contracts/oracles/CurvePoolOracle.sol
+@@ -73,6 +73,16 @@
+       "No minimum underlying token price found."
+     );
+ 
+-    return (minPx * ICurvePool(pool).get_virtual_price()) / 1e18;
++    // get_virtual_price() is recomputed from the pool's D and the LP totalSupply, and is
++    // inflated when read from a callback in the middle of remove_liquidity (read-only
++    // reentrancy). Use the cached virtual_price, which the pool only writes once its state is
++    // consistent; pools without it (plain stable pools) keep the live read.
++    uint256 virtualPrice;
++    try ICurvePool(pool).virtual_price() returns (uint256 cached) {
++      virtualPrice = cached;
++    } catch {
++      virtualPrice = ICurvePool(pool).get_virtual_price();
++    }
++    return (minPx * virtualPrice) / 1e18;
+   }
+ }
+--- a/contracts/external/curve/ICurvePool.sol
++++ b/contracts/external/curve/ICurvePool.sol
+@@ -4,6 +4,8 @@
+ interface ICurvePool {
+   function get_virtual_price() external view returns (uint256);
+ 
++  function virtual_price() external view returns (uint256);
++
+   function coins(uint256 i) external view returns (address);
+ 
+   function remove_liquidity_one_coin(

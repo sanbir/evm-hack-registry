@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to call the LayerZero endpoint as the token from approveAndCall / paidCall",
+  "summary": "approveAndCall and paidCall now run a `_checkCallTarget(target)` hook before the low-level call; OFTSand overrides it to revert with `InvalidEndpointCall()` when `target` is its own LayerZero `endpoint`. The token can no longer be made to call the endpoint as the OApp, so `setDelegate(attacker)` never runs and the forged-packet mint has no delegate or DVN to build on.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/GoPlusSecurity/status/2091350029617500439",
+    "note": "The incident analyses (GoPlus; Blockaid, https://x.com/blockaid_/status/2091016046555582891) name the cause: OFTSand.approveAndCall is a generic CALL-as-the-token whose only guard is first-param == caller, and the token is the LayerZero OApp, so Endpoint.setDelegate(attacker) passes. The Sandbox's response was operational (bridging to/from Base and BSC disabled); no code fix or patched redeploy of OFTSand was found (the packages/oft-sand history on the master branch of thesandboxgame/sandbox-smart-contracts ends in July 2024; the web-search budget ran out before a wider search). The code fix is ours: it removes the named cause, a call into the endpoint as the OApp, for both approveAndCall and the identical paidCall, and leaves the ERC677 helpers working for every other target. Storage layout, interface and immutables are unchanged (the hook reads the existing `endpoint` immutable)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "chainId": 8453,
+      "contractName": "OFTSand",
+      "files": [
+        "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+        "@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol"
+      ]
+    }
+  ],
+  "test": "test/SandboxOFT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidEndpointCall()",
+    "label": "Reverts with InvalidEndpointCall(): the delegate stays the owner's, no packet can be forged, 0 SAND minted"
+  },
+  "fix": {
+    "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+    "file": "@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol",
+    "line": 123,
+    "title": "Fix: the token refuses to call its own LayerZero endpoint",
+    "text": "approveAndCall now asks _checkCallTarget(target) before the low-level call. OFTSand's override sees that target is its own endpoint and reverts with InvalidEndpointCall(). The call that would have run Endpoint.setDelegate(attacker) with msg.sender == OFTSand never happens, so the attacker never becomes the OApp's delegate."
+  },
+  "story": [
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+      "line": 16,
+      "title": "Same attack: approveAndCall(Endpoint, 0, setDelegate(attacker))",
+      "text": "The attack contract sends the same calldata as on-chain: target = EndpointV2, amount 0, data = setDelegate(0xd7Cb71…), the attack contract's own address."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+      "line": 21,
+      "title": "The first-param guard still passes",
+      "text": "The first ABI word of setDelegate's calldata is the attacker's address, which is also the caller, so doFirstParamEqualsAddress returns true, exactly as before. This guard only protects allowances; it was never the problem."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol",
+      "line": 24,
+      "title": "New: check where the token is about to call",
+      "text": "Before approving and calling, approveAndCall runs _checkCallTarget(target). OFTSand overrides this hook because it is also the LayerZero OApp."
+    },
+    {
+      "contract": "0xac531eb26ca1d21b85126de8fb87e80e09002dcf",
+      "file": "@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol",
+      "line": 123,
+      "title": "Fix: target is the endpoint, so revert",
+      "text": "target == address(endpoint), so the call reverts with InvalidEndpointCall(). Endpoint.delegates(OFTSand) keeps its old value; without the delegate role the attacker cannot install itself as DVN, cannot commit a forged packet, and no SAND is minted."
+    }
+  ]
+}

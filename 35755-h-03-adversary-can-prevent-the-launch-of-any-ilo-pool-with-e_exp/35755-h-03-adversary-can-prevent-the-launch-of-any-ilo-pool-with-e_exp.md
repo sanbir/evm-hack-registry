@@ -186,6 +186,79 @@ dependency entirely with a wrapper token:
     }
 ```
 
+## Fix
+
+**Create the launch pool inside launch() at the cached price.** `launch()` no longer reads
+`slot0()` of a pool that existed before launch and compares it with the cached price. It creates
+the launch pool itself, initialized at the cached price, in the launch transaction. This is the
+approach Krystal, which built the Vultisig ILO contracts, shipped after the audit
+([KrystalDeFi/ilo-contracts PR #35](https://github.com/KrystalDeFi/ilo-contracts/pull/35)). In the
+PoC's reduced manager the change is one appended `launchedPool` mapping and a new `launch()` body.
+The other state variables, `initProject()` and the `launch(address)` signature are unchanged.
+
+```diff
+ contract ILOManager {
+     mapping(address => uint160) public cachedInitialPoolPriceX96;
+     mapping(address => uint256) public launchTime;
++    mapping(address => address) public launchedPool; // FIX: the pool launch() creates (appended state)
+ ...
+     function launch(address uniV3PoolAddress) external {
+         require(block.timestamp > launchTime[uniV3PoolAddress], "LT");
+-        (uint160 sqrtPriceX96,,,,,,) = MockUniV3Pool(uniV3PoolAddress).slot0();
+-        // @> VULN: requires the pool's CURRENT price to exactly equal the price
+-        // cached at project-init time. Anyone can move the current price for
+-        // free (empty pool) and permanently block it from being moved back
+-        // (single-sided liquidity) -- launch can never succeed again.
+-        require(cachedInitialPoolPriceX96[uniV3PoolAddress] == sqrtPriceX96, "UV3P");
++        // FIX: create the launch pool here, initialized at the cached price, in the
++        // launch transaction itself (the real fix: createPool + initialize, for a
++        // sale token that is only named at launch). No outside swap or
++        // single-sided mint can have moved its price before this line.
++        launchedPool[uniV3PoolAddress] = address(new MockUniV3Pool(cachedInitialPoolPriceX96[uniV3PoolAddress]));
+     }
+```
+
+**Why it stops the exploit.** The attack works by moving the price of the empty pre-launch pool
+and locking it there with single-sided liquidity, so the equality check in `launch()` can never
+pass. In the patched run the attacker still does both, and the swap back still reverts with `IIA`.
+But `launch()` no longer looks at that pool: it opens the launch pool at the cached price
+(2^96, price 1), so nothing outside the launch transaction could have traded in it. The launch
+succeeds, the PoC's own `require(launchPermanentlyBlocked, ...)` reverts with
+`harm not demonstrated: launch unexpectedly succeeded`, and the ILO is not blocked.
+
+**Provenance.** The finding recommended reserving sale tokens in the ILO pool to swap the price
+back before adding liquidity, or a wrapper around the sale token. Krystal instead redesigned the
+launch in PR #35 (commit `c52c7d2`, merged 2024-07-29, after the sponsor confirmed this finding;
+the commit message does not cite H-03). Projects are keyed by an id, the sale token is passed in
+only at launch, and `launch()` creates and initializes the Uniswap V3 pool at the cached price
+(`_initUniV3PoolIfNecessary`) before the ILO pools add their liquidity. The patch models this in
+the PoC's reduced manager: the address passed to `initProject()`/`launch()` is now only the
+project's key, and the mock pool `launch()` deploys stands in for `createPool` + `initialize`.
+Two parts of the real change are not modelled. First, `launch()` becomes `onlyProjectAdmin`: the
+`Exploit` deploys the manager itself, so it would be the admin. Second, the real code still
+reverts with `UV3P` if a pool for that token pair already exists at another price: the mock has
+no pool factory, and the protection relies on that pool not existing before launch. The
+Remediation section above lists the finding's two options; neither is what the protocol shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol](patch/src/test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e.sol);
+[test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e_patch.sol](test/35755-h-03-adversary-can-prevent-the-launch-of-any-ilo-pool-with-e_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_launch_permanently_blocked_by_single_sided_liquidity` (control, original code) | PASS: swap-back reverts after the single-sided mint, `launch()` reverts with `UV3P` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: launch unexpectedly succeeded`; with the pre-launch pool still at `MIN_SQRT_RATIO + 1` and locked, `launch()` succeeds and its pool opens at 2^96 with no attacker liquidity |
+| `test_patched_launchCreatesPoolAtCachedPrice` (functionality) | PASS: launching before `launchTime` reverts with `LT`; after it, the launch pool opens at the cached price (2 * 2^96) and can be traded |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed manager. "Go to the fix" stops on the line in `launch()` that
+creates the launch pool at the cached price, where the vulnerable run reverted with `UV3P`.
+
 ## How to reproduce
 
 ```bash

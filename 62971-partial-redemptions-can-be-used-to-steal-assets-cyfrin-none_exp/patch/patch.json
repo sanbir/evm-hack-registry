@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the filled value from request.totalValue on a partial fill",
+  "summary": "`_reduce()` now lowers `request.totalValue` by the assets just credited (`shares * request.sharePrice / precision`) before it writes the remaining shares. A re-request then averages against the value that is really still queued, so the averaged `sharePrice` stays 2 and the controller is credited the fair 400, not ~500.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none.md",
+    "note": "Cyfrin (Accountable v2.0 review, 2025-10-16) recommended either removing the processingMode logic or decreasing the redeemed assets from request.totalValue in _reduce(). Accountable fixed it in commit 4e5eef5 of its private credit-vaults-internal repo (404 publicly); Cyfrin's verification says processingMode and totalValue were removed altogether. That redesign prices requests at the vault price, which this synthetic does not model, and its code is unpublished, so the patch applies the recommendation's second option: one added line in _reduce(). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none.sol",
+      "patched": "patch/src/test/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none.sol"
+    }
+  ],
+  "test": "test/62971-partial-redemptions-can-be-used-to-steal-assets-cyfrin-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no over-credit",
+    "label": "Reverts with no over-credit: the controller is credited exactly the fair 400, the pool keeps all 1,000,000 STOLEN-ASSET"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 184,
+    "title": "Fix: the partial fill also reduces totalValue",
+    "text": "After the 50-share partial fill credits 100 assets, _reduce() subtracts those 100 from request.totalValue: the request becomes {shares: 50, totalValue: 100, sharePrice: 2} instead of keeping the stale totalValue of 200.",
+    "occurrence": 1
+  },
+  "story": [
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 145,
+      "title": "Same attack: request 100 shares at price 2",
+      "text": "run() starts as before. requestRedeem takes the RequestPrice path and stores the controller's request as {shares: 100, totalValue: 200, sharePrice: 2}."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 171,
+      "title": "Partial fill of 50 shares",
+      "text": "fulfillRedeemRequest fills 50 of the 100 shares at the request price, credits 100 assets to the controller's maxWithdraw and calls _reduce() for the 50 shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 184,
+      "occurrence": 1,
+      "title": "Fix: totalValue drops by the 100 credited",
+      "text": "50 shares remain, so _reduce() takes the partial-fill branch and now subtracts shares * sharePrice / precision = 100 from totalValue. The original code left totalValue at 200 here."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 185,
+      "title": "The request now holds its real value",
+      "text": "The 50 remaining shares are written back. The request is {shares: 50, totalValue: 100, sharePrice: 2}: the queued value matches the queued shares."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 178,
+      "occurrence": 4,
+      "title": "Re-request and full fill at the fair price",
+      "text": "The re-request of 100 shares at price 2 averages 300 / 150 = 2 (the original code averaged a stale 400 / 150 = 2.666...). The remaining 150 shares are filled for 300, so the controller is credited 400 for 200 shares, the fair amount. With no surplus, the run's require(buggyCredited > fairCredited) reverts with no over-credit and the attacker gets nothing."
+    }
+  ]
+}

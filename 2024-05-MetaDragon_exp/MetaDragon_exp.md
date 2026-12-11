@@ -354,6 +354,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Require the caller to own the NFT before redeeming it for MetaToken.** `_erc721ToErc20()` now
+reads the NFT's current owner and requires it to be the caller, or the token contract itself
+(which holds the NFT only for the moment between an authorized `transferFrom`/`safeTransferFrom`
+moving it in and `transform()` burning it). Nothing else changes: no storage, no interface, and
+`P404NFT` is untouched.
+
+```diff
+     function _erc721ToErc20(uint256 _tokenId) internal {
+-        // require(ownerOf(_tokenId) == msg.sender, "P404: not owner");
++        // FIX: only the owner may redeem (address(this) after an authorized safeTransferFrom)
++        address nftOwner = ownerOf(_tokenId);
++        require(nftOwner == msg.sender || nftOwner == address(this), "P404: not owner");
+         IERC721Burnable(erc721).burn(_tokenId);
+         _mint(
+             msg.sender,
+```
+
+**Why it stops the exploit.** The attack calls `transfer(metaToken, id)` for ids 0..39 from an
+address that owns none of them. On the patched code each of the 37 live ids reverts with
+`P404: not owner` before `burn()` runs (ids 0, 1 and 21 no longer exist and revert in `ownerOf`,
+as they did before), so no NFT is burned and no MetaToken is minted. The exploit ignores those
+reverts and tries to sell its 0 MetaToken; `transferFrom(exploit, pair, 0)` is read by the token as
+moving NFT #0 and refused (`P404: not authorized`), and the router reverts with
+`TransferHelper: TRANSFER_FROM_FAILED`. The pair keeps its 411.762 WBNB, against a 7.4727 WBNB
+loss on the original code.
+
+**Provenance.** No project post-mortem, fix commit or patched redeploy was found; the incident is
+documented by [Phalcon's alert](https://x.com/Phalcon_xyz/status/1795746828064854497), which
+DeFiHackLabs files as missing access control. The patch restores the ownership check that the
+deployed source has commented out at `token.sol:267` (Remediation item 1), with one deviation: the
+verbatim `ownerOf(_tokenId) == msg.sender` would revert every honest redemption through the
+token's own `transferFrom`/`safeTransferFrom` path, because that path moves the NFT into the token
+contract (after its `isAuthorized` check) before calling `transform()`. Accepting
+`address(this)` as the owner keeps that path working and opens no new route: an NFT sent to the
+token contract by anyone else is redeemed on the spot by `P404NFT._update()`, so it never rests
+there. Restoring the check in `P404NFT.burn()` (Remediation item 2) is not needed to stop the
+attack, since `burn()` is callable only by the token contract.
+
+**Verified with Foundry.** The patched source ([patch/src/token.sol](patch/src/token.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live
+`P404Token` at the fork block
+([patch/runtime/](patch/runtime/0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f.hex)).
+[test/MetaDragon_patch.sol](test/MetaDragon_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-05-MetaDragon_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_freeMintDrainsPool` (control, original code) | PASS: 37 holders' NFTs burned, attacker gets 7.472668510259903860 WBNB, the pair loses the same |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `TransferHelper: TRANSFER_FROM_FAILED`; all 37 NFTs keep their owners, MetaToken supply unchanged, pair keeps 411.762034852775771486 WBNB |
+| `test_patched_nonOwnerRedeemReverts` (the fix's own check) | PASS: a stranger's `transfer(metaToken, id)` on a holder's NFT reverts with `P404: not owner` |
+| `test_patched_ownerRedeemsViaTransfer` (functionality) | PASS: the NFT's owner redeems it through `transfer(metaToken, id)` and receives 9,800 MetaToken; the NFT is burned |
+| `test_patched_ownerRedeemsViaSafeTransferFrom` (functionality) | PASS: the owner redeems through `safeTransferFrom(owner, metaToken, id)` (owner is the token contract when the check runs) and receives 9,800 MetaToken |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `_erc721ToErc20()`. "Go to the fix" jumps to the ownership check
+reverting on the first live NFT (id 2).
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

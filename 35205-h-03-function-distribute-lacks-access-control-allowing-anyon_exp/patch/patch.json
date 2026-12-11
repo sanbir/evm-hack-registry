@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Only let the owner-set liquidator call distribute()",
+  "summary": "`distribute()` now reverts with `InvalidCallerError` unless `msg.sender` is `getLiquidator`, an address only the owner can set (`setLiquidator`), as Gondi shipped for H-03. An outside caller can no longer push a fake loan with a junk `principalAddress` into `Pool.loanLiquidation`, so the Pool's `totalAssets` cannot be inflated.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/43",
+    "note": "The C4 recommendation was to only allow Loan contracts to call distribute(). Gondi's fix (florida-contracts PR #364, private; code quoted in the mitigation reviews by oakcobalt #43, minhquanym #52 and bin2chen #4, all MitigationConfirmed) restricts distribute() to `getLiquidator`, set by the owner through `setLiquidator`, which rejects address(0). The patch adds exactly that: an `owner` (the deployer, standing in for Gondi's solmate `Owned`, same `UNAUTHORIZED` reason), `getLiquidator`, `setLiquidator`, the two custom errors, the `LiquidatorSet` event and the caller check. In this all-in-one model the Exploit's constructor plays the deployer (it also registers the Pool through the open `LoanManagerRegistry.set`); it never registers a liquidator, and the attack in run() calls distribute() directly, so the check rejects it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35205-h-03-function-distribute-lacks-access-control-allowing-anyon.sol",
+      "patched": "patch/src/test/35205-h-03-function-distribute-lacks-access-control-allowing-anyon.sol"
+    }
+  ],
+  "test": "test/35205-h-03-function-distribute-lacks-access-control-allowing-anyon_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidCallerError()",
+    "label": "Reverts with InvalidCallerError(): no junk reaches the Pool, totalAssets stays 1001 USDC and the attacker withdraws nothing"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 172,
+    "title": "Fix: distribute() rejects a caller that is not the liquidator",
+    "text": "The first thing distribute() now does is compare `msg.sender` with `getLiquidator`. The caller is the attacker's contract and no liquidator was ever set for it, so it reverts with `InvalidCallerError` before any token is pulled. The junk transfer to the Pool and `loanLiquidation` never run, and the revert unwinds the whole `run()`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Same attack: run() starts",
+      "text": "The Pool holds 1001 USDC (1000 from the victim, 1 from the attacker) and `totalAssets` is 1001. The attacker holds 1 share."
+    },
+    {
+      "contract": "exploit",
+      "line": 270,
+      "title": "The attacker approves 1000 Junk",
+      "text": "As before, the fake loan names Junk as `principalAddress` and the Pool as its only lender, and the distributor is approved to pull 1000 Junk."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "The attacker calls distribute() directly",
+      "text": "Same call, same arguments as in the vulnerable run: `distribute(attacker, fakeLoan, 1000e18)`."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 171,
+      "title": "New check: is the caller the liquidator?",
+      "text": "`getLiquidator` is the only address allowed to settle a liquidation. Only the owner can set it, and it was never set to the attacker."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 172,
+      "title": "Fix: the call reverts",
+      "text": "distribute() reverts with `InvalidCallerError`. No Junk reaches the Pool, `totalAssets` stays 1001 USDC, and the attacker's share still redeems for 1 USDC: the victim's 1000 USDC are safe."
+    }
+  ]
+}

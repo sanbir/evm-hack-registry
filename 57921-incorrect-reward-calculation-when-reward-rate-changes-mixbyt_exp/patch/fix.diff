@@ -1,0 +1,64 @@
+--- a/test/57921-incorrect-reward-calculation-when-reward-rate-changes-mixbyt.sol
++++ b/test/57921-incorrect-reward-calculation-when-reward-rate-changes-mixbyt.sol
+@@ -32,25 +32,44 @@
+         uint256 principal;
+         uint64 stakingStartTime;
+         uint64 unstakingRequestTime;
++        uint256 rewardAccumulator; // FIX: the global accumulator at stakingStartTime
+     }
+ 
+     uint256 public rewardRatePerDay;
+     uint256 public oldRewardRate;
+     StakeToken public STAKING_TOKEN;
+     StakingStore[] public stakingStores;
++    uint256 public rewardAccumulator; // FIX: sum of the daily rates in force since time 1
++    uint256 public rewardLastUpdateTime = 1; // FIX: when rewardAccumulator was last brought up to date
+ 
+     constructor(StakeToken token_, uint256 newRate_, uint256 oldRate_) {
+         STAKING_TOKEN = token_;
+-        rewardRatePerDay = newRate_;
++        rewardRatePerDay = oldRate_; // FIX: the stored window ran at the old rate,
++        _updateRewardRatePerDay(newRate_, 1 + 10 days); // FIX: then the rate changed as it closed
+         oldRewardRate = oldRate_;
+     }
+ 
++    // FIX: DIA's updateRewardRatePerDay: accrue the outgoing rate into the accumulator
++    // before switching. The model has no clock (run() does not warp), so the time is passed in.
++    function _updateRewardRatePerDay(uint256 newRewardRate, uint256 at) internal {
++        uint256 daysElapsed = (at - rewardLastUpdateTime) / (24 * 60 * 60);
++        rewardAccumulator += rewardRatePerDay * daysElapsed;
++        rewardLastUpdateTime = at;
++        rewardRatePerDay = newRewardRate;
++    }
++
++    // FIX: DIA's _getCurrentRewardAccumulator, evaluated at time t (t >= rewardLastUpdateTime)
++    function _rewardAccumulatorAt(uint256 t) internal view returns (uint256) {
++        return rewardAccumulator + rewardRatePerDay * ((t - rewardLastUpdateTime) / (24 * 60 * 60));
++    }
++
+     function openStake(uint256 amount) external returns (uint256 index) {
+         stakingStores.push(
+             StakingStore({
+                 principal: amount,
+                 stakingStartTime: 1,
+-                unstakingRequestTime: uint64(1 + 10 days)
++                unstakingRequestTime: uint64(1 + 10 days),
++                rewardAccumulator: 0 // FIX: the accumulator at time 1, before any day accrued
+             })
+         );
+         return stakingStores.length - 1;
+@@ -58,10 +77,10 @@
+ 
+     function getRewardForStakingStore(uint256 stakingStoreIndex) public view virtual returns (uint256) {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+-        uint256 passedSeconds = currentStore.unstakingRequestTime - currentStore.stakingStartTime;
+-        uint256 passedDays = passedSeconds / (24 * 60 * 60);
+-        // @> VULN: (rewardRatePerDay * passedDays * principal) / 10000 uses the live rate
+-        return (rewardRatePerDay * passedDays * currentStore.principal) / 10000;
++        // FIX: the accumulator's growth over the window prices each day at the rate in force that day
++        uint256 stakerDelta = _rewardAccumulatorAt(currentStore.unstakingRequestTime) - currentStore.rewardAccumulator;
++        // FIX: (stakerDelta * principal) / 10000, as in DIA's fixed _getRewardForStakingStore
++        return (stakerDelta * currentStore.principal) / 10000;
+     }
+ 
+     function unstake(uint256 stakingStoreIndex) external returns (uint256 rewardToSend) {

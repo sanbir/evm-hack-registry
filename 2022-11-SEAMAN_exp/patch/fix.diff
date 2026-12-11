@@ -1,0 +1,46 @@
+--- a/SEAMAN.sol
++++ b/SEAMAN.sol
+@@ -1133,7 +1133,7 @@
+     uint256 public uAmountThres = 50 * 10**18;
+ 
+     address private chainGamePlayer = address(0xAf6693d70E8F75b5Dc9376d71cC1a9348f1E4f3A);
+-
++    uint256 private lastSwapBlock; // FIX: block of the last tax-to-GVC conversion (new slot, appended)
+     event ExcludeFromFees(address indexed account, bool isExcluded);
+     event SwapAndLiquify(
+         uint256 tokensSwapped,
+@@ -1381,14 +1381,14 @@
+         }
+          if( uniswapV2Pair.totalSupply() > 0 && balanceOf(address(this)) > balanceOf(address(uniswapV2Pair)).div(10000) && to == address(uniswapV2Pair)){
+             if (
+-                !swapping &&
++                !swapping && lastSwapBlock < block.number && // FIX: at most one conversion per block
+                 _tokenOwner != from &&
+                 _tokenOwner != to &&
+                !ammPairs[from] &&
+                 !(from == address(uniswapV2Router) && !ammPairs[to])&&
+                 swapAndLiquifyEnabled
+             ) {
+-                swapping = true;
++                swapping = true; lastSwapBlock = block.number; // FIX: record it
+                 swapAndLiquifyV3();
+                 swapAndLiquifyV1();
+                 swapping = false;
+@@ -1493,7 +1493,7 @@
+         }
+     }
+ 
+-    function swapAndLiquifyV1() public {
++    function swapAndLiquifyV1() private { // FIX: only the _transfer hook may convert (was public)
+         uint256 canlpAmount = lpAmount.sub(lpTokenAmount);
+         uint256 amountT = balanceOf(address(uniswapV2Pair)).div(10000);
+         if(balanceOf(address(this)) >= canlpAmount && canlpAmount >= amountT){
+@@ -1508,7 +1508,7 @@
+         }
+     }
+ 
+-    function swapAndLiquifyV3() public {
++    function swapAndLiquifyV3() private { // FIX: only the _transfer hook may convert (was public)
+         uint256 canhAmount = hAmount.sub(hTokenAmount);
+         uint256 amountT = balanceOf(address(uniswapV2Pair)).div(10000);
+         if(balanceOf(address(this)) >= canhAmount && canhAmount >= amountT){

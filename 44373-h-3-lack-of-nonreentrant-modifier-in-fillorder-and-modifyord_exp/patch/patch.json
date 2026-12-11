@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add a nonReentrant guard to fill() and modify()",
+  "summary": "`fill()` and `modify()` now share a reentrancy lock, as Oku added `nonReentrant` to `OracleLess.fillOrder()` and `modifyOrder()`. The fill target's callback can no longer call `modify()` while `fill()` is running, so the call reverts, `fill()` fails and nothing is credited.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/commit/e713905",
+    "note": "Sherlock issue #421 (Oku, 2024-11) recommends nonReentrant on OracleLess.fillOrder() and modifyOrder(); Oku fixed it in PR #1 (Audit fixes), commit e713905, which adds OpenZeppelin's nonReentrant to createOrder(), modifyOrder() and fillOrder() (OracleLess already inherited ReentrancyGuard). The synthetic OrderBook has no guard to inherit, so the patch adds a minimal lock (a bool appended after the existing state) with the same ReentrancyGuardReentrantCall() error, and applies it to the two functions the model has. The model has no createOrder()."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord.sol",
+      "patched": "patch/src/test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord.sol"
+    }
+  ],
+  "test": "test/44373-h-3-lack-of-nonreentrant-modifier-in-fillorder-and-modifyord_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "target",
+    "label": "Reverts with target: the re-entrant modify() is rejected, fill() fails, nothing is stolen and the order keeps its 100"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 9,
+    "title": "Fix: fill() reverts because the re-entry is rejected",
+    "text": "book.fill(target) runs under the new lock. The target's attack() calls book.modify(), which hits the same nonReentrant guard and reverts with ReentrancyGuardReentrantCall(). fill() sees the failed call and reverts with target, so modify() never credits the 100 and the run is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Same setup: an order of 100 and a callback target",
+      "text": "run() deploys the patched OrderBook (orderAmount = 100) and the attacker's ReenterTarget, exactly as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 9,
+      "title": "Fix: the re-entrant modify() is rejected",
+      "text": "fill() takes the lock and calls target.attack(). attack() calls modify() while fill() is still running; the guard reverts it with ReentrancyGuardReentrantCall(), so attack() fails and fill() reverts with target. stolen stays 0 and the order keeps its 100."
+    }
+  ]
+}

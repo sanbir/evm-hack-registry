@@ -1,0 +1,11 @@
+--- a/test/44337-eywa-poke-dos.sol
++++ b/test/44337-eywa-poke-dos.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 44337: EYWA EscrowVoteManager poke DoS. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    mapping(uint256 => address) public owner; bool public blocked; constructor() { owner[1] = address(1); } function poke(uint256 id) external { if (owner[id] != msg.sender) blocked = true; }
++    mapping(uint256 => address) public owner; bool public blocked; constructor() { owner[1] = address(1); } function poke(uint256 id) external { require(owner[id] == msg.sender, "poke: caller is not the token owner"); if (owner[id] != msg.sender) blocked = true; }
+ }
+ 
+ contract Exploit {

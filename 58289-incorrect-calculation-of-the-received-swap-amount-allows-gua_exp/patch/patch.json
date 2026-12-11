@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Book each swap's loss before it runs, from amountIn and amountOutMinimum",
+  "summary": "The slippage hook no longer measures the received amount as a tokenOut balance delta. Its before-hook books `value(amountIn) - amountOutMinimum` against the daily limit and the DEX enforces that minimum on the swap's own output, so a nested swap has no shared balance to inflate and the bad swap (no minimum) is booked as a 20000 DAI loss and reverts.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/aera-finance/aera-contracts-public/blob/main/v3/audits/spearbit/2025-06-05.pdf",
+    "note": "Spearbit recommended valuing the loss from the swap's input parameters (amountIn and amountOutMinimum) and making the slippage hooks before-only; Aera fixed it in PR 319 (report 5.1.1: 'Fixed in PR 319', 'Verified'). The PR itself is not public; the shipped design is visible in the later Cantina review of Aera v3 (v3/audits/spearbit/2025-06-25.pdf in the same repo), where UniswapV3DexHooks.exactInputSingle only calls _handleBeforeExactInputSingle(tokenIn, tokenOut, recipient, amountIn, amountOutMinimum) to 'perform slippage and daily loss checks' and TradeSlippageChecked reports the loss from amountOutMinimum. The PoC's model has no minimum-output parameter, so the patch adds one: Vault.submit gains a 3-argument overload, the 2-argument call (used unchanged by the Exploit) means amountOutMinimum = 0 as in Spearbit's own PoC, and MockRouter enforces the minimum on its own output the way Uniswap's router does ('Too little received')."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol",
+      "patched": "patch/src/test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua.sol"
+    }
+  ],
+  "test": "test/58289-incorrect-calculation-of-the-received-swap-amount-allows-gua_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ExceedsDailyLoss",
+    "label": "Reverts with ExceedsDailyLoss: the bad swap is booked as a 20000 DAI loss before it runs; the vault keeps its 20 WETH"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 121,
+    "title": "Fix: the loss is booked from the swap's parameters and the limit trips",
+    "text": "The before-hook values the bad swap from its own parameters: 10 WETH in is worth 20000 DAI and the guaranteed output (amountOutMinimum) is 0, so the booked loss is 20000 DAI. That exceeds the 1000 DAI daily limit and the hook reverts with ExceedsDailyLoss before the router is called, so no WETH moves and the nested swap never runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "Same attack: the router callback is armed",
+      "text": "run() arms the router to call back into the guardian during the bad swap, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 271,
+      "title": "The guardian submits the bad swap",
+      "text": "It calls vault.submit(true, 10 WETH) as before. The call declares no minimum output, so in the patched vault amountOutMinimum is 0."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 117,
+      "title": "The hook values the guaranteed output, not a balance",
+      "text": "valueIn = 10 WETH x 2000 = 20000 DAI and valueOut = amountOutMinimum = 0. Nothing is read from the vault's DAI balance, so there is nothing a nested swap could inflate."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 121,
+      "title": "Fix: 20000 DAI of loss exceeds the 1000 DAI limit",
+      "text": "cumulativeDailyLoss would become 20000 DAI, above the 1000 DAI daily limit, so the before-hook reverts with ExceedsDailyLoss. The swap, the callback and the nested fair swap never happen: the attacker sink holds 0 WETH and the vault keeps all 20 WETH."
+    }
+  ]
+}

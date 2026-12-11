@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only call routers on an admin-managed allowlist",
+  "summary": "`fill()` now requires every route's `router` to be on an `approvedRouters` allowlist that only the admin multisig can change. A route that points `router` at a token such as TRU reverts before Dexible makes the call, so Dexible can no longer be made to spend its users' allowances via `transferFrom`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://rekt.news/dexible-rekt/",
+    "note": "Dexible's post-mortem (quoted by rekt.news) names the cause: the router address \"was not verified on-chain in any way\". The response was operational (contracts paused); no fixed implementation was deployed (Etherscan still reports 0x33e690… as the proxy's implementation) and the public contract repos have no post-incident commit. The code fix is ours: enforce the allowlist that the `RouterRequest` NatSpec already promised (\"Only approved router addresses will execute successfully\"). The new mapping is appended at the end of the DexibleData storage struct; `addRouters`/`removeRouter` are `onlyAdmin`, following the existing `addRelays`/`removeRelay` pattern."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x33e690aea97e4ef25f0d140f1bf044d663091daf",
+      "chainId": 1,
+      "contractName": "Dexible",
+      "files": [
+        "contracts/dexible/baseContracts/SwapHandler.sol",
+        "contracts/dexible/baseContracts/ConfigBase.sol",
+        "contracts/dexible/DexibleStorage.sol"
+      ]
+    }
+  ],
+  "test": "test/Dexible_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Router not approved",
+    "label": "Reverts with \"Router not approved\": nothing moves, the victim keeps its TRU and its 17,960,937.5 TRU allowance to Dexible"
+  },
+  "fix": {
+    "contract": "0x33e690aea97e4ef25f0d140f1bf044d663091daf",
+    "file": "contracts/dexible/baseContracts/SwapHandler.sol",
+    "line": 45,
+    "title": "Fix: the router must be on the allowlist",
+    "text": "Before Dexible approves or calls anything for a route, `fill()` checks `approvedRouters[rr.router]`. The attacker's route names the TRU token as its router; TRU is not an approved router, so the check reverts with \"Router not approved\" and `TRU.transferFrom(victim, attacker, …)` is never sent. The revert unwinds the whole `selfSwap`, including the USDC input pull."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: size the drain",
+      "text": "run() reads the victim's TRU balance and its allowance to Dexible, exactly as in the vulnerable run. The drain amount is clamped to the 17,960,937.5 TRU allowance."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Encode transferFrom as the routerData",
+      "text": "The routerData is still TRU.transferFrom(victim, exploit, amount): the call the attacker wants Dexible to make as itself."
+    },
+    {
+      "contract": "exploit",
+      "line": 106,
+      "title": "Call selfSwap() with router = TRU",
+      "text": "The single route names the TRU token as its router. selfSwap() is still open to any caller; the fix does not depend on who calls it."
+    },
+    {
+      "contract": "0x33e690aea97e4ef25f0d140f1bf044d663091daf",
+      "file": "contracts/dexible/Dexible.sol",
+      "line": 92,
+      "title": "selfSwap() forwards the routes to fill()",
+      "text": "Unchanged: selfSwap() wraps the caller's routes into a SwapRequest and calls this.fill(swapReq, details)."
+    },
+    {
+      "contract": "0x33e690aea97e4ef25f0d140f1bf044d663091daf",
+      "file": "contracts/dexible/baseContracts/SwapHandler.sol",
+      "line": 45,
+      "title": "Fix: TRU is not an approved router",
+      "text": "approvedRouters[TRU] is false, so fill() reverts with \"Router not approved\" before the low-level call. Nothing is transferred: the victim keeps its TRU and its allowance to Dexible."
+    }
+  ]
+}

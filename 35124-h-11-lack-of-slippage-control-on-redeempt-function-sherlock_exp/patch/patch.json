@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the caller's minimum against the redeemed amount",
+  "summary": "When `TOKEN_OUT_SY == BORROW_TOKEN`, `executeInstantRedemption` now requires `minPurchaseAmount <= netTokenOut` before paying out, as Notional shipped in PR #99. A short `SY.redeem` fill below the user's minimum reverts with `Slippage` instead of being paid out.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/notional-finance/leveraged-vaults/pull/99",
+    "note": "Sherlock's recommendation was only 'implement the required slippage control'. Notional kept `minTokenOut = 0` in `_redeemPT` and added `require(params.minPurchaseAmount <= netTokenOut, \"Slippage\")` in the `TOKEN_OUT_SY == BORROW_TOKEN` branch of `_executeInstantRedemption` (merged as a3026884); the Lead Senior Watson signed off on it in issue #70. The same PR also adds a caller-supplied minimum to `_initiateWithdrawImpl`; that path is not in this reduction, so the patch adopts only the instant-redemption check."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol",
+      "patched": "patch/src/test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock.sol"
+    }
+  ],
+  "test": "test/35124-h-11-lack-of-slippage-control-on-redeempt-function-sherlock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Slippage",
+    "label": "Reverts with Slippage: the user is not paid a 700 TOKEN fill, the searcher keeps 0 TOKEN and the vault keeps its 1,000 PT"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 174,
+    "title": "Fix: the 700 TOKEN fill is checked against the 1,000 minimum",
+    "text": "executeInstantRedemption now compares netTokenOut (700 TOKEN from the worsened SY pool) with the caller's minPurchaseAmount (1,000 TOKEN) before paying out. 1,000 <= 700 is false, so the call reverts with Slippage. The revert unwinds the SY redemption, the 300 TOKEN minted to the searcher and the searcher's price change."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 201,
+      "title": "Same attack: the fair quote is 1,000 TOKEN",
+      "text": "run() starts exactly as before. At tokenPerSy = 1e18, 1,000 vault shares quote at 1,000 TOKEN, which becomes the user's stated minimum."
+    },
+    {
+      "contract": "exploit",
+      "line": 205,
+      "title": "The searcher cuts the pool to 0.7",
+      "text": "In the same call, before the redemption, setTokenPerSy(0.7e18) worsens the SY pool. The fix does not stop this: the price can still move."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "The user redeems with a 1,000 minimum",
+      "text": "executeInstantRedemption is called with minPurchaseAmount 1,000 TOKEN. On the patched vault that argument is now checked."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 161,
+      "title": "SY.redeem still passes 0 (unchanged)",
+      "text": "Notional's fix leaves _redeemPT as it was. The pool redeems 1,000 SY at 0.7 and returns 700 TOKEN to the vault."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "The pool mints the 300 gap to the searcher, for now",
+      "text": "As in the vulnerable run, the 300 TOKEN gap versus a 1:1 redemption is minted to the searcher. The revert two steps later undoes it."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 174,
+      "title": "Fix: the short fill reverts",
+      "text": "require(minPurchaseAmount <= netTokenOut) compares 1,000 with 700 and fails with Slippage. The whole run() reverts: the user is not paid a short fill, the searcher ends with 0 TOKEN and the vault still holds 1,000 PT."
+    }
+  ]
+}

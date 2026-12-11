@@ -67,6 +67,81 @@ flowchart TD
 
 The owner cannot withdraw 1000 NRWD. Those tokens remain in the distributor. On the fee path the owner cannot withdraw the 900 FRWD that actually arrived, because the only exit tries to send the credited 1000 and reverts. The same code pays the owner 1000 when the reward token is a standard ERC20.
 
+## Fix
+
+**Pay the reward out with SafeERC20.safeTransfer.** `withdrawReward` sends the reward with
+`SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount)` instead of `IERC20.transfer` plus
+`require(success)`. The self-contained synthetic file has no imports, so a minimal `SafeERC20`
+with OpenZeppelin v5 semantics is appended at the end of the file. Storage layout, the external
+interface and `deposit` are unchanged.
+
+```diff
+     function withdrawReward(uint256 amount) external {
+-        // @> VULN: high-level transfer requires a bool. Empty returndata reverts this call. A false return fails the require below. Either way the reward balance stays here.
+-        bool success = IERC20(rewardToken).transfer(owner(), amount);
+-        require(success, "Token transfer failed");
++        // FIX: low-level call through SafeERC20. Empty returndata counts as success; a false return still reverts.
++        SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount);
++        // FIX: the require(success) check now happens inside safeTransfer.
+         // FIX: SafeERC20.safeTransfer(IERC20(rewardToken), owner(), amount);
+     }
++
++library SafeERC20 {
++    error SafeERC20FailedOperation(address token);
++
++    function safeTransfer(IERC20 token, address to, uint256 value) internal {
++        (bool success, bytes memory returndata) = address(token).call(abi.encodeCall(token.transfer, (to, value)));
++        if (!success) {
++            assembly {
++                revert(add(returndata, 0x20), mload(returndata))
++            }
++        }
++        // An empty return is accepted (USDT-style); a returned value must decode to true.
++        if (returndata.length == 0 ? address(token).code.length == 0 : !abi.decode(returndata, (bool))) {
++            revert SafeERC20FailedOperation(address(token));
++        }
++    }
++}
+```
+
+**Why it stops the exploit.** The lock comes from the high-level `IERC20.transfer` binding, which
+reverts when the token returns no data. `safeTransfer` makes a low-level call and decodes a bool
+only when the token returns one, so `withdrawReward(1000)` on the no-return distributor now pays
+the owner 1000 NRWD and leaves the distributor at 0. The PoC's `run()` expects that claim to fail,
+so it now reverts with `no-return claim paid` and nothing stays locked. A `false` return is still
+a failure: on the fee distributor, asking for the credited 1000 while it holds 900 reverts with
+`SafeERC20FailedOperation`.
+
+**Provenance.** This is Zokyo's recommendation, adopted as written
+([report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2024-06-25-Cyber%20Finance.md)).
+The report marks the finding Resolved but links no fix commit and names no public repository. The
+fee-token path in this write-up is not a lock of the same kind: `withdrawReward` takes any amount,
+so the 900 FRWD that arrived can be withdrawn with `withdrawReward(900)` (the owner receives 810
+after the token's fee). Only a request for the credited 1000, more than the distributor holds,
+fails. The patched test below shows this; the original function behaves the same way for a token
+that returns a bool.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol](patch/src/test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo.sol);
+[test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo_patch.sol](test/37590-non-standard-erc20-tokens-could-be-locked-in-the-contract-zo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_nonStandardRewardsStayLocked` (control, original code) | PASS: 1000 NRWD stay in the distributor, owner 0; 900 FRWD stay, owner 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `no-return claim paid`; the same 1000 NRWD claim pays the owner 1000 and empties the distributor |
+| `test_patched_noReturnTokenPaysTheOwner` (functionality) | PASS: a no-return token pays the owner 1000 |
+| `test_patched_standardTokenPaysTheOwner` (functionality) | PASS: a standard token pays the owner 1000 |
+| `test_patched_falseReturnStillReverts` (functionality) | PASS: withdrawing the credited 1000 of the fee token reverts; withdrawing the 900 held pays the owner 810 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed distributor. "Go to the fix" stops on the `safeTransfer` call that now
+pays the owner.
+
 ## How to reproduce
 
 ```bash

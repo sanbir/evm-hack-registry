@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay a marinator before delisting it and allow mUMAMI transfers only between whitelisted parties",
+  "summary": "`removeFromContractWhitelist` now runs `_collect(c)` and `_pay(c)` before clearing the flag, and `_beforeTokenTransfer` requires `isWhitelisted(from) && isWhitelisted(to)` and then collects both sides unconditionally. A delisted marinator is paid its 100 RWD on removal, and its mUMAMI can no longer move to B with its collection skipped.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/UmamiDAO/marinateV2/blob/main/contracts/MarinateV2.sol",
+    "note": "Zokyo recommended a storage map of unallocated rewards fed back into totalTokenRewardsPerStake; Umami instead shipped fix#1 (re-audit: transfers only between whitelisted parties, rewards paid before removal). In marinateV2 main, ContractWhitelist.removeFromContractWhitelist calls the _beforeRemoveFromContractWhitelist hook, which MarinateV2 overrides with _collectRewards + _payRewards, and _beforeTokenTransfer starts with require(isWhitelisted(from) && isWhitelisted(to), \"Not whitelisted\") ahead of the mint/burn early return. The patch applies both parts inline to the PoC's MarinateV2 (which has no hook), keeping the require ahead of the early return as shipped, so a delisted marinator cannot burn mUMAMI until relisted and totalMultipliedStaked stays equal to supply. The unrelated _resetPaidRewards and transferEnabled changes of the shipped hook are left out. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57560-issues-with-token-transfers-and-rewards-when-a-marinator-is.sol",
+      "patched": "patch/src/test/57560-issues-with-token-transfers-and-rewards-when-a-marinator-is.sol"
+    }
+  ],
+  "test": "test/57560-issues-with-token-transfers-and-rewards-when-a-marinator-is_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Not whitelisted",
+    "label": "Reverts with Not whitelisted: A is paid its 100 RWD on removal, its transfer to B is refused, and the run is rolled back with no RWD stranded in MarinateV2"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 145,
+    "occurrence": 10,
+    "title": "Fix: the transfer from the delisted marinator is refused",
+    "text": "_beforeTokenTransfer now requires both parties to be whitelisted before it does anything else. A was delisted one call earlier, so isWhitelisted(A) is false and the transfer reverts with Not whitelisted. B can no longer receive A's stake with A's collection skipped, and totalMultipliedStaked cannot drift to 300 against a supply of 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 325,
+      "title": "Same run: A and B stake 100 UMAMI each",
+      "text": "run() starts as before. Both Marinator contracts are whitelisted and each holds 100 mUMAMI."
+    },
+    {
+      "contract": "exploit",
+      "line": 328,
+      "title": "Add 200 RWD of rewards",
+      "text": "totalTokenRewardsPerStake rises by 1e18, so A and B are each owed 100 RWD."
+    },
+    {
+      "contract": "exploit",
+      "line": 329,
+      "occurrence": 2,
+      "title": "Anyone delists A",
+      "text": "removeFromContractWhitelist(A) is called as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 81,
+      "title": "Fix: A's rewards are collected before removal",
+      "text": "_collect(A) books A's 100 RWD into toBePaid while A is still whitelisted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 82,
+      "occurrence": 2,
+      "title": "and paid out",
+      "text": "_pay(A) sends the 100 RWD to A. Only then is the whitelist flag cleared, so nothing owed to A stays in the contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 330,
+      "title": "A tries to transfer its mUMAMI to B",
+      "text": "The same transfer that used to skip A's collection and leave totalMultipliedStaked at 300."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 145,
+      "occurrence": 10,
+      "title": "Fix: Not whitelisted",
+      "text": "isWhitelisted(A) is false, so the hook reverts. The revert rolls back the whole run, including A's payout: MarinateV2 holds no stranded RWD."
+    }
+  ]
+}

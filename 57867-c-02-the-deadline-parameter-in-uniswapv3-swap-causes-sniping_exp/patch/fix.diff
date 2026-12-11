@@ -1,0 +1,13 @@
+--- a/test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol
++++ b/test/57867-c-02-the-deadline-parameter-in-uniswapv3-swap-causes-sniping.sol
+@@ -66,8 +66,8 @@
+     }
+ 
+     function finalize() external returns (uint256 amountOut) {
+-        // @> VULN: deadline is omitted on the audited struct, so it is 0 and already expired.
+-        uint256 deadline = passNow ? block.timestamp : 0;
++        // FIX: deadline is set explicitly to the current block, so the router's check passes.
++        uint256 deadline = block.timestamp;
+         amountOut = router.exactInputSingle(
+             ExactInputSingleParams({
+                 tokenIn: address(0),

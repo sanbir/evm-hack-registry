@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a caller only when it is neither deposit contract",
+  "summary": "`onlyDeposit` now reverts when `msg.sender != depositETH && msg.sender != depositUSD` instead of `||`. Either recorded deposit contract passes and every other caller still reverts, so `sendMessage` delivers the bridge messages again.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov Audit Group (H-01) recommends replacing || with && in onlyDeposit of Messaging and MessagingBera. The report lists a fixes-review commit (df7a1d6) of Nexus-2023/NativeYield, but that repository is not public and the finding carries no status line, so the shipped code could not be checked. The patch applies the recommendation to the PoC's vulnerable branch in place; the fixedMode branch (the PoC's own control) is unchanged, as are the layout and interface."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol",
+      "patched": "patch/src/test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol"
+    }
+  ],
+  "test": "test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "depositETH was accepted",
+    "label": "Reverts with depositETH was accepted: onlyDeposit lets the authorized deposit contracts through, so the bridge message is delivered and the run's denial-of-service check fails"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 35,
+    "title": "Fix: the AND check lets DepositETH through",
+    "text": "The caller is DepositETH. msg.sender != depositETH is false, so the && condition is false and the modifier does not revert. Only a caller that is neither deposit contract is rejected."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Same run: DepositETH tries to bridge",
+      "text": "run() starts as before. The caller is the ETH deposit contract that setDeposits recorded as authorized."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 58,
+      "title": "The deposit records the escrow (unchanged)",
+      "text": "bridge then calls Messaging.sendMessage, the call that announces the deposit to the destination."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 35,
+      "title": "Fix: the AND check accepts the deposit contract",
+      "text": "DepositETH equals depositETH, so msg.sender != depositETH && ... is false and onlyDeposit lets the call through."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 43,
+      "title": "The message is delivered",
+      "text": "destId is 101, so sendMessage counts the message: sent goes from 0 to 1 and the eth-user payload is stored."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "DepositUSD bridges the same way",
+      "text": "The ETH call returned true, so ethRejected is false. The USD deposit contract now calls bridge, and onlyDeposit lets it through too: it equals depositUSD."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 43,
+      "occurrence": 3,
+      "title": "The second message is delivered",
+      "text": "sent goes from 1 to 2. Both authorized deposit contracts can announce deposits again."
+    },
+    {
+      "contract": "exploit",
+      "line": 82,
+      "title": "The denial of service is gone",
+      "text": "usdRejected is stored as false and the run checks its expectation: require(ethRejected) fails with depositETH was accepted. The run expected both deposit contracts to be locked out; the revert rolls back the demo, and the forge test shows the same two calls leave sent at 2."
+    }
+  ]
+}

@@ -87,6 +87,58 @@ Trading storage holds 1000 units of a collateral governance tried to disable. Ne
 
 Revert when `collateral.precision == 0`, which is the empty slot, and flip `isActive` for every collateral that was actually added. That is the one-line change in H-06.
 
+## Fix
+
+**Revert the collateral toggle only when the collateral does not exist.** The existence check in
+`toggleCollateralActiveState` becomes `precision == 0`, so only an empty slot reverts with
+`DoesntExist`. That is the only code change: the storage layout, the interface, `addCollateral` and
+`openTrade` are as before.
+
+```diff
+     function toggleCollateralActiveState(uint8 _collateralIndex) external {
+         Collateral storage collateral = collaterals[_collateralIndex];
+-        // @> VULN: precision is > 0 for every collateral that was added, so the toggle always reverts
+-        if (collateral.precision > 0) revert DoesntExist();
++        // FIX: only an empty slot (precision 0) is missing; every added collateral can be toggled
++        if (collateral.precision == 0) revert DoesntExist();
+         bool toggled = !collateral.isActive;
+         collateral.isActive = toggled;
+     }
+```
+
+**Why it stops the exploit.** The harm depends on the toggle reverting for collateral index 1,
+which was added with precision `1e18`, so `isActive` stays true and `openTrade` takes 1000 units.
+With the fix the check passes for index 1 and the toggle sets `isActive` to false. In the same
+run, the exploit's check that the toggle reverted (`require(toggleReverted)`) fails with
+`toggle should revert`. The whole run is rolled back, so no trade opens and trading storage holds 0
+of the collateral. When the same steps are run directly against the patched contract, the toggle
+leaves `isActive` false and the 1000-unit `openTrade` reverts with `inactive`.
+
+**Provenance.** This is Pashov Audit Group's recommendation for H-06: change the check to
+`collateral.precision == 0`. The report names a fixes review commit (`7de3969`) in
+`GainsNetwork-org/gTrade-contracts`, but that repository is private. The live gTrade diamond facet
+that holds `toggleCollateralActiveState` on Arbitrum is not verified. So the code Gains Network
+shipped could not be read, and the patch uses the recommended one-line change at the same line.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol](patch/src/test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov.sol);
+[test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov_patch.sol](test/37795-h-06-wrong-validation-in-togglecollateralactivestate-pashov_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_toggle_reverts_and_1000_collateral_trade_opens` (control, original code) | PASS: toggle reverts, `isActive` stays true, trading storage holds 1000 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `toggle should revert`; 0 opened, trading storage holds 0; replayed by hand, the toggle clears `isActive` and the 1000-unit `openTrade` reverts with `inactive` |
+| `test_patched_toggleDisablesAndReenablesCollateral` (functionality) | PASS: a never-added index still reverts with `DoesntExist`; disable blocks trades, re-enable lets a 200-unit trade open (300 held in total) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `TradingStorage`. "Go to the fix" stops on the existence check that now
+passes for the added collateral.
+
 ## How to reproduce
 
 ```bash

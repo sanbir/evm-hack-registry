@@ -1,0 +1,49 @@
+--- a/test/65026-h-02-cross-contract-reentrancy-in-liquidation-enables-conver.sol
++++ b/test/65026-h-02-cross-contract-reentrancy-in-liquidation-enables-conver.sol
+@@ -96,10 +96,10 @@
+         return true;
+     }
+ 
+-    /// @notice transferFrom — only checks numberOfLegs == 0 (passes mid-liquidation).
++    /// @notice transferFrom — refused while the pool is mid-liquidation, then checks numberOfLegs == 0.
+     function transferFrom(address from, address to, uint256 amount) public returns (bool) {
+-        // @> VULN (related): no phantom-share transfer ban
+-        // FIX: if (balanceOf[from] > type(uint248).max) revert PhantomSharesAreNotTransferable();
++        // FIX: the pool's legs check reverts while the pool holds its reentrancy lock
++        if (PanopticPool(poolOnly).reentrancyGuardEntered()) revert("Reentrancy");
+         if (panopticPool.numberOfLegs(from) != 0) revert("PositionCountNotZero");
+         uint256 a = allowance[from][msg.sender];
+         if (a != type(uint256).max) {
+@@ -112,6 +112,7 @@
+     }
+ 
+     function transfer(address to, uint256 amount) external returns (bool) {
++        if (PanopticPool(poolOnly).reentrancyGuardEntered()) revert("Reentrancy"); // FIX: same check
+         if (panopticPool.numberOfLegs(msg.sender) != 0) revert("PositionCountNotZero");
+         balanceOf[msg.sender] -= amount;
+         balanceOf[to] += amount;
+@@ -188,6 +189,7 @@
+     CollateralTracker public ct0;
+     CollateralTracker public ct1;
+     PanopticPoolView public viewC;
++    bool public reentrancyGuardEntered; // FIX: pool-wide lock, checked by the trackers' share transfers
+ 
+     constructor(CollateralTracker _ct0, CollateralTracker _ct1, PanopticPoolView _v) {
+         ct0 = _ct0;
+@@ -195,7 +197,15 @@
+         viewC = _v;
+     }
+ 
+-    function _liquidate(address liquidatee, address liquidator) external payable {
++    // FIX: liquidation holds the lock until BOTH trackers have revoked and settled
++    modifier nonReentrant() {
++        require(!reentrancyGuardEntered, "Reentrancy");
++        reentrancyGuardEntered = true;
++        _;
++        reentrancyGuardEntered = false;
++    }
++
++    function _liquidate(address liquidatee, address liquidator) external payable nonReentrant {
+         // Positions burned before settlement → legs == 0 (transferFrom allowed)
+         viewC.setLegs(liquidatee, 0);
+ 

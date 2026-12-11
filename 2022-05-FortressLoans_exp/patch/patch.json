@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count only signatures from staked validators toward requiredSignatures",
+  "summary": "`Chain.submit()` used the loop index `i` (every signature supplied) as the signature count, so signatures from addresses with no stake in the StakingBank were skipped for `power` but still counted toward `requiredSignatures`. It now counts only signers with a non-zero stake, so four forged signatures from unstaked addresses no longer let anyone write the FTS-USD price.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/umbrella-network/phoenix/commit/b7710825864e1ff341ad38bbe0657214fa760c93",
+    "note": "Umbrella's own 'fix: count signatures' commit of 9 May 2022 (phoenix v4.5.1, contracts/Chain.sol), the day after the attack; applied verbatim to the verified Chain source. Umbrella did not re-enable the commented-out 66% stake-power check, and nothing changed in FortressPriceOracle or GovernorAlpha in this patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc11b687cd6061a6516e23769e4657b6efa25d78e",
+      "chainId": 56,
+      "contractName": "Chain",
+      "files": ["contracts/Chain.sol"]
+    }
+  ],
+  "test": "test/FortressLoans_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not enough signatures",
+    "label": "Reverts with \"not enough signatures\": the FTS-USD price is never poisoned, nothing is borrowed and all 13 markets keep their cash"
+  },
+  "fix": {
+    "contract": "0xc11b687cd6061a6516e23769e4657b6efa25d78e",
+    "file": "contracts/Chain.sol",
+    "line": 142,
+    "title": "Fix: unstaked signers no longer count",
+    "text": "All four signatures recover to addresses that hold 0 stake in the StakingBank, so `signatures` stays 0 and `require(signatures >= requiredSignatures)` reverts with \"not enough signatures\". The old code compared the loop index (4) instead and accepted the block. The revert rolls back the whole attack, including the FTS-USD and MAHA-USD writes and the proposal execution."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 90,
+      "title": "Same attack: execute Proposal 11",
+      "text": "GovernorAlpha.execute(11) still runs: the Timelock calls Unitroller._setCollateralFactor(fFTS, 0.7e18), exactly as in the vulnerable run. The patch does not touch governance."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Submit a forged Umbrella block",
+      "text": "The exploit calls Chain.submit() with FTS-USD = MAHA-USD = 4e34 and four (v, r, s) triples that are not validator signatures: each r and s is the data root with its last bytes changed."
+    },
+    {
+      "contract": "0xc11b687cd6061a6516e23769e4657b6efa25d78e",
+      "file": "contracts/Chain.sol",
+      "line": 116,
+      "title": "The poisoned values are written first",
+      "text": "submit() stores each key/value in `fcds` before it checks any signature. These writes only stick if the signature check at the end passes."
+    },
+    {
+      "contract": "0xc11b687cd6061a6516e23769e4657b6efa25d78e",
+      "file": "contracts/Chain.sol",
+      "line": 134,
+      "title": "Every signer has zero stake",
+      "text": "Each triple recovers to some address (0x4F2a…8714, 0x69e5…8ADb, 0xA67E…331D, 0xFD52…61B3), all with a StakingBank balance of 0, so each is skipped. In the patched code a skipped signer does not increment `signatures`."
+    },
+    {
+      "contract": "0xc11b687cd6061a6516e23769e4657b6efa25d78e",
+      "file": "contracts/Chain.sol",
+      "line": 142,
+      "title": "Fix: \"not enough signatures\"",
+      "text": "`signatures` is 0, below `requiredSignatures`, so submit() reverts. The whole exploit() call reverts with it: no poisoned price, no fFTS mint, no borrow. All 13 Fortress markets keep their cash and the attacker gets 0 USDT."
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reset removePoolAmount after the pool burn so it fires only once",
+  "summary": "autoBurnLiquidityPairTokens() now sets `removePoolAmount = 0` right after burning it out of the pair. The burn penalty for an early LP removal is applied once, instead of again on every later sell, so 1-wei dust transfers to the pair can no longer grind down the XSIJ reserve.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or fixed redeploy of GGGTOKEN was found (searched the CertiK alert https://x.com/CertiKAlert/status/1752384801535918264, DeFiHackLabs, and web search for XSIJ / GGGTOKEN). The fix consumes the accumulator after use (Remediation item 2 of the write-up): one added line, no storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x31bfa137c76561ef848c2af9ca301b60451caac0",
+      "chainId": 56,
+      "contractName": "GGGTOKEN",
+      "files": [
+        "GGGTOKEN.sol"
+      ]
+    }
+  ],
+  "test": "test/XSIJ_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts (out of gas): the pool XSIJ never drops below 1,800, the dust loop never ends, and the flash loan unwinds with nothing taken"
+  },
+  "fix": {
+    "contract": "0x31bfa137c76561ef848c2af9ca301b60451caac0",
+    "file": "GGGTOKEN.sol",
+    "line": 723,
+    "title": "Fix: the burn amount is consumed",
+    "text": "After burning `removePoolAmount` (847.55 XSIJ) out of the pair once, the patched helper sets `removePoolAmount = 0`. Every later sell sees `removePoolAmount == 0` and burns nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: flash-loan 100,000 USDT",
+      "text": "The attack starts exactly as before with a DODO DPP flash loan of 100,000 USDT."
+    },
+    {
+      "contract": "exploit",
+      "line": 80,
+      "title": "Buy a large XSIJ position",
+      "text": "The borrowed USDT is swapped for XSIJ through PancakeRouter, as in the vulnerable run."
+    },
+    {
+      "contract": "0x31bfa137c76561ef848c2af9ca301b60451caac0",
+      "file": "GGGTOKEN.sol",
+      "line": 722,
+      "title": "The first dust sell burns once",
+      "text": "The first transfer(pair, 1) still burns the pending 847.55 XSIJ out of the pair and syncs. That is the intended one-time penalty for an early LP removal."
+    },
+    {
+      "contract": "0x31bfa137c76561ef848c2af9ca301b60451caac0",
+      "file": "GGGTOKEN.sol",
+      "line": 723,
+      "title": "Fix: the accumulator is reset",
+      "text": "`removePoolAmount` is set to 0 right after the burn, so the same 847.55 XSIJ cannot be burned again."
+    },
+    {
+      "contract": "exploit",
+      "line": 92,
+      "occurrence": 6,
+      "title": "The next dust sell",
+      "text": "The pair still holds ~212,000 XSIJ, far above the loop exit of 1,800, so the attacker sends another 1 wei to the pair."
+    },
+    {
+      "contract": "0x31bfa137c76561ef848c2af9ca301b60451caac0",
+      "file": "GGGTOKEN.sol",
+      "line": 615,
+      "occurrence": 4,
+      "title": "No burn: removePoolAmount is 0",
+      "text": "The sell branch now finds `removePoolAmount == 0` and skips the burn. The XSIJ reserve stops shrinking, the loop never reaches the dump, and after ~1,700 dust transfers the call runs out of gas: the flash loan reverts and the pool keeps all its USDT."
+    }
+  ]
+}

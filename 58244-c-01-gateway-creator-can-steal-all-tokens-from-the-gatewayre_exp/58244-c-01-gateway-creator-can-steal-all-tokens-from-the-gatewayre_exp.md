@@ -91,6 +91,60 @@ sequenceDiagram
 
 Any gateway operator can drain the entire registry balance after one legitimate stake/unstake cycle on a recycled peerId.
 
+## Fix
+
+**Delete the gateway's stakes when it is unregistered.** `unregister` now also runs
+`delete stakes[peerIdHash]`, so a peerId that is registered again starts with an empty stake
+list. Nothing else changes: no storage layout or interface change (the other diff line is the
+function's doc comment). This is the fix Subsquid shipped in the fixes-review commit
+[4bcd8ee](https://github.com/subsquid/subsquid-network-contracts/blob/4bcd8ee2f8de17d0877bba876574309fcaf227e1/packages/contracts/src/GatewayRegistry.sol#L116).
+
+```diff
+-    /// @dev Unregister gateway — deletes Gateway but NOT stakes[].
++    /// @dev Unregister gateway — deletes Gateway and its stakes[].
+     function unregister(bytes calldata peerId) external {
+         (Gateway storage gateway, bytes32 peerIdHash) = _getGateway(peerId);
+         _requireOperator(gateway);
+         require(gateway.totalStaked == gateway.totalUnstaked, "Gateway has staked tokens");
+         delete gatewayByAddress[gateway.ownAddress];
+         delete gateways[peerIdHash];
+-        // FIX: delete stakes[peerIdHash];
++        delete stakes[peerIdHash]; // FIX: a re-registered peerId starts with no stakes
+         emit Unregistered(msg.sender, peerId);
+     }
+```
+
+**Why it stops the exploit.** The attack needs `_unstakeable` to count Alice's old 100 SQD stake
+again after re-registration reset `totalUnstaked` to 0. With the stake list deleted on
+`unregister`, the re-registered gateway has no stakes: `_unstakeable` returns 0 − 0 = 0 and the
+second `unstake(100)` reverts with `Not enough funds to unstake`. The whole `run()` reverts; replayed
+step by step, the registry keeps both 100 SQD stakes and Bob withdraws his full 100.
+
+**Provenance.** Pashov's recommendation ("delete `stakes` mapping when gateway is being
+unregistered") is exactly what Subsquid shipped: the report's fixes-review commit `4bcd8ee` adds
+`delete stakes[peerIdHash];` right after `delete gateways[peerIdHash];` in `unregister` (compared
+with the review commit `3545236`). The patch applies that line verbatim in place of the PoC's
+`// FIX:` comment.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol](patch/src/test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.sol);
+[test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol](test/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_stealStakes` (control, original code) | PASS: registry drained to 0, Alice holds 200 SQD, 100 stolen from Bob |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` and `alice.exploit(100)` revert with `Not enough funds to unstake`; registry keeps 200 SQD, Alice gets 0, Bob unstakes his 100 |
+| `test_patched_unregisterAndReRegisterStillWork` (functionality) | PASS: unstake, unregister, re-register the same peerId (0 unstakeable), stake and unstake 40 again; Bob's 100 is untouched and withdrawable |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed registry. "Go to the fix" stops on the new `delete stakes[peerIdHash]`
+in `unregister`.
+
 ## Sources
 
 - [AuditVault #58244](https://github.com/Auditware/AuditVault/blob/main/findings/58244-c-01-gateway-creator-can-steal-all-tokens-from-the-gatewayre.md)

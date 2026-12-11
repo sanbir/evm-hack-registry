@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Let hourBurn() burn at most once per real hour",
+  "summary": "`hourBurn()` now returns early while less than an hour has passed (`block.timestamp < hourBurnTime + 3600`, the comparison was inverted) and sets `hourBurnTime = block.timestamp` after a burn instead of adding 3600. A loop of 6,000 calls in one transaction burns at most once, so the token reserve stays intact and the sells cannot drain the BNB reserve.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy of FIL314 was found (searched the web, DeFiHackLabs and security-firm alerts; the PoC is the only public record). The fix restores what the throttle was clearly meant to do: the early return compared the wrong way round, and bumping hourBurnTime by 3600 instead of latching it to now would still allow catch-up bursts after a pause. No storage, constructor or interface change; hourBurn() stays public, as an hourly burn anyone may trigger."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe8a290c6fc6fa6c0b79c9cfae1878d195aeb59af",
+      "chainId": 56,
+      "contractName": "ERC314",
+      "files": ["ERC314.sol"]
+    }
+  ],
+  "test": "test/FIL314_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": hourBurn() burns nothing, the first oversized sell fails, FIL314 keeps its 20.9 BNB reserve"
+  },
+  "fix": {
+    "contract": "0xe8a290c6fc6fa6c0b79c9cfae1878d195aeb59af",
+    "file": "ERC314.sol",
+    "line": 359,
+    "title": "Fix: hourBurn() refuses to burn again within the hour",
+    "text": "The guard now returns while block.timestamp < hourBurnTime + 3600. At the fork block an hour has not passed since the last burn, so the attacker's first hourBurn() call already returns without touching the token reserve, and so do the other 5,999. The token reserve stays at ~113.36M FIL against ~20.9 BNB."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same attack: buy in with 0.05 BNB",
+      "text": "run() sends 0.05 BNB to FIL314 and receives tokens from the built-in pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 40,
+      "title": "Loop hourBurn() 6,000 times",
+      "text": "The attacker still calls hourBurn() 6,000 times in one transaction, hoping to crush the token side of the pool."
+    },
+    {
+      "contract": "0xe8a290c6fc6fa6c0b79c9cfae1878d195aeb59af",
+      "file": "ERC314.sol",
+      "line": 359,
+      "title": "Fix: no burn within the hour",
+      "text": "The corrected guard sees that less than an hour has passed since hourBurnTime and returns. Nothing is burned on this call or on any of the following ones: the token reserve keeps its ~113.36M FIL."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "The sell size is quoted against an intact pool",
+      "text": "getAmountOut(20.9 BNB, true) now returns roughly half of the full token reserve, tens of millions of FIL, because the reserve was never burned. The attacker holds only what 0.05 BNB bought."
+    },
+    {
+      "contract": "0xe8a290c6fc6fa6c0b79c9cfae1878d195aeb59af",
+      "file": "ERC314.sol",
+      "line": 401,
+      "title": "The sell cannot be paid for",
+      "text": "sell() tries to move swap_amount from the attacker to the pool. The attacker's balance is far smaller, so _transfer reverts with \"ERC20: transfer amount exceeds balance\" and the whole attack unwinds; the BNB reserve stays in FIL314."
+    }
+  ]
+}

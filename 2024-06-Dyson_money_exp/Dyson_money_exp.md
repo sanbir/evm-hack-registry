@@ -365,6 +365,75 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Harvest pending rewards before every vault deposit.** The strategy's `beforeDeposit()`, which
+`DysonVault.deposit()` calls before it reads `balance()` to price new shares, now always runs
+`_harvest()` instead of only when the manager-set `harvestOnDeposit` flag is on. That is the whole
+patch: `harvestOnDeposit` stays in storage (it now only selects the withdrawal fee in
+`setHarvestOnDeposit()`), `harvest()` stays public, and there is no storage layout, constructor or
+interface change.
+
+```diff
+   function beforeDeposit() external virtual override {
+-    if (harvestOnDeposit) {
+-      require(msg.sender == vault, "!vault");
+-      _harvest(tx.origin);
+-    }
++    // Always realize pending rewards before the vault prices new shares
++    // (harvestOnDeposit now only selects the withdrawal fee).
++    require(msg.sender == vault, "!vault");
++    _harvest(tx.origin);
+   }
+```
+
+**Why it stops the exploit.** The attack relies on depositing while the 87,796.69 DYS of pending
+yield is still outside `balance()`, then calling `harvest()` to inject it under shares the attacker
+already owns. With the fix the attacker's own `depositAll()` triggers the harvest first: the
+strategy's LP grows from 1,020,386,490,758 to 16,326,774,056,779,915 wei before the deposit is
+priced, so the attacker's 823,356,354,678,397 wei of LP buys 50,264,539,112 shares instead of
+804,261,699,462,537. The public `harvest()` that follows finds nothing to claim, and `withdrawAll()`
+returns 823,356,354,663,265 wei of LP, the attacker's own deposit, instead of the whole
+17,128,902,542,557,290 wei position. Burning it gives back about 748 USDPlus and 900.55 USD+, so
+the PoC's `redeem(USDT, 15,000)` reverts with `Not enough tokens to redeem` and the transaction
+unwinds. The harvested yield stays with the shareholders who held the vault before the deposit
+(price per share 1.0237 → 16,380 in the adaptive test below).
+
+**Provenance.** No official post-mortem or code fix was found: the DeFiHackLabs entry has no
+reference, and on BSC the strategy proxy `0x2b9BDa58…4bB4` still points at the same implementation
+`0xaFF18b43…2a56` with `harvestOnDeposit = false` (checked December 2026). This patch is ours. It is
+remediation item 1 above in code form: the harvest-on-deposit mechanism this Beefy fork already
+contains, made unconditional so that a configuration flag can no longer leave deposits priced
+before the pending yield. Gating `harvest()` (item 2) was not chosen as the fix on its own: a
+keeper's harvest could still be sandwiched by a deposit in front of it, whereas pricing every
+deposit after the harvest makes the call order irrelevant.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol](patch/src/contracts/strategies/bnbchain/StrategyCommonSolidlyHybridPoolLP.sol))
+is compiled with the on-chain implementation's exact compiler settings (Solidity 0.8.17, optimizer
+1 run) and etched over the strategy implementation behind the proxy at the fork block
+([patch/runtime/](patch/runtime/0xaff18b43dfb44d9b56c2b88e8569b3b0880c2a56.hex)).
+[test/Dyson_money_patch.sol](test/Dyson_money_patch.sol) runs the same attack against both
+versions:
+
+```bash
+_shared/run_poc.sh 2024-06-Dyson_money_exp --match-path test/Dyson_money_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_harvestSandwichStealsYield` (control, original code) | PASS: attacker turns 910 USDT + 910 USDC into 15,003 USDT + 18,001.8 USDC; the strategy keeps 21,227,868,901,022 wei of LP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Not enough tokens to redeem`; attacker still holds 910 USDT + 910 USDC; strategy position and pending rewards unchanged |
+| `test_patched_adaptiveSandwichNoProfit` (same sandwich, unwind redeems what it got back) | PASS: attacker ends with 909.28 USDT + 909.19 USDC (a loss); strategy keeps 16,326,774,056,795,047 wei of LP; price per share 1.0237 → 16,380 |
+| `test_patched_depositHarvestsFirstAndWithdrawReturnsOwnLp` (functionality) | PASS: an honest 1e14-wei LP deposit harvests the pending DYS first, its shares are worth 99,999,999,995,479 wei of LP; a second deposit a day later works; `withdrawAll()` returns 199,999,999,991,013 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" jumps to the `_harvest()` call in
+`beforeDeposit()`, where the attacker's own deposit harvests the pending yield before its shares
+are priced.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

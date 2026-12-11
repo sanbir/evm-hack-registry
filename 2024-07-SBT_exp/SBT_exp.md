@@ -309,6 +309,85 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Value loans and stakes at the SBT price from before the block's first trade.** A new private
+`SBT_Price_Snap()` records `SBT_Price()` once per block. The buy and swap paths call it before they
+move any balance, so it holds the price from before the block's first trade. `Loan_Get()` sizes
+the collateral with it, and the three stake valuations size the USDT profit with it. Two `uint256`
+are appended after the last state variable. Nothing else changes: no constructor, immutable or
+external-interface change, and `Buy_SBT`/`Sell_SBT` still trade at the live price.
+
+```diff
+-    string internal pay;
++    string internal pay; uint256 internal Price_Block; uint256 internal Price_Snap;
+ ...
+-    function Buy_Token(uint256 X) private{
++    function Buy_Token(uint256 X) private{ SBT_Price_Snap();
+         USDT.safeTransferFrom(_msgSender(), address(this), (X) * SBT_Price());
+         SBT.safeTransfer(_msgSender(), X * 10 **18 ); S3 += (X * 10 **16);}
+ ...
+         require(Lock == false, " Processing "); Lock = true ;
+-        uint256 S8 = ((((USDT_ * 10 **18 ) / SBT_Price()) * 130) / 100 );
++        uint256 S8 = ((((USDT_ * 10 **18 ) / SBT_Price_Snap()) * 130) / 100 );
+         if (T1[_msgSender()].id == 0) {require(SBT.balanceOf(_msgSender()) > S8,"Your SBT Balanace Is Not Enough");
+         SBT.safeTransferFrom( _msgSender(), address(this),(S8 * 10**18));
+ ...
+-    function _Smart_Pay_Token_SPT() external view returns (address) {return address (SPT);}}
++    function _Smart_Pay_Token_SPT() external view returns (address) {return address (SPT);}
++    // The SBT price as it stood before this block's first trade: a trade cannot move the price that loans and stakes in the same block are valued at
++    function SBT_Price_Snap() private returns(uint256) {if (Price_Block != block.number) {Price_Snap = SBT_Price(); Price_Block = block.number;} return Price_Snap;}}
+```
+
+The same one-call change goes into `Swap_Token`, `Swap_SMT_SBT_` and `Swap_SPT_SBT_` (they also
+send SBT out of the bank). `SBT_Price()` becomes `SBT_Price_Snap()` in the stake profit (`R2`) lines
+of `Stake_SBT_Start` and `Stake_SBT_Add_SBT`. The full diff is in [patch/fix.diff](patch/fix.diff).
+
+**Why it stops the exploit.** The attack buys 20,000,000 SBT and borrows in the same
+transaction, at the ~1.967 USDT/SBT price its own buy produced. With the fix, `Buy_SBT` is the
+first trade of the block, so `SBT_Price_Snap()` stores the price before the buy, ~0.04797
+USDT/SBT (after the 950,000 USDT donation). `Loan_Get(1,966,930)` now needs
+`(1,966,930 / 0.04797) × 1.3 = 53,299,624` SBT of collateral instead of 1,299,884. The attacker
+holds 20,000,000, which at this price covers a loan of at most ~738,000 USDT, less than the
+959,485 USDT it paid for them. Pulling the collateral reverts with
+`ERC20: transfer amount exceeds balance`, the flash loan unwinds, and the bank keeps its
+57,455.17 USDT and all its SBT.
+
+**Provenance.** Derived. No SmartBank post-mortem, fix commit or patched redeploy was found. The
+[DeFiHackLabs 2024 index](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md)
+lists the incident ("SBT - business logic flaw", ~56K) with its reference link still "Pending",
+and the search went no further. The patch implements remediation item 4 above: loans use a price
+snapshotted before any same-block trade. It closes the flash-loan path only. `SBT_Price()` is still
+the bank's own reserve ratio, so an attacker who buys most of the bank's SBT and holds it into a
+later block can still borrow at the price that buy set. Only an external or time-weighted price
+(remediation item 1) closes that, and an etched contract cannot initialise one. Also left as is:
+`Loan_Get` compares the borrower's SBT balance in wei with `S8` in whole SBT (line 100), so that
+`require` always passes and the shortfall only shows up when the collateral transfer fails.
+
+**Verified with Foundry.** The patched source ([patch/src/Smart_Bank.sol](patch/src/Smart_Bank.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`Smart_Bank` at the fork block
+([patch/runtime/](patch/runtime/0x2b45dd1d909c01aad96fa6b67108d691b432f351.hex)).
+[test/SBT_patch.sol](test/SBT_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-07-SBT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBank` (control, original code) | PASS: bank USDT 57,455.17 → 9.96, attacker profit 56,470.21 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; bank keeps 57,455.17 USDT and its SBT, attacker 0 USDT |
+| `test_patched_buyLoanRepayStillWork` (functionality) | PASS: buy 100,000 SBT, borrow 100 USDT in the next block against 47,065 SBT (the bank's live quote), repay 110 USDT, collateral returned |
+| `test_patched_sameBlockLoanUsesPreTradePrice` (functionality) | PASS: after a 10,000,000 SBT buy the live quote for a 100 USDT loan falls from 47,515 to 16,859 SBT; a loan in the same block still posts 47,515 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bank. "Go to the fix" jumps to the `Loan_Get` line that now divides
+by the snapshot price; the walkthrough shows the snapshot taken inside `Buy_SBT` and the collateral
+pull that reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that fail to compile under `forge test`'s whole-project build):

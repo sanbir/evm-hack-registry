@@ -322,6 +322,91 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Reject any withdraw or swap that leaves the pool's real and virtual balances more than 20:1 apart.**
+The BUSD `Pool` gets the balance-ratio guard of the relaunched Allbridge Core `Pool`
+(`validateBalanceRatio`) on `withdraw()`, `swapToVUsd()` and `swapFromVUsd()`: after the call, the
+smaller of `tokenBalance` and `vUsdBalance` must still be at least 5% (500 BP) of the larger one.
+Nothing else changes: no storage variable is added (the threshold is a constant), and the external
+interface is the same.
+
+```diff
+-    function withdraw(uint256 amountLp) external {
++    function withdraw(uint256 amountLp) external validateBalanceRatio {
+ ...
+-    function swapToVUsd(address user, uint256 amount) external onlyRouter returns (uint256) {
++    function swapToVUsd(address user, uint256 amount) external onlyRouter validateBalanceRatio returns (uint256) {
+ ...
+-    function swapFromVUsd(address user, uint256 amount) external onlyRouter returns (uint256) {
++    function swapFromVUsd(address user, uint256 amount) external onlyRouter validateBalanceRatio returns (uint256) {
+ ...
++    // Balance-ratio guard from the relaunched Allbridge Core Pool: no withdraw or swap may
++    // leave the real and the virtual balance further apart than BALANCE_RATIO_MIN_BP (5%).
++    uint256 private constant BALANCE_RATIO_MIN_BP = 500;
++
++    modifier validateBalanceRatio() {
++        _;
++        if (tokenBalance > vUsdBalance) {
++            require(vUsdBalance * BP / tokenBalance >= BALANCE_RATIO_MIN_BP, "Pool: low vUSD balance");
++        } else if (tokenBalance < vUsdBalance) {
++            require(tokenBalance * BP / vUsdBalance >= BALANCE_RATIO_MIN_BP, "Pool: low token balance");
++        }
++    }
+```
+
+**Why it stops the exploit.** The attacker's first bridge swap is still allowed: it leaves the BUSD
+pool at 4,831,042,798 real against 5,799,131,313 virtual units (about 83%). The next call,
+`withdraw(4_830_262_616)`, subtracts the same `amountSP` from both balances and would leave 43,740
+real units against 968,132,255 virtual ones, about 0.45 BP. That is far below the 500 BP minimum,
+so `withdraw()` reverts with `Pool: low token balance`. The revert unwinds the flash loan and every
+step before it: the attacker ends with 0 BUSD (549,874 BUSD on the original code), and the BUSD pool
+keeps its 325,707.53 BUSD and the BSC-USD pool its 488,514.69 BSC-USD. The pool can no longer reach
+the lopsided state in which the second bridge swap bought 789,632 BSC-USD for 40,000 BUSD.
+
+**Provenance.** Allbridge paused Core after the hack and relaunched it with a reworked `Pool`
+([`Pool.sol` at commit 13bfc0f](https://github.com/allbridge-io/allbridge-core-evm-contracts/blob/13bfc0fe7a9c69e1a8c45ebca97b6f59685d69d4/contracts/Pool.sol#L84-L94)).
+That `Pool` adds the `validateBalanceRatio` modifier to `swapToVUsd()` / `swapFromVUsd()` and
+replaces the `_preWithdrawSwap` withdrawal with a proportional one backed by a new `reserves`
+ledger, so a withdrawal cannot move the two balances apart. The patch copies the modifier verbatim,
+with the threshold as a 500 BP constant (an etched runtime cannot run a constructor or setter),
+and also puts it on `withdraw()`: in this old `Pool` the withdrawal is the call that makes the pool
+lopsided. The proportional withdrawal needs the new `reserves` ledger and different LP units (new
+storage), so it is not part of this minimal patch. Only the BUSD pool is patched; the BSC-USD pool
+runs the same code, but the attack already reverts at the BUSD pool. A note on the root-cause
+section above: the trace shows the withdrawal itself paid about what the LP cost (4,830,999 BUSD
+plus 555 BUSD of rewards for 96.7% of a stake bought for 5,000,000 BUSD), so the BUSD side alone
+does not net a profit. The profit comes from the lopsided BUSD pool the withdrawal leaves behind,
+which the second bridge swap uses to take 789,632 BSC-USD for 40,000 BUSD.
+
+**Verified with Foundry.** The patched source ([patch/src/Pool.sol](patch/src/Pool.sol)) is
+compiled with the on-chain contract's exact compiler settings (it reproduces the deployed bytecode
+before patching) and etched over the BUSD pool at the fork block
+([patch/runtime/](patch/runtime/0x179aad597399b9ae078acfe2b746c09117799ca0.hex)).
+[test/Allbridge_patch.sol](test/Allbridge_patch.sol) runs the unmodified `Exploit` against both
+versions:
+
+```bash
+_shared/run_poc.sh 2023-04-Allbridge_exp --match-path test/Allbridge_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBothPools` (control, original code) | PASS: attacker profit 549,874.39 BUSD; BUSD pool 325,707.53 → 43,304.41 BUSD, BSC-USD pool 488,514.69 → 198,236.14 BSC-USD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Pool: low token balance`; attacker gain 0, both pools and `tokenBalance` / `vUsdBalance` unchanged |
+| `test_patched_lopsidedWithdrawRevertsSmallWithdrawWorks` (the changed step in isolation) | PASS: after the same deposit and bridge swap, the 4,830,262,616 LP withdrawal reverts; a 1,000,000,000 LP withdrawal still pays 1,000,877.15 BUSD and leaves the pool inside the limit |
+| `test_patched_depositWithdrawAndSwapStillWork` (functionality) | PASS: deposit 1,000 BUSD and withdraw returns 999.982 BUSD; bridge swaps 1,000 BUSD → 994.62 BSC-USD → 994.01 BUSD |
+
+The PoC's own `test_exploit` fails on this fork state with `CreateCollision` (the historical exploit
+contract already sits at its CREATE address), with or without the patch test; the patch test
+deploys the same `Exploit` with CREATE2.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" jumps to the balance-ratio check that reverts
+inside `withdraw()`.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not whole-compile under `forge test`):

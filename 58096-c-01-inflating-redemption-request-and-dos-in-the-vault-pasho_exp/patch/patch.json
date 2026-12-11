@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep one redemption request per owner, so a repeat request replaces the old one",
+  "summary": "requestRedeem now keys the request by `owner` instead of the caller-chosen `operator` and swaps the owner's previous request out of `totalRedemption` before adding the new one. Naming a new operator no longer queues the same shares again, so the queue cannot exceed the shares that exist.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AstrolabDAO/strats/blob/f34c311f3c5fe6adac4522a9f2a9ead75b8d639a/src/abstract/As4626.sol#L580-L616",
+    "note": "Pashov's report lists f34c311 as the fixes-review commit. There Astrolab moved requests from req.byOperator[operator] to req.byOwner[_owner]; a repeat request subtracts the old request.shares from req.totalRedemption and adds the new amount. The same commit also requires _operator == msg.sender (or an allowance) and rejects a lower re-request (for its VWAP request price); this model has no allowances or request price, so the patch adopts only the per-owner keying and the replace-on-repeat accounting, which remove the root cause."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58096-c-01-inflating-redemption-request-and-dos-in-the-vault-pasho.sol",
+      "patched": "patch/src/test/58096-c-01-inflating-redemption-request-and-dos-in-the-vault-pasho.sol"
+    }
+  ],
+  "test": "test/58096-c-01-inflating-redemption-request-and-dos-in-the-vault-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated",
+    "label": "Reverts with inflated: the queue stays at 100 instead of 300, so Bob's withdraw would pay his 50"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 33,
+    "occurrence": 8,
+    "title": "Fix: the second request replaces the first",
+    "text": "Alice names a new operator, but the request is now keyed by her address. totalRedemption subtracts her previous 100 and adds the new 100, so it stays at 100 instead of growing to 200."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "Same attack: Alice queues her 100 shares",
+      "text": "run() mints 100 shares each to Alice and Bob (200 assets) and makes the first request with operator 0x3333…, exactly as before."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "title": "The first request is queued",
+      "text": "Alice has no previous request, so totalRedemption goes from 0 to 100, and the request is stored under her own address, requested[owner], not under the operator she named."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "Alice asks again with a new operator",
+      "text": "The second call names operator 0x4444…. On the original code this was a fresh slot and another 100 in the queue."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 33,
+      "occurrence": 8,
+      "title": "Fix: the repeat request replaces the old one",
+      "text": "100 - 100 + 100: totalRedemption stays at 100. The third call with 0x5555… does the same."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The inflation check fails",
+      "text": "The exploit needs totalRedemption to be 300 against 200 assets. It is 100, so require(..., \"inflated\") reverts and the whole run rolls back; with 100 queued, Bob's withdraw would pay him 50."
+    }
+  ]
+}

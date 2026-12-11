@@ -193,6 +193,64 @@ impact**, not a single WETH balance delta.
 
 ---
 
+## Fix
+
+**Revoke the bait wrapper's unspent allowance after every hop.** The real bot is unverified,
+so the patch is applied to the Playground's model of it: `MockMEVBot.runBaitedArb()` now calls
+`approve(bait, 0)` right after the hop returns. A route that spends its approval is unaffected;
+whatever a hop leaves unspent is revoked. The bot's interface, the bait wrappers and the staging
+exploit are unchanged.
+
+```diff
+ contract MockMEVBot {
+     function runBaitedArb(address weth, address bait, uint256 approveAmt) external {
+         IWETH(weth).approve(bait, approveAmt); // bot approves the untrusted bait wrapper
+-        BaitWrapper(bait).hop(weth);           // baited "arb" hop — allowance left standing
++        BaitWrapper(bait).hop(weth);           // baited "arb" hop — may leave allowance unspent
++        IWETH(weth).approve(bait, 0);          // FIX: revoke the unspent allowance after the hop
+     }
+ }
+```
+
+**Why it stops the exploit.** The sweep only works because each bait's `hop()` skipped
+`transferFrom` and the bot's approval stayed live. With the fix, `allowance[bot][bait]` is back
+to 0 after every lure, so the coordinator's first `pull()` fails WETH's
+`require(allowance[src][msg.sender] >= wad)` and the whole attack reverts: the bot keeps all
+1,474.582523004994977792 WETH and the profit recipient gains nothing.
+
+**Provenance.** [CertiK](https://www.certik.com/blog/jaredfromsubway-mev-bot-incident-analysis)
+names the cause as approvals the bot never verified as consumed or revoked after execution;
+[Beosin](https://beosin.com/resources/over-75-million-lost-analysis-of-a-honeypot-attack-on-mev-bot-and-stolen-funds-tracing)
+recommends mandatory checks on post-transaction allowance changes. No fixed bot was published,
+so this code change is ours. It applies to the Playground model only: the registry PoC replays
+the historical sweep against the real, unverified bot and its 66 live allowances, which cannot be
+patched. The patched bot runtime the Playground installs at the victim address
+([patch/codeoverride/](patch/codeoverride/0x1f2f10d1c40777ae1da742455c65828ff36df387.hex)) is
+the patched `MockMEVBot` compiled with the settings that reproduce the original model's runtime
+(solc 0.8.24, optimizer 200 runs, EVM cancun).
+
+**Verified with Foundry.** The patched copy of the model is
+[patch/src/test/2026-06-JaredFromSubway.sol](patch/src/test/2026-06-JaredFromSubway.sol);
+[test/JaredFromSubway_patch.sol](test/JaredFromSubway_patch.sol) installs the bot at the victim
+address with the same 1,474.58 WETH as the Playground and runs the same `JaredStagingExploit`
+against the original and the patched bot.
+
+```bash
+_shared/run_poc.sh 2026-06-JaredFromSubway_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_residualAllowanceDrainsBot` (control, original model) | PASS: 1,474.582523004994977792 WETH swept from the bot, bot balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched bot) | PASS: `attack()` reverts in WETH's allowance check; bot keeps 1,474.582523004994977792 WETH, attacker gains 0 |
+| `test_patched_baitedHopLeavesNoAllowance` | PASS: after a baited hop the bait's allowance is 0 and a later `pull()` reverts |
+| `test_patched_honestHopStillPullsFunds` (functionality) | PASS: a hop that pulls 10 WETH gets it; one that pulls 3 of 10 approved gets 3 and the other 7 is revoked |
+| `testExploit` (historical sweep replay, unchanged) | PASS: 1,474.58 WETH + 2,870,573.13 USDC + 2,035,760.16 USDT, as before |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed bot. "Go to the fix" stops on WETH's `approve` as the bot sets the
+bait's allowance back to 0 right after the baited hop.
+
 ## PoC
 
 ```bash

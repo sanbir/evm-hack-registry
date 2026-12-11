@@ -1,0 +1,29 @@
+--- a/test/58380-h-11-users-will-lose-funds-due-to-token-decimal-mismatches.sol
++++ b/test/58380-h-11-users-will-lose-funds-due-to-token-decimal-mismatches.sol
+@@ -96,12 +96,12 @@
+ 
+         require(msg.sender == crossChainRouter, "Access Denied");
+ 
+-        // @> _amount is the amount validated on the SOURCE chain in the SOURCE
+-        // @> token's decimals; it is used to borrow and transfer DEST tokens
+-        // @> with NO re-scaling for the destination decimals.
+-        require(LErc20Interface(_destlToken).borrow(_amount) == 0, "Borrow failed");
++        // FIX: _amount travels in a common 18-decimal unit; rescale it to the destination token's decimals.
++        uint8 destDecimals = IERC20Decimals(_destUnderlying).decimals();
++        uint256 destAmount = destDecimals <= 18 ? _amount / 10 ** (18 - destDecimals) : _amount * 10 ** (destDecimals - 18);
++        require(LErc20Interface(_destlToken).borrow(destAmount) == 0, "Borrow failed");
+ 
+-        IERC20(_destUnderlying).transfer(_borrower, _amount);
++        IERC20(_destUnderlying).transfer(_borrower, destAmount);
+     }
+ }
+ 
+@@ -182,3 +182,8 @@
+         destUnderlying.transfer(SINK, excess);
+     }
+ }
++
++// FIX: ERC20 metadata, to read the destination token's decimals.
++interface IERC20Decimals {
++    function decimals() external view returns (uint8);
++}

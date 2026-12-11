@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Count only the vault shares the ark deposited itself",
+  "summary": "SiloManagedVaultArk keeps its own `boardedShares` count, raised in `_board()` and lowered in `_disembark()`, and values only those shares in `totalAssets()` and `_withdrawableTotalAssets()` instead of `vault.balanceOf(address(this))`. vgUSDC transferred into the ark from outside no longer enters FleetCommander's NAV, so the donation cannot inflate the share price.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/OasisDEX/summer-earn-protocol/commit/76d94514c6",
+    "note": "No public post-mortem with a code fix was found (the DeFiHackLabs entry links only the attack tx; a web search was not available for this run). Summer.fi's own repository shows an operational response, not a code fix: Safe batches that sweep and remove arks (commits 124733c and b77fe62, 6 July 2026), fleet-cleanup / wind-down proposals (commit 76d9451, PR #888) and an exploit fund tracker (PR #886); SiloManagedVaultArk.sol was not changed after the exploit. The patch removes the cause named in the write-up for the in-scope contract: the ark priced the fleet's position from its raw vgUSDC balance, so anyone could add value to an empty ark by transferring shares in. It tracks the shares obtained by depositing (one new uint256, appended after the inherited ArkConfig struct at slot 10, zero at the fork block because the ark was empty) and caps the withdrawable amount at that position. No immutable, constructor or interface change. The second root cause, Silo vgUSDC valuing depegged xUSD near par, is in a third-party vault and is not patched here."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x61d7063041d83c8ca3e42c39181dfd14b3bc76c2",
+      "chainId": 1,
+      "contractName": "SiloManagedVaultArk",
+      "files": ["src/contracts/arks/SiloManagedVaultArk.sol"]
+    }
+  ],
+  "test": "test/SummerFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "transferFrom reverted",
+    "label": "Reverts with \"transferFrom reverted\": the redeem pays back only the deposit, the Morpho USDC flash loan cannot be repaid, FleetA keeps its 9.68M USDC"
+  },
+  "fix": {
+    "contract": "0x61d7063041d83c8ca3e42c39181dfd14b3bc76c2",
+    "file": "src/contracts/arks/SiloManagedVaultArk.sol",
+    "line": 72,
+    "occurrence": 3,
+    "title": "Fix: the ark values only the shares it deposited",
+    "text": "totalAssets() now reads `boardedShares`, the vgUSDC shares the ark got from its own deposits, instead of `vault.balanceOf(address(this))`. The ark never deposited anything, so the donated vgUSDC sitting in it is worth 0 to the fleet. In the vulnerable run this call returned 7,121,248.91 USDC; here it returns 0 and FleetA's NAV does not move."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "Same attack: inner Morpho flash loan (USDC)",
+      "text": "65,419,171.88 USDC is flash-borrowed, exactly as in the vulnerable run. Everything else happens inside this loan."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "Mint cheap vgUSDC via xUSD",
+      "text": "USDT→xUSD on Uniswap V4, then xUSD→vgUSDC on Balancer V3. Nothing here is patched; the attacker still ends up holding cheap vgUSDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 248,
+      "title": "Dominant FleetA deposit at honest NAV",
+      "text": "64,828,534.99 USDC is deposited into FleetA for 60,787,157.49 shares, the same position as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 251,
+      "title": "Donate vgUSDC into the empty ark",
+      "text": "The transfer still succeeds: the vgUSDC lands in the SiloManagedVault ark. What changes is whether the ark counts it."
+    },
+    {
+      "contract": "0x61d7063041d83c8ca3e42c39181dfd14b3bc76c2",
+      "file": "src/contracts/arks/SiloManagedVaultArk.sol",
+      "line": 72,
+      "occurrence": 3,
+      "title": "Fix: donated shares are not counted",
+      "text": "When maxRedeem() prices FleetA's shares, the ark reports `boardedShares` = 0, so its totalAssets() is 0 instead of 7,121,248.91 USDC. The share price stays where it was before the donation."
+    },
+    {
+      "contract": "exploit",
+      "line": 256,
+      "title": "Redeem returns only the deposit",
+      "text": "Redeeming all 60,787,157.49 shares pays 64,828,534.99 USDC (the deposit minus 1 wei), against 70,959,584.38 USDC in the vulnerable run. There is no surplus to cover the USDC spent on the side deposits."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "occurrence": 5,
+      "title": "The flash loan cannot be repaid",
+      "text": "Morpho tries to pull back 65,419,171.88 USDC and the attacker is short, so the loan reverts with \"transferFrom reverted\". The revert unwinds the whole transaction: no DAI for the attacker, FleetA's LPs keep their assets."
+    }
+  ]
+}

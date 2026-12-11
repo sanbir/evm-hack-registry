@@ -1,0 +1,14 @@
+--- a/test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol
++++ b/test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol
+@@ -160,9 +160,9 @@
+         IPositionInteraction(baseSetUp.pool).exerciseOrLiquidatePosition(close);
+ 
+         uint256 feesUSD = _calculateFeesUSD(uAsset, uint256(amount)).toDecimals(18, baseSetUp.token.decimals());
+-        // @> VULN: feesUSD is taken on notional times price, not on pnl. feesUSD > pnl, so this checked subtraction reverts and rolls back the pool exercise. The collateral stays locked.
++        // FIX: the fee is capped at the pnl, so the subtraction below cannot underflow and the pool exercise commits.
++        if (feesUSD > pnl) feesUSD = pnl;
+         uint256 netAmount = pnl - feesUSD;
+-        // FIX: if (feesUSD > pnl) feesUSD = pnl; so the position can close and the trader is paid the fair net.
+ 
+         s.ledger.collectedFees[address(baseSetUp.token)] += feesUSD;
+         if (pnl > 0) baseSetUp.token.transfer(account, netAmount);

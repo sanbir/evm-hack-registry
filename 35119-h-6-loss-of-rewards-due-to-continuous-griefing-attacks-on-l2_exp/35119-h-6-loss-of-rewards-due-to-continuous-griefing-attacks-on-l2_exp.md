@@ -81,6 +81,66 @@ The shareholder receives 0 of the 9900 reward units their shares should have tak
 
 Do not drop the division remainder. Carry `tokensClaimed * PRECISION % totalShares` into the next call, which is what the control does, so a sequence of sub-threshold drips still sums to the right index. The report's other mitigation is to make `claimRewardTokens` permissioned so a keeper claims a balance large enough not to round away. Either change stops this user from being paid 0.
 
+## Fix
+
+**Carry the division remainder into the next reward claim.** `_accumulateSecondaryRewardViaClaim`
+now adds a stored `remainder` to `tokensClaimed * PRECISION` before dividing by the share supply,
+and keeps what that division drops for the next claim. The new `remainder` variable is appended
+after the last state variable, so the existing layout is unchanged. The external interface,
+`claimRewardTokens`, `deposit` and `claim` are unchanged too.
+
+```diff
+     mapping(address => uint256) public paid;
++    uint256 public remainder; // FIX: claimed reward (scaled by PRECISION) not yet credited to the index
+ 
+     function _accumulateSecondaryRewardViaClaim(uint256 tokensClaimed, uint256 totalVaultSharesBefore) internal {
+         if (tokensClaimed == 0) return;
+-        accumulated += (tokensClaimed * PRECISION) / totalVaultSharesBefore; // @> VULN: drip rounds to zero
++        uint256 scaled = tokensClaimed * PRECISION + remainder; // FIX: add what earlier claims could not credit
++        accumulated += scaled / totalVaultSharesBefore; // FIX: the index moves once the drips add up to one unit
++        remainder = scaled % totalVaultSharesBefore; // FIX: carry the dropped remainder into the next claim
+     }
+```
+
+**Why it stops the exploit.** The grief depends on each 99-unit drip being divided on its own,
+because `99e8 / 100e8` is 0. With the fix, the first drip still adds 0 to the index, but its `99e8`
+stays in `remainder`. On the second drip `scaled` is `198e8`, so the index moves to 1 and `98e8` is
+carried forward. After the 100 drips the index is 99 and the remainder is 0. The shareholder's
+claim pays `100e8 * 99 / 1e8 = 9900` and the vault ends with 0. Calling the claim more often no
+longer changes what shareholders receive. The PoC's `run()` ends with `require(userGot == 0, "user")`,
+which now fails, so the patched run reverts with `"user"`.
+
+**Provenance.** Derived. Notional labelled the
+[Sherlock issue](https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/61)
+"Won't Fix", and `VaultRewarderLib` on the `notional-finance/leveraged-vaults` master branch still
+divides each claim separately. The report recommends making `claimRewardTokens` permissioned. That
+only makes small claims less frequent: the judges noted that ordinary users claiming every block
+cause the same loss. In this reduction the exploit also deploys the vault, so an owner check would
+make the griefer the owner. The patch instead removes the cause this write-up names, the dropped
+remainder. It does this inside the vulnerable function, the same way the PoC's
+`VaultRewarderFixed` control does. Only the claim path the PoC exercises is patched. The report's
+second instance, emission-rate accrual, is not part of this reduction.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol](patch/src/test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2.sol).
+[test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2_patch.sol](test/35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 35119-h-6-loss-of-rewards-due-to-continuous-griefing-attacks-on-l2_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_grief_pays_the_user_zero_of_n` (control, original code) | PASS: the shareholder gets 0, 9900 stay stuck in the vault, the index stays 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `"user"`. The same 100 drips replayed on the exploit's vault give an index of 99 and a remainder of 0, and the shareholder receives 9900, leaving the vault at 0 |
+| `test_patched_rewardsSplitAcrossShareholders` (functionality) | PASS: one 10000-unit claim credits the index by 100, as before (6000 / 4000 split). 100 drips of 3 pay 180 / 120 to 60 / 40 shares, and the vault ends at 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the second drip, where the carried
+remainder first moves the per-share index.
+
 ## How to reproduce
 
 ```bash

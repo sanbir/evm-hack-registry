@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Refuse to serve prices older than one day",
+  "summary": "`assetPrices()` now requires `block.timestamp - updatedAt <= MAX_PRICE_AGE` (1 day) before returning a price, so `getUnderlyingPrice()` reverts with `Price is stale` instead of handing the Comptroller a frozen 2023 price. The borrow that relied on the stale MPH and WHITE prices reverts and `zenWHITE` keeps its cash.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md",
+    "note": "No Zenterest post-mortem, fix commit or patched redeploy was found; the DeFiHackLabs entry gives the cause only as 'Price Out Of Date' with no analysis link. The fix is the write-up's remediation item 1: use the `updatedAt` the oracle already stores and refuse prices older than a bound on the read path. The 1-day bound is our choice (any bound shorter than the 566/581-day gap stops this attack; the reporter's real cadence is not public). One constant and one require; no storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x47d748c9babd5cca642f9f98e07442c0b5b04d2f",
+      "chainId": 1,
+      "contractName": "ZenterestPriceFeed",
+      "files": ["/home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol"]
+    }
+  ],
+  "test": "test/Zenterest_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Price is stale",
+    "label": "Reverts with Price is stale: no WHITE borrowed, zenWHITE keeps its 4.909 WHITE of cash and no bad debt is booked"
+  },
+  "fix": {
+    "contract": "0x47d748c9babd5cca642f9f98e07442c0b5b04d2f",
+    "file": "/home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol",
+    "line": 51,
+    "title": "Fix: the oracle refuses a price older than one day",
+    "text": "assetPrices() now compares the stored updatedAt with block.timestamp before returning. The WHITE price was last pushed on 2023-01-13, about 581 days before this block, so the first price read of the borrow check reverts with Price is stale. The revert unwinds the borrow, the flash-loan callback and the flash loan itself."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Same attack: flash-loan 85 WHITE",
+      "text": "attack() calls Pool.flash(address(this), 85 ether, 0, \"\") exactly as in the vulnerable run. The 23,200 MPH from the whale is already here (unrecorded setup)."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "MPH collateral is still minted",
+      "text": "enterMarkets and the 2,000 MPH donation run as before, and mint(21,200 MPH) still succeeds: minting does not ask the oracle for a price."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "zenWHITE's cash is topped up",
+      "text": "The 85 flash-loaned WHITE goes into zenWHITE, raising its cash from 4.909 to 89.910 WHITE, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 110,
+      "title": "The attacker asks to borrow 89.91 WHITE",
+      "text": "ZEN_WHITE.borrow() makes the Comptroller run borrowAllowed(), which starts by asking the oracle for the price of the borrowed asset."
+    },
+    {
+      "contract": "0x47d748c9babd5cca642f9f98e07442c0b5b04d2f",
+      "file": "/home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol",
+      "line": 59,
+      "title": "getUnderlyingPrice(zenWHITE) looks up the WHITE price",
+      "text": "zenWHITE is not zenETH, so the oracle reads the stored price of WHITE through assetPrices(). In the vulnerable run this returned the frozen 66570137662599764."
+    },
+    {
+      "contract": "0x47d748c9babd5cca642f9f98e07442c0b5b04d2f",
+      "file": "/home/nicklatkovich/pixelplex/riochain/zenterest-price-feed/contracts/contracts/ZenterestPriceFeed.sol",
+      "line": 51,
+      "title": "Fix: the stale price is refused",
+      "text": "The WHITE price is about 581 days old, far past the 1-day limit, so the require fails with Price is stale. Nothing is borrowed, the flash loan is rolled back, and zenWHITE keeps its 4.909 WHITE with no bad debt on its books."
+    }
+  ]
+}

@@ -82,6 +82,60 @@ sequenceDiagram
 
 Apply the invariant before mutating state: accrue interest before adding principal; reject duplicate signers; use checked casts and bounded lengths; validate token/target/DAO identities; use `nonReentrant`; enforce slippage and fee equality; and validate the canonical authority or ownership relationship described by the report.
 
+## Fix
+
+**Only unwind positions whose pool holds the vault's stNXM.** `decreaseLiquidity` now starts
+with a check that the position's pool contains the vault's own token, so a position from any
+other pool is rejected. This is the check EaseDeFi shipped in `stNXM.decreaseLiquidity`
+([commit 8071708](https://github.com/EaseDeFi/stNXM-Contracts/commit/807170825a6b993412c51e569cd35a191842685e)),
+with the same revert string. The synthetic model gains one mapping (each position's `token0`,
+appended after `liquidity`) and a registered vault position; the function's signature is unchanged.
+
+```diff
+-contract PositionManager { mapping(uint256=>uint256) public liquidity; constructor(){liquidity[1]=1000;} function decreaseLiquidity(uint256 tokenId,uint128 amount) external returns(uint256){ uint256 l=liquidity[tokenId]; require(l>=amount,"liquidity"); liquidity[tokenId]=l-amount; return amount; } }
++contract PositionManager { mapping(uint256=>uint256) public liquidity; constructor(){liquidity[1]=1000; liquidity[2]=1000; token0[2]=address(this);}
++    // FIX (EaseDeFi 8071708): each position records its pool's token0. Position 2 is the vault's own wNXM/stNXM position (stNXM, here
++    // address(this), is token0); position 1 is an arbitrary position from another pool. Only positions whose pool holds stNXM can be unwound.
++    mapping(uint256=>address) public token0;
++    function decreaseLiquidity(uint256 tokenId,uint128 amount) external returns(uint256){ require(token0[tokenId]==address(this),"Dex token ID is not valid."); uint256 l=liquidity[tokenId]; require(l>=amount,"liquidity"); liquidity[tokenId]=l-amount; return amount; } }
+```
+
+**Why it stops the exploit.** The attack unwinds position 1, a position whose pool does not
+contain stNXM, with `decreaseLiquidity(1, 1000)`. In the real contract that is what lets the
+owner burn stNXM the vault holds for pending withdrawals. With the fix the call reverts with
+`Dex token ID is not valid.` before any liquidity is removed: position 1 keeps its 1000, `run()`
+reverts, `stolen` stays 0 and no `Proof` event is emitted. The vault's own stNXM position can
+still be unwound as before.
+
+**Provenance.** Sherlock issue 176 recommends checking that `tokenId` belongs to the wNXM/stNXM
+pool. EaseDeFi's fix reads `token0`/`token1` from `nfp.positions(tokenId)` and requires the
+stNXM side to be the stNXM contract itself; its own comment says this does not pin the exact
+pool but makes sure the stNXM it burns was really withdrawn from the position. The PoC has no
+real position manager: its `PositionManager.decreaseLiquidity(uint256,uint128)` stands in for
+`stNXM.decreaseLiquidity`, so the patch stores each position's `token0` (stNXM, modelled as
+`address(this)`, is token0) and runs the same `require` at the top of the function rather than
+after the burn (the whole call reverts either way). The constructor also registers position 2 as
+the vault's own stNXM position so the patched model has an honest position to unwind.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw.sol](patch/src/test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw.sol);
+[test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw_patch.sol](test/64081-h-3-owner-can-steal-funds-on-withdraw-by-burning-wrong-unisw_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `decreaseLiquidity(1, 1000)` removes all 1000 liquidity of position 1, `Proof(1000)` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Dex token ID is not valid.`; position 1 keeps 1000, `stolen` is 0 |
+| `test_patched_vaultPositionStillDecreases` (functionality) | PASS: the vault's stNXM position unwinds 400 then 600 to 0; over-withdrawing still reverts with `liquidity` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `decreaseLiquidity(1, 1000)` call
+that now reverts.
+
 ## How to reproduce
 
 ```bash

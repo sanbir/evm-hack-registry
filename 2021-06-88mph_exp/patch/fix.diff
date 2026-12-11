@@ -1,0 +1,10 @@
+--- a/contracts/NFT.sol
++++ b/contracts/NFT.sol
+@@ -41,6 +41,7 @@
+         string calldata tokenName,
+         string calldata tokenSymbol
+     ) external {
++        require(owner() == address(0), "NFT: initialized");
+         _transferOwnership(newOwner);
+         _tokenName = tokenName;
+         _tokenSymbol = tokenSymbol;

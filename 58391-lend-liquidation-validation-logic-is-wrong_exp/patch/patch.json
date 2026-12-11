@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the borrower's current health, not a hypothetical borrow of the seize amount",
+  "summary": "`_checkLiquidationValid` now passes `borrowAmount = 0` to `getHypotheticalAccountLiquidityCollateral` instead of `payload.amount`. `payload.amount` is the number of collateral tokens to seize, so it no longer inflates the borrow side; a healthy borrower (500e18 borrowed against 1000e18 collateral) is not liquidatable and nothing is seized.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/930",
+    "note": "The Sherlock finding's Mitigation replaces payload.amount with 0 in the getHypotheticalAccountLiquidityCollateral call. The sponsor confirmed the issue and the judging thread lists fix commit tenfinance/Lend-V2@8df0853, but that repository is not public, so the shipped change could not be read. The patch applies the recommendation to the one vulnerable line; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58391-lend-liquidation-validation-logic-is-wrong.sol",
+      "patched": "patch/src/test/58391-lend-liquidation-validation-logic-is-wrong.sol"
+    }
+  ],
+  "test": "test/58391-lend-liquidation-validation-logic-is-wrong_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bug not triggered: healthy position was not flagged liquidatable",
+    "label": "Reverts with \"bug not triggered\": the healthy borrower is not liquidatable, so none of the 1000e18 collateral is seized and the sink stays at 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 133,
+    "title": "Fix: no hypothetical borrow in the liquidation check",
+    "text": "The check now passes borrowAmount = 0 instead of payload.amount. payload.amount is the 600e18 of collateral to seize, not a new borrow, so the borrow side stays at the real 500e18. 500e18 > 1000e18 is false: the position is healthy and the liquidation is rejected."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Same run: a healthy position",
+      "text": "run() starts as before: the borrower has 1000e18 of collateral against a 500e18 borrow, an LTV of 50%."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "The attacker sends the liquidation message",
+      "text": "The payload is unchanged: payload.amount is 600e18, the collateral to seize, and the attacker is the liquidator."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 133,
+      "title": "Fix: the seize amount is no longer counted as a borrow",
+      "text": "getHypotheticalAccountLiquidityCollateral is called with borrowAmount = 0, so it returns the real 500e18 borrowed against 1000e18 of collateral, not 1100e18 against 1000e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 161,
+      "title": "The liquidation is rejected",
+      "text": "borrowed > collateral is false, so liquidate takes the else branch it never reached in the vulnerable run and returns false. _handleLiquidationExecute does not run and the borrower keeps all 1000e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 230,
+      "title": "The run reverts: nothing was seized",
+      "text": "The run requires the liquidation to have executed. It did not, so require reverts with \"bug not triggered\" and the whole run is rolled back: the attacker holds no seized collateral and the sink holds 0 SEIZED."
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+--- a/AkuAuction.sol
++++ b/AkuAuction.sol
+@@ -578,6 +578,18 @@
+         require(sent, "Failed to refund bidder");
+     }
+ 
++    mapping(address => uint256) public pendingRefunds;
++    uint256 public totalPendingRefunds;
++
++    function withdrawRefund() external {
++        uint256 refund = pendingRefunds[msg.sender];
++        require(refund > 0, "No refund");
++        pendingRefunds[msg.sender] = 0;
++        totalPendingRefunds -= refund;
++        (bool sent, ) = msg.sender.call{value: refund}("");
++        require(sent, "Failed to refund bidder");
++    }
++
+     function processRefunds() external {
+       require(block.timestamp > expiresAt, "Auction still in progress");
+       uint256 _refundProgress = refundProgress;
+@@ -598,8 +610,8 @@
+             }
+             allBids[i].finalProcess = 1;
+             if (refund > 0) {
+-                (bool sent, ) = bidData.bidder.call{value: refund}("");
+-                require(sent, "Failed to refund bidder");
++                pendingRefunds[bidData.bidder] += refund;
++                totalPendingRefunds += refund;
+             }
+           }
+           
+@@ -613,10 +625,10 @@
+ 
+     function claimProjectFunds() external onlyOwner {
+         require(block.timestamp > expiresAt, "Auction still in progress");
+-        require(refundProgress >= totalBids, "Refunds not yet processed");
++        require(refundProgress >= bidIndex, "Refunds not yet processed");
+         require(akuNFTs.airdropProgress() >= totalBids, "Airdrop not complete");
+ 
+-        (bool sent, ) = project.call{value: address(this).balance}("");
++        (bool sent, ) = project.call{value: address(this).balance - totalPendingRefunds}("");
+         require(sent, "Failed to withdraw");        
+     }
+ 

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Record lastMintedPeriod after minting the period's emission",
+  "summary": "`updatePeriod()` now sets `lastMintedPeriod = currentPeriod` after its two mints. The `currentPeriod > lastMintedPeriod` gate is then true only once per period, so repeated calls in the same period mint nothing and the Kitten supply grows by one emission per period.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/KittenSwap-security-review_2025-06-12.md",
+    "note": "Pashov Audit Group (KittenSwap review, finding C-02) recommends adding `lastMintedPeriod = currentPeriod;` at the end of the minting branch of Minter.updatePeriod(). The report names a fixes review commit (Kittenswap/contracts 83798b6), but that repository is not public (GitHub returns 404), so the shipped change could not be checked. The patch applies the recommended line in place of the PoC's `// MISSING:` comment, as the last statement of the minting branch; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58206-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol",
+      "patched": "patch/src/test/58206-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin.sol"
+    }
+  ],
+  "test": "test/58206-c-02-lack-of-lastmintedperiod-update-allows-unlimited-mintin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minting not unbounded",
+    "label": "Reverts with minting not unbounded: 10 calls mint one period (200 KITTEN), not 2000, so no excess is minted to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the minted period is recorded",
+    "text": "After minting 100 KITTEN to rebaseReward and 100 KITTEN to voter, updatePeriod() sets lastMintedPeriod to the current period (1). From now on currentPeriod > lastMintedPeriod is false until a new period starts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Same attack: call updatePeriod() 10 times",
+      "text": "run() loops exactly as before, calling vuln.updatePeriod() 10 times in the same period (period 1)."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "First call: the gate is open",
+      "text": "lastMintedPeriod is still 0 and the current period is 1, so the first call enters the minting branch."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 59,
+      "title": "The period's emission is minted once",
+      "text": "100 KITTEN goes to rebaseReward and 100 KITTEN to voter, the legitimate 200 KITTEN for period 1."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: lastMintedPeriod = 1",
+      "text": "The new line records that period 1 has been minted."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "occurrence": 2,
+      "title": "Second call: the gate is closed",
+      "text": "1 > 1 is false, so this call and the 8 after it skip the minting branch and mint nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 96,
+      "title": "No unbounded mint to show",
+      "text": "totalSupply is 200 KITTEN, not 10 x 200 = 2000. The run's harm check require(totalMinted == CALLS * PER_PERIOD) fails with minting not unbounded, and the whole run is rolled back: the sink receives 0 KITTEN."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "The vulnerable contract is Ankr's FlowStakingPool implementation 0x213a1525c30b86b9668a0c98fd177b3d3af1f5a6 on Flow EVM (chain 747). Its source is verified on Blockscout (kept in sources/FlowStakingPool_213A15), but the Playground bundle has no contractSources at all for this PoC, so build-poc-patch.mjs cannot build a Patched overlay. patch/build-runtime.mjs compiles the patched source with the verified settings (solc 0.8.16, optimizer 200), after checking that the unmodified sources reproduce the on-chain runtime, and the forge test etches that runtime.",
+  "title": "Make stakeBondsWithCode() respect the bond-staking pause",
+  "summary": "`stakeBondsWithCode()` gets the `bondStakingUnpaused` modifier that `stakeBonds()` already has. Ankr had paused bond staking on Flow, so the bonded path that mints 1 ANKRFLOW per FLOW (aFLOWEVMb's unused 1e18 ratio, while ANKRFLOW is worth ~1.197 FLOW) is closed through both entry points and the helper can no longer mint cheap collateral.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/blockaid_/status/2094317778719142172",
+    "note": "No Ankr or More Markets post-mortem, fix commit or patched redeploy could be found: this run's web-search budget was exhausted and Blockaid's posts (the only public analysis linked from the write-up) were not retrievable (HTTP 402). The fix is derived from the trace and the verified sources: every ANKRFLOW the helper supplies comes from FlowStakingPool.stakeBondsWithCode() + aFLOWEVMb.unlockShares(); EarnConfig.isBondStakingPaused() is true at the fork block (stakeBonds() reverts with 'bond staking is paused'), but the referral variant stakeBondsWithCode(), documented as stakeBonds() with an extra param, omits the bondStakingUnpaused modifier. The patch adds exactly that modifier to the FlowStakingPool implementation. Aligning BearingToken.ratio() with the certificate's ratio would also stop the cheap mint, but it would re-enable a bond product governance had switched off, on a ratio choice we cannot confirm; it is mentioned as hardening only."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x213a1525c30b86b9668a0c98fd177b3d3af1f5a6",
+      "chainId": 747,
+      "contractName": "FlowStakingPool",
+      "files": ["@ankr.com/contracts/earn/extension/ReferralLiquidTokenStakingPool.sol"]
+    }
+  ],
+  "test": "test/MoreMarkets_patch.sol"
+}

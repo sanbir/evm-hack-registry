@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Rebuild the whitelist digest from msg.sender inside the contract",
+  "summary": "`_checkAndSaveWL` no longer takes a hash from the caller. It decodes the whitelist `code`, rebuilds the digest as `keccak256(abi.encode(msg.sender, approvedPurchaseAmount, code))` and spends the code, as EthSign's deployed `NFTSimpleAuction` does. A signature made for one buyer then recovers to a random address for any other caller, so the front-run reverts with `InvalidSignature`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x4795238220da1c1da78a8aaf2b32da796dbb697f#code",
+    "note": "OtterSec recommended a per-user nonce in the signed data; the report says the issue was fixed in commit adf0fe6, which is not public. EthSign's verified NFTSimpleAuction on Ethereum (0x4795…697F, also 0x4db4…3537) shows the shipped fix: _checkAndSaveWL decodes a code and checks the signature over getMessageHash(approvedPurchaseAmount, freeMint, code, _msgSender()) = keccak256(abi.encode(block.chainid, amount, freeMint, code, recipient)), wrapped in toEthSignedMessageHash, then marks usedCodes[code]. The patch adopts the part that fixes this bug: the contract rebuilds the digest with msg.sender and spends the code. It keeps the reduction's (buyer, amount, code) digest without chainid, freeMint and the EIP-191 prefix, so the existing signature stays valid for the intended buyer. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol",
+      "patched": "patch/src/test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun.sol"
+    }
+  ],
+  "test": "test/47227-signature-reuse-via-front-running-ottersec-none-ethsign-laun_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InvalidSignature",
+    "label": "Reverts with InvalidSignature: the attacker mints 0 NFTs and the whitelist code stays unspent for the intended buyer"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: the signature does not match the caller's digest",
+    "text": "The auction rebuilt the digest as keccak256(abi.encode(msg.sender, 5, code)) with the attacker contract as msg.sender. The signer signed the intended buyer's digest, so ecrecover returns some other address and the check reverts with InvalidSignature. The revert unwinds purchase() and run(): nothing is minted and no code is marked used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 145,
+      "title": "Same attack: rebuild the digest the signer produced",
+      "text": "run() starts exactly as before. The digest is keccak256 of the intended buyer, the amount 5, and the whitelist code."
+    },
+    {
+      "contract": "exploit",
+      "line": 147,
+      "title": "The caller is not the intended buyer",
+      "text": "This purchase is submitted by the attacker contract, not by 0x2222…2222."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Submit the victim's signature",
+      "text": "purchase(5, extra) carries the copied bytes and the 65-byte signature, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "The contract builds the digest itself",
+      "text": "The patched _checkAndSaveWL ignores any caller-supplied hash. It hashes msg.sender (the attacker contract), the amount 5 and the code, so the digest differs from the one the signer signed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: the signer check fails and reverts",
+      "text": "ecrecover over the attacker's digest does not return authorizedWLSigner, so purchase() reverts with InvalidSignature. No NFTs are minted and the code is not spent."
+    }
+  ]
+}

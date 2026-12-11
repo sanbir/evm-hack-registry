@@ -1,0 +1,35 @@
+--- a/test/65329-global-mp-cap-invariant-can-be-broken-on-unstake-causing-ari.sol
++++ b/test/65329-global-mp-cap-invariant-can-be-broken-on-unstake-causing-ari.sol
+@@ -51,20 +51,8 @@
+         lastMPUpdatedTime = lastTime;
+     }
+ 
+-    function _totalMP() internal view returns (uint256) {
+-        if (totalStaked == 0) return totalMPAccrued;
+-        uint256 elapsed = block.timestamp - lastMPUpdatedTime;
+-        // simplified accrual rate: 1 MP per second per unit staked scale
+-        uint256 accruedMP = elapsed * totalStaked / 1e18;
+-        if (totalMPAccrued + accruedMP > totalMaxMP) {
+-            // FIX: if (totalMPAccrued >= totalMaxMP) return totalMaxMP;
+-            accruedMP = totalMaxMP - totalMPAccrued; // @> VULN: underflows when totalMPAccrued > totalMaxMP
+-        }
+-        return totalMPAccrued + accruedMP;
+-    }
+-
+     function _updateGlobalState() internal {
+-        totalMPAccrued = _totalMP();
++        // FIX: no global MP accrual any more: _totalMP() and its totalMaxMP - totalMPAccrued clamp are gone
+         lastMPUpdatedTime = block.timestamp;
+     }
+ 
+@@ -85,9 +73,7 @@
+         v.stakedBalance -= amount;
+         totalStaked -= amount;
+ 
+-        // Asymmetric global reduction - blamed propagation
+-        totalMPAccrued -= _deltaMpTotal; // @> VULN: deltaMax > deltaTotal when vault unsaturated → can break totalMPAccrued <= totalMaxMP
+-        totalMaxMP -= _deltaMpMax;
++        // FIX: totalMPAccrued / totalMaxMP are no longer adjusted here (the protocol removed both aggregates)
+     }
+ }
+ 

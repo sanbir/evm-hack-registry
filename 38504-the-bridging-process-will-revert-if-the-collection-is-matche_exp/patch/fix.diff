@@ -1,0 +1,48 @@
+--- a/test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol
++++ b/test/38504-the-bridging-process-will-revert-if-the-collection-is-matche.sol
+@@ -48,8 +48,8 @@
+     error ErrorVerifyingAddressMapping();
+ 
+     // L1Bridge's OWN address-pairing storage — populated only on the chain a
+-    // collection is withdrawn TO. Neither mapping is ever written by the
+-    // function below (it is `view`), matching the real contract.
++    // collection is withdrawn TO. FIX: the function below now records the
++    // pairing when a request carries both addresses and neither is mapped.
+     mapping(uint256 => address) internal _l2ToL1Addresses;
+     mapping(address => uint256) internal _l1ToL2Addresses;
+ 
+@@ -65,7 +65,7 @@
+     function _verifyRequestAddresses(
+         address collectionL1Req,
+         uint256 collectionL2Req
+-    ) internal view returns (address) {
++    ) internal returns (address) {
+         address l1Req = collectionL1Req;
+         uint256 l2Req = collectionL2Req;
+         address l1Mapping = _l2ToL1Addresses[collectionL2Req];
+@@ -83,16 +83,18 @@
+             }
+         }
+ 
++        // FIX: L2 is present, L1 address too, and there is no mapping:
++        // record the pairing from the request instead of reverting.
++        if (l2Req > 0 && l1Req > address(0) && l1Mapping == address(0) && l2Mapping == 0) {
++            _l1ToL2Addresses[l1Req] = collectionL2Req;
++            _l2ToL1Addresses[collectionL2Req] = l1Req;
++            return l1Req;
++        }
++
+         // L2 address is present, and L1 address too.
+         if (l2Req > 0 && l1Req > address(0)) {
+             if (l1Mapping != l1Req) {
+-                // @> VULN: l1Mapping is 0 whenever this collection's L1<->L2
+-                //    pairing was only ever recorded on L2 (from an earlier
+-                //    L1->L2 bridge) — L1Bridge's own storage was never
+-                //    written. This branch has NO path to populate the
+-                //    mapping; it can only compare and revert.
+-                //    FIX (upstream): if l1Mapping == 0 && l2Mapping == 0,
+-                //    WRITE the mapping here instead of reverting.
++                // A mapping exists and disagrees with the request.
+                 revert InvalidCollectionL1Address();
+             } else if (l2Mapping != l2Req) {
+                 revert InvalidCollectionL2Address();

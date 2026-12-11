@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the income getter with the cached liquidity rate",
+  "summary": "`getLiquidityIndex` (behind `getNormalizedIncome`) now applies the cached `rateData.currentLiquidityRate`, the rate `updateState` books, instead of recomputing the rate from the live `protocolFeeRate`. A fee change between updates no longer moves the getter away from the index the protocol accrues.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/RegnumAurum-security-review_2025-08-12.md",
+    "note": "Pashov Audit Group H-01 recommends using the cached rate in getNormalizedIncome / getNormalizedDebt instead of recalculating it. The report marks the finding Resolved and names fix-review commit 824afcb of RegnumAurumAcquisitionCorp/contracts, but that repository is not public, so the shipped code could not be checked. The patch applies the recommendation to the one getter this PoC reproduces (the PoC has no debt getter); a one-line in-place change, layout and interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63401-h-01-parameter-change-skews-getters-pashov-audit-group-none.sol",
+      "patched": "patch/src/test/63401-h-01-parameter-change-skews-getters-pashov-audit-group-none.sol"
+    }
+  ],
+  "test": "test/63401-h-01-parameter-change-skews-getters-pashov-audit-group-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "getter not skewed by parameter change",
+    "label": "Reverts with getter not skewed by parameter change: after the 10% -> 30% fee change getNormalizedIncome still returns the booked 1.072e27, so no SKEW is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 184,
+    "occurrence": 7,
+    "title": "Fix: the getter uses the cached rate",
+    "text": "getLiquidityIndex now accrues the elapsed year with rateData.currentLiquidityRate (0.072, cached at the 10% fee) instead of recomputing 0.056 from the new 30% fee, so after the fee change getNormalizedIncome still returns 1.072e27, the index updateState books."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "Same run as the exploit",
+      "text": "run() deploys the reserve at a 10% fee, sets the clock to one year, reads getNormalizedIncome, raises the fee to 30% with setProtocolFeeRate(3e26) and reads getNormalizedIncome again."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 87,
+      "title": "Reserve deployed at a 10% fee",
+      "text": "The constructor caches currentLiquidityRate = 0.08 * (1 - 0.10) = 0.072, the rate updateState will book for the elapsed year."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 191,
+      "occurrence": 7,
+      "title": "Income read after the fee change",
+      "text": "getNormalizedIncome is called after protocolFeeRate became 30%. On the original code its getter recomputed the rate as 0.056 here and returned 1.056e27."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 184,
+      "occurrence": 7,
+      "title": "Fix: the getter uses the cached rate",
+      "text": "The patched getter accrues with the cached 0.072 rate, the same rate updateState books, so the post-change read is 1.072e27 and equals the booked liquidityIndex. The exploit's require(incomeAfterChange != bookedIndex) then reverts with getter not skewed by parameter change: the depositor's balance reads 1072, not 1056, and the sink gets 0 SKEW."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/test/61079-folks-borrow-balance.sol
++++ b/test/61079-folks-borrow-balance.sol
+@@ -4,7 +4,7 @@
+ // AuditVault 61079: Folks Finance borrow balance omits interest. Reduced local model preserves the reported state transition.
+ 
+ contract Vulnerable {
+-    uint256 public principal = 100; uint256 public interest = 25; function getLoanLiquidity() external view returns (uint256) { return principal; }
++    uint256 public principal = 100; uint256 public interest = 25; function getLoanLiquidity() external view returns (uint256) { return principal + interest; } // FIX: borrow balance grows by the accrued interest (new index / old index)
+ }
+ 
+ contract Exploit {

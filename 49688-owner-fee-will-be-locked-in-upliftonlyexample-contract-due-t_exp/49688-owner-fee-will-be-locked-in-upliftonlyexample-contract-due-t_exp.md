@@ -75,6 +75,56 @@ Every owner fee charged by this hook is stuck in the contract. The owner cannot 
 
 Call `_vault.sendTo(feeToken, owner(), ownerFee)`.
 
+## Fix
+
+**Send the owner fee to the owner instead of the hook.** `onAfterSwap` passes `owner` to
+`_vault.sendTo` instead of `address(this)`, and the `SwapHookFeeCharged` event names the same
+recipient. Nothing else changes: the storage layout, the interface and the vault are as before.
+
+```diff
+     function onAfterSwap(address feeToken, uint256 ownerFee) external {
+         if (ownerFee > 0) {
+-            // @> VULN: owner fee is sent to this hook, which has no function that can transfer it out
+-            _vault.sendTo(feeToken, address(this), ownerFee);
+-            emit SwapHookFeeCharged(address(this), feeToken, ownerFee);
++            // FIX: the owner fee goes to owner(); the hook has no way to move tokens out
++            _vault.sendTo(feeToken, owner, ownerFee);
++            emit SwapHookFeeCharged(owner, feeToken, ownerFee);
+         }
+     }
+```
+
+**Why it stops the exploit.** The harm is the 1 token fee landing in a hook that cannot transfer it
+out. With the fix the vault pays that token straight to the owner, so the hook balance stays 0. The
+run's check that the hook holds the fee (`require(hookBalance == FEE)`) reverts with
+`fee locked in hook` and the run is rolled back. Repeating the same swap outside the exploit's
+check credits the owner 1e18 and leaves the hook at 0.
+
+**Provenance.** The finding's recommendation: `_vault.sendTo(feeToken, owner(), ownerFee)`. In this
+PoC `owner` is a public state variable, so the patch reads it directly; the event's recipient
+argument changes with it so the log matches the transfer. No protocol fix was found:
+`UpliftOnlyExample.sol` on the `main` branch of
+[QuantAMMProtocol/QuantAMM-V1](https://github.com/QuantAMMProtocol/QuantAMM-V1/blob/main/pkg/pool-hooks/contracts/hooks-quantamm/UpliftOnlyExample.sol)
+still sends the owner fee to `address(this)` (checked 2026-12-11).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol](patch/src/test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t.sol);
+[test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t_patch.sol](test/49688-owner-fee-will-be-locked-in-upliftonlyexample-contract-due-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_owner_fee_locked_in_hook` (control, original code) | PASS: hook holds 1e18, owner holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `fee locked in hook`; the same swap then pays the owner 1e18 and leaves the hook at 0 |
+| `test_patched_feesAccrueToOwnerAcrossSwaps` (functionality) | PASS: a zero fee moves nothing; fees of 1 and 2 tokens give the owner 3e18, the hook 0, the vault 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same swap against the fixed hook. "Go to the fix" stops on the `sendTo` call that now names the owner.
+
 ## How to reproduce
 
 ```bash

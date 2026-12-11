@@ -1,0 +1,11 @@
+--- a/test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol
++++ b/test/33494-h-07-dos-of-completequeuedwithdrawal-when-erc20-buffer-is-fi.sol
+@@ -119,7 +119,7 @@
+         _;
+     }
+ 
+-    function fillERC20withdrawBuffer(address _asset, uint256 _amount) external virtual onlyRestakeManager {
++    function fillERC20withdrawBuffer(address _asset, uint256 _amount) external virtual { // FIX: no onlyRestakeManager
+         require(_asset == address(token), "asset");
+         token.transferFrom(msg.sender, address(withdrawQueue), _amount);
+         withdrawQueue.creditBuffer(_amount);

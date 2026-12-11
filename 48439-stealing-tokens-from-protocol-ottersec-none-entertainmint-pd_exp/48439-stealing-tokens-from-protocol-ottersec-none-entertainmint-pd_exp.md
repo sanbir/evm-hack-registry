@@ -79,6 +79,56 @@ The creator receives 10 WETH. Those tokens were another project's deposit. The f
 
 Reject raise and tier edits once `block.timestamp` reaches `presaleStart`, including the scheduled gap after presale.
 
+## Fix
+
+**Allow currency changes only before presale starts.** `updateCurrency()` now requires
+`block.timestamp < presaleStart` instead of only checking that the raise is Scheduled. That is
+the one changed condition: the storage layout, the interface, the owner check, `close`,
+`withdraw` and the PoC's own `updateCurrencyFixed` control are untouched.
+
+```diff
+     function updateCurrency(address next) external {
+         require(msg.sender == attackerRaise.owner, "owner");
+-        require(scheduled(), "scheduled");
+-        // @> VULN: currency changes after presale tokens were already minted.
++        require(block.timestamp < attackerRaise.presaleStart, "presale started");
++        // FIX: no edits once presale minting can start, including the scheduled gap after presale.
+         attackerRaise.currency = next;
+     }
+```
+
+**Why it stops the exploit.** The attack needs a currency switch in the scheduled gap after
+presale, when the goal is already minted in the worthless token. `scheduled()` is true in that
+gap, but `block.timestamp < presaleStart` is not, so the call reverts with `presale started`.
+The revert rolls back `run()`: the currency stays the presale token, the raise is never closed,
+nothing is withdrawn, and the contract keeps the other project's 10 WETH. Before presale starts,
+the owner can still change the currency.
+
+**Provenance.** This is OtterSec's recommendation: change the update condition to
+`block.timestamp < raise.presaleStart`. The finding says Entertainmint fixed the bug by checking
+the block timestamp (commit `35c8d1f`). That repository is not public, so the patch applies the
+recommendation as written rather than the shipped code.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol](patch/src/test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd.sol);
+[test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd_patch.sol](test/48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 48439-stealing-tokens-from-protocol-ottersec-none-entertainmint-pd_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_currency_switch_withdraws_the_other_projects_weth` (control, original code) | PASS: the creator withdraws 10 WETH, the contract's WETH balance drops to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `presale started`; currency unchanged, raise not funded, contract keeps 10 WETH, creator gets 0 |
+| `test_patched_updateBeforePresaleStillWorks` (functionality) | PASS: the owner switches the currency before presale; a non-owner is rejected; in the scheduled gap after presale the update reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `presaleStart` check in
+`updateCurrency`, which reverts the currency switch.
+
 ## How to reproduce
 
 ```bash

@@ -78,6 +78,75 @@ The first redeemer receives 20 base that belongs to the other depositor. The oth
 
 Skip the allowance check when `spender` is the minter, or have the vault burn its own balance through an `onlyMinter` function. Both are in the report. The shipped fix skips allowance for the minter.
 
+## Fix
+
+**Let hil's registered minter burn without an allowance.** `Hil.burnFrom` now skips the
+allowance check when the caller is the registered `minter`, as it already did for the holder
+and the owner. This is the fix Syntetika shipped
+([commit 9cdb8d7](https://github.com/SyntetikaLabs/monorepo/commit/9cdb8d745a8b3279a188639a0ee7958b63b68f44)).
+The model's `Hil` had no minter role, so the patch appends a `minter` variable after the
+existing state and an owner-only `setMinter`, and the Exploit's deployment registers its
+Minter. `Minter`, `Vault` and `Exploit.run()` are unchanged apart from a comment.
+
+```diff
+     mapping(address => mapping(address => uint256)) public allowance;
++    address public minter; // FIX: the minter role, appended after the existing state
+ 
+     constructor(address _owner) {
+         owner = _owner;
+     }
+ 
++    function setMinter(address _minter) external {
++        require(msg.sender == owner, "owner"); // FIX: only the token owner (admin) registers the minter
++        minter = _minter;
++    }
++
+     function burnFrom(address from, uint256 amount) external {
+-        if (msg.sender != from && msg.sender != owner) {
++        if (msg.sender != from && msg.sender != owner && msg.sender != minter) { // FIX: the minter burns without allowance
+             require(allowance[from][msg.sender] >= amount, "ERC20InsufficientAllowance");
+             allowance[from][msg.sender] -= amount;
+         }
+@@ Exploit constructor (deployment)
+         minter = new Minter(hil, vault, address(this));
++        hil.setMinter(address(minter)); // FIX (deployment): register the Minter on hil, as the real deploy does
+```
+
+**Why it stops the exploit.** The overpayment needs `realizeLosses(30)` to fail, so the vault
+still holds 300 hil against 270 base when the 200-share redeem is priced. With the fix the
+Minter's `burnFrom(vault, 30)` skips the allowance check and burns 30 hil, so the vault holds
+270 hil. `run()` asserts the loss path is dead (`require(lossesReverted, "realized")`), so the
+patched run reverts with `realized` before any redeem: the vault keeps its 270 base. Redeeming
+after the burn pays the fair 180 and leaves 90 for the other depositor.
+
+**Provenance.** Cyfrin's report offers three mitigations: the vault approves the Minter at
+initialization, the vault burns its own balance through an `onlyMinter` function, or
+`burnFrom` skips the allowance when the spender is the minter. Syntetika shipped the third,
+and Cyfrin verified it as "Allowance skipped when spender is minter". The monorepo is private
+(the commit link returns 404), so the patch implements that verified description rather than
+copying the diff. The real `HilToken` registers its minter through an admin two-step
+(`requestMinterChange` then `setMinter`); the model uses a single owner-only `setMinter`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol](patch/src/test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va.sol);
+[test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va_patch.sol](test/66047-minterrealizelosses-is-dead-by-default-reverts-on-missing-va_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_missing_allowance_overpays_the_redeemer_by_20` (control, original code) | PASS: `realizeLosses` reverts, redeemer paid 200, vault left with 70 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `realized`; vault keeps 270 base, redeemer gets 0, shares not burned |
+| `test_patched_realizeLossesBurnsWithoutAllowanceAndRedeemIsFair` (functionality) | PASS: with a zero allowance `realizeLosses(30)` burns 300 to 270 hil; the redeem pays 180 and leaves 90 |
+| `test_patched_privilegeStaysWithMinterAndOwner` (functionality) | PASS: a stranger cannot call `realizeLosses` or `setMinter`, and still needs an allowance for `burnFrom` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the `burnFrom` check that now lets
+the Minter burn the vault's 30 hil loss.
+
 ## How to reproduce
 
 ```bash

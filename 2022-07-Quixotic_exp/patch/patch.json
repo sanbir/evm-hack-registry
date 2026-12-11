@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Disable ERC-20 payments on fills whose payer is not signed",
+  "summary": "`fillSellOrder` (and `fillDutchAuctionOrder`, which has the same unsigned `buyer`) now require `paymentERC20 == address(0)`: the only payment is the caller's own `msg.value`. The exchange can no longer pull ERC-20 from a `buyer` address that the seller's signature does not cover, so a standing allowance can't be spent by someone else's order.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://optimistic.etherscan.io/address/0x3f9da045b0f77d707ea4061110339c4ea8ecfa70#code",
+    "note": "Quixotic paused ExchangeV4 on 1 Jul 2022 and on 2 Jul 2022 deployed ExchangeV5 (0x3f9d…fa70, verified), whose fillSellOrder starts with `require(paymentERC20 == address(0), \"ERC20 payments are disabled.\")` and pays only from msg.value; V5 also dropped dutch auctions and buy orders. The patch applies that guard verbatim to ExchangeV4's fillSellOrder and, for the same root cause, to fillDutchAuctionOrder. fillBuyOrder keeps ERC-20: there the payer is the signer of the buy order."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6",
+      "chainId": 10,
+      "contractName": "ExchangeV4",
+      "files": [
+        "ExchangeV4.sol"
+      ]
+    }
+  ],
+  "test": "test/Quixotic_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20 payments are disabled.",
+    "label": "Reverts with \"ERC20 payments are disabled.\": the victim keeps all 2,736.19 OP"
+  },
+  "fix": {
+    "contract": "0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6",
+    "file": "ExchangeV4.sol",
+    "line": 1641,
+    "title": "Fix: ERC-20 payment is refused before anything is checked or moved",
+    "text": "The order asks to be paid in OP, so `require(paymentERC20 == address(0))` fails with \"ERC20 payments are disabled.\" A sell-order fill now pays only with the caller's own ETH (`msg.value`). The exchange never reaches the code that charged the unsigned `buyer`, so the victim's OP allowance cannot be spent by an order the victim never signed."
+  },
+  "story": [
+    {
+      "contract": "0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6",
+      "file": "ExchangeV4.sol",
+      "line": 1626,
+      "title": "Same attack: the attacker submits its own order with the victim as buyer",
+      "text": "The attacker calls `fillSellOrder` exactly as in the vulnerable run: seller = attacker, a worthless attacker-owned ERC-1155, `price` = the victim's whole 2,736.19 OP balance, `paymentERC20` = OP, a valid signature by the attacker, and `buyer` = the victim, who has a 1,999,995 OP allowance to the exchange."
+    },
+    {
+      "contract": "0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6",
+      "file": "ExchangeV4.sol",
+      "line": 1365,
+      "title": "The entry guards pass as before",
+      "text": "`whenNotPaused` and `nonReentrant` run unchanged: the exchange is live at the fork block and this is a fresh, non-reentrant call."
+    },
+    {
+      "contract": "0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6",
+      "file": "ExchangeV4.sol",
+      "line": 1641,
+      "title": "Fix: the OP payment is refused",
+      "text": "`require(paymentERC20 == address(0))` fails with \"ERC20 payments are disabled.\" The call reverts before the signature check, the NFT transfer and both `safeTransferFrom(buyer, …)` calls, so the victim keeps all 2,736.19 OP and the attacker gains nothing."
+    }
+  ]
+}

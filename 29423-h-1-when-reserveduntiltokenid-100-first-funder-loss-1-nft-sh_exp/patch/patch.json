@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start every founder's schedule at token id 0",
+  "summary": "`addFounders` seeds the scheduling cursor with `baseTokenId = 0` instead of `reservedUntilTokenId`. Every slot is then written inside the [0, 99] range that `isForFounder` looks up, so a founder promised 10% gets all 10 slots whatever `reservedUntilTokenId` is.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/ourzora/nouns-protocol/pull/122/commits/5f12ca4a21aaae6ca1289e5517d3545a27325366",
+    "note": "Nouns Builder's fix (PR #122, commit 5f12ca4, 'Correctly sets inital baseTokenId as 0 in the _addFounders function') replaces `uint256 baseTokenId = reservedUntilTokenId;` with `uint256 baseTokenId = 0;`, the first of the report's two recommendations. The commit also drops the now-unused parameter from the internal `_addFounders`; this PoC's `addFounders` stands in for both the external entry points and `_addFounders`, so its signature (and the Exploit's call) stays and the parameter is simply unused. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol",
+      "patched": "patch/src/test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh.sol"
+    }
+  ],
+  "test": "test/29423-h-1-when-reserveduntiltokenid-100-first-funder-loss-1-nft-sh_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "setup: slot 200 should have been scheduled for the founder",
+    "label": "Reverts with setup: slot 200 should have been scheduled: the founder's first slot is id 0, not the unreachable id 200, so all 10 promised slots are reachable"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 57,
+    "title": "Fix: the schedule starts at token id 0",
+    "text": "baseTokenId is seeded with 0, not with reservedUntilTokenId (200). The first slot is written at tokenRecipient[0], inside the [0, 99] range isForFounder reduces every token id to, and the remaining nine follow at 10, 20, ..., 90."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: a 10% founder with reservedUntilTokenId = 200",
+      "text": "run() schedules the founder exactly as before: percent 10 (10 of 100 tokens), reservedUntilTokenId 200."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 57,
+      "title": "Fix: the cursor starts at 0",
+      "text": "baseTokenId = 0. reservedUntilTokenId no longer decides where the founder's schedule begins."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 61,
+      "title": "The first slot is written at id 0",
+      "text": "_getNextTokenId(0) returns 0 (free), so tokenRecipient[0] is the founder's. The loop then writes 10, 20, ..., 90: ten slots, all inside [0, 99]."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Slot 200 is empty",
+      "text": "The run reads tokenRecipient(200) to confirm the wasted slot. Nothing was written there: the wallet is address(0)."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The wasted slot never appears",
+      "text": "The run requires slot 200 to hold the founder. It does not, so the require reverts with 'setup: slot 200 should have been scheduled for the founder' and the run is rolled back. Scheduled on the patched Token, the founder reaches 10 of 10 slots."
+    }
+  ]
+}

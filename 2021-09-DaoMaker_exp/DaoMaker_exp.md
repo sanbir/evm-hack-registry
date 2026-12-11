@@ -345,6 +345,93 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make init() revert once the clone is initialized.** `init()` gets one new first line,
+`require(!hasInitialized, "Vesting: already initialized")`. The contract already has this flag:
+the first `init()` sets `hasInitialized` (slot 6, byte 0, public getter `hasInitialized()`) and
+`addWhitelistedUsers()` requires it, but `init()` itself never checked it. Nothing else changes:
+no storage slot is added, no function signature changes, and every other path runs the original code.
+
+The vesting implementation has no verified source, so the line cannot be added in Solidity and
+recompiled. It is applied to the deployed runtime instead
+([patch/bytecode-patch.py](patch/bytecode-patch.py)): the `init()` entry in the function
+dispatcher now jumps to a small guard appended after the original code, which reverts if the
+flag is set and otherwise jumps into the unchanged original `init()`. No original byte moves, so
+every jump and string offset in the contract stays valid. Solidity equivalent, then the bytecode
+diff ([patch/fix.diff](patch/fix.diff)):
+
+```diff
+ function init(uint256 _startTime, uint256[] calldata _periods, uint256[] calldata _percents, address _token) external {
++    require(!hasInitialized, "Vesting: already initialized");
+     require(_startTime > block.timestamp, "Vesting: should start in future");
+     ...
+     hasInitialized = true;
+     token = IERC20(_token);
+     ...
+     transferOwnership(msg.sender);   // internal, no onlyOwner: this is how the attacker became owner
+ }
+```
+
+```diff
+ 000000f1: PUSH4 0x84304ad7          // init(uint256,uint256[],uint256[],address)
+ 000000f6: EQ
+-000000f7: PUSH2 0x02be              // original init() entry
++000000f7: PUSH2 0x1ccd              // guard stub
+ 000000fa: JUMPI
+ ...
++00001ccd: JUMPDEST                  // appended after the original code (and 32 STOP bytes)
++00001cce: PUSH1 0x06
++00001cd0: SLOAD
++00001cd1: PUSH1 0xff
++00001cd3: AND                       // hasInitialized
++00001cd4: ISZERO
++00001cd5: PUSH2 0x02be
++00001cd8: JUMPI                     // not initialized yet: continue into the original init()
++00001cd9: ...                       // else revert Error("Vesting: already initialized")
++00001d2f: REVERT
+```
+
+**Why it stops the exploit.** The attack's first call re-runs `init()` on the live DERC clone,
+whose `hasInitialized` has been `true` since DAO Maker set it up. With the guard that call reverts
+with `Vesting: already initialized`, so `owner` stays DAO Maker's (`0x9562…3677`), and the
+follow-up `emergencyExit()` fails with `Ownable: caller is not the owner`. The clone keeps all
+5,760,000 DERC. The patch is in the shared implementation, so it covers every clone that
+delegatecalls it, not only this one.
+
+**Provenance.** Derived. DAO Maker never published the vesting source or a fixed contract;
+[SlowMist's analysis](https://slowmist.medium.com/slowmist-an-analysis-of-the-attack-on-dao-maker-627fcccd8fcb)
+and [rekt.news](https://rekt.news/daomaker-rekt/) give the root cause (an `init()` that anyone can
+re-run) but no shipped fix. The guard is remediation item 1 above, built on the contract's own
+flag instead of importing `Initializable`. Items 2–4 (factory-only first `init()`, explicit owner
+argument, a constrained escape hatch) are worthwhile hardening but not needed to stop this attack.
+The bytecode was reverse-engineered from the deployed runtime: `init()` checks the start time,
+the array lengths and the 100% sum, writes the schedule, sets `hasInitialized` and `token` in
+slot 6, then transfers ownership to `msg.sender`.
+
+**Verified with Foundry.** [patch/bytecode-patch.py](patch/bytecode-patch.py) reads the original
+runtime from `anvil_state.json` and writes
+[patch/runtime/0xf17ca0e0f24a5fa27944275fa0cedec24fbf8ee2.hex](patch/runtime/0xf17ca0e0f24a5fa27944275fa0cedec24fbf8ee2.hex),
+which [test/DaoMaker_patch.sol](test/DaoMaker_patch.sol) etches over the implementation before
+running the same attack:
+
+```bash
+python3 patch/bytecode-patch.py
+_shared/run_poc.sh 2021-09-DaoMaker_exp --match-path test/DaoMaker_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_reinitDrainsClone` (control, original code) | PASS: attacker becomes owner and takes 5,760,000 DERC; clone left with 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `init()` reverts with `Vesting: already initialized`; owner unchanged, clone keeps 5,760,000 DERC, attacker 0 |
+| `test_patched_freshCloneInitializesOnce` (functionality) | PASS: a new clone's first `init()` sets the schedule, token and owner; a second `init()` by anyone else reverts |
+| `test_patched_ownerEmergencyExitStillWorks` (functionality) | PASS: DAO Maker's owner can still rescue the full 5,760,000 DERC with `emergencyExit()` |
+
+The EVM Playground above has no **Patched** mode for this hack: it needs verified source to show
+and recompile, and this contract has none.
+
+---
+
 ## How to reproduce
 
 Use the registry harness (handles anvil state snapshot + port isolation automatically):

@@ -1,0 +1,16 @@
+--- a/test/57531-stake-begin-time-updated-before-reward-calculation-in-mystak.sol
++++ b/test/57531-stake-begin-time-updated-before-reward-calculation-in-mystak.sol
+@@ -63,10 +63,10 @@
+     }
+ 
+     function stake(uint256 addAmount) external {
+-        // @> VULN: stakeBegin is updated before getDivisorByTime prices the fee
+-        setTimer(msg.sender);
++        // FIX: getDivisorByTime prices the fee from the old stakeBegin; setTimer runs after
++        uint256 divisor = getDivisorByTime(stakeBegin[msg.sender]); // FIX: read before the reset
+         uint256 gross = pendingReward[msg.sender];
+-        uint256 divisor = getDivisorByTime(stakeBegin[msg.sender]);
++        setTimer(msg.sender); // FIX: stakeBegin is reset only after the divisor is read
+         uint256 fee = gross / divisor;
+         uint256 net = gross - fee;
+         pendingReward[msg.sender] = 0;

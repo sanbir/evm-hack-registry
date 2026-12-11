@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Start the first protocol-fee claim at the campaign start",
+  "summary": "`claimProtocolFees` now sets `lastUpdated` to `_campaignData.start` when `feeRewardsLastClaimed` is still 0. The first claim bills the 86,400 seconds the campaign ran, 0.0864 tokens, instead of every second since timestamp 0, so depositors keep the other 1,700 tokens.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_royco_august2024.pdf",
+    "note": "Cantina (Kurt Barry) recommends assigning lastUpdated to _campaignData.start when feeRewardsLastClaimed[campaignId] == 0. Royco acknowledged the finding and did not fix it because ERC4626i was being rewritten, so there is no protocol fix commit to adopt. The patch applies the recommendation in place: the comment line above the elapsed calculation becomes the one-line floor, so line numbers, storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol",
+      "patched": "patch/src/test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f.sol"
+    }
+  ],
+  "test": "test/46676-amount-of-protocol-fees-owed-will-be-more-than-intended-in-f_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "elapsed",
+    "label": "Reverts with elapsed: the claim bills 86,400 seconds, not 1,700,086,400, and the run is rolled back with the treasury holding 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 59,
+    "title": "Fix: the first claim starts at the campaign start",
+    "text": "feeRewardsLastClaimed is still 0, so lastUpdated is replaced by the campaign start, 1,700,000,000. elapsed becomes 1,700,086,400 - 1,700,000,000 = 86,400 seconds, and the amount owed is 86,400 times 1e12 = 0.0864 tokens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 120,
+      "title": "Same run: a one-day campaign is configured",
+      "text": "run() starts as before. Start is 1,700,000,000, end is 1,700,086,400 and the fee rate is 1e12 tokens per second."
+    },
+    {
+      "contract": "exploit",
+      "line": 124,
+      "title": "The first claimProtocolFees call",
+      "text": "The vault holds 1,700.0864 tokens of depositor funds and no claim has been recorded for campaign 1."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 58,
+      "title": "The last-claimed timestamp reads as zero (unchanged)",
+      "text": "feeRewardsLastClaimed[1] is the default storage value, 0, as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 59,
+      "title": "Fix: zero is replaced by the campaign start",
+      "text": "lastUpdated becomes 1,700,000,000, so elapsed is 86,400 seconds instead of the 1,700,086,400-second end timestamp."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 65,
+      "title": "The treasury is sent the one-day fee",
+      "text": "The transfer is 0.0864 tokens. The other 1,700 tokens stay in the vault with the depositors."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "The buggy elapsed never appears",
+      "text": "The run requires elapsed to equal the end timestamp. It is 86,400, so require reverts with elapsed and the whole run is rolled back: the treasury holds 0."
+    }
+  ]
+}

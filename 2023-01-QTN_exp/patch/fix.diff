@@ -1,0 +1,33 @@
+--- a/QUATERNION.sol
++++ b/QUATERNION.sol
+@@ -302,7 +302,7 @@
+                 uint256 currentBalance = balanceOf(to);
+                 uint256 newBalance = currentBalance.add(amount);
+                 if(currentBalance < rebaseLimitAmount && newBalance < rebaseLimitAmount) {
+-                    rebasePlus(amount);
++                    rebasePlus(_reserveDraw(amount));
+                 }
+             }
+         } else {
+@@ -345,4 +345,21 @@
+         require(percentForTxLimit >= 1, 'ERC20: max tx limit should be greater than 1');
+         _percentForTxLimit = percentForTxLimit;
+     }
++    
++    // QTN that a transfer out of the pair takes out of the pair's QTN reserve (called after
++    // _tokenTransfer has booked it). A swap pays the buyer out of the reserve; skim() only
++    // sends the surplus above the reserve, which is not a purchase and must not rebase.
++    function _reserveDraw(uint256 amount) private view returns (uint256) {
++        (uint112 reserve0, uint112 reserve1,) = IUniswapV2PairReserves(uniswapV2Pair).getReserves();
++        uint256 reserve = IUniswapV2PairReserves(uniswapV2Pair).token0() == address(this) ? reserve0 : reserve1;
++        if (uniswapV2PairAmount >= reserve)
++            return 0;
++        uint256 drawn = reserve.sub(uniswapV2PairAmount);
++        return drawn < amount ? drawn : amount;
++    }
++}
++
++interface IUniswapV2PairReserves {
++    function token0() external view returns (address);
++    function getReserves() external view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast);
+ }

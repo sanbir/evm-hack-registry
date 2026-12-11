@@ -72,6 +72,70 @@ This AuditVault id is 66179. The same Pashov H-17 text is also filed under the o
 
 Normalize balances when they are minted, and do not `rayMul` the raw sum by the current index. If a per-user index is the interest model, sum `principal * currentIndex / userIndex` instead.
 
+## Fix
+
+**Track normalized shares and scale them, not the raw principal, in totalSupply.** `RToken`
+gains one variable, `_scaledSupply`, appended after the last existing one. `mintPrincipal` adds
+each principal divided by its entry index to it, and `totalSupply` multiplies that sum by the
+current index instead of the raw principal sum. No existing variable moves, and the interface,
+the per-user principal and `userIndex` are as before.
+
+```diff
+     address public bob;
++    uint256 internal _scaledSupply; // FIX: sum of normalized shares (principal / entry index), appended after the last variable
+ 
+     constructor(ILendingPool pool) {
+         _lendingPool = pool;
+     }
+ 
+     function totalSupply() public view override(ERC20, IERC20) returns (uint256) {
+-        return super.totalSupply().rayMul(ILendingPool(_lendingPool).getNormalizedIncome()); // @> VULN: raw principal supply is scaled by the current index
++        return _scaledSupply.rayMul(ILendingPool(_lendingPool).getNormalizedIncome()); // FIX: scale normalized shares, not raw principal
+     }
+ 
+     function mintPrincipal(address to, uint256 amount, uint256 index) external {
+         _mint(to, amount);
+         userIndex[to] = index;
++        _scaledSupply += amount * WadRayMath.RAY / index; // FIX: normalize the principal at its entry index
+         if (alice == address(0)) alice = to;
+         else bob = to;
+     }
+```
+
+**Why it stops the exploit.** The borrower takes `totalSupply() - fairClaims()`. With the fix,
+Alice's 100 at index 1 counts as 100 shares and Bob's 100 at index 2 as 50, so at index 2
+`totalSupply` reports 150 × 2 = 300, the same as the fair claims (200 + 100). The gap is 0, the
+pool transfers 0 AST, and the run's check that supply was inflated to 400e18 reverts with
+`supply`. The whole run is rolled back: the pool keeps its 300 AST and the borrower holds none.
+
+**Provenance.** Pashov Audit Group's recommendation for H-17: normalize the shares so the total
+supply can be computed from them. The review records no fix commit, and the original report is
+no longer in the pashov/audits repository. The PoC's `RToken` keeps principal plus a per-user
+entry index, and its `fairClaims()` and the borrow path read that principal, so instead of
+rewriting the balances the patch adds the normalized-share sum next to them. Scaling that sum by
+the current index equals summing `principal * currentIndex / userIndex`, the second option in the
+Remediation above. The same H-17 text in the review also names `DebtToken`, which this PoC does
+not model.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol](patch/src/test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no.sol);
+[test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no_patch.sol](test/66179-h-17-incorrect-totalsupply-calculation-pashov-audit-group-no_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_inflated_supply_is_borrowed` (control, original code) | PASS: totalSupply 400e18, fair claims 300e18, 100e18 taken |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `supply`; the pool keeps 300e18, the borrower gets 0; rebuilt state reports totalSupply 300e18 and the borrow moves nothing |
+| `test_patched_totalSupplyTracksFairClaims` (functionality) | PASS: one lender accrues 100 → 150 at index 1.5; with a second lender at 1.5, supply is 450 and then 900 at index 3, equal to the fair claims |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed RToken. "Go to the fix" stops on `totalSupply` scaling the 150
+normalized shares to 300 when the borrower reads it.
+
 ## How to reproduce
 
 ```bash

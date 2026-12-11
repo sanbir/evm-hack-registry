@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "forge-only",
+  "forgeOnlyReason": "DTXT's source is verified and the patched runtime reproduces the on-chain build (patch/runtime/), but the Playground bundle's pre-state only holds the DTXT storage slots the original attack read. The patched code sends the attack down the sell path, which reads slots the original path never touched: startSwapTime (slot 9), the router (6), the fee distributor (8), the fees (15-18) and USDT (24). The replay reads them as 0, so it shows trading as open and zero fees and reverts inside swapAndLiquify() on a call to address(0). That would show the fix working for the wrong reason. The forge test writes the real on-chain values back with vm.store; the bundle and anvil_state.json are not ours to edit, so there is no Patched mode until the bundle is re-captured.",
+  "title": "Stop treating transfers into the pair as fee-free liquidity adds",
+  "summary": "`_transfer()` no longer forwards a transfer into the pair untaxed when `_isLiquidity()` reports an add. That check only means the pair's USDT balance is above its reserve, which a 1-wei USDT donation fakes. Every transfer into the pair from a non-excluded holder now goes through the sell path, so the 5% sell fee and the `startSwapTime` trading-start check apply. DTXT never opened trading, so the attack now reverts with `not start`.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/audit_911/status/2063793931138347015",
+    "note": "audit_911, PeckShield and SlowMist (via news coverage, e.g. https://coinfomania.com/dtxt-drained-of-35041-usdt-due-to-spoofable-liquidity-logic/) name the cause: a sell misclassified as a liquidity add by DTXT's balance-vs-reserve heuristic. No fix, redeploy or project post-mortem was published, and DTXT still has trading closed (startSwapTime = type(uint256).max on BSC). The code fix is ours and follows remediation item 1 of the write-up: drop the add-liquidity exemption. A tighter heuristic (for example requiring the USDT surplus to match the DTXT amount at the pool price) is not enough. An attacker can donate both sides and then call swap() directly, which counts both donations as swap input and returns the USDT. The isAdd check therefore cannot be trusted at all. Fee-excluded addresses (owner, receiveAddress) still add liquidity untaxed, and non-excluded holders can add liquidity only after launch, paying the sell fee on the DTXT side. The isDel branch has the same balance-vs-reserve weakness on the buy side; it is not used by this exploit and is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xac9bf7c320d4ce2d0ac978b83955dd67351897d2",
+      "chainId": 56,
+      "contractName": "DTXT",
+      "files": ["DTXT.sol"]
+    }
+  ],
+  "test": "test/DTXT_patch.sol"
+}

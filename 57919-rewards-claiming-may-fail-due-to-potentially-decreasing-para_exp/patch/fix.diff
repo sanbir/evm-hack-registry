@@ -1,0 +1,29 @@
+--- a/test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol
++++ b/test/57919-rewards-claiming-may-fail-due-to-potentially-decreasing-para.sol
+@@ -74,20 +74,15 @@
+         return (rewardRatePerDay * passedDays * currentStore.principal) / 10000;
+     }
+ 
+-    function updateReward(uint256 stakingStoreIndex) public {
+-        StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+-        uint256 reward = getRewardForStakingStore(stakingStoreIndex);
+-        // @> VULN: a smaller principal makes this reward fall below currentStore.reward
+-        assert(reward >= currentStore.reward);
+-        currentStore.reward = reward;
+-    }
+-
+-    /// Partial principal unstake. Pays `amount` and the stored reward, then leaves `reward` in place.
++    /// Partial principal unstake. Pays `amount` and the reward accrued since the last payout.
+     function unstakePrincipal(uint256 stakingStoreIndex, uint256 amount) external virtual {
+         StakingStore storage currentStore = stakingStores[stakingStoreIndex];
+-        updateReward(stakingStoreIndex);
++        // FIX: no updateReward, no assert against the stored reward. The formula already counts
++        // only the days since the last payout (stakingStartTime is reset below), so pay it as is,
++        // on the principal that earned it.
++        uint256 rewardToSend = getRewardForStakingStore(stakingStoreIndex);
++        currentStore.reward = rewardToSend; // record of the last payout; never compared again
+         currentStore.principal = currentStore.principal - amount;
+-        uint256 rewardToSend = currentStore.reward - currentStore.paidOutReward;
+         currentStore.paidOutReward += rewardToSend;
+         currentStore.stakingStartTime = uint64(block.timestamp);
+         currentStore.unstakingRequestTime = 0;

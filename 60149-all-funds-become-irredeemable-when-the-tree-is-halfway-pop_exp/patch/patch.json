@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the root computed at the top level once the tree is past halfway",
+  "summary": "When an insert reaches the top level on the right-hand branch, `insertOne` now writes the hash it just computed, which is the root of the whole tree, to `tree[twoPower + 1]` instead of only keeping it in the local `prevHash`. A tree that is more than half full then publishes its real root, so every commitment can be proven against it. One line is added; storage layout and interface are unchanged.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Hinkal-Protocol/Hinkal-Contracts-Circuits/blob/e3a8f672caff1621aaf46f2a35864c9ad6bd7789/contracts/Merkle.sol#L77-L91",
+    "note": "Quantstamp recommended updating insertOne()/insertTwo() so tree[twoPower] holds the correct root once the tree is more than half full; Hinkal marked it Fixed in commit cea4d112 (\"Updated insert methods to have root update when tree is at least half full\"). That commit is not public, but Hinkal's published Merkle.sol shows the shipped change: the store branch is taken for `currentNodeIndex % 2 == 0 || currentNodeIndex == 1`, i.e. the root node (heap index 1) is written to storage instead of being cached as a right child. Hinkal numbers nodes heap-style (leaves start at 2^(LEVELS-1)), so its loop visits the root level. The PoC's reduction numbers leaves from 0 and its loop stops one level below the root, where the top-level right-hand hash is already the root; the literal `|| currentNodeIndex == 1` would there overwrite tree[3] with a half-subtree hash. The patch therefore applies the shipped fix's intent in the reduction's terms: on the top level's right-hand branch, store the computed root in tree[twoPower + 1] (tree[4], the level the PoC reads). Only line 57's `@>` marker comment changes and line 58 is added."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop.sol",
+      "patched": "patch/src/test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop.sol"
+    }
+  ],
+  "test": "test/60149-all-funds-become-irredeemable-when-the-tree-is-halfway-pop_patch.sol",
+  "outcome": {
+    "type": "no-profit",
+    "maxProfitWei": "10000000000000000000",
+    "label": "Completes: the published root tree[4] is the real root of the 10 commitments (allFundsLocked = false), so all 10 deposits stay provable and redeemable. The LOCKED-DEPOSIT marker still reads 10 because run() mints totalLocked unconditionally, whether or not the root was stored"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 58,
+    "occurrence": 27,
+    "title": "Fix: the root is stored in tree[4]",
+    "text": "The ninth deposit reaches the top level (`i == twoPower`, level 3) as a right-hand node. `prevHash` now holds the root of the whole tree, and the patched line writes it to `tree[i + 1]` = `tree[4]` instead of dropping it when the loop ends. The published root is no longer 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Same deposits as before",
+      "text": "`run()` deploys the same tree and inserts the same 10 commitments, 1 ETH each, crossing the halfway point of the 16-leaf tree."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 57,
+      "occurrence": 25,
+      "title": "Ninth deposit: the top node is a right child",
+      "text": "For the ninth leaf the node index at level 3 is 1, so the loop takes the right-hand branch: `prevHash = hash(tree[3], prevHash)` combines the full left half with the new right half. This value is the root of the whole tree."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 58,
+      "occurrence": 27,
+      "title": "Fix: the root is stored",
+      "text": "On the vulnerable code the loop ends here and the root is lost. The patched line sees `i == twoPower` and writes `prevHash` to `tree[4]`."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 58,
+      "occurrence": 32,
+      "title": "Tenth deposit updates the root again",
+      "text": "The tenth leaf also ends on the right-hand branch at level 3, so `tree[4]` is overwritten with the root over all 10 commitments. The root follows every insert past halfway."
+    },
+    {
+      "contract": "exploit",
+      "line": 158,
+      "title": "Published root is set: nothing is locked",
+      "text": "`publishedRoot = tree(4)` is now the real root (the same value an independent rebuild of the tree gives), so `allFundsLocked` is false and every commitment has a valid membership proof. The marker mint that follows still records 10 ETH, because `run()` mints it unconditionally."
+    }
+  ]
+}

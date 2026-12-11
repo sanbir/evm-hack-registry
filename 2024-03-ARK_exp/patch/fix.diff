@@ -1,0 +1,11 @@
+--- a/AbsToken.sol
++++ b/AbsToken.sol
+@@ -773,7 +773,7 @@
+     uint256 public percentForLPBurn = 30;
+     bool public lpBurnEnabled = true;
+ 
+-    function autoBurnLiquidityPairTokens() public {
++    function autoBurnLiquidityPairTokens() internal {
+         lastLpBurnTime = block.timestamp;
+         uint256 liquidityPairBalance = balanceOf(_mainPair);
+         uint256 amountToBurn = (liquidityPairBalance * percentForLPBurn) /

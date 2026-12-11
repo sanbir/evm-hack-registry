@@ -1,0 +1,13 @@
+--- a/test/31548-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol
++++ b/test/31548-h-03-workers-could-withdraw-without-deregister-and-waiting-f.sol
+@@ -108,8 +108,8 @@
+         Worker storage worker = workers[workerId];
+         require(!isWorkerActive(worker), "Worker is active");
+         require(worker.creator == msg.sender, "Not worker creator");
+-        // @> VULN: deregisteredAt == 0, so this is `block.number >= lockPeriod()` and passes.
+-        require(block.number >= worker.deregisteredAt + lockPeriod(), "Worker is locked");
++        // FIX: a worker that was never deregistered (deregisteredAt == 0) stays locked.
++        require(worker.deregisteredAt > 0 && block.number >= worker.deregisteredAt + lockPeriod(), "Worker is locked");
+         uint256 bond = worker.bond;
+         delete workers[workerId];
+         tSQD.transfer(msg.sender, bond);

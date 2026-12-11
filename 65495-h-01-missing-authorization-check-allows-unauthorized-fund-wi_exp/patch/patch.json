@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the caller to be the share owner in withdraw and redeem",
+  "summary": "`withdraw()` and `redeem()` now revert with `ERC20InvalidSender(msg.sender)` unless `msg.sender == owner`, as the Code4rena report recommends. A third party can no longer burn a depositor's shares and send the underlying to its own `receiver`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-11-sukukfi",
+    "note": "Code4rena 2025-11 SukukFi H-01, recommendation 1 ('Immediate Mitigation'): `if (msg.sender != owner) revert IERC20Errors.ERC20InvalidSender(msg.sender);` at the top of withdraw, applied the same way to redeem. The published report shows no sponsor response, fix PR or mitigation review for H-01, so no shipped fix was found. Recommendation 2 (an upgraded share token with spendAllowance(owner, spender, amount) to support approved third-party withdrawals) needs a new share-token interface and is left out. The misleading `@>` comment on the old _withdraw line is dropped in the patched copy."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi.sol",
+      "patched": "patch/src/test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi.sol"
+    }
+  ],
+  "test": "test/65495-h-01-missing-authorization-check-allows-unauthorized-fund-wi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20InvalidSender",
+    "maxProfitWei": "0",
+    "label": "Reverts with ERC20InvalidSender: the victim keeps its 1000 shares and the attacker gets 0 STOLEN-ASSET"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 229,
+    "title": "Fix: a non-owner caller is rejected",
+    "text": "withdraw() now compares `msg.sender` with `owner` before doing anything else. The caller is the Exploit contract and `owner` is the victim, so it reverts with `ERC20InvalidSender(<exploit>)`. No shares are burned and no assets leave the vault; the revert rolls back the whole run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 355,
+      "title": "Same setup: the vault is deployed",
+      "text": "run() starts exactly as before: it deploys the underlying asset, the share token and the (now patched) WERC7575Vault, and registers the vault with the share token."
+    },
+    {
+      "contract": "exploit",
+      "line": 366,
+      "title": "The victim's position is seeded",
+      "text": "The vault holds 1000 STOLEN-ASSET, the victim holds 1000 shares and has given the vault standing burn rights. The fix does not touch any of this."
+    },
+    {
+      "contract": "exploit",
+      "line": 371,
+      "title": "The attacker calls withdraw for the victim",
+      "text": "The Exploit contract, which is not the owner, calls `withdraw(1000e18, ATTACKER, victim)`, the same call that drained the victim in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 228,
+      "title": "withdraw is entered",
+      "text": "The reentrancy and pause modifiers pass as before. Nothing in them looks at who the caller is."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 229,
+      "title": "Fix: the owner check reverts",
+      "text": "`msg.sender` is the Exploit contract, not the victim, so withdraw reverts with `ERC20InvalidSender`. `_withdraw` never runs: the victim keeps its 1000 shares, the vault keeps the 1000 STOLEN-ASSET and the attacker receives nothing."
+    }
+  ]
+}

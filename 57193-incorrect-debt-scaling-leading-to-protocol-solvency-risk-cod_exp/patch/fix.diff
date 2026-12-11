@@ -1,0 +1,33 @@
+--- a/test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol
++++ b/test/57193-incorrect-debt-scaling-leading-to-protocol-solvency-risk-cod.sol
+@@ -70,23 +70,23 @@
+ 
+         uint256 userBalance = balanceOf(from);
+         uint256 balanceIncrease = 0;
+-        if (_indexOf[from] != 0 && _indexOf[from] < index) {
+-            uint256 borrowIndex = LendingPool(reservePool).getNormalizedDebt();
+-            balanceIncrease = userBalance.rayMul(borrowIndex) - userBalance.rayMul(_indexOf[from]); // @> VULN: this interest is computed and then discarded
+-            amount = amount;
++        uint256 borrowIndex = LendingPool(reservePool).getNormalizedDebt(); // FIX: the current index, the one balanceOf uses
++        if (_indexOf[from] != 0 && _indexOf[from] < borrowIndex) {
++            balanceIncrease = userBalance.rayMul(borrowIndex) - userBalance.rayMul(_indexOf[from]); // reported only
++            // FIX: amount is not adjusted: userBalance already includes the accrued interest
+         }
+ 
+-        _indexOf[from] = uint128(index);
++        _indexOf[from] = uint128(borrowIndex);
+ 
+         if (amount > userBalance) {
+             amount = userBalance;
+         }
+ 
+-        uint256 amountScaled = amount.rayDiv(index);
++        uint256 amountScaled = amount.rayDiv(borrowIndex); // FIX: repayment converted to scaled units at the current index
+ 
+         if (amountScaled == 0) revert("InvalidAmount");
+ 
+-        _burn(from, amount); // burns the unscaled repayment, not amountScaled
++        _burn(from, amountScaled); // FIX: burn scaled units, so the interest above the repayment stays owed
+         return (amount, totalSupply(), amountScaled, balanceIncrease);
+     }
+ 

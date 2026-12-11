@@ -296,6 +296,65 @@ Any one of fixes #1–#3 individually prevents this exploit; #1 is the minimal, 
 
 ---
 
+## Fix
+
+**Accept the flash-swap callback only for swaps the Liquidator started.** `pancakeCall()` gets
+one new line after the existing pair check: `require(sender == address(this), "Untrusted initiator")`.
+This is remediation item 1 above, and nothing more: no storage layout change, no constructor or
+interface change, and the four liquidation branches are untouched.
+
+```diff
+         address token0 = IPancakePair(msg.sender).token0();
+         address token1 = IPancakePair(msg.sender).token1();
+         require(msg.sender == IPancakeFactory(FACTORY).getPair(token0, token1));
++        require(sender == address(this), "Untrusted initiator");
+ 
+         if (repayAToken == seizeAToken) {
+             uint amount = amount0 != 0 ? amount0 : amount1;
+```
+
+**Why it stops the exploit.** A PancakeSwap pair passes the account that called `swap()` to the
+callback as `sender`. In a real liquidation that account is the `Liquidator` itself (`liquidate()`
+calls `IPancakePair(pair).swap(..., address(this), data)`). In the attack it is the attacker
+contract, which called `swap()` on its own Shit/WBNB pair. The attacker's pair still passes the
+factory check, but the new line reverts before the callback approves the attacker or pays the pair
+back. The revert unwinds the swap, the pair's WBNB transfer and the DODO flash loan: the
+`Liquidator` keeps all 7.225851763293057027 WBNB and the attacker gets 0.
+
+**Provenance.** Derived. No Annex Finance post-mortem, fix commit or patched redeploy was found
+(the `annexfinance` GitHub organisation has no Liquidator repository, and the Ancilia analysis
+tweet cited above has been deleted). DeFiHackLabs files the incident under "Verify flashLoan
+Callback" ([entry](https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2022/README.md#20221119---annexfinance---verify-flashloan-callback)).
+The patch is the standard Uniswap-V2 flash-swap initiator check. It does not validate the aToken
+arguments of the public `liquidate()` (remediation item 3); that would be further hardening, not
+needed to close the callback.
+
+**Verified with Foundry.** The patched source ([patch/src/Liquidator.sol](patch/src/Liquidator.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.6.12, optimizer 200
+runs) and etched over the live `Liquidator` at the fork block
+([patch/runtime/](patch/runtime/0xe65e970f065643ba80e5822edff483a1d75263e3.hex)).
+[test/Annex_patch.sol](test/Annex_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-11-Annex_exp --match-path test/Annex_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_liquidatorDrained` (control, original code) | PASS: `Liquidator` WBNB 7.225851763293057027 → 0; attacker ends with 7.222370557374026863 WBNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Untrusted initiator`; `Liquidator` keeps 7.225851763293057027 WBNB, no allowance to the attacker, attacker 0 WBNB |
+| `test_patched_selfInitiatedLiquidationStillWorks` (functionality) | PASS: a flash-swap liquidation opened by `liquidate()` (against a mock market with an 8% incentive) passes the new check, repays the pair with its fee and leaves 0.769909729187562688 tokens of incentive in the `Liquidator` |
+
+The patch test deploys its contracts with CREATE2: the original `test/Annex_exp.sol` currently fails
+under `_shared/run_poc.sh` with `CreateCollision`, because the fork state already has code at the
+test contract's first CREATE address.
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `pancakeCall()`. "Go to the fix" jumps to the new `sender` check,
+where the callback reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several unrelated PoCs that fail to compile under `forge test`'s whole-project build):

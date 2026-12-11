@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make delegateCallReserves() owner-only",
+  "summary": "`delegateCallReserves()`, the function that hands out the `_uniswapV2Proxy` role, now carries the contract's existing `onlyOwner` modifier. A stranger can no longer become the proxy, so the proxy → library → `reserveMultiSync()` chain that minted the attacker's NGFS can no longer be started.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://louistsai.vercel.app/p/2024-04-25-ngfs-exploit/",
+    "note": "The post-mortem names the cause as missing access control on delegateCallReserves() and recommends adding onlyOwner (or another access check) to the sensitive functions, or setting the proxy in the constructor as an immutable. No fix commit, patched redeploy or team response was found. The constructor/immutable option cannot be applied to the deployed contract (an etched runtime never runs a constructor), so the patch takes the onlyOwner option on the function that starts the chain. It reuses the contract's own Ownable modifier and changes one line: no storage layout or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xa608985f5b40cdf6862bec775207f84280a91e3a",
+      "chainId": 56,
+      "contractName": "NGFSToken",
+      "files": [
+        "NGFSToken.sol"
+      ]
+    }
+  ],
+  "test": "test/NGFS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": no NGFS is minted, the NGFS/USDT pool keeps its 192,044.91 USDT"
+  },
+  "fix": {
+    "contract": "0xa608985f5b40cdf6862bec775207f84280a91e3a",
+    "file": "Ownable.sol",
+    "line": 31,
+    "title": "Fix: only the owner can hand out the proxy role",
+    "text": "delegateCallReserves() now runs the contract's `onlyOwner` check first. The exploit contract is not the owner, so the call reverts with \"Ownable: caller is not the owner\". `_uniswapV2Proxy` stays unset, and the revert unwinds the whole run() before any NGFS is minted or swapped."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 59,
+      "title": "Same attack: look up the NGFS/USDT pair",
+      "text": "run() starts exactly as in the vulnerable run: it asks the PancakeSwap factory for the NGFS/USDT pair it will later drain."
+    },
+    {
+      "contract": "exploit",
+      "line": 60,
+      "title": "Try to become the 'uniswap proxy'",
+      "text": "The exploit calls delegateCallReserves(), the first link of the proxy → library → mint chain. In the vulnerable run this made it `_uniswapV2Proxy` for free."
+    },
+    {
+      "contract": "0xa608985f5b40cdf6862bec775207f84280a91e3a",
+      "file": "NGFSToken.sol",
+      "line": 485,
+      "title": "delegateCallReserves() is now onlyOwner",
+      "text": "The function carries the token's existing `onlyOwner` modifier. Its one-time latch is unchanged; what changes is who may pull it."
+    },
+    {
+      "contract": "0xa608985f5b40cdf6862bec775207f84280a91e3a",
+      "file": "Ownable.sol",
+      "line": 31,
+      "title": "Fix: the caller is not the owner",
+      "text": "`require(_owner == _msgSender())` fails with \"Ownable: caller is not the owner\". The revert unwinds run(): setProxySync() and reserveMultiSync() never run, no NGFS is minted, and the pool keeps its 192,044.91 USDT."
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+--- a/test/58208-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol
++++ b/test/58208-h-01-votingreward-not-set-on-gauge-pashov-audit-group-none-k.sol
+@@ -126,12 +126,12 @@
+ // ─────────────────────────────────────────────────────────────────────────────
+ contract Gauge {
+     IERC20 public lpToken;
+-    IVotingReward public votingReward; // never set on init, no setter -> address(0)
++    IVotingReward public votingReward; // FIX: set on initialization (constructor below)
+ 
+     constructor(address _lpToken) {
+         lpToken = IERC20(_lpToken);
+-        // NOTE (root cause): votingReward is NOT assigned here, and the contract
+-        //                    exposes no setter, so it remains address(0) forever.
++        // FIX: set votingReward on initialization, so it is never address(0)
++        votingReward = IVotingReward(address(new VotingReward()));
+     }
+ 
+     /// @notice Distribute rewards; KittenSwap first claims the pair's swap fees
+@@ -144,7 +144,7 @@
+         (address _token0, address _token1) = IPair(address(lpToken)).tokens();
+         if (claimed0 > 0) {
+             IERC20(_token0).approve(address(votingReward), claimed0);
+-            votingReward.notifyRewardAmount(_token0, claimed0); // @> VULN: votingReward is unset (address(0)) with no setter, so this high-level call to a zero-code address reverts (extcodesize check), permanently blocking fee distribution
++            votingReward.notifyRewardAmount(_token0, claimed0); // @> votingReward was set on initialization (fix), so this call reaches the reward contract
+         }
+         if (claimed1 > 0) {
+             IERC20(_token1).approve(address(votingReward), claimed1);
+@@ -211,3 +211,25 @@
+         require(marker.balanceOf(SINK) == FEES, "harm magnitude not recorded");
+     }
+ }
++
++/// @dev Faithful minimal double of KittenSwap's `VotingReward` (fees reward of the
++///      gauge's pool), added by the patch. In KittenSwap the Voter keeps one per
++///      gauge (`votingReward[_gauge]`, made by `VotingRewardFactory`); here the patched
++///      `Gauge` creates it on initialization because the PoC deploys the gauge with
++///      only the LP token.
++///      `notifyRewardAmount` pulls the approved fees from the gauge and books them
++///      for voters, as a Solidly/Velodrome `Reward` does.
++contract VotingReward {
++    address public immutable gauge;
++    mapping(address => uint256) public rewards; // token => fees received for voters
++
++    constructor() {
++        gauge = msg.sender;
++    }
++
++    function notifyRewardAmount(address token, uint256 amount) external {
++        require(msg.sender == gauge, "NotGauge");
++        MiniToken(token).transferFrom(msg.sender, address(this), amount);
++        rewards[token] += amount;
++    }
++}

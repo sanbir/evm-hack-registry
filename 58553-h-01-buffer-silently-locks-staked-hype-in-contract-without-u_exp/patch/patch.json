@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return the buffered part of a cancelled withdrawal to the buffer",
+  "summary": "`queueWithdrawal` now records how much of each request the buffer paid, and `cancelWithdrawal` adds that amount back to `hypeBuffer`. Only the part taken from the validator still goes to `_cancelledWithdrawalAmount`, so `redelegateWithdrawnHYPE` no longer `sendCDeposit`s HYPE that never left the contract.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-04-kinetiq",
+    "note": "Code4rena 2025-04 Kinetiq H-01 recommends re-bumping the buffer when a withdrawal taken from it is cancelled (or moving the HYPE to L1 first). Kinetiq disputed the finding (its answer was operational: set the target buffer to zero, or use redelegateWithdrawnHYPE) and the report links no fix commit or mitigation review for it. The patch implements the re-bump. Restoring the whole request amount, as the PoC's StakingManagerFixed control does, would over-credit the buffer when part of the request came from the validator, so the buffered part is tracked per request in a new mapping appended after the last state variable."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58553-h-01-buffer-silently-locks-staked-hype-in-contract-without-u.sol",
+      "patched": "patch/src/test/58553-h-01-buffer-silently-locks-staked-hype-in-contract-without-u.sol"
+    }
+  ],
+  "test": "test/58553-h-01-buffer-silently-locks-staked-hype-in-contract-without-u_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "No cancelled withdrawals",
+    "label": "Reverts with No cancelled withdrawals: cancel put the 15 HYPE back into the buffer, so nothing is left to cDeposit and no HYPE is untracked"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 140,
+    "occurrence": 2,
+    "title": "Fix: cancel puts the buffered HYPE back into the buffer",
+    "text": "cancelWithdrawal reads the 15 HYPE the buffer paid for this request and adds it back to hypeBuffer, which returns to 20. The HYPE never left the contract, so the buffer and the balance agree again. Only hypeAmount - fromBuffer, here 0, is added to _cancelledWithdrawalAmount for redelegation."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 249,
+      "title": "Same run: the buffer is seeded with 20 HYPE",
+      "text": "fundBuffer receives the 20 HYPE and records them as hypeBuffer, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 114,
+      "title": "The user queues a 15 HYPE withdrawal",
+      "text": "queueWithdrawal pulls the user's 15 kHYPE into the manager. The HYPE value has not moved."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 103,
+      "title": "15 HYPE is taken out of the buffer (unchanged)",
+      "text": "The request fits in the 20 HYPE buffer, so hypeBuffer falls to 5 and _withdrawFromValidator returns 0: nothing comes from the validator."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 118,
+      "title": "The request remembers its buffered part",
+      "text": "New: _withdrawalFromBuffer stores hypeAmount - fromValidator = 15 HYPE for this request. That HYPE is still in the contract."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 140,
+      "occurrence": 2,
+      "title": "Fix: cancel restores the buffer",
+      "text": "cancelWithdrawal returns the kHYPE and adds the 15 buffered HYPE back to hypeBuffer (5 -> 20). _cancelledWithdrawalAmount grows by 15 - 15 = 0."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 146,
+      "title": "Nothing is left to redelegate",
+      "text": "redelegateWithdrawnHYPE finds _cancelledWithdrawalAmount at 0 and reverts with No cancelled withdrawals. No sendCDeposit is written for HYPE that never reached L1; the run is rolled back and no HYPE ends up untracked."
+    }
+  ]
+}

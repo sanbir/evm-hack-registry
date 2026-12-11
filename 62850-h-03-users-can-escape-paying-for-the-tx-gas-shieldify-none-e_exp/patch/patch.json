@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reserve unpaid sponsored gas and let users withdraw only the rest",
+  "summary": "gasTankWithdraw() now subtracts the user's unpaid sponsorship (`sponsored`, which `postOp` raises and `repaySponsoredTransaction` lowers) from the balance before the check, as Etherspot shipped with `reservedForRepayment`. A user who owes 1,000 GAS of sponsored gas can no longer pull those 1,000 GAS out before the owner collects them.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/commit/c82e4a1a6ae093492ffc96793a0b06040f2480a5",
+    "note": "Shieldify recommended an isWithdrawPaused flag (set in _postOp, cleared on repay, checked in gasTankWithdraw); the PoC's GasTankFixed models that. Etherspot instead shipped a reservation in commit c82e4a1 ('Audit Fixes', in the fixes-review commit 4d4babe): _postOp adds the token cost to reservedForRepayment, gasTankWithdraw only releases balance minus that reserve, and repaySponsoredTransaction lowers it. The PoC's GasTank already keeps that debt in `sponsored` (postOp adds, repay subtracts), so the patch reuses it as the reserve and changes only gasTankWithdraw's check. No storage, interface or other function changes; the protocol's saturating reserve decrease on over-repayment is left out because it is not part of this bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62850-h-03-users-can-escape-paying-for-the-tx-gas-shieldify-none-e.sol",
+      "patched": "patch/src/test/62850-h-03-users-can-escape-paying-for-the-tx-gas-shieldify-none-e.sol"
+    }
+  ],
+  "test": "test/62850-h-03-users-can-escape-paying-for-the-tx-gas-shieldify-none-e_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "GasTankPaymaster_InsufficientBalance",
+    "label": "Reverts with GasTankPaymaster_InsufficientBalance: the 1,000 GAS stay in the tank for the owner to collect, the user withdraws 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 79,
+    "title": "Fix: only the unreserved balance can leave, and that is 0",
+    "text": "The user's balance is 1,000 GAS and 1,000 GAS of sponsored gas is unpaid, so the available balance is 1,000 - 1,000 = 0. Withdrawing 1,000 fails the check and reverts GasTankPaymaster_InsufficientBalance before any token moves. The revert unwinds the whole run: the tank keeps the 1,000 GAS and the user's wallet stays empty."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same attack: postOp records a 1,000 GAS sponsorship",
+      "text": "run() starts exactly as before. The paymaster has paid for the user operation and the tank records the debt."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "sponsored[user] becomes 1,000 (unchanged)",
+      "text": "postOp is not touched by the fix. The debt it records now also acts as the reserve that gasTankWithdraw respects."
+    },
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "The user tries to withdraw the entire balance",
+      "text": "gasTankWithdraw is called for 1,000, the whole deposit, before the owner can repay, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 78,
+      "title": "The withdraw subtracts the unpaid sponsorship",
+      "text": "The patched gasTankWithdraw reserves sponsored[user] = 1,000 for repayment, so the available balance is 1,000 - 1,000 = 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 79,
+      "title": "Fix: available 0 < 1,000, the withdraw reverts",
+      "text": "GasTankPaymaster_InsufficientBalance. No token is transferred, and the whole run is rolled back. The 1,000 GAS stay in the tank, where repaySponsoredTransaction can move them to the fee receiver."
+    }
+  ]
+}

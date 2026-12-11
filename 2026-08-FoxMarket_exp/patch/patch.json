@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the LP-bond mint at the swap's execution price, not the pre-trade spot quote",
+  "summary": "`stake()` now keeps the amounts its own USDT→FOX swap returns and caps `stakeAmount` at twice the FOX that half the deposit actually bought. A whale deposit that empties the pair is minted only what its USDT really buys, so the 3% inviter FOX is ~29,397 instead of ~2.41M and selling it back returns far less than the deposit.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/pull/1209",
+    "note": "No protocol post-incident fix, patched redeploy or official post-mortem was found (the web-search budget for this run ran out early; the DeFiHackLabs PR #1209 analysis was read and names no protocol fix). That analysis, like the SlowMist alert cited in the write-up, names the cause: _stakeAmount is fixed from a Pancake spot quote before stake()'s own swap moves the pair and is never recomputed from the assets actually deposited. The code fix is ours and removes exactly that cause: the mint is re-sized from the swap's executed output (min of quote and execution). Storage layout, interface and every other line are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/2026-08-FoxMarket.sol",
+      "patched": "patch/src/test/2026-08-FoxMarket.sol"
+    }
+  ],
+  "test": "test/2026-08-FoxMarket_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no profit",
+    "label": "Reverts with no profit: the 29,397 inviter FOX sells for 320.58M USDT against a 450M deposit, so the whole attack rolls back and the pair keeps its 2,786,697 USDT"
+  },
+  "fix": {
+    "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+    "line": 356,
+    "title": "Fix: the mint is capped at what the swap actually bought",
+    "text": "The swap of 225M USDT returned only 489,958 FOX: it emptied the pair's FOX side. stake() now caps stakeAmount at twice that, 979,916 FOX, instead of the 80.3M FOX the pre-trade quote of 5.60 USDT/FOX gave. The 3% inviter reward is computed from the capped amount, about 29,397 FOX instead of ~2.41M."
+  },
+  "story": [
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 339,
+      "title": "Same attack: the war chest enters the bond",
+      "text": "run() deposits the 450M USDT war chest through stake() exactly as before; the referral check passes (the exploit is its own inviter)."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 355,
+      "title": "Half the deposit smashes the pair",
+      "text": "stakeAmount still starts from the pre-trade quote (450M / 5.60 = 80.3M FOX), but now only as an upper bound. stake() swaps 225M USDT into the FOX/USDT pair and keeps the amounts the swap returns: it bought 489,958 FOX, nearly all of the pair's 496,042 FOX."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 356,
+      "title": "Fix: mint what the USDT really bought",
+      "text": "stakeAmount is capped at 2 x 489,958 = 979,916 FOX: the whole deposit valued at the price the swap executed at, not at the old quote."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 369,
+      "title": "Inviter reward from the capped amount",
+      "text": "The 3% inviter reward is 29,397 FOX instead of ~2.41M FOX."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 372,
+      "title": "Treasury mints the honest amount",
+      "text": "Treasury.lpBonds is unchanged; it now mints and pays FOX for the 979,916 FOX the deposit is really worth."
+    },
+    {
+      "contract": "0x8f111d8bdef4d03dee5067b5082ed027e2b6df95",
+      "line": 376,
+      "title": "The bond is recorded; the dump no longer pays",
+      "text": "stake() finishes. Back in run(), dumping the 29,397 inviter FOX into the pair returns 320.58M USDT for the 450M deposit, a 129.4M loss, so require(usdtAfter > usdtBefore) fails with \"no profit\" and the whole attack reverts."
+    }
+  ]
+}

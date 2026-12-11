@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refund both stakes when the two guesses are equally close",
+  "summary": "`finalize` pays the opponent only when `diff1 > diff2` and gives each player back their own stake when `diff1 == diff2`. The 90 / 110 tie around price 100 now refunds 10 ETH to each player instead of paying the opponent 20 ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/xyro-io/smart-contracts/commit/3c194f8164c1842dcf65f30dc1ac3e36cf46f3cf",
+    "note": "Xyro's fix for the Zokyo finding (commit 3c194f8, \"OneVsOneExactPrice: equal price diff game cancel\") turns the else into else if (diff1 > diff2) and adds a final else that calls ITreasury.refund(depositAmount, initiator) and ITreasury.refund(depositAmount, opponent). This PoC's model Treasury has no refund function, so the tie arm uses distribute(depositAmount, player, depositAmount, 0), which in the model is a plain transfer of the stake with no fee, the same effect as Xyro's refund. Zokyo's recommendation (refund both on diff1 == diff2) is the same fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol",
+      "patched": "patch/src/test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in.sol"
+    }
+  ],
+  "test": "test/45675-the-opponent-has-a-higher-probability-of-winning-than-the-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "opponent takes both stakes",
+    "label": "Reverts with opponent takes both stakes: the tie refunds 10 ETH to each player, so the opponent holds 10 ETH, not 20"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 111,
+    "title": "Fix: a tie refunds the initiator's stake",
+    "text": "diff1 and diff2 are both 10, so neither diff1 < diff2 nor diff1 > diff2 holds. The new tie arm sends depositAmount (10 ETH) back to the initiator, then 10 ETH back to the opponent. The opponent is no longer paid the combined 20 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 185,
+      "title": "Same attack: both players escrow 10 ETH",
+      "text": "run() starts exactly as before. The initiator guesses 90 and the opponent guesses 110."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "createGame pulls both stakes",
+      "text": "The treasury holds 20 ETH. finalPrice / 1e14 is 100, so both guesses are 10 away."
+    },
+    {
+      "contract": "exploit",
+      "line": 190,
+      "title": "finalize settles the tie",
+      "text": "The patched comparison now has three arms: initiator closer, opponent closer, and equal."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 111,
+      "title": "Fix: the initiator gets 10 ETH back",
+      "text": "diff1 == diff2, so the tie arm refunds the initiator's 10 ETH stake."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "The opponent gets its own 10 ETH back",
+      "text": "The second refund returns the opponent's stake. The treasury is empty and each player holds 10 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "The opponent holds 10 ETH, not 20",
+      "text": "require(opponentBalance == 20 ether) fails with opponent takes both stakes, and the whole run is rolled back. The initiator keeps its 10 ETH."
+    }
+  ]
+}

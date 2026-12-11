@@ -50,6 +50,58 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 7. **L199** — Harm magnitude recorded: The excess ve balance — 99x the deposit, created from nothing — is minted to a sink on this marker token to quantify the harm.
 8. **L209** — Token2 carries 100x the deposit: Splitting with _amount = 100x the deposit proves token2's locked.amount equals 100x the deposit, matching the finding's 1e26-in / 1e28-out log.
 
+## Fix
+
+**Reject a split amount larger than the token's locked balance.** `split()` now requires
+`_amount <= uint(uint128(value))` before it computes `value - _splitAmount`, so a split can only
+divide the lock it is given. The check replaces the `@audit` comment line; no other line moves,
+and the storage layout and external interface are unchanged.
+
+```diff
+         int128 _splitAmount = int128(uint128(_amount));
+-        // @audit - underflow is possible
+-        _locked.amount = value - _splitAmount; // already checks for underflow here in ^0.8.0  // @> VULN: no require(_amount <= uint128(value)); signed int128 sub to a NEGATIVE result does NOT revert in ^0.8.0, so token2 below is minted the full arbitrary _splitAmount (e.g. 100x the deposit) — ve balance/voting power created from nothing.
++        require(_amount <= uint(uint128(value)), "Split amount exceeds locked"); // FIX: cap the split at the locked balance
++        _locked.amount = value - _splitAmount; // now >= 0: _splitAmount <= value is checked on the line above
+         _tokenId1 = _createSplitNFT(msgSender, _locked);
+```
+
+**Why it stops the exploit.** The attack locks 100e18 KITTEN and then calls
+`split(id, 10000e18)`. On the original code `value - _splitAmount` goes negative without
+reverting and token2 is stored with `locked.amount = 10000e18`, 9900e18 more than was ever
+deposited. With the fix the comparison `10000e18 <= 100e18` fails and `split()` reverts with
+`Split amount exceeds locked`. The revert unwinds the whole run, including the lock: no veNFT is
+minted, nothing is recorded at the harm sink, and the escrow still holds the honest lockers'
+100,000 KITTEN. Because the check runs on the `uint256` `_amount` before the `int128` cast, an
+amount the cast would truncate (for example `2**128 + 1`, which casts to `1`) is rejected too.
+
+**Provenance.** This is Pashov Audit Group's recommendation for C-01: validate that `_amount`
+does not exceed the locked amount of the split token. The report lists a fixes-review commit
+(`bb528db` in `Kittenswap/contracts`), but that repository is not public and no verified
+KittenSwap `VotingEscrow` source could be located, so the shipped code could not be checked.
+The patch allows `_amount == value` (token1 is then left with 0, never a negative amount), which
+is what "does not exceed" means.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol](patch/src/test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit.sol);
+[test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol](test/58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58010-c-01-split-can-be-abused-to-create-locked-data-with-an-arbit_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_split_mintsArbitraryVeBalance` (control, original code) | PASS: 100e18 locked, token2 carries 10000e18, 9900e18 created from nothing and marked to the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Split amount exceeds locked`; no veNFT minted, 0 at the sink, escrow keeps 100,000 KITTEN |
+| `test_patched_honestSplitPreservesLockedTotal` (honest split) | PASS: 100e18 splits into 70e18 + 30e18 at max lock, the old NFT is burned and cleared |
+| `test_patched_splitBoundIsExact` (bound) | PASS: `100e18 + 1` and `2**128 + 1` revert; splitting exactly 100e18 leaves token1 at 0 and token2 at 100e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed escrow. "Go to the fix" stops on the step where the new `require`
+in `split()` fails and the run reverts.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

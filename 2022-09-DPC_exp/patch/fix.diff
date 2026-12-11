@@ -1,0 +1,20 @@
+--- a/DPC.sol
++++ b/DPC.sol
+@@ -1211,7 +1211,7 @@
+                 require(IERC20(LpContract).allowance(_from,address(this)) >= Amountwei ,"Insufficient authorization limit");
+                 IERC20(LpContract).transferFrom(_from,_to,Amountwei);
+ 
+-                oldClaimQuota[_from] = oldClaimQuota[_from].add(getClaimQuota(_from));
++                oldClaimQuota[_from] = getClaimQuota(_from); // FIX: getClaimQuota() already includes oldClaimQuota
+ 
+                 dpcLp[_from] = dpcLp[_from].add(Amountwei);
+ 
+@@ -1231,7 +1231,7 @@
+                 require(dpcLp[_from] >= Amountwei ,"Insufficient authorization limit");
+                 IERC20(LpContract).transfer(_from,Amountwei);
+ 
+-                oldClaimQuota[_from] = oldClaimQuota[_from].add(getClaimQuota(_from));
++                oldClaimQuota[_from] = getClaimQuota(_from); // FIX: getClaimQuota() already includes oldClaimQuota
+ 
+                 dpcLp[_from] = dpcLp[_from].sub(Amountwei);
+ 

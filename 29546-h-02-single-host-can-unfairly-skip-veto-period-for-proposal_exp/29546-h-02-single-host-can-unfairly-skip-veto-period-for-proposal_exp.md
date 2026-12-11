@@ -155,6 +155,69 @@ callers who were genuinely hosts at the proposal's creation time, and
 `abdicateHost` records new snapshots for both the old and new host rather
 than mutating a single live mapping.
 
+## Fix
+
+**Let abdicateHost only burn host status, never transfer it.** `abdicateHost` now reverts
+with `InvalidNewHostError` for any non-zero `newPartyHost`; a host can still give up the role
+by passing `address(0)`. This is the fix Party shipped in the release after the audit
+([PartyDAO/party-protocol commit fe9228b, PR #324](https://github.com/PartyDAO/party-protocol/commit/fe9228b685a554bc0cd79aa165f49aca5692ef33)).
+Nothing else changes: `accept`, the storage layout and the external interface stay as they were.
+
+```diff
+     function abdicateHost(address newPartyHost) external {
+         _assertHost();
+-        // @> VULN: no snapshot of who was a host at proposal-creation time —
+-        // host status can be freely moved between wallets the same actor controls
++        // FIX (Party's shipped fix): host status can only be burned, never moved
++        // to another address, so one actor cannot hold two host slots in turn
+         if (newPartyHost != address(0)) {
+-            if (isHost[newPartyHost]) {
+-                revert InvalidNewHostError();
+-            }
+-            isHost[newPartyHost] = true;
++            // Can only abdicate host: transferring host status to a new
++            // address (e.g. a second wallet of the same host) is not allowed.
++            // Burning it (newPartyHost == address(0)) still works.
++            revert InvalidNewHostError();
+         } else {
+             --numHosts;
+         }
+```
+
+**Why it stops the exploit.** The attack needs a second host slot for the same person: Alice
+accepts, moves her host status to `aliceAlt`, and accepts again. With the fix the move,
+`abdicateHost(aliceAlt)`, reverts with `InvalidNewHostError`, so `aliceAlt` never becomes a host
+and cannot cast the second accept. The proposal stays `Passed` with 1 of 2 host accepts, and the
+veto period runs unless Bob accepts too. In the PoC's single-transaction `run()` the revert also
+unwinds Alice's first accept.
+
+**Provenance.** The warden recommended snapshotting host status per proposal (the approach in
+the Remediation section above). Party confirmed the finding and fixed it differently: host
+status can no longer be transferred, only burned. The patch applies Party's change to this PoC's
+reduced `PartyGovernance`. One difference from the real contract stays in the reduction: Party
+stores `numHosts` in each proposal when it is created, while this reduced `accept` compares
+against the live `numHosts`; that does not affect the two-host scenario here.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol](patch/src/test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal.sol);
+[test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal_patch.sol](test/29546-h-02-single-host-can-unfairly-skip-veto-period-for-proposal_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit`, `test_maliciousHost_standalone` (control, original code) | PASS: 2 of 2 host accepts, proposal `Ready`, Bob never accepted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InvalidNewHostError`; step by step, the transfer reverts, `aliceAlt`'s accept reverts with `not a host`, the proposal stays `Passed` at 1 of 2 |
+| `test_patched_bothHostsMustAccept` (honest flow) | PASS: `Passed` after Alice's accept, `Ready` once Bob accepts too |
+| `test_patched_burnHostStatusStillWorks` (burning the role) | PASS: transfer to a new address reverts and changes nothing; `abdicateHost(address(0))` drops `numHosts` to 1 and the remaining host can accept |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `revert` in `abdicateHost`
+that blocks the hand-off to the alt wallet.
+
 ## How to reproduce
 
 ```bash

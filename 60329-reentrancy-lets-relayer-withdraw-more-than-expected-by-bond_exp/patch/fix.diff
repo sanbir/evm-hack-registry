@@ -1,0 +1,33 @@
+--- a/test/60329-reentrancy-lets-relayer-withdraw-more-than-expected-by-bond.sol
++++ b/test/60329-reentrancy-lets-relayer-withdraw-more-than-expected-by-bond.sol
+@@ -61,15 +61,25 @@
+         withdrawalAmount[msg.sender] = amount;
+     }
+ 
+-    function finalizeWithdrawalBond() external {
++    function finalizeWithdrawalBond() external nonReentrant {
+         uint256 A = withdrawalAmount[msg.sender];
+         require(A > 0, "none");
+         require(token.balanceOf(address(this)) >= A, "short");
+-        // @> VULN:
+-        token.transfer(msg.sender, A);
+-        if (totalLocked >= A) totalLocked -= A;
+-        withdrawalAmount[msg.sender] = 0;
++        withdrawalAmount[msg.sender] = 0; // FIX: effects first: clear the request,
++        if (totalLocked >= A) totalLocked -= A; // reduce totalLocked
++        bondOf[msg.sender] -= A; // and debit the relayer's bond,
++        token.transfer(msg.sender, A); // then make the token call
+     }
++
++    // FIX: reentrancy lock, declared after the existing state variables (new slot at the end)
++    bool private locked;
++
++    modifier nonReentrant() {
++        require(!locked, "reentrant");
++        locked = true;
++        _;
++        locked = false;
++    }
+ }
+ 
+ contract BondManagerFixed {

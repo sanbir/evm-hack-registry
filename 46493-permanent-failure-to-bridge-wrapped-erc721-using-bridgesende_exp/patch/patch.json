@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the NFT metadata from the collection on the current chain",
+  "summary": "`_getPayload` now binds `IERC721Metadata` to the wrap (`w.wrappedAddress`) when the input is a registered wrap, and to the input collection otherwise, as Cantina recommends. The codeless origin address is no longer called on the destination chain, so `name()` / `tokenURI()` answer and the wrap can be bridged back.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf",
+    "note": "Cantina (finding #46493, slowfi) recommends passing a currChainAddress_ (the wrap when bridging a wrap) to _getPayloadMessage and reading name/symbol/tokenURI and the royalty from it, while the payload keeps the origin address. Sweep n' Flip reports it fixed in snf-bridge-contracts-v1 PR 10; that repository is not public and Cantina could not verify the fix, so the patch follows the recommendation. The reduced Bridge has no royalty lookup and no outgoing message, so only the metadata binding changes: one line, layout and interface unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46493-permanent-failure-to-bridge-wrapped-erc721-using-bridgesende.sol",
+      "patched": "patch/src/test/46493-permanent-failure-to-bridge-wrapped-erc721-using-bridgesende.sol"
+    }
+  ],
+  "test": "test/46493-permanent-failure-to-bridge-wrapped-erc721-using-bridgesende_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wrap bridge should revert",
+    "label": "Reverts with wrap bridge should revert: the reverse-bridge of the wrap now succeeds, so the PoC's check that it must fail is what reverts"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 158,
+    "title": "Fix: metadata is read from the wrap",
+    "text": "The input is a registered wrap, so IERC721Metadata is bound to w.wrappedAddress, the WERC721 that exists on this chain, instead of the codeless origin address 0xe0dB…D566. name(), symbol() and tokenURI(2) now return normally."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Same setup: origin NFT #2 is locked in the bridge",
+      "text": "run() starts as before. The origin NFT #2 sits in the bridge's custody and the user holds wrap #2 on this chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "The user bridges the wrap back",
+      "text": "sendERC721UsingNative is called with the WERC721 address and token id 2, the same call that always reverted."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 158,
+      "title": "Fix: metadata is bound to the wrap",
+      "text": "The wrapper record for the input has an origin, so the metadata source is w.wrappedAddress, the WERC721 on this chain, not the codeless origin address."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 161,
+      "title": "name() now answers",
+      "text": "The call goes to the wrap, which has code, and returns \"TestNFT\". symbol() and tokenURI(2) return normally too."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 139,
+      "title": "The bridge takes custody of the wrap",
+      "text": "The payload is built, so the bridge pulls wrap #2 from the user: the reverse bridge goes through and the origin NFT can be released on the source chain."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "The PoC's 'must fail' check reverts",
+      "text": "The send did not revert, so require(reverted, \"wrap bridge should revert\") fails and the run is rolled back. The permanent lock the PoC asserts no longer exists."
+    }
+  ]
+}

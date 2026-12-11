@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Debit the LP credit before removing liquidity and sending BNB",
+  "summary": "`_removeLiquidityViaContract()` now writes `lpInfo[user].lpAmount` and `lpPrincipalValue[user]` before the router burn and the BNB `call` (Checks-Effects-Interactions), instead of after them. A re-entrant withdraw then reads the already-reduced credit and fails `insufficient lp units`, so one position can be redeemed only once.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://x.com/SlowMist_Team/status/2059887450663551352",
+    "note": "The only public reference is SlowMist's incident alert; no post-mortem, fix commit or fixed redeploy was found, and the JOE proxy (0xef0f12…) still points at the vulnerable implementation 0xb12ce0… (EIP-1967 slot read on BSC). The fix is the write-up's remediation item 1: move the three existing bookkeeping lines above the external calls. No storage, interface, modifier or event change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+      "chainId": 56,
+      "contractName": "JoeAgentToken",
+      "files": ["contracts/JoeAgentToken.sol"]
+    }
+  ],
+  "test": "test/JoeAgent_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "eth transfer failed",
+    "label": "Reverts with \"eth transfer failed\": the re-entrant withdraw fails `insufficient lp units`, so the whole drain unwinds and the pooled LP stays in custody"
+  },
+  "fix": {
+    "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+    "file": "contracts/JoeAgentToken.sol",
+    "line": 1083,
+    "title": "Fix: the LP credit is debited before anything leaves the contract",
+    "text": "`lpInfo[user].lpAmount` is reduced by `liquidity` (and `lpPrincipalValue` by its share) right after the checks, before the router burn and before the BNB `call`. When the BNB transfer hands control to the attacker's `receive()`, its credit already reads 0, so the re-entrant `removeLiquidityViaContract` fails the `lpInfo[user].lpAmount >= liquidity` check."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 174,
+      "title": "Same attack: the first withdraw of the one position",
+      "text": "seedPosition() already parked one ~434.9 LP position (5 BNB) in JOE. drain(25) calls removeLiquidityViaContract(lpAmount, …) exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+      "file": "contracts/JoeAgentToken.sol",
+      "line": 1083,
+      "title": "Fix: the credit is debited first",
+      "text": "`lpInfo[user].lpAmount` drops from ~434.9 LP to 0 before the router burn and before any BNB is sent."
+    },
+    {
+      "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+      "file": "contracts/JoeAgentToken.sol",
+      "line": 1106,
+      "title": "The BNB still goes out with a raw call",
+      "text": "The ~2.5 BNB from the burn is sent to the attacker contract as before, which runs its receive(). The difference: the bookkeeping is already done."
+    },
+    {
+      "contract": "exploit",
+      "line": 180,
+      "title": "receive() re-enters as before",
+      "text": "drainCalls is 1 of 25, so receive() calls _withdraw() again with the same ~434.9 LP."
+    },
+    {
+      "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+      "file": "contracts/JoeAgentToken.sol",
+      "line": 1072,
+      "occurrence": 2,
+      "title": "The re-entrant withdraw is refused",
+      "text": "`require(lpInfo[user].lpAmount >= liquidity)` now reads 0, not the stale ~434.9 LP, and reverts with `insufficient lp units`. The revert propagates out of receive()."
+    },
+    {
+      "contract": "0xb12ce0a21f67a9fc3c8ad1c7dbc4b017b7e67319",
+      "file": "contracts/JoeAgentToken.sol",
+      "line": 1107,
+      "title": "The outer withdraw reverts too",
+      "text": "The BNB call returned false, so `require(ok, \"eth transfer failed\")` reverts the first withdraw as well. The whole drain() unwinds: no custodied LP is burned, the attacker receives no BNB or JOE, and its own ~434.9 LP credit stays as it was."
+    }
+  ]
+}

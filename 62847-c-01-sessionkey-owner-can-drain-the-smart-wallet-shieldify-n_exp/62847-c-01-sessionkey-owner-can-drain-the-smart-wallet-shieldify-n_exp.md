@@ -74,6 +74,70 @@ flowchart TD
 
 The wallet owner loses 1,000 USDC that the session was never allowed to touch, and also loses the locked USDT and WETH plus the extra WBTC. Checking that the spender is the module, and that the amount is inside the lock, stops the approval.
 
+## Fix
+
+**Accept a session key's approve only when the spender is the module.** `_validateSingleCall`
+no longer returns true for every ERC-20 `approve`: it hands the calldata to a new
+`_validateApproveCall`, which requires the standard 68-byte `approve(address,uint256)` calldata and a
+spender equal to the `CredibleAccountModule` itself. This is the fix Etherspot shipped
+([commit c82e4a1](https://github.com/etherspot/etherspot-modular-accounts/commit/c82e4a1a6ae093492ffc96793a0b06040f2480a5)).
+No storage, interface or other contract changes.
+
+```diff
+     function _validateSingleCall(address target, bytes calldata _callData) internal view returns (bool) {
+         bytes4 selector = bytes4(_callData);
+-        if (selector == APPROVE) return true; // @> VULN: approve of any spender and any amount is allowed
+-        // FIX: (address spender, uint256 amount) = abi.decode(_callData[4:], (address, uint256)); require(spender == address(this));
++        if (selector == APPROVE) return _validateApproveCall(_callData); // FIX: the spender must be this module
+         if (target != address(this)) return false;
+         return true;
+     }
++
++    /// FIX (Etherspot commit c82e4a1): an approve is valid only if it names this module as the spender.
++    function _validateApproveCall(bytes calldata callData) internal view returns (bool) {
++        if (callData.length != 68) return false;
++        (address spender,) = abi.decode(callData[4:], (address, uint256));
++        return spender == address(this);
++    }
+```
+
+**Why it stops the exploit.** The attack's first step is `approve(sessionKey, type(uint256).max)` on
+USDC, sent through `Wallet.execute`. The spender is the session key, not the module, so
+`_validateApproveCall` returns false, `validate()` returns false and `execute` reverts with
+`session`. The revert rolls back the whole `run()`: no allowance is granted, no `transferFrom`
+runs, and the session key ends with 0 USDC instead of 1,000. An approve that names the module
+as spender still goes through.
+
+**Provenance.** Shieldify recommended checking that the approve's spender is the
+`CredibleAccountModule` in both `_validateSingleCall` and `_validateBatchCall`. Etherspot's
+audit-fix commit c82e4a1 added `_validateApproveCall` (68-byte length check plus
+`spender == address(this)`) to both paths; commit
+[240eef0](https://github.com/etherspot/etherspot-modular-accounts/commit/240eef0865006dddafb6fcacd8f0191e5df5601a) dropped its unused
+`target` argument, which is the form used here. This PoC's module only has the single-call path.
+The unused `amount` is left unnamed to avoid a compiler warning. Etherspot did not add the
+amount check that the diff under "The vulnerable code" sketches (`amount <= lockedAmount`): the
+real module enforces locked amounts when it pulls tokens in `claim()`, so only the spender check
+was shipped.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol](patch/src/test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n.sol);
+[test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n_patch.sol](test/62847-c-01-sessionkey-owner-can-drain-the-smart-wallet-shieldify-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_session_key_drains_unlocked_usdc` (control, original code) | PASS: the session key takes 1,000 USDC; wallet USDC, USDT, WETH and WBTC all 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `session`; session key holds 0 USDC, no allowance; an approve-to-self against a wallet holding 1,000 USDC is rejected and the wallet keeps it |
+| `test_patched_sessionCanStillApproveModule` (functionality) | PASS: a session key approves the module for 100 USDT; approve-to-self, unknown keys, non-68-byte approves and non-module targets are rejected |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the spender check that rejects the
+session key's approve.
+
 ## How to reproduce
 
 ```bash

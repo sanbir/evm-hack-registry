@@ -1,0 +1,26 @@
+--- a/test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol
++++ b/test/58579-h-2-any-attacker-will-steal-accumulated-zrc20-tokens-from-ga.sol
+@@ -66,17 +66,17 @@
+         address targetZRC20,
+         address receiver
+     ) external payable {
+-        if (zrc20 != ETH_ADDRESS) {
++        if (zrc20 == ETH_ADDRESS) {
++            require(msg.value >= amount, "INSUFFICIENT AMOUNT: ETH NOT ENOUGH"); // FIX: the claimed native amount must be paid
++        } else {
+             require(
+                 MockERC20(zrc20).transferFrom(msg.sender, address(this), amount),
+                 "INSUFFICIENT ALLOWANCE: TRANSFER FROM FAILED"
+             );
+         }
+-        // FIX: if (zrc20 == ETH_ADDRESS) require(msg.value >= amount, "INSUFFICIENT NATIVE TOKEN");
+-
+-        // Empty swapData path: attacker-chosen `amount` is used as-is against targetZRC20
+-        // even when zrc20 == ETH_ADDRESS and msg.value == 0 (no native was provided).
+-        uint256 outputAmount = amount; // @> VULN: amount accepted with no msg.value check when zrc20 == ETH_ADDRESS — drains real targetZRC20 from accumulated balances
++        // Empty swapData path: `amount` is used as-is against targetZRC20, but it is now
++        // backed either by msg.value (native placeholder) or by the transferFrom above.
++        uint256 outputAmount = amount;
+         _withdraw(targetZRC20, receiver, outputAmount - GAS_FEE);
+     }
+ 

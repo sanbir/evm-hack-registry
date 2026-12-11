@@ -74,6 +74,58 @@ The short locker receives 100 reward tokens, half the pot, for a lock that shoul
 
 Scale each argument by 1e18 at the call, which is the change in the report: `votingPowerCurveAFactor * 1e18`, `remainingLockDuration * 1e18`, and `stake * 1e18`.
 
+## Fix
+
+**Scale the curve factor, remaining seconds and stake to UD60x18 before computing voting power.**
+`getVotingPowerOf` multiplies each of the three values it passes to `_calculateVotingPower` by
+`UNIT` (1e18), so they arrive in the 18-decimal fixed-point form that function assumes. Only that
+call changes; storage layout and the external interface are unchanged.
+
+```diff
+     function getVotingPowerOf(uint256 tokenId) public view returns (uint256 scalingFactor, uint256 votingPower) {
+         LockedPosition memory locked = positions[tokenId];
+         uint256 remaining = _remaining(tokenId);
+-        // @> VULN: raw seconds and stake are passed into UD60x18 math, so the lock multiplier underflows to zero
+-        return _calculateVotingPower(votingPowerCurveAFactor, remaining, locked.stake);
++        // FIX: scale the curve factor, the remaining seconds and the stake to UD60x18 (value * 1e18)
++        return _calculateVotingPower(votingPowerCurveAFactor * UNIT, remaining * UNIT, locked.stake * UNIT);
+     }
+```
+
+**Why it stops the exploit.** The attack relies on `a * duration / 1e18` rounding to 0, which
+gives the 1 second lock and the 28 day lock the same power. With scaled inputs the 28 day lock's
+multiplier is 1 + 2419200 and the 1 second lock's is 2, so the long lock's power is
+`241920100e36` against `200e36`. The short lock's claim drops from 100 reward tokens to
+165343710304592 wei (about 0.000165 tokens). The exploit then fails its own check that the long
+lock's power equals its 100 stake, `run()` reverts with `long`, and veGUAN keeps all 200 reward
+tokens.
+
+**Provenance.** Shieldify's C-01 recommendation: scale every value sent to
+`_calculateVotingPower` to `value * 1e18`. The team marked the finding Fixed and the report lists
+fixes-review commit `f39543b` of `GuancialeAI/guan-staking-contracts`, but that repository is not
+public, so the shipped code could not be checked. As in the recommendation, the returned voting
+power is in UD60x18 units (stake × 1e18 × multiplier). `claim` only uses ratios of voting powers,
+so the split is correct. The PoC's `getVotingPowerScaled` helper is left unchanged.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol](patch/src/test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo.sol);
+[test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo_patch.sol](test/45546-c-01-scaling-of-ud60x18-variables-sent-to-calculatevotingpo_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_second_lock_takes_half_the_rewards` (control, original code) | PASS: both powers 100 ether, the 1 second lock is paid 100 of 200 reward tokens |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `long`; attacker holds 0 reward tokens, veGUAN keeps 200; rebuilt positions have powers `241920100e36` and `200e36`, and the short claim is 165343710304592 wei |
+| `test_patched_votingPowerDecaysAndSplitsByLock` (functionality) | PASS: multipliers 2419201 and 2; after 14 days the long power decays to 100e36 × 1209601 and the unlocked position falls back to its stake; the long locker's claim is over 199 of 200 tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the scaled `_calculateVotingPower`
+call in `getVotingPowerOf`.
+
 ## How to reproduce
 
 ```bash

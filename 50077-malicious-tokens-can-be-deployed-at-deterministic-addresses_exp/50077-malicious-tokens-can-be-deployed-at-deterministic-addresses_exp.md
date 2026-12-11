@@ -167,6 +167,75 @@ constructor arguments** so that only an identical deployment with identical prop
 occupy the same address — never in `initialize()` or via hardcoded, separately-claimable
 addresses. (OP Labs acknowledged and documented this deployer-hardening guidance.)
 
+## Fix
+
+**Bind the CREATE2 salt to the deployer so only the token's own deployer can occupy its address.**
+`Create2Factory.deploy()` and `computeAddress()` replace the caller's salt with
+`keccak256(abi.encode(msg.sender, salt))`, so a token's address is a function of
+`(factory, deployer, salt, initCode)`. Nothing else changes: the bridge, the token, the factory's
+interface and every other contract are byte-for-byte the PoC's.
+
+```diff
+-/// @notice Generic CREATE2 factory (the finding's Create2Factory interface). The deployed
+-///         address is a function of (factory, salt, initCode) ONLY — never the caller.
++/// @notice CREATE2 factory (the finding's Create2Factory interface). The salt is bound to the
++///         caller, so the address is a function of (factory, caller, salt, initCode).
+ contract Create2Factory {
+     function deploy(uint256 value, bytes32 salt, bytes memory code) external returns (address addr) {
++        salt = keccak256(abi.encode(msg.sender, salt)); // only this caller can ever deploy here
+         assembly {
+             addr := create2(value, add(code, 0x20), mload(code), salt)
+             if iszero(addr) { revert(0, 0) }
+         }
+     }
+ 
+     function computeAddress(bytes32 salt, bytes32 codeHash) external view returns (address) {
++        salt = keccak256(abi.encode(msg.sender, salt)); // the address the caller itself will deploy to
+         return address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), salt, codeHash)))));
+     }
+```
+
+**Why it stops the exploit.** The attack needs the attacker's copy of the token to sit at the
+address the honest project predicted, because that is the address the bridge mints on. With the
+salt bound to the caller, `HonestProject` predicts
+`0xD58Ac6a9d1ca310F252E154c7D24c1b14b3e3709` while the attacker's identical deployment (same
+factory, salt and init code) lands at `0xa1E15aD642ac364E283fD308773BFdF436BadB7D`. The 100M from
+`initialize()` go to the attacker's own unrelated token, and `run()` reverts with
+`CREATE2 address was not deployer-independent` before the bridge relay: no USDC exists at the
+canonical address and nothing is minted there (in the PoC run: 1,100,000,000 USDC on the canonical
+address before, none after). The same deployer still gets the same address on every chain, which
+is what `relayERC20` relies on.
+
+**Provenance.** Spearbit recommended that SuperchainERC20 authors set every important value in
+the token's constructor. OP Labs acknowledged the finding without a contract change; their
+[SuperchainERC20 documentation](https://github.com/ethereum-optimism/docs/blob/main/pages/interop/superchain-erc20.mdx)
+requires either a deployer that only deploys a trusted ERC-20 or deploying with `CREATE2` from an
+account you control. This PoC models a generic factory, so the patch applies the second option in
+the factory (the caller is mixed into the salt, as permissioned-salt CREATE2 factories do): the
+code change is ours, the mitigation is OP Labs'. The constructor-allocation recommendation was not
+used because it changes the token's constructor arguments, which the PoC's fixed init code cannot
+carry.
+
+**Verified with Foundry.** Patched source:
+[patch/src/test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol](patch/src/test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses.sol);
+tests:
+[test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses_patch.sol](test/50077-malicious-tokens-can-be-deployed-at-deterministic-addresses_patch.sol).
+
+```bash
+cd 50077-malicious-tokens-can-be-deployed-at-deterministic-addresses_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: attacker holds 1,100,000,000 USDC at the canonical address, honest side 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `CREATE2 address was not deployer-independent`; canonical address has no code; the attacker's copy lands at a different address |
+| `test_patched_honestDeployAndBridgeStillWork` (functionality) | PASS: deployer gets its predicted address, `initialize()` mints 100M, `sendERC20` burns 10M and the relay mints 10M to the recipient |
+| `test_patched_sameDeployerSameAddressDifferentDeployerNot` (functionality) | PASS: one deployer gets the same address on two "chains"; another deployer cannot take it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the line in `deploy()` that binds the
+attacker's salt to the attacker.
+
 ## How to reproduce
 
 ```bash

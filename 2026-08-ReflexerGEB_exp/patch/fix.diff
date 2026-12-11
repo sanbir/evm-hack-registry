@@ -1,0 +1,134 @@
+--- a/GebProxyActions.sol
++++ b/GebProxyActions.sol
+@@ -252,14 +252,14 @@
+     function approveSAFEModification(
+         address obj,
+         address usr
+-    ) public {
++    ) public onlyDelegateCall {
+         ApproveSAFEModificationLike(obj).approveSAFEModification(usr);
+     }
+ 
+     function denySAFEModification(
+         address obj,
+         address usr
+-    ) public {
++    ) public onlyDelegateCall {
+         ApproveSAFEModificationLike(obj).denySAFEModification(usr);
+     }
+ 
+@@ -267,7 +267,7 @@
+         address manager,
+         bytes32 collateralType,
+         address usr
+-    ) public returns (uint safe) {
++    ) public onlyDelegateCall returns (uint safe) {
+         safe = ManagerLike(manager).openSAFE(collateralType, usr);
+     }
+ 
+@@ -275,7 +275,7 @@
+         address manager,
+         uint safe,
+         address usr
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).transferSAFEOwnership(safe, usr);
+     }
+ 
+@@ -307,7 +307,7 @@
+         uint safe,
+         address usr,
+         uint ok
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).allowSAFE(safe, usr, ok);
+     }
+ 
+@@ -315,7 +315,7 @@
+         address manager,
+         address usr,
+         uint ok
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).allowHandler(usr, ok);
+     }
+ 
+@@ -324,7 +324,7 @@
+         uint safe,
+         address dst,
+         uint wad
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).transferCollateral(safe, dst, wad);
+     }
+ 
+@@ -333,7 +333,7 @@
+         uint safe,
+         address dst,
+         uint rad
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).transferInternalCoins(safe, dst, rad);
+     }
+ 
+@@ -342,7 +342,7 @@
+         uint safe,
+         int deltaCollateral,
+         int deltaDebt
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).modifySAFECollateralization(safe, deltaCollateral, deltaDebt);
+     }
+ 
+@@ -350,7 +350,7 @@
+         address manager,
+         uint safe,
+         address dst
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).quitSystem(safe, dst);
+     }
+ 
+@@ -358,7 +358,7 @@
+         address manager,
+         address src,
+         uint safe
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).enterSystem(src, safe);
+     }
+ 
+@@ -366,7 +366,7 @@
+         address manager,
+         uint safeSrc,
+         uint safeDst
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).moveSAFE(safeSrc, safeDst);
+     }
+ 
+@@ -375,7 +375,7 @@
+         uint safe,
+         address liquidationEngine,
+         address saviour
+-    ) public {
++    ) public onlyDelegateCall {
+         ManagerLike(manager).protectSAFE(safe, liquidationEngine, saviour);
+     }
+ 
+@@ -912,5 +912,15 @@
+         transferCollateral(manager, safe, address(this), collateralWad);
+         // Exits token amount to the user's wallet as a token
+         CollateralJoinLike(collateralJoin).exit(msg.sender, collateralAmount);
++    }
++
++    // The helpers above act with the authority of address(this). Called directly on the shared
++    // library, address(this) is the library itself, which owns SAFEs opened by direct calls.
++    // A redeploy would store `self = address(this)` in an immutable; this is the deployed address.
++    address constant GEB_PROXY_ACTIONS = 0x84FE452d9fb495A335C74a225e6AD52C35eB8616;
++
++    modifier onlyDelegateCall() {
++        require(address(this) != GEB_PROXY_ACTIONS, "GebProxyActions/delegatecall-only");
++        _;
+     }
+ }

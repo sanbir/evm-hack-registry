@@ -69,6 +69,58 @@ The depositor who funded the vault before registration loses 50 assets to the ne
 
 Revert in `addVault` when `totalAssets` is not zero, or set the price from the current exchange rate instead of the constant 1e18.
 
+## Fix
+
+**Refuse to add a vault that already holds assets.** `addVault` gains one check,
+`require(ERC4626(vault).totalAssets() == 0, "vault not empty")`, before it writes the 1e18
+watermark and start price. Nothing else changes: the owner check, the storage layout and the
+interface are as before.
+
+```diff
+     function addVault(address vault) external {
+         require(msg.sender == owner, "owner");
++        require(ERC4626(vault).totalAssets() == 0, "vault not empty"); // FIX: the 1e18 start price is only right for an empty vault
+         highWaterMarks[vault] = 1e18; // STORY: watermark
+         oracle.setPrice(vault, address(ERC4626(vault).asset()), 1e18, 1e18); // @> VULN: price is forced to 1e18 even when the vault already holds assets
+     }
+```
+
+**Why it stops the exploit.** The harm needs the 1e18 price on a vault that is really worth
+2e18 per share (200 assets, 100 shares). With the fix `addVault` reads `totalAssets()`, gets
+200e18, and reverts with `vault not empty` before any price is written. The whole run is rolled
+back: no deposit at the fake price, no redeem, the depositor keeps its 100 assets, the vault keeps
+all 200, and the earlier depositor's 100 shares still claim them. A vault added while empty starts
+at 1e18 as intended.
+
+**Provenance.** This is Zokyo's recommendation (check that the vault holds no assets, revert if
+it does). VaultCraft marked the finding Acknowledged and published no fix: the
+`OracleVaultController` and `OracleVaultControllerV2` ABIs in
+[Popcorn-Limited/vaultcraft](https://github.com/Popcorn-Limited/vaultcraft/tree/main/lib/constants/abi)
+keep `addVault(address)` unchanged, and the contract source is not public. The other option in
+the Remediation section, pricing the vault from its current exchange rate, would also remove the
+bug, but it would not do what the 1e18 start is for (a known first price so the first keeper
+update does not pause the vault); the empty-vault check keeps that design.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol](patch/src/test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin.sol);
+[test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin_patch.sol](test/45890-a-vault-can-be-added-to-oraclevaultcontroller-after-receivin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_late_addVault_mints_extra_shares` (control, original code) | PASS: 100 assets mint 100 shares, redeem 150e18; oracle price 1e18 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `vault not empty`; depositor keeps 100e18, vault keeps 200e18 assets and 100e18 shares, no price or watermark written |
+| `test_patched_addEmptyVaultThenDeposit` (functionality) | PASS: an empty vault is added at 1e18; 100 and 40 assets mint 100 and 40 shares and redeem exactly 100 and 40 |
+| `test_patched_onlyOwnerCanAdd` (functionality) | PASS: a non-owner still reverts with `owner` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed controller. "Go to the fix" stops on the new `totalAssets() == 0`
+check that reverts.
+
 ## How to reproduce
 
 ```bash

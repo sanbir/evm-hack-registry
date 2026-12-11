@@ -68,6 +68,58 @@ flowchart LR
 
 Decode every approve call, require `spender == address(CredibleAccountModule)`, and cap the approved amount to the session's locked token amount. Apply the same validation to batch execution.
 
+## Fix
+
+**Only accept a session approve whose spender is the module itself.** `validateApproval()` now
+reads the requested spender and returns `spender == address(this)`. This is the check Etherspot
+shipped in `CredibleAccountModule` ([commit c82e4a1](https://github.com/etherspot/etherspot-modular-accounts/commit/c82e4a1a6ae093492ffc96793a0b06040f2480a5),
+`_validateApproveCall()`, called from both `_validateSingleCall()` and `_validateBatchCall()`).
+The interface is unchanged (the function changes from `pure` to `view`) and nothing else in the file changes.
+
+```diff
+ contract CredibleAccountModule {
+-    function validateApproval(address /*spender*/, uint256 /*amount*/) external pure returns (bool) {
+-        // @> VULN: approve calls are accepted without requiring the module as spender.
+-        return true;
++    function validateApproval(address spender, uint256 /*amount*/) external view returns (bool) {
++        // FIX: a session may only approve the module itself as spender (Etherspot commit c82e4a1).
++        return spender == address(this);
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack needs the wallet to approve the attacker contract, so
+that `transferFrom` can then pull the balance. With the fix, the session's approve for the
+attacker fails validation and `SmartWallet.executeApprove()` reverts with
+`session call rejected`. No allowance is set, `transferFrom` never runs, and the wallet keeps all
+1,000 tokens. An approve with the module as spender still goes through.
+
+**Provenance.** Shieldify recommended decoding the approve calldata and requiring the
+`CredibleAccountModule` address as spender in both validation paths; the report marks C-01
+fixed (fixes review at commit `4d4babe`). Etherspot's fix checks the spender only and does not
+cap the approved amount, so the patch does the same. The Remediation section above also asks for
+an amount cap; that part is not in the shipped fix. The PoC reduces the single and batch paths to
+one `validateApproval()`, so the check is applied there once.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol](patch/src/test/62847-c-01-sessionkey-owner-drain-smart-wallet.sol);
+[test/62847-c-01-sessionkey-owner-drain-smart-wallet_patch.sol](test/62847-c-01-sessionkey-owner-drain-smart-wallet_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_session_owner_can_drain_unlocked_wallet_tokens` (control, original code) | PASS: attacker drains 1,000 tokens, wallet balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `session call rejected`; attacker gets 0 tokens and no allowance |
+| `test_patched_foreignSpenderRejected` (any non-module spender) | PASS: approve rejected, `transferFrom` reverts, wallet keeps 1,000 |
+| `test_patched_approveModuleStillWorks` (honest flow) | PASS: approve of the module for 100 succeeds; the module pulls 100, wallet keeps 900 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the wallet call that is now rejected.
+
 ## How to reproduce
 
 ```bash

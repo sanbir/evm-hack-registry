@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Read the consumed amount before zeroing the from-balance",
+  "summary": "In the zeroing branch of `update`, the consumed amount `initialMarginInUsdFromBalance * initialMargin / initialMarginInUsd` is now computed before `initialMarginInUsdFromBalance` is set to 0. SOL's 50 is subtracted from the -110, so WETH only absorbs the remaining 60 and keeps 30 of its 90.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-05-elfi-protocol-judging/issues/36",
+    "note": "The Sherlock issue recommends swapping the two lines so changeAmount is read before the storage is set to 0. Sherlock records that ELFi fixed it in 0xCedar/elfi-perp-contracts PR #15 and that the Lead Senior Watson signed off, but that repository is private (404), so the shipped diff could not be checked. The patch applies the recommended reorder to the PoC's Margin.update; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol",
+      "patched": "patch/src/test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am.sol"
+    }
+  ],
+  "test": "test/34767-h-5-updatepositionfrombalancemargin-function-returns-0-if-am_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "zero change",
+    "label": "Reverts with zero change: SOL consumes its 50, WETH keeps 30, and 0 is borrowed"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 53,
+    "title": "Fix: the consumed amount is read before the store",
+    "text": "SOL's from-balance (50) is at most the 110 to absorb, so the branch zeroes it. The consumed amount is now read first: 50 * 100 / 100 = 50. lastChange is 50, not 0, and only -60 is left for WETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 107,
+      "title": "Same run: fund 30 of borrowable margin",
+      "text": "run() starts as before. The book holds the 30 that fair accounting leaves on WETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Apply the same -110 cross-margin update",
+      "text": "SOL has 50 from-balance, WETH has 90. Both margins are 100."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 53,
+      "title": "Fix: SOL's 50 is read before it is zeroed",
+      "text": "lastChange is 50 instead of 0, then SOL's from-balance is set to 0. remaining goes from -110 to -60."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "WETH is decreased by 60, not wiped",
+      "text": "addBorrowMarginInUsd for WETH is 60, below its 90, so the else branch subtracts 60 and leaves 30."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "WETH from-balance is 30",
+      "text": "wethLeft is 30, the fair result. The vulnerable run left 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The zero change never happens",
+      "text": "borrowShortfall found no shortfall and lent 0. The run requires the change to have been read as 0; lastChange is 60, so it reverts with zero change and nothing moves."
+    }
+  ]
+}

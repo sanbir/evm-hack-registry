@@ -1,0 +1,28 @@
+--- a/test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol
++++ b/test/58393-lend-cross-chain-repayment-updates-the-wrong-borrow-balance.sol
+@@ -297,13 +297,18 @@
+         require(LErc20Interface(_lToken).repayBorrow(repayAmountFinal) == 0, "Repay failed");
+ 
+         // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            lendStorage.removeBorrowBalance(borrower, _lToken); // @> VULN: cross-chain repay (_isSameChain==false) wipes the SAME-CHAIN borrow slot
+-            lendStorage.removeUserBorrowedAsset(borrower, _lToken);
+-        } else {
+-            lendStorage.updateBorrowBalance(
+-                borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
+-            );
++        // FIX: only a same-chain repay owns the borrowBalance slot. A cross-chain repay's record
++        // (crossChainBorrows / crossChainCollaterals) is updated by the CrossChainRouter
++        // (_updateRepaymentState) after this call returns, so leave the same-chain slot alone.
++        if (_isSameChain) {
++            if (repayAmountFinal == borrowedAmount) {
++                lendStorage.removeBorrowBalance(borrower, _lToken);
++                lendStorage.removeUserBorrowedAsset(borrower, _lToken);
++            } else {
++                lendStorage.updateBorrowBalance(
++                    borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
++                );
++            }
+         }
+ 
+         // Emit RepaySuccess event

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Add the missing manager withdraw that releases a fulfilled balance to the beneficiary",
+  "summary": "`BandoFulfillmentManagerV1` gets `beneficiaryWithdraw(serviceID, token)`: the service's fulfiller can call it, and it forwards to the escrow, which pays the beneficiary recorded in the registry. The escrow's manager-only gate stays; it now has a caller, so a fulfilled balance is no longer stuck.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/bandohq/evm-fulfillment-protocol/blob/4af6d5df411cb536265ec0f66339c7d4ab482b22/contracts/BandoFulfillmentManagerV1_1.sol#L239-L250",
+    "note": "Bando added the manager wrappers in commit acdbf7f (https://github.com/bandohq/evm-fulfillment-protocol/commit/acdbf7f9795eebee110ea563249b1154202c4a73), gated on the service's beneficiary; its upgraded manager BandoFulfillmentManagerV1_1 gates the same wrapper on the service's fulfiller and still pays the registered beneficiary. The patch uses the V1_1 gate. Adaptations to the reduced model: the function keeps the name the PoC and the write-up use, beneficiaryWithdraw(uint256,address) (Bando calls it beneficiaryWithdrawERC20 because its manager also has a native beneficiaryWithdraw(uint256)); and since this model's manager is built with only the escrow address, it reads the registry from the escrow, whose _registryContract becomes public (same slot, no layout change)."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol",
+      "patched": "patch/src/test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala.sol"
+    }
+  ],
+  "test": "test/45848-lack-of-an-implementation-for-withdrawing-beneficiaries-bala_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "manager withdraw should not exist",
+    "label": "Reverts with manager withdraw should not exist: the manager's new beneficiaryWithdraw paid the beneficiary all 1,000 BAND, so the run's check that the balance stayed stuck fails"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 138,
+    "occurrence": 3,
+    "title": "Fix: the manager now forwards the withdraw, so the gate passes",
+    "text": "The run calls beneficiaryWithdraw on the manager. The patched manager has it: it checks that the caller is the service's fulfiller (the exploit registered service 1, so it is) and calls the escrow. This time msg.sender is the manager, so require(_manager == msg.sender) passes and the escrow goes on to pay out."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Same run: the manager records the fulfillment",
+      "text": "registerFulfillment pulls the 1,000 BAND into the escrow and credits the releaseable pool, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 131,
+      "title": "The releaseable pool is credited 1,000 BAND",
+      "text": "The escrow adds the full 1,000 BAND to _releaseablePools. The tokens sit in the escrow."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "title": "A direct call to the escrow is still refused",
+      "text": "The fix does not open the escrow itself: called directly, beneficiaryWithdraw still reverts with \"Caller is not the manager\". Only the manager may release funds."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Call beneficiaryWithdraw on the manager",
+      "text": "In the vulnerable run this selector did not exist. The patched manager implements it, and the exploit is the fulfiller recorded for service 1, so the call is accepted."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 138,
+      "occurrence": 3,
+      "title": "Fix: the gate passes for the manager",
+      "text": "The escrow's manager-only check is unchanged, but now the manager is the caller, so it passes."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 144,
+      "title": "1,000 BAND is paid to the beneficiary",
+      "text": "The pool is cleared and the 1,000 BAND go to the beneficiary from the registry (0x2222…), not to the caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "The manager call succeeded, so the run reverts",
+      "text": "The call returns success. The run's next check, require(!mgrOk, \"manager withdraw should not exist\"), fails and the whole run reverts: the balance was not stuck.",
+      "occurrence": 2
+    }
+  ]
+}

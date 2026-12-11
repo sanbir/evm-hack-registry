@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the liquidation protocol share to the owner instead of stranding it in the router",
+  "summary": "`liquidateSeizeUpdate` still books the 2.8% protocol share in `protocolReward`, then transfers that much collateral to the router's `owner` (its deployer, as with the real Ownable `CoreRouter`). The share now has a holder, so no collateral is left in the router without a claim.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/184",
+    "note": "The finding recommends moving the seized protocol share into a reserve or governance-controlled use. Sherlock's issue thread lists a protocol fix commit (tenfinance/Lend-V2@3b9fd73), but that repository is not public (GitHub returns 404), so its content could not be checked or adopted. The patch implements the recommendation the way Compound's seize does it: the protocol share is moved out to the protocol at seize time. The real CoreRouter is Ownable with the deployer as owner; the synthetic router has no Ownable, so the patch adds an `owner` immutable set to msg.sender in the constructor. protocolReward is kept as a ledger of the revenue paid out. Storage layout and interface are otherwise unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol",
+      "patched": "patch/src/test/58371-lend-protocol-reward-tokens-are-permanently-stuck.sol"
+    }
+  ],
+  "test": "test/58371-lend-protocol-reward-tokens-are-permanently-stuck_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "stuck collateral != stranded reward",
+    "label": "Reverts with stuck collateral != stranded reward: the 28e18 protocol share was paid to the owner, nothing is stranded in the router and no stuck amount is marked at the sink"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 164,
+    "title": "Fix: the protocol share is paid out to the owner",
+    "text": "Right after booking currentReward (28e18, 2.8% of the 1000e18 seized) in protocolReward, liquidateSeizeUpdate transfers that much collateral from the router to owner. The liquidator is still credited 972e18 and the borrower debited 1000e18, so every token left in the router now belongs to someone's totalInvestment."
+  },
+  "story": [
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 150,
+      "title": "Same run: the liquidation starts",
+      "text": "run() starts as before: the router holds 1000e18 collateral backing the borrower, the liquidator calls liquidate(), and the Lendtroller returns seizeTokens = 1000e18. The error-code guard passes."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 163,
+      "title": "The 2.8% share is booked (unchanged)",
+      "text": "currentReward = 1000e18 * 2.8% = 28e18 is added to protocolReward, as before. It is now a record of revenue paid out, not a balance nobody can reach."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 164,
+      "title": "Fix: the share leaves the router",
+      "text": "collateral.transfer(owner, currentReward) moves the 28e18 to the router's owner during the liquidation. The borrower is still debited 1000e18 and the liquidator credited 972e18, which it then redeems. The router is left holding 0, so the run's check that 28e18 is still stranded there fails with stuck collateral != stranded reward and the whole run is rolled back: no stuck amount is marked at the sink."
+    }
+  ]
+}

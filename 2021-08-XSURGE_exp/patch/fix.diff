@@ -1,0 +1,23 @@
+--- a/SurgeToken.sol
++++ b/SurgeToken.sol
+@@ -587,14 +587,13 @@
+         // how much BNB are these tokens worth?
+         uint256 amountBNB = tokensToSwap.mul(calculatePrice());
+         
+-        // send BNB to Seller
++        // subtract full amount from sender BEFORE any BNB leaves (checks-effects-interactions)
++        _balances[seller] = _balances[seller].sub(tokenAmount, 'sender does not have this amount to sell');
++        // remove tokens from supply before the payout, so a re-entrant buy sees the post-sale price
++        _totalSupply = _totalSupply.sub(tokenAmount);
++        // send BNB to Seller (last); if it fails the revert undoes the burn above
+         (bool successful,) = payable(seller).call{value: amountBNB, gas: 40000}(""); 
+-        if (successful) {
+-            // subtract full amount from sender
+-            _balances[seller] = _balances[seller].sub(tokenAmount, 'sender does not have this amount to sell');
+-            // if successful, remove tokens from supply
+-            _totalSupply = _totalSupply.sub(tokenAmount);
+-        } else {
++        if (!successful) {
+             revert();
+         }
+         emit Transfer(seller, address(this), tokenAmount);

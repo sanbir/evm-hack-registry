@@ -1,0 +1,23 @@
+--- a/test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol
++++ b/test/58582-h-5-unauthorized-claim-of-non-evm-chain-refunds-in-claimrefu.sol
+@@ -78,17 +78,17 @@
+         RefundInfo storage refundInfo = refundInfos[externalId];
+         require(refundInfo.amount > 0, "no refund");
+ 
+-        address receiver = msg.sender; // Default to caller
++        address receiver; // FIX: no default to the caller; a non-EVM wallet leaves it address(0)
+         if (refundInfo.walletAddress.length == 20) {
+             receiver = address(uint160(bytes20(refundInfo.walletAddress)));
+         }
+         // FIX: for non-EVM wallets require bots[msg.sender] only; never set receiver = msg.sender
+-        require(bots[msg.sender] || msg.sender == receiver, "INVALID_CALLER"); // @> VULN: when walletAddress.length != 20, receiver stays msg.sender so the check is always true — any caller steals non-EVM refunds
++        require(bots[msg.sender] || msg.sender == receiver, "INVALID_CALLER"); // non-EVM wallet: only a bot passes
+ 
+         address token = refundInfo.token;
+         uint256 amount = refundInfo.amount;
+         delete refundInfos[externalId];
+-        require(MockERC20(token).transfer(receiver, amount), "xfer");
++        require(MockERC20(token).transfer(msg.sender, amount), "xfer"); // FIX: pay the authorized caller (the receiver or a bot)
+     }
+ }
+ 

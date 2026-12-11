@@ -1,0 +1,25 @@
+--- a/test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol
++++ b/test/58385-lend-cross-chain-repayment-updates-same-chain-borrow-balances.sol
+@@ -292,13 +292,15 @@
+         require(LErc20Interface(_lToken).repayBorrow(repayAmountFinal) == 0, "Repay failed");
+ 
+         // Update same-chain borrow balances
+-        if (repayAmountFinal == borrowedAmount) {
+-            lendStorage.removeBorrowBalance(borrower, _lToken); // @> VULN: runs for cross-chain repays too (no `if (_isSameChain)` guard) — deletes the borrower's untouched same-chain borrowBalance, erasing a debt that was never repaid
+-            lendStorage.removeUserBorrowedAsset(borrower, _lToken);
+-        } else {
+-            lendStorage.updateBorrowBalance(
+-                borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
+-            );
++        if (_isSameChain) { // FIX: only a same-chain repayment touches the same-chain borrowBalance record
++            if (repayAmountFinal == borrowedAmount) {
++                lendStorage.removeBorrowBalance(borrower, _lToken);
++                lendStorage.removeUserBorrowedAsset(borrower, _lToken);
++            } else {
++                lendStorage.updateBorrowBalance(
++                    borrower, _lToken, borrowedAmount - repayAmountFinal, LTokenInterface(_lToken).borrowIndex()
++                );
++            }
+         }
+ 
+         // Emit RepaySuccess event

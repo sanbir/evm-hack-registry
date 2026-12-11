@@ -390,6 +390,68 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Let hourBurn() burn at most once per real hour.** The early return in `hourBurn()` compared the
+wrong way round (it returned only when *more* than an hour had passed), and each call advanced
+`hourBurnTime` by 3600 instead of latching it to the current time. The patch flips the comparison
+and latches `hourBurnTime = block.timestamp` after a burn. Two lines change; storage layout,
+constructor and interface stay the same, and `hourBurn()` stays public as an hourly burn anyone may
+trigger.
+
+```diff
+     function hourBurn() public {
+-        if (hourBurnTime + 3600 < block.timestamp) {
++        if (block.timestamp < hourBurnTime + 3600) { // FIX: at most one burn per real hour
+             return;
+         }
+-        hourBurnTime = hourBurnTime + 3600;
++        hourBurnTime = block.timestamp; // FIX: latch to now, no catch-up bursts
+         uint256 burnHour = _balances[address(this)] * 2500 / 1000000;
+         _balances[address(this)] = _balances[address(this)] - burnHour;
+         emit Transfer(address(this), address(0), burnHour);
+```
+
+**Why it stops the exploit.** The attack needs `hourBurn()` to run 6,000 times in one transaction
+so the token reserve compounds down from 113,631,835 FIL to almost nothing. At the fork block
+`hourBurnTime` is 1712926979 and `block.timestamp` is 1712927606, so less than an hour has passed:
+the patched guard returns on the first call and on all 5,999 that follow, and the token reserve
+stays at 113,631,835.397830362 FIL. The attacker's sell quote, `getAmountOut(20.9 BNB, true)`, is
+then priced against the intact pool and is far more than the tokens 0.05 BNB bought, so the first
+sell reverts with `ERC20: transfer amount exceeds balance` and the whole attack unwinds. FIL314
+keeps its 20.854 BNB; on the original code the same attack takes 14.078 BNB of profit and
+FIL314 loses 20.17 BNB.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of FIL314 was found (searched the
+web, DeFiHackLabs and security-firm alerts; the DeFiHackLabs PoC is the only public record), so
+the fix is derived. It is remediation item 2 above: the throttle the code clearly intended,
+anchored on a latched timestamp so a pause cannot be followed by a catch-up burst. The hourly
+one-sided burn itself (0.25% of the token reserve at most once an hour, item 3) is left as the
+token's design.
+
+**Verified with Foundry.** The patched source ([patch/src/ERC314.sol](patch/src/ERC314.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.8.19, optimizer off) and etched
+over the live FIL314 at the fork block
+([patch/runtime/](patch/runtime/0xe8a290c6fc6fa6c0b79c9cfae1878d195aeb59af.hex)).
+[test/FIL314_patch.sol](test/FIL314_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-FIL314_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsBnbReserve` (control, original code) | PASS: attacker 0.05 → 14.128 BNB (profit 14.078 BNB); FIL314's native balance drops by 20.171 BNB, `ethBalance` to 0.0102 BNB |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; attacker gets nothing; `ethBalance` 20.854 BNB and token reserve 113,631,835.397830362 FIL unchanged; 6,000 more `hourBurn()` calls burn nothing |
+| `test_patched_hourBurnOncePerHour` (hourly burn still works) | PASS: after an hour one call burns 0.25% (113,631,835.40 → 113,347,755.81 FIL), further calls that hour burn nothing, and after a 10-hour pause there is one burn, not ten |
+| `test_patched_buyAndSellStillWork` (built-in AMM still works) | PASS: 1 BNB buys 5,448,922.77 FIL and selling half pays 0.505 BNB, identical to the original contract |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `hourBurn()`. "Go to the fix" stops on the corrected guard, which
+returns without burning; the walkthrough follows the attack to the sell that cannot be paid for.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

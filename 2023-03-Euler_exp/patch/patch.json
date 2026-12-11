@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Run the account health check at the end of donateToReserves()",
+  "summary": "`donateToReserves()` now ends with `checkLiquidity(account)`, the same health check `withdraw()`, `mint()`, `burn()` and `transferFrom()` already run. A donation that would leave the donor's collateral below its debt reverts with `e/collateral-violation`, so an account can no longer make itself insolvent and be self-liquidated at a discount.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://www.euler.finance/blog/war-peace-behind-the-scenes-of-eulers-240m-exploit-recovery",
+    "note": "Euler's own account of the exploit says donateToReserves() (added in eIP-14 to fix a 'first depositor' bug) lacked a health check, so a user could donate their collateral, become unhealthy and self-liquidate for a bonus larger than the donation. Euler's incident response was operational (it disabled the EToken module, blocking deposits and donations, and v1 was never relaunched; euler-xyz/euler-contracts has no later fix to EToken.sol), so the code change is ours: the protocol's existing checkLiquidity(account) call, placed as in withdraw()."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xbb0d4bb654a21054af95456a3b29c63e8d1f4c0a",
+      "chainId": 1,
+      "contractName": "EToken",
+      "files": [
+        "contracts/modules/EToken.sol"
+      ]
+    }
+  ],
+  "test": "test/Euler_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "e/collateral-violation",
+    "label": "Reverts with e/collateral-violation: the donation is refused, nothing is liquidated and Euler keeps its 8.9M DAI"
+  },
+  "fix": {
+    "contract": "0xbb0d4bb654a21054af95456a3b29c63e8d1f4c0a",
+    "file": "contracts/modules/EToken.sol",
+    "line": 380,
+    "occurrence": 2,
+    "title": "Fix: the donation must leave the donor solvent",
+    "text": "After burning the donated eDAI, donateToReserves() now calls checkLiquidity(account). The RiskManager finds that the violator's remaining collateral no longer covers its 390M dDAI debt and reverts with e/collateral-violation. The donation, the violator's whole setup and the flash loan are rolled back; the self-liquidation that drained the reserves never happens."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 109,
+      "title": "Same attack: flash-loan 30M DAI from Aave V2",
+      "text": "run() borrows 30M DAI exactly as in the vulnerable run; executeOperation() runs the violator/liquidator sequence inside the callback."
+    },
+    {
+      "contract": "exploit",
+      "line": 122,
+      "title": "Deploy violator + liquidator, fund the violator",
+      "text": "Both helper contracts are deployed and the 30M DAI is sent to the violator, unchanged from the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 125,
+      "title": "Build the barely-solvent position, then donate",
+      "text": "violator() deposits 20M DAI, mints 200M twice with a 10M repay in between (~410.9M eDAI against ~390M dDAI), then calls donateToReserves(100M). Both mint() calls pass their own health checks, as before."
+    },
+    {
+      "contract": "0xbb0d4bb654a21054af95456a3b29c63e8d1f4c0a",
+      "file": "contracts/modules/EToken.sol",
+      "line": 374,
+      "title": "The donation still burns 100M eDAI",
+      "text": "The violator's eDAI balance drops to 310.9M and the reserve is credited, as in the vulnerable code. dDAI stays at 390M."
+    },
+    {
+      "contract": "0xbb0d4bb654a21054af95456a3b29c63e8d1f4c0a",
+      "file": "contracts/modules/EToken.sol",
+      "line": 380,
+      "occurrence": 2,
+      "title": "Fix: the health check rejects the donation",
+      "text": "checkLiquidity(account) asks the RiskManager whether collateral still covers the debt. It does not, so the call reverts with e/collateral-violation and the whole transaction unwinds: no insolvent account, no self-liquidation, and Euler keeps its 8.9M DAI."
+    }
+  ]
+}

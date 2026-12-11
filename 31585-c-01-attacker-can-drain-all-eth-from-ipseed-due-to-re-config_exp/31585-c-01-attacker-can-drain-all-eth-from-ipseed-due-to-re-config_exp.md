@@ -72,6 +72,61 @@ flowchart TD
 
 Buyers who funded IPSeed lose the 10 ETH. The creator paid nothing for the tokens that were sold. Requiring a non-empty `projectId` on the first spawn makes the second call hit `TokenAlreadyExists`.
 
+## Fix
+
+**Require a non-empty projectId when a token is spawned.** `spawn` now reverts with
+`empty project` when `projectId` is empty. The stored `projectId` is then never empty, so the
+existing `TokenAlreadyExists` check rejects every second spawn of a `tokenId`. The only other
+changed line is the comment on that check; storage layout and interface are unchanged.
+
+```diff
+         if (tokenId != computeTokenId(msg.sender, projectId)) {
+             revert InvalidTokenId();
+         }
+-        if (bytes(tokenMeta[tokenId].projectId).length > 0) { // @> VULN: an empty projectId never trips TokenAlreadyExists, so tokenId can be spawned again
++        if (bytes(tokenMeta[tokenId].projectId).length > 0) { // stored projectId is never empty now (FIX below), so a second spawn reverts here
+             revert TokenAlreadyExists();
+         }
+-        // FIX: require(bytes(projectId).length > 0, "empty project");
++        require(bytes(projectId).length > 0, "empty project"); // FIX: no spawn with an empty projectId
+         Metadata memory newMetadata = Metadata(sourcer, sourcer, name, symbol, projectId, curve, curveParameters);
+         tokenMeta[tokenId] = newMetadata;
+```
+
+**Why it stops the exploit.** The attack needs to spawn the same `tokenId` twice: once at price
+0 to mint for free, then at 1 ETH to sell. With the fix the first spawn, with an empty
+`projectId`, reverts with `empty project`, so the free mint, the second spawn and the sell never
+run and the creator gets 0 ETH. The same trick with a non-empty `projectId` also fails: the
+second spawn hits `TokenAlreadyExists`, the curve parameters stay 0 and the 10 free tokens sell
+for 0, while IPSeed keeps its 10 ETH.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: disallow re-configuring a
+`tokenId`, for example by requiring a non-empty `projectId`
+([report](https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review.md)).
+The report lists a fixes-review commit (`0dc2ee3`) in `moleculeprotocol/desci-ecosystem`, but
+that repository is not public, so the change Molecule shipped could not be checked; the patch
+implements the recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol](patch/src/test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol);
+[test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config_patch.sol](test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reconfigure_then_sell_drains_eth` (control, original code) | PASS: 10 tokens minted at price 0, creator receives 10 ETH, IPSeed ends at 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `empty project`; no tokens minted, IPSeed keeps its 10 ETH, creator gets 0 |
+| `test_patched_respawnWithProjectIdReverts` (same trick, non-empty projectId) | PASS: second spawn reverts with `TokenAlreadyExists`; 10 free tokens sell for 0, IPSeed keeps 10 ETH |
+| `test_patched_spawnMintSellStillWork` (functionality) | PASS: spawn at 1 ETH, buy 2 tokens for 2 ETH, sell them back for 2 ETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed IPSeed. "Go to the fix" stops on the `require` in `spawn` that now
+reverts.
+
 ## How to reproduce
 
 ```bash

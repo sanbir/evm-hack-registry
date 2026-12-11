@@ -1,0 +1,19 @@
+--- a/test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol
++++ b/test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol
+@@ -91,13 +91,13 @@
+         if (_amount == 0) revert("ZeroTokenStake");
+         if (!_contains(lockPeriods, lockPeriod)) revert("InvalidLockPeriod");
+ 
+-        // FIX: also reject when amountStaked > 0 && lockPeriod differs (even if stored is 0)
+-        if (stakers[receiver].lockPeriod != 0 && stakers[receiver].lockPeriod != lockPeriod) { // @> VULN: skips check when existing lockPeriod == 0
++        // FIX: an existing stake (amountStaked > 0) pins its lockPeriod, including lockPeriod == 0
++        if ((stakers[receiver].lockPeriod != 0 && stakers[receiver].lockPeriod != lockPeriod) || (stakers[receiver].amountStaked > 0 && stakers[receiver].lockPeriod != lockPeriod)) {
+             revert("InconsistentLockPeriod");
+         }
+ 
+         if (stakers[receiver].amountStaked > 0) {
+-            // subsequent stake — unlockTimestamp NOT updated
++            stakers[receiver].unlockTimestamp = uint80(block.timestamp) + lockPeriod; // FIX: a top-up re-locks the whole position
+         } else {
+             stakers[receiver].lockPeriod = lockPeriod;
+             stakers[receiver].unlockTimestamp = uint80(block.timestamp) + lockPeriod;

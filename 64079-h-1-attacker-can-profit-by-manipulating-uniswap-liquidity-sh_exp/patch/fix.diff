@@ -1,0 +1,88 @@
+--- a/test/64079-h-1-attacker-can-profit-by-manipulating-uniswap-liquidity-sh.sol
++++ b/test/64079-h-1-attacker-can-profit-by-manipulating-uniswap-liquidity-sh.sol
+@@ -64,6 +64,14 @@
+     uint256 public reserve1;
+     uint160 public sqrtPriceX96;
+ 
++    // FIX: like a real Uniswap V3 pool, keep a price accumulator for TWAP reads (observe()).
++    struct Observation {
++        uint256 time;
++        int256 priceCumulative; // sum of price * seconds up to `time`
++        uint160 price; // price in effect from `time` on
++    }
++    Observation[] internal observations;
++
+     constructor(MockToken t0, MockToken t1) {
+         token0 = t0;
+         token1 = t1;
+@@ -87,6 +95,32 @@
+ 
+     function _syncPrice() internal {
+         sqrtPriceX96 = uint160((reserve1 * 1e18) / reserve0);
++        _writeObservation(); // FIX
++    }
++
++    /// @dev Accrues the old price for the seconds it was in effect, then records the new one.
++    /// A price set in this block has been in effect for 0 seconds, so it adds nothing yet.
++    function _writeObservation() internal {
++        int256 cumulative;
++        uint256 n = observations.length;
++        if (n > 0) {
++            Observation memory last = observations[n - 1];
++            cumulative = last.priceCumulative + int256(uint256(last.price)) * int256(block.timestamp - last.time);
++        }
++        observations.push(Observation(block.timestamp, cumulative, sqrtPriceX96));
++    }
++
++    /// @dev UniswapV3Pool.observe() for one point: the price accumulator `secondsAgo` seconds ago.
++    /// Before the first observation the mock assumes the seed price (an established pool).
++    function observe(uint32 secondsAgo) external view returns (int256 priceCumulative) {
++        int256 t = int256(block.timestamp) - int256(uint256(secondsAgo));
++        Observation memory o = observations[0];
++        if (t < int256(o.time)) return o.priceCumulative - int256(uint256(o.price)) * (int256(o.time) - t);
++        for (uint256 i = observations.length; i > 0; i--) {
++            o = observations[i - 1];
++            if (int256(o.time) <= t) break;
++        }
++        return o.priceCumulative + int256(uint256(o.price)) * (t - int256(o.time));
+     }
+ 
+     /// @dev Swap amountIn of token1 (wNXM) for token0 — constant product.
+@@ -137,17 +171,29 @@
+     // ============================================================
+     //  Vulnerable dexBalances — stNXM.sol uses slot0() spot price
+     // ============================================================
++    uint32 public constant TWAP_PERIOD = 1800; // FIX: 30 minutes, as in the stNXM fix
++
+     function dexBalances() public view returns (uint256 assetsAmount, uint256 sharesAmount) {
+-        // FIX: use TWAP (OracleLibrary.consult) instead of slot0().
+-        // Reduced PositionValue.total(nfp, tokenId, sqrtRatio): vault owns
+-        // full-range liquidity ≈ current reserves. sqrtRatio drives the value
+-        // (after a manipulative swap, reserve1 is inflated and sqrtRatio rises).
+-        (uint160 sqrtRatio, , , , , , ) = dex.slot0(); // @> VULN: manipulable spot price via slot0()
+-        sqrtRatio; // price is reflected in live reserves after swap
+-        sharesAmount = dex.reserve0();
+-        assetsAmount = dex.reserve1();
++        // FIX: 30-minute TWAP (OracleLibrary.consult) instead of the slot0() spot price.
++        uint256 twapPrice = uint256((dex.observe(0) - dex.observe(TWAP_PERIOD)) / int256(uint256(TWAP_PERIOD)));
++        // Reduced PositionValue.total(nfp, tokenId, twapPrice): the vault owns the
++        // full-range liquidity k = x * y, which holds x = sqrt(k / p) shares and
++        // y = sqrt(k * p) assets at price p, whatever the spot reserves are now.
++        uint256 k = dex.reserve0() * dex.reserve1();
++        sharesAmount = _sqrt((k * 1e18) / twapPrice);
++        assetsAmount = _sqrt((k * twapPrice) / 1e18);
+     }
+ 
++    function _sqrt(uint256 x) internal pure returns (uint256 z) {
++        if (x == 0) return 0;
++        z = x;
++        uint256 y = x / 2 + 1;
++        while (y < z) {
++            z = y;
++            y = (x / y + y) / 2;
++        }
++    }
++
+     function totalAssets() public view returns (uint256) {
+         (uint256 dexAssets, ) = dexBalances();
+         return freeLiquidity + dexAssets;

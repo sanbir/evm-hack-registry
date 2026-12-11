@@ -317,6 +317,65 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner()` modifier, which
+`excludeAccount()`, `setExcludeFromFee()`, `LetTradingBegin()` and every other admin function
+already carry. This is remediation item 2 above, and nothing more: no storage layout change, no
+interface change.
+
+```diff
+-        function deliver(uint256 tAmount) public {
++        function deliver(uint256 tAmount) public onlyOwner() {
+             address sender = _msgSender();
+             require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+             (uint256 rAmount,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The attack needs a stranger to shrink `_rTotal` on demand: that is
+what makes the pair's `balanceOf` rise above its cached reserve, gives `skim()` something to pay
+out, and lets the second `deliver()` make the pair's TINU reading large enough for the final
+126.98 WETH `swap()` to pass the `k` check. With the fix the first `deliver()` reverts with
+`Ownable: caller is not the owner`, and the revert unwinds `receiveFlashLoan()`, the TINU buy and
+the Balancer flash loan. The TINU/WETH pair keeps its 22.14 WETH, its reserves and its TINU balance
+are unchanged, and the attacker gets nothing. On the original code the same attack leaves the
+attacker with 22.134561 WETH and the pair with 0.01 WETH. TINU's ownership is renounced at the
+fork block (`owner()` is `address(0)`), so on the live token the gate closes `deliver()` to
+everyone, the same effect as removing it.
+
+**Provenance.** No TomInu team post-mortem, fix commit or patched redeploy was found. The
+[DeFiHackAnalysis write-up](https://github.com/Autosaida/DeFiHackAnalysis/blob/master/analysis/2023/230126_TINU.md)
+names the cause (the pair is not excluded from reflections, so `deliver()` inflates its
+`balanceOf` above its reserve) and reports no response from the team. The code change is ours: it
+gates the permissionless `deliver()` with the modifier the contract already defines. Excluding the
+pair from reflections (remediation item 1) is an owner transaction on live state, not a code
+change, and is not part of this patch. The team-fee accounting gap the same analysis points out
+(`_getRValues` does not subtract the team fee from `rTransferAmount`) is a separate flaw that this
+attack does not need; it is left as it was.
+
+**Verified with Foundry.** The patched source ([patch/src/TomInu.sol](patch/src/TomInu.sol)) is
+compiled with the on-chain contract's exact compiler settings (v0.6.12, optimizer 10,000 runs) and
+etched over the live `TomInu` at the fork block
+([patch/runtime/](patch/runtime/0x2d0e64b6bf13660a4c0de42a0b88144a7c10991f.hex)).
+[test/TINU_patch.sol](test/TINU_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-TINU_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker ends with 22.134561 WETH; the pair's WETH falls from 22.144561 to 0.01 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; pair WETH (22.144561), TINU balance, reserves and `totalFees()` unchanged, attacker gets 0 WETH |
+| `test_patched_deliverOnlyForOwner` (gate works) | PASS: a holder's `deliver()` is rejected; with an owner set in storage, the owner can still deliver and other holders receive the reflection |
+| `test_patched_buyAndTransferStillWork` (token still works) | PASS: a user buys TINU through Uniswap and transfers it |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `TomInu`. "Go to the fix" stops on `deliver()`, where the
+`onlyOwner()` check now reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline via the shared harness; the fork is served from a local `anvil_state.json` (the PoC's `vm.createSelectFork("http://127.0.0.1:8545", 16_489_408)` points at the local anvil, not a public RPC — [test/TINU_exp.sol:25](test/TINU_exp.sol#L25)).

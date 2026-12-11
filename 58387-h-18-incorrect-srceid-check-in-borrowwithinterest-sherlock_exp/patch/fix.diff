@@ -1,0 +1,17 @@
+--- a/test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock.sol
++++ b/test/58387-h-18-incorrect-srceid-check-in-borrowwithinterest-sherlock.sol
+@@ -97,10 +97,10 @@
+         // Only one mapping should be populated:
+         if (borrows.length > 0) {
+             for (uint256 i = 0; i < borrows.length; i++) {
+-                // @> WRONG FIELD: records store destEid == currentEid on the source
+-                // @> chain, so `srcEid == currentEid` is never true and the borrow
+-                // @> is skipped — borrowWithInterest returns 0 for real debt.
+-                if (borrows[i].srcEid == currentEid) {
++                // FIX: on the source chain a borrow record is stored with
++                // destEid == currentEid (srcEid is the other chain), so filter on
++                // destEid — every real cross-chain borrow is now counted.
++                if (borrows[i].destEid == currentEid) {
+                     borrowedAmount +=
+                         (borrows[i].principle * LTokenInterface(_lToken).borrowIndex()) / borrows[i].borrowIndex;
+                 }

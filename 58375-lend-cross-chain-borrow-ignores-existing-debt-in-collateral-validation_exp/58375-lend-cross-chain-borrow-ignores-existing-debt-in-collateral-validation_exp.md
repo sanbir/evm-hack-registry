@@ -73,3 +73,58 @@ cd 58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation_
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **supply 1000 USDC, borrow 600 on chain A, then cross-chain borrow 700 on chain B against the same collateral — draining the destination pool for a debt that should have been rejected**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Send the remaining borrowing capacity, not the raw collateral.** `borrowCrossChain` keeps the
+`totalBorrowed` value that `getHypotheticalAccountLiquidityCollateral` already returns and ships
+`collateral - totalBorrowed` (floored at 0) to the destination chain. Nothing else changes: the
+destination check, the payload layout, the storage layout and the external interface are untouched.
+
+```diff
+         // Get current collateral amount for the LayerZero message
+         // This will be used on dest chain to check if sufficient
+-        (, uint256 collateral) =
+-            lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), 0, 0); // @> VULN: keeps only `collateral`, drops `totalBorrowed`; raw collateral (ignoring existing debt) is shipped to the destination chain
+-
++        (uint256 totalBorrowed, uint256 collateral) =
++            lendStorage.getHypotheticalAccountLiquidityCollateral(msg.sender, LToken(_lToken), 0, 0); // FIX: keep `totalBorrowed` as well
++        collateral = collateral > totalBorrowed ? collateral - totalBorrowed : 0; // FIX: ship the net borrowing capacity, not the raw collateral
+         // Send message to destination chain with verified sender
+         // borrowIndex of 0 initially - will be set correctly on dest chain
+         _send(
+```
+
+**Why it stops the exploit.** The attack relies on chain B seeing the raw $800 of collateral value
+while $600 of it is already borrowed on chain A. With the fix the payload carries 800 - 600 = 200,
+so the destination's `require(payload.collateral >= totalBorrowed)` compares 200 against the new
+700 borrow and reverts with `Insufficient collateral`. The revert unwinds the whole run: the
+destination pool keeps its 2000 USDT and no destination debt is booked. A borrow up to the 200
+that is really left still goes through.
+
+**Provenance.** This is the mitigation recommended in the Sherlock judging issue
+([#341](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/341)): send the
+net available borrowing capacity instead of the raw collateral value. The thread says the team
+fixed it in `tenfinance/Lend-V2` commit `573e9dd`, but that repository is not public, so the shipped
+code could not be checked and the patch implements the recommendation. When existing debt already
+exceeds the collateral value the capacity floors at 0 instead of underflowing, so any cross-chain
+borrow is refused.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation.sol](patch/src/test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation.sol);
+[test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation_patch.sol](test/58375-lend-cross-chain-borrow-ignores-existing-debt-in-collateral-validation_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `testFinding58375` (control, original code) | PASS: capacity left 200, yet 700 USDT borrowed on chain B and 700 drained from the destination pool |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Insufficient collateral`; the destination pool keeps 2000 USDT, no USDT received, no debt booked; the same 600-then-700 position built outside the run is refused too |
+| `test_patched_borrowWithinRemainingCapacity` (cross-chain borrowing still works) | PASS: 200 borrowed on chain B after 600 on chain A, one more wei refused; a debt-free user still borrows the full 800 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the line that turns 800 of
+collateral into 200 of capacity before the payload is sent.

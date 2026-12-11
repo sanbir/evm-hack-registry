@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Give BaseLeverageExecutor a receive() so weth.withdraw can pay it",
+  "summary": "`BaseLeverageExecutor` now declares `receive() external payable {}`. `weth.withdraw` can send the unwrapped ETH to the executor, the ETH tOFT wrap forwards it to the user, and nothing stays stuck in WETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/sherlock-audit/2024-02-tapioca/blob/main/Tapioca-bar/contracts/markets/leverage/BaseLeverageExecutor.sol#L65",
+    "note": "Pashov H-02 recommends adding receive() to BaseLeverageExecutor and dropping the copy in SimpleLeverageExecutor. Tapioca shipped exactly that: the Tapioca-bar code frozen for the Sherlock 2024-02 contest declares receive() external payable {} right after the BaseLeverageExecutor constructor, and SimpleLeverageExecutor no longer has its own. The patch applies it at the same place. Two follow-on edits keep the PoC compiling and runnable: the child BaseLeverageExecutorFixed drops its duplicate receive() (as the recommendation does for SimpleLeverageExecutor), and the leverage user (Exploit) gets a receive() so it can accept the 1 ETH payout; its run() is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol",
+      "patched": "patch/src/test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re.sol"
+    }
+  ],
+  "test": "test/31529-h-02-baseleverageexecutor-doesnt-have-a-receive-method-to-re_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unwrap must revert",
+    "label": "Reverts with unwrap must revert: the unwrap succeeded and paid the user 1 ETH, so no ETH is stuck in WETH"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 47,
+    "occurrence": 26,
+    "title": "Fix: the executor accepts the ETH from WETH",
+    "text": "WETH's transfer of 1 ETH calls into the executor with empty calldata. The dispatcher now routes it to the new receive() (line 54, an empty body with no code of its own), which accepts the ETH. On the original code this call had no receive() or fallback to land in and reverted, taking withdraw with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same run: 1 ETH becomes the executor's WETH",
+      "text": "run() starts as before. fund deposits the user's 1 ETH into WETH, so the executor holds 1 WETH and WETH holds 1 ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 112,
+      "title": "The user finishes into the ETH tOFT",
+      "text": "getAsset calls _handleToftWrapToSender with sendBack true. erc20() is the zero address, so the withdraw-and-wrap arm runs, as before."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 72,
+      "title": "withdraw sends 1 ETH to the executor (unchanged)",
+      "text": "weth.withdraw(1 ether) burns the executor's 1 WETH and transfers 1 ETH to it. This is the call that reverted on the original code."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 47,
+      "occurrence": 26,
+      "title": "Fix: receive() accepts the ETH",
+      "text": "The transfer enters the executor and is dispatched to receive(). The ETH is accepted, so withdraw completes and the executor holds 1 ETH."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 73,
+      "title": "The wrap is reached",
+      "text": "wrap{value: 1 ether} hands the 1 ETH to the ETH tOFT, with wrapsTo = msg.sender, the user."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 42,
+      "title": "The tOFT forwards 1 ETH to the user",
+      "text": "The user receives the 1 ETH. WETH now holds 0 and the executor holds 0 WETH: nothing is stuck."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "The run's bug check fails",
+      "text": "getAsset returned ok, so unwrapReverted is false. run() requires the unwrap to have reverted, so it reverts with unwrap must revert and the run is rolled back."
+    }
+  ]
+}

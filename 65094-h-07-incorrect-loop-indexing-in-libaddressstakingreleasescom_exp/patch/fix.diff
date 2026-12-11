@@ -1,0 +1,15 @@
+--- a/test/65094-h-07-incorrect-loop-indexing-in-libaddressstakingreleasescom.sol
++++ b/test/65094-h-07-incorrect-loop-indexing-in-libaddressstakingreleasescom.sol
+@@ -49,10 +49,10 @@
+         }
+ 
+         uint16 i = self.startIdx;
+-
++        uint16 tail = i + length; // FIX: absolute index one past the last pending release
+         uint16 newLength = length;
+         uint256 amount;
+-        while (i < length) { // @> VULN: compares absolute index i (startIdx) with pending count length — when startIdx >= length loop never runs
++        while (i < tail) { // FIX: loop over absolute indices startIdx..tail-1, not 0..length-1
+             // FIX: while (i < self.startIdx + self.length)  OR while (processed < length && ...)
+             StakingRelease memory release = self.releases[i];
+ 

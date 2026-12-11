@@ -1,0 +1,29 @@
+--- a/test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol
++++ b/test/63079-lack-of-replay-protection-in-pps-oracle-spearbit-none-superf.sol
+@@ -32,6 +32,7 @@
+     address public immutable signer;
+     uint256 public pps;
+     uint256 public uses;
++    uint256 public nonce; // FIX: consumed by every accepted signature
+ 
+     constructor(address signer_) {
+         signer = signer_;
+@@ -53,13 +54,16 @@
+         bytes32 r,
+         bytes32 s
+     ) external {
+-        bytes32 messageHash = keccak256(abi.encodePacked(strategy, price, stdev, validator, totalValidators, timestamp));
++        bytes32 messageHash = keccak256(
++            abi.encodePacked(block.chainid, address(this), strategy, price, stdev, validator, totalValidators, timestamp, nonce)
++        );
+         bytes32 ethSigned = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", messageHash));
+         address recovered = ecrecover(ethSigned, v, r, s);
+         require(recovered == signer, "signer");
+-        // @> VULN: nothing consumes a nonce, so this same signature sets the price again
++        // FIX: the digest binds chain id, oracle and nonce, and the nonce is consumed
+         require(recovered == validator, "validator");
+         uses += 1;
++        nonce += 1;
+         pps = price;
+     }
+ }

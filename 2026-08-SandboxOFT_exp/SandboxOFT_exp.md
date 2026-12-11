@@ -150,6 +150,100 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to call the LayerZero endpoint as the token from `approveAndCall` / `paidCall`.**
+Both ERC677 helpers now run a `_checkCallTarget(target)` hook right after the first-param guard
+and before `target.call(data)`. The hook is empty in `ERC20BasicApproveExtension`; `OFTSand`,
+which is also the LayerZero OApp, overrides it to revert with `InvalidEndpointCall()` (an error
+already declared in `IOAppCore`) when `target` is its own `endpoint`. Nothing else changes: no
+storage, no new immutable (the check reads the existing `endpoint` immutable), no interface change,
+and the helpers keep working for every other target.
+
+```diff
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
+-
++        _checkCallTarget(target);
+         _approveFor(_msgSender(), target, amount);
+ ...
+         if (!BytesUtil.doFirstParamEqualsAddress(data, _msgSender())) {
+             revert FirstParamNotSender();
+         }
+-
++        _checkCallTarget(target);
+         if (amount > 0) {
+             _addAllowanceIfNeeded(_msgSender(), target, amount);
+         }
+ ...
++
++    /// @dev Hook run before approveAndCall/paidCall call `target` as this token (msg.sender == this contract).
++    /// Revert for targets that grant this contract privileges (e.g. a LayerZero endpoint, if the token is an OApp).
++    /// @param target The destination of the call.
++    function _checkCallTarget(address target) internal view virtual {}
+ }
+```
+
+```diff
+// OFTSand.sol
++    /// @dev approveAndCall/paidCall call `target` with this token as msg.sender, and this token is the
++    /// LayerZero OApp: a call into the endpoint would act as the OApp (setDelegate, setConfig, ...).
++    function _checkCallTarget(address target) internal view override {
++        if (target == address(endpoint)) {
++            revert InvalidEndpointCall();
++        }
++    }
+```
+
+**Why it stops the exploit.** The whole attack rests on step 1: `approveAndCall(Endpoint, 0,
+setDelegate(attacker))` makes the token call `EndpointV2.setDelegate` with `msg.sender == OFTSand`.
+The first-param guard still passes (the first word is the caller), but `_checkCallTarget` now sees
+that `target` is the endpoint and the call reverts with `InvalidEndpointCall()`. `paidCall`, the
+same primitive without a persistent approval, is refused the same way. The endpoint keeps the
+existing delegate (`0xd88f0c83…`), so the attacker's `setConfig` reverts with `LZ_Unauthorized()`,
+it never becomes the required DVN, no forged packet is committed, and `lzReceive` cannot deliver
+one: 0 SAND minted instead of 10,000,000. Contracts that call the endpoint themselves get no OApp
+authority, since the endpoint checks the direct `msg.sender`; only a direct call from the token
+carries it, and that is the call the hook blocks.
+
+**Provenance.** The incident analyses ([GoPlus](https://x.com/GoPlusSecurity/status/2091350029617500439),
+[Blockaid](https://x.com/blockaid_/status/2091016046555582891)) name the cause: a generic call made
+as the token, whose only guard is first-param == caller, by a token that is also the LayerZero
+OApp. The Sandbox's response was operational (bridging to and from Base and BSC was disabled). No
+code fix or patched redeploy of `OFTSand` was found (the `packages/oft-sand` history on the
+`master` branch of `thesandboxgame/sandbox-smart-contracts` ends in July 2024). The code change is
+ours. It applies remediation item 2 above (no token-as-`msg.sender`
+call into the bridging stack) to both helpers, and keeps `approveAndCall` for ordinary dapps
+instead of removing it (item 1). It does not address calls the token makes to other contracts
+(e.g. moving tokens the SAND contract itself holds). That behaviour is inherited from L1 SAND and
+is not part of this exploit.
+
+**Verified with Foundry.** The patched sources
+([ERC20BasicApproveExtension.sol](patch/src/@sandbox-smart-contracts/oft-sand/contracts/sand/ERC20BasicApproveExtension.sol),
+[OFTSand.sol](patch/src/@sandbox-smart-contracts/oft-sand/contracts/OFTSand.sol)) are compiled with
+the on-chain contract's exact compiler settings (solc 0.8.23, 2000 runs, paris; the original
+bytecode reproduces), immutables carried over, and etched over the live `OFTSand` at the fork block
+([patch/runtime/](patch/runtime/0xac531eb26ca1d21b85126de8fb87e80e09002dcf.hex)).
+[test/SandboxOFT_patch.sol](test/SandboxOFT_patch.sol) runs the same on-chain calldata against
+both versions:
+
+```bash
+_shared/run_poc.sh 2026-08-SandboxOFT_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintsUnbackedSand` (control, original code) | PASS: delegate hijacked, 10,000,000 unbacked SAND minted |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `approveAndCall` and `paidCall` to the endpoint revert with `InvalidEndpointCall()`; delegate unchanged; `setConfig` reverts `LZ_Unauthorized()`; attacker balance and total supply unchanged |
+| `test_patched_approveAndCallToDappStillWorks` (functionality) | PASS: `approveAndCall` approves a dapp and it pulls 400 SAND in the same tx; `paidCall` deposits another 100 SAND |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `OFTSand`. "Go to the fix" jumps to the `InvalidEndpointCall()`
+revert in `_checkCallTarget`, reached from the first `approveAndCall` call.
+
+---
+
 ## How to reproduce
 
 ```bash

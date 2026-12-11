@@ -1,0 +1,18 @@
+--- a/test/57534-fee-can-be-applied-multiple-times-to-same-rewards-in-mystaki.sol
++++ b/test/57534-fee-can-be-applied-multiple-times-to-same-rewards-in-mystaki.sol
+@@ -48,13 +48,13 @@
+ 
+     function claimableAmount(address user) public view returns (uint256 payout, uint256 fee) {
+         uint256 gross = unclaimedAmount[user] + pending[user];
+-        fee = gross * FEE_BPS / 10_000;
++        fee = pending[user] * FEE_BPS / 10_000; // FIX: only new rewards pay the fee; unclaimedAmount is already net
+         payout = gross - fee;
+     }
+ 
+     function claim() external {
+         (uint256 payout, uint256 fee) = claimableAmount(msg.sender);
+-        // @> VULN: fee is taken from unclaimedAmount that was already stored net of fee
++        // fee covers only pending; the already-net unclaimedAmount is paid out in full
+         lastFee = fee;
+         lastPayout = payout;
+         unclaimedAmount[msg.sender] = 0;

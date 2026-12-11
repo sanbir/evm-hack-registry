@@ -89,6 +89,59 @@ The later depositor paid 1 sDAI and owns 1 share out of `1e18 + 1`. The early de
 
 Divide `balanceOf(receiver) * convertToAssets(1e18)` by `1e18` before comparing it with `balance_strategy`, as in the C-02 diff.
 
+## Fix
+
+**Divide the sDAI rate back out of getRewards' asset balance.** `getRewards` now divides
+`balanceOf(receiver) * convertToAssets(1e18)` by `1e18`, so the vault's asset balance is in 18
+decimals like the strategy balance it is compared with. Only that line and the comment above it
+change: the storage layout, the interface and `DepositUSD` are as before.
+
+```diff
+     function getRewards(address receiver, StrategyStruct memory _strategyBalance) public view returns (uint256) {
+         uint256 balance_strategy =
+             _strategyBalance.valueDeposited + _strategyBalance.rewardsEarned - _strategyBalance.valueWithdrawn;
+-        // @> VULN: balance * convertToAssets(1e18) is 1e18 times too large because the rate is not divided back out
+-        uint256 assetBalance = token.balanceOf(receiver) * SDai(address(token)).convertToAssets(1e18);
++        // FIX: convertToAssets(1e18) is a rate scaled by 1e18, so divide it back out to keep the balance in 18 decimals
++        uint256 assetBalance = token.balanceOf(receiver) * SDai(address(token)).convertToAssets(1e18) / 1e18;
+         if (assetBalance > balance_strategy) {
+             return assetBalance - balance_strategy;
+```
+
+**Why it stops the exploit.** The attack needs `updateRewards` to book a phantom reward of
+`1e36 - 1e18` so `sharePrice` falls to 1. With the fix, 1 sDAI at a 1:1 rate gives an asset balance
+of `1e18`, equal to the `1e18` the strategy has booked, so `getRewards` returns 0 and `sharePrice`
+stays `1e18`. The run's check that the price collapsed (`require(vault.sharePrice() == 1)`) reverts
+with `inflated price` and the whole run is rolled back. Replaying the same steps on the patched
+contracts, the later depositor receives `1e18` shares for 1 sDAI, the early depositor withdraws
+exactly its own `1e18` wei, and the later deposit stays in the vault.
+
+**Provenance.** Pashov Audit Group's C-02 recommendation
+([report](https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md)),
+applied as written. The report lists a fixes-review commit in `Nexus-2023/NativeYield`
+(`df7a1d6`), but that repository is no longer public, so the change Nexus shipped could not be
+checked. The same report's L-06 suggests converting with `convertToAssets(balance)` directly for
+precision; the patch keeps to the C-02 diff.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol](patch/src/test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa.sol);
+[test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa_patch.sol](test/44979-c-02-incorrect-reward-calculation-due-to-decimal-handling-pa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_late_depositor_gets_1_share_and_early_redeems_both` (control, original code) | PASS: `sharePrice` 1, later depositor 1 share, early depositor holds `1999999999999999998` wei, 2 wei left |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `inflated price`; replayed steps give `sharePrice` `1e18`, later depositor `1e18` shares, early depositor withdraws `1e18` |
+| `test_patched_rewardsTrackRealYield` (functionality) | PASS: 0.5 sDAI of yield on 10 sDAI is reported as `0.5e18`, booked once, and `sharePrice` becomes `10e18 * 1e18 / 10.5e18` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops on the `assetBalance` line that now
+divides by `1e18`.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Reject deposits when the pool's spot tick has left its 1-hour TWAP",
+  "summary": "`deposit()` now calls `_checkPriceChange()` before it prices the deposit: if the pool's current tick is more than 200 ticks (~2%) away from its 1-hour TWAP, it reverts with `Price change Overflow`. Shares can no longer be minted at a `slot0` price moved inside the same transaction.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/GammaStrategies/hypervisor/blob/master/contracts/ClearingV2.sol",
+    "note": "No Float post-mortem or fixed redeploy was found (the only public source is the ExVul alert https://x.com/exvulsec/status/2094361997311877399). The fix is the TWAP-deviation check that Gamma, the maintainer of this Hypervisor code base, runs on every deposit (ClearingV2.checkPriceChange / getSqrtTwapX96, 1-hour default interval), moved into Hypervisor.deposit() and written as a tick comparison. The 200-tick bound is ours. Only Hypervisor A is etched in the Playground: Hypervisor B runs the same deposit() code but its verified file has the same path (contracts/Hypervisor.sol) with a different whitelist line, and the overlay builder keys patched files by path."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x85cbed523459b7f6f81c11e710df969703a8a70c",
+      "chainId": 1,
+      "contractName": "Hypervisor",
+      "files": [
+        "contracts/Hypervisor.sol"
+      ]
+    }
+  ],
+  "test": "test/FloatProtocol_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Price change Overflow",
+    "label": "Reverts with Price change Overflow at the first deposit: nothing minted at the skewed price, no ETH to the attacker"
+  },
+  "fix": {
+    "contract": "0x85cbed523459b7f6f81c11e710df969703a8a70c",
+    "file": "contracts/Hypervisor.sol",
+    "line": 439,
+    "title": "Fix: deposit() refuses a spot price far from the TWAP",
+    "text": "`_checkPriceChange()` compares the pool's current tick with its 1-hour TWAP. The TWAP is still -82336 (the attacker's swaps in this block do not count yet), but the dump pushed the spot tick to about -100718, roughly 18,400 ticks away against a 200-tick (~2%) limit. The deposit reverts with `Price change Overflow`, before any share is priced, and the revert unwinds the whole flash-loan transaction."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "Same attack: flash-loan 1,000 WETH from Morpho",
+      "text": "`attack()` starts exactly as in the vulnerable run: Morpho lends 1,000 WETH and calls back into the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "V2 flash-swap 120,000 token0",
+      "text": "The token0/WETH V2 pair lends 120,000 token0 and calls `uniswapV2Call`, where the manipulation runs."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Skew slot0 down: dump 114,000 token0",
+      "text": "The V3 swap moves the shared pool from tick -82336 to about -100718. The patched code does not stop swaps; the pool's 1-hour TWAP is unaffected because this block's observation records the pre-swap tick."
+    },
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Deposit at the skewed price",
+      "text": "DepositProxy A forwards 2,000 token0 + 200 WETH to Hypervisor A's `deposit()`, which in the vulnerable run priced the shares at the manipulated `slot0`."
+    },
+    {
+      "contract": "0x85cbed523459b7f6f81c11e710df969703a8a70c",
+      "file": "contracts/Hypervisor.sol",
+      "line": 98,
+      "title": "deposit() checks the price first",
+      "text": "Before computing `price` from `currentTick()`, the patched `deposit()` calls `_checkPriceChange()`."
+    },
+    {
+      "contract": "0x85cbed523459b7f6f81c11e710df969703a8a70c",
+      "file": "contracts/Hypervisor.sol",
+      "line": 439,
+      "title": "Fix: spot is ~18,400 ticks off the TWAP, revert",
+      "text": "The spot tick is about 18,400 ticks below the 1-hour TWAP of -82336; the limit is 200. `deposit()` reverts with `Price change Overflow`, the flash loans unwind, and both Hypervisors keep their 5,194 / 38,308 token0 and 1.64 / 1.73 WETH. The attacker gets 0 ETH."
+    }
+  ]
+}

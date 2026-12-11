@@ -1,0 +1,22 @@
+--- a/test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol
++++ b/test/49515-h-03-stakers-can-lose-their-earned-asugar-shieldify-none-ber.sol
+@@ -94,14 +94,14 @@
+     function deligateStake(address _account, uint256 _amount) external {
+         require(_amount != 0, "amount = 0");
+         require(stakingToken.transferFrom(_account, address(this), _amount), "pull");
+-        uint256 lost = pending(_account);
+-        wiped += lost;
+-        if (lost != 0) sugar.mint(forfeit, lost);
++        // FIX: settle the aSugar accrued on the old balance since lastPrintedAt
++        uint256 accrued = pending(_account);
++        // (nothing is wiped any more: no forfeit mint)
+         staked[_account] += _amount;
+-        // @> VULN: lastPrintedAt jumps to clock and the pending aSugar is not minted to the staker
++        // lastPrintedAt may move now: the window up to clock is minted to the staker below
+         lastPrintedAt[_account] = clock;
+         uint256 asgAmount = 0;
+-        uint256 totalASugar = _buffAmount(asgAmount);
++        uint256 totalASugar = _buffAmount(asgAmount) + accrued; // FIX: mint the accrued aSugar with this stake's
+         _mintASugar(_account, totalASugar);
+     }
+ 

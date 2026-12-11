@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mark the receiving note as freshly deposited when liquidate() moves collateral into it",
+  "summary": "`liquidate()` now sets `idToBlockOfLastDeposit[to] = block.number` before `vault.move()`, because a move credits `to` with collateral just like `deposit()`. Collateral routed into note B by a self-liquidation can then no longer be withdrawn from B in the same block.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/DyadStablecoin/contracts/commit/39c89940179f55f9529b75244f06415add5d074f",
+    "note": "The finding's recommendation (make Kerosene harder to manipulate, add a mint fee) does not close the guard gap itself. DYAD's own fix, commit 39c8994 'add flash loan protection for liquidatios' (2024-04-29), adds `lastDeposit[to] = block.number; // `move` acts like a deposit` to VaultManagerV2.liquidate before the vault moves; the line is still in VaultManagerV3 and V5. The patch applies that line to this PoC's reduced manager under its variable name `idToBlockOfLastDeposit`. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol",
+      "patched": "patch/src/test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel.sol"
+    }
+  ],
+  "test": "test/33466-h-10-flash-loan-protection-mechanism-can-be-bypassed-via-sel_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm precondition: B's guard marker was never refreshed",
+    "label": "Reverts: liquidate() marks note B with this block, so the same-block round trip is rolled back and no WETH comes back out"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 135,
+    "title": "Fix: the move into B counts as a deposit",
+    "text": "Before moving A's 1 WETH of collateral to note B, liquidate() now writes idToBlockOfLastDeposit[B] = block.number, the same marker deposit() sets. From here on, withdraw(B, ...) in this block hits the DepositedInSameBlock check, just like a direct withdraw from A."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Same attack: Alice deposits flash-loaned collateral into note A",
+      "text": "run() starts as before: 1 WETH is minted (the flash loan) and deposited into note A. idToBlockOfLastDeposit[A] is set to the current block."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Control: a direct same-block withdraw from A",
+      "text": "Alice tries to withdraw from A in the same block, the path the guard was built for."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 117,
+      "title": "The guard blocks the direct attempt (unchanged)",
+      "text": "idToBlockOfLastDeposit[A] == block.number, so withdraw() reverts with DepositedInSameBlock. Alice's call catches the revert and moves on."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 132,
+      "title": "Alice liquidates herself, A into B",
+      "text": "With A flagged liquidatable, Alice calls liquidate(A, B) to route A's 1 WETH of collateral into note B, as in the vulnerable run."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 135,
+      "title": "Fix: B is marked like a deposit",
+      "text": "liquidate() sets idToBlockOfLastDeposit[B] = block.number before vault.move(). B now carries this block's marker, so a withdraw from B in this block would revert with DepositedInSameBlock."
+    },
+    {
+      "contract": "exploit",
+      "line": 181,
+      "title": "The bypass is gone",
+      "text": "The run needs B's marker to be stale before it withdraws from B. It is now the current block, so the check reverts with \"harm precondition: B's guard marker was never refreshed\" and the whole run is rolled back: Alice gets no WETH back in this block."
+    }
+  ]
+}

@@ -317,6 +317,67 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject a value + fee sum that overflows in transferProxy's balance guard.** The guard on line
+206 of `transferProxy` first reverts when `_feeSmt + _value` wraps (`_feeSmt + _value < _value`),
+and only then compares the sum with `balances[_from]`. This is one changed line; the storage
+layout, the external interface and every other function are unchanged.
+
+```diff
+     function transferProxy(address _from, address _to, uint256 _value, uint256 _feeSmt,
+         uint8 _v,bytes32 _r, bytes32 _s) public transferAllowed(_from) returns (bool){
+ 
+-        if(balances[_from] < _feeSmt + _value) revert();
++        if(_feeSmt + _value < _value || balances[_from] < _feeSmt + _value) revert();
+ 
+         uint256 nonce = nonces[_from];
+         bytes32 h = keccak256(_from,_to,_value,_feeSmt,nonce);
+```
+
+**Why it stops the exploit.** The attack picks `_value = 0x8fff…ffff` and `_feeSmt = 0x7000…0001`,
+whose sum is exactly 2²⁵⁶ and wraps to 0, so the old guard only checked `balances[_from] < 0`.
+The patched guard sees the wrapped sum 0 is smaller than `_value` and reverts before the
+signature check, the two credits and the debit. With a sum that cannot wrap, `_from` must really
+hold `_value + _feeSmt`, and the debit on line 220 subtracts that full amount. In the replay the
+attacker's SMT balance stays 0 instead of becoming ~5.07 × 10⁵⁸ SMT, `_to` is not credited
+~6.51 × 10⁵⁸ SMT, and the nonce of `_from` is not bumped.
+
+**Provenance.** PeckShield's proxyOverflow advisory
+([CVE-2018-10376](https://peckshield.com/2018/04/25/proxyOverflow/)) names the unchecked
+`_feeSmt + _value` in `transferProxy` as the cause. SmartMesh's response was operational:
+exchanges suspended SMT, and the SmartMesh Foundation said it would burn SMT equal to the
+counterfeit amount to keep the total supply at 3,141,592,653
+([CoinDesk](https://www.coindesk.com/markets/2018/04/25/crypto-exchanges-pause-services-over-contract-bugs)).
+No fixed redeploy of SMT was found, so the code change is ours: item 1 of the Remediation above
+(a SafeMath-style overflow check on the sum), written in place so line numbers stay the same.
+Checking the sum once also makes the debit on line 220 safe, because it reuses the same,
+now-checked sum. The caller-chosen `_from` (item 3) is left as is: once the amount check holds,
+a self-recovered `_from` with no balance can no longer move anything.
+
+**Verified with Foundry.** The patched source ([patch/src/SMT.sol](patch/src/SMT.sol)) is
+compiled with the on-chain contract's exact compiler settings (solc 0.4.18, optimizer off) and
+etched over the live SMT token at the fork block
+([patch/runtime/](patch/runtime/0x55f93985431fc9304077687a35a1ba103dc1e081.hex)).
+[test/SmartMesh_patch.sol](test/SmartMesh_patch.sol) sends the same call against both versions:
+
+```bash
+_shared/run_poc.sh 2018-04-SmartMesh_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintsFromNothing` (control, original code) | PASS: attacker (relayer) SMT 0 → 50,659,039,041,325,835,497,812,305,941,300,959,685,805,618,291,217,746,767,262.69; `_to` credited 65,133,050,195,990,359,925,758,679,067,386,948,167,464,366,374,422,817,272,194.89 SMT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `transferProxy` reverts (no reason string); attacker and `_to` SMT stay 0, nonce unchanged |
+| `test_patched_relayedTransferStillWorks` (relaying still works) | PASS: a signed relay of 100 SMT with a 2 SMT fee leaves the signer with 898 of 1,000 SMT, pays 100 to the recipient and 2 to the relayer; replaying the signature reverts |
+| `test_patched_overspendAndSignedOverflowRevert` (guard) | PASS: relaying 9 + 2 SMT from a 10 SMT balance reverts, and so does a genuinely signed value + fee = 2²⁵⁶ pair |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `transferProxy`. "Go to the fix" stops on the guard on line 206,
+where the call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

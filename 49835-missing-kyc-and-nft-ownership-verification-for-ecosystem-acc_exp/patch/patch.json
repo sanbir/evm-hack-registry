@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require KYC and an ecosystem NFT before joinDAO mints a membership",
+  "summary": "`joinDAO` now starts with `require(identity.isKYC(msg.sender), \"KYC\")` and `require(ecosystemNft.balanceOf(msg.sender) > 0, \"ecosystem NFT\")`. An account without KYC or without the ecosystem NFT is rejected before any OWP moves or the tier counter changes, so it can neither get a membership nor use up the tier seat.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.md",
+    "note": "The CodeHawks finding (One World, Nov 2024) recommends enforcing KYC and NFT ownership in the contracts themselves. No One World fix commit or redeployed MembershipFactory was found: the contest repo (Cyfrin/2024-11-one-world) is a snapshot, and the earlier Cyfrin private report has no KYC finding. The patch adds the two checks at the top of joinDAO, the same checks as the PoC's own MembershipFactoryFixed; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol",
+      "patched": "patch/src/test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc.sol"
+    }
+  ],
+  "test": "test/49835-missing-kyc-and-nft-ownership-verification-for-ecosystem-acc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "KYC",
+    "label": "Reverts with KYC: no membership minted, the caller keeps its 100 OWP and the only tier seat stays free"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 89,
+    "title": "Fix: joinDAO rejects the account that has no KYC",
+    "text": "The first line of joinDAO now asks OWPIdentity whether msg.sender is KYC-verified. The exploit contract is not, so the call reverts with KYC before the tier counter is incremented, before any OWP is pulled and before mint. The next line would also reject it for holding no ecosystem NFT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Same attack: the caller has no KYC record",
+      "text": "run() starts as before. OWPIdentity.isKYC is false for the exploit contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 152,
+      "title": "The caller holds no ecosystem NFT",
+      "text": "Its ecosystem NFT balance is 0, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "joinDAO is called on the only tier",
+      "text": "The caller has approved 100 OWP and asks for the single seat of tier 0, exactly as before."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 89,
+      "title": "Fix: the KYC check fails",
+      "text": "require(identity.isKYC(msg.sender)) reverts with KYC. The revert unwinds run(): tierMinted stays 0, the wallet and the DAO receive no OWP, and no membership is minted."
+    }
+  ]
+}

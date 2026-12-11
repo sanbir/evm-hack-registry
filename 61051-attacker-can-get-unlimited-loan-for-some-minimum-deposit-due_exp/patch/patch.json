@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Ignore collateral increases of zero fAmount",
+  "summary": "`increaseCollateral` now returns before touching `colPools` when `fAmount` is 0, as Folks Finance shipped. A dust deposit that rounds to 0 fAmount no longer appends the pool id, so a pool appears in `colPools` once and `getLoanLiquidity` counts its balance once.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Folks-Finance/folks-finance-xchain-contracts/commit/cb55809a6f2b30dccade1f295e11a57ac38cfacd",
+    "note": "Folks Finance fixed this in commit cb55809 (PR #204, \"fix: handle zero deposits and zero borrows\", 9 Aug 2024), which adds `if (fAmount == 0) return;` at the top of UserLoanLogic.increaseCollateral (the same commit also ignores zero borrows and rejects zero repaid balances in liquidation; only the collateral part applies to this PoC). The patch adds that guard to the model's increaseCollateral; getLoanLiquidity, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol",
+      "patched": "patch/src/test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due.sol"
+    }
+  ],
+  "test": "test/61051-attacker-can-get-unlimited-loan-for-some-minimum-deposit-due_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "dups",
+    "label": "Reverts with dups: colPools holds pool 1 once, nothing is borrowed and the pool keeps its 10 ETH"
+  },
+  "fix": {
+    "contract": "0x4e65ba9d09abe40511c5b7fd0a4651aeb22470a6",
+    "line": 75,
+    "title": "Fix: a zero fAmount returns before the push",
+    "text": "The first 1 wei deposit converts to 1 * 1e18 / 2e18 = 0 fAmount. increaseCollateral now returns here, before the balance == 0 branch, so pool id 1 is not appended. The same happens for all ten dust deposits: colPools stays empty."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 132,
+      "title": "Same attack: ten 1 wei deposits",
+      "text": "run() starts as before. The deposit index is 2e18, so each 1 wei deposit converts to 0 fAmount."
+    },
+    {
+      "contract": "0x4e65ba9d09abe40511c5b7fd0a4651aeb22470a6",
+      "line": 75,
+      "title": "Fix: the zero fAmount is ignored",
+      "text": "fAmount is 0, so increaseCollateral returns before the push. None of the ten dust deposits adds an entry to colPools."
+    },
+    {
+      "contract": "exploit",
+      "line": 135,
+      "title": "1 ETH is deposited into pool 1",
+      "text": "fAmount is 0.5e18, not 0, so the guard lets it through."
+    },
+    {
+      "contract": "0x4e65ba9d09abe40511c5b7fd0a4651aeb22470a6",
+      "line": 77,
+      "title": "Pool 1 is appended once",
+      "text": "The balance is still 0, so pool id 1 is pushed, for the first and only time. The balance becomes 0.5e18 fAmount, which converts back to 1 ETH and is worth 0.75 ETH of collateral."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "colPools length is 1, not 11",
+      "text": "The run requires eleven copies of pool 1 before it borrows. There is one, so require(... == 11) reverts with dups and the whole run is rolled back: nothing is borrowed and the pool keeps its 10 ETH."
+    }
+  ]
+}

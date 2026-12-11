@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the pre-bridge swap call and approve whitelisted DEXs",
+  "summary": "Each `SwapData` leg must now have both `callTo` and `approveTo` on the diamond's DEX whitelist (`ls.dexWhitelist`) before `LibSwap.swap` runs it, otherwise the call reverts with `Contract call not allowed!`. A token contract is never a whitelisted DEX, so the facet can no longer be made to call `transferFrom` on tokens users approved to the diamond.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2022-03-lifinance/blob/main/src/Facets/Swapper.sol",
+    "note": "LI.FI's post-mortem (https://blog.li.fi/20th-march-the-exploit-e9e1c5c03eb9) says they then implemented a whitelist to only allow calls to approved DEXs and upgraded the contract. The fixed code is the LI.FI release audited in the Code4rena contest that began four days later: CBridgeFacet inherits Swapper, whose _executeSwaps() requires dexWhitelist[approveTo] && dexWhitelist[callTo] (LibStorage at slot 0, filled by DexManagerFacet.addDex). Swapper.sol and LibStorage.sol are not files of the verified CBridgeFacet source, so the same struct, state variable and _executeSwaps() are inlined into CBridgeFacet.sol; the logic and revert string are verbatim. On the fork the whitelist is empty (the verified source of this release has no DexManagerFacet or LibStorage), so the patched attack already stops at leg 0."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x73a499e043b03fc047189ab1ba72eb595ff1fc8e",
+      "chainId": 1,
+      "contractName": "CBridgeFacet",
+      "files": [
+        "src/Facets/CBridgeFacet.sol"
+      ]
+    }
+  ],
+  "test": "test/LiFi_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Contract call not allowed!",
+    "label": "Reverts with Contract call not allowed!: no transferFrom runs, the receiver gets 0 USDT and every victim keeps its tokens"
+  },
+  "fix": {
+    "contract": "0x73a499e043b03fc047189ab1ba72eb595ff1fc8e",
+    "file": "src/Facets/CBridgeFacet.sol",
+    "line": 130,
+    "title": "Fix: every swap leg must target a whitelisted DEX",
+    "text": "Before running a leg, _executeSwaps() checks that both approveTo and callTo are on the diamond's DEX whitelist. The drain legs use an ERC20 token as callTo and address(0) as approveTo, neither of which can ever be a whitelisted DEX, so the transferFrom calls never execute. On this fork the whitelist has not been filled yet, so the check already fails on the first leg and the whole transaction reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: a normal-looking bridge request",
+      "text": "The exploit builds the same LiFiData as in the vulnerable run: 50,000,000 USDT (6 decimals) to USDC, bridged to the attacker's receiver on Arbitrum (chain 42161)."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Leg 0: a real swap on the 0x Exchange Proxy",
+      "text": "SwapData[0] still approves and calls the 0x Exchange Proxy with sellToUniswap(USDT \u2192 USDC). A real DEX, but on this fork nobody has added it to the whitelist yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "Legs 1..37: callTo is a token, callData is transferFrom",
+      "text": "The 37 drain legs are unchanged: callTo = an ERC20 token (LINK, USDT, USDC, DAI, AAVE, \u2026), approveTo = address(0), callData = transferFrom(victim, 0x8780\u2026b177E, amount)."
+    },
+    {
+      "contract": "exploit",
+      "line": 385,
+      "title": "The same 38-leg call into the diamond",
+      "text": "swapAndStartBridgeTokensViaCBridge() is called on the diamond, which delegatecalls the patched CBridgeFacet."
+    },
+    {
+      "contract": "0x73a499e043b03fc047189ab1ba72eb595ff1fc8e",
+      "file": "src/Facets/CBridgeFacet.sol",
+      "line": 89,
+      "title": "The legs now go through _executeSwaps()",
+      "text": "Instead of handing every SwapData straight to LibSwap.swap(), the facet runs them through _executeSwaps(), which checks each leg before executing it."
+    },
+    {
+      "contract": "0x73a499e043b03fc047189ab1ba72eb595ff1fc8e",
+      "file": "src/Facets/CBridgeFacet.sol",
+      "line": 130,
+      "title": "Fix: the first leg fails the whitelist check",
+      "text": "dexWhitelist[approveTo] and dexWhitelist[callTo] are both false for leg 0, so the call reverts with Contract call not allowed! before any external call. Even with 0x whitelisted, leg 1 would fail the same check: a token contract or address(0) is never a whitelisted DEX. No transferFrom runs; the receiver gets nothing."
+    }
+  ]
+}

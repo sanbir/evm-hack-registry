@@ -1,0 +1,24 @@
+--- a/CRVStrategyStableMainnet.sol
++++ b/CRVStrategyStableMainnet.sol
+@@ -997,8 +997,8 @@
+ 
+   /**
+   * Returns the underlying invested balance. This is the amount of yCRV that we are entitled to
+-  * from the yCRV vault (based on the number of shares we currently have), converted to the
+-  * underlying assets by the Curve protocol, plus the current balance of the underlying assets.
++  * from the yCRV vault (based on the number of shares we currently have), valued at the
++  * yCRV price checkpoint recorded in doHardWork(), plus the current balance of the underlying assets.
+   */
+   function investedUnderlyingBalance() public view returns (uint256) {
+     uint256 shares = IERC20(ycrvVault).balanceOf(address(this));
+@@ -1008,8 +1008,8 @@
+     // the precision is always 10 ** 18 as the yCRV vault has 18 decimals
+     uint256 precision = 10 ** 18;
+     uint256 ycrvBalance = shares.mul(price).div(precision);
+-    // now we can convert the balance to the token amount
+-    uint256 ycrvValue = underlyingValueFromYCrv(ycrvBalance);
++    // value it at the yCRV price recorded by the last doHardWork(), not the live Curve quote
++    uint256 ycrvValue = ycrvBalance.mul(curvePriceCheckpoint).div(ycrvUnit);
+     return ycrvValue.add(IERC20(underlying).balanceOf(address(this)));
+   }
+ 

@@ -83,3 +83,57 @@ cd 40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_exp && for
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **a pre-v9.2 trade increases paying only 50e18, closes paying 0, and the 50e18 the protocol fails to collect (the other half a post-v9.2 trade would pay) is recorded at the sink**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Charge the full spread on a position increase for trades opened before v9.2.** In
+`prepareCallbackValues` the `useHalfSpread` argument of `getMarketExecutionPrice` is no longer a
+hard-coded `true`: it is `true` only when the trade was opened after v9.2 (`maxLiqSpreadP != 0`).
+That is the only change: the close path, the storage layout and the interface are as before.
+
+```diff
+         (, values.priceAfterImpact) = _getMultiCollatDiamond().getTradePriceImpact(
+-            TradingCommonUtils.getMarketExecutionPrice(_answer.price, _answer.spreadP, _existingTrade.long, true), // @> VULN: charges HALF ("true") spread+price-impact on a position-size INCREASE regardless of version; a pre-v9.2 trade (whose close charges 0) must be charged the FULL 100% here
++            TradingCommonUtils.getMarketExecutionPrice(_answer.price, _answer.spreadP, _existingTrade.long, _getMultiCollatDiamond().getTradeLiquidationParams(_existingTrade.user, _existingTrade.index).maxLiqSpreadP != 0), // FIX: half spread+price-impact only for a trade opened after v9.2 (its close pays the other half); a pre-v9.2 trade (close charges 0) pays the full 100% here
+             _existingTrade.pairIndex,
+             _existingTrade.long,
+```
+
+**Why it stops the exploit.** The shortfall comes from a pre-v9.2 trade paying half on the
+increase and nothing on the close. With the fix the increase of the pre-v9.2 trade
+(`maxLiqSpreadP == 0`) is priced at `1010e10` instead of `1005e10`, so it is charged the full
+`100e18` on the 10,000e18 position; the close still charges `0`, which is now correct because the
+whole charge was paid on the increase. The run's check that the increase charged only half
+(`require(increaseCharged == 50e18, ...)`) reverts with `increase must charge only HALF (bug)`, the
+run is rolled back and no uncollected spread is marked to the sink. A post-v9.2 trade still pays
+`50e18` on the increase and `50e18` on the close, the same `100e18` in total.
+
+**Provenance.** Pashov's recommendation for H-01 is to charge 100% spread and price impact on a
+position increase when the trade was opened before v9.2. Gains Network shipped that rule in the
+[v9.2.1 update](https://docs.gains.trade/developer/technical-reference/contracts/changelogs/v9.2.1-update):
+`getMarketExecutionPrice` gained `_open` / `_contractsVersion` arguments and halves the spread only
+when the trade's `contractsVersion` is v9.2 or later, so pre-v9.2 trades keep paying 100% spread
+when adding to a position and nothing on close. The gTrade contracts repository (including the
+fix-review commit `60cd9dd` named in the report) is not public, so the change is taken from the
+published changelog. This PoC has no `contractsVersion` field; it marks a pre-v9.2 trade with
+`maxLiqSpreadP == 0`, the same test the audited `getTradeClosingPriceImpact` uses, so the patch
+derives the half-spread flag from that value at the vulnerable call.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol](patch/src/test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud.sol);
+[test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_patch.sol](test/40188-h-01-inconsistent-spread-and-price-impact-charges-pashov-aud_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_preV92_avoids_full_spread_charge` (control, original code) | PASS: pre-v9.2 increase charged 50e18, close 0, full charge 100e18, 50e18 uncollected marked to the sink |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `increase must charge only HALF (bug)`; 0 marked to the sink; the same pre-v9.2 increase + close collects 100e18 + 0 |
+| `test_patched_postV92TradePaysHalfOnIncreaseAndClose` (functionality) | PASS: a post-v9.2 trade pays 50e18 on the increase and 50e18 on the close, 100e18 in total |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the `getMarketExecutionPrice` call
+that now reads the trade's `maxLiqSpreadP` instead of always halving the spread.

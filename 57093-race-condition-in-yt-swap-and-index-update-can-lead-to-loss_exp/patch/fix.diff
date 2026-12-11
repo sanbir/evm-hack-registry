@@ -1,0 +1,17 @@
+--- a/test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol
++++ b/test/57093-race-condition-in-yt-swap-and-index-update-can-lead-to-loss.sol
+@@ -110,12 +110,12 @@
+     function swapSyForYt(uint256 syIn) external returns (uint256 ytOut) {
+         uint256 syOut = syIn;
+         ytOut = syOut * poolIndex / DIVIDER;
+-        // @> VULN: ytOut uses the pool index, which can lag the minter index
++        // FIX: the mint below is priced with this same pool index, not the minter's own
+         sy.transferFrom(msg.sender, address(this), syIn);
+         totalSupplySy += syIn;
+         totalSupplyPt += ytOut;
+         ptLocked += ytOut;
+-        lastMinted = minter.mint(syOut, msg.sender, address(this));
++        lastMinted = minter.mintAt(syOut, poolIndex, msg.sender, address(this)); // FIX: send the pool index to the minter
+     }
+ 
+     function notifyMint(uint256 minted) external {

@@ -1,0 +1,13 @@
+--- a/test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol
++++ b/test/48701-bypass-internaladjustment-by-using-past-closures-ottersec-no.sol
+@@ -75,8 +75,8 @@
+         bool outOfRange = trader.unlockEpoch < epoch || trader.startEpoch > epoch;
+         if (outOfRange) {
+             if (!enforceRange) {
+-                adjustmentsMade[user][nonce]++; // @> VULN: a past closure counts and skips internalAdjustment
+-                // FIX: do not increment adjustmentsMade when epoch < startEpoch
++                if (trader.startEpoch > epoch) return false; // FIX: a past closure was counted at purchase
++                adjustmentsMade[user][nonce]++; // closures after unlockEpoch still count as no-ops
+                 return true;
+             }
+             return false;

@@ -103,6 +103,64 @@ The burner is paid 400 collateral for a burn that only cleared 2 live tokens. De
 
 Require `debt == 0` at the end of `_burnGroupBalances` before the ERC1155 balance or the collateral refund is touched. That is the short-term fix in the review. The control above runs it.
 
+## Fix
+
+**Revert the group burn when live groups cannot cover the whole amount.** `_burnGroupBalances`
+now ends with `if (debt > 0) revert InsufficientBalance(account, amount - debt, amount, id)`, and
+`GroupVault` declares that error. Nothing else changes: the loop, the storage layout, the
+interface and the caller in `burn` are as before. This is the check EVMAuth shipped in
+`_deductFromBalanceRecords` ([commit 54a99e3, `TokenEphemeral.sol` L372-L374](https://github.com/evmauth/evmauth-core/blob/54a99e37f154844c6c4140f3ad1ed4ad14d7b474/src/base/TokenEphemeral.sol#L372-L374)).
+
+```diff
+         uint256 expiresAt;
+     }
+-
++    error InsufficientBalance(address account, uint256 available, uint256 requested, uint256 id); // FIX
+     uint256 public constant COLLATERAL_PER = 100 ether;
+@@
+             i++;
+         }
+-        // FIX: require(debt == 0, "DEBT");
+-        this.settle(debt); // @> VULN: burn returns while debt is still outstanding
++        if (debt > 0) revert InsufficientBalance(account, amount - debt, amount, id); // FIX: no partial burn
++        this.settle(debt); // debt is 0 here: the line above reverts otherwise
+     }
+```
+
+**Why it stops the exploit.** The attack needs the burn to return with debt still positive, so
+that `burn` cuts the ERC1155 balance by 4 and releases 400 collateral for a burn that cleared only
+2 live tokens. With the fix, the loop still skips the expired group of 3 and clears the live group
+of 2, but debt is 2 at the end, so the call reverts with `InsufficientBalance(account, 2, 4, 1)`.
+`run()` reverts as a whole: the attacker receives 0, no bad debt is recorded, and on a treasury
+funded outside the run the 500 collateral, the ERC1155 balance of 5 and both groups are unchanged.
+
+**Provenance.** Trail of Bits' short-term recommendation for TOB-RADIUS-4 was to check that debt
+is zero at the end of `_burnGroupBalances`. The report's fix review (appendix D) marks the finding
+Resolved in commit 54a99e3, where the function was renamed `_deductFromBalanceRecords` and ends
+with the `InsufficientBalance` revert used here. The patch adds the error on a blank line and the
+check on the line that held the `FIX` comment, so no line numbers move. The PoC's `settle` call
+stays and now always records 0. The PoC's own `GroupVaultFixed` control uses
+`require(debt == 0, "DEBT")`, which has the same effect.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n.sol](patch/src/test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n.sol);
+[test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n_patch.sol](test/62868-missing-debt-validation-in-group-burn-function-trailofbits-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_burn_leaves_debt_and_extracts_collateral` (control, original code) | PASS: debt 2 left, 400 collateral extracted, 200 bad debt, treasury 100 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InsufficientBalance(exploit, 2, 4, 1)`; attacker gets 0; a funded treasury keeps 500, ERC1155 balance 5, groups 3 and 2 |
+| `test_patched_liveBurnStillWorks` (functionality) | PASS: burns of 1 and 1 from the live group pay 200 in total, treasury 300, ERC1155 balance 3, no debt; a further burn of 1 reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new check, where the burn
+reverts with debt still 2.
+
 ## How to reproduce
 
 ```bash

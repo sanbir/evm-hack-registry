@@ -1,0 +1,27 @@
+--- a/test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol
++++ b/test/64854-h-06-donations-to-distributor-with-arbitrary-quotetoken-can.sol
+@@ -109,7 +109,7 @@
+         if (token0 != launchAsset) {
+             (launchAsset_, quoteAsset_, launchAssetAmount, quoteAssetAmount) = (token1, token0, amount1, amount0);
+         }
+-
++        if (quoteAsset_ != quoteAsset) revert("InvalidQuoteAsset"); // FIX: only the registered quote
+         if (totalShares == 0) revert("NoSharesToIncentivize");
+ 
+         if (launchAssetAmount > 0) {
+@@ -118,12 +118,12 @@
+         }
+ 
+         if (quoteAssetAmount > 0) {
+-            // @> VULN: no validation that quoteAsset_ == registered quoteAsset
++            // quoteAsset_ is the registered quoteAsset here (checked after the pool lookup)
+             pendingQuoteRewards += quoteAssetAmount;
+             totalPending[quoteAsset_] += quoteAssetAmount;
+-            // pulls from msg.sender on the PROVIDED quoteAsset_ (may be a fake token)
++            // pulls from msg.sender on the PROVIDED quoteAsset_ (only the registered quote reaches here)
+             require(MockERC20(quoteAsset_).transferFrom(msg.sender, address(this), uint256(quoteAssetAmount)), "tf");
+-            // FIX: require(quoteAsset_ == quoteAsset, "bad quote");
++            // (the FIX check above runs before any reward accounting)
+         }
+         launchAsset_; // silence
+     }

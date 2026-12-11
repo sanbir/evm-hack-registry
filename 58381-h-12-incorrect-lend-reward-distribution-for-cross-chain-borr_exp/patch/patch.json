@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size borrower LEND rewards from the debt executed on this chain",
+  "summary": "distributeBorrowerLend now adds a new `borrowWithInterestExecutedHere` (the `crossChainCollaterals` rows whose `destEid` is this chain) to same-chain debt, instead of `borrowWithInterest`, which sums `crossChainBorrows` originated here and executed elsewhere. Bob's remote borrow earns nothing on this chain and Alice's local one earns the 10000 LEND.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/669",
+    "note": "Sherlock issue #669 (H-12) recommends a new helper that aggregates crossChainCollaterals for borrows executed on this chain and using only that (plus same-chain debt) in distributeBorrowerLend, excluding crossChainBorrows. LEND confirmed it (Sponsor Confirmed, Will Fix) and Sherlock lists fix commit tenfinance/Lend-V2@c01cbec, but that repository is private (GitHub returns 404), so the shipped code could not be checked; the patch implements the recommendation. borrowWithInterest itself is left unchanged because the liquidity checks still use it."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol",
+      "patched": "patch/src/test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr.sol"
+    }
+  ],
+  "test": "test/58381-h-12-incorrect-lend-reward-distribution-for-cross-chain-borr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bob",
+    "label": "Reverts with \"bob\": Bob's remote borrow accrues 0 LEND, so the Exploit's check that he was paid 10000 fails; Alice's local borrow accrues the 10000 instead"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 148,
+    "occurrence": 1,
+    "title": "Fix: Bob's reward base is the debt executed here, which is 0",
+    "text": "borrowerAmount now comes from borrowWithInterestExecutedHere plus same-chain debt. Bob has no crossChainCollaterals row on this chain, only a crossChainBorrows row for a borrow executed on chain 2, so his amount is 0 and the index move from 1e36 to 2e36 accrues him nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Bob's borrow was originated here and executed elsewhere",
+      "text": "Same as before: crossChainBorrows records 10000 principal with srcEid 1 and destEid 2. The cash was lent on chain 2."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Alice's borrow was executed on this chain",
+      "text": "crossChainCollaterals records 10000 principal with srcEid 2 and destEid 1. This chain's pool lent her the cash."
+    },
+    {
+      "contract": "exploit",
+      "line": 212,
+      "title": "Rewards are distributed to Bob",
+      "text": "distributeBorrowerLend reads the borrow-side LEND index (2e36) and then Bob's borrower amount."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 148,
+      "occurrence": 1,
+      "title": "Fix: Bob's amount is the debt executed here: 0",
+      "text": "The new helper only counts crossChainCollaterals rows with destEid == 1. Bob has none, so borrowerAmount is 0 and his accrual stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 213,
+      "title": "Rewards are distributed to Alice",
+      "text": "The second distributeBorrowerLend call runs the same code for Alice at the same 2e36 index."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 148,
+      "occurrence": 12,
+      "title": "Alice's amount is her 10000 executed here",
+      "text": "For Alice the same line now returns 10000e18. The index delta of 1e36 accrues her 10000 LEND."
+    },
+    {
+      "contract": "exploit",
+      "line": 216,
+      "title": "Bob's claim pays 0 and the attack reverts",
+      "text": "claim mints Bob his accrued 0. The Exploit's require(bobLend == 10000e18, \"bob\") fails, so run() reverts: Bob gets no LEND for a borrow made on another chain."
+    }
+  ]
+}

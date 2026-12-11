@@ -1,0 +1,39 @@
+--- a/PancakePair.sol
++++ b/PancakePair.sol
+@@ -158,9 +158,12 @@
+     function _transfer(address from, address to, uint value) private {
+         balanceOf[from] = balanceOf[from].sub(value);
+         balanceOf[to] = balanceOf[to].add(value);
++        if (to == address(this)) _creditLiquidity(msg.sender, value); // LP sent to the pair: credit whoever moved it
+         emit Transfer(from, to, value);
+     }
+ 
++    function _creditLiquidity(address, uint) internal {}
++
+     function approve(address spender, uint value) external returns (bool) {
+         _approve(msg.sender, spender, value);
+         return true;
+@@ -430,7 +433,8 @@
+         address _token1 = token1;                                // gas savings
+         uint balance0 = IERC20(_token0).balanceOf(address(this));
+         uint balance1 = IERC20(_token1).balanceOf(address(this));
+-        uint liquidity = balanceOf[address(this)];
++        uint liquidity = liquidityCredit[msg.sender]; // only the LP the caller itself sent to the pair
++        liquidityCredit[msg.sender] = 0;
+ 
+         bool feeOn = _mintFee(_reserve0, _reserve1);
+         uint _totalSupply = totalSupply; // gas savings, must be defined here since totalSupply can update in _mintFee
+@@ -490,5 +494,13 @@
+     // force reserves to match balances
+     function sync() external lock {
+         _update(IERC20(token0).balanceOf(address(this)), IERC20(token1).balanceOf(address(this)), reserve0, reserve1);
++    }
++
++    // LP sent to the pair, per account that sent it (the holder, or the spender such as the router);
++    // burn() redeems only the caller's own credit, so LP resting in the pair is not up for grabs
++    mapping(address => uint) public liquidityCredit;
++
++    function _creditLiquidity(address account, uint value) internal {
++        liquidityCredit[account] = liquidityCredit[account].add(value);
+     }
+ }

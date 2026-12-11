@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mark the village as registered inside register()",
+  "summary": "`register()` now writes `villages[user].timestamp = block.timestamp`, the field its own `require(villages[user].timestamp == 0, \"just new users\")` guard reads. The referral bonus can then be collected once per address, so every repeat `register()` reverts and no free gems pile up.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1592734292727455744",
+    "note": "BlockSec's incident alert (referenced by the PoC) names the cause: register() checks the user's timestamp but never sets it. No fix commit or patched SheepFarm redeploy was found, so the code change is ours: one line in register() that writes the field the guard reads (the write-up's Remediation item 1). No storage layout change, no interface change. timestamp is also the accrual anchor in syncVillage(), but yield is 0 at registration and every upgrade calls syncVillage() first, so the earlier timestamp adds no wool. The same contract and the same one-line patch are used for the sibling 2022-11-SheepFarm2 PoC."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "chainId": 56,
+      "contractName": "SheepFarm",
+      "files": [
+        "SheepFarm.sol"
+      ]
+    }
+  ],
+  "test": "test/SheepFarm_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "just new users",
+    "label": "The 199 repeat register() calls revert with \"just new users\"; with 21 gems the upgrades and withdrawMoney(20000) revert too: nothing is paid out and the attacker is down its 0.0005 BNB deposit"
+  },
+  "fix": {
+    "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+    "line": 117,
+    "title": "Fix: register() records that the village exists",
+    "text": "register() now sets `villages[user].timestamp = block.timestamp` after granting the bonus. The guard at the top of register() reads exactly this field, so the referral bonus really is one-time: the attacker keeps the 20 gems from the first call and the other 199 calls revert with \"just new users\"."
+  },
+  "story": [
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 105,
+      "title": "Same attack: the first register() passes",
+      "text": "The attacker calls register(neighbor), exactly as in the vulnerable run. The fresh address has `timestamp == 0`, so the guard passes and the neighbor branch grants 20 gems, the bonus every new user is meant to get once."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 117,
+      "title": "Fix: the registration is recorded",
+      "text": "register() writes `villages[user].timestamp = block.timestamp`. The next 199 register() calls (executed, not recorded) hit the guard at line 105 and revert with \"just new users\". The attacker has 20 gems, not 4,000."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 121,
+      "title": "The 0.0005 BNB deposit: 21 gems",
+      "text": "addGems{value: 5e14} still goes through and adds 1 gem. timestamp is already set, so line 127 is skipped. The attacker now holds 21 gems."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 189,
+      "title": "The first upgrade costs 40 gems: it reverts",
+      "text": "upgradeVillage(0) subtracts `400 / 10 = 40` gems from 21, which underflows and reverts. upgradeVillage(1) and (2) then revert with \"Only first farm is available\". The village earns no yield."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 229,
+      "title": "sellVillage() mints nothing",
+      "text": "sellVillage() runs, but yield is 0, so `money += yield * 24 * 5` adds 0 wool instead of 28,800."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 240,
+      "title": "withdrawMoney(20000) reverts",
+      "text": "The attacker has 0 wool, so `require(wool <= villages[user].money)` fails. No BNB leaves SheepFarm; the attacker is down the 0.0005 BNB it deposited."
+    }
+  ]
+}

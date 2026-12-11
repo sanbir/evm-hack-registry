@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue interest on the existing principal before adding a new cross-chain borrow",
+  "summary": "When a user borrows the same asset cross-chain again, the existing record's principal is first scaled by the borrow index accrued since it was recorded (`principle * newIndex / oldIndex`) and only then is the new amount added. The record now holds 100 * 2 + 10 = 210, the real debt, instead of 110.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/1011",
+    "note": "Sherlock LEND H-28 (issue #1011) recommends scaling the existing principle by the accrued borrow index before adding payload.amount, the way the destination chain already updates its collateral record (CrossChainRouter L631-632). The sponsor confirmed it and Sherlock lists fix commit tenfinance/Lend-V2@8df0853, but that repository is not public (GitHub 404), so the shipped code could not be read. The recommendation's sample uses `currentBorrowIndex`, which is not in scope in _handleValidBorrowRequest on the source chain; the index the destination chain sends back is `payload.borrowIndex`, so the patch's comment line uses that. In the PoC's model the stale principal is oldPrincipal, the old index oldIndex and the new index currentIndex, so the patched line computes oldPrincipal * currentIndex / oldIndex + nextBorrow. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58397-h-28-subsequent-crosschain-borrows-dont-accrue-interest-on-e.sol",
+      "patched": "patch/src/test/58397-h-28-subsequent-crosschain-borrows-dont-accrue-interest-on-e.sol"
+    }
+  ],
+  "test": "test/58397-h-28-subsequent-crosschain-borrows-dont-accrue-interest-on-e_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "interest not lost",
+    "label": "Reverts with interest not lost: the recorded debt is 210, equal to the real debt, so no interest is dropped"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 7,
+    "title": "Fix: the old principal is scaled by the accrued index first",
+    "text": "recorded = oldPrincipal * currentIndex / oldIndex + nextBorrow = 100 * 2e18 / 1e18 + 10 = 210. The vulnerable code recorded 100 + 10 = 110 and dropped the 100 of interest. Now recorded equals actual (210), harmed is false and require(harmed) reverts with interest not lost, rolling back the run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 5,
+      "title": "Same run: a second borrow after the index doubled",
+      "text": "run() starts as before: an existing cross-chain borrow of 100 recorded at index 1e18, the borrow index now 2e18, and a new borrow of 10 of the same asset."
+    },
+    {
+      "contract": "exploit",
+      "line": 7,
+      "title": "Fix: the record keeps the accrued interest",
+      "text": "The existing principal is first brought to the current index (100 -> 200) and then the 10 is added: recorded = 210, the same as the debt on the destination chain. With no shortfall, the run's require(harmed) fails with interest not lost and the whole run reverts."
+    }
+  ]
+}

@@ -69,6 +69,54 @@ The early withdrawer takes 3 tokens that a 20% APR does not entitle them to. Tho
 
 Set `burnAmount = totalShares * apr / (100 + apr)`.
 
+## Fix
+
+**Burn apr / (100 + apr) of the shares in rebase.** The burn formula in `rebase` changes from
+`totalShares * apr / 100` to `totalShares * apr / (100 + apr)`. Nothing else changes: the storage
+layout, the interface, `withdraw` and the PoC's `Exploit` are the same.
+
+```diff
+     function rebase(uint256 apr) external {
+-        // @> VULN: burnAmount = totalShares * apr / 100, not totalShares * apr / (100 + apr)
+-        uint256 burnAmount = totalShares * apr / 100;
++        // FIX: burn apr / (100 + apr) of the shares, so the share price rises by exactly apr percent
++        uint256 burnAmount = totalShares * apr / (100 + apr);
+         lastBurn = burnAmount;
+         totalShares -= burnAmount;
+     }
+```
+
+**Why it stops the exploit.** The early holder profits from the 24-share burn, which puts the price
+at 1.25. With the fix `rebase(20)` burns `120 * 20 / 120 = 20` shares, so the price becomes
+120/100 = 1.20. The 60-share withdrawal pays 72 tokens and leaves 48 for the other holder. The
+run checks that it saw the 24-share burn (`require(tao.lastBurn() == 24 ether, "burn")`). That
+check now reverts with `burn`, the whole run is rolled back, and the reserve keeps its 120 tokens.
+
+**Provenance.** This follows Pashov Audit Group's C-02 recommendation,
+`totalSharesAmount * apr / (1 + apr)`. That formula takes `apr` as a fraction; this PoC passes
+`apr` in percent, so the same formula is `totalShares * apr / (100 + apr)`. The report lists a
+fixes-review commit (`49967a9`) in Rivus's repository. That repository is not public and the
+report gives no fix status for this finding, so the code Rivus shipped could not be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol](patch/src/test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi.sol).
+[test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi_patch.sol](test/34138-c-02-function-rebase-apply-wrong-apr-in-rivustao-pashov-audi_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_attack` (control, original code) | PASS: 24 shares burned, early holder paid 75, 45 left for the other holder |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `burn`. The reserve keeps 120 tokens and both holders keep 60 shares. The same steps without the exploit's checks burn 20, pay 72 and leave 48 |
+| `test_patched_rebaseRaisesPriceByApr` (functionality) | PASS: for APR 0, 20, 25, 50 and 100 the price rises by exactly the APR, and the burn matches the PoC's `rebaseFixed` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed contract. "Go to the fix" stops on the burn line, which now burns 20
+shares.
+
 ## How to reproduce
 
 ```bash

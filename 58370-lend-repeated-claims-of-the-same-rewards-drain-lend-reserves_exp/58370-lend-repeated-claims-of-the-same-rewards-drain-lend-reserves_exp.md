@@ -61,6 +61,78 @@ The EVM Playground pins each step to the exact executed source line in `0xbd4fd5
 5. **L156** — Read the router's LEND reserve: grantLendInternal reads the router's LEND balance, the shared reserve, to confirm it can still cover the unchanged accrued amount.
 6. **L158** — Pay the same reward again: While the reserve still covers the accrued amount the router transfers it once more, so each repeated claim re-pays the same reward until reserves drain.
 
+## Fix
+
+**Write grantLendInternal's remainder back to lendAccrued after each claim.** The grant loop in
+`claimLend` keeps the value `grantLendInternal` returns (0 once the LEND is transferred, the full
+amount if the router cannot cover it) and stores it with a new `LendStorage.updateLendAccrued`
+setter. Nothing else in `claimLend` or `grantLendInternal` changes; the storage layout and the
+router's interface are unchanged, and `LendStorage` only gains the setter. The patched copy also
+replaces the box-drawing characters in its comment rules with ASCII hyphens (comments only), so
+the Playground's source lines line up with the executed code.
+
+```diff
+     function setAccrued(address user, uint256 amount) external {
+         lendAccrued[user] = amount;
+     }
+ 
++    function updateLendAccrued(address user, uint256 amount) external {
++        lendAccrued[user] = amount;
++    }
++
+     function distributeBorrowerLend(address, address) external {}
+```
+
+```diff
+         for (uint256 j = 0; j < holders.length;) {
+             uint256 accrued = lendStorage.lendAccrued(holders[j]);
+             if (accrued > 0) {
+-                grantLendInternal(holders[j], accrued); // @> VULN: return value ignored & lendAccrued never reset -> same reward re-claimable every call
++                uint256 remaining = grantLendInternal(holders[j], accrued); // FIX: keep what could not be granted
++                lendStorage.updateLendAccrued(holders[j], remaining); // FIX: write it back, so a paid reward is reset to 0
+             }
+             unchecked {
+                 ++j;
+```
+
+**Why it stops the exploit.** The drain depends on `lendAccrued` still reading 100e18 after it has
+been paid. With the fix the first `claimLend` transfers the 100e18, `grantLendInternal` returns 0
+and that 0 is written to `lendAccrued`, so claims 2 to 6 find nothing owed and pay nothing. The
+attacker receives 100e18 instead of 600e18, the run's own check
+(`require(totalReceived == ACCRUED * CLAIMS)`) reverts with `did not re-claim the same reward`, and
+the whole run rolls back: the router keeps its 1000e18 LEND. Replaying the six claims outside that
+check pays exactly 100e18 and leaves 900e18 in the router. Writing back the remainder rather than
+a flat 0 keeps a reward the router cannot cover yet owed instead of erasing it.
+
+**Provenance.** The mitigation in
+[Sherlock issue #148](https://github.com/sherlock-audit/2025-05-lend-audit-contest-judging/issues/148):
+store `grantLendInternal`'s return value through a new `LendStorage.updateLendAccrued`, the reset
+Compound's Lendtroller does with `lendAccrued[holders[j]] = grantLendInternal(...)`. The sponsor
+confirmed the issue and Sherlock links a fix commit (`tenfinance/Lend-V2@8df0853`), but that
+repository is not public, so its exact change could not be checked; the patch implements the
+recommendation. In the PoC's `LendStorage` double the new setter is unrestricted, like the
+double's existing `setAccrued` seeding hook; in Lend-V2 it would sit behind `LendStorage`'s
+`onlyAuthorized` modifier so only the router can call it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves.sol](patch/src/test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves.sol);
+[test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves_patch.sol](test/58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 58370-lend-repeated-claims-of-the-same-rewards-drain-lend-reserves_exp && forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repeatedClaims_drainLendReserves` (control, original code) | PASS: 100e18 accrued, 600e18 received over 6 claims, 500e18 profit |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `did not re-claim the same reward`; router keeps 1000e18, attacker holds 0; 6 claims outside the check pay 100e18 once, 900e18 left |
+| `test_patched_claimPaysAccruedOnceAndKeepsUnpaid` (functionality) | PASS: two holders paid 100e18 and 250e18 once, new accrual paid on the next claim, an accrual larger than the reserve stays owed and is paid in full after a refill |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the line that writes the 0
+remainder back to `lendAccrued` after the first payout.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

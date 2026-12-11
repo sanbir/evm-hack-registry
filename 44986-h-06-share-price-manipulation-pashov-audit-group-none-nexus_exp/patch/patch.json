@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the share price at BASE_POINT until the first shares are minted",
+  "summary": "`_updateSharePrice` now also falls back to `BASE_POINT` when `nETHMinted` is 0. A donation booked as a reward before any shares exist can no longer store a price of 0, so the next deposit mints shares 1:1 and can be withdrawn.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Nexus-security-review_2024-11-29.md",
+    "note": "Pashov's H-06 recommends that the admin mint an initial amount of shares at deployment. The report lists a fixes-review commit (df7a1d6) in Nexus-2023/NativeYield, but that repository is not public, so the shipped change could not be checked. The PoC deploys the vault inside the exploit with no admin seeding step, so the patch removes the zero-supply division the finding describes in code: the existing `totalEthBalance == 0` fallback is extended to `nETHMinted == 0`, as in the write-up's Remediation and the PoC's own control contract DepositETHFixed. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44986-h-06-share-price-manipulation-pashov-audit-group-none-nexus.sol",
+      "patched": "patch/src/test/44986-h-06-share-price-manipulation-pashov-audit-group-none-nexus.sol"
+    }
+  ],
+  "test": "test/44986-h-06-share-price-manipulation-pashov-audit-group-none-nexus_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "price",
+    "label": "Reverts with price: the share price stays 1e18, the victim's 100 stETH mints 100e18 shares and nothing is trapped"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "title": "Fix: no shares yet, so the price stays at BASE_POINT",
+    "text": "The 100 wei donation is still booked: rewardsClaimed is 100 and totalEthBalance is 100. But nETHMinted is 0, so the new condition takes the fallback branch and sharePrice stays 1e18 instead of 0 * 1e18 / 100 = 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 221,
+      "title": "Same attack: 100 wei of stETH is minted for the donation",
+      "text": "run() starts as before. The vault has never minted shares: nETHMinted is 0 and ethDeposited is 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "The 100 wei is transferred straight to the strategy",
+      "text": "This is still not a deposit. The strategy balance is 100 wei above valueDeposited."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "updateRewards still books 100 wei of rewards",
+      "text": "getRewards returns the 100 wei surplus and _updateSharePrice adds it to rewardsClaimed, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: the price stays 1e18",
+      "text": "nETHMinted is 0, so the fallback branch runs and sharePrice keeps BASE_POINT. The division that produced 0 is only reached once shares exist."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "The victim deposits 100 stETH",
+      "text": "Shares are sharePrice times 100 stETH over BASE_POINT: 100e18 shares for 100 stETH."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 112,
+      "title": "The mint is 100e18 shares, not 0",
+      "text": "The victim's deposit is backed by shares again, so it can be withdrawn."
+    },
+    {
+      "contract": "exploit",
+      "line": 229,
+      "title": "The run reads its result and the zero-price check fails",
+      "text": "The victim held 100e18 shares, so its 1-share test withdraw went through. The run then reads the strategy balance and checks its results, starting with require(price == 0). The price is 1e18, so the run reverts with price and everything is rolled back."
+    }
+  ]
+}

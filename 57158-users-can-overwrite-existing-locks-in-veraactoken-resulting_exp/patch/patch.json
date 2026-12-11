@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse a new lock while the user still has one",
+  "summary": "`createLock` now requires `!locks[user].exists` before it writes the record. A second `lock()` reverts with `lock exists` instead of replacing the 500 RAAC position with 200, so no deposit is left without a record; additions go through `increase()`, and a new lock is possible after `withdraw()`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting.md",
+    "note": "The finding (newspacexyz, Codehawks RAAC Feb 2025) recommends reverting in lock() when the user already has an active lock and pointing them to increase()/extend(). That sample only rejects locks with end > block.timestamp, which would still let a second lock() overwrite an expired but unwithdrawn lock and strand its RAAC (this PoC's duration-0 lock is exactly that case). The patch keeps the intent and checks `exists` alone, in LockManager.createLock where the report locates the root cause, so every lock-creating path is covered. RAAC's later code (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest snapshot) replaced the single-lock model with multiple epoch-keyed locks per user, a redesign rather than a minimal fix; no fix commit for this finding was found."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting.sol",
+      "patched": "patch/src/test/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting.sol"
+    }
+  ],
+  "test": "test/57158-users-can-overwrite-existing-locks-in-veraactoken-resulting_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "lock exists",
+    "label": "Reverts with lock exists: the second lock() is refused, the run is rolled back and veRAACToken holds 0 RAAC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 55,
+    "occurrence": 3,
+    "title": "Fix: createLock refuses to replace the existing lock",
+    "text": "The second lock(200) reaches createLock while the 500 RAAC lock still exists, so require(!locks[user].exists) reverts with lock exists. The record is never overwritten, and the revert also undoes the 200 RAAC transferFrom and the whole run: veRAACToken ends with 0 RAAC and the locker keeps all 1000."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 119,
+      "title": "Same run: the locker deposits 500 RAAC for duration 0",
+      "text": "run() starts as before. lock() pulls 500 RAAC into veRAACToken and asks LockManager to record it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "occurrence": 1,
+      "title": "The new check passes for the first lock",
+      "text": "The locker has no lock yet, so require(!locks[user].exists) passes."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "The first lock is recorded",
+      "text": "locks[user] becomes {amount: 500, exists: true} and totalLocked becomes 500, as on the original code."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The locker calls lock() again with 200 RAAC",
+      "text": "veRAACToken pulls another 200 RAAC and calls createLock, which on the original code replaced the record with 200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 55,
+      "occurrence": 3,
+      "title": "Fix: the second lock is refused",
+      "text": "The 500 RAAC lock still exists (it has matured but was not withdrawn), so the check reverts with lock exists. The revert unwinds the 200 RAAC pull and the first lock: veRAACToken holds 0 RAAC and the locker keeps 1000. Adding to a lock goes through increase()."
+    }
+  ]
+}

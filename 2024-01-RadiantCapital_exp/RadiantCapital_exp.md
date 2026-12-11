@@ -368,6 +368,103 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Round aToken shares in the pool's favour: mint rounds down, burn rounds up.** `AToken.mint` now
+converts a deposit into shares with `rayDivFloor` and `AToken.burn` converts a withdrawal with
+`rayDivCeil` (capped at the user's own shares), instead of the half-up `rayDiv` in both. The two
+helpers are added to the AToken's `WadRayMath`; storage layout, the external interface and the pool
+are unchanged.
+
+```diff
+ 	) external override onlyLendingPool {
+-		uint256 amountScaled = amount.rayDiv(index);
++		uint256 amountScaled = amount.rayDivCeil(index); // round up: burn at least `amount` worth of shares
++		// a full withdrawal (amount == balanceOf, which rounds half up) burns exactly the user's shares
++		uint256 scaledBalance = super.balanceOf(user);
++		if (amountScaled > scaledBalance) amountScaled = scaledBalance;
+ 		require(amountScaled != 0, Errors.CT_INVALID_BURN_AMOUNT);
+ 		_burn(user, amountScaled);
+ 
+ 	function mint(address user, uint256 amount, uint256 index) external override onlyLendingPool returns (bool) {
+ 		uint256 previousBalance = super.balanceOf(user);
+ 
+-		uint256 amountScaled = amount.rayDiv(index);
++		uint256 amountScaled = amount.rayDivFloor(index); // round down: mint at most `amount` worth of shares
+ 		require(amountScaled != 0, Errors.CT_INVALID_MINT_AMOUNT);
+ 		_mint(user, amountScaled);
+```
+
+```diff
++	function rayDivFloor(uint256 a, uint256 b) internal pure returns (uint256) {
++		require(b != 0, Errors.MATH_DIVISION_BY_ZERO);
++		return (a * RAY) / b;
++	}
++
++	function rayDivCeil(uint256 a, uint256 b) internal pure returns (uint256) {
++		require(b != 0, Errors.MATH_DIVISION_BY_ZERO);
++		uint256 product = a * RAY;
++		return product / b + (product % b == 0 ? 0 : 1);
++	}
+```
+
+**Why it stops the exploit.** The share conversion that mattered is in `burn`, not in a `rayMul`
+reconstruction: with the index at `271800000000999999999999998631966035920`, the helper's withdrawal of
+`407,700,000,000` USDC is 1.49999… shares, which the original half-up `rayDiv` rounds to **1** share
+burned. With `rayDivCeil` it burns **2**. In the replayed attack the helper deposits `543,600,000,002`
+(2 shares), withdraws `407,700,000,000` (now burning both shares), deposits `271,800,000,001` (1 share)
+and then asks for `407,700,000,000` again, more than its 1 share is worth: the pool's
+`validateWithdraw` reverts with `"5"` (`VL_NOT_ENOUGH_AVAILABLE_USER_BALANCE`), the whole flash-loan
+transaction reverts, and the attacker ends with 0 WETH while the rWETH reserve keeps its liquidity.
+Rounding mint down closes the mirror trick (deposit just over half a share, get a whole share). The
+index can still be pumped on an empty market, but with both conversions rounding against the user the
+pumped index only reflects premiums the attacker paid in itself; seeding new markets remains a good operational
+safeguard.
+
+**Provenance.** Verichains
+([analysis](https://blog.verichains.io/p/radiant-lending-pool-hack-analysis)) traces the drain to the
+rounding of the scaled amount in `AToken.burn` on the freshly listed, empty USDC market. Radiant did not
+ship a code fix for it: on 2024-01-19 it upgraded the pool to `LendingPoolUSDCnFix`
+([`0xfe66094c…`](https://arbiscan.io/address/0xfe66094cd8d3e4e46dc7b39345fb7a252f71d51f#code)), whose
+`resetOverrideUSDCnLiquidityIndex()` resets the USDCn index to `1e27`, and then to new LendingPool and
+AToken implementations whose `mint`/`burn` still call `rayDiv`. The code change here is ours. It follows
+the rounding rules Aave adopted in v3.5 (`TokenMath`: mint `rayDivFloor`, burn `rayDivCeil`,
+[aave-v3-origin](https://github.com/aave-dao/aave-v3-origin/blob/main/src/contracts/protocol/libraries/helpers/TokenMath.sol)).
+One deviation: Radiant's `balanceOf` still rounds half up, so a full withdrawal can ask for up to half a
+wei more than the shares are worth, and the rounded-up burn could exceed the balance. `burn` therefore
+caps the shares at the user's scaled balance (the pool already requires `amount <= balanceOf`, so the
+cap is worth under 1 wei). Two corrections to the sections above: at the fork block the pool proxy
+delegated to LendingPool `0xd1b589c00c940c4c3f7b25e53c8d921c44ef9140` and rUSDCn to AToken
+`0xc0249d743a17ed44b4f9ee611b51d26ab2e26444` (the `0x3d4c56cd…` pool and `0x88ef6bef…` aToken implementations in
+*Key info* were only set later, in October and May 2024); and the original `mint` and `burn` both call
+`rayDiv`, which rounds half up (the burn side does not truncate).
+
+**Verified with Foundry.** The patched AToken is in
+[patch/src/contracts/lending/tokenization/AToken.sol](patch/src/contracts/lending/tokenization/AToken.sol)
+and [patch/src/contracts/lending/libraries/math/WadRayMath.sol](patch/src/contracts/lending/libraries/math/WadRayMath.sol);
+its runtime ([patch/runtime/0xc0249d743a17ed44b4f9ee611b51d26ab2e26444.hex](patch/runtime/0xc0249d743a17ed44b4f9ee611b51d26ab2e26444.hex))
+was compiled from the verified Arbiscan source with the settings that reproduce the deployed bytecode
+exactly, and [test/RadiantCapital_patch.sol](test/RadiantCapital_patch.sol) etches it over the
+implementation. The fork dump in this folder is sparse (the original `testExploit` reverts against it),
+so the test first loads the EVM Playground's state fix-ups from
+[patch/playground-state.json](patch/playground-state.json).
+
+```bash
+_shared/run_poc.sh 2024-01-RadiantCapital_exp --match-path test/RadiantCapital_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsReserveAndBorrowsWeth` (control, original code) | PASS: attacker ends with 90.055430124388189263 WETH, rUSDCn left with 0 USDC, 90.69 WETH lent out of rWETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `"5"`, attacker WETH 0, rWETH keeps its 5,000 WETH (replay liquidity), rUSDCn and Aave USDC balances unchanged |
+| `test_patched_roundTripAtInflatedIndexIsNotProfitable` (functionality) | PASS: at the pumped index 2.718e38, 2 shares' worth mints 2 shares, a 1.5-share withdrawal burns both, and the next 1.5-share withdrawal reverts; the user paid in 815,400,000,003 and got back 407,700,000,000 (raw USDC units) |
+| `test_patched_depositAndWithdrawStillWork` (functionality) | PASS: 1,000 USDC deposit mints 1,000 rUSDCn, partial and full (`type(uint256).max`) withdrawals return all 1,000 USDC; a 7.123456789012345678 WETH deposit at index ~1.011e27 is credited in full and withdrawn back to within 1 wei |
+
+The EVM Playground above has no Patched mode for this page: the AToken implementation reaches the replay
+only as a code override without a source view, so the patch is verified with Foundry only.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many PoCs

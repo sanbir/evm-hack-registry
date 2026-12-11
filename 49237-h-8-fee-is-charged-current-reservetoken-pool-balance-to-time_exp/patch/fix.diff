@@ -1,0 +1,30 @@
+--- a/test/49237-h-8-fee-is-charged-current-reservetoken-pool-balance-to-time.sol
++++ b/test/49237-h-8-fee-is-charged-current-reservetoken-pool-balance-to-time.sol
+@@ -61,6 +61,7 @@
+     }
+ 
+     function create(uint256 amount) external {
++        _accrueFees(); // FIX: charge the elapsed time on the balance that was in the pool, before it changes
+         require(reserveToken.transferFrom(msg.sender, address(this), amount), "pull"); // [S3]
+     }
+ 
+@@ -78,10 +79,17 @@
+     }
+ 
+     function getFeeAmount() public view returns (uint256) {
+-        // @> VULN: [S2] current balance, not the balance that was in the pool over the elapsed year.
+-        // FIX: call claimFees inside create and redeem, before the balance changes.
++        // Current balance: correct once every balance change settles the fee first (create calls _accrueFees).
++        // Since the last settlement the balance has not changed, so it was in the pool the whole time.
+         return (reserveToken.balanceOf(address(this)) * fee * (block.timestamp - lastFeeClaimTime)) / (PRECISION * SECONDS_PER_YEAR);
+     }
++
++    /// FIX: settle the fee owed on the current balance and restart the clock. Called before the balance changes.
++    function _accrueFees() internal {
++        uint256 feeAmount = getFeeAmount();
++        lastFeeClaimTime = block.timestamp;
++        if (feeAmount != 0) require(reserveToken.transfer(feeBeneficiary, feeAmount), "fee");
++    }
+ }
+ 
+ contract Lp {

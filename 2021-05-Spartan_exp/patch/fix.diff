@@ -1,0 +1,24 @@
+--- a/Utils.sol
++++ b/Utils.sol
+@@ -43,6 +43,7 @@
+     function calcValueInToken(uint) external view returns (uint);
+     function calcTokenPPinBase(uint) external view returns (uint);
+     function calcBasePPinToken(uint) external view returns (uint);
++    function BASE() external view returns(address);
+ }
+ 
+ interface iDAO {
+@@ -378,7 +379,12 @@
+     function calcLiquidityShare(uint units, address token, address pool, address member) public view returns (uint share){
+         // share = amount * part/total
+         // address pool = getPool(token);
+-        uint amount = iBEP20(token).balanceOf(pool);
++        uint amount;
++        if(token == iPOOL(pool).BASE()){
++            amount = iPOOL(pool).baseAmount();
++        }else{
++            amount = iPOOL(pool).tokenAmount();
++        }
+         uint totalSupply = iBEP20(pool).totalSupply();
+         return(amount.mul(units)).div(totalSupply);
+     }

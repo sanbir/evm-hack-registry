@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Count an amend to a new price against maxLimitsPerTx",
+  "summary": "`amend()` now calls `incrementLimitsPlaced(msg.sender)` when the order moves to a new price, the same check `postLimitOrder()` runs. Moving an order is a new book position, so once the caller has used its per-tx limit the amend reverts with `LimitsPlacedExceedsMax` instead of churning price levels for free.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2025-07-gte-spot-clob-and-router",
+    "note": "Code4rena 2025-07 GTE, H-03 (eightzerofour): the recommended mitigation calls ds.incrementLimitsPlaced(address(factory), msg.sender) in _processAmend when the side or price changes, and leaves amount-only amends free. The published report and the AuditVault summary carry no sponsor fix commit or mitigation-review note for this finding; no fix commit was found. The PoC's reduced CLOB has no side, so the check is on a price change only; it is placed inside the existing price-change branch, as in the recommendation. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol",
+      "patched": "patch/src/test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx.sol"
+    }
+  ],
+  "test": "test/64871-h-03-dos-attack-via-order-amendment-bypassing-maxlimitspertx_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LimitsPlacedExceedsMax",
+    "label": "Reverts with LimitsPlacedExceedsMax on the first amend: no free price-level churn, the book is left untouched"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 68,
+    "title": "Fix: moving the order counts as a new limit",
+    "text": "The amend changes the order's price from 100 to 200, so it is a new book position. amend() now calls incrementLimitsPlaced(msg.sender) first, exactly as postLimitOrder() does. The Exploit has already placed 2 orders in this transaction, the cap, so the call reverts with LimitsPlacedExceedsMax."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "Same attack: post orders up to the cap",
+      "text": "run() posts two limit orders, at prices 100 and 101, as before. Each post uses one of the 2 slots maxLimitsPerTx allows."
+    },
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "A third post is blocked",
+      "text": "The control post at price 102 reverts with LimitsPlacedExceedsMax and is caught. The per-tx guard works for posts, on both versions."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The flood starts: amend to price 200",
+      "text": "The Exploit amends its first order to price 200, the first of the 50 price moves that were free on the vulnerable CLOB."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 67,
+      "title": "The price changes: a new book position",
+      "text": "oldPrice is 100 and newPrice is 200, so amend() takes the branch that moves the order to a new price level."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 68,
+      "title": "Fix: the move is counted like a post",
+      "text": "amend() now calls incrementLimitsPlaced(msg.sender) before it moves the order, the same check postLimitOrder() runs."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 46,
+      "occurrence": 4,
+      "title": "The cap is already used: revert",
+      "text": "limitsPlaced is 2 and maxLimitsPerTx is 2, so incrementLimitsPlaced reverts with LimitsPlacedExceedsMax. run() is not catching it, so the whole transaction reverts: no amend lands, no price level is touched."
+    }
+  ]
+}

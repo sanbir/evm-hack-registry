@@ -84,6 +84,60 @@ sequenceDiagram
 
 Unauthorized storage manipulation and, via `executeFromExecutor` paths in the full system, unrestricted operations on smart accounts that installed the module.
 
+## Fix
+
+**Reject direct calls to executeComposableDelegateCall.** `executeComposableDelegateCall()` now
+starts with `require(THIS_ADDRESS != address(this), "DelegateCallOnly")`. The module already records
+its own address in the immutable `THIS_ADDRESS` at deployment, so the check passes only when a smart
+account runs the module's code via delegatecall (there `address(this)` is the account) and fails on a
+direct CALL to the module. Nothing else changes: no storage, no interface, no other function. This is
+the fix Biconomy shipped in the fixes-review commit
+[c42ded5](https://github.com/bcnmy/composability/blob/c42ded55cf153ada71c4ab50edd7a963af79b8a6/contracts/ComposableExecutionModule.sol#L64-L67)
+of `bcnmy/composability`.
+
+```diff
+     function executeComposableDelegateCall(ComposableExecution[] calldata executions) external {
+-        // FIX: require(THIS_ADDRESS != address(this), "NotAllowed");
+-        _executeComposable(executions); // @> VULN: missing require(THIS_ADDRESS != address(this)) — direct CALL allowed; attacker runs composed ops as the module
++        require(THIS_ADDRESS != address(this), "DelegateCallOnly"); // FIX: a direct CALL to the module is rejected; only an account delegatecall passes
++        _executeComposable(executions);
+     }
+```
+
+**Why it stops the exploit.** The attack calls `executeComposableDelegateCall` directly on the module,
+so the code runs in the module's own context and `address(this) == THIS_ADDRESS`. The require fails
+with `DelegateCallOnly` before `_executeComposable` sends anything: the composed `writeStorage` never
+runs, `run()` reverts, and the account-namespace slot B stays 0 instead of becoming 420.
+
+**Provenance.** Pashov recommended `require(THIS_ADDRESS != address(this), NotAllowed())`; Biconomy
+shipped the same check with the error `DelegateCallOnly()`
+([fixed module](https://github.com/bcnmy/composability/blob/c42ded55cf153ada71c4ab50edd7a963af79b8a6/contracts/ComposableExecutionModule.sol),
+the fixes-review commit named in the
+[Pashov report](https://github.com/pashov/audits/blob/master/team/md/BiconomyComposability-security-review_2025-03-22.md)).
+The patch uses the string reason `"DelegateCallOnly"` instead of a custom error, so no new error
+declaration shifts the file's line numbers (`require` with a custom error also needs solc 0.8.26+;
+the PoC pins `^0.8.24`).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol](patch/src/test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.sol);
+[test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico_patch.sol](test/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_directCallCorruptsStorage` (control, original code) | PASS: direct call writes 420 into the account's slot (was 0) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DelegateCallOnly`; slot stays 0 |
+| `test_patched_directCallFromAnyoneReverts` | PASS: a direct call from any other address reverts the same way |
+| `test_patched_accountDelegatecallStillWorks` (functionality) | PASS: an account that delegatecalls the module writes 420 into its own namespace |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed module. "Go to the fix" stops on the new `require`, which reverts the
+direct call.
+
 ## Sources
 
 - [AuditVault finding #63148](https://github.com/Auditware/AuditVault/blob/main/findings/63148-c-01-missing-delegatecall-check-pashov-audit-group-none-bico.md)

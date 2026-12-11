@@ -1,0 +1,13 @@
+--- a/test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol
++++ b/test/58012-h-01-incorrect-next-epoch-supply-usage-affects-reward-calcul.sol
+@@ -85,8 +85,8 @@
+ 
+     function _supplyAt(uint256 _nextEpochStart) internal view virtual returns (uint256) {
+         Prev memory _prev;
+-        // @> VULN: _nextEpochStart + DURATION is the next epoch, not the one being paid
+-        _prev._prevSupply = supplyCheckpoints[getPriorSupplyIndex(_nextEpochStart + DURATION)].supply;
++        // FIX: look up the last second of the epoch being paid, before the next epoch starts
++        _prev._prevSupply = supplyCheckpoints[getPriorSupplyIndex(_nextEpochStart + DURATION - 1)].supply;
+         return _prev._prevSupply;
+     }
+ 

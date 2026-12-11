@@ -83,6 +83,56 @@ The victim's 200 SONIC buys `47.619047619047619048` fewer EGG than the same trad
 
 Add `require(start, "Trading must be initialized")` at the top of `leverage`, matching `buy`. That is the change in commit `2f02fb77`.
 
+## Fix
+
+**Require start in leverage, as buy already does.** `leverage` gains one first line,
+`require(start, "Trading must be initialized")`, the same check and message as `buy`. Nothing
+else changes: the storage layout, the interface and the swap, loan and repay logic are as before.
+This is the fix Eggs Finance shipped
+([commit 6a08529, "add start check to leverage"](https://github.com/toshimon-io/eggs/commit/6a0852976753ee1c50f57e7337b1bdfcd2535b7d)).
+
+```diff
+     function leverage(uint256 collateral) external returns (uint256 eggOut) {
+-        sonic.transferFrom(msg.sender, address(this), collateral); // @> VULN: no require(start), so this opens at the floor while buy reverts
++        require(start, "Trading must be initialized"); // FIX: same start check as buy, before any collateral moves
++        sonic.transferFrom(msg.sender, address(this), collateral);
+         uint256 loan = collateral;
+         borrowed[msg.sender] += loan;
+         borrowReserve -= loan;
+```
+
+**Why it stops the exploit.** The attack needs one `leverage` call while `start` is false, to
+swap 100 SONIC of collateral plus 100 borrowed at the 1,000/1,000 floor. With the fix that call
+reverts with `Trading must be initialized` before any SONIC is pulled. The call is not wrapped in
+a try/catch, so the whole run is rolled back: no floor EGG, no debt, no profit. On a seeded
+patched market the pool stays at 1,000/1,000 until `setStart`, and the first buyer's 200 SONIC
+then receives `166.666666666666666667` EGG instead of `119.047619047619047619`.
+
+**Provenance.** Cantina's recommendation was to add `require(start)` to `leverage`. Eggs Finance
+did exactly that in commit `6a08529`. The report's status line names `2f02fb77`, a later commit in
+the same repository that only removes deployment broadcast files; it is the fix-review snapshot,
+and `Eggs.sol` at that commit still starts `leverage` with the check. The patch adds the same line
+to this PoC's reduced `Eggs.leverage`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol](patch/src/test/46031-leveraged-positions-can-be-created-before-the-system-start-c.sol);
+[test/46031-leveraged-positions-can-be-created-before-the-system-start-c_patch.sol](test/46031-leveraged-positions-can-be-created-before-the-system-start-c_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_leverage_before_start_takes_the_floor` (control, original code) | PASS: attacker 166.666666666666666667 EGG at the floor, victim 119.047619047619047619 EGG, profit 64.864864864864864866 SONIC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Trading must be initialized`; 0 EGG, 0 debt, 0 profit. On a seeded patched market `leverage` reverts before `setStart`, the pool stays 1,000/1,000, and the first 200 SONIC buy gets 166.666666666666666667 EGG |
+| `test_patched_leverageWorksAfterStart` (functionality) | PASS: after `setStart`, `leverage(100)` books a 100 SONIC loan and buys 166.666666666666666667 EGG; selling back and repaying returns the lender's 100 SONIC |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed market. "Go to the fix" stops on the new `require(start)` in
+`leverage`, which reverts.
+
 ## How to reproduce
 
 ```bash

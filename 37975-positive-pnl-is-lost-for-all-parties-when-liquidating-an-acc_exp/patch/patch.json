@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Mint the positive PnL onto the account before deducting the maintenance margin",
+  "summary": "`liquidate` now mints a positive `unrealizedPnl` as USDZ and credits it to the account's collateral, then deducts the maintenance margin (at most the balance) instead of the bare collateral. The +300 PnL becomes part of what the liquidator is paid, so the liquidator gets the full 1100 and the account keeps 100.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/37975-positive-pnl-is-lost-for-all-parties-when-liquidating-an-acc.md",
+    "note": "0xStalin's CodeHawks finding (Zaros, 2024-07) recommends doing what SettlementBranch._fillOrder does for a positive PnL: deposit it as USDZ into the trading account and mint the same USDZ to the engine before deductAccountMargin runs. No Zaros fix commit for this finding was found: the later LiquidationBranch in Cyfrin/2025-01-zaros-part-2 still has no mint and instead passes |unrealized PnL| + maintenance to deductAccountMargin, a different change. The patch applies the recommendation to the model's liquidate: mint and credit the positive PnL, then take min(maintenance, balance), which is what deductAccountMargin deducts. The second change is needed in this model because its take = col stands for 'deduct maintenance from a balance that is below it'; with the PnL credited the balance is no longer below it. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/37975-positive-pnl-is-lost-for-all-parties-when-liquidating-an-acc.sol",
+      "patched": "patch/src/test/37975-positive-pnl-is-lost-for-all-parties-when-liquidating-an-acc.sol"
+    }
+  ],
+  "test": "test/37975-positive-pnl-is-lost-for-all-parties-when-liquidating-an-acc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "collateral wiped",
+    "label": "Reverts with collateral wiped: the liquidator is paid 1100, the account keeps 100, no PnL is marked lost"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 53,
+    "title": "Fix: the +300 PnL is minted before the deduction",
+    "text": "liquidate sees a positive PnL, mints 300 USDZ to the engine and adds it to the account's collateral: 900 + 300 = 1200. The maintenance margin is then deducted from that 1200, not from the 900 collateral alone."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "Same run: 900 collateral and +300 PnL",
+      "text": "run() seeds the account exactly as before: 900 USDZ collateral, +300 unrealized PnL, 1100 maintenance."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 50,
+      "title": "The account is liquidated (unchanged)",
+      "text": "1100 > 900 and the PnL is positive, so the liquidation goes ahead as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 53,
+      "title": "Fix: the PnL is minted as USDZ",
+      "text": "300 USDZ is minted to the engine and credited to the account, so its balance is 1200."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 56,
+      "title": "The full 1100 maintenance is deducted",
+      "text": "take is the maintenance margin, 1100, because the 1200 balance covers it. 100 stays with the account."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 60,
+      "title": "The liquidator is paid 1100, not 900",
+      "text": "The transfer sends 1100 USDZ: the 900 collateral plus 200 of the realized PnL."
+    },
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "The account is not wiped",
+      "text": "The run requires the collateral to be 0. It is 100, so require reverts with collateral wiped and the whole run is rolled back: no LOST-PNL is marked."
+    }
+  ]
+}

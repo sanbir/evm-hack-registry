@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Credit each dividend pair with its own slice of the reward fee",
+  "summary": "`_takeReward` now adds `usdtReward`, `zeedReward` and `hoReward` to the three pairs instead of the full `rewardFee` to each, so a sell credits the pairs exactly the fee taken from the seller. Skimming a pair into another pair then shrinks the surplus at every hop instead of tripling it.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://fairyproof.substack.com/p/weekly-blockchain-security-report-by-fairyproof-apr-18-to-apr-24-3e303df8d0b2",
+    "note": "Incident analyses (BlockSec's alert, Fairyproof's weekly report) name the cause: a logic error in YEED's _takeReward that credits the full rewardFee to each of the three pairs instead of splitting it. Zeed only announced it would repair, audit and relaunch YEED; no fixed contract source or fix commit was found. The code fix is ours: it uses the three slices the function already computes and already emits in its Transfer events. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe7748fce1d1e2f2fd2dddb5074bd074745dda8ea",
+      "chainId": 56,
+      "contractName": "YEED",
+      "files": [
+        "YEED.sol"
+      ]
+    }
+  ],
+  "test": "test/Zeed_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: _transferStandard amount exceeds balance",
+    "label": "Reverts with \"ERC20: _transferStandard amount exceeds balance\": the skims return 146.26 YEED, not the 664.41 YEED owed to the flash pair, so nothing is sold for USDT"
+  },
+  "fix": {
+    "contract": "0xe7748fce1d1e2f2fd2dddb5074bd074745dda8ea",
+    "file": "YEED.sol",
+    "line": 862,
+    "title": "Fix: each pair gets only its slice",
+    "text": "_takeReward credits swapPair with usdtReward (1/4 of the fee), swapPairZeed with zeedReward (1/2) and swapPairHo with hoReward (1/4). The three credits add up to the rewardFee taken from the sender, so no YEED is created out of nothing."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 63,
+      "title": "Same attack: flash-borrow essentially all YEED",
+      "text": "run() borrows 662.42 YEED (the flash pair's whole YEED reserve minus 1 wei) exactly as in the vulnerable run. pancakeCall() must return 664.41 YEED (0.3% premium) before the swap ends."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Seed the YEED/USDT pair",
+      "text": "The attacker sends all 662.42 YEED into the YEED/USDT pair. The pair is a registered swap pair, so the transfer pays the 5% reward fee and the 5% burn fee through _transferSell and _takeReward."
+    },
+    {
+      "contract": "0xe7748fce1d1e2f2fd2dddb5074bd074745dda8ea",
+      "file": "YEED.sol",
+      "line": 862,
+      "title": "Fix: each pair gets only its slice",
+      "text": "_takeReward now credits swapPair with usdtReward (1/4 of the fee), swapPairZeed with zeedReward (1/2) and swapPairHo with hoReward (1/4). Together that is exactly the reward fee taken from the attacker: no extra YEED appears in the three pairs."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "The skim loop now shrinks the surplus",
+      "text": "The 10-round skim loop runs as before. Each skim into the next pair still pays the 10% fee, but the pairs get back only the 5% reward between them and the other 5% is burned, so the surplus that moves around gets smaller at every hop instead of growing."
+    },
+    {
+      "contract": "exploit",
+      "line": 84,
+      "title": "Harvest: far less than was borrowed",
+      "text": "The three final skims hand the attacker 146.26 YEED in total, against 2,518.84 YEED on the original code and 662.42 YEED borrowed."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "The flash loan cannot be repaid",
+      "text": "Repaying 664.41 YEED from a 146.26 YEED balance fails with \"ERC20: _transferStandard amount exceeds balance\". The whole flash swap reverts: the pairs keep their YEED and the attacker gets no USDT."
+    }
+  ]
+}

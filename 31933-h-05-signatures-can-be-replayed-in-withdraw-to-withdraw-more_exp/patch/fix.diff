@@ -1,0 +1,63 @@
+--- a/test/31933-h-05-signatures-can-be-replayed-in-withdraw-to-withdraw-more.sol
++++ b/test/31933-h-05-signatures-can-be-replayed-in-withdraw-to-withdraw-more.sol
+@@ -74,6 +74,7 @@
+     Token public taikoToken;
+     address public sharedVault;
+     mapping(address => Recipient) public recipients;
++    mapping(address => uint256) public withdrawalNonces;
+ 
+     modifier onlyOwner() {
+         require(msg.sender == owner, "owner");
+@@ -96,11 +97,13 @@
+         recipients[recipient].grant.unlockStart -= secs;
+     }
+ 
+-    function withdraw(address _to, bytes memory _sig) external {
++    function withdraw(address _to, uint256 _nonce, bytes memory _sig) external {
+         if (_to == address(0)) revert("to");
+-        bytes32 hash = keccak256(abi.encodePacked("Withdraw unlocked Taiko token to: ", _to));
+-        // @> VULN: no nonce and no amount, so this signature still withdraws after more tokens unlock
++        bytes32 hash = keccak256(abi.encodePacked("Withdraw unlocked Taiko token to: ", _to, _nonce));
++        // FIX: the hash binds the recipient's next withdrawal nonce, which is checked and consumed
+         address recipient = ECDSA.recover(hash, _sig);
++        if (withdrawalNonces[recipient] != _nonce) revert("nonce");
++        withdrawalNonces[recipient] += 1;
+         _withdraw(recipient, _to);
+     }
+ 
+@@ -165,11 +168,11 @@
+ 
+     function run() external {
+         uint256 beforeFirst = token.balanceOf(TO);
+-        pool.withdraw(TO, SIG);
++        IWithdrawV1(address(pool)).withdraw(TO, SIG);
+         firstPaid = token.balanceOf(TO) - beforeFirst;
+         pool.passTime(SIGNER, 30);
+         uint256 beforeSecond = token.balanceOf(TO);
+-        pool.withdraw(TO, SIG);
++        IWithdrawV1(address(pool)).withdraw(TO, SIG);
+         secondPaid = token.balanceOf(TO) - beforeSecond;
+         require(firstPaid == 40 ether, "first");
+         require(secondPaid == 30 ether, "second");
+@@ -177,12 +180,19 @@
+ 
+     function runControl() external {
+         uint256 beforeFirst = token.balanceOf(TO);
+-        pool.withdraw(TO, SIG);
++        IWithdrawV1(address(pool)).withdraw(TO, SIG);
+         firstPaid = token.balanceOf(TO) - beforeFirst;
+         uint256 beforeSecond = token.balanceOf(TO);
+-        pool.withdraw(TO, SIG);
++        IWithdrawV1(address(pool)).withdraw(TO, SIG);
+         secondPaid = token.balanceOf(TO) - beforeSecond;
+         require(firstPaid == 40 ether, "c1");
+         require(secondPaid == 0, "c2");
+     }
+ }
++
++// The pre-fix entry point withdraw(address,bytes). The relayer keeps sending the same
++// calldata (same selector, destination and signature) as in the vulnerable run; the
++// patched pool only has withdraw(address,uint256,bytes).
++interface IWithdrawV1 {
++    function withdraw(address _to, bytes memory _sig) external;
++}

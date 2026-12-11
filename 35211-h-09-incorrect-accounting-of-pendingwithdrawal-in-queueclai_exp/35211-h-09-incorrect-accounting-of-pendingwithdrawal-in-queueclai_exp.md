@@ -75,6 +75,62 @@ flowchart TD
 
 Withdrawal-queue depositors under-receive their pro-rata liquidation proceeds; erased amounts are unrecoverable after `getTotalReceived` is zeroed. Confirmed high; fixed by changing `=` to `+=`.
 
+## Fix
+
+**Accumulate each older queue's share into `_pendingWithdrawal`.** In
+`_updatePendingWithdrawalWithQueue` the write to `_pendingWithdrawal[secondIdx]` becomes `+=`.
+That one operator (and its comment) is the whole change: storage layout, interface and the
+distribution maths are as before. This is the fix Gondi shipped (the mitigation table lists it
+as "Missing `+`", PR #374 in their contracts repo), confirmed in the
+[C4 mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/49).
+
+```diff
+             // @audit this should be _pendingWithdrawal[secondIdx] += pendingForQueue;
+             // FIX: _pendingWithdrawal[secondIdx] += pendingForQueue;
+-            // @> VULN: assignment overwrites prior queues' contributions (need +=)
+-            _pendingWithdrawal[secondIdx] = pendingForQueue;
++            // FIX: accumulate, so every older queue's share is kept (Gondi PR #374)
++            _pendingWithdrawal[secondIdx] += pendingForQueue;
+             unchecked {
+                 ++i;
+             }
+```
+
+**Why it stops the exploit.** `queueClaimAll` processes queue 0 and then queue 1, and each sends
+50e18 (50% of its 100e18 received) to queue 2. The vulnerable `=` kept only queue 1's 50e18 after
+`getTotalReceived[0]` had already been zeroed. With `+=`, queue 2's pending withdrawal is
+50e18 + 50e18 = 100e18. The run's check that only the last write survived
+(`require(actualQ2 == 50e18)`) reverts with `only last write kept`, the run is rolled back and
+no loss is recorded. Claiming the same state on the patched pool gives `pendingAt(2) == 100e18`.
+
+**Provenance.** Gondi's mitigation for C4 2024-04 H-09
+([mitigation README](https://github.com/code-423n4/2024-05-gondi-mitigation#mitigation-of-high--medium-severity-issues),
+fix PR pixeldaogg/florida-contracts#374): `_pendingWithdrawal[secondIdx] += pendingForQueue;`,
+the same change the finding recommended. The wardens' mitigation reviews
+([oakcobalt](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/49),
+[minhquanym](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/58),
+[bin2chen](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/10)) quote
+that line and confirm it. The patch applies it at the same line of this PoC's reduced `Pool`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol](patch/src/test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai.sol);
+[test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai_patch.sol](test/35211-h-09-incorrect-accounting-of-pendingwithdrawal-in-queueclai_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_queueClaim_overwrites_prior_pendingWithdrawal` (control, original code) | PASS: queue 2 gets 50e18 of the expected 100e18, 50e18 lost |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `only last write kept`; no loss recorded; claiming the same state gives `pendingAt(2) == 100e18` |
+| `test_patched_queueClaimAccumulatesEverySource` (functionality) | PASS: one source (100e18) gives queue 1 40e18 and queue 2 30e18; two sources (100e18 and 60e18) give 64e18 and 48e18; a second claim distributes nothing |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the `+=` as queue 1's 50e18 is added to
+the 50e18 queue 0 already credited.
+
 ## Taxonomy
 
 - genome: precision-loss, locked-funds, liquidation-underwater, oracle-freshness

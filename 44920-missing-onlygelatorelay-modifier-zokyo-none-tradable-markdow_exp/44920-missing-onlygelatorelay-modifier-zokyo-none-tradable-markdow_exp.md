@@ -98,6 +98,85 @@ flowchart TD
 
 An address that is not Gelato receives 1000 tokens from the vault. The vault balance goes from 1000 to 0. The control vault uses the same function with `onlyGelatoRelay`. The same caller and the same arguments revert with `onlyGelatoRelay`. The vault still holds 1000 tokens and the caller holds 0.
 
+## Fix
+
+**Remove the unguarded withdrawalRequestForUser relay entry point.** `withdrawalRequestForUser` is
+deleted from `TradableSideVault`. This is how Tradable resolved the finding: the
+[Zokyo report](https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2023-09-01-Tradable.md)
+records it as "Acknowledged and removed these methods" for all three "ForUser" functions. The
+reduction models only the withdrawal, so only that function goes. The storage layout,
+the constructor, `_msgSender()` and the `WithdrawalType` enum are unchanged.
+
+```diff
+     function _msgSender() internal view returns (address) {
+-        // @> VULN: missing onlyGelatoRelay, Context returns the caller so any caller is paid
++        // Context returns the caller. No external function pays _msgSender() any more.
+         return msg.sender;
+     }
+ 
+-    function withdrawalRequestForUser(
+-        WithdrawalType withdrawalType,
+-        address withdrawalToken,
+-        uint256 amount
+-    ) external {
+-        address user = _msgSender();
+-        require(
+-            withdrawalType == WithdrawalType.Stake || withdrawalType == WithdrawalType.Margin,
+-            "type"
+-        );
+-        require(amount > 0, "amount");
+-        MockToken(withdrawalToken).transfer(user, amount);
+-    }
++    // FIX: withdrawalRequestForUser is removed, as Tradable did with every "ForUser" relay
++    // entry point. No caller can ask the vault to pay _msgSender() out of its balance.
+ }
+```
+
+The patched copy of the PoC's `Exploit` still sends the same
+`withdrawalRequestForUser(uint8,address,uint256)` calldata. It goes through a one-function
+interface, `ITradableSideVaultV1`, declared at the end of the file, because the patched vault no
+longer declares that function:
+
+```diff
+-        vault.withdrawalRequestForUser(
++        ITradableSideVaultV1(address(vault)).withdrawalRequestForUser(
+             TradableSideVault.WithdrawalType.Margin,
+```
+
+**Why it stops the exploit.** The attack needs an external function that pays `_msgSender()` out
+of the vault's balance. After the fix the vault has no function for that selector and no
+fallback. The withdrawal request reverts with empty data and `run()` reverts with it. The vault
+keeps its 1000 TOK and the exploit holds 0.
+
+**Provenance.** Zokyo recommended adding `onlyGelatoRelay` to the three ForUser functions, and the
+"Vulnerable code" section above shows that modifier as the fix. Tradable shipped the removal
+instead, and the patch follows the shipped fix. The modifier alone would not give a working
+function on this codebase. The same report's sibling finding says `TradableSideVault` uses
+`GelatoRelayContext`, which is not ERC-2771, so `_msgSender()` is `Context`'s `msg.sender`. A
+relay-only `withdrawalRequestForUser` would then pay the relay, not the user. The report also
+describes a direct `withdrawalRequest` next to the ForUser variant; this reduction does not model
+it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow.sol](patch/src/test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow.sol);
+[test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow_patch.sol](test/44920-missing-onlygelatorelay-modifier-zokyo-none-tradable-markdow_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_any_caller_withdraws` (control, original code) | PASS: caller balance 1000e18, vault balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data; vault keeps 1000e18, caller holds 0 |
+| `test_patched_noCallerCanUseForUserWithdrawal` | PASS: the old selector fails for an outside account and for the Gelato relay; nobody is paid and the vault keeps 1000e18 |
+| `test_patched_vaultConfigAndCustodyUnchanged` | PASS: the vault stores the token and relay addresses and receives and holds 1000e18 of deposits |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the withdrawal request, which now
+reverts.
+
 ## PoC
 
 ```bash

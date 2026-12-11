@@ -93,6 +93,91 @@ sequenceDiagram
 
 LPs systematically underpaid; a borrower can always avoid interest by repaying principal before realizing it. Unintentional last payments that exhaust principal have the same effect.
 
+## Fix
+
+**Track the borrower's debt in shares and close the loan only when no shares are left.**
+`outstandingPrincipal` now holds debt shares: `borrow()` mints `assets * PRECISION / scaleFactor`
+(rounded up), `repay()` caps the payment at the debt, burns `assets * PRECISION / scaleFactor`
+shares (rounded down), and sets `Repaid` only when no shares are left. The variable keeps its name
+and slot, the external interface is unchanged, and `supply()` / `sharePrice()` are untouched. This
+is the accounting Accountable shipped (fix commits `fce6961` / `8e53eba`, verified by Cyfrin).
+
+```diff
+     function borrow(uint256 assets) external {
+         _requireLoanOngoing();
+         require(msg.sender == borrower, "borrower");
+-        outstandingPrincipal += assets;
++        outstandingPrincipal += (assets * PRECISION + scaleFactor - 1) / scaleFactor; // FIX: mint debt shares (rounded up)
+         vault.pull(borrower, assets);
+     }
+ 
+-    /// @notice Repay assets. First reduces outstandingPrincipal; when principal
+-    /// hits zero the loan is marked Repaid — accrued interest is never required.
++    /// @notice Repay assets. Burns debt shares at the current scaleFactor; the
++    /// loan is Repaid only once every share (principal + interest) is burned.
+     function repay(uint256 assets) external {
+         _requireLoanOngoing();
+         require(msg.sender == borrower, "borrower");
++        // FIX: the debt is the debt shares valued at the current scaleFactor (rounded up)
++        uint256 debt = (outstandingPrincipal * scaleFactor + PRECISION - 1) / PRECISION;
++        if (assets > debt) assets = debt;
+         asset.transferFrom(msg.sender, address(vault), assets);
+         vault.push(assets);
+ 
+-        if (assets >= outstandingPrincipal) {
+-            // FIX: track debt shares; only mark Repaid when debtShares == 0 after burning at current scaleFactor
+-            outstandingPrincipal = 0;
+-            loanState = LoanState.Repaid; // @> VULN: principal hits zero → loan marked Repaid WITHOUT requiring interest (scaleFactor) to be paid
+-        } else {
+-            outstandingPrincipal -= assets;
++        outstandingPrincipal -= (assets * PRECISION) / scaleFactor; // FIX: burn debt shares at the current scaleFactor, not 1:1
++        if (outstandingPrincipal == 0) {
++            loanState = LoanState.Repaid; // FIX: Repaid only once no debt (principal + interest) is left
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack relies on a principal-sized payment zeroing the debt.
+With the fix, the 1,000,000 USDC borrow mints 1,000,000 USDC worth of shares at `scaleFactor` 1.0.
+After 180 days `scaleFactor` is about 1.075, so the same shares are worth 1,075,000 USDC. Repaying
+exactly 1,000,000 USDC burns only 930,232.558139 shares; 69,767.441861 shares (75,000 USDC of
+interest) are left, the loan stays `Ongoing`, and the run's `require(... Repaid, "flipped to Repaid")`
+reverts, rolling the whole run back. Replaying the same steps by hand, a second `repay` of the
+remaining 75,000.000001 USDC closes the loan and the vault ends with 1,075,000.000001 USDC: the
+LPs get their interest. Rounding (shares minted up, burned down) favours the LPs by at most a
+couple of USDC base units.
+
+**Provenance.** Cyfrin recommended modelling the borrower's liability in debt shares; Accountable
+fixed it in commits `fce6961` and `8e53eba` of its private `credit-vaults-internal` repo. Those
+commits are not public, so the patch follows the shipped code as verified on Monad
+([AccountableOpenTerm implementation](https://monadscan.com/address/0x59B0b84371BB3261FAD538C512eFFFc414CC1725#code)):
+`borrow()` adds `maxBorrowable.mulDiv(PRECISION, _scaleFactor, Ceil)` to `_loan.outstandingPrincipal`
+("tracked in debt share units"), `repay()` caps the payment at
+`outstandingPrincipal.mulDiv(_scaleFactor, PRECISION, Ceil)`, burns
+`repaymentPrincipal.mulDiv(PRECISION, scaleFactor_, Floor)` and sets `Repaid` only when
+`outstandingPrincipal == 0`. The PoC's reduced contract has no fee manager, withdrawal queue or
+time-based accrual, so only the debt-share accounting is carried over.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol](patch/src/test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.sol);
+[test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin_patch.sol](test/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_principalOnlyRepayForgivesInterest` (control, original code) | PASS: 74,999.999999 USDC of interest accrued, loan `Repaid` after a 1,000,000 USDC repayment, share price 1:1, `supply` blocked |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `flipped to Repaid`; by hand, 75,000.000001 USDC is still owed after the principal-only repayment, paying it closes the loan and the vault holds 1,075,000.000001 USDC |
+| `test_patched_partialAndFullRepayPayInterest` (functionality) | PASS: debt 1,075,000 USDC; a 400,000 USDC partial repayment keeps the loan open; an overpayment pulls only the remaining debt and closes it at a ~1.075 share price |
+| `test_patched_noInterestRepayCloses` (functionality) | PASS: with no interest accrued, repaying the principal closes the loan at 1:1 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed loan. "Go to the fix" stops on the repayment that now burns only part
+of the debt shares.
+
 ## Sources
 
 - [AuditVault finding #62973](https://github.com/Auditware/AuditVault/blob/main/findings/62973-accountableopenterm-loan-interest-cannot-be-repaid-once-prin.md)

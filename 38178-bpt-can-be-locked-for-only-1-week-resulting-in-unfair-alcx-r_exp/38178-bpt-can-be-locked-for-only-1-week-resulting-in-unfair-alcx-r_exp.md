@@ -189,6 +189,77 @@ independently-rounded absolute timestamps:
 This removes the rounding asymmetry entirely — the comparison no longer
 depends on how close `block.timestamp` is to a week boundary.
 
+## Fix
+
+**Require the rounded unlock time to be a full epoch after the lock starts.** `createLock` keeps
+rounding `unlockTime` down to a week, but compares it with the unrounded minimum
+`nowTs + EPOCH` instead of `((nowTs + EPOCH) / WEEK) * WEEK`. The one changed statement is the
+`require` (its comments are rewritten around it); storage layout, interface and revert message
+are unchanged.
+
+```diff
+         uint256 unlockTime = ((nowTs + _lockDuration) / WEEK) * WEEK;
+ 
+-        // @> VULN: both sides round down to a WEEK boundary. As nowTs
+-        //          approaches the next epoch boundary, the RHS stops
+-        //          advancing while the actual _lockDuration needed to
+-        //          satisfy the check keeps shrinking.
+-        require(unlockTime >= (((nowTs + EPOCH) / WEEK) * WEEK), "Voting lock must be 1 epoch");
+-        // FIX: require(_lockDuration >= EPOCH, "Voting lock must be 1 epoch");
+-        //      (check the DURATION directly, not a rounded absolute timestamp)
++        // FIX: compare the ROUNDED unlock time with the UNROUNDED minimum
++        //      (nowTs + EPOCH). Only the left-hand side is rounded down, so
++        //      the lock really lasts at least one full epoch, wherever nowTs
++        //      sits within its week.
++        require(unlockTime >= nowTs + EPOCH, "Voting lock must be 1 epoch");
++        //      (the lock period actually served, unlockTime - nowTs, is
++        //      checked, not the requested _lockDuration before rounding)
+```
+
+**Why it stops the exploit.** Bob's lock starts at `1717027199` and its `unlockTime` rounds down
+to the boundary `1717632000`, 604801 seconds (7 days + 1 second) later. The vulnerable check
+compared that with `1717027199 + EPOCH` rounded down to the same boundary, so it passed. The
+patched check compares it with `1717027199 + EPOCH = 1718236799`; `1717632000` is smaller, so
+`createLock` reverts with `Voting lock must be 1 epoch`. The whole run is rolled back: no lock
+is created and Bob receives 0 ALCX instead of 1000. Alice's honest lock still passes: she locks
+at `1716422400`, on a week boundary, for 2 weeks, so her `unlockTime` is exactly
+`1716422400 + EPOCH`.
+
+**Provenance.** Derived; no protocol fix was found. The finding was submitted to the Immunefi
+Alchemix Boost as [report #31276](https://reports.immunefi.com/alchemix/31276-sc-high-bpt-can-be-locked-for-only-week-resulting-in-u...),
+which has no recommendation and no recorded protocol response, and `_createLock` on
+`alchemix-v2-dao` `main` still has the rounded check. Before commit
+[7a1cbee](https://github.com/alchemix-finance/alchemix-v2-dao/commit/7a1cbee980e7f2c62cb7423f00d268166120f18e)
+("min epoch lock", Nov 2023) Alchemix's check was `unlockTime >= block.timestamp + EPOCH`; that
+commit rounded the right-hand side down and introduced the bug. The patch restores the
+unrounded minimum. It does not use the Remediation section's `_lockDuration >= EPOCH`:
+`unlockTime` is rounded down from `nowTs + _lockDuration`, so at Bob's moment a request for the
+full 2 weeks still unlocks at the same boundary 7 days + 1 second away, and that check would
+accept it. `test_patched_twoWeekRequestNearBoundaryStillReverts` shows the patched check rejects
+that request. A user who wants the minimum lock in the middle of a week has to ask for up to
+`EPOCH + WEEK`, since the unlock time is rounded down.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol](patch/src/test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r.sol);
+[test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r_patch.sol](test/38178-bpt-can-be-locked-for-only-1-week-resulting-in-unfair-alcx-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_shortLockEarnsFullReward` (control, original code) | PASS: Bob's 7 days + 1 s lock passes and earns 1000 ALCX, the same as Alice |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `Voting lock must be 1 epoch`; no lock created, Bob and Alice hold 0 ALCX |
+| `test_patched_twoWeekRequestNearBoundaryStillReverts` | PASS: a 2-week request at Bob's moment reverts; a 3-week request unlocks at boundary + 1 week (14 days + 1 s served) |
+| `test_patched_fullEpochLockStillEarnsReward` (functionality) | PASS: Alice's 2-week lock unlocks at `1717632000` and earns 1000 ALCX |
+| `test_patched_everyAcceptedLockServesAFullEpoch` (fuzz, 256 runs) | PASS: every accepted lock lasts at least `EPOCH`; requests of `EPOCH + WEEK` or more are always accepted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `VotingEscrow`. "Go to the fix" stops on the minimum-lock check that
+now rejects Bob's lock.
+
 ## How to reproduce
 
 ```bash

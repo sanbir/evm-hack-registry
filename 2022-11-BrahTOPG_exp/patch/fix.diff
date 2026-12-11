@@ -1,0 +1,21 @@
+--- a/src/Zapper.sol
++++ b/src/Zapper.sol
+@@ -27,6 +27,8 @@
+     address public constant nativeETH =
+         0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+     address public constant weth = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
++    /// @dev FIX: the only swap target zaps may call (1inch AggregationRouterV4)
++    address internal constant oneInchRouter = 0x1111111254fb6c44bAC0beD2854e76F90643097d;
+ 
+     struct ZapData {
+         address requiredToken;
+@@ -116,6 +118,9 @@
+         if (zapCall.requiredToken == wantToken()) {
+             return zapCall.amountIn;
+         }
++        // FIX: never forward caller-chosen calldata to an arbitrary target from this
++        // contract, which holds users' standing allowances; only the router may be called.
++        require(zapCall.swapTarget == oneInchRouter, "INVALID_SWAP_TARGET");
+ 
+         address inputToken = deposit ? zapCall.requiredToken : wantToken();
+         address outputToken = deposit ? wantToken() : zapCall.requiredToken;

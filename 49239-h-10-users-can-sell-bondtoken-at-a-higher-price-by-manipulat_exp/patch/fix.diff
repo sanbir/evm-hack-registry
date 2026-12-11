@@ -1,0 +1,13 @@
+--- a/test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol
++++ b/test/49239-h-10-users-can-sell-bondtoken-at-a-higher-price-by-manipulat.sol
+@@ -75,8 +75,8 @@
+         uint256 multiplier = POINT_EIGHT;
+         uint256 assetSupply;
+         if (tokenType == 0) {
+-            collateralLevel = ((tvl - (depositAmount * BOND_TARGET_PRICE)) * PRECISION)
+-                / ((bondSupply - depositAmount) * BOND_TARGET_PRICE);
++            // FIX: price the redeem off the pool's current collateral level, not the post-redeem projection
++            collateralLevel = (tvl * PRECISION) / (bondSupply * BOND_TARGET_PRICE);
+             assetSupply = bondSupply;
+         } else {
+             multiplier = POINT_TWO;

@@ -422,6 +422,61 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Return the staked tokens on withdraw instead of re-pricing the stored USD value.** `withdraw()`
+now pays back `totalValueStake`, the NovaX amount that was deposited, instead of converting the
+stored `totalValueStakeUsd` back into tokens at the current spot price. This is remediation item 2
+above, as a one-line change: no storage layout change, no interface change, `stake()` and the
+Oracle are untouched.
+
+```diff
+         StakeTokenPools memory stakeTokenPool = stakeTokenPools[_stakedUserToken.poolId];
+         address stakeToken = stakeTokenPool.stakeToken;
+-        uint256 withdrawTokenValue = usdToToken(stakeToken, _stakedUserToken.totalValueStakeUsd);
++        uint256 withdrawTokenValue = _stakedUserToken.totalValueStake;
+         require(IERC20(stakeToken).balanceOf(address(this)) >= withdrawTokenValue, "TS:E");
+         require(IERC20(stakeToken).transfer(_stakedUserToken.userAddress, withdrawTokenValue), "TS:U");
+```
+
+**Why it stops the exploit.** The attack profits from the gap between two spot prices: the USD
+value recorded at stake time (NovaX crashed) and the price at withdraw time (NovaX restored). With
+the fix the payout no longer depends on either price. The same attack still stakes 40,654 NovaX at
+the crashed price, but `withdraw(692)` sends back exactly those 40,654 NovaX instead of 124,973.
+After selling everything the attacker holds 419,462 USDT against the 501,253 USDT it owes the flash
+pair, so the repayment reverts with `BEP20: transfer amount exceeds balance` and the whole
+transaction is rolled back. `TokenStake` keeps all 1,546,645 NovaX it held at the fork block.
+
+**Provenance.** No NovaX post-mortem, fix commit or fixed `TokenStake` redeploy could be found; the
+[EXVULSEC disclosure](https://x.com/EXVULSEC/status/1820676684410147276) credited above names the
+cause (the stored USD value is re-priced on withdraw). The patch is our minimal code fix for that
+cause. Reward accrual (`calculateUsdEarnedStake`) still uses the stored USD value and claims still
+read the spot oracle; replacing the oracle with a manipulation-resistant price (item 1) is a larger
+change outside this patch. A correction to the walkthrough above: the trace shows NovaX sells into
+the pair taxed at 40% (16,262 of each 40,654 NovaX sold go to `0xb45Fe3…`), not 0.5%.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/token_stake/TokenStake.sol](patch/src/contracts/token_stake/TokenStake.sol))
+is compiled with the on-chain contract's exact compiler settings (the unpatched source reproduces
+the deployed bytecode) and etched over the live `TokenStake` at the fork block
+([patch/runtime/](patch/runtime/0x55c9eebd368873494c7d06a4900e8f5674b11bd2.hex)).
+[test/NovaXM2E_patch.sol](test/NovaXM2E_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-08-NovaXM2E_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsStakeReserves` (control, original code) | PASS: attacker ends with 25,223.19 USDT; `TokenStake` loses 84,319.20 NovaX |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance`; `TokenStake` keeps 1,546,645.65 NovaX, attacker 0 USDT |
+| `test_patched_withdrawReturnsStakedTokensAfterPriceMove` (staking still works) | PASS: a user stakes 1,000 NovaX, a 100,000 USDT buy moves the price, withdraw returns exactly 1,000 NovaX; a second withdraw reverts `TS:W` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `withdraw()`. "Go to the fix" jumps to the line that now returns the
+deposited amount; the walkthrough follows the attack until the flash-loan repayment reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

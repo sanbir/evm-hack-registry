@@ -174,6 +174,97 @@ sequenceDiagram
 
 ---
 
+## Fix
+
+**Reject TONIC feed answers above a per-market price ceiling in the oracle adapter.** Tectonic's
+oracle, `TectonicOracleAdapter` at `0xD360D8…754A`, gets one check in `getUnderlyingPrice()`: if
+the owner has set a ceiling for the market (`maxOracleAnswer[tToken]`, in the feed's own decimals)
+and the feed's answer is above it, the call reverts. The ceiling is a new mapping with an
+`onlyOwner` setter, the same owner that already registers feeds. It is declared last, so it takes
+the next free slot (4) and slots 0-3 (`_owner`, `dollarAlikeTokens`, `tTokenToOracle`,
+`tEtherAddress`) are unchanged. A market without a ceiling (the default) is priced exactly as before,
+and no existing function signature changes.
+
+```diff
+     // TODO: Consider oracle exception?
+     uint8 oracleDecimal = tTokenToOracle[tTokenAddress].decimals();
+     (,int256 answer,,,) = tTokenToOracle[tTokenAddress].latestRoundData();
++    // Circuit breaker: reject an answer above the market's price ceiling (0 = no ceiling set)
++    uint maxAnswer = maxOracleAnswer[tTokenAddress];
++    require(maxAnswer == 0 || uint256(answer) <= maxAnswer, "Oracle answer above circuit breaker");
+ 
+     // Return the result in 36 decimals (required by tectonic)
+     uint deltaDecimals = 36 - oracleDecimal - underlyingDecimal;
+@@
+   }
+ 
++  /// @notice Highest feed answer (in the feed's own decimals) accepted per tToken; 0 = no ceiling.
++  /// Declared last so it takes the next free storage slot (4); existing slots are unchanged.
++  mapping(address => uint) public maxOracleAnswer;
++
++  function setMaxOracleAnswer(address _tTokenAddress, uint _maxAnswer) onlyOwner public {
++    maxOracleAnswer[_tTokenAddress] = _maxAnswer;
++  }
++
+     
+ }
+```
+
+**Why it stops the exploit.** The PoC's borrows only clear because the socket values the
+position's tTONIC at the pumped mark: the TONIC/USD feed answers 2,076,321 (12 decimals, about
+$2.08e-6 per TONIC), which gives the position $136.8M of borrowing power. With a ceiling on the
+TONIC market (the test uses 100,000, i.e. $1e-7 per TONIC, about 10x the pre-pump answer of 10,622
+quoted above), the oracle refuses that answer. `borrowAllowed` prices the account through the
+oracle, so both `tUSDC.borrow(55,000,000 USDC)` and `tUSDT.borrow(45,000,000 USDT)` revert with
+`Oracle answer above circuit breaker`. The position receives nothing, its debt does not grow, and
+the markets keep their 55,239,481.80 USDC and 45,650,789.98 USDT of cash. The ceiling is a
+governance parameter for a thin market, not a fixed number in the code.
+
+**Provenance.** Derived. Tectonic has not published a fix or confirmed the cause:
+[The Block](https://www.theblock.co/news/defi/2026-08-30-crypto-com-linked-cronos-network-halts-after-tectonic-exploit-estimated-at-75-million-413069)
+reports only that Tectonic told users not to interact with the protocol and that Cronos halted the
+chain; the cause (a ~100x pump of thinly traded TONIC, then borrowing against it) is researcher
+Weilin Li's. The fix closes the gap in the deployed code: the adapter passes the feed's
+`latestRoundData` answer straight into the price with no bound, next to its own
+`// TODO: Consider oracle exception?`. A per-market maximum accepted answer is the usual circuit
+breaker for that (the same idea as Chainlink's min/max answer bounds or a Compound-fork bound
+validator). Only an upper bound is added, because inflated collateral is what this attack needs.
+Delisting TONIC or setting its collateral factor to 0, as in the Remediation above, are config-only
+alternatives that also stop it. Update to "The vulnerable code" above: the oracle's source, not
+available when this write-up was built, is now verified on
+[Sourcify](https://sourcify.dev/server/v2/contract/25/0xD360D8cABc1b2e56eCf348BFF00D2Bd9F658754A)
+(the snippet above is a reconstruction; the real adapter reads `latestRoundData()` and scales the
+answer to 36 minus feed and token decimals, which gives the same 2,076,321e6 for TONIC). The
+patch is applied to that verified source.
+
+**Verified with Foundry.** The verified source set is in [patch/verified/](patch/verified/) and the
+patched file is
+[patch/src/contracts/TectonicOracleAdapter/TectonicOracleAdapter.sol](patch/src/contracts/TectonicOracleAdapter/TectonicOracleAdapter.sol).
+[patch/build-runtime.py](patch/build-runtime.py) compiles both with the verified settings
+(solc 0.5.16, optimizer 10 runs, istanbul), checks that the original reproduces the on-chain runtime
+apart from the metadata hash and that the storage layout only gains slot 4, and writes
+[patch/runtime/0xd360d8cabc1b2e56ecf348bff00d2bd9f658754a.hex](patch/runtime/0xd360d8cabc1b2e56ecf348bff00d2bd9f658754a.hex),
+which [test/TectonicTonicOracleManipulation_patch.sol](test/TectonicTonicOracleManipulation_patch.sol)
+etches over the oracle before replaying the same borrows:
+
+```bash
+python3 patch/build-runtime.py
+_shared/run_poc.sh 2026-08-TectonicTonicOracleManipulation_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_overBorrowDrainsStables` (control, original code) | PASS: TONIC priced at 2.076321e12, $136,835,847 of borrowing power; the position takes 55,000,000 USDC and 45,000,000 USDT, leaving tUSDC with 239,481.80 USDC of cash |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: both borrows revert with `Oracle answer above circuit breaker` (feed 2,076,321 > ceiling 100,000); position gets 0 USDC / 0 USDT, debt unchanged, tUSDC keeps 55,239,481.80 USDC and tUSDT 45,650,789.98 USDT |
+| `test_patched_tonicInsideCeilingStillBorrows` (functionality) | PASS: with the feed at the ceiling, the patched oracle returns the same price and the socket the same $1,603,286 of borrowing power as the original; a 801,642.99 USDC borrow (half of it) succeeds |
+| `test_patched_otherMarketsUnchanged` (functionality) | PASS: with no ceiling set, tTONIC, tUSDC and tUSDT prices are identical to the original oracle's; a non-owner cannot set a ceiling |
+
+The EVM Playground above has no **Patched** mode for this hack: it needs the vulnerable contract's
+source in the page's data to show and recompile, and the oracle's verified source is on Sourcify,
+which the page's data was not built from.
+
+---
+
 ## How to reproduce
 
 ```bash

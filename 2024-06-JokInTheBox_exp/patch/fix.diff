@@ -1,0 +1,11 @@
+--- a/JokInTheBoxStaking (1).sol
++++ b/JokInTheBoxStaking (1).sol
+@@ -417,7 +417,7 @@
+     function unstake(uint256 stakeIndex) external {
+         require(stakeIndex < stakes[msg.sender].length, "Invalid stake index!");
+         Stake memory currentStake = stakes[msg.sender][stakeIndex];
+-
++        require(!currentStake.unstaked, "Already unstaked!");
+         uint256 currentDay = getCurrentDay();
+ 
+         require(currentDay > currentStake.stakedDay + currentStake.lockPeriod, "Lock period has not finalized!");

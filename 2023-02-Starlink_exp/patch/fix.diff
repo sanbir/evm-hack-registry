@@ -1,0 +1,28 @@
+--- a/StarlinkCoin.sol
++++ b/StarlinkCoin.sol
+@@ -1178,9 +1178,9 @@
+                     swapAndLiquify(contractTokenBalance);
+                 }
+                 uint256 _fee = amount.mul(sellFeeRate).div(100);
+-                super._transfer(sender,mintContract, _fee.mul(LPSellFees).div(sellFeeRate));
+-                super._transfer(sender, addressForMarketing, _fee.mul(marketSellFees).div(sellFeeRate));
+-                super._transfer(sender, BurnAddr, _fee.mul(burnSellFees).div(sellFeeRate));
++                super._transfer(sender,mintContract, _fee.mul(LPSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
++                super._transfer(sender, addressForMarketing, _fee.mul(marketSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
++                super._transfer(sender, BurnAddr, _fee.mul(burnSellFees).div(LPSellFees.add(marketSellFees).add(burnSellFees)));
+                 amount = amount.sub(_fee);
+             }
+         }else if(sender == uniswapV2Pair){
+@@ -1201,9 +1201,9 @@
+ 
+                 }
+                 uint256 _fee = amount.mul(buyFeeRate).div(100);
+-                super._transfer(sender,mintContract, _fee.mul(LPBuyFees).div(buyFeeRate));
+-                super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(buyFeeRate));
+-                super._transfer(sender, BurnAddr, _fee.mul(burnBuyFees).div(buyFeeRate));
++                super._transfer(sender,mintContract, _fee.mul(LPBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
++                super._transfer(sender,addressForMarketing, _fee.mul(marketBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
++                super._transfer(sender, BurnAddr, _fee.mul(burnBuyFees).div(LPBuyFees.add(marketBuyFees).add(burnBuyFees)));
+                 amount = amount.sub(_fee);
+                 buyIndex =buyIndex+1;
+             }

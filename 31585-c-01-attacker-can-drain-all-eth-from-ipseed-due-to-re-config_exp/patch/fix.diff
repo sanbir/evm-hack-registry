@@ -1,0 +1,15 @@
+--- a/test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol
++++ b/test/31585-c-01-attacker-can-drain-all-eth-from-ipseed-due-to-re-config.sol
+@@ -76,10 +76,10 @@
+         if (tokenId != computeTokenId(msg.sender, projectId)) {
+             revert InvalidTokenId();
+         }
+-        if (bytes(tokenMeta[tokenId].projectId).length > 0) { // @> VULN: an empty projectId never trips TokenAlreadyExists, so tokenId can be spawned again
++        if (bytes(tokenMeta[tokenId].projectId).length > 0) { // stored projectId is never empty now (FIX below), so a second spawn reverts here
+             revert TokenAlreadyExists();
+         }
+-        // FIX: require(bytes(projectId).length > 0, "empty project");
++        require(bytes(projectId).length > 0, "empty project"); // FIX: no spawn with an empty projectId
+         Metadata memory newMetadata = Metadata(sourcer, sourcer, name, symbol, projectId, curve, curveParameters);
+         tokenMeta[tokenId] = newMetadata;
+     }

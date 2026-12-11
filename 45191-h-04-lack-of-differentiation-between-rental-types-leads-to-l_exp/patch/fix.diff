@@ -1,0 +1,20 @@
+--- a/test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol
++++ b/test/45191-h-04-lack-of-differentiation-between-rental-types-leads-to-l.sol
+@@ -95,7 +95,7 @@
+         uint256 amount;
+         for (uint256 i = 0; i < count; i++) {
+             Rental memory item = rentals[i];
+-            if (item.tenant == msg.sender && item.startTime == startTime && item.endTime == endTime) {
++            if (item.tenant == msg.sender && item.startTime == startTime && item.endTime == endTime && item.rentalType) { // FIX: long-term rentals only
+                 position = i;
+                 amount = item.depositAmount;
+             }
+@@ -104,7 +104,7 @@
+         rentals[position] = rentals[count - 1];
+         rentals.pop();
+         address denom = longTerm.denom;
+-        // @> VULN: the short-term deposit is refunded in the long-term denom.
++        // FIX: only long-term rentals reach here, so this is the denom they were paid in.
+         Coin(denom).transfer(msg.sender, amount);
+         accounted[denom] -= amount;
+     }

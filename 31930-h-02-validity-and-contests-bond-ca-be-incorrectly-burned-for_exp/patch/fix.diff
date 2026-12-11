@@ -1,0 +1,39 @@
+--- a/test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol
++++ b/test/31930-h-02-validity-and-contests-bond-ca-be-incorrectly-burned-for.sol
+@@ -63,6 +63,7 @@
+ 
+     MockTko public tko;
+     uint96 public constant LIVENESS_BOND = 1 ether;
++    uint16 internal constant TIER_GUARDIAN = 1000; // top tier (as in the Exploit)
+ 
+     mapping(bytes32 => TransitionState) public transitions; // parentHash => state
+ 
+@@ -80,21 +81,18 @@
+         // New prover posts their tier's validity bond.
+         tko.transferFrom(msg.sender, address(this), tierValidityBond);
+ 
+-        // @> VULN (LibProving.sol L387-392): the transition record is
+-        // overwritten UNCONDITIONALLY with the new prover/tier/bond. Whatever
+-        // validityBond amount the PREVIOUS prover posted is simply dropped
+-        // from `_ts` here — it stays locked in this contract's balance with
+-        // no mapping back to the previous prover, even though their proof
+-        // might be the one that is ultimately verified correct later.
++        // FIX (C4 2024-03-taiko #266): a guardian (top-tier) proof of this
++        // parent confirms the transition already on record, so the guardian
++        // path pays the recorded prover's validity bond back before the record
++        // is overwritten, instead of silently dropping that prover's claim.
++        if (tier == TIER_GUARDIAN && _ts.prover != address(0)) {
++            tko.transfer(_ts.prover, _ts.validityBond);
++        }
+         _ts.validityBond = tierValidityBond;
+         _ts.contestBond = 1;
+         _ts.contester = address(0);
+         _ts.prover = msg.sender;
+         _ts.tier = tier;
+-        // FIX: before overwriting, if the transition hash is unchanged (i.e. a
+-        // guardian is merely re-confirming the SAME transition rather than
+-        // proving a genuinely different one), refund the previous prover's
+-        // validityBond to the previous prover instead of discarding the claim.
+     }
+ 
+     /// @notice Verify (finalize) the transition currently on record for

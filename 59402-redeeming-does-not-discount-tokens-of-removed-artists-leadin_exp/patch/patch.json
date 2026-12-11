@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Discount the redeemed stake whether or not the artist is still verified",
+  "summary": "`redeem()` now calls `_calcSinceLastPosition(artist, amount, false)` unconditionally instead of only for verified artists, as Music Protocol did in its fix. A staker who redeems from a removed artist lowers that artist's `artistStake`, so `getReward` no longer splits the pot by a stake that has already left.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Music-Protocol/record-token/commit/992783e5724f7ee97a84004f8d556960dfbc9e0f",
+    "note": "Quantstamp recommended deducting redeemed amounts regardless of the artist's status and gating increaseAmountStaked/extendStake/changeArtistStaked on verified artists. Music Protocol's fix commit 992783e removes the `if (_verifiedArtists[artist])` around `_calcSinceLastPosition` in redeem(), and also adds onlyVerifiedArtist to the stake-increase functions, claims the artist's reward before removal and stops accrual while unverified. The PoC's model has only the redeem path, so the patch applies the redeem part of that commit. The now-unused `live` local and the `skippedRedeem` bookkeeping line go with the removed branch; the `skippedRedeem` state variable stays, so the storage layout is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/59402-redeeming-does-not-discount-tokens-of-removed-artists-leadin.sol",
+      "patched": "patch/src/test/59402-redeeming-does-not-discount-tokens-of-removed-artists-leadin.sol"
+    }
+  ],
+  "test": "test/59402-redeeming-does-not-discount-tokens-of-removed-artists-leadin_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "not discounted",
+    "label": "Reverts with not discounted: the removed artist's stake drops to 0 on redeem, so no RECORD is minted to it"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 67,
+    "title": "Fix: redeem discounts the stake of a removed artist too",
+    "text": "redeem() no longer checks _verifiedArtists before calling _calcSinceLastPosition. The staker's 1,000 is subtracted from the removed artist's artistStake even though removeArtist has cleared its verified flag, so the artist's stake is 0 once the staker has left."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Same run: 1,000 is staked to the artist who will be removed",
+      "text": "run() starts as before. Both artists are verified and each gets 1,000 stake."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The owner removes the first artist",
+      "text": "removeArtist clears the verified flag and leaves artistStake at 1,000, as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "The staker redeems the full amount",
+      "text": "redeem is called for the removed artist, exactly as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 67,
+      "title": "Fix: the redeemed amount is subtracted anyway",
+      "text": "_calcSinceLastPosition now runs without the verified check. The removed artist's artistStake goes from 1,000 to 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 141,
+      "title": "The stale stake is gone",
+      "text": "The run requires artistStake(removed) to still be 1,000. It is 0, so require reverts with not discounted, getReward is never reached and the removed artist is minted 0 RECORD."
+    }
+  ]
+}

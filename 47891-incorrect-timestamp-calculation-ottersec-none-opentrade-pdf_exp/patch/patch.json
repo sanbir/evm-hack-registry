@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the transfer-out window, not the transfer-in window twice",
+  "summary": "`calculateSchedule` now computes `earlyRedeemRequestClosingTimestamp` as start + (`durationDays` - `transferInWindowDurationDays` - `transferOutWindowDurationDays`) days. With 30, 2 and 5 the early-redeem window closes on day 23 instead of day 26, so a day-24 request is rejected.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x45b5eda11f4a4079fbdf87c0fa01c5d182d70f69#code",
+    "note": "OtterSec's report records the finding as fixed in OpenTrade commit 6249748 (the repository is not public). OpenTrade's verified mainnet LoanFactory (0x45B5eDA1…0f69, which embeds the Loan implementation) computes earlyRedeemRequestClosingTimestamp with settings.transferOutWindowDurationDays as the second subtrahend, the same formula as OtterSec's recommendation. The patch replaces that one operand in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol",
+      "patched": "patch/src/test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf.sol"
+    }
+  ],
+  "test": "test/47891-incorrect-timestamp-calculation-ottersec-none-opentrade-pdf_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "early redeem closed",
+    "label": "Reverts with early redeem closed: the window closes on day 23, the day-24 request unlocks nothing and the lender keeps 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 72,
+    "title": "Fix: the second term is the transfer-out window",
+    "text": "The product on this line now uses transferOutWindowDurationDays (5, line 71) as the second subtrahend instead of transferInWindowDurationDays (2) again. (30 - 2 - 5) * 1 days is 23 days, so earlyRedeemRequestClosingTimestamp is start + 23 days, the same as the fair close."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 148,
+      "title": "Same run: compute the loan schedule",
+      "text": "run() starts as before. openSchedule runs calculateSchedule. The accrual start is the stored constant 1700000000; nothing warps the block time."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 72,
+      "title": "Fix: subtract the transfer-out window",
+      "text": "30 minus 2 minus 5 is 23 days (line 71 now reads the transfer-out window). earlyRedeemRequestClosingTimestamp is stored as start + 23 days instead of start + 26 days."
+    },
+    {
+      "contract": "exploit",
+      "line": 151,
+      "title": "Request at day 24",
+      "text": "The request timestamp is start + 24 days, one day after the close that the loan now stores."
+    },
+    {
+      "contract": "exploit",
+      "line": 154,
+      "title": "Ask for the early redeem",
+      "text": "requestEarlyRedeem is called with the day-24 timestamp, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 85,
+      "title": "The window is closed",
+      "text": "Day 24 is after day 23, so require(requestTimestamp <= earlyRedeemRequestClosingTimestamp) fails with early redeem closed. The revert rolls back the whole run: no principal leaves the loan and the lender holds 0."
+    }
+  ]
+}

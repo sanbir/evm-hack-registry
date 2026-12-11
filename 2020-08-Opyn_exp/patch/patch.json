@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Check the ETH payment once for the whole exercise, not once per vault",
+  "summary": "`exercise()` now requires `msg.value == underlyingRequiredToExercise(oTokensToExercise)` for the full amount before it loops over the vaults, and the per-vault `require(msg.value == amtUnderlyingToPay)` in `_exercise()` is removed. One 30 ETH payment can no longer stand in for the 60 ETH owed by a 600-oToken exercise split across two vaults.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/opyn/opyn-eth-put-exploit-post-mortem-1a009e3347a8",
+    "note": "Opyn's post-mortem names the cause: the payment check inside the internal _exercise() compares msg.value with one vault's amount, and exercise() calls it once per vault, so one ETH payment is reused. The incident response was operational (liquidity removed, exercise fee raised, two white hacks, users reimbursed); the archived Convexity-Protocol repository (github.com/opynfinance/Convexity-Protocol-Archived) has no post-incident fix commit and no fixed redeploy of this oToken was found. The code fix is ours: check msg.value once against the underlying for all oTokens being exercised, the aggregate check the write-up's Remediation (item 1) describes. underlyingRequiredToExercise is linear in the oToken amount, so the per-vault amounts credited to vault.underlying sum exactly to msg.value. No storage, constructor or interface change; the ERC20-underlying branch is untouched."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+      "chainId": 1,
+      "contractName": "oToken",
+      "files": ["oToken.sol"]
+    }
+  ],
+  "test": "test/Opyn_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Incorrect msg.value",
+    "label": "exercise() reverts with Incorrect msg.value (30 ETH sent, 60 ETH owed for 600 oTokens): vault B keeps all 15,000 USDC of its collateral, and removeUnderlying() then has nothing to refund"
+  },
+  "fix": {
+    "contract": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+    "file": "oToken.sol",
+    "line": 1497,
+    "title": "Fix: the ETH payment is checked once, for all oTokens",
+    "text": "Before the loop, exercise() requires msg.value == underlyingRequiredToExercise(600 oTokens) = 60 ETH. The attacker sends 30 ETH, so the call reverts with \"Incorrect msg.value\" before any vault is touched: no collateral is paid out and no underlying is credited. Inside _exercise() the per-vault msg.value comparison is gone, so one payment can no longer be counted once per vault."
+  },
+  "story": [
+    {
+      "contract": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+      "file": "oToken.sol",
+      "line": 2265,
+      "title": "Same attack: deposit collateral and mint oTokens",
+      "text": "The attacker calls addERC20CollateralOption(300 oTokens, 9,900 USDC, attacker), exactly as in the vulnerable run. The deposit and mint work as before: the attacker's own vault now holds the 9,900 USDC."
+    },
+    {
+      "contract": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+      "file": "oToken.sol",
+      "line": 1496,
+      "title": "exercise{value: 30 ETH}(600 oTokens, [attacker, vault B])",
+      "text": "The attacker asks to exercise 600 oTokens across two vaults while paying 30 ETH, the price of 300. The patched exercise() first checks the payment, because the underlying is ETH."
+    },
+    {
+      "contract": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+      "file": "oToken.sol",
+      "line": 1497,
+      "title": "Fix: 30 ETH is not the 60 ETH owed",
+      "text": "underlyingRequiredToExercise(600 oTokens) is 60 ETH. msg.value is 30 ETH, so the require fails and exercise() reverts with \"Incorrect msg.value\". The loop never runs: vault B keeps its 15,000 USDC collateral and nothing is credited to the attacker's vault."
+    },
+    {
+      "contract": "0x951d51baefb72319d9fbe941e1615938d89abfe2",
+      "file": "oToken.sol",
+      "line": 1532,
+      "title": "removeUnderlying() has nothing to refund",
+      "text": "The attacker's follow-up removeUnderlying() finds vault.underlying == 0 (the exercise never happened) and reverts with \"No underlying balance\". The attacker's 9,900 USDC deposit stays in its own vault, backing its 300 new oTokens, and no collateral is taken from anyone."
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Size the rebalance withdrawal from the validator's latest balance at close",
+  "summary": "`_addRebalanceRequest` now remembers whether the request covers the validator's whole balance, and `closeRebalanceRequest` re-reads the latest balance: a full-balance request withdraws all of it, rewards included, and no request withdraws more than is there. The deactivation close retrieves 110e18, not the stale 100e18, so nothing is left in the validator.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Kinetiq-security-review_2025-02-26.md",
+    "note": "Pashov's H-01 recommends that closeRebalanceRequest() check the validator's up-to-date balance and give the manager a way to withdraw everything the validator holds at that moment. The report's fixes-review commit is in Kinetiq's private repository (kinetiq-research/lst, not reachable). Kinetiq's later public code (code-423n4/2025-04-kinetiq, ValidatorManager.sol) redesigned the flow instead: withdrawals are issued at request time and the close only redelegates, which this single-contract model cannot express. The patch implements both recommendations inside the existing functions, with no interface change: a full-balance flag set at request time (one bool mapping appended after the last state variable) and a close that sizes the withdrawal from the latest reported balance."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/58609-h-01-addrebalancerequest-may-use-outdated-balance-for-deleg.sol",
+      "patched": "patch/src/test/58609-h-01-addrebalancerequest-may-use-outdated-balance-for-deleg.sol"
+    }
+  ],
+  "test": "test/58609-h-01-addrebalancerequest-may-use-outdated-balance-for-deleg_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "close did not use the stale stored amount",
+    "label": "Reverts with \"close did not use the stale stored amount\": the close retrieved all 110e18, so 0 STUCK is recorded and no reward is left in the validator"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 227,
+    "title": "Fix: the close withdraws the latest balance, not the stale amount",
+    "text": "The request was flagged as full-balance, so closeRebalanceRequest withdraws the validator's latest reported balance, 110e18, instead of the 100e18 stored at request time. A partial request still withdraws its stored amount, capped at what the validator holds."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 298,
+      "title": "Same run: request the full 100e18",
+      "text": "run() starts as before: 100e18 HYPE is delegated to the validator and the manager requests a withdrawal of its whole balance to deactivate it."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 211,
+      "title": "The request is marked as full-balance",
+      "text": "The stored request still holds 100e18, but _addRebalanceRequest now also records that it covers the validator's whole balance (100e18 == 100e18)."
+    },
+    {
+      "contract": "exploit",
+      "line": 303,
+      "title": "Rewards accrue before the close",
+      "text": "10e18 of rewards arrive on L1 and the oracle reports the validator's balance as 110e18, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 226,
+      "title": "The close re-reads the balance",
+      "text": "closeRebalanceRequest reads the validator's latest reported balance, 110e18, instead of relying only on the 100e18 stored at request time."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 227,
+      "title": "Fix: withdraw all 110e18",
+      "text": "The request is full-balance, so the amount to undelegate is the latest balance: 110e18, rewards included."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 228,
+      "title": "Everything comes back",
+      "text": "L1 undelegates 110e18 to the manager and the validator's stake drops to 0. Nothing is stranded."
+    },
+    {
+      "contract": "exploit",
+      "line": 318,
+      "title": "The stale close never happens",
+      "text": "The run requires the close to have retrieved only the stale 100e18. It got 110e18, so the require reverts with \"close did not use the stale stored amount\" and the whole run is rolled back: 0 STUCK is recorded."
+    }
+  ]
+}

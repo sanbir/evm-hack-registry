@@ -387,6 +387,77 @@ lists.)
 
 ---
 
+## Fix
+
+**Revert when a token has no bridge instead of defaulting to WETH.** `bridgeFor()` now reverts
+with `SushiMaker: No bridge set` when `_bridges[token]` is empty, instead of returning WETH. A
+token is then only ever swapped toward a bridge the owner chose with `setBridge()`. One line
+changes: no storage layout, constructor, immutable or signature change (`bridgeFor()` keeps its
+signature but now reverts for an unconfigured token).
+
+```diff
+     function bridgeFor(address token) public view returns (address bridge) {
+         bridge = _bridges[token];
+         if (bridge == address(0)) {
+-            bridge = weth;
++            revert("SushiMaker: No bridge set");
+         }
+     }
+```
+
+**Why it stops the exploit.** The attack needs `_convertStep()` to swap the DIGG leg on
+`factory.getPair(DIGG, bridgeFor(DIGG))`, and that pair to be the DIGG/WETH pool the attacker
+has just created and seeded with 0.0005 WETH. With the fix an unset bridge is no longer WETH, so
+the SushiMaker never trades on a pool picked by "whoever created `getPair(token, WETH)` first".
+In the fork state neither WBTC nor DIGG has a bridge, so `bridgeFor(WBTC)` already reverts and
+the whole `convert(WBTC, DIGG)` call is undone: the SushiMaker keeps its 528,628,937 WBTC/DIGG
+LP, the attacker's pool reserves do not move, and after `removeLiquidity` the attacker holds
+0.000994 WETH, its own 0.001 ETH seed minus swap fees (503.84 WETH on the original code). If the
+owner configures WBTC but forgets DIGG, the same check stops the call at DIGG.
+
+**Provenance.** The post-mortems ([rekt.news](https://rekt.news/badgers-digg-sushi/), cmichel,
+SlowMist) name the cause: no bridge was set for DIGG, so `bridgeFor()` fell back to WETH and
+`_swap()` traded on the attacker's DIGG/WETH pair. SushiSwap's response was operational: the
+team set a bridge for DIGG in the SushiMaker by hand (rekt.news). The `contracts/SushiMaker.sol`
+history in `sushiswap/sushiswap` shows no code change for this incident (the next commit, April
+2021, only reduces redundant calculations), so the Remediation note above that Sushi's "actual
+fix moved bridge handling into a guarded path" is not borne out. The code fix here is ours and
+turns the team's manual step into a rule: every token needs an explicit bridge, including the
+ones that should go through WETH (`setBridge(token, weth)`). Slippage protection in `_swap()`
+(remediation item 2) is not needed to stop this attack and is left out. Remediation item 4
+does not describe a real bug: `a / b.add(c)` divides by `b + c`, because the `.add()` call binds
+before `/`.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/SushiMaker.sol](patch/src/contracts/SushiMaker.sol)) is compiled with the
+on-chain contract's exact compiler settings, immutables carried over, and etched over the live
+SushiMaker at block 11,720,049
+([patch/runtime/](patch/runtime/0xe11fc0b43ab98eb91e9836129d1ee7c3bc95df50.hex)).
+[test/Sushi_Badger_Digg_patch.sol](test/Sushi_Badger_Digg_patch.sol) runs the attack the
+Playground replays, from the attacker EOA, against both versions. `anvil_state.json` was captured
+from `testHack`, which stops at `convert()`, so the test first adds the state `convert()` reads
+after that point (pair and factory slots, the SUSHI token and the WETH/SUSHI pair) from the
+Playground's state of the same block ([patch/fork-state/](patch/fork-state/)), plus the factory's
+reverse `getPair(DIGG, WBTC)` entry. The owner slot is not in the state either, so the
+functionality tests write a test owner before calling `setBridge()`.
+
+```bash
+_shared/run_poc.sh 2021-01-Sushi_Badger_Digg_exp --match-path test/Sushi_Badger_Digg_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_feeLpDrainedIntoAttackerPool` (control, original code) | PASS: the 528,628,937 fee LP is burned; attacker gains 503.839452812505174665 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `convert()` reverts with `SushiMaker: No bridge set`; LP kept, attacker pool unchanged, attacker ends with 0.000993783030136402 WETH of its 0.001 seed |
+| `test_patched_missingDiggBridgeStillReverts` (WBTC bridged to WETH, DIGG forgotten) | PASS: `bridgeFor(DIGG)` and the attack still revert with `SushiMaker: No bridge set` |
+| `test_patched_configuredBridgesConvertToSushi` (bridges WBTC→WETH, DIGG→WBTC) | PASS: `convert(WBTC, DIGG)` burns the LP and pays SUSHI to the SushiBar through the real pools; the attacker's pool is not touched |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `bridgeFor()`. "Go to the fix" jumps to the revert on the first
+bridge lookup, which ends the `convert()` call before anything is swapped.
+
+---
+
 ## How to reproduce
 
 The PoC is in this standalone Foundry project:

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Keep the complete-loss counter on a partial loss",
+  "summary": "The partial-loss branch of `calculateAccum` now returns `newEvents = previousComplete` instead of leaving the named return at 0. After the 1 wei loss `completeLossEvents` stays 4, so the stale position (processed 0) still fails `0 < 4` and is paid nothing.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Balmy-protocol/earn-core/commit/c7169a4766b88b70c87e9e5f6267d1e005fdf9a2",
+    "note": "Cantina (Balmy, November 2024) recommended setting newStrategyCompleteLossEvents to previousStrategyCompleteLossEvents on a partial loss. Balmy shipped exactly that in earn-core PR 74 (commit c7169a4): one assignment after the yield-accumulator update in YieldMath.calculateAccum. The patch adds the same assignment, in the same place, to the PoC's YieldVault.calculateAccum and drops the VULN comment; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46431-complete-loss-event-counter-resets-to-0-on-partial-loss-cant.sol",
+      "patched": "patch/src/test/46431-complete-loss-event-counter-resets-to-0-on-partial-loss-cant.sol"
+    }
+  ],
+  "test": "test/46431-complete-loss-event-counter-resets-to-0-on-partial-loss-cant_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "reset",
+    "label": "Reverts with reset: completeLossEvents stays 4, the stale position is paid 0 and the vault keeps its 1000 ether refill"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 110,
+    "title": "Fix: the partial-loss branch returns the previous counter",
+    "text": "newEvents = previousComplete. The partial loss scales the loss and yield accumulators as before, but the complete-loss counter comes back as 4 instead of the unset 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 203,
+      "title": "Same run: one wei of the refill is burned",
+      "text": "The vault holds 1000 ether for depositors who arrived after four complete losses. The stale position still stores processed = 0 and balance = 1000 ether."
+    },
+    {
+      "contract": "exploit",
+      "line": 204,
+      "title": "notifyPartialLoss runs calculateAccum",
+      "text": "currentBalance (1000 ether minus 1 wei) is below lastBalance, so the partial-loss branch executes, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 110,
+      "title": "Fix: the counter is carried over",
+      "text": "After scaling the accumulators, the branch sets newEvents = previousComplete. The return value is 4, not 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 123,
+      "title": "The accumulators and the counter are stored",
+      "text": "notifyPartialLoss writes the scaled loss accumulator and the returned counter. completeLossEvents stays 4: the strategy still remembers its four complete losses."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 129,
+      "title": "The stale position is wiped",
+      "text": "The stale position calls withdraw. calculateBalance compares processed 0 with 4; 0 < 4 is true, so its balance is 0 and the transfer moves nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 208,
+      "title": "Nothing was taken, and the run reverts with reset",
+      "text": "taken is 0 and eventsAfter is 4. The run requires the counter to have been reset to 0, so require(eventsAfter == 0) reverts with reset and everything is rolled back: the vault keeps all 1000 ether."
+    }
+  ]
+}

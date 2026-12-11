@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make earn() callable only by governance",
+  "summary": "`earn()` now starts with `require(msg.sender == governance, \"!governance\")`, the same check the vault's other admin functions use. An outsider can no longer force the vault to push its DAI into the Curve 3pool at a moment of their choosing, so they cannot make the strategy deposit into a pool they have just imbalanced.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://github.com/yearn/yearn-security/blob/master/disclosures/2021-02-04.md",
+    "note": "Yearn's disclosure lists three causes: strategy slippage protection set too loose (1%), the 0.5% withdrawal fee set to 0%, and that as a v1 vault yDAI let the attacker call earn() to push deposits into the strategy at will. Yearn stopped the attack with setMin(0) on the vault, a governance setting that makes earn() move nothing, and shipped no code fix for v1 (the vaults were retired in favour of v2, where only keepers move funds into strategies). This patch is the code form of that response, aimed at the third cause: earn() gets the vault's existing governance check. No storage, constructor or interface change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xacd43e627e64355f1861cec6d3a6688b31a6f952",
+      "chainId": 1,
+      "contractName": "yVault",
+      "files": ["yVault.sol"]
+    }
+  ],
+  "test": "test/Yearn_ydai_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "!governance",
+    "label": "Reverts with !governance: earn() refuses the attacker, no 3Crv profit, the vault's depositors keep their DAI"
+  },
+  "fix": {
+    "contract": "0xacd43e627e64355f1861cec6d3a6688b31a6f952",
+    "file": "yVault.sol",
+    "line": 317,
+    "title": "Fix: only governance may push vault funds into the strategy",
+    "text": "earn() now checks msg.sender against governance before it moves any DAI. The attacker's contract is not governance, so the call reverts with !governance. The strategy never gets the forced single-sided add_liquidity into the USDT-starved pool, which is where the vault's depositors were losing money."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 93,
+      "title": "Same attack: skew the Curve 3pool",
+      "text": "The attacker LPs ~37.97M DAI and 0.133M USDC into the 3pool and mints 3Crv, exactly as in the vulnerable run. Curve is not patched; this step still succeeds."
+    },
+    {
+      "contract": "exploit",
+      "line": 97,
+      "title": "Starve the pool of USDT",
+      "text": "remove_liquidity_imbalance pulls 167,473 USDT out of the pool. The pool is now short USDT, the state in which a large single-sided DAI deposit is cheap for whoever made the imbalance."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "Deposit into the vault still works",
+      "text": "deposit(105,469,871 DAI) mints yDAI shares as before. Deposits are not restricted by the fix; the DAI simply stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "The attacker calls earn()",
+      "text": "In the vulnerable run this public call made the vault send ~104M DAI to the strategy, which deposited it into the imbalanced pool."
+    },
+    {
+      "contract": "0xacd43e627e64355f1861cec6d3a6688b31a6f952",
+      "file": "yVault.sol",
+      "line": 317,
+      "title": "Fix: earn() reverts with !governance",
+      "text": "The caller is the attacker's contract, not governance, so earn() reverts before any DAI leaves the vault. The revert unwinds the whole transaction: no forced add_liquidity, no surplus 3Crv for the attacker, no loss for the vault's depositors."
+    }
+  ]
+}

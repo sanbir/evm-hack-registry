@@ -321,6 +321,95 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Move Initializable's flags out of the proxy admin's slot and let only the proxy admin initialize.**
+The `Initializable` base compiled into the logic contracts now declares `proxyAdmin` in slot 0
+(the slot where `AudiusAdminUpgradeabilityProxy` stores its admin) plus two filler slots, so
+`initialized` / `initializing` move to slot 3, and the gap shrinks from 50 to 47 slots so every
+later variable stays where it was. The `initializer` modifier also requires
+`msg.sender == proxyAdmin`. This is the fix Audius shipped after the incident (described in the
+[post-mortem](https://blog.audius.co/posts/audius-governance-takeover-post-mortem-7-23-22); the
+verified post-incident Governance implementation
+[`0x1c91af03…`](https://etherscan.io/address/0x1c91af03a390b4c619b444425b3119e553b5b44b#code)
+contains exactly this `Initializable`). It is applied to the same `Initializable` copy in all three
+logic contracts the attack re-initializes: `Governance`, `Staking` and `DelegateManagerV2`. No
+other code, no external interface and no storage position of any other variable changes.
+
+```diff
+ contract Initializable {
++  address private proxyAdmin;
++
++  uint256 private filler1;
++  uint256 private filler2;
+ 
+   /**
+    * @dev Indicates that the contract has been initialized.
+@@
+   modifier initializer() {
++    require(msg.sender == proxyAdmin, "Only proxy admin can initialize");
+     require(initializing || isConstructor() || !initialized, "Contract instance has already been initialized");
+ 
+     bool isTopLevelCall = !initializing;
+@@
+   // Reserved storage space to allow for layout changes in the future.
+-  uint256[50] private ______gap;
++  uint256[47] private ______gap;
+ }
+```
+
+**Why it stops the exploit.** In the original layout `initialized` and `initializing` are the
+first two bytes of slot 0, which the proxy fills with its admin address, the Governance proxy
+`0x4DEcA517…AbAC`. The low bytes `0xac` and `0xab` make both flags read `true`, so
+`initializing || …` always passes and the modifier never sets anything: `initialize()` stays
+callable by anyone, forever. With the fix the flags live in slot 3 and `proxyAdmin` reads the real
+admin from slot 0. The attack's first step, `Governance.initialize(attacker, 3, 0, 1, 4, attacker)`,
+now reverts with "Only proxy admin can initialize", and so do the `Staking` and
+`DelegateManagerV2` re-inits that minted the fake 1e31 stake. Nothing changes: the treasury keeps
+its 18,752,018 AUDIO and the attacker gets 0 (on the original code the same attack moves
+18,564,497.82 AUDIO to the attacker).
+
+**Provenance.** Audius's own fix (post-mortem, and the verified `Initializable` of the
+post-incident Governance implementation `0x1c91af03…`), applied verbatim except for one blank line
+that has trailing spaces in the verified source and a stray space before `contract Initializable`.
+Audius redeployed `Staking` and `DelegateManagerV2` later, as part of a separate recovery
+([eth-contracts-takeover-fix](https://github.com/AudiusProject/eth-contracts-takeover-fix)); here
+the same `Initializable` change is applied to them because their `initialize()` is broken in the
+same way. Two corrections to the sections above. First, the `Initializable` quoted under "The
+vulnerable code" (with `proxyAdmin`, `filler1`, `filler2` and the
+`msg.sender == proxyAdmin` check) and the linked `sources/Governance_1c91af` are this
+**fixed** version; the code that ran at the fork block is implementation `0x35dd16df…`, whose
+`Initializable` has only the two bools in slot 0 and a 50-slot gap. Second, slot 51 in the trace
+is `InitializableV2.isInitialized` packed with the `registry` address, not a `proxyAdmin`; at the
+fork block it already holds `0xa62c3ced…`, an attacker contract from the earlier, failed attempt
+(one of the two fake-delegation addresses Audius later pruned), which had also made itself
+`guardianAddress` and set a 3-block voting period and a 1% quorum.
+
+**Verified with Foundry.** The patched sources
+([patch/src/Governance.sol](patch/src/Governance.sol), [patch/src/Staking.sol](patch/src/Staking.sol),
+[patch/src/DelegateManagerV2.sol](patch/src/DelegateManagerV2.sol)) are compiled with the
+on-chain contracts' exact compiler settings (each reproduces its on-chain bytecode before
+patching) and etched over the three logic contracts at the fork block
+([patch/runtime/](patch/runtime/)). [test/Audius_patch.sol](test/Audius_patch.sol) runs the
+original Tx1–Tx3 against both versions:
+
+```bash
+_shared/run_poc.sh 2022-07-Audius_exp --match-path test/Audius_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_treasuryDrained` (control, original code) | PASS: attacker becomes guardian; 18,564,497.82 of the treasury's 18,752,018 AUDIO moved to it |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `Governance`, `Staking` and `DelegateManagerV2` `initialize()` each revert with "Only proxy admin can initialize"; treasury 18,752,018 AUDIO before and after, attacker 0; guardian, voting period, quorum and staking governance unchanged |
+| `test_patched_storageLayoutPreserved` (state intact) | PASS: every Governance parameter, `Staking.totalStaked` (10,000,357,056,668.49 AUDIO), the staking token and the undelegate lockup read the same before and after the patch |
+| `test_patched_proxyAdminInitializesOnce` (admin flow) | PASS: the proxy admin (the Governance proxy itself, read from slot 0) can re-initialize Governance once; a second `initialize()` reverts with "Contract instance has already been initialized" |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" jumps to the new `proxyAdmin` check in the
+`initializer` modifier, where the exploit's `initialize()` call reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project:

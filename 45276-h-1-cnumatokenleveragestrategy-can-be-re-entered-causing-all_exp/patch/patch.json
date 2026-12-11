@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accept only the market's own cToken pair as leverageStrategy collateral",
+  "summary": "leverageStrategy() now requires `_collateral` to be the counterpart cToken registered on the vault (cLst for cNuma, cNuma for cLst), as Numa shipped in PR #3. A caller-supplied token can no longer get a `transfer` callback in the middle of the flash borrow, so it cannot reenter and overwrite `leverageDebt`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/NumaMoney/Numa/pull/3",
+    "note": "The Sherlock issue (#39) gave no mitigation; Numa fixed it in PR #3 by validating `_collateral` against `vault.getcLstAddress()` / `vault.getcNumaAddress()` at the top of CNumaToken.leverageStrategy (and later the same check in closeLeverage, commit fff3e39, which this reduction does not model). The reduction's Vault had no cLst slot, so the patch adds one (`cLst` + `setCLst`, appended after the last variable, set like the model's `setCNuma`; the real NumaVault setters are owner-only) and the check reads `vault.cLst()` / `vault.cNuma()`. `borrowLeverage` still assigns `leverageDebt = _amount`, as in Numa's fix: with no reentry the outer flash debt can no longer be overwritten."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol",
+      "patched": "patch/src/test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all.sol"
+    }
+  ],
+  "test": "test/45276-h-1-cnumatokenleveragestrategy-can-be-re-entered-causing-all_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "invalid collateral",
+    "maxProfitWei": "0",
+    "label": "Reverts with invalid collateral: nothing is borrowed, the vault keeps all 11 LST and cNuma holds 0"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 115,
+    "title": "Fix: the fake collateral is rejected before the borrow",
+    "text": "leverageStrategy() now starts by checking `_collateral`. This contract is the vault's cNuma, so the collateral must be the vault's registered cLst. FakeCollateral is not (the vault never registered it), so the call reverts with invalid collateral before `borrowLeverage` moves any LST. The fake token never gets its `transfer` callback, so there is no reentry and no `leverageDebt` overwrite. The vault keeps all 11 LST.",
+    "occurrence": 20
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 222,
+      "title": "Same attack: the vault holds 11 LST",
+      "text": "run() starts exactly as before and reads the vault's opening balance: 11 LST."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "leverageStrategy is called with the fake collateral",
+      "text": "The attacker asks for a 10 LST flash borrow and passes FakeCollateral, whose `transfer` would reenter leverageStrategy."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 92,
+      "title": "The check reads the vault's registered cLst",
+      "text": "The new collateral check asks the vault for its cToken pair. Only the real cLst is registered there; the attacker's FakeCollateral is not."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 115,
+      "occurrence": 20,
+      "title": "Fix: the fake collateral is rejected",
+      "text": "cNuma is the vault's cNuma, so `_collateral` must equal `vault.cLst()`. It does not, and leverageStrategy reverts with invalid collateral before the borrow. Nothing moves: the vault keeps 11 LST, cNuma holds 0 and leverageDebt stays 0."
+    }
+  ]
+}

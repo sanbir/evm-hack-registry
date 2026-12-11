@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Checkpoint both sides' reward index before a PLP balance moves",
+  "summary": "`PLP.transfer` now calls the pool's `onPLPTransfer` hook first. The hook banks each side's pending reward in `usrRwdStored` and sets its `usrRwdIndexQ128` to `rewardsPerLPQ128`, so rewards earned before the transfer stay with the holder and the recipient's PLP earns only from the transfer onward. `deposit` checkpoints the same way before it mints, `pending` adds the banked amount and `claim` pays it out.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperhyper-security-review_2025-03-30.md",
+    "note": "Pashov Audit Group (C-02) recommends a hook/accounting system that updates the reward index whenever PLP balances change. The report gives no fix commit (its fixes review was not completed) and the Hyperhyperfi/protocol repository, including the fixes-review commit a4430e7, is not public. The patch implements the recommendation: a transfer hook from PLP into the pool plus a checkpoint (bank pending, then move the index) on transfer and deposit. The PLP learns its pool through a one-time setPool called from the facet constructor, because the PoC deploys PLP before the facet. The synthetic has a single reward token, so the hook checkpoints that token; with several tokens it would loop over them. The new banked-rewards mapping is appended at the end of the diamond Layout struct."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57736-c-02-plp-transfer-or-balance-updates-do-not-update-reward-in.sol",
+      "patched": "patch/src/test/57736-c-02-plp-transfer-or-balance-updates-do-not-update-reward-in.sol"
+    }
+  ],
+  "test": "test/57736-c-02-plp-transfer-or-balance-updates-do-not-update-reward-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "victim reward",
+    "label": "Reverts with victim reward: the holder is still owed its 100 RWD after the transfer, the recipient claims 0"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 114,
+    "title": "Fix: the transfer checkpoints both sides first",
+    "text": "Before any balance moves, PLP.transfer calls the pool's onPLPTransfer hook. The pool banks the holder's 100 RWD earned on 100 PLP and sets both users' reward index to the current Q128, so the 100 PLP arrives at the recipient with nothing earned on it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "Same attack: holder deposits 100 PLP",
+      "text": "run() starts as before. The patched deposit checkpoints the holder (nothing earned yet) and then mints the 100 PLP."
+    },
+    {
+      "contract": "exploit",
+      "line": 293,
+      "title": "Holder transfers the 100 PLP",
+      "text": "The global index is now Q128, so the holder has earned 100 RWD. The whole PLP balance is sent to the recipient, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 114,
+      "title": "Fix: the transfer calls the reward hook",
+      "text": "PLP.transfer calls onPLPTransfer(holder, recipient) before it touches balanceOf."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 187,
+      "occurrence": 7,
+      "title": "The holder's 100 RWD is banked",
+      "text": "_checkpoint stores the holder's pending reward, 100 PLP times the Q128 index delta = 100 RWD, then sets the holder's index to Q128. The recipient is checkpointed next at 0 RWD and index Q128."
+    },
+    {
+      "contract": "exploit",
+      "line": 295,
+      "title": "The holder is still owed 100 RWD",
+      "text": "pending is now banked rewards plus accrual on the current balance: 100 + 0 for the holder, 0 + 0 for the recipient."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 172,
+      "title": "The holder's claim pays 100 RWD",
+      "text": "The recipient's claim paid 0. The holder's claim pays the 100 RWD it earned before the transfer."
+    },
+    {
+      "contract": "exploit",
+      "line": 301,
+      "title": "The run's checks revert",
+      "text": "The run's final checks require the holder to be owed 0 after the transfer. It was owed 100, so they revert with victim reward and the whole run is rolled back: the recipient ends with 0 RWD and the 100 RWD the holder claimed is unwound with it."
+    }
+  ]
+}

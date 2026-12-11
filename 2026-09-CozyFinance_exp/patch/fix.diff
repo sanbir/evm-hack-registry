@@ -1,0 +1,110 @@
+--- a/UMATrigger.sol
++++ b/UMATrigger.sol
+@@ -1060,9 +1060,9 @@
+     ) revert Unauthorized();
+ 
+     if (_answer == AFFIRMATIVE_ANSWER) {
+-      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
+-      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
+-      _updateTriggerState(MarketState.TRIGGERED);
++      // An undisputed YES only shows that nobody disputed the proposal in time.
++      // The market stays FROZEN until Cozy governance has checked that the event
++      // really happened (`confirmAffirmativeAnswer`).
+     } else {
+       // If the answer was not affirmative, i.e. "Yes, the protocol was hacked",
+       // the trigger should return to the ACTIVE state. And we need to resubmit
+@@ -1094,9 +1094,9 @@
+   /// @notice This function attempts to confirm and finalize (i.e. "settle") the
+   /// answer to the query with the UMA oracle. It reverts with Unsettleable if
+   /// it cannot settle the query, but does NOT revert if the oracle has already
+-  /// settled the query on its own. If the oracle's answer is an
+-  /// AFFIRMATIVE_ANSWER, this function will toggle the trigger and update
+-  /// associated markets.
++  /// settled the query on its own. An AFFIRMATIVE_ANSWER keeps the trigger
++  /// FROZEN until governance confirms it with `confirmAffirmativeAnswer`;
++  /// any other answer returns the associated markets to ACTIVE.
+   function runProgrammaticCheck() external returns (MarketState) {
+     // Rather than revert when triggered, we simply return the state and exit.
+     // Both behaviors are acceptable, but returning is friendlier to the caller
+@@ -1121,6 +1121,26 @@
+ 
+     // If the request settled as a result of this call, trigger.state will have
+     // been updated in the priceSettled callback.
++    return state;
++  }
++
++  /// @notice Cozy governance's check of a settled YES answer. If the queried event
++  /// really happened the market is triggered; otherwise it returns to ACTIVE and the
++  /// query is resubmitted, exactly as after a NO answer.
++  function confirmAffirmativeAnswer(bool _eventHappened) external returns (MarketState) {
++    if (msg.sender != manager.owner()) revert Unauthorized();
++    OptimisticOracleV2Interface.Request memory _umaRequest =
++      oracle.getRequest(address(this), queryIdentifier, requestTimestamp, bytes(query));
++    if (!_umaRequest.settled || _umaRequest.resolvedPrice != AFFIRMATIVE_ANSWER) revert Unsettleable();
++
++    if (_eventHappened) {
++      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
++      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
++      return _updateTriggerState(MarketState.TRIGGERED);
++    }
++    _updateTriggerState(MarketState.ACTIVE);
++    _submitRequestToOracle();
++    emit QueryResubmitted();
+     return state;
+   }
+ }
+--- a/UMATrigger.sol
++++ b/UMATrigger.sol
+@@ -1060,9 +1060,9 @@
+     ) revert Unauthorized();
+ 
+     if (_answer == AFFIRMATIVE_ANSWER) {
+-      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
+-      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
+-      _updateTriggerState(MarketState.TRIGGERED);
++      // An undisputed YES only shows that nobody disputed the proposal in time.
++      // The market stays FROZEN until Cozy governance has checked that the event
++      // really happened (`confirmAffirmativeAnswer`).
+     } else {
+       // If the answer was not affirmative, i.e. "Yes, the protocol was hacked",
+       // the trigger should return to the ACTIVE state. And we need to resubmit
+@@ -1094,9 +1094,9 @@
+   /// @notice This function attempts to confirm and finalize (i.e. "settle") the
+   /// answer to the query with the UMA oracle. It reverts with Unsettleable if
+   /// it cannot settle the query, but does NOT revert if the oracle has already
+-  /// settled the query on its own. If the oracle's answer is an
+-  /// AFFIRMATIVE_ANSWER, this function will toggle the trigger and update
+-  /// associated markets.
++  /// settled the query on its own. An AFFIRMATIVE_ANSWER keeps the trigger
++  /// FROZEN until governance confirms it with `confirmAffirmativeAnswer`;
++  /// any other answer returns the associated markets to ACTIVE.
+   function runProgrammaticCheck() external returns (MarketState) {
+     // Rather than revert when triggered, we simply return the state and exit.
+     // Both behaviors are acceptable, but returning is friendlier to the caller
+@@ -1121,6 +1121,26 @@
+ 
+     // If the request settled as a result of this call, trigger.state will have
+     // been updated in the priceSettled callback.
++    return state;
++  }
++
++  /// @notice Cozy governance's check of a settled YES answer. If the queried event
++  /// really happened the market is triggered; otherwise it returns to ACTIVE and the
++  /// query is resubmitted, exactly as after a NO answer.
++  function confirmAffirmativeAnswer(bool _eventHappened) external returns (MarketState) {
++    if (msg.sender != manager.owner()) revert Unauthorized();
++    OptimisticOracleV2Interface.Request memory _umaRequest =
++      oracle.getRequest(address(this), queryIdentifier, requestTimestamp, bytes(query));
++    if (!_umaRequest.settled || _umaRequest.resolvedPrice != AFFIRMATIVE_ANSWER) revert Unsettleable();
++
++    if (_eventHappened) {
++      uint256 _rewardBalance = rewardToken.balanceOf(address(this));
++      if (_rewardBalance > 0) rewardToken.safeTransfer(refundRecipient, _rewardBalance);
++      return _updateTriggerState(MarketState.TRIGGERED);
++    }
++    _updateTriggerState(MarketState.ACTIVE);
++    _submitRequestToOracle();
++    emit QueryResubmitted();
+     return state;
+   }
+ }

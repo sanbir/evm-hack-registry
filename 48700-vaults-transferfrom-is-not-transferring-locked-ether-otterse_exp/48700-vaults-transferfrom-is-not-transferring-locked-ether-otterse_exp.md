@@ -71,6 +71,68 @@ flowchart TD
 
 The buyer paid 1 WETH and received tickets that cannot be adjusted, because `ethLocked` is 0. The seller recovered the original collateral on top of the sale price, a gain of 1 WETH against the starting balance. The vault that should still custody that collateral is empty.
 
+## Fix
+
+**Move the sender's locked ETH to the recipient together with the tickets.** In the unfixed
+branch, `transferPosition` now takes the moved amount from the sender's `ethLocked` instead of
+the never-assigned `totalTransferRequested`, and `_createNewPosition` credits that same amount to
+the recipient instead of the second zero-valued product. Nothing else changes: the storage layout,
+the interface, `purchase`, `withdraw` and `adjust` are as before.
+
+```diff
+         } else {
+-            lockedMoved = totalTransferRequested * 0.001 ether / 100; // @> VULN: totalTransferRequested was never computed, so this is 0
++            lockedMoved = trader[from].ethLocked; // FIX: the whole position moves, so its locked ETH moves with the tickets
+         }
+         trader[from].ethLocked -= lockedMoved;
+         _createNewPosition(to, totalTransferRequested * 0.001 ether / 1e18, lockedMoved);
+     }
+ 
+     function _createNewPosition(address to, uint256 reported, uint256 lockedMoved) internal {
+         if (fixedMode) {
+             trader[to].ethLocked += lockedMoved;
+         } else {
+-            trader[to].ethLocked += reported;
++            trader[to].ethLocked += lockedMoved; // FIX: the recipient is credited the locked ETH it now backs
+         }
+```
+
+**Why it stops the exploit.** The harm needs the seller to keep 1 WETH of `ethLocked` after the
+100 tickets have gone to the buyer. With the fix the transfer moves that 1 WETH lock: the seller's
+`ethLocked` drops to 0 and the buyer's becomes 1 WETH. The run's own check that the buyer's lock
+is still 0 then reverts with `buyer ethLocked`, before the withdraw, and the whole run is rolled
+back: the seller ends with its own 1 WETH, not 2. Run without that check, the seller's withdraw
+pays 0, the 1 WETH collateral stays in the vault, and the buyer's `adjust(1)` succeeds.
+
+**Provenance.** OtterSec's Abacus report (Patch note under this finding) says Abacus changed
+`transferFrom` to transfer the entire trader profile to the new user, in commit `56e1ef8`. That
+commit is not public (the Abacus-wtf GitHub organisation has no contracts repository), so the patch
+applies the described fix to this reduction: the transfer moves all of the sender's tickets, so the
+whole profile is the tickets plus all of `ethLocked`. OtterSec's remediation, computing
+`totalTransferRequested` from the transferred positions, needs per-ticket amounts the reduction
+does not model; for a full transfer it gives the same result.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol](patch/src/test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse.sol);
+[test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse_patch.sol](test/48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+cd 48700-vaults-transferfrom-is-not-transferring-locked-ether-otterse_exp
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_seller_withdraws_locked_eth_after_transfer` (control, original code) | PASS: seller goes from 1 WETH to 2, buyer holds 100 tickets with 0 locked, `adjust` reverts, vault holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `buyer ethLocked`; seller keeps 1 WETH, buyer keeps 1 WETH, no position booked |
+| `test_patched_lockedEthFollowsTheTickets` (functionality) | PASS: seller lock 0, buyer lock 1 WETH; seller's withdraw leaves it at the 1 WETH price, vault keeps 1 WETH; buyer's `adjust(1)` works |
+| `test_patched_purchaseAndWithdrawStillWork` (functionality) | PASS: purchase books 100 tickets and 1 WETH locked; withdraw returns the 1 WETH |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed vault. "Go to the fix" stops on the line that now moves the seller's
+whole `ethLocked` with the tickets.
+
 ## How to reproduce
 
 ```bash

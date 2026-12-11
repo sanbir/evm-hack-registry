@@ -67,6 +67,90 @@ flowchart TD
 
 The caller receives 1000 by choosing the salt, instead of taking the chance the activity is supposed to have. Any later activity that pays on this roll can be taken the same way. The committed-seed control pays nothing for the same call shape.
 
+## Fix
+
+**Roll the activity from a VRF word delivered after the request, not from the caller's salt.**
+`doActivity` keeps its signature and its `validSignature` check, but it no longer computes a roll:
+it records a randomness request (caller and penguin) and returns 0. The roll and the payout move to
+`rawFulfillRandomWords`, which only the VRF coordinator can call. The old storage layout is
+unchanged; the request state is appended after it.
+
+```diff
+     {
+-        // @> VULN: roll is keccak(penguinId, block.timestamp, salt), and the caller chooses salt
+-        lastRoll = uint256(keccak256(abi.encodePacked(penguinId, block.timestamp, salt))) % PERCENT;
+-        // FIX: use a committed seed the caller cannot set
++        // FIX: no roll from caller-known inputs. doActivity only requests a VRF word.
++        uint256 requestId = ++lastRequestId; // stands for VRF_COORDINATOR.requestRandomWords(...)
++        requestPlayer[requestId] = msg.sender;
++        requestPenguin[requestId] = penguinId;
++        salt; // salt and block.timestamp no longer decide the outcome
++        paid = 0; // the reward is paid in rawFulfillRandomWords, after the request is mined
++    }
++
++    // FIX: VRF callback. Only the coordinator delivers the word, in a later transaction.
++    function rawFulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) external {
++        require(msg.sender == VRF_COORDINATOR, "only coordinator");
++        address player = requestPlayer[requestId];
++        require(player != address(0), "unknown request");
++        delete requestPlayer[requestId];
++        lastRoll = uint256(keccak256(abi.encodePacked(requestPenguin[requestId], randomWords[0]))) % PERCENT;
+         if (lastRoll < SUCCESS) {
+-            paid = 1000 ether;
+-            paidOut = paid;
+-            token.transfer(msg.sender, paid);
++            paidOut = 1000 ether;
++            token.transfer(player, 1000 ether);
+         }
+     }
++
++    // FIX: Chainlink VRF v2 coordinator (Ethereum) and the pending requests, appended after the old layout.
++    address public constant VRF_COORDINATOR = 0x271682DEB8C4E0901D1a1550aD2e64D568E69909;
++    uint256 public lastRequestId;
++    mapping(uint256 => address) public requestPlayer;
++    mapping(uint256 => uint256) public requestPenguin;
+ }
+```
+
+**Why it stops the exploit.** The attack works because every input of the roll is known inside the
+transaction that is paid: the attacker previews `keccak256(penguinId, block.timestamp, salt)` and
+submits only a winning salt. With the fix, the transaction the attacker controls only opens a
+request; the roll uses a word the coordinator delivers in a later transaction, which the caller
+cannot preview, choose or supply (`rawFulfillRandomWords` from any other sender reverts with
+`only coordinator`). In the PoC the attacker still finds a salt the old code would pay, but
+`doActivity` returns 0, so the run's `require(paid == REWARD)` reverts with `reward was not paid`
+and the attacker holds 0 FISH. Funded outside the reverting run, the same call leaves the 1000 FISH
+in the game and only a pending request.
+
+**Provenance.** Shieldify's recommendation for H-01: use Chainlink VRF, or add an expiry to the
+signatures to make the attack harder. The team's response is "Fixed" (the report's fix review
+commit is `dc13e67` of `WebitLabs/pengu-sc`), but that repository is not public, so the shipped
+code could not be checked. The patch follows the VRF recommendation as a request/fulfill split. On
+this synthetic chain there is no coordinator contract, so the request is recorded in place of
+`requestRandomWords`, and the callback accepts only the Chainlink VRF v2 Ethereum coordinator
+address. Signature expiry alone is not used: inside its validity window the caller still picks the
+salt. The PoC's control contract `GameFixed` hashes a constant committed seed; a constant seed is
+public too, so the patch does not copy it.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol](patch/src/test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n.sol);
+[test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n_patch.sol](test/57907-h-01-predictable-randomness-in-activity-outcomes-shieldify-n_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_attackerPicksTheWinningSalt` (control, original code) | PASS: the first salt previewed under 50 is submitted and pays 1000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `reward was not paid`, attacker holds 0; with the pot funded outside the run, the winning salt pays 0, the game keeps 1000 and the caller cannot fulfill its own request (`only coordinator`) |
+| `test_patched_vrfWordSettlesTheActivity` (functionality) | PASS: a request settled with a losing word pays 0, one settled with a winning word pays the requester 1000, a settled request cannot be settled again, unauthorized callers still revert with `signer` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed game. "Go to the fix" stops in `doActivity`, where the call now only
+records a randomness request.
+
 ## How to reproduce
 
 ```bash

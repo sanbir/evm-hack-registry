@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle RequestPrice redeems at the price stored with the request",
+  "summary": "`fulfillRedeemRequest` now checks `processingMode`: under `RequestPrice` it passes `_queue.requests[requestId].sharePrice`, the price locked by `requestRedeem`, instead of the current `sharePrice()`. A price drop between request and fulfilment no longer cuts the redeemer's payout.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Cyfrin/cyfrin-audit-reports/blob/main/reports/2025-10-16-cyfrin-accountable-v2.0.pdf",
+    "note": "Cyfrin's Recommended Mitigation (Accountable v2.0 report): branch on processingMode and read the stored request price under RequestPrice. Accountable answered that the finding no longer applies because processingMode was removed in commit 4e5eef5 of Accountable-Protocol/credit-vaults-internal, a private repository (404), so the shipped code cannot be inspected. The recommendation's sample code is missing the opening brace after the if; the patch implements its intent with balanced braces. Only fulfillRedeemRequest (and the comment above the contract) changes; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62972-accountableasyncredeemvaultfulfillredeemrequest-ignores-proc.sol",
+      "patched": "patch/src/test/62972-accountableasyncredeemvaultfulfillredeemrequest-ignores-proc.sol"
+    }
+  ],
+  "test": "test/62972-accountableasyncredeemvaultfulfillredeemrequest-ignores-proc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "expected 50 assets under buggy fulfilment",
+    "label": "Reverts with \"expected 50 assets under buggy fulfilment\": the redeemer is paid the full 100 assets at the locked price, so no shortfall is marked to the sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 188,
+    "title": "Fix: fulfilment reads the price locked at request time",
+    "text": "The vault is in RequestPrice mode, so fulfillRedeemRequest takes the else branch and reads _queue.requests[requestId].sharePrice, the 1e18 stored by requestRedeem. The current sharePrice() of 0.5e18 is not used."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 261,
+      "title": "Same run: the redeem is requested at 1e18",
+      "text": "run() starts as before: RequestPrice mode, share price 1e18, and a request to redeem 100 shares, a 100-asset guarantee."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 141,
+      "title": "The request stores its price (unchanged)",
+      "text": "requestRedeem records sharePrice: 1e18 with the request, exactly as in the vulnerable code."
+    },
+    {
+      "contract": "exploit",
+      "line": 264,
+      "title": "The share price falls to 0.5e18",
+      "text": "Before the operator processes the request, the share price is set to 0.5e18, as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 188,
+      "title": "Fix: the locked price is used",
+      "text": "fulfillRedeemRequest sees processingMode == RequestPrice and takes the stored 1e18 instead of the current 0.5e18."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 150,
+      "title": "100 assets become claimable",
+      "text": "assets = 100e18 shares * 1e18 / 1e18 = 100e18, the full guarantee, not 50e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "The short payout never happens",
+      "text": "claim() returned 100e18, so require(receivedAssets == 50e18) reverts and the whole run is rolled back: the sink holds 0 LOCKED-ASSET."
+    }
+  ]
+}

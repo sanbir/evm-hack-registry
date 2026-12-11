@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Store the raw settle snapshots so the claim adds the +1 offset only once",
+  "summary": "`open()` now stores `newSavedBalance` and `totalSupply` as the epoch's deposit snapshots, without `+1`; `_convertToShares` keeps its single `+1`. A claim then converts at exactly the rate that sized the shares minted for the pool, so the attacker's minimal requests round down to 0 shares instead of up to 1.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/AmphorProtocol/asynchronous-vault/pull/104",
+    "note": "The report recommends dropping the +1 in _convertToShares/_convertToAssets. Amphor's fix (PR #104, 'fix issue 131') did the opposite half: previewSettle stores the four snapshots without +1 and the claim-time conversions keep it. The PoC models only the deposit side (no redeem-request path), so the patch applies that change to the two deposit snapshots in open(). The PR's other changes (claim reverts when lastRequestId == epochId instead of when shares == 0, commented-out _disableInitializers) are not part of this bug's fix and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol",
+      "patched": "patch/src/test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i.sol"
+    }
+  ],
+  "test": "test/30918-h-3-exchange-rate-is-calculated-incorrectly-when-the-vault-i_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "no profit realized",
+    "label": "Reverts with no profit realized: each of the 30 minimal requests claims 0 shares and redeems 0, so nothing reaches the profit sink"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 156,
+    "title": "Fix: open() stores the raw NAV snapshot, without +1",
+    "text": "totalAssetsSnapshotForDeposit[epochId] = newSavedBalance (12e18 - 1) and totalSupplySnapshotForDeposit = totalSupply (11), no +1. _convertToShares adds the one +1 later, so a claim converts at 12 shares per 12e18 assets, the same rate open() used to mint the pool's shares."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 284,
+      "title": "Same attack: donation before any shares exist",
+      "text": "run() starts as before: 1e18 - 1 is donated, the owner bootstraps with 1e18, the legit user deposits 10e18 and the vault closes with lastSavedBalance = 12e18 - 1 and 11 shares."
+    },
+    {
+      "contract": "exploit",
+      "line": 307,
+      "title": "30 accounts request the 'minimum for 1 share'",
+      "text": "Each account requests 923076923076923077 assets, sized with the double-+1 arithmetic the vulnerable claim used ((12e18 + 1) / 13). That rounds up to 1 share only if the claim adds +1 twice."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 156,
+      "title": "Fix: open() stores the raw snapshot",
+      "text": "The epoch's deposit snapshot is now 12e18 - 1 assets and 11 shares, with no +1 baked in."
+    },
+    {
+      "contract": "exploit",
+      "line": 317,
+      "title": "Each account claims, then redeems",
+      "text": "claimAndRedeem() runs for all 30 accounts exactly as in the vulnerable run: claimDeposit() first, then redeem() of whatever was claimed."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 181,
+      "title": "The claim adds +1 once: 0 shares",
+      "text": "_convertToShares reads 12e18 - 1 + 1 = 12e18 assets and 11 + 1 = 12 shares. 923076923076923077 * 12 / 12e18 rounds down to 0 shares, so the redeem pays 0 assets and the deposit stays in the vault."
+    },
+    {
+      "contract": "exploit",
+      "line": 322,
+      "title": "No profit: the run reverts",
+      "text": "totalAttackerRedeemed is 0 against 27692307692307692310 deposited, so require(totalAttackerRedeemed > totalAttackerDeposited) reverts with no profit realized and the whole run is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Price the sale from an admin-set WSM/BNB rate instead of a live pool quote",
+  "summary": "`fetchPrice()` no longer asks the Uniswap V3 Quoter for a spot quote on the WSM/WBNB 0.3% pool. It charges `amountOut * WSMPrice` (plus the existing `percent` markup), where `WSMPrice` is a rate only the admin or owner can set, and it refuses to sell while no rate is set. Crashing the pool in the same transaction no longer changes what the presale charges.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://sourcify.dev/server/v2/contract/56/0xa5b8a34219279c7d2a675297c56137adb5e64ec2?fields=sources",
+    "note": "After the exploit the presale proxy 0xFB07…fa4a was upgraded to PresaleBSCV6 (0xa5b8a342…4ec2, deployed at block 37,796,621, verified on Sourcify; the proxy's current EIP-1967 implementation slot points at it). V6's only logic change is in the pricing: a new `uint256 public WSMPrice` appended after the last state variable, `setWSMPriceInBNB()` (admin or owner) and `fetchPrice()` using `amountOut * WSMPrice / baseDecimals` when the rate is set. The patch adopts that change with one deviation: V6 still falls back to the Quoter's spot quote while `WSMPrice == 0`, which keeps the exploitable path in the code until an admin sets a rate (at the fork block the new slot is 0, so V6 etched as-is is still exploitable). The patch drops the fallback and fails closed with `WSM price not set`. V6's separate `setAdmin()` setter is not included (not needed for the fix; `admin` already exists in V5's storage). No storage reordering, no constructor or immutable change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc0afd0e40bb3dcaebd9451aa5c319b745bf792b4",
+      "chainId": 56,
+      "contractName": "PresaleBSCV5",
+      "files": ["PresaleBSCV5Flat.sol"]
+    }
+  ],
+  "test": "test/WSM_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts: buyWithBNB refuses to sell off the pool quote, the attacker cannot repay the 5,050,000 WSM flash loan, and the presale keeps its 2,770,000 WSM"
+  },
+  "fix": {
+    "contract": "0xc0afd0e40bb3dcaebd9451aa5c319b745bf792b4",
+    "file": "PresaleBSCV5Flat.sol",
+    "line": 899,
+    "title": "Fix: the presale no longer prices off the pool it can be crashed in",
+    "text": "fetchPrice() used to ask the Quoter what 2,770,000 WSM cost on the just-crashed 0.3% pool (2.881 BNB with markup). It now charges amountOut * WSMPrice, a rate set by the admin or owner, and reverts with 'WSM price not set' while there is none, as at this fork block. buyWithBNB reverts, so no WSM leaves the presale and no BNB is refunded at a manipulated price."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Same attack: flash-borrow 5,000,000 WSM",
+      "text": "run() flash-borrows 5,000,000 WSM from the 1% WSM/WBNB pool exactly as in the vulnerable run; 5,050,000 WSM must be back by the end of the transaction."
+    },
+    {
+      "contract": "exploit",
+      "line": 83,
+      "title": "The pool is still crashed",
+      "text": "The 5,000,000 WSM are dumped into the 0.3% pool for 37.344 WBNB. Uniswap is not patched: the WSM spot price there still collapses."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "The attacker calls buyWithBNB with all 37.344 BNB",
+      "text": "In the vulnerable run this bought 2,770,000 WSM for 2.881 BNB and refunded the rest. The PoC uses a low-level call and ignores its result."
+    },
+    {
+      "contract": "0xc0afd0e40bb3dcaebd9451aa5c319b745bf792b4",
+      "file": "PresaleBSCV5Flat.sol",
+      "line": 899,
+      "title": "Fix: no pool quote, no sale",
+      "text": "fetchPrice() no longer reads the pool. No admin rate is set at this block, so it reverts with 'WSM price not set'. buyWithBNB reverts with it: the presale keeps its 2,770,000 WSM and the attacker keeps its 37.344 BNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 99,
+      "title": "The BNB goes back into the pool",
+      "text": "The attacker swaps all 37.344 BNB back into WSM. Without the 2,770,000 presale tokens, what comes back is short of the 5,050,000 WSM the flash loan needs."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "The flash loan cannot be repaid",
+      "text": "Transferring 5,050,000 WSM back to the pool fails with 'BEP20: transfer amount exceeds balance', and the whole transaction reverts. The attacker ends with nothing."
+    }
+  ]
+}

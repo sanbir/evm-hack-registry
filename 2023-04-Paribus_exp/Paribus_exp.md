@@ -313,6 +313,87 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Burn the redeemed pTokens before paying out the underlying in redeemFresh().** `PToken.redeemFresh()`
+now writes `totalSupply` and `accountTokens[redeemer]` before `doTransferOut()` sends the underlying,
+instead of after it, the same order `borrowFresh()` already uses. Nothing else changes: same storage
+layout, same interface, same checks. This is the fix Paribus shipped in its contracts repository
+([Paribus/paribus-protocol-contracts commit `4b1b7c5`](https://github.com/Paribus/paribus-protocol-contracts/commit/4b1b7c59a7bdc092f28ddffc0cb8deb71b489561),
+"Fix reentrancy issue"), applied to the verified pETH implementation `PEtherDelegate`
+[`0x5b0ec4…a8e7`](https://arbiscan.io/address/0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7#code), which the
+pETH proxy delegatecalls at the fork block.
+
+```diff
+         /////////////////////////
+         // EFFECTS & INTERACTIONS
+         // (No safe failures beyond this point)
++
++        // We write previously calculated values into storage
++        totalSupply = vars.totalSupplyNew;
++        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         /*
+          * We invoke doTransferOut for the redeemer and the redeemAmount.
+          *  Note: The pToken must handle variations between ERC-20 and ETH underlying.
+          *  On success, the pToken has redeemAmount less of cash.
+          *  doTransferOut reverts if anything goes wrong, since we can't be sure if side effects occurred.
+          */
+         doTransferOut(redeemer, vars.redeemAmount);
+-
+-        // We write previously calculated values into storage
+-        totalSupply = vars.totalSupplyNew;
+-        accountTokens[redeemer] = vars.accountTokensNew;
+ 
+         // We emit a Transfer event, and a Redeem event
+         emit Transfer(redeemer, address(0), vars.redeemTokens);
+```
+
+**Why it stops the exploit.** The attack needs the attacker's pETH to still count as collateral while
+`pETH.redeem()` is paying out its ETH. With the fix, the attacker's pETH balance is already 0 when the
+99.99 ETH reaches its `receive()`. The reentrant `pUSDT.borrow(50,122.071155 USDT)` and
+`pWBTC.borrow(0.75523112 WBTC)` then fail the Comptroller's liquidity check: both markets emit
+`Failure(2, 2, 3)` (Comptroller rejection, insufficient liquidity) and send nothing. Those markets return
+error codes instead of reverting, so the attack carries on, but the attacker holds no USDT: its 30,000
+USDT is in pUSDT as collateral. When Aave pulls back 30,015 USDT, the transfer reverts with
+`ERC20: transfer amount exceeds balance` and the whole transaction rolls back. pUSDT keeps its
+20,122.071155 USDT and pWBTC its 0.75523112 WBTC. On the original code the same attack empties both
+markets and keeps 20,107.071155 USDT and 0.75523112 WBTC after repaying the flash loan.
+
+**Provenance.** Paribus's commit `4b1b7c5` (16 May 2023, branch `mainnet-mvp`) is the only change to
+`PToken.sol` after the exploit. It moves these two writes and their comment above the transfer and turns
+the next `/* We emit … */` comment into `// …`; the deployed source already has that comment in the
+`//` form, so only the move applies here. The ERC-20 markets' implementations (pUSDT, pWBTC) compile the
+same `PToken.sol` and would get the same change when redeployed. They are not patched here, because a
+USDT or WBTC transfer makes no callback to the redeemer, so only the native-ETH market opens the
+reentrancy window. The Remediation section's other items (a global reentrancy lock, re-checking
+liquidity after the transfer) are not part of Paribus's fix and are not needed to stop this attack.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/PToken/PToken.sol](patch/src/contracts/PToken/PToken.sol)) compiles with the
+implementation's exact settings (solc 0.5.17, optimizer 200 runs; the original verified source
+reproduces the deployed bytecode) and is etched over the pETH implementation
+([patch/runtime/](patch/runtime/0x5b0ec471565e36e5a33c35b861dd752e16f3a8e7.hex)).
+[test/Paribus_patch.sol](test/Paribus_patch.sol) runs the Playground's exploit contract (a
+self-contained copy of the PoC's inline attack, without the final Curve swaps) against both versions at
+the PoC's fork block:
+
+```bash
+_shared/run_poc.sh 2023-04-Paribus_exp --match-path test/Paribus_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPUSDTAndPWBTC` (control, original code) | PASS: pUSDT cash 20,122.071155 USDT → 0, pWBTC 0.75523112 WBTC → 0; the attacker keeps 20,107.071155 USDT and 0.75523112 WBTC and has redeemed all its pETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC20: transfer amount exceeds balance`; pUSDT keeps 20,122.071155 USDT, pWBTC 0.75523112 WBTC, pETH its ETH; the attacker gets nothing |
+| `test_patched_supplyAndRedeemEthStillWorks` (functionality) | PASS: an honest user supplies 10 ETH (499.99880454 pETH minted), redeems it all and gets 9.999999999888312077 ETH back; `totalSupply` returns to its prior value |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" opens `redeemFresh()` in the patched pETH
+implementation, where the attacker's pETH balance is zeroed before the ETH is sent.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

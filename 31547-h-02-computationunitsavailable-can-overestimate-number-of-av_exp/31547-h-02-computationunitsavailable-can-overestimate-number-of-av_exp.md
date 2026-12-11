@@ -54,6 +54,61 @@ The EVM Playground pins each step to the exact executed source line in `0x671d35
 7. **L166** — Free compute-unit inflation: computationUnitsAvailable feeds off-chain work allocation, so a peer repeatedly staking tiny short amounts inflates its allocation at no cost.
 8. **L175** — Over-allocation marked at sink: The 40-unit free over-allocation (available minus granted) is recorded at the harm-probe sink.
 
+## Fix
+
+**Cap a stake that lasts at most one epoch at the units it was granted.** In
+`computationUnitsAvailable`, a stake whose window (`lockEnd - lockStart`) is no longer than
+`epochLength` now adds its total `computationUnits`; stakes spanning more than one epoch keep
+the per-epoch share `computationUnits * epochLength / duration`. The three vulnerable lines are
+replaced in place; storage layout, `stake()` and the external interface are unchanged.
+
+```diff
+             if (
+                 _stake.lockStart <= blockNumber && _stake.lockEnd > blockNumber
+             ) {
+-                total +=
+-                    (_stake.computationUnits * epochLength) / // @> VULN: per-epoch units = total * epochLength / duration; when duration < epochLength this exceeds the total ever granted, inflating the allocation at no cost
+-                    (uint256(_stake.lockEnd - _stake.lockStart));
++                total += (_stake.lockEnd - _stake.lockStart) <= epochLength
++                    ? _stake.computationUnits // FIX: a stake lasting at most one epoch can use at most the units it was granted
++                    : (_stake.computationUnits * epochLength) / (uint256(_stake.lockEnd - _stake.lockStart));
+             }
+```
+
+**Why it stops the exploit.** The attack relies on a 1-block stake being scaled up by
+`epochLength / duration = 5`. With the cap, the 10 SQD stake for 1 block reports the 10 units it
+was granted instead of 50, so no free over-allocation exists. The PoC's `Exploit.run()` asserts
+the inflated figure, so on the patched code it reverts with `available mismatch` and nothing is
+recorded at the sink. Stakes of one epoch or longer report exactly what they did before.
+
+**Provenance.** Pashov's recommendation was a minimum staking duration of one epoch. Subsquid
+instead capped the view in [commit b4e0dab](https://github.com/subsquid/subsquid-network-contracts/commit/b4e0dabcbae01dfd7625983566622a9df676c01b)
+("Limit CUs per epoch by total amount"): `if (_stake.duration <= epochLength) return _stake.computationUnits;`.
+Inside the multi-stake loop that early `return` would drop every other active stake of the
+peer, so the patch adds the short stake's units to `total` instead: same cap, correct sum. This
+PoC's `Stake` has no `duration` field, so the patch uses `lockEnd - lockStart`, as the
+vulnerable line does. (Subsquid later moved to one stake per operator, and the current
+`computationUnitsAvailable` keeps the same `duration <= epochLength` cap.)
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol](patch/src/test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av.sol);
+[test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol](test/31547-h-02-computationunitsavailable-can-overestimate-number-of-av_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_shortDurationInflatesComputeUnits` (control, original code) | PASS: 10 units granted, 50 reported available, 40 over-allocated to the sink |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `available mismatch`; nothing minted to the sink; the same 1-block stake reports 10 available for 10 granted |
+| `test_patched_perEpochShareStillWorks` (functionality) | PASS: 20-block stake of 2000 units still reports 500 per epoch, a one-epoch stake its full 50, stakes add up (510), expired stakes count 0 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed registry. "Go to the fix" stops on the capped line in
+`computationUnitsAvailable`.
+
 ## PoC
 
 Registry (Foundry, local deploy — verbatim vulnerable source + harm-asserting test):

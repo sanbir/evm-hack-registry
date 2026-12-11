@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay the pool only from the router's own balance, never from an address in the callback data",
+  "summary": "`swapUniV3` now pulls the user's tokens into the router before calling the pool (and only from `msg.sender`), and passes just `abi.encode(tokenIn)` as callback data. `uniswapV3SwapCallback` pays the caller with `safeTransfer` from the router's own balance, so a fake pool can no longer name a victim whose allowance the router spends. The TridentCL pair gets the same change.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0x827179dD56d07A7eeA32e3873493835da2866976#code",
+    "note": "Sushi replaced RouteProcessor2 with RouteProcessor3 after the incident. The swapUniV3 / uniswapV3SwapCallback changes are taken verbatim from RouteProcessor3's verified source (contracts/RouteProcessor3.sol). RouteProcessor3 also dropped the TridentCL pool type; to keep RouteProcessor2's interface, the patch instead applies the same pull-first / pay-from-own-balance change to swapTridentCL / tridentCLSwapCallback, whose callback had the identical bug. RouteProcessor3's other additions (Ownable, pause, events, permit commands) are not part of this fix and are left out."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x044b75f554b886a065b9567891e45c79542d7357",
+      "chainId": 1,
+      "contractName": "RouteProcessor2",
+      "files": [
+        "contracts/RouteProcessor2.sol"
+      ]
+    }
+  ],
+  "test": "test/Sushi_Router_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "SafeERC20: low-level call failed",
+    "label": "Reverts with SafeERC20: low-level call failed: the router holds no WETH of its own to pay the fake pool, and the victim keeps its 100 WETH"
+  },
+  "fix": {
+    "contract": "0x044b75f554b886a065b9567891e45c79542d7357",
+    "file": "contracts/RouteProcessor2.sol",
+    "line": 347,
+    "title": "Fix: the callback no longer reads a payer from its data",
+    "text": "The callback data is now decoded as just `tokenIn`; the victim address the fake pool appended is ignored. The callback then pays `msg.sender` with `safeTransfer` from the router's own balance (line 353) instead of `safeTransferFrom(from, …)`. A user's tokens are pulled only in `swapUniV3`, before the pool is called, and only from `msg.sender`, so no callback can spend someone else's allowance."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Same attack: name yourself as the pool",
+      "text": "run() builds the same route as before (commandCode 1, poolType 1 Uniswap V3) with `pool = address(this)`."
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Call processRoute() with nothing in",
+      "text": "tokenIn/tokenOut are the native sentinel and amountIn is 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x044b75f554b886a065b9567891e45c79542d7357",
+      "file": "contracts/RouteProcessor2.sol",
+      "line": 321,
+      "title": "The router still calls the fake pool",
+      "text": "The pool address still comes from the route, so the router calls the attacker's `swap()`. What changed: a user's input is now pulled into the router before this call (lines 315-318, skipped here because commandCode 1 swaps from the router's own balance), and the callback data is only `abi.encode(tokenIn)`, with no payer address."
+    },
+    {
+      "contract": "exploit",
+      "line": 91,
+      "title": "Fake pool re-enters the callback naming the victim",
+      "text": "swap() calls uniswapV3SwapCallback(100e18, 0, abi.encode(WETH, victim)) as before."
+    },
+    {
+      "contract": "0x044b75f554b886a065b9567891e45c79542d7357",
+      "file": "contracts/RouteProcessor2.sol",
+      "line": 345,
+      "title": "The identity check still passes",
+      "text": "`msg.sender == lastCalledPool` holds: the attacker is the pool it named. The fix does not depend on this check."
+    },
+    {
+      "contract": "0x044b75f554b886a065b9567891e45c79542d7357",
+      "file": "contracts/RouteProcessor2.sol",
+      "line": 347,
+      "title": "Fix: only the token is decoded",
+      "text": "`(address tokenIn) = abi.decode(data, (address))`: WETH is read, the victim address is ignored. The router will pay the 100 WETH with `safeTransfer` from its own balance."
+    },
+    {
+      "contract": "0x044b75f554b886a065b9567891e45c79542d7357",
+      "file": "@openzeppelin/contracts/utils/Address.sol",
+      "line": 241,
+      "title": "The router has no WETH: revert",
+      "text": "WETH's transfer from the router fails (it holds no WETH), so SafeERC20 reverts with `SafeERC20: low-level call failed` and the whole processRoute is rolled back. The victim keeps its 100 WETH and its allowance."
+    }
+  ]
+}

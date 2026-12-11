@@ -191,6 +191,74 @@ sequenceDiagram
 Where `collect0`/`collect1` are accumulated from the burn-principal and
 fee amounts actually owed to THIS position, not `type(uint128).max`.
 
+## Fix
+
+**Collect only the claiming position's own fee share from the Uniswap pool.** `claim()` passes
+the position's computed share (`amount0`/`amount1`) to `pool.collect()` instead of
+`type(uint128).max`, and pays the owner at most what the pool returned. Nothing else changes: the
+fee-share arithmetic, the `feeTaker` transfers, the storage layout and the interface are as before.
+
+```diff
+         // real amount collected from uintswap pool
+-        // @> VULN: collects the ENTIRE available fee balance for the shared tick
+-        // range at once, not just this position's own computed share `amount0/1` --
+-        // draining fees still owed to every OTHER not-yet-claimed position.
++        // FIX: request only this position's own share, so other positions' fees stay in the pool.
+         (uint128 amountCollected0, uint128 amountCollected1) =
+-            pool.collect(address(this), TICK_LOWER, TICK_UPPER, type(uint128).max, type(uint128).max);
+-
++            pool.collect(address(this), TICK_LOWER, TICK_UPPER, uint128(amount0), uint128(amount1));
++        // Uniswap may round collect() down by a wei: never pay out more than was collected.
++        amount0 = amount0 > amountCollected0 ? amountCollected0 : amount0;
++        amount1 = amount1 > amountCollected1 ? amountCollected1 : amount1;
+         TransferHelper.safeTransfer(address(token0), ownerOf[tokenId], amount0);
+         TransferHelper.safeTransfer(address(token1), ownerOf[tokenId], amount1);
+ 
+-        // transfer fee to fee taker -- this is the OTHER positions' still-unclaimed share
++        // transfer fee to fee taker -- only the excess over this position's own share (0 after the fix)
+         TransferHelper.safeTransfer(address(token0), feeTaker, amountCollected0 - amount0);
+         TransferHelper.safeTransfer(address(token1), feeTaker, amountCollected1 - amount1);
+```
+
+**Why it stops the exploit.** The harm comes from investor1's `collect()` pulling the whole
+200/200 pot, so `amountCollected - amount` (investor2's 100/100) is forwarded to `feeTaker`. With
+the fix `collect()` is asked for investor1's 100/100 only: investor1 is paid 100/100, `feeTaker`
+receives 0, and investor2's 100/100 stays in the shared position. The run's check that `feeTaker`
+received the diverted 100 reverts with `harm not demonstrated: feeTaker did not receive diverted
+fees` and the run is rolled back. Replaying the same claims step by step on the patched pool,
+investor2's `claim(2)`, which reverted with `ST` on the original code, pays 100/100.
+
+**Provenance.** The sponsor confirmed the finding; the Code4rena report links no fix commit. The
+deployer that put the contest version of `ILOPool` on Arbitrum (`0xc65e3024…c125`, 2024-06-12,
+still `type(uint128).max`; [verified source](https://github.com/tintinweb/smart-contract-sanctuary-arbitrum/blob/master/contracts/mainnet/c6/c65e3024ad51d0601a1c6aa7e35336c5cd053125_ILOPool.sol))
+deployed rebuilt `ILOPool` contracts after the contest ended on 2024-06-21, for example
+`0x539d1cb2…df02` (2024-06-26; [verified source](https://github.com/tintinweb/smart-contract-sanctuary-arbitrum/blob/master/contracts/mainnet/53/539d1cb293f17ba3928021469776e9614efadd02_ILOPool.sol)).
+Their `claim()` asks `collect()` for `amount0 + fees0` / `amount1 + fees1` (burnt
+principal plus this position's fees) and caps the user's payout at the collected amount, because
+Uniswap can round the collected amount down. The PoC's reduced `claim()` burns no liquidity, so
+the requested amount is the fee share alone; the patch applies those two parts of the shipped
+change. Ryonen's recommendation (`collect0`/`collect1` accumulated from the burn and fee amounts)
+is the same idea.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol](patch/src/test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap.sol);
+[test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap_patch.sol](test/35753-h-01-most-users-wont-be-able-to-claim-their-share-of-uniswap_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_second_investor_permanently_unable_to_claim_fees` (control, original code) | PASS: investor1 paid 100, `feeTaker` 100, investor2 0 and its claim reverts |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with the harm check; `feeTaker` gets 0; replayed by hand, investor1 and investor2 each receive 100/100 and the pot ends at 0 |
+| `test_patched_unequalPositionsClaimOverSeveralRounds` (functionality) | PASS: 25%/75% positions over two fee rounds are paid 200/300 and 600/900, a repeated claim pays 0, nothing goes to `feeTaker` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `ILOPool`. "Go to the fix" stops on the `collect()` call that now asks
+for investor1's 100/100 only.
+
 ## How to reproduce
 
 ```bash

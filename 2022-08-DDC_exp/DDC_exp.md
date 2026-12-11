@@ -375,6 +375,60 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Let only the token itself call handleDeductFee.** `handleDeductFee()` now requires
+`msg.sender == address(this)`. That is the whole change: no storage layout change, no interface
+change, no new state. The token's own transfer paths already reach the function as
+`this.handleDeductFee(...)` (in `_transferFrom` and `_transferFromFee`), so they keep working.
+
+```diff
+     function handleDeductFee(ActionType actionType, uint256 feeAmount, address from,address user) external override {
++        require(msg.sender == address(this), "Not self");
+         distributeFee(actionType, feeAmount, from,user);
+     }
+```
+
+**Why it stops the exploit.** The attack depends on an outside caller choosing both `from` (the
+DDC/USDT pair) and `feeAmount` (the pair's whole DDC balance minus 1 wei). With the fix the
+attacker's `handleDeductFee(0, 2,475,934.91 DDC, pair, self)` reverts with `"Not self"` before
+`distributeFee()` runs. Because the whole attack transaction reverts, `sync()` and the drain sell
+never happen. The pair keeps its 2,476,516.14 DDC and 110,106.06 USDT, and the attacker gets
+0 USDT (on the original code it gets 104,625.38 USDT). Earlier in the same run, the ~58 DDC fee on the attacker's
+own buy passes the new check, because the token takes that fee through its own self-call.
+
+**Provenance.** No official DDC/BananaSwap post-mortem, fix commit or patched redeploy was found.
+A third-party ImmuneBytes incident write-up names the same cause, `handleDeductFee` accepting an
+unchecked `feeAmount` and `from`, and recommends adding checks. (Its blog URL no longer resolves, so
+it is not linked.)
+The patch is ours. It is the self-call check that Remediation item 1 calls "sufficient and exact".
+We left out the `isManager` alternative from that item, because a manager could still debit any
+holder, including the pair. Every legitimate caller in the contract is the token itself, so the
+self-call check closes the hole without needing to bound `feeAmount` separately.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/banana/BananaSwapToken.sol](patch/src/contracts/banana/BananaSwapToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.4, 9999 runs) and
+etched over the live token at the fork block
+([patch/runtime/](patch/runtime/0x443195aa3a4357242a7427fc8ce5f20c1e71fcb1.hex)).
+[test/DDC_patch.sol](test/DDC_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-08-DDC_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker gets 104,625.38 USDT; the pair's USDT falls from 110,106.06 to 235 wei |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `"Not self"`; the pair keeps 110,106.06 USDT and 2,476,516.14 DDC; a direct `handleDeductFee` call on the pair also reverts |
+| `test_patched_buyAndSellStillWork` (trading still works) | PASS: 1 BNB buys 5,077.90 DDC (the buy fee is still deducted), and selling it back returns 192.97 USDT |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the new `require` at the moment
+it rejects the attacker's call.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

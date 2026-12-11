@@ -193,6 +193,86 @@ Per the report: update the withdrawal queue / decrease the asset registry's
 operator's EigenLayer shares — whether by setting its strategy cap to 0 or by
 removing the operator outright.
 
+## Fix
+
+**Remove an exiting operator's shares from sharesHeld when its cap is set to 0.** In the cap-to-0
+branch of `setOperatorStrategyCap()`, right after the operator's allocation is queued for an
+EigenLayer exit, the registry now calls `assetRegistry.decreaseSharesHeldForAsset(allocation)` and
+sets the operator's allocation to 0. Nothing else changes: the storage layout, the interfaces,
+`requestWithdrawal()` and the non-zero cap branches are as before.
+
+```diff
+             // If the operator has allocations, queue them for exit.
+             if (currentShareDetails.allocation > 0) {
+                 _queueOperatorStrategyExit(operatorId, currentShareDetails.allocation);
++                assetRegistry.decreaseSharesHeldForAsset(currentShareDetails.allocation); // FIX: exited shares leave sharesHeld
++                currentShareDetails.allocation = 0; // FIX: the operator no longer holds them (Rio PR #14)
+             }
+             // (utilizationHeap.removeByID(operatorId) — omitted, not relevant to this bug)
+         } else if (currentShareDetails.cap == 0 && newCap > 0) {
+             // (utilizationHeap.insert — omitted, not relevant to this bug)
+         } else {
+             // (utilizationHeap.updateUtilizationByID — omitted, not relevant to this bug)
+         }
+ 
+-        // @> VULN: the operator's cap is updated and its EigenLayer exit is
+-        // queued above, but assetRegistry.decreaseSharesHeldForAsset() is NEVER
+-        // called for the shares just queued for exit. `sharesHeld` (which
+-        // RioLRTCoordinator.requestWithdrawal() reads to compute
+-        // `availableShares`) stays exactly as inflated as before this call.
+-        // OperatorRegistryV1Admin.sol:L231-270 (no decreaseSharesHeldForAsset call).
++        // FIX: the shares queued for exit above were removed from `sharesHeld`,
++        // so RioLRTCoordinator.requestWithdrawal() no longer counts them as
++        // `availableShares` and cannot promise them to a user a second time.
++        // OperatorRegistryV1Admin.sol:L231-270 (now with the decrease).
+         currentShareDetails.cap = newCap;
+```
+
+**Why it stops the exploit.** The harm needs `sharesHeld` to still read 500e18 after the admin's
+call has queued those 500e18 for an exit. With the fix, the same call drops `sharesHeld` to 0, so
+`requestWithdrawal()` computes `availableShares = 0`. The run's own check that the ledger stayed
+inflated (`require(... == ALLOCATION, "sharesHeld should remain inflated (the bug)")`) reverts and
+the whole run is rolled back. Replaying the two steps by hand on the patched code, the exit is
+still queued (500e18), but the user's `requestWithdrawal(500e18)` reverts with
+`INSUFFICIENT_SHARES_FOR_WITHDRAWAL`: 500e18 in total is committed to leave, the amount that
+exists, instead of 1000e18.
+
+**Provenance.** This implements the report's recommendation: update the shares held / withdrawal
+queue when the operator registry admin removes an operator's EigenLayer shares
+([issue #10](https://github.com/sherlock-audit/2024-02-rio-network-core-protocol-judging/issues/10)).
+Rio's fix PR for the linked duplicates (rio-org/rio-sherlock-audit#14, a private repository) was
+summed up by the lead Watson as "Sets allocation to 0"; the patch includes that line, which is
+also in Rio's public
+[`OperatorRegistryV1Admin.setOperatorStrategyCap`](https://github.com/rio-org/rio-monorepo/blob/main/packages/protocol/contracts/utils/OperatorRegistryV1Admin.sol).
+Zeroing the allocation alone does not stop this PoC's double commitment, and in the
+[#361](https://github.com/sherlock-audit/2024-02-rio-network-core-protocol-judging/issues/361)
+fix review the lead Watson noted that not removing operator-exit shares from the available shares
+was "considered acceptable for now". So the Status line above overstates it: the protocol fixed
+the allocation duplicates, not the `sharesHeld` double count, and the `decreaseSharesHeldForAsset`
+call is ours. In the full protocol the deposit pool also decreases `sharesHeld` when an operator
+exit completes; with this change that later decrease would have to be skipped for operator-exit
+withdrawals. The reduced model has no completion step.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol](patch/src/test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total.sol);
+[test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total_patch.sol](test/30897-h-2-setting-the-strategy-cap-to-0-does-not-update-the-total_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: `sharesHeld` stays 500e18, 500e18 exit queued + 500e18 withdrawal accepted = 1000e18 committed |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `sharesHeld should remain inflated (the bug)`; replayed by hand, `sharesHeld` is 0 after the exit and `requestWithdrawal(500e18)` reverts with `INSUFFICIENT_SHARES_FOR_WITHDRAWAL`; 500e18 committed in total |
+| `test_patched_remainingSharesStillWithdrawable` (functionality) | PASS: two operators (300e18 + 200e18); zeroing operator 1 leaves `sharesHeld` 200e18, a user withdraws 200e18 and 1 more share reverts; re-enabling the cap changes nothing |
+| `test_patched_nonZeroCapChangeKeepsShares` (functionality) | PASS: a non-zero cap change queues no exit, keeps `sharesHeld` at 500e18, and a 500e18 withdrawal is accepted |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed registry. "Go to the fix" stops on the `decreaseSharesHeldForAsset` call
+that runs right after the exit is queued.
+
 ## How to reproduce
 
 ```bash

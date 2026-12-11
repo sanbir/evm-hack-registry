@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the trigger fee from the buyer in settleWithBuyout",
+  "summary": "`settleWithBuyout` now pays the originator's `triggerFee` with `asset.safeTransferFrom(msg.sender, originator, fee)`, the way it already pulls the other lenders' repayment. The fee comes from the buyer, so the escrow of other auctions in the shared balance can no longer pay it.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/54",
+    "note": "Gondi confirmed H-05 and mitigated it as \"Change to safeTransferFrom buyer\" (fix branch pixeldaogg/florida-contracts fix/50, listed in the code-423n4/2024-05-gondi-mitigation README). The mitigation review (minhquanym, issue 54; also oakcobalt #45 and bin2chen #6) confirms the change: asset.safeTransfer(_auction.originator, fee) became asset.safeTransferFrom(buyer, _auction.originator, fee). In this reduction the buyer is msg.sender. That is the only code change; the patch also rewords the two comments that called the line a bug."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35207-h-05-triggerfee-is-stolen-from-other-auctions-during-settlew.sol",
+      "patched": "patch/src/test/35207-h-05-triggerfee-is-stolen-from-other-auctions-during-settlew.sol"
+    }
+  ],
+  "test": "test/35207-h-05-triggerfee-is-stolen-from-other-auctions-during-settlew_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "allow",
+    "label": "Reverts with allow: the buyer approved only the 100 USDC repayment, so the 10 USDC fee cannot be pulled; originator B gets 0 and no auction's escrow moves"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 161,
+    "title": "Fix: the fee is pulled from the buyer",
+    "text": "settleWithBuyout now calls asset.safeTransferFrom(msg.sender, originator, fee) instead of paying the fee out of the house balance. The buyer approved only the 100 USDC it repaid to auction B's other lender, so pulling the 10 USDC fee fails the token's allowance check with allow. The revert rolls back the whole run: the originator gets nothing and auction A's 1000 USDC is never touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 218,
+      "title": "Same run: auction A escrows 1000 USDC",
+      "text": "run() starts exactly as before. An unrelated auction deposits its lenders' capital into the shared auction-house balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 226,
+      "title": "Auction B opens alongside A",
+      "text": "A second auction escrows 100 USDC with a 10% trigger fee. The house now holds 1100 USDC for the two auctions."
+    },
+    {
+      "contract": "exploit",
+      "line": 237,
+      "title": "The main lender settles B with a buyout",
+      "text": "The buyer approves the house for the 100 USDC repayment only, then calls settleWithBuyout(B), as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 148,
+      "title": "Repayment is pulled from the buyer (unchanged)",
+      "text": "The house pulls 100 USDC from the buyer to B's other lender. This uses up the buyer's whole allowance."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 161,
+      "title": "Fix: the fee must come from the buyer",
+      "text": "safeTransferFrom(msg.sender, originator, 10 USDC) needs an allowance the buyer never gave, so the token reverts with allow. The run is rolled back: originator B holds 0 USDC and auction A's escrow is never used to pay B's fee."
+    }
+  ]
+}

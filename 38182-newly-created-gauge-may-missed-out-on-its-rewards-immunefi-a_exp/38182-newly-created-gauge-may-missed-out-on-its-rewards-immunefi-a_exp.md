@@ -231,6 +231,79 @@ Per the finding's implied fix, move the `_claimable` read to **after**
 This ensures `_claimable` always reflects the fully up-to-date value,
 including any share `_updateFor` just wrote as part of this very call.
 
+## Fix
+
+**Accrue the gauge's share before reading what it is owed.** `_distribute()` now calls
+`_updateFor(_gauge)` first, then reads `claimable[_gauge]` into `_claimable` and resets it. The
+reset, the payout and everything else stay as they were; the storage layout and the interface are
+unchanged.
+
+```diff
+     function _distribute(address _gauge) internal {
++        // FIX: run _updateFor FIRST, so the share it accrues up to the
++        //      current global index (a new gauge's first share included)
++        //      is already in claimable[_gauge] when it is read below.
++        _updateFor(_gauge);
++
+         uint256 _claimable = claimable[_gauge];
+ 
+         // Reset claimable amount
+         claimable[_gauge] = 0;
+ 
+-        _updateFor(_gauge);
+-
+-        // @> VULN: `_claimable` was read from storage BEFORE _updateFor()
+-        //          just wrote this epoch's newly-computed amount into
+-        //          claimable[_gauge]. For a gauge whose FIRST-EVER sync
+-        //          happens inside this very _updateFor() call, `_claimable`
+-        //          is still 0 here even though claimable[_gauge] is now
+-        //          nonzero -- the gauge receives NOTHING this round.
++        // `_claimable` is now up to date: a gauge whose first-ever sync
++        // happened in the _updateFor() call above is paid its share on
++        // this call, not one distribute() later.
+         if (_claimable > 0) {
+             Gauge(_gauge).notifyRewardAmount(_claimable);
+         }
+```
+
+**Why it stops the exploit.** The bug is that `_claimable` is read before the gauge's first sync
+writes its share. With the fix, the first `distribute(gauge)` syncs gauge A (its `supplyIndex` goes
+from 0 to the global index), `claimable[gauge]` becomes 100,000 ALCX, `_claimable` reads that value,
+and the pool receives the 100,000 ALCX on this first call. A second `distribute()` with no new
+rewards pays nothing more. The PoC's `run()` requires the first distribute to pay nothing, so it
+now reverts with `harm not demonstrated: gauge should receive nothing on its first distribute`.
+
+**Provenance.** Derived. The Immunefi report (Alchemix Boost, published as
+[#31295](https://reports.immunefi.com/alchemix/31295-sc-high-newly-created-gauge-may-missed-out-on-its-rewards))
+describes the cause but gives no code fix, and the
+[alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao) main branch (`f1007439`)
+still reads `claimable` before `_updateFor`; no later fix commit was found. The read-before-update
+order came from Alchemix commit
+[`bd0ed0a9`](https://github.com/alchemix-finance/alchemix-v2-dao/commit/bd0ed0a9c1dff6123001826282c8212bd0af70c6)
+("resolves 5.4"), which moved `_updateFor` below the read when it added the reset of
+`claimable[_gauge]`. The patch puts `_updateFor` back before the read and keeps the reset, which is
+the reorder the Remediation section above describes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol](patch/src/test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a.sol);
+[test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a_patch.sol](test/38182-newly-created-gauge-may-missed-out-on-its-rewards-immunefi-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_firstDistributeMissesReward` (control, original code) | PASS: the first `distribute()` pays the pool 0 while `claimable` is nonzero; only the second pays |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with the harm check; replaying the steps, the first `distribute()` pays the full 100,000 ALCX, `claimable` is 0 after it and a second call adds nothing |
+| `test_patched_distributePaysEachEpochOnTime` (functionality) | PASS: two gauges weighted 3000/1000 get 3000/1000 ALCX of epoch 1 and 6000/2000 of epoch 2, each on that epoch's distribute |
+| `test_patched_preSyncedGaugePaidOnce` (functionality) | PASS: a gauge synced by `updateFor()` first is paid its 1000 ALCX once, not twice |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Voter. "Go to the fix" stops on the `_updateFor` call that now runs
+before the read.
+
 ## How to reproduce
 
 ```bash

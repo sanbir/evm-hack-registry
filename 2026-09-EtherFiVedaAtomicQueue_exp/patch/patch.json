@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only let the solver itself call solve()",
+  "summary": "solve() now reverts with `AtomicQueue__SolverNotCaller` unless `msg.sender == solver`. `want` is pulled from `solver` with `safeTransferFrom`, so only an address that starts the solve itself can have its queue allowance spent; a third party can no longer name an approver as the solver.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://x.com/SlowMist_Team/status/2098344499923784048",
+    "note": "SlowMist's incident analysis names the cause: solve() never verifies solver == msg.sender (no signature, registration or consent). The deployed queue cannot be paused or upgraded and no code fix was published, so this code change is ours: the solver == msg.sender check the analysis says is missing. Veda's later AtomicQueue (Se7en-Seas/boring-vault src/atomic-queue/AtomicQueue.sol) instead gates solve() with requiresAuth; that needs Auth's owner/authority storage and a constructor, which cannot be placed over this immutable deployment. Veda's own AtomicSolverV3 always calls queue.solve(..., address(this)), so legitimate solvers already satisfy the check."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xd45884b592e316eb816199615a95c182f75dea07",
+      "chainId": 1,
+      "contractName": "AtomicQueue",
+      "files": [
+        "src/modules/atomic-queue/AtomicQueue.sol"
+      ]
+    }
+  ],
+  "test": "test/EtherFiVedaAtomicQueue_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "AtomicQueue__SolverNotCaller(0x69da29127bc31909c26080105b585345dde847d4)",
+    "label": "Reverts with AtomicQueue__SolverNotCaller on the first solve(): nothing is pulled, the 11 approvers keep 14.4455 liquidETH and 7.05 USDC"
+  },
+  "fix": {
+    "contract": "0xd45884b592e316eb816199615a95c182f75dea07",
+    "file": "src/modules/atomic-queue/AtomicQueue.sol",
+    "line": 199,
+    "title": "Fix: the caller must be the solver",
+    "text": "solve() now starts with `if (msg.sender != solver) revert AtomicQueue__SolverNotCaller(solver);`. The exploit contract calls solve() but names the victim 0x69da…47D4 as solver, so the check fails before any token moves. A real solver contract calls solve() with its own address and passes."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 169,
+      "title": "Same attack: mint a worthless offer token",
+      "text": "The exploit deploys JunkToken and mints 100 tokens, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 171,
+      "title": "Approve the queue for junk",
+      "text": "The exploit approves AtomicQueue to spend its junk so solve() could pull the offer from it."
+    },
+    {
+      "contract": "exploit",
+      "line": 183,
+      "title": "Self-request: sell junk, want liquidETH",
+      "text": "updateAtomicRequest is unchanged and still open to anyone: offerAmount = 12.366762997907905993 (the first victim's allowance), atomicPrice = 1e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 187,
+      "title": "solve() names the victim as solver",
+      "text": "solve(junk, liquidETH, [exploit], '', 0x69da…47D4). The caller is the exploit contract; the solver argument is the victim."
+    },
+    {
+      "contract": "0xd45884b592e316eb816199615a95c182f75dea07",
+      "file": "src/modules/atomic-queue/AtomicQueue.sol",
+      "line": 199,
+      "title": "Fix: msg.sender != solver, revert",
+      "text": "The new first check in solve() sees that the exploit, not 0x69da…47D4, is calling. It reverts with AtomicQueue__SolverNotCaller before the junk transfer, the finishSolve callback or the want transferFrom. The whole attack transaction reverts: no approver loses anything."
+    }
+  ]
+}

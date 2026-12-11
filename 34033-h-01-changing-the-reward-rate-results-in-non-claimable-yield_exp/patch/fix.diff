@@ -1,0 +1,17 @@
+--- a/test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol
++++ b/test/34033-h-01-changing-the-reward-rate-results-in-non-claimable-yield.sol
+@@ -40,12 +40,12 @@
+     }
+ 
+     function setDailyRewardRate(uint256 newRate) external {
++        distributeRewards(); // FIX: pay the days accrued at the old rate before the cursor moves
+         dailyRewardRate = newRate;
+-        // @> VULN: lastReward is moved to the current day, so already-accrued days drop out of pending()
+         lastReward = block.timestamp / 1 days;
+     }
+ 
+-    function distributeRewards() external {
++    function distributeRewards() public {
+         uint256 reward = pending();
+         lastReward = block.timestamp / 1 days;
+         paid += reward;

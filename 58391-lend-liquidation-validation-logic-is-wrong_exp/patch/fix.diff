@@ -1,0 +1,11 @@
+--- a/test/58391-lend-liquidation-validation-logic-is-wrong.sol
++++ b/test/58391-lend-liquidation-validation-logic-is-wrong.sol
+@@ -130,7 +130,7 @@
+      */
+     function _checkLiquidationValid(LZPayload memory payload) private view returns (bool) {
+         (uint256 borrowed, uint256 collateral) = lendStorage.getHypotheticalAccountLiquidityCollateral(
+-            payload.sender, LToken(payable(payload.destlToken)), 0, payload.amount // @> VULN: payload.amount is the collateral SEIZE amount, passed here as a hypothetical borrowAmount — flags healthy positions as liquidatable
++            payload.sender, LToken(payable(payload.destlToken)), 0, 0 // FIX: no hypothetical borrow; payload.amount is the seize amount, so check the position's current health
+         );
+         return borrowed > collateral;
+     }

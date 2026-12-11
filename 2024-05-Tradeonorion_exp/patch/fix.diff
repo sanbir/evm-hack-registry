@@ -1,0 +1,20 @@
+--- a/contracts/OrionVault.sol
++++ b/contracts/OrionVault.sol
+@@ -42,8 +42,17 @@
+ 	function requestReleaseStake() public {
+ 		address user = _msgSender();
+ 		Stake storage stake = stakingData[user];
++		bool wasLiability = assetBalances[user][address(_orionToken)] < 0;
+ 		assetBalances[user][address(_orionToken)] += int192(uint192(stake.amount));
+ 		emit LibExchange.BalanceChange(user, address(_orionToken), int192(uint192(stake.amount)));
++		if (wasLiability)
++			MarginalFunctionality.updateLiability(
++				user,
++				address(_orionToken),
++				liabilities,
++				uint112(stake.amount),
++				assetBalances[user][address(_orionToken)]
++			);
+ 		stake.amount = 0;
+ 		stake.phase = StakePhase.NOTSTAKED;
+ 	}

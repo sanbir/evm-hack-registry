@@ -1,0 +1,26 @@
+--- a/src/lbp/BazaarVault.sol
++++ b/src/lbp/BazaarVault.sol
+@@ -98,6 +98,7 @@
+         registeredPool(singleSwap.poolId)
+         returns (uint256 amountCalculated)
+     {
++        require(msg.sender == funds.sender, "sender not allowed");
+         require(!funds.fromInternalBalance && !funds.toInternalBalance, "internal balance unsupported");
+         require(singleSwap.amount > 0, "zero swap amount");
+         require(block.timestamp <= deadline, "deadline exceeded");
+@@ -165,6 +166,7 @@
+         nonReentrant
+         registeredPool(poolId)
+     {
++        require(msg.sender == sender, "sender not allowed");
+         (address[] memory tokens, uint256[] memory balances,) = getPoolTokens(poolId);
+         require(tokens.length == TOKENS_LENGTH && tokens.length == request.tokens.length, "mismatch token length");
+ 
+@@ -189,6 +191,7 @@
+         nonReentrant
+         registeredPool(poolId)
+     {
++        require(msg.sender == sender, "sender not allowed");
+         (address[] memory tokens, uint256[] memory balances,) = getPoolTokens(poolId);
+         require(tokens.length == TOKENS_LENGTH && tokens.length == request.tokens.length, "mismatch tokens length");
+ 

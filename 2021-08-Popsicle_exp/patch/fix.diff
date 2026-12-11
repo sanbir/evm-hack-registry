@@ -1,0 +1,54 @@
+--- a/SorbettoFragola.sol
++++ b/SorbettoFragola.sol
+@@ -2773,7 +2773,7 @@
+         token1PerShareStored = _tokenPerShare(collect1, token1PerShareStored);
+ 
+         if (account != address(0)) {
+-            UserInfo storage user = userInfo[msg.sender];
++            UserInfo storage user = userInfo[account];
+             user.token0Rewards = _fee0Earned(account, token0PerShareStored);
+             user.token0PerSharePaid = token0PerShareStored;
+             
+@@ -2816,6 +2816,15 @@
+         return tokenPerShareStored;
+     }
+     
++    // Syncs both holders' fee ledgers before PLP shares move between them, so the
++    // recipient starts from the current reward debt instead of 0. Mint and burn are
++    // skipped: deposit() and withdraw() already run updateVault(msg.sender).
++    function _beforeTokenTransfer(address from, address to, uint256) internal override {
++        if (from == address(0) || to == address(0)) return;
++        _updateFeesReward(from);
++        _updateFeesReward(to);
++    }
++    
+     /// @notice Refunds any ETH balance held by this contract to the `msg.sender`
+     /// @dev Useful for bundling with mint or increase liquidity that uses ether, or exact output swaps
+     /// that use ether for the input amount
+--- a/SorbettoFragola.sol
++++ b/SorbettoFragola.sol
+@@ -2773,7 +2773,7 @@
+         token1PerShareStored = _tokenPerShare(collect1, token1PerShareStored);
+ 
+         if (account != address(0)) {
+-            UserInfo storage user = userInfo[msg.sender];
++            UserInfo storage user = userInfo[account];
+             user.token0Rewards = _fee0Earned(account, token0PerShareStored);
+             user.token0PerSharePaid = token0PerShareStored;
+             
+@@ -2816,6 +2816,15 @@
+         return tokenPerShareStored;
+     }
+     
++    // Syncs both holders' fee ledgers before PLP shares move between them, so the
++    // recipient starts from the current reward debt instead of 0. Mint and burn are
++    // skipped: deposit() and withdraw() already run updateVault(msg.sender).
++    function _beforeTokenTransfer(address from, address to, uint256) internal override {
++        if (from == address(0) || to == address(0)) return;
++        _updateFeesReward(from);
++        _updateFeesReward(to);
++    }
++    
+     /// @notice Refunds any ETH balance held by this contract to the `msg.sender`
+     /// @dev Useful for bundling with mint or increase liquidity that uses ether, or exact output swaps
+     /// that use ether for the input amount

@@ -370,6 +370,90 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Count the strategy's pending MasterChef CAKE in balanceOf().** `StrategySyrup.balanceOf()` now
+adds `IMasterChef(masterchef).pendingCake(0, address(this))`, the CAKE the strategy has already
+earned in PancakeSwap's MasterChef but not yet claimed (the strategy's `IMasterChef` interface
+already declared `pendingCake`). `withdraw()` also caps the SmartChef withdrawal at the SYRUP
+actually staked: the pending CAKE that `balanceOf()` now counts is paid out by `leaveStaking()`,
+not withdrawn from the SmartChef. Nothing else changes: no storage, no new function, the same
+interface, and `BeefyVault` is untouched.
+
+```diff
+         if (cake_bal < _amount) {   
+             uint256 syrup_bal = IERC20(syrup).balanceOf(address(this));
+-            ISmartChef(smartchef).withdraw(_amount.sub(cake_bal).sub(syrup_bal));
++            uint256 _need = _amount.sub(cake_bal).sub(syrup_bal);
++            uint256 _staked = balanceOfPool().sub(syrup_bal); // SYRUP still in the SmartChef; leaveStaking() also pays the pending CAKE
++            ISmartChef(smartchef).withdraw(_need > _staked ? _staked : _need);
+ ...
+     function balanceOf() public view returns (uint256) {
+         return balanceOfCake()
+-               .add(balanceOfPool());
++               .add(balanceOfPool())
++               .add(IMasterChef(masterchef).pendingCake(0, address(this))); // count accrued, unclaimed CAKE
+     }
+```
+
+**Why it stops the exploit.** `BeefyVault.deposit()` prices new shares from `balance()` and only
+then calls `earn()` → `strategy.deposit()` → `MasterChef.enterStaking()`, which pays the strategy
+its 53,786.4 CAKE of pending rewards. On the original code that CAKE was outside `balance()`
+(35,395 CAKE) when the attacker's 50,000 CAKE was priced, and inside it right after, so the
+attacker's 58.5% of the shares claimed most of it. With the patch the same deposit is priced
+against a `balance()` of 89,181.36 CAKE that already includes the pending CAKE, so the round trip
+(deposit, `harvest()` from a constructor, `withdrawAll()`) returns 49,031.20 CAKE for the 50,000
+deposited: `harvest()` only takes its 5% fee out of the rewards. The attacker cannot repay the
+50,000 CAKE Venus borrow, `repayBorrow` reverts with `BEP20: transfer amount exceeds balance`, and
+the whole transaction (flash loan included) reverts with the vault's `balance()`, share supply and
+price unchanged. The withdraw cap keeps large exits working: the vault can now ask the strategy
+for more than its staked principal (staked + pending), which the original SmartChef call would
+reject with `withdraw: not good`.
+
+**Provenance.** Derived; no Beefy post-mortem or fix commit for this vault was found. Third-party
+analyses attribute the loss to the vault reinvesting before rewards were settled
+([QuillAudits weekly roundup](https://quillaudits.substack.com/p/amidst-ftx-saga-hacker-swept-more)),
+and the trace agrees: the share-price jump happens inside the attacker's own deposit (step 5a
+above), not in `harvest()`. Remediation items 3 and 5 above (restrict `harvest()`, harvest before
+pricing deposits) point at the harvest step, but restricting `harvest()` alone would only break
+this transaction: run without the `new Harvest()` step, the same deposit/withdraw nets
+31,411.24 CAKE on the original code (the PoC's own comment notes the profit is higher without
+it). Counting the pending CAKE removes the gap for both variants and is item 5's intent applied
+at the valuation instead of the call order. One more detail the tests surfaced: at the fork block
+the SmartChef holds less CTK than the strategy's pending CTK reward, so any strategy deposit
+reverts (`BEP20: transfer amount exceeds balance`) until CTK is sent to the SmartChef; the
+attacker's CTK donation is what lets the SmartChef pay, so the honest-flow tests make the same
+3 BNB donation first.
+
+**Verified with Foundry.** The verified BscScan source recompiles to the on-chain runtime (solc
+0.6.6, optimizer off, no immutables); the patched copy
+[patch/src/StrategySyrup.sol](patch/src/StrategySyrup.sol), compiled with the same settings, is
+[patch/runtime/0xc2562dd7e4caee53df0f9cd7d4dddaa53bcd3d9b.hex](patch/runtime/0xc2562dd7e4caee53df0f9cd7d4dddaa53bcd3d9b.hex),
+which [test/MooCAKECTX_patch.sol](test/MooCAKECTX_patch.sol) etches over the strategy before
+running the same attack ([patch/fix.diff](patch/fix.diff)):
+
+```bash
+_shared/run_poc.sh 2022-11-MooCAKECTX_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_harvestSandwichStealsRewards` (control, original code) | PASS: attacker keeps 29,913.72 CAKE |
+| `test_vulnerable_depositAloneRealizesRewards` (control, no harvest step) | PASS: attacker keeps 31,411.24 CAKE |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `BEP20: transfer amount exceeds balance` at the Venus repayment; attacker 0 CAKE; vault `balance()` 89,181.36 CAKE, supply and price unchanged |
+| `test_patched_depositOnlyVariantBlocked` (no harvest step, patched code) | PASS: reverts the same way; vault unchanged |
+| `test_patched_sandwichRoundTripLosesMoney` | PASS: deposit 50,000 CAKE, `harvest()`, `withdrawAll()` returns 49,031.20 CAKE |
+| `test_patched_honestDepositWithdrawRoundTrip` (functionality) | PASS: price per share 2.8023 before and after a 1,000 CAKE deposit; withdrawal returns 999.0 CAKE (0.1% fee) |
+| `test_patched_harvestStillCompounds` (functionality) | PASS: from an EOA, `harvest()` claims the 53,786.4 pending CAKE and re-stakes it less the 5% fee (staked 35,390.7 → 86,621.0 CAKE); nothing is left pending |
+| `test_patched_vaultCanWithdrawWholeStrategyBalance` (functionality) | PASS: the vault pulls staked + pending (89,181.36 CAKE) and receives 89,092.18 CAKE (0.1% fee) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed strategy. "Go to the fix" stops inside the attacker's
+`depositAll()`, where the vault's `balance()` now includes the pending MasterChef CAKE; the
+walkthrough follows the attack until the Venus repayment reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo does not

@@ -80,6 +80,66 @@ The attacker holds 1,000 CASH that belonged to the victim, and holds NFT 1 as we
 
 Add `nonReentrant` to `mergeTranches` and `refinancePartial`, the same guard `refinanceFromLoanExecutionData` already uses. A callback during refinance must not be able to insert another loan for the escrowed NFT.
 
+## Fix
+
+**Make mergeTranches take the same nonReentrant lock as refinance.** `mergeTranches` gets the
+contract's existing `nonReentrant` modifier, the one `refinanceFromLoanExecutionData` already
+uses. This is the fix Gondi shipped for H-14 (florida-contracts PR #383, confirmed in the
+[mitigation review](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/92)).
+The storage layout, the function's interface and every other function stay the same; only the
+comment above the merge write is reworded.
+
+```diff
+     function mergeTranches(uint256 _loanId, Loan memory _loan, uint256 _minTranche, uint256 _maxTranche)
+         external
+         virtual
++        nonReentrant // FIX: same lock refinanceFromLoanExecutionData holds
+         returns (uint256, Loan memory)
+     {
+         return _mergeTranchesEntry(_loanId, _loan, _minTranche, _maxTranche);
+@@
+         Loan memory loanMergedTranches = _mergeTranches(loanId, _loan, _minTranche, _maxTranche);
+-        // @> VULN: no nonReentrant. A validator callback writes a second live loan for the same NFT.
++        // mergeTranches is nonReentrant now: a validator callback inside refinance can no longer reach this write.
+         _loans[loanId] = loanMergedTranches.hash();
+```
+
+**Why it stops the exploit.** The attack needs the offer validator, called while refinance holds
+the lock, to run `mergeTranches` and store a second loan for NFT 1. With the fix that call sees
+`locked != 0` and reverts with `Reentered`. The revert unwinds the validator call and the
+refinance, so no duplicate loan exists, nothing is repaid twice and the victim is never asked to
+lend. `run()` reverts; the victim keeps 1,000 CASH, the attacker gets 0, and NFT 1 never leaves
+the attacker's wallet because the seed loan is rolled back too. A merge in its own transaction,
+or right after a refinance, still works.
+
+**Provenance.** Gondi's fix PR is in a private repository. The mitigation reviews by oakcobalt
+([#92](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/92)), minhquanym
+([#62](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/62)) and bin2chen
+([#15](https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/15)) quote it:
+`nonReentrant` on `mergeTranches()` and on `refinancePartial()`, the same as the Code4rena
+recommendation. This PoC's reduced `MultiSourceLoan` has no `refinancePartial`, so only
+`mergeTranches` changes.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol](patch/src/test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol);
+[test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code_patch.sol](test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_reentrant_merge_takes_victim_principal` (control, original code) | PASS: attacker holds 1,000 CASH and NFT 1, victim balance 0, victim loan still recorded |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Reentered`; victim keeps 1,000 CASH, attacker 0, no loan stored |
+| `test_patched_mergeTranchesStillWorks` (functionality) | PASS: merge moves the loan to id 2, clears id 1, repay returns the NFT |
+| `test_patched_refinanceThenMergeStillWorks` (functionality) | PASS: refinance with an honest validator, then a separate merge; one live loan at each step |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the lock check that reverts the
+reentrant `mergeTranches` call.
+
 ## How to reproduce
 
 ```bash

@@ -87,6 +87,64 @@ flowchart TD
 
 `rewardOwner` is drained for lock bonuses without users committing capital to the advertised lock. Timing variants (dust long lock, then large add near expiry) amplify the theft.
 
+## Fix
+
+**Pin the lock period of any existing stake, including lockPeriod 0.** `BobStaking.stake()` now
+also reverts `InconsistentLockPeriod` when the receiver already has a stake (`amountStaked > 0`)
+and asks for a different lock period, so a `lockPeriod = 0` position can no longer be topped up
+with the 21-month lock that earns the bonus. A top-up with the same lock period now restarts
+`unlockTimestamp` for the whole position. The storage layout and the external interface are
+unchanged.
+
+```diff
+-        // FIX: also reject when amountStaked > 0 && lockPeriod differs (even if stored is 0)
+-        if (stakers[receiver].lockPeriod != 0 && stakers[receiver].lockPeriod != lockPeriod) { // @> VULN: skips check when existing lockPeriod == 0
++        // FIX: an existing stake (amountStaked > 0) pins its lockPeriod, including lockPeriod == 0
++        if ((stakers[receiver].lockPeriod != 0 && stakers[receiver].lockPeriod != lockPeriod) || (stakers[receiver].amountStaked > 0 && stakers[receiver].lockPeriod != lockPeriod)) {
+             revert("InconsistentLockPeriod");
+         }
+ 
+         if (stakers[receiver].amountStaked > 0) {
+-            // subsequent stake — unlockTimestamp NOT updated
++            stakers[receiver].unlockTimestamp = uint80(block.timestamp) + lockPeriod; // FIX: a top-up re-locks the whole position
+         } else {
+             stakers[receiver].lockPeriod = lockPeriod;
+             stakers[receiver].unlockTimestamp = uint80(block.timestamp) + lockPeriod;
+```
+
+**Why it stops the exploit.** The attack's second stake asks for the 21-month lock on a position
+that already holds 400 BOB with `lockPeriod = 0`. The new clause rejects it with
+`InconsistentLockPeriod`; the revert unwinds `BonusWrapper`'s 800 BOB bonus pull and the whole
+`run()`, so the reward owner pays no bonus and no stake is booked. The `unlockTimestamp` update
+closes the timing variants the finding also lists (a dust stake left to expire, then a large
+same-period top-up): the topped-up position is locked for a full period again.
+
+**Provenance.** Pashov's recommendation for H-01: its `InconsistentLockPeriod` condition is used
+verbatim, plus its second point, updating `unlockTimestamp` when an existing staker adds more. The
+report marks the finding resolved in fixes-review commit `44842c6` of `bob-collective/bob-staking`,
+but that repository is not public, so the code BOB shipped could not be compared.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol](patch/src/test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol);
+[test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed_patch.sol](test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_bonus_without_locking` (control, original code) | PASS: 800 BOB bonus taken, 1,600 BOB staked with `lockPeriod` 0, position still unlocked |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `InconsistentLockPeriod`; nothing staked, no bonus taken |
+| `test_patched_lockSwitchRevertsAndRewardPoolKept` (same two steps, separate reward owner) | PASS: the 400 BOB unlocked stake stays, the long-lock top-up reverts, the reward owner keeps all 10,000 BOB |
+| `test_patched_longLockStakeGetsBonusAndLocks` (functionality) | PASS: a first 21-month stake of 400 gets the 800 bonus and is locked for 21 months |
+| `test_patched_sameLockTopUpsWorkAndReLock` (functionality) | PASS: lockPeriod-0 top-ups still work; a same-lock top-up after expiry re-locks the position |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `BobStaking`. "Go to the fix" stops on the lock-period check that now
+rejects the second stake.
+
 ## Sources
 
 - [AuditVault finding #63719](https://github.com/Auditware/AuditVault/blob/main/findings/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.md)

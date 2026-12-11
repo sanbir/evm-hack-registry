@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Sign from_chain in the callback digest",
+  "summary": "verifySignature() now takes `from_chain` and hashes it together with txid, from_handler, to_handler and status, as the Code4rena recommendation asks. A validator commitment then authorizes one chain string only, so a callback replayed with `from_chain = \"evil\"` fails with `Invalid signature` before the handler can turn the tx into Failed.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/code-423n4/2024-08-chakra-findings/issues/11",
+    "note": "Chakra disputed the issue (the sponsor argued txid already makes the signature unique) and no fix commit was found; the judge kept it High. The patch follows the recommendation's intent: pass from_chain to verifySignature and include it in the hash. The recommendation's sample replaces from_handler with from_chain in the hash (and misses a comma); the patch keeps from_handler and adds from_chain, the same field order the PoC's SettlementFixed control signs."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49147-h-14-malicious-actors-can-manipulate-the-cross-chain-callbac.sol",
+      "patched": "patch/src/test/49147-h-14-malicious-actors-can-manipulate-the-cross-chain-callbac.sol"
+    }
+  ],
+  "test": "test/49147-h-14-malicious-actors-can-manipulate-the-cross-chain-callbac_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Invalid signature",
+    "maxProfitWei": "0",
+    "label": "Reverts with Invalid signature: the tx never becomes Failed and no CKR is left stuck in the settlement"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 141,
+    "title": "Fix: the digest now includes from_chain",
+    "text": "message_hash is keccak256 of txid, from_chain, from_handler, to_handler and status. The attacker's commitment was made over the same fields without a chain string, so with from_chain = evil the digests differ."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 248,
+      "title": "Same attack: 10 CKR is minted for the pending callback",
+      "text": "run() starts exactly as before. This is the escrow a successful callback would release to the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 250,
+      "title": "The 10 CKR is escrowed for txid 7",
+      "text": "Status is Pending. The patched settlement takes the escrow like the original."
+    },
+    {
+      "contract": "exploit",
+      "line": 255,
+      "title": "The callback is submitted with from_chain evil",
+      "text": "The attacker passes the same commitment as before: the digest of txid 7, handler id 42, the handler address and Success, with no chain string."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 141,
+      "title": "Fix: the digest now includes from_chain",
+      "text": "verifySignature hashes \"evil\" into the message. That digest is not the one the commitment covers."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 142,
+      "title": "Verification fails and the callback reverts",
+      "text": "verify() returns false, so the call reverts with Invalid signature before the handler runs. Nothing is stored as Failed; the revert rolls back run(), escrow included, so no CKR is left in the settlement. With a commitment over ethereum the user is paid, as the patch test shows."
+    }
+  ]
+}

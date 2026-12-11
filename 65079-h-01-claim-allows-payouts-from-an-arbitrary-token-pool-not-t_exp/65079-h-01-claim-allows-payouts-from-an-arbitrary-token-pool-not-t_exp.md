@@ -62,3 +62,63 @@ forge test -vvv
 ```
 
 The browser Playground replays the same synthetic opcode-for-opcode and measures the harm: **A player who staked a game in the small-pool token (USDC) claims the payout out of the large-pool token (WETH) — Freefall.claim reads the po**. Both gates are green (registry `forge test` PASS + Playground `_verify-poc` **VERDICT: PASS**).
+
+## Fix
+
+**Bind claim() to the game's token and pay from that token's pool.** `claim()` now loads the
+game first, requires `_tokenAddress == game.tokenAddress`, and uses `game.tokenAddress` for both
+the pool it debits and the token it transfers. Nothing else changes: same storage layout, same
+`claim(address,string)` interface, and the reordered lines take the slots of the old ones.
+
+```diff
+-    // ─── verbatim vulnerable claim() core (finding 65079, Freefall.sol#L219) ───
++    // ─── PATCHED claim() core (finding 65079, Freefall.sol#L219): bound to the game's token ───
+     function claim(address _tokenAddress, string calldata _gameId) external {
+-        Pool storage pool = liquidityPool[_tokenAddress]; // @> pool chosen from caller-supplied _tokenAddress, never checked == game.tokenAddress
+         uint256 onChainGameId = offChainGameIdToOnChainGameId[_gameId];
+         Game storage game = games[onChainGameId];
++        require(_tokenAddress == game.tokenAddress, "Invalid token for claim"); // FIX: the claim token must be the game's token
++        Pool storage pool = liquidityPool[game.tokenAddress]; // FIX: pool chosen from the game's token, not the caller's
+ 
+         // payout computed from game.tokenAddress's bet
+         uint256 payout = (game.betAmount * game.determinedMultiplier) / BASIS_POINTS;
+ 
+-        pool.balance -= payout;                                  // <-- drains wrong pool
+-        tokenTransfer(_tokenAddress, payout, msg.sender);        // <-- sends attacker chosen token
++        pool.balance -= payout;                                  // debits the game's own pool
++        tokenTransfer(game.tokenAddress, payout, msg.sender);    // FIX: pays in the game's token
+     }
+```
+
+**Why it stops the exploit.** The attack plays a game staked with 1 USDC, resolves it at 100x and
+then calls `claim(WETH, "attacker-game")` so the 100-unit payout comes out of the 100 WETH pool.
+With the fix the caller's token (WETH) is compared with the game's token (USDC) before any pool
+is touched, and the call reverts with `Invalid token for claim`. The revert rolls back the whole
+run: the WETH pool keeps all 100 WETH and the attacker receives nothing. A claim in the game's
+own token still pays out as before.
+
+**Provenance.** This is Shieldify's recommendation for H-01 in the
+[Abster Freefall security review](https://github.com/shieldify-security/audits-portfolio-md/blob/main/Abster-Freefall-Security-Review.md):
+add `require(_tokenAddress == game.tokenAddress, "Invalid token for claim")` and always use
+`game.tokenAddress` for the pool and the transfer. The team answered "Fixed" and the report
+names fix-review commit `b919089`, but the `Gaply-Labs/freefall-contract` repository is no longer
+public, so the shipped code could not be checked; the patch applies the recommendation as written.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol](patch/src/test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t.sol);
+[test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t_patch.sol](test/65079-h-01-claim-allows-payouts-from-an-arbitrary-token-pool-not-t_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_crossTokenClaim_drainsUnwageredWethPool` (control, original code) | PASS: a 1 USDC game is paid 100 WETH; the WETH pool goes from 100 WETH to 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Invalid token for claim`; replayed step by step, the WETH pool and the contract keep 100 WETH, the player gets 0 WETH |
+| `test_patched_claimPaysInGameToken` (functionality) | PASS: a USDC game is paid 100 USDC from the USDC pool (WETH pool untouched); a WETH game at 2x is paid 2 WETH from the WETH pool |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Freefall`. "Go to the fix" stops on the new `require` that rejects
+claiming a USDC game against the WETH pool.

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Scale accPnlPerToken on every deposit and withdrawal, whatever its sign",
+  "summary": "`scaleVariables` now rescales `accPnlPerToken` by `supply / (supply + shares)` (or `supply / (supply - shares)`) whenever it is non-zero, not only when it is negative. A positive accumulator is halved when the 90-token deposit doubles the supply, so the implied PnL stays at 10 and settlement can no longer pay 20.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Ostium-security-review_2025-09-14.md",
+    "note": "Pashov Audit Group H-04 recommends always scaling accPnlPerToken in scaleVariables(). Ostium acknowledged the finding and shipped no fix: in 0xOstium/smart-contracts-public at v1.5.0 (8390ce4) OstiumVault.scaleVariables still rescales only when effectiveAccPnlPerTokenUsed() < 0. The patch changes the sign check to != 0 (a zero accumulator scales to zero, so this is the recommendation's 'always'); the formula, layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol",
+      "patched": "patch/src/test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al.sol"
+    }
+  ],
+  "test": "test/65202-h-04-code-does-not-scale-accpnlpertoken-in-scalevariables-al_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "acc not scaled",
+    "label": "Reverts with acc not scaled: the deposit halves accPnlPerToken to 0.05e18, so implied PnL stays 10 and the trader is paid nothing extra"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 60,
+    "title": "Fix: a positive accumulator is scaled too",
+    "text": "The check is now accPnlPerToken != 0, so the positive 0.1e18 is rescaled by supply / (supply + shares) = 100 / 200. accPnlPerToken becomes 0.05e18 and acc * supply stays 0.05 * 200 = 10 after the 100 new shares are minted."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 100,
+      "title": "Same run: mint the 90-token deposit",
+      "text": "The vault holds 100 tokens and 100 shares with trader PnL of 10, so accPnlPerToken is 0.1e18 and the share price is 0.9."
+    },
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Deposit 90 tokens",
+      "text": "deposit() is called as before. scaleVariables runs before the supply is increased."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 67,
+      "title": "Equity is assets minus the 10 of PnL (unchanged)",
+      "text": "100 - 10 = 90, so the 90-token deposit still buys 100 shares."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 60,
+      "title": "Fix: a positive accumulator is scaled too",
+      "text": "accPnlPerToken != 0 is true for 0.1e18, so the rescale runs instead of being skipped."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 61,
+      "title": "accPnlPerToken becomes 0.05e18",
+      "text": "0.1e18 * 100 / 200 = 0.05e18. With 200 shares the implied PnL is 0.05 * 200 = 10, the traders' real profit."
+    },
+    {
+      "contract": "exploit",
+      "line": 103,
+      "title": "The unscaled accumulator never appears",
+      "text": "The run requires accPnlPerToken to still be 0.1e18. It is 0.05e18, so the require reverts with acc not scaled and the whole run is rolled back: settle() never pays the extra 10 and the trader receives nothing."
+    }
+  ]
+}

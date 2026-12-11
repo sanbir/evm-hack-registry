@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Settle a bucket's pending rewards before stake/unstake resets its index",
+  "summary": "`stake` and `unstake` now add the bucket's unpaid delta to a new `pendingReward` field before they set `lastRewardIndex = rewardIndex`, and `accrueReward` pays `pendingReward` plus the new delta, then clears it. A 1-wei unstake right before `accrueReward` still resets the index, but the rewards it used to wipe are already saved and get paid.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Super-DCA-Tech/super-dca-gauge/pull/41",
+    "note": "Super DCA fixed H-4 in PR #41 (merge commit e7863d3): a pendingReward field in TokenRewardInfo, an internal _accumulatePendingRewards(info) called in stake() and unstake() before lastRewardIndex is reset, and accrueReward returning pendingReward plus the current delta and clearing it. The patch applies the same change to the PoC's reduced SuperDCAStaking, keeping its simplification that the delta itself is the payable amount (the real code multiplies by stakedAmount / 1e18). The real fix also updated previewPending(), which the reduced contract does not have. The new struct field is appended to the mapping value; no state variable is added, moved or retyped."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63422-h-4-bucket-rewards-will-be-wiped-by-stakeunstake-before-accr.sol",
+      "patched": "patch/src/test/63422-h-4-bucket-rewards-will-be-wiped-by-stakeunstake-before-accr.sol"
+    }
+  ],
+  "test": "test/63422-h-4-bucket-rewards-will-be-wiped-by-stakeunstake-before-accr_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "pending bucket rewards wiped by unstake reset",
+    "label": "Reverts with the PoC's own check: accrueReward pays the full 1e17 (100 s of rewards), not 0, so nothing is wiped"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 112,
+    "title": "Fix: the pending delta is saved before the index reset",
+    "text": "Before unstake moves lastRewardIndex up to rewardIndex, _accumulatePendingRewards adds the bucket's unpaid delta, 1e17 (100 s at 1e15 per second), to pendingReward. The reset that follows no longer erases anything."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 184,
+      "title": "Same attack: stake 100e18",
+      "text": "run() starts as before: 100e18 DCA is staked in the TOKEN_A bucket. The bucket was empty, so there is nothing to settle yet."
+    },
+    {
+      "contract": "exploit",
+      "line": 196,
+      "title": "Unstake 1 wei before accrueReward",
+      "text": "forceAdvance has simulated 100 s of rewards, so the index is 1e17 above the bucket's lastRewardIndex. The attacker unstakes 1 wei just before the gauge settles."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 112,
+      "title": "Fix: pending delta saved",
+      "text": "_accumulatePendingRewards adds the 1e17 delta to the bucket's pendingReward before anything else changes."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 141,
+      "title": "The index is still reset",
+      "text": "unstake still sets lastRewardIndex = rewardIndex, so the delta seen by accrueReward is 0, as before. The difference is that the rewards up to this index are already in pendingReward."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 153,
+      "title": "accrueReward pays the saved rewards",
+      "text": "paid = pendingReward + delta = 1e17 + 0. The full 100 s of rewards is paid and pendingReward is cleared."
+    },
+    {
+      "contract": "exploit",
+      "line": 200,
+      "title": "Nothing was wiped",
+      "text": "The run requires accrueReward to pay 0. It paid 1e17, so require(paid == 0) reverts with the PoC's own message and the whole run is rolled back."
+    }
+  ]
+}

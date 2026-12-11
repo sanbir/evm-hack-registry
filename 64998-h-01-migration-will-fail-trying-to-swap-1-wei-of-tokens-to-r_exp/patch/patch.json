@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Swap the amount that reaches the target price, not 1 wei",
+  "summary": "When the pool price is below the target, `_adjustPoolPrice` now swaps `sqrtPriceX96 - sqrtPriceX96Start` instead of a hardcoded 1 wei. The swap carries the price from 100 to the 1000 target, `adjustFailed` is false and `migrate()` burns the 1,000,000 old tokens and mints 1,000,000 new tokens to the user.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/g8keep-security-review_2024-12-12.md",
+    "note": "Pashov Audit Group H-01 recommends calculating the exact amount needed to reach the target price and swapping it, with a tolerance on the final price check. The report lists a fixes review commit (g8keep/audit-v2 7759b78), but that repository is not public, so the shipped code could not be read. In this reduction the pool moves one price unit per unit swapped, so the exact amount is the price gap sqrtPriceX96 - sqrtPriceX96Start (900); on a real Uniswap V3 pool it is the token1 amount that moves the price to sqrtPriceX96. The tolerance is not adopted: with the right amount the swap stops exactly at its price limit, so the strict comparison passes and the root cause is the amount alone. One line changes (plus its comment); layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64998-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol",
+      "patched": "patch/src/test/64998-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r.sol"
+    }
+  ],
+  "test": "test/64998-h-01-migration-will-fail-trying-to-swap-1-wei-of-tokens-to-r_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "migration should revert",
+    "label": "Reverts with migration should revert: the swap reaches the 1000 target and migrate() converts all 1,000,000 tokens, so the run's check that migration failed fails"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 103,
+    "title": "Fix: the swap amount is the gap to the target",
+    "text": "The swap amount is now sqrtPriceX96 - sqrtPriceX96Start, 1000 - 100 = 900, instead of 1 wei. The pool no longer moves by a single step to 101: the swap runs to its price limit, the 1000 target."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Same run: 1,000,000 tokens in the old pool",
+      "text": "run() starts as before. These old tokens are the position migration has to burn and replace with new tokens for the user."
+    },
+    {
+      "contract": "exploit",
+      "line": 139,
+      "title": "Call migrate",
+      "text": "migrate() first tries to push the pool sqrt price from 100 to the 1000 target."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 103,
+      "title": "Fix: the swap amount is the gap to the target",
+      "text": "The swap amount is sqrtPriceX96 - sqrtPriceX96Start = 900, not 1 wei. It is enough to carry the price from 100 to 1000."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 49,
+      "title": "The pool skips the 1-wei step",
+      "text": "amountSpecified is 900, not 1, so the pool does not tick the price by one: it sets it to the swap's price limit, the 1000 target."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 106,
+      "title": "adjustFailed is false",
+      "text": "slot0 returns 1000, equal to the target, so the require in migrate() passes."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 114,
+      "title": "The old tokens are converted",
+      "text": "migrate() burns the old pool's 1,000,000 old tokens and mints 1,000,000 new tokens to the user. Back in run(), the check that migration reverted now fails, so the run reverts with migration should revert."
+    }
+  ]
+}

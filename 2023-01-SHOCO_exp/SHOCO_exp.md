@@ -381,6 +381,58 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Make deliver() owner-only.** `deliver()` gets the token's own `onlyOwner()` modifier (remediation
+item 2 above). That is the only change: no storage layout change, no interface change, transfers and
+every other function are untouched.
+
+```diff
+-    function deliver(uint256 tAmount) public {
++    function deliver(uint256 tAmount) public onlyOwner() {
+         address sender = _msgSender();
+         require(!_isExcluded[sender], "Excluded addresses cannot call this function");
+         (uint256 rAmount,,,,,) = _getValues(tAmount);
+```
+
+**Why it stops the exploit.** The drain needs a stranger to shrink `_rTotal` between two swaps so the
+pair's `balanceOf` jumps above its cached `reserve0`. With the patch the attacker's `deliver()` call
+reverts with `Ownable: caller is not the owner` before `_rTotal` is touched. Shoco's `owner()` is
+`address(0)` at the fork block (ownership renounced), so on the live token nobody can call `deliver()`
+any more. The revert unwinds the whole attack, including the SHOCO buy: the pair keeps its
+4.302343536951834471 WETH and the attacker keeps its 2000 WETH.
+
+**Provenance.** No Shoco post-mortem, fix commit or patched redeploy was found; Shoco is an abandoned
+meme token with renounced ownership. The incident analysis
+([DeFiHackAnalysis](https://github.com/Autosaida/DeFiHackAnalysis/blob/master/analysis/2023/230119_SHOCO.md))
+names the cause (the pair is not excluded from reflections, and its `_rOwned` exceeds
+`_rTotal - _rOwned[excluded]`) and `deliver()` as the lever, but proposes no code fix. The code change
+is ours. Excluding the pair (item 1, `excludeAccount(pair)`) is an owner transaction on live state, not
+a code change, so it is not part of this patch.
+
+**Verified with Foundry.** The patched source ([patch/src/Shoco.sol](patch/src/Shoco.sol)) is compiled
+with the on-chain contract's exact compiler settings (solc 0.6.12, optimizer 40 runs), immutables
+carried over, and etched over the live `Shoco` at block 16,440,978
+([patch/runtime/](patch/runtime/0x31a4f372aa891b46ba44dc64be1d8947c889e9c6.hex)).
+[test/SHOCO_patch.sol](test/SHOCO_patch.sol) runs the PoC's attack against both versions:
+
+```bash
+_shared/run_poc.sh 2023-01-SHOCO_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_drainsPairWeth` (control, original code) | PASS: 46.402464960714259999 WETH in, 50.704299923874996115 WETH out, profit 4.301834963160736116 WETH; the pair is left with 0.000508573791098355 WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `Ownable: caller is not the owner`; pair WETH stays 4.302343536951834471, reserves and SHOCO balances unchanged, attacker still holds 2000 WETH |
+| `test_patched_honestBuyStillWorks` (functionality) | PASS: a 1 WETH buy of 187,659,499,522,340.746 SHOCO delivers 186,165,722,013,863.220 SHOCO (1% reflection tax, part of it reflected back to the buyer); reserves match `balanceOf` |
+| `test_patched_ownerCanStillDeliver` (functionality) | PASS: with an owner set, `deliver()` of half the owner's SHOCO still redistributes it (`totalFees` rises by the delivered amount, the pair gains 92,169,730,174,898.062 SHOCO) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the same
+attack against the fixed token. "Go to the fix" stops on the exploit's `deliver()` call, which now
+reverts; "View the fix" shows the one-line diff in `Shoco.sol`.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully **offline** via the shared harness, which serves the fork from a local

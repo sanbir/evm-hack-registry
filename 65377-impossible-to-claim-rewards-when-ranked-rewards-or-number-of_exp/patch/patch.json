@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Refuse to start a game until its reward strategy is configured",
+  "summary": "`FixedRanksReward` gains `rewardsConfigured()`, and `startAndRevealGameQuestion` now requires it before moving the game to `Ongoing`. A game whose ranked rewards were never set stays in `Created`, where the creator can still call `setRankedRewards`, so it can no longer conclude with a prize pool nobody can claim.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Engage-Protocol/engage-protocol/commit/96d5fbe3132bbbecb509c8ca90cc785587da5e61",
+    "note": "Majority Games fixed finding 65377 in two commits: a2e353e (https://github.com/Engage-Protocol/engage-protocol/commit/a2e353e664f7707d49a3ca9ca2bea792d731711c) adds rewardsConfigured() to IRewardStrategy, FixedRanksReward (rankedRewards[sessionId].length > 0) and ProportionalToXPReward (numberOfWinners > 0); 96d5fbe adds require(IRewardStrategy(game.rewardStrategy).rewardsConfigured(_gameId), RewardsNotConfigured(_gameId)) to SessionManager.startAndRevealGameQuestion. This matches Cyfrin's recommended mitigation. The reduced model has no IRewardStrategy interface or ProportionalToXPReward, so the check is called through the FixedRanksReward type the file already uses in claimRewards. a2e353e's other changes (bounds on setNumberOfWinners, moving InvalidRanks to the interface) are not part of this bug and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65377-impossible-to-claim-rewards-when-ranked-rewards-or-number-of.sol",
+      "patched": "patch/src/test/65377-impossible-to-claim-rewards-when-ranked-rewards-or-number-of.sol"
+    }
+  ],
+  "test": "test/65377-impossible-to-claim-rewards-when-ranked-rewards-or-number-of_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "RewardsNotConfigured(1)",
+    "label": "Reverts with RewardsNotConfigured(1): the game cannot start without ranked rewards, so no prize pool is locked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 148,
+    "title": "Fix: the game refuses to start without ranked rewards",
+    "text": "`startAndRevealGameQuestion` now asks the game's reward strategy `rewardsConfigured(1)`. No ranks were ever set for game 1, so it answers false and the call reverts with `RewardsNotConfigured(1)`. The game stays in `Created`, the only state in which `setRankedRewards` is allowed, so it can never reach `Concluded` with an unpayable prize pool."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 231,
+      "title": "Same setup: a game with no ranked rewards",
+      "text": "`run()` creates game 1 bound to `FixedRanksReward` and, as before, never calls `setRankedRewards`."
+    },
+    {
+      "contract": "exploit",
+      "line": 234,
+      "title": "The player pays the 10 USDC entry fee",
+      "text": "The player joins and the `SessionManager` now holds the 10 USDC prize pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 238,
+      "title": "The creator tries to start the game",
+      "text": "On the original code this moved the game to `Ongoing` and on to `Concluded` with no way to pay the winner."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 148,
+      "title": "Fix: start reverts with RewardsNotConfigured",
+      "text": "`rewardsConfigured(1)` returns false, so the start reverts. The game cannot run unconfigured; the creator has to set the ranks first, and only then can the game start and pay its winner."
+    }
+  ]
+}

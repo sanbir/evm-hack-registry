@@ -85,6 +85,57 @@ The borrower loses 40 SONIC. The debt they were paying down is still 100, so clo
 
 Replace the discarded subtraction with `Loans[msg.sender].borrowed = newBorrow`.
 
+## Fix
+
+**Write the reduced debt back to the loan in repay.** The line that stored the discarded
+difference now assigns the new debt to `loans[msg.sender].borrowed`. That is the only change:
+the storage layout (`discarded` stays, it is just no longer written), the interface and
+`borrow` are as before.
+
+```diff
+         sonic.transferFrom(msg.sender, address(this), amount);
+         uint256 borrowed = loans[msg.sender].borrowed;
+         uint256 newBorrow = borrowed - amount;
+-        discarded = loans[msg.sender].borrowed - newBorrow; // @> VULN: not assigned back to loans[msg.sender].borrowed
++        loans[msg.sender].borrowed = borrowed - amount; // FIX: the reduced debt (newBorrow) is written back to the loan
+     }
+```
+
+**Why it stops the exploit.** The harm is a payment that does not count: 40 SONIC moves into
+Eggs and the debt stays 100. With the fix the same `repay(40)` leaves the debt at 60. The run's
+check that the debt is still 100 (`require(debt == 100 ether, "debt unchanged")`) reverts with
+`debt unchanged`, and the whole run is rolled back: no loan, no SONIC taken. Replaying the same
+steps without that check, the debt is 60, Eggs holds the 40 paid and the borrower keeps 60.
+
+**Provenance.** This is the fix Eggs Finance shipped. Cantina recommended changing the line to
+`Loans[msg.sender].borrowed = newBorrow;`, Eggs Finance marked the finding fixed at `2f02fb77`
+and Cantina confirmed "Fixed as recommended". `Eggs.sol` at that revision has exactly that
+assignment in `repay()`
+([L372 at 2f02fb77](https://github.com/toshimon-io/eggs/blob/2f02fb778da9b002833c090e4e1ac8d038a92a7d/src/Eggs.sol#L372);
+in the audited revision `28dd9fd` it was `Loans[msg.sender].borrowed - newBorrow;` at L342).
+The patch writes the value as `borrowed - amount`, which is `newBorrow` by the line above. The
+verbatim `= newBorrow` gives the same Foundry results, but with via-IR the optimizer attributes
+that store to shared helper code, so the Playground would have no instruction on the fix line to
+stop at. `newBorrow` is left in place (the compiler warns that it is unused).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol](patch/src/test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina.sol);
+[test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina_patch.sol](test/46030-repay-does-not-decrease-borrowed-amount-as-expected-cantina_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repay_keeps_the_debt` (control, original code) | PASS: debt still 100 after repaying 40, Eggs holds 40, borrower left with 60 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `debt unchanged`; no SONIC taken; the same steps leave the debt at 60 |
+| `test_patched_repayReducesDebtInSteps` (functionality) | PASS: 100 → 60 → 35 → 0 over three payments, an over-payment of 36 reverts, Eggs gets the 100 back |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed Eggs. "Go to the fix" stops on the line that now stores the reduced debt.
+
 ## How to reproduce
 
 ```bash

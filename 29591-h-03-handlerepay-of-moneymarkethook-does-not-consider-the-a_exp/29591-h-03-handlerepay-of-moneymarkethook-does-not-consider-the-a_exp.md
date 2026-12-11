@@ -143,6 +143,90 @@ requires an upgrade — judge kept High given likelihood under liquidation races
 
 ---
 
+## Fix
+
+**Cap the hook's repay pull at the position's actual debt shares.** `handleRepay` now reads the
+position's remaining debt shares and pulls `debtShareToAmtCurrent(min(requested, actual))`
+instead of converting the caller-supplied shares. The call to `InitCore.repay` is unchanged (it
+still gets the caller's shares and applies its own cap); storage layout and the external
+interface are unchanged. This is the change INIT Capital shipped: its deployed, verified
+[MoneyMarketHook on Mantle](https://mantlescan.xyz/address/0x06cab8cbd9bb02db40eba963a8c38d4c5924da84#code)
+computes `repayShares` the same way in `_handleRepay`.
+
+```diff
+     function handleRepay(uint256 _initPosId, RepayParams memory _params) external {
+         address uToken = MockLendingPool(_params.pool).underlyingToken();
+-        // @> VULN: repayAmt is derived solely from the CALLER-SUPPLIED shares —
+-        // never min()'d against PosManager.getPosDebtShares(_initPosId, pool).
+-        // The full amount is pulled into THIS hook. InitCore.repay later silently
+-        // caps at the (possibly much smaller) actual position debt and only
+-        // transfers THAT smaller amount out of the hook into the pool — any
+-        // surplus is permanently stuck (no withdraw path on the hook).
+-        // FIX (per finding): also check provided shares against actual debt
+-        // shares inside InitCore/PosManager before transferFrom, e.g.
+-        //   uint actual = IPosManager(POS_MANAGER).getPosDebtShares(_initPosId, _params.pool);
+-        //   uint shares = _params.shares < actual ? _params.shares : actual;
+-        //   uint repayAmt = ILendingPool(_params.pool).debtShareToAmtCurrent(shares);
+-        uint256 repayAmt = MockLendingPool(_params.pool).debtShareToAmtCurrent(_params.shares);
++        // FIX (as in INIT's deployed MoneyMarketHook): size the pull from the
++        // position's ACTUAL remaining debt, not from the caller-supplied shares.
++        // Read the position's debt shares (MockLendingPool stands in for
++        // PosManager.getPosDebtShares) and convert min(requested, actual) — the
++        // same cap InitCore.repay applies — so the hook never pulls more than
++        // InitCore moves on to the pool and nothing is left behind in the hook.
++        // After a front-running liquidation zeros the debt, repayAmt is 0.
++        // InitCore.repay still receives the caller's shares and applies its own
++        // cap, exactly as in the shipped code.
++        uint256 posDebtShares = MockLendingPool(_params.pool).getPosDebtShares(_initPosId);
++        uint256 repayShares = _params.shares <= posDebtShares ? _params.shares : posDebtShares;
++        uint256 repayAmt = MockLendingPool(_params.pool).debtShareToAmtCurrent(repayShares);
+         MockToken(uToken).transferFrom(msg.sender, address(this), repayAmt);
+         // hook must approve core (stand-in for _ensureApprove)
+         MockToken(uToken).approve(address(core), repayAmt);
+```
+
+**Why it stops the exploit.** The harm needs the hook to pull an amount sized from the
+caller's 1000e18 shares after the liquidation has already zeroed the position's debt. With the
+fix the hook reads the position's debt (0), so `repayShares` and `repayAmt` are 0 and
+`transferFrom` takes nothing from the user. `InitCore.repay` caps at the same 0 debt and moves
+nothing, so the hook's balance stays 0. The Exploit's own check `require(stuck == DEBT_SHARES)`
+then reverts with `harm not demonstrated: tokens not stuck in hook`. Replaying the same steps
+without that check, the user keeps all 1,000 USDC and the hook holds 0.
+
+**Provenance.** The Code4rena report recommends checking the provided shares against the actual
+debt shares in `InitCore`/`PosManager`; the sponsor confirmed the issue
+([issue #28](https://github.com/code-423n4/2023-12-initcapital-findings/issues/28)) without
+linking a fix PR. INIT Capital's deployed
+`MoneyMarketHook._handleRepay` reads `IPosManager(POS_MANAGER).getPosDebtShares(_initPosId, pool)`,
+takes `min(_params[i].shares, posDebtShares)` and converts that; the patch ports those three
+lines into the PoC's reduced hook, with `MockLendingPool` standing in for `PosManager`. The
+deployed code also has a WNATIVE/`msg.value` branch and skips a zero `transferFrom`; both are
+unrelated to this bug and are not ported. The patch rewrites the vulnerable comment block in
+place so the line numbers stay the same.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol](patch/src/test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a.sol);
+[test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a_patch.sol](test/29591-h-03-handlerepay-of-moneymarkethook-does-not-consider-the-a_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_handleRepay_tokensStuckAfterLiquidation` (control, original code) | PASS: 1000e18 USDC stuck in the hook, debt 0, user balance 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `harm not demonstrated: tokens not stuck in hook`; hook and pool hold 0 |
+| `test_patched_liquidatedRepayPullsNothing` (same steps, no require) | PASS: user keeps 1000e18, hook holds 0, debt stays 0 |
+| `test_patched_fullRepayConsumesAll` (functionality) | PASS: full 1000e18 repay reaches the pool, debt 0, hook empty |
+| `test_patched_partialAndOverRequestedRepay` (functionality) | PASS: 400e18 partial repay leaves 600e18 debt; a 1000e18 request then pulls only 600e18, user keeps the other 1000e18 |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops on the `min()` that caps the repay
+shares at the position's 0 remaining debt.
+
+---
+
 ## Taxonomy
 
 - `severity/high`

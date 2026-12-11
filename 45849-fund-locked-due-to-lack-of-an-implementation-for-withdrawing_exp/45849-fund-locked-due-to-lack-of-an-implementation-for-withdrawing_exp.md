@@ -112,6 +112,99 @@ Add a withdraw that pays the accumulated service-fee balance to the owner. Do no
 + }
 ```
 
+## Fix
+
+**Forward the service fee to the escrow and book it there for withdrawal.** `requestService`
+deposits the whole `msg.value` (principal plus fee) instead of `request.weiAmount`. The escrow
+books the extra as `_accumulatedFees[serviceID]`, and a manager-only `withdrawAccumulatedFees`
+pays it out. The router's state, its interface and its payment check are unchanged; the escrow
+gains two state variables after `received` and one function. This is the approach Bando shipped
+in [commit e6dbaf7](https://github.com/bandohq/evm-fulfillment-protocol/commit/e6dbaf773448ee89f3fda410c2fdf5ab533fd913)
+("calculate and withdraw fees").
+
+```diff
+ contract BandoFulfillableV1 {
+     uint256 public received;
++    address public _manager = msg.sender;
++    mapping(uint256 => uint256) public _accumulatedFees;
+ 
+     function deposit(uint256 serviceID, FulFillmentRequest calldata request) external payable {
+         require(serviceID != 0, "Service ID is invalid");
+-        require(msg.value == request.weiAmount, "escrow funded with weiAmount");
++        require(msg.value >= request.weiAmount, "escrow funded with weiAmount");
+         received += msg.value;
++        _accumulatedFees[serviceID] += msg.value - request.weiAmount; // FIX: the service fee is booked
+     }
++
++    function withdrawAccumulatedFees(uint256 serviceID, address payable beneficiary) external {
++        require(_manager == msg.sender, "Caller is not the manager");
++        uint256 amount = _accumulatedFees[serviceID];
++        require(amount > 0, "No fees to withdraw");
++        _accumulatedFees[serviceID] = 0;
++        (bool ok,) = beneficiary.call{value: amount}("");
++        require(ok, "fee transfer failed");
++    }
+ }
+```
+
+```diff
+     function requestService(uint256 serviceID, FulFillmentRequest memory request) public payable returns (bool) {
+         ...
+         if (msg.value != total_amount) {
+             revert AmountMismatch();
+         }
+-        // @> VULN: only weiAmount is forwarded, so service.feeAmount is locked here with no withdraw
+-        BandoFulfillableV1(_escrow).deposit{value: request.weiAmount}(serviceID, request);
+-        // FIX: add withdrawServiceFees() that pays address(this).balance to the owner
++        // FIX: the whole payment (weiAmount + feeAmount) goes to the escrow, which books the fee
++        BandoFulfillableV1(_escrow).deposit{value: msg.value}(serviceID, request);
++        // FIX: nothing stays in the router; the fee is withdrawn from the escrow
+         return true;
+     }
+```
+
+**Why it stops the exploit.** The harm is the 1 ETH fee left in `BandoRouterV1` with no way out.
+With the fix the router forwards all 3 ETH, so its balance after `requestService` is 0, and the
+escrow books the 1 ETH as a withdrawable fee. The PoC's check that the escrow holds only the
+2 ETH principal (`require(escrowGot == WEI_AMOUNT)`) therefore fails: `run()` reverts with
+`escrow should hold only the principal`. Repeating the same request outside the exploit, the
+router ends at 0, the escrow holds 3 ETH with 1 ETH booked, and `withdrawAccumulatedFees` pays
+the beneficiary exactly 1 ETH while the 2 ETH principal stays in escrow.
+
+**Provenance.** Zokyo recommended adding a function that withdraws the fees left in the router.
+Bando marked the finding Resolved and did something else: commit e6dbaf7 changed
+`requestService` to `deposit{value: msg.value}(serviceID, request, feeAmount)` and gave
+`BandoFulfillableV1` an `_accumulatedFees` ledger plus `withdrawAccumulatedFees`, which the
+manager calls to pay the service's beneficiary. So the Remediation section above is not what
+shipped: the deployed fix does change the deposit amount. The patch takes only that part of the
+commit, not its new basis-point fee model. Three deviations come from the reduction: the escrow
+keeps its two-argument `deposit` (the file's `BandoRouterFixed` control still calls it) and books
+`msg.value - weiAmount`, which equals `feeAmount` because the router still requires
+`msg.value == weiAmount + feeAmount`; it has no service registry, so the manager (the escrow's
+deployer) passes the beneficiary; and the fee is booked at deposit because the reduction has no
+fulfillment step (the real escrow books it when a fulfillment succeeds). Zokyo's literal
+recommendation would not change this run: the router's owner is the `Exploit`, which cannot
+receive ETH, so an owner withdraw would revert and the fee would stay stuck.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol](patch/src/test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.sol);
+[test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing_patch.sol](test/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_service_fee_stuck_in_router` (control, original code) | PASS: router holds the 1 ETH fee, escrow 2 ETH, no fee withdraw |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `escrow should hold only the principal`; the same request leaves 0 in the router, 1 ETH booked and paid to the beneficiary, 2 ETH principal escrowed |
+| `test_patched_feesAccrueAndOnlyManagerWithdraws` (functionality) | PASS: zero-fee request deposits 2 ETH and books nothing; underpayment still reverts `AmountMismatch`; two paid requests book 2 ETH of fees; a non-manager withdraw reverts; the manager pays out 2 ETH and 6 ETH of principal stays |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed router and escrow. "Go to the fix" stops on the deposit that now
+forwards the whole payment.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/45849-fund-locked-due-to-lack-of-an-implementation-for-withdrawing.md

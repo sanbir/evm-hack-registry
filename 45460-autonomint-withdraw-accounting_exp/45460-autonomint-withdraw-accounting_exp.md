@@ -64,6 +64,57 @@ flowchart TD
 
 Validate caller-controlled inputs and perform the accounting/state transition atomically before any external effect. Add a regression test for the reported invariant.
 
+## Fix
+
+**Deduct the user's whole remaining deposit from the CDS total on withdrawal.** `withdrawUser` now
+subtracts the withdrawing user's full remaining deposit (`amount`) from `totalCdsDepositedAmount`
+instead of a fraction of it (`amount / 10`). Nothing else changes: same storage layout, same
+function signature, same line.
+
+```diff
+ contract Vulnerable {
+-    uint256 public totalCdsDepositedAmount = 100; function withdrawUser(uint256 amount) external { totalCdsDepositedAmount -= amount / 10; }
++    uint256 public totalCdsDepositedAmount = 100; function withdrawUser(uint256 amount) external { totalCdsDepositedAmount -= amount; }
+ }
+```
+
+**Why it stops the exploit.** The attack withdraws a 10-unit deposit and reads the total back. On
+the original code the total drops by only `10 / 10 = 1`, from 100 to 99, so it still counts 9 units
+that have left the pool. With the fix the total drops by the full 10, to 90, the exploit's check for
+the buggy 99 fails and `success` stays false. In the real protocol the under-deduction comes from
+`CDSLib::withdrawUser` subtracting `depositedAmount - liquidationAmount`, where `liquidationAmount`
+is the part of the deposit still *available* for liquidations, not the part already used; the
+inflated `omniChainData.totalCdsDepositedAmount` then skews the CDS cumulative value and the amounts
+later withdrawers receive.
+
+**Provenance.** The finding's recommended mitigation is
+`totalCdsDepositedAmount -= depositedAmount - (initialLiquidationAmount - liquidationAmount)`:
+deduct what is left of the deposit after the share consumed by liquidations
+([Sherlock issue #563](https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/563)).
+The issue links Autonomint's fix PR (`Autonomint/Blockchain#15`), but that repository is private,
+so the shipped code could not be checked. The reduced model has no liquidation state, so the
+user's remaining deposit is `amount` and the recommendation reduces to deducting `amount`; the
+patch implements that.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45460-autonomint-withdraw-accounting.sol](patch/src/test/45460-autonomint-withdraw-accounting.sol);
+[test/45460-autonomint-withdraw-accounting_patch.sol](test/45460-autonomint-withdraw-accounting_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: withdrawing 10 lowers the total only from 100 to 99 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the total drops from 100 to 90; `success` is false |
+| `test_patched_withdrawalsKeepTotalInSync` (functionality) | PASS: withdrawals of 30, 25 and 45 take the total 100 → 70 → 45 → 0; withdrawing more than is recorded still reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the `bug.withdrawUser(10)` call in
+`attack()`, which now deducts the whole deposit.
+
 ## How to reproduce
 
 ```bash

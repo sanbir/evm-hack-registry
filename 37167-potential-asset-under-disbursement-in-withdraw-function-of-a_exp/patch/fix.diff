@@ -1,0 +1,21 @@
+--- a/test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol
++++ b/test/37167-potential-asset-under-disbursement-in-withdraw-function-of-a.sol
+@@ -45,14 +45,10 @@
+     function withdraw(uint256 shares) external virtual returns (uint256 paid) {
+         uint256 redFromContract = accountedAssets * shares / totalShares;
+         lastFair = redFromContract;
+-        if (oToken.balanceOf(address(this)) >= redFromContract) {
+-            oToken.transfer(msg.sender, redFromContract);
+-            paid = redFromContract;
+-        } else {
+-            // @> VULN: balance is below the entitlement, and the shortfall is not reverted or recorded
+-            paid = oToken.balanceOf(address(this));
+-            oToken.transfer(msg.sender, paid);
+-        }
++        // FIX: revert when the balance cannot cover the entitlement; never pay a partial amount
++        require(oToken.balanceOf(address(this)) >= redFromContract, "insufficient oToken");
++        oToken.transfer(msg.sender, redFromContract);
++        paid = redFromContract;
+         lastPaid = paid;
+         sharesOf[msg.sender] -= shares;
+         totalShares -= shares;

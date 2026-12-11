@@ -1,0 +1,30 @@
+--- a/test/65027-h-03-commission-fees-can-always-be-bypassed-code4rena-panopt.sol
++++ b/test/65027-h-03-commission-fees-can-always-be-bypassed-code4rena-panopt.sol
+@@ -84,9 +84,9 @@
+         (, int128 tokenPaid,,) =
+             _updateBalancesAndSettle(optionOwner, false, longAmount, shortAmount, ammDeltaAmount, realizedPremium);
+ 
+-        // FIX: remove the realizedPremium != 0 gate; when long==short==0 use
+-        // premium fee alone as commission.
+-        if (realizedPremium != 0) { // @> VULN: gate skips fees on burn-after-settle; settle path min(notional=0)=0
++        // The gate stays (as in Panoptic's fix): with no premium there is no premium fee,
++        // and the premium is charged when it is settled (see the FIX below).
++        if (realizedPremium != 0) {
+             uint256 commissionFee;
+             {
+                 uint256 commissionP;
+@@ -106,8 +106,12 @@
+                 uint256 commissionFeeN =
+                     Math.mulDivRoundingUp(commissionN, 10 * riskParameters.notionalFee, DECIMALS);
+ 
+-                // min(premium, notional) - notional is 0 in settle-premium flow
+-                commissionFee = Math.min(commissionFeeP, commissionFeeN); // @> VULN: min with notionalFee=0
++                // handle the short/long amount being 0, which happens during settlePremium calls
++                if (shortAmount == 0 && longAmount == 0) {
++                    commissionFee = commissionFeeP; // FIX: settle-premium pays the premium fee
++                } else {
++                    commissionFee = Math.min(commissionFeeP, commissionFeeN);
++                }
+             }
+ 
+             if (commissionFee > 0) {

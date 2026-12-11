@@ -1,0 +1,31 @@
+--- a/test/63178-h-12-missing-width-scaling-in-feewalkerup-non-visited-underc.sol
++++ b/test/63178-h-12-missing-width-scaling-in-feewalkerup-non-visited-underc.sol
+@@ -78,8 +78,8 @@
+     }
+ 
+     /// @notice Faithful embedding of the non-visited (propagation) crediting path.
+-    ///         `width` is available (as key.width() is in the real code) but the
+-    ///         non-visited path never applies it — that is the bug.
++    ///         `width` stands for key.width() in the real code; the patched path
++    ///         multiplies the compounding quantity by it, as the visited path does.
+     function up(
+         Node memory node,
+         uint256 width,
+@@ -89,7 +89,7 @@
+         uint256 colMakerYRateX128,
+         uint256 data
+     ) public pure returns (Node memory) {
+-        width; // available via key.width() in the real code; unused on this path (the defect)
++        // `width` is key.width() in the real code; applied to compoundingLiq below (the fix)
+         // ─── VERBATIM non-visited crediting block (Ammplify Fee.sol L249-L267) ───
+         // We charge/pay our own fees.
+         node.fees.takerXFeesPerLiqX128 += colTakerXRateX128;
+@@ -97,7 +97,7 @@
+         node.fees.makerXFeesPerLiqX128 += colMakerXRateX128;
+         node.fees.makerYFeesPerLiqX128 += colMakerYRateX128;
+         // We round down to avoid overpaying dust.
+-        uint256 compoundingLiq = node.liq.mLiq - node.liq.ncLiq; // @> missing `* key.width()`: compounding maker fees undercredited by a factor of width on non-visited nodes
++        uint256 compoundingLiq = uint256(node.liq.mLiq - node.liq.ncLiq) * width; // FIX: width-scaled like the visited path (rates are per column-liquidity)
+         node.fees.xCFees = add128Fees(
+             node.fees.xCFees,
+             FullMath.mulX128(colMakerXRateX128, compoundingLiq, false),

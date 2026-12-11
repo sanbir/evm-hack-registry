@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay the current window's reward instead of subtracting the lifetime paidOutReward",
+  "summary": "`unstake` and `unstakePrincipal` now pay `getRewardForStakingStore(i)` and only add it to `paidOutReward`. Each claim restarts the reward window, so that value is exactly what is unpaid; the stale lifetime total is never subtracted from a fresh, smaller reward, and `unstakePrincipal` returns the 10,000 principal.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/diadata-org/lumina-staking/commit/55c624ac83c6453faa62b4b01a07f17a3f104391",
+    "note": "MixBytes recommended computing rewardToSend from getRewardForStakingStore and keeping paidOutReward only as an accumulator. DIA's first fix (commit d151d961, the one the report cites) dropped the stored reward field but still computed getRewardForStakingStore(i) - paidOutReward, which underflows the same way once the start time is reset; commit 55c624a then made it rewardToSend = getRewardForStakingStore(i). The patch applies that line to both payout functions of this PoC's contract. It keeps the struct (reward stays, as a now-unused cache written by updateReward) so the layout and interface are unchanged; DIA's later rewrite to a global reward accumulator is out of scope."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol",
+      "patched": "patch/src/test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri.sol"
+    }
+  ],
+  "test": "test/57913-paidoutreward-subtraction-may-lead-to-unstake-and-unstakepri_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unstakePrincipal reverts",
+    "label": "Reverts with unstakePrincipal reverts: the second call now succeeds and returns the 10,000 WDIA, so the run's check that it reverted fails and nothing stays locked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 100,
+    "occurrence": 4,
+    "title": "Fix: pay the current window's reward, no subtraction",
+    "text": "rewardToSend is getRewardForStakingStore(i), the reward since the last claim: 0 here, because the window restarted at the first claim and the new request is in the same block. paidOutReward stays 1,000 as a running total and is never subtracted, so there is no 0 - 1,000 underflow and the principal transfer runs."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 157,
+      "title": "Same run: mint principal and the first reward",
+      "text": "11,000 WDIA: 10,000 is the stake and 1,000 is the 10-day reward at 100 bps, as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 159,
+      "title": "Open a 10-day stake",
+      "text": "stakingStartTime is 1 and the request time is 1 plus 10 days, stored timestamps as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 160,
+      "title": "Claim the first reward",
+      "text": "unstake now pays getRewardForStakingStore(i) = 1,000 directly, adds it to paidOutReward and restarts the window at this block."
+    },
+    {
+      "contract": "exploit",
+      "line": 163,
+      "title": "Request unstake again",
+      "text": "The new request time is this block, so the next window has 0 days and a reward of 0."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 100,
+      "occurrence": 4,
+      "title": "Fix: no stale subtraction",
+      "text": "rewardToSend = getRewardForStakingStore(i) = 0. The lifetime paidOutReward of 1,000 is not subtracted, so nothing underflows."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 104,
+      "occurrence": 9,
+      "title": "The principal is paid out",
+      "text": "principal is set to 0 and 10,000 WDIA (plus a 0 reward) is transferred back. The staking contract is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 166,
+      "title": "Nothing stays locked",
+      "text": "unstakePrincipal returned true, so secondReverted is false and the staking contract's WDIA balance is 0. The run's later require(secondReverted) then fails with unstakePrincipal reverts, rolling the whole run back."
+    }
+  ]
+}

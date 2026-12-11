@@ -323,6 +323,77 @@ flowchart LR
 5. **Add per-user migration caps and provenance checks.** Snapshot each LP holder's old-LP balance before migration opens and bound `migrate` to that snapshot, so flash-minted LP cannot be used.
 6. **General audit principle:** any "migration"/"upgrade" contract that mixes protocol-owned tokens with caller-supplied deposits must prove, for every code path, that the caller cannot withdraw value the contract contributed.
 
+## Fix
+
+**Only migrate old LP that the owner recorded for the caller before migration opened.**
+`migrate()` now spends a per-holder `migrationAllowance` of old `WBNB/GYM` LP. The owner records
+it once, from the old-LP balances that existed before migration opened, through a new
+`setMigrationAllowances()`. The new mapping takes the next free storage slot after `Router`; the
+existing slots, the constructor and every existing function signature are unchanged.
+
+```diff
+   IRouter private Router;
+-
++  mapping(address => uint256) public migrationAllowance; // FIX: old-LP each holder may migrate (snapshot)
+   event migration(uint256 LPspended, uint256 LPrecived);
+ ...
+   function migrate(uint256 _lpTokens) public nonReentrant {
+       require(_lpTokens > 0, "zero LP tokens sended");
++      require(_lpTokens <= migrationAllowance[_msgSender()], "LP not eligible for migration"); // FIX
++      migrationAllowance[_msgSender()] -= _lpTokens;
+       require(IERC20(lpAddress).transferFrom(_msgSender(), address(this), _lpTokens), "transfer failed");
+ ...
+     IERC20(v2Address).transfer(owner(), balance);
+   }
++
++  // FIX: the owner records the old-LP balances that existed before migration opened.
++  function setMigrationAllowances(address[] calldata holders, uint256[] calldata amounts) external onlyOwner {
++    require(holders.length == amounts.length, "length mismatch");
++    for (uint256 i = 0; i < holders.length; i++) {
++      migrationAllowance[holders[i]] = amounts[i];
++    }
++  }
+```
+
+**Why it stops the exploit.** `migrate()` pays the `GYMNET` side of the new LP out of its own
+balance, up to one `GYMNET` per `GYM` that the burned old LP redeems for. That is the point of a
+migrator, but it only holds if the old LP belongs to real v1 holders. The attacker minted its
+47,428.7 old LP inside the flash-swap callback, from 600 WBNB of `GYM` bought in the thin v1 pool,
+so it could choose how much `GYM`, and therefore how much `GYMNET`, the migration would release.
+With the fix that LP has no allowance: `migrate()` reverts with `LP not eligible for migration`
+before any LP is pulled, the revert unwinds the whole flash swap, and the contract keeps all
+1,450,998.6 `GYMNET` (the vulnerable run releases 1,191,056.6 of it and the attacker keeps
+1,373.56 WBNB).
+
+**Provenance.** Derived. BlockSec traced the attack to `migrate()`
+([BlockSec](https://twitter.com/BlockSecTeam/status/1512832398643265537)) and DeFiHackLabs
+lists it as a token-migrate flaw. No fixed redeploy or code change by Gym Network for this
+contract was found (the Gym fixes reported in June 2022 concern a different contract and
+incident). The patch is the snapshot bound of Remediation item 5 above, the smallest change that
+lets real holders migrate and stops freshly minted LP. Remediation item 1 (mint the new LP to the
+contract) would also stop the drain, but holders would then get nothing back for their old LP, so
+migration would stop working.
+
+**Verified with Foundry.** The patched source ([patch/src/contracts/LpMigration.sol](patch/src/contracts/LpMigration.sol))
+is compiled with the on-chain contract's exact compiler settings and etched over the live
+`LiquidityMigrationV2` at the fork block
+([patch/runtime/](patch/runtime/0x1befe6f3f0e8edd2d4d15cae97baee01e51ea4a4.hex)).
+[test/Gym_1_patch.sol](test/Gym_1_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2022-04-Gym_1_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsMigrationGymnet` (control, original code) | PASS: attacker profit 1,373.56 WBNB, migration contract loses 1,191,056.6 `GYMNET` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `LP not eligible for migration`; the contract keeps 1,450,998.6 `GYMNET`, attacker profit 0 |
+| `test_patched_recordedHolderCanMigrate` (migration still works) | PASS: a holder with 359.82 recorded old LP migrates it into 26.33 `WBNB/GYMNET` LP (686.43 `GYMNET` supplied by the contract); only the owner can record allowances, and a second migration beyond the allowance reverts |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `migrate()`. "Go to the fix" stops on the allowance check that now
+reverts.
+
 ---
 
 ## How to reproduce

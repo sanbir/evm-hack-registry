@@ -73,6 +73,60 @@ flowchart TD
 
 The close that should pay the holder reverts. The 1,000 assets posted as collateral stay in the pool with the position still open, so they cannot be released by this path. The holder is paid 0. Any later `payOff` on the same prices hits the same subtraction and reverts again.
 
+## Fix
+
+**Cap the payOff fee at the pnl before subtracting it.** In `payOff`, the cap `if (feesUSD > pnl) feesUSD = pnl;`
+now runs right before `netAmount = pnl - feesUSD`; it and a FIX comment take the places of the two
+comment lines around the subtraction. That is
+the only change: the fee formula, the storage layout and the interface are as before, and the lines
+after the subtraction keep their numbers.
+
+```diff
+         IPositionInteraction(baseSetUp.pool).exerciseOrLiquidatePosition(close);
+ 
+         uint256 feesUSD = _calculateFeesUSD(uAsset, uint256(amount)).toDecimals(18, baseSetUp.token.decimals());
+-        // @> VULN: feesUSD is taken on notional times price, not on pnl. feesUSD > pnl, so this checked subtraction reverts and rolls back the pool exercise. The collateral stays locked.
++        // FIX: the fee is capped at the pnl, so the subtraction below cannot underflow and the pool exercise commits.
++        if (feesUSD > pnl) feesUSD = pnl;
+         uint256 netAmount = pnl - feesUSD;
+-        // FIX: if (feesUSD > pnl) feesUSD = pnl; so the position can close and the trader is paid the fair net.
+ 
+         s.ledger.collectedFees[address(baseSetUp.token)] += feesUSD;
+         if (pnl > 0) baseSetUp.token.transfer(account, netAmount);
+```
+
+**Why it stops the exploit.** The harm is the revert at `pnl - feesUSD` (100 - 202), which rolls back
+`exerciseOrLiquidatePosition` and leaves the 1,000 collateral locked. With the cap, `feesUSD` becomes
+100, `netAmount` is 0 and `payOff` returns. The run's own check that the close failed
+(`require(payoffReverted, "payOff did not revert")`) now reverts, so the whole run is rolled back.
+Replaying the same close on the same state, the position is exercised, `lockedOf(1)` is 0, the
+treasury books a 100 fee, the holder's fair net is 0 and 900 of the 1,000 stays in the pool as free
+liquidity.
+
+**Provenance.** The Pashov Audit Group recommendation for H-06: cap the fee at the pnl, applied
+verbatim. The report has no fix log or per-finding status (its fixes review was not complete when it
+was published), and the client repository (Hyperhyperfi/protocol) is not public, so no shipped fix
+could be checked.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol](patch/src/test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.sol);
+[test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe_patch.sol](test/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_payoff_reverts_and_locks_1000_assets` (control, original code) | PASS: pnl 100, fee 202, `payOff` reverts, pool still holds 1,000, lock intact, holder paid 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `payOff did not revert`; replaying the close, the position is exercised, lock 0, pool 900, collected fees 100, holder 0 |
+| `test_patched_payOffPaysNetWhenFeeBelowPnl` (functionality) | PASS: spot 150, pnl 5,000, fee 300 (not capped), holder paid 4,700, position closed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed treasury. "Go to the fix" stops on the cap that sets the 202 fee to the
+100 pnl.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/57743-h-06-payoff-underflow-in-operationaltreasury-locks-assets-pe.md

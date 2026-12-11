@@ -73,6 +73,68 @@ The player who paid for the spin does not receive the extra spin or the gPoints.
 
 Write both balances to the `user` argument, which is the address stored on the spin request, as in the Shieldify diff.
 
+## Fix
+
+**Credit the wheel's rewards to the player stored on the spin request.** `_handleRewardPayout`
+writes `extraSpinsOfUser[user]` and `gPointsOfUser[user]` instead of `msg.sender`, and the PoC's
+SPIN mint for the extra spin goes to `user` as well. Nothing else changes: storage layout and
+interface are as before.
+
+```diff
+     function _handleRewardPayout(address user, uint256 rewardId, RewardType rewardType) internal {
+-        user; // the spinning player is known here and then ignored
++        // user is the player stored on the spin request (requests[requestId].user)
+         if (rewardType == RewardType.ExtraSpins) {
+             uint256 extraSpins = $.extraSpinsOfRewardId[$.extraSpinsOfRewardId.length - 1].get(rewardId);
+-            $.extraSpinsOfUser[msg.sender] += extraSpins; // @> VULN: credits the VRF coordinator, not user
+-            // FIX: $.extraSpinsOfUser[user] += extraSpins;
+-            spinToken.mint(msg.sender, extraSpins * 1e18);
++            $.extraSpinsOfUser[user] += extraSpins; // FIX: credit the player, not msg.sender (the VRF coordinator)
++            // the extra spin, and its SPIN token, go to the stored player
++            spinToken.mint(user, extraSpins * 1e18);
+         } else if (rewardType == RewardType.GPoints) {
+             uint256 gPoints = $.gPointsOfRewardId[$.gPointsOfRewardId.length - 1].get(rewardId);
+-            $.gPointsOfUser[msg.sender] += gPoints; // @> VULN: gPoints follow msg.sender as well
+-            // FIX: $.gPointsOfUser[user] += gPoints;
++            $.gPointsOfUser[user] += gPoints; // FIX: gPoints go to the player as well
++            // (msg.sender is always the VRF coordinator inside the callback)
+             $.totalGPoints = uint128(uint256($.totalGPoints) + gPoints); // STORY5
+         }
+     }
+```
+
+**Why it stops the exploit.** Inside `rawFulfillRandomWords` the caller is always the VRF
+coordinator, so any write keyed by `msg.sender` lands on the coordinator. `user` is
+`requests[id].user`, the player who spun. With the fix the same run credits the player 1 extra
+spin, 5 gPoints and 1 SPIN. The run's check that the player got nothing
+(`require(... == 0, "player got spins")`) reverts, the run is rolled back, and the coordinator
+holds 0 spins, 0 gPoints and 0 SPIN.
+
+**Provenance.** Shieldify's C-02 recommendation: replace `msg.sender` with `user` in both
+balance writes. The report lists the issue as Fixed at its fixes-review commit `f39543b`, but the
+Guanciale repository is private, so the shipped code could not be compared. The original contract
+only updates the balance; the PoC's model also mints a SPIN token per extra spin, so the patch
+sends that mint to `user` too, which is the same intent.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol](patch/src/test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle.sol);
+[test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle_patch.sol](test/45547-c-02-incorrect-receiver-of-extraspins-and-gpoints-in-handle_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_coordinator_receives_the_players_reward` (control, original code) | PASS: player 0 spins and 0 gPoints; coordinator 1 spin, 5 gPoints, 1 SPIN |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `player got spins`; coordinator 0 spins, 0 gPoints, 0 SPIN; the same spin and fulfill then give the player 1 spin, 5 gPoints, 1 SPIN |
+| `test_patched_eachPlayerGetsOwnReward` (functionality) | PASS: two players, three spins fulfilled out of order: 2 spins / 10 gPoints / 2 SPIN and 1 / 5 / 1, total 15 gPoints; only the coordinator can fulfill |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed wheel. "Go to the fix" stops on the extra-spin write that now credits
+the player.
+
 ## How to reproduce
 
 ```bash

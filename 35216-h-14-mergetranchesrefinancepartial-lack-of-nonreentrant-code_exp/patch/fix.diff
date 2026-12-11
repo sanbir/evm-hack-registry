@@ -1,0 +1,19 @@
+--- a/test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol
++++ b/test/35216-h-14-mergetranchesrefinancepartial-lack-of-nonreentrant-code.sol
+@@ -141,6 +141,7 @@
+     function mergeTranches(uint256 _loanId, Loan memory _loan, uint256 _minTranche, uint256 _maxTranche)
+         external
+         virtual
++        nonReentrant // FIX: same lock refinanceFromLoanExecutionData holds
+         returns (uint256, Loan memory)
+     {
+         return _mergeTranchesEntry(_loanId, _loan, _minTranche, _maxTranche);
+@@ -153,7 +154,7 @@
+         _baseLoanChecks(_loanId, _loan);
+         uint256 loanId = _getAndSetNewLoanId();
+         Loan memory loanMergedTranches = _mergeTranches(loanId, _loan, _minTranche, _maxTranche);
+-        // @> VULN: no nonReentrant. A validator callback writes a second live loan for the same NFT.
++        // mergeTranches is nonReentrant now: a validator callback inside refinance can no longer reach this write.
+         _loans[loanId] = loanMergedTranches.hash();
+         delete _loans[_loanId];
+         return (loanId, loanMergedTranches);

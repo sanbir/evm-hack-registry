@@ -1,0 +1,17 @@
+--- a/test/57954-h-02-the-target-weight-check-does-not-account-for-redeem-req.sol
++++ b/test/57954-h-02-the-target-weight-check-does-not-account-for-redeem-req.sol
+@@ -61,10 +61,11 @@
+     // BasketManager._isTargetWeightMet, one asset, 1:1 USD quote.
+     function proposeRebalance() external returns (bool) {
+         uint256 assetValueInUSD = baseBalance;
+-        // @> VULN: assetValueInUSD still includes pendingRedeem, so the weight check ignores it
++        // FIX: as in Cove's fix, the base target is raised by the share of the book owed to pending redeems
+         afterTradeWeight = (assetValueInUSD * WEIGHT_PRECISION) / totalValue;
+-        // FIX: quote baseBalance - pendingRedeem
+-        deviation = afterTradeWeight > targetWeight ? afterTradeWeight - targetWeight : targetWeight - afterTradeWeight;
++        uint256 adjustedTarget = pendingRedeem == 0 ? targetWeight
++            : ((totalValue - pendingRedeem) * targetWeight / WEIGHT_PRECISION + pendingRedeem) * WEIGHT_PRECISION / totalValue;
++        deviation = afterTradeWeight > adjustedTarget ? afterTradeWeight - adjustedTarget : adjustedTarget - afterTradeWeight;
+         if (deviation > MAX_WEIGHT_DEVIATION) {
+             met = false;
+             return false;

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the claimed session to be the signer's own session key",
+  "summary": "`claim` now requires `requestedSession == sessionKeySigner`, the binding Etherspot added to `CredibleAccountModule`'s call validation. A session key can still claim its own session, but a claim signed by SESSION_TWO that names SESSION_ONE reverts, so no session can consume a sibling's.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/etherspot/etherspot-modular-accounts/blob/4d4babe5ae1db9f690ade6f8f68ca4c5f4089ffb/src/modules/validators/CredibleAccountModule.sol#L812-L826",
+    "note": "Shieldify H-01 (reviewed at 9019f2a, fixes reviewed at 4d4babe) recommends checking that the session key passed to claim() matches the signer. Etherspot's fix passes the recovered sessionKeySigner into _validateSingleCall/_validateBatchCall and fails validation when a claim() call's session key argument (calldata bytes 16..36) differs from it. The PoC's SessionClaimModule.claim models validation and execution in one function (signer and requested session are both arguments), so the patch puts the same equality check in claim() itself, on the line the VULN comment marked. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol",
+      "patched": "patch/src/test/62848-h-01-sessionkey-owner-impersonate-session-key-owner.sol"
+    }
+  ],
+  "test": "test/62848-h-01-sessionkey-owner-impersonate-session-key-owner_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "session key not signer",
+    "label": "Reverts with session key not signer: SESSION_ONE stays unclaimed and SESSION_TWO's claim does nothing"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 35,
+    "title": "Fix: a claim for another session reverts",
+    "text": "The exploit sends the same `claim(SESSION_TWO, SESSION_ONE, WALLET)`. SESSION_TWO is a session of the wallet and SESSION_ONE is unclaimed, so the first two checks pass as before, but the patched module now requires `requestedSession == sessionKeySigner`. 0x1001 is not 0x1002, so the call reverts with `session key not signer` before `claimed[SESSION_ONE]` is written, and `run()` reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 33,
+      "title": "Same attack: two sessions enabled",
+      "text": "run() starts as before: the same smart wallet enables SESSION_ONE (0x1001) and SESSION_TWO (0x1002)."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "SESSION_TWO signs a claim naming SESSION_ONE",
+      "text": "The exploit calls claim(signer = SESSION_TWO, requested = SESSION_ONE, wallet). On the vulnerable module this marked SESSION_ONE claimed."
+    },
+    {
+      "contract": "exploit",
+      "line": 35,
+      "title": "Fix: the session is bound to the signer",
+      "text": "The patched claim requires the requested session to be the signer's own key. SESSION_ONE is not SESSION_TWO, so it reverts with `session key not signer`: SESSION_ONE stays unclaimed and the whole run, including both enable calls, is rolled back."
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Compute the new bias from the stored lock only, without adding the increase again",
+  "summary": "`increase` now sets `counted = userAmount`: `_increaseLock` has already added `amount` to the lock, so the bias, the ve balance and the voting power count the new RAAC once. A 1 wei lock plus an increase of `100 ether - 1` mints 100 ve, the same as one lock of 100 RAAC.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.md",
+    "note": "The Codehawks finding (RAAC Core Contracts, 2025-02, newspacexyz) recommends passing userLock.amount instead of userLock.amount + amount to calculateAndUpdatePower in veRAACToken.increase. No fix commit for this finding was found: RAAC's later core-contracts snapshot (GuardianOrg/RAAC-Core-Contracts-Bounty-Contest) no longer has veRAACToken.sol and documents a redesigned epoch-based veRAAC. The patch applies the recommended one-line change to the PoC's model of increase; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol",
+      "patched": "patch/src/test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock.sol"
+    }
+  ],
+  "test": "test/57208-attackers-can-double-voting-power-and-vetoken-amount-by-lock_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "power",
+    "label": "Reverts with power: the dust lock plus increase mints 100 ve, not 200 ether - 1, so the run's check for the doubled power fails and nothing is minted"
+  },
+  "fix": {
+    "contract": "0xc40f6634b5e42fedee03fc1d637ca06f437f5618",
+    "line": 64,
+    "title": "Fix: voting power is stored from the lock counted once",
+    "text": "With counted = userAmount (line 61) the bias is the stored lock alone. _increaseLock has already stored 1 + (100 ether - 1) = 100 ether, so votingPower and balanceOf are set to 100 ether here, not 200 ether minus 1 wei. The compiler folds lines 59-62 into this store, so execution stops here rather than on line 61."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "Same attack: a 1 wei lock opens the position",
+      "text": "run() starts as before. At MAX_LOCK_DURATION the lock mints 1 wei of ve."
+    },
+    {
+      "contract": "0xc40f6634b5e42fedee03fc1d637ca06f437f5618",
+      "line": 47,
+      "title": "1 wei of RAAC is pulled into the locker",
+      "text": "lockedAmount becomes 1. The other 100 RAAC minus 1 wei is still with the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 115,
+      "title": "increase() locks the remaining 100 RAAC minus 1 wei",
+      "text": "The position exists, so increase is reachable exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xc40f6634b5e42fedee03fc1d637ca06f437f5618",
+      "line": 55,
+      "title": "increase requires an existing lock (unchanged)",
+      "text": "The dust lock still makes this call succeed. _increaseLock then adds the amount once: lockedAmount is 100 ether."
+    },
+    {
+      "contract": "0xc40f6634b5e42fedee03fc1d637ca06f437f5618",
+      "line": 64,
+      "title": "Fix: voting power is 100 ether, not 200 ether minus 1 wei",
+      "text": "counted is userAmount alone, so the bias, votingPower and balanceOf are 100 ether: one ve per RAAC, the same as a single lock of 100 RAAC."
+    },
+    {
+      "contract": "exploit",
+      "line": 118,
+      "title": "The doubled power never appears",
+      "text": "The run requires power == 200 ether - 1. It got 100 ether, so require reverts with power and the whole run is rolled back: no ve, no voting power, the 100 RAAC stay with the exploit."
+    }
+  ]
+}

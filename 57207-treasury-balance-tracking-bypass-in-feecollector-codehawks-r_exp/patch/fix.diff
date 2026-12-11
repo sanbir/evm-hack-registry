@@ -1,0 +1,13 @@
+--- a/test/57207-treasury-balance-tracking-bypass-in-feecollector-codehawks-r.sol
++++ b/test/57207-treasury-balance-tracking-bypass-in-feecollector-codehawks-r.sol
+@@ -114,8 +114,8 @@
+ 
+     function _processDistributions(uint256 totalFees, uint256[4] memory shares) internal {
+         if (shares[3] > 0 && totalFees > 0) {
+-            // @> VULN: safeTransfer into Treasury skips deposit(), so the accounted balance stays 0
+-            raacToken.safeTransfer(treasury, shares[3]);
++            raacToken.approve(treasury, shares[3]); // FIX: let the Treasury pull the share ...
++            ITreasury(treasury).deposit(address(raacToken), shares[3]); // ... through deposit(), which books it in _balances
+         }
+     }
+ }

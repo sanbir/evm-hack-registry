@@ -68,6 +68,63 @@ flowchart TD
 
 Every consumer that assumes an 18-decimal Chainlink answer mis-values the asset by many orders of magnitude. In this vault, 1 wei of collateral extracts 24.408 USDC, the entire funded balance. The fair value of that wei at the report's own converted price is 3245 wei. The same wrong answer feeds every other calculation the adapter is wired into.
 
+## Fix
+
+**Convert the Q64.96 TWAP price to an 18-decimal price before returning it.** `latestRoundData()`
+passes the result of `getPriceX96FromSqrtPriceX96` through the report's conversion,
+`10**30 * Q96 / priceX96` (the PoC's existing `fairPrice18`, i.e. `10**(18 + decimals1 - decimals0)`
+for the report's USDC(6)/WETH(18) pool). Only that return changes, plus a comment on
+`fairPrice18`. Storage layout, interface and the vault are unchanged.
+
+```diff
+         uint160 getSqrtTwapX96 = getSqrtRatioAtTick(int24((tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(twapInterval))));
+-        return (uint80(0), int256(getPriceX96FromSqrtPriceX96(getSqrtTwapX96)), block.timestamp, block.timestamp, uint80(0)); // @> VULN: priceX96 is returned as the Chainlink answer. FIX: scale by 10**(18 + decimals1 - decimals0) first.
++        return (uint80(0), int256(fairPrice18(getPriceX96FromSqrtPriceX96(getSqrtTwapX96))), block.timestamp, block.timestamp, uint80(0)); // FIX: priceX96 is converted to an 18-decimal price before it is returned
+     }
+ 
+-    // The report's conversion. USDC is 6 decimals, WETH is 18. Not used by latestRoundData.
++    // The report's conversion. USDC is 6 decimals, WETH is 18. FIX: latestRoundData now returns this.
+     function fairPrice18(uint256 priceX96) public pure returns (uint256) {
+         return (10 ** 30) * Q96 / priceX96;
+     }
+```
+
+**Why it stops the exploit.** The drain depends on the answer being the raw priceX96,
+`24408239790603697707980053009065971527`, which an 18-decimal consumer turns into 24.408 tokens
+per wei of collateral. With the fix the answer is `3245959692053023671448` (about 3245.96 USDC per
+WETH). `run()` requires the raw priceX96 before it funds the vault, so it reverts with `priceX96`
+and nothing is borrowed. Replaying the borrow against a vault funded with the full
+`24408239790603697707` wei, `borrow(1)` pays 3245 wei and the vault keeps the rest.
+
+**Provenance.** The fix is the Sherlock report's recommendation
+([issue 1016](https://github.com/sherlock-audit/2024-12-plaza-finance-judging/issues/1016)):
+convert the Q96 price with `10**(18 + decimals1 - decimals0) * Q96 / priceX96`. Plaza fixed the
+issue in `Convexity-Research/plaza-evm` PR #158, which is not public. A later public copy of
+plaza-evm ([VagnerAndrei26/Scarab, src/BondOracleAdapter.sol](https://github.com/VagnerAndrei26/Scarab/blob/main/src/BondOracleAdapter.sol))
+shows the shipped shape: `latestRoundData` returns `getAdjustedPriceFromSqrtPriceX96`, which also
+converts out of Q96 but into the liquidity token's decimals, and `decimals()` reports those
+decimals. This PoC's vault is hard-wired to 18 decimals, so the patch uses the report's 18-decimal
+form. Both remove the same root cause: the raw Q64.96 value in the answer slot.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol](patch/src/test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g.sol);
+[test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g_patch.sol](test/49240-h-11-incorrect-price-representation-sherlock-plaza-finance-g_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_priceX96_is_lent_as_an_18_decimal_price` (control, original code) | PASS: answer `24408239790603697707980053009065971527`, 1 wei borrows `24408239790603697707`, vault drained |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `priceX96`; exploit holds 0; replayed `borrow(1)` against the funded vault pays 3245 wei, vault keeps `24408239790603697707 - 3245` |
+| `test_patched_answerIs18DecimalsAndBorrowIsFair` (functionality) | PASS: answer `3245959692053023671448` equals `fairPrice18(priceX96)`; 1 WETH of collateral borrows 3245.96 tokens |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops on the return that now converts the
+price to 18 decimals.
+
 ## How to reproduce
 
 ```bash

@@ -1,0 +1,13 @@
+--- a/test/37973-inadequate-checking-of-isincreasing-when-trader-adjusts-posi.sol
++++ b/test/37973-inadequate-checking-of-isincreasing-when-trader-adjusts-posi.sol
+@@ -68,8 +68,8 @@
+ 
+     function isIncreasing(uint128 tradingAccountId, uint128 marketId, int128 sizeDelta) public view returns (bool) {
+         Data storage self = positions[tradingAccountId][marketId];
+-        // @> VULN: isIncreasing ignores a flip through zero, so size + sizeDelta can grow risk in the opposite direction
+-        return self.size == 0 || (self.size > 0 && sizeDelta > 0) || (self.size < 0 && sizeDelta < 0);
++        // FIX: compare absolute sizes, so a flip that ends larger on the other side is an increase
++        return self.size == 0 || _abs(self.size + sizeDelta) > _abs(self.size);
+     }
+ 
+     function fillOrder(address trader, uint128 tradingAccountId, uint128 marketId, int128 sizeDelta) external {

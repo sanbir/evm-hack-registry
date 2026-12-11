@@ -1,0 +1,27 @@
+--- a/test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol
++++ b/test/30902-h-7-reportoutofordervalidatorexits-does-not-updates-the-heap.sol
+@@ -441,18 +441,18 @@
+     }
+ 
+     // ============================================================
+-    //  Vulnerable reportOutOfOrderValidatorExits() — faithful reduction of
++    //  Patched reportOutOfOrderValidatorExits() — faithful reduction of
+     //  restaking/RioLRTOperatorRegistry.sol:L310-336 (Rio Network)
+     //  (fromIndex bounds checks, EigenPod exit verification, and
+     //  swapValidatorDetails position-bookkeeping omitted — not relevant to
+     //  this bug)
+     // ============================================================
+     function reportOutOfOrderValidatorExits(uint8 operatorId, uint256, /* fromIndex */ uint256 validatorCount) external {
+-        // @> VULN: increases `exited` (changing this operator's utilization),
+-        // but NEVER updates or re-stores activeOperatorsByETHDepositUtilization
+-        // — the heap keeps ordering operators by their STALE, pre-exit shape.
+-        // RioLRTOperatorRegistry.sol:L333 (no heap.updateUtilizationByID / store).
+-        validatorDetails[operatorId].exited += uint40(validatorCount);
++        OperatorUtilizationHeap.Data memory heap = getOperatorUtilizationHeapForETH();
++        OperatorValidatorDetails memory validators = validatorDetails[operatorId];
++        validators.exited = validatorDetails[operatorId].exited += uint40(validatorCount);
++        heap.updateUtilizationByID(operatorId, (uint256(validators.deposited - validators.exited) * 1e18) / uint256(validators.cap));
++        heap.store(activeOperatorsByETHDepositUtilization);
+     }
+ 
+     // ============================================================

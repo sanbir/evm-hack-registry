@@ -1,0 +1,22 @@
+--- a/test/63314-c-01-accepting-duplicate-signatures-from-one-signer-pashov-a.sol
++++ b/test/63314-c-01-accepting-duplicate-signatures-from-one-signer-pashov-a.sol
+@@ -51,15 +51,15 @@
+         for (uint256 i = 0; i < signaturesLength; ++i) {
+             address recoveredAddress = ecrecover(message, v[i], r[i], s[i]);
+ 
+-            // Reset scan if unsorted/dup submissions break monotonic walk
+-            attestorIndex = 0;
++            // FIX: no reset. Keep walking forward from the last matched attestor; signatures
++            // must be sorted by signer, as in the deployed SubstrateSignatureValidator.
+             while (attestorIndex < attestorsLength && _attestors[attestorIndex] < recoveredAddress) {
+                 ++attestorIndex;
+             }
+ 
+             if (attestorIndex < attestorsLength && _attestors[attestorIndex] == recoveredAddress) {
+-                ++validSignaturesCount; // @> VULN: no dedup — same signer counted multiple times toward threshold
+-                // FIX: mark seen[recovered] and skip if already counted
++                ++validSignaturesCount;
++                ++attestorIndex; // FIX: consume this attestor so the same signer cannot be counted again
+             }
+ 
+             if (validSignaturesCount == _threshold) return true;

@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict tSQD.registerTokenOnL2 to the token owner",
+  "summary": "`registerTokenOnL2` now starts with `require(msg.sender == OWNER, \"NOT_OWNER\")`, the owner-only access Pashov recommended. Only the token admin can choose the L2 counterpart the gateway pins, so the attacker's registration reverts and the bridge never mints the fake token.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Subsquid-security-review.md",
+    "note": "Pashov H-04 recommends Ownable with registerTokenOnL2 restricted to the owner/admin. Subsquid did not ship a code fix: tSQD.sol at the report's fixes-review commit 4bcd8ee and SQD.sol on main still have a public, unrestricted registerTokenOnL2. The patch applies the recommendation. In this PoC the Exploit deploys tSQD itself, so a deployer-set owner (Ownable's msg.sender) would be the attacker and the tSQD constructor takes no owner argument; the patched tSQD therefore pins its admin as a constant (OWNER, standing for the protocol's admin multisig) instead of adding a constructor parameter. No storage variable is added (a constant takes no slot) and the interface is unchanged. The file's existing tSQDFixed control contract is left as is."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31549-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol",
+      "patched": "patch/src/test/31549-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho.sol"
+    }
+  ],
+  "test": "test/31549-h-04-lack-of-access-control-on-tsqds-registertokenonl2-pasho_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "NOT_OWNER",
+    "label": "Reverts with NOT_OWNER: no L2 token is pinned, the depositor gets 0 fake tokens"
+  },
+  "fix": {
+    "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+    "line": 116,
+    "title": "Fix: only the owner may pin the L2 token",
+    "text": "registerTokenOnL2 now first requires msg.sender == OWNER. The caller here is the attacker's contract, not the token admin, so the call reverts with NOT_OWNER before the gateway is ever asked to store l1ToL2Token. Nothing is pinned, and a later finalize has no fake counterpart to bridgeMint."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Same attack: the attacker registers a fake L2 token",
+      "text": "run() starts exactly as before: it calls tSQD.registerTokenOnL2 with its own token as l2CustomTokenAddress."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 116,
+      "title": "Fix: the owner check rejects the caller",
+      "text": "require(msg.sender == OWNER) fails: the caller is the attacker's contract. The revert comes before the in-call flag is set and before gateway.registerTokenToL2, so l1ToL2Token[tSQD] stays empty and no deposit can be minted as the fake token. The owner can still register the real L2 token."
+    }
+  ]
+}

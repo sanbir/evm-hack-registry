@@ -1,0 +1,27 @@
+--- a/test/2026-07-UnprotectedArbBot.sol
++++ b/test/2026-07-UnprotectedArbBot.sol
+@@ -60,7 +60,7 @@
+ contract ArbBot {
+     address public owner;
+     constructor() { owner = msg.sender; }
+-
++    address internal constant OPERATOR = 0x0000000000000000000000000000000000000b07; // FIX: the bot's operator, not its deployer
+     // A DIFFERENT entrypoint IS gated — proving the omission on execute() is the bug,
+     // not an intentionally-open design.
+     function privilegedSweep(address token, address to) external {
+@@ -68,11 +68,11 @@
+         IERC20(token).transfer(to, IERC20(token).balanceOf(address(this)));
+     }
+ 
+-    // @> VULN: no access control. Anyone can make the bot run an arbitrary call
+-    // (here WETH.transferFrom(owner, bot, amt) against a PRE-GRANTED allowance),
+-    // then the same call sweeps the token balance to msg.sender.
++    // FIX: execute() makes the bot run an arbitrary call and pays out its balance, so,
++    // like privilegedSweep(), it is closed to everyone but the bot's operator.
+     function execute(address target, bytes calldata data, address token) external {
+-        (bool ok, ) = target.call(data); // @> VULN: attacker-supplied target+calldata executed with no caller check
++        require(msg.sender == OPERATOR, "not operator"); // FIX: no arbitrary call for strangers
++        (bool ok, ) = target.call(data);
+         require(ok, "forwarded call failed");
+         IERC20(token).transfer(msg.sender, IERC20(token).balanceOf(address(this)));
+     }

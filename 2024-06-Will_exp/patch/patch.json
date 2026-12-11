@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make settleExpiredPositions() callable only by the owner",
+  "summary": "`settleExpiredPositions()` gets the `onlyOwner` modifier that `trading` already uses for its setters and `withdrawToken()`. An outsider can no longer fire the contract's 1.8x USDT-to-WILL buy-back, with a `minTokensToReceive` of its own choosing, inside its own sandwich, so the attacker's call reverts and the 127,800 USDT buy never happens.",
+  "provenance": {
+    "type": "derived",
+    "note": "No post-mortem, fix commit or patched redeploy was found: web searches for the June 2024 WILL / trading incident turn up only incident listings (e.g. a weekly security roundup) with no root-cause write-up or fix, and the DeFiHackLabs PoC links only the two attack transactions. The fix adds the contract's existing onlyOwner modifier to settleExpiredPositions() (remediation item 4 of the write-up). trading has no oracle or TWAP, so any minimum it computes in the same transaction reflects the attacker's skewed pool, and a caller-supplied minimum (item 2) only protects the buy when the caller is trusted. Taking the trigger away from outsiders removes their control over when the treasury's buy-back executes and with what bound, which is what makes the sandwich atomic and flash-loanable. The owner is already fully trusted (withdrawToken() can move every token), so no new trust is introduced. No storage, constructor or interface change; updateExpiredOrders() stays public. The 1.8x sizing (item 1) and margin=0 instant expiry (item 3) are left as design choices: without an outside trigger they no longer let anyone choose the price of the buy-back."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x566777ed780dbbe17c130ae97b9fbc0a3ab829df",
+      "chainId": 56,
+      "contractName": "trading",
+      "files": [
+        "trading.sol"
+      ]
+    }
+  ],
+  "test": "test/Will_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts in onlyOwner (empty revert data): no profit, trading keeps the 127,800 USDT its buy-back would have spent at the pumped price"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 73,
+    "title": "Fix: only the owner may settle expired positions",
+    "text": "settleExpiredPositions() now carries trading's onlyOwner modifier (trading.sol:529). The exploit is not the owner, so `require(msg.sender == owner)` reverts with no message before any USDT is approved or swapped. The 127,800 USDT buy of WILL at the price the attacker just set never runs, and the revert unwinds the whole attack, including the self-short and the cheap WILL buy."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Same attack: open a margin=0 self-short",
+      "text": "placeSellOrder(71_000 ether, 0, 0) runs unchanged. trading pulls the 71,000 USDT and sells about 3.2M of its own WILL into the pool, crashing WILL's price.",
+      "occurrence": 3
+    },
+    {
+      "contract": "0x566777ed780dbbe17c130ae97b9fbc0a3ab829df",
+      "line": 303,
+      "title": "The order is still born expired",
+      "text": "The patch does not touch placeSellOrder(): with margin = 0, secondsExtended is 0 and closeTime == block.timestamp, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 69,
+      "title": "Front-run: buy WILL cheap",
+      "text": "The attacker swaps 88,000 USDT for about 3.23M WILL on the depressed pool. The pool and the router are not patched, so this still succeeds.",
+      "occurrence": 2
+    },
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Fix: settleExpiredPositions(0) reverts for non-owners",
+      "text": "In the vulnerable run this public call spent 127,800 USDT of trading's money buying WILL with minTokensToReceive = 0, pumping the price the attacker then sold into. Now onlyOwner rejects the caller with empty revert data, and the revert unwinds the whole transaction: the attacker never reaches the back-run sell."
+    }
+  ]
+}

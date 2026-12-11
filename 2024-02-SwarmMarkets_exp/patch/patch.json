@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Only redeem the xToken currently registered for the underlying",
+  "summary": "`unwrap()` now also requires `tokenToXToken[tokenAddress] == _xToken`, so a stale reverse entry left in `xTokenToToken` after a token was re-registered no longer pays out. The attacker's fake xDAI/xUSDC still map to DAI/USDC in `xTokenToToken`, but DAI and USDC point to their real xTokens, so the first `unwrap()` reverts.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://medium.com/swarm-com/swarm-markets-exploit-post-mortem-3e1a1c9d5352",
+    "note": "Swarm's post-mortem: on 25 Jan 2024 an attacker took over the Proxy Admin, upgraded a proxy that held REGISTRY_MANAGER_ROLE and called registerToken() to point DAI/USDC/WETH/SMT at its own xTokens (the 0xD08E/0x0a3f XToken contracts, deployed by that attacker with a public mint()). Swarm re-registered the real xTokens in block 19,084,788, but registerToken() never clears the old xToken's reverse entry, so xTokenToToken[fake] still pointed to DAI/USDC; this PoC (22 Feb, block 19,286,457) redeems through that stale entry. Swarm's response was operational (registerToken(0x1, fake) in block 19,296,325 overwrote the stale entries); the one-line code check in unwrap() is ours."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2b9dc65253c035eb21778cb3898eab5a0ada0cce",
+      "chainId": 1,
+      "contractName": "XTokenWrapper",
+      "files": [
+        "contracts/token/XTokenWrapper.sol"
+      ]
+    }
+  ],
+  "test": "test/SwarmMarkets_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "xToken is not registered",
+    "label": "Reverts with \"xToken is not registered\": the wrapper keeps its 7,729.32 DAI and 3.516232 USDC"
+  },
+  "fix": {
+    "contract": "0x2b9dc65253c035eb21778cb3898eab5a0ada0cce",
+    "file": "contracts/token/XTokenWrapper.sol",
+    "line": 124,
+    "title": "Fix: the stale registration is not honored",
+    "text": "`xTokenToToken[fake xDAI]` still says DAI, a leftover of the January takeover. But `tokenToXToken[DAI]` is not the fake xDAI (on mainnet Swarm had re-pointed DAI to its real xDAI, `0x6ceb…e843`), so the new `tokenToXToken[tokenAddress] == _xToken` check fails and `unwrap()` reverts with \"xToken is not registered\" before burning or paying anything."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 41,
+      "title": "Same attack: read the wrapper's float",
+      "text": "The exploit reads the wrapper's DAI and USDC balances (7,729.32 DAI, 3.516232 USDC), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 45,
+      "title": "Free mint on the attacker's fake xDAI",
+      "text": "`mint()` on the fake xToken still works: it is the January attacker's own contract, and the wrapper never controlled it. Minting fake tokens is harmless as long as the wrapper does not redeem them."
+    },
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Free mint on the fake xUSDC",
+      "text": "Same for the second fake xToken, sized to the wrapper's USDC balance."
+    },
+    {
+      "contract": "exploit",
+      "line": 50,
+      "title": "Try to redeem the fake xDAI",
+      "text": "`wrapper.unwrap(fake xDAI, 7,729.32e18)`. The reverse mapping still resolves the fake xDAI to DAI, so the first check passes as before."
+    },
+    {
+      "contract": "0x2b9dc65253c035eb21778cb3898eab5a0ada0cce",
+      "file": "contracts/token/XTokenWrapper.sol",
+      "line": 124,
+      "title": "Fix: DAI no longer points to this xToken",
+      "text": "`tokenToXToken[DAI]` is not the fake xDAI, so `unwrap()` reverts with \"xToken is not registered\". No xToken is burned and no DAI leaves the wrapper; the whole attack transaction reverts and the wrapper keeps 7,729.32 DAI and 3.516232 USDC."
+    }
+  ]
+}

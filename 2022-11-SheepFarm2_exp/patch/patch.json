@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Mark the village as registered inside register()",
+  "summary": "`register()` now writes `villages[user].timestamp = block.timestamp`, the field its own `require(villages[user].timestamp == 0, \"just new users\")` guard reads. The referral bonus can then be collected once per address, so the second `register()` call reverts and no free gems pile up.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/BlockSecTeam/status/1592734292727455744",
+    "note": "BlockSec's incident alert (the PoC's reference) and SolidityScan's analysis (https://blog.solidityscan.com/?p=33, 'Incorrect Registration Implementation') both name the cause: register() checks the user's timestamp but never updates it. SolidityScan describes the correct logic as updating the user's timestamp once registration is done. No fix commit or patched SheepFarm redeploy was found, so the code change is ours: one line in register() that writes the flag the guard reads. No storage layout change, no interface change. The `timestamp` is also the accrual anchor in syncVillage(), but yield is 0 at registration and every upgrade calls syncVillage() first, so the earlier timestamp adds no wool."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "chainId": 56,
+      "contractName": "SheepFarm",
+      "files": [
+        "SheepFarm.sol"
+      ]
+    }
+  ],
+  "test": "test/SheepFarm2_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "just new users",
+    "label": "Reverts with \"just new users\" on the second register(): no free gems, the SheepFarm bank keeps its BNB"
+  },
+  "fix": {
+    "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+    "line": 117,
+    "title": "Fix: register() records that the village exists",
+    "text": "register() now sets `villages[user].timestamp = block.timestamp` after granting the bonus. The guard at the top of register() reads exactly this field, so the one-time referral bonus really is one-time: the attacker gets 20 gems from the first call and the next call reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "Same attack: deploy a fresh attacker",
+      "text": "run() deploys the first AttackContract with 5e14 wei, exactly as in the vulnerable run. The whole attack runs in its constructor."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 105,
+      "title": "First register(): the guard passes",
+      "text": "The AttackContract's constructor starts its 402-call register(neighbor) loop. The fresh address has `timestamp == 0`, so the first call passes `require(villages[user].timestamp == 0)`."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 116,
+      "title": "The honest bonus: 20 gems",
+      "text": "The neighbor has sheep, so the new user gets `GEM_BONUS * 2` = 20 gems. This is the bonus every new user is meant to get once."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 117,
+      "title": "Fix: the registration is recorded",
+      "text": "register() writes `villages[user].timestamp = block.timestamp`. From now on the guard at the top of register() sees a registered user."
+    },
+    {
+      "contract": "0x4726010da871f4b57b5031e3ea48bde961f122aa",
+      "line": 105,
+      "occurrence": 2,
+      "title": "Fix bites on the second register()",
+      "text": "The loop calls register(neighbor) again to bank another 20 gems, the step that ran 402 times in the vulnerable run. `timestamp` is no longer 0, so the guard reverts with \"just new users\". The revert unwinds the constructor and run(): no gems are farmed, no BNB is withdrawn, and the SheepFarm bank keeps its balance."
+    }
+  ]
+}

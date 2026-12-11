@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Subtract the slippage slice from the quote instead of replacing the quote with it",
+  "summary": "`mintlvlUSD` now computes `lvlUSDAmount -= lvlUSDAmount.mulDiv(maxSlippageThresholdBasisPoints, MAX_BASIS_POINTS)`, so the `minOut` sent to `mint` is the quote minus 5 bps (999.5 on a 1,000 quote), not the 5 bps slice itself (0.5). The 0.5 dust fill no longer clears `minOut`, so the mint reverts and the collateral transfer is rolled back.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/Level-Money/contracts/pull/25",
+    "note": "Level fixed the finding in Level-Money/contracts PR 25 (\"Audit Fixes\", merged 2024-10-30), which changes `lvlUSDAmount = lvlUSDAmount.mulDiv(` to `lvlUSDAmount -= lvlUSDAmount.mulDivDown(` in LevelBaseReserveManager.mintlvlUSD, the same change Cantina recommended. The PoC's local `Math.mulDiv` is `x * y / denominator`, which already rounds down, so the patch keeps `mulDiv` and changes only `=` to `-=` (plus the comment on the mint call). PR 25's other changes (a cap on setMaxSlippageThresholdBasisPoints, new functions) are not part of this bug and are left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol",
+      "patched": "patch/src/test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none.sol"
+    }
+  ],
+  "test": "test/46584-insufficient-slippage-protection-in-mintlvlusd-cantina-none_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "minOut",
+    "label": "Reverts with minOut: the floor is 999.5, the 0.5 fill fails it, no lvlUSD is minted and the minter keeps the 1,000 collateral"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 108,
+    "title": "Fix: mint is called with minOut 999.5, the quote minus 5 bps",
+    "text": "Three lines up, lvlUSDAmount -= lvlUSDAmount.mulDiv(5, 10_000) now subtracts the 0.5 slippage slice from the 1,000 quote instead of assigning the slice over it. viaIR gives that pure arithmetic no step of its own, so this is where the fix shows: the order submitted to mint carries a floor of 999.5, not 0.5."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 153,
+      "title": "Same run: fund 1,000 collateral",
+      "text": "run() starts as before. The minter holds 1,000 collateral; a 1:1 quote would mint 1,000 lvlUSD."
+    },
+    {
+      "contract": "exploit",
+      "line": 156,
+      "title": "Call mintlvlUSD",
+      "text": "The minter asks the patched reserve manager to mint against the 1,000 collateral."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 98,
+      "title": "Collateral moves to the minting contract (unchanged)",
+      "text": "1,000 collateral is transferred to the minting contract before the order is built, as before."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 108,
+      "title": "Fix: mint is called with minOut 999.5",
+      "text": "The subtraction on line 101 left the floor at 1,000 minus the 0.5 slippage budget. The order now carries the floor the minter was promised, 999.5 lvlUSD, not 0.5."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 79,
+      "title": "The dust fill fails minOut",
+      "text": "The minting contract can only deliver 0.5. 0.5 >= 999.5 is false, so it reverts with minOut. The revert unwinds the collateral transfer and the whole run: no lvlUSD is minted and the minter keeps its 1,000 collateral."
+    }
+  ]
+}

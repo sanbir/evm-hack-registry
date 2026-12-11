@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip a pool whose rescaled weight rounds to zero instead of reverting the vote",
+  "summary": "In `_vote`, a pool whose weight rounds to 0 at the current balance is now skipped with `continue` instead of failing `require(_poolWeight != 0)`. A 1-wei dust vote can no longer make `poke` revert, so the NFT's `usedWeights` drops to its decayed 500 and the reward is split on that.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Hyperstable-security-review_2025-02-26.md",
+    "note": "Pashov Audit Group H-01 recommends that _vote() not revert on a 0 vote but continue with the loop. The report lists a fixes-review commit (cb30a683) but no per-finding fix status, and Hyperstable's contracts repository is not public, so the shipped change could not be checked. The patch replaces the require with `if (_poolWeight == 0) continue;` in place; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol",
+      "patched": "patch/src/test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit.sol"
+    }
+  ],
+  "test": "test/57791-h-01-attacker-can-make-his-vepeg-nft-unpokeable-pashov-audit_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "poke should revert",
+    "label": "Reverts with poke should revert: the poke now succeeds, power drops to 500 and the holder would be paid the fair 1,000 PEG, not 1,500"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 102,
+    "title": "Fix: the zero-weight dust pool is skipped",
+    "text": "1 times 500e18 divided by 1,000e18 is still 0, but instead of reverting the poke, _vote continues with the next pool. The preferred pool is rescaled to just under 500e18 and usedWeights is set to the decayed 500."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 168,
+      "title": "Same run: the NFT already holds a dust vote",
+      "text": "Stored weights are 1 wei and 1,000e18 minus 1. usedWeights is 1,000. balanceOfNFT is already the decayed 500."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 99,
+      "title": "The dust pool weight still rounds to 0",
+      "text": "1 times 500e18 divided by 1,000e18 is 0, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 102,
+      "title": "Fix: the dust pool is skipped, not fatal",
+      "text": "if (_poolWeight == 0) continue; moves on to the preferred pool instead of reverting the whole poke."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 103,
+      "title": "The preferred pool is rescaled and the poke completes",
+      "text": "(1,000e18 minus 1) times 500e18 divided by 1,000e18 is just under 500e18. The loop ends and usedWeights is set to the decayed 500."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 120,
+      "title": "The holder is paid 1,000 PEG",
+      "text": "500 of 1,500 recorded power takes a third of 3,000: the fair 1,000, not 1,500."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The run's checks expect the vulnerable result",
+      "text": "powerBefore is 1,000 as seeded, but the next check, require(poked == false), fails because the poke succeeded. run() reverts with poke should revert and is rolled back: the holder keeps 0 PEG."
+    }
+  ]
+}

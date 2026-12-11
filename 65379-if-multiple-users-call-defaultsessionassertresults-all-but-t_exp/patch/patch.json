@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Return from the oracle callback instead of reverting once a session's results are recorded",
+  "summary": "`assertionResolvedCallback` now returns early when the assertion was already processed or the session's `winners` are already set. A second assertion for the same session resolves without reaching `recordResults`' `WinnersAlreadyRecorded` revert, so the oracle completes the settlement and returns that asserter's 250 USDC bond.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Cyfrin/2026-01-27-cyfrin-majority-protocol-v2.0.md",
+    "note": "Cyfrin recommends preventing multiple in-process assertions per session, or returning in the callback without reverting if it was already processed. Majority's fix commit 4c5483f (https://github.com/Engage-Protocol/engage-protocol/commit/4c5483fd6f39b49f2fcd93055151244b4b6cd262) returns early only when the same assertionId is already resolved; a second user's assertion has its own id with resolved == false, so it still reaches recordResults and reverts with WinnersAlreadyRecorded (unchanged at the repository's HEAD, where the later sessionHasAssertion flag is written but never checked). The patch keeps the shipped per-assertion check and adds the session-level condition the recommendation intends, on the line that held the fix comment, so no line numbers move."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65379-if-multiple-users-call-defaultsessionassertresults-all-but-t.sol",
+      "patched": "patch/src/test/65379-if-multiple-users-call-defaultsessionassertresults-all-but-t.sol"
+    }
+  ],
+  "test": "test/65379-if-multiple-users-call-defaultsessionassertresults-all-but-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "second settle callback must fail",
+    "label": "Reverts with second settle callback must fail: B's callback now succeeds and the oracle returns B's 250 USDC bond, so the PoC's check that B lost it fails"
+  },
+  "fix": {
+    "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+    "line": 207,
+    "occurrence": 2,
+    "title": "Fix: B's callback returns instead of reverting",
+    "text": "When the oracle resolves B's assertion, winners[1] already holds the result recorded from A's assertion. The callback returns before recordResults, so it never hits the WinnersAlreadyRecorded revert. The oracle sees a successful callback and transfers B's 250 USDC bond back to B; the recorded winners are unchanged."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 276,
+      "title": "Same run: User A asserts results",
+      "text": "run() starts as before. User A posts a 250 USDC bond for the ended session 1."
+    },
+    {
+      "contract": "exploit",
+      "line": 277,
+      "title": "User B asserts the same session",
+      "text": "User B makes a second permissionless assertion with the same data. The patch does not change assertResults: the second bond is still pulled and the oracle holds 500 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 283,
+      "title": "A's assertion resolves first",
+      "text": "The oracle settles A's assertion as true. The new check passes (no winners yet), recordResults stores the winners and A gets its 250 USDC back."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "title": "The oracle settles B's assertion",
+      "text": "settle(idB, true) marks B's assertion settled and calls back into DefaultSession, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x7857d4f9b8341b367577910f6c5efc2ea4a2f82e",
+      "line": 207,
+      "occurrence": 2,
+      "title": "Fix: B's callback returns instead of reverting",
+      "text": "On B's resolution winners[1] is already set, so the callback returns early. In the vulnerable run this call reverted with WinnersAlreadyRecorded."
+    },
+    {
+      "contract": "exploit",
+      "line": 289,
+      "occurrence": 4,
+      "title": "B's settlement completes",
+      "text": "The callback succeeded, so the oracle transferred B's 250 USDC bond back to B and settle returned true. No bond is left on the oracle."
+    },
+    {
+      "contract": "exploit",
+      "line": 290,
+      "occurrence": 3,
+      "title": "The PoC's check that B lost its bond fails",
+      "text": "run() requires B's callback to have failed. It succeeded, so require(!okB) reverts with second settle callback must fail and the whole run is rolled back."
+    }
+  ]
+}

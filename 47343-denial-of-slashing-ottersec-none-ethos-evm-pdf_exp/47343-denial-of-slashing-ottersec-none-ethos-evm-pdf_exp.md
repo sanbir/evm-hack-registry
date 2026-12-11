@@ -72,6 +72,73 @@ flowchart TD
 
 A double-signing operator keeps 1000 STAKE that the slash was supposed to take. The treasury receives nothing. One honest delegation under the same gas budget is slashed in full. On mainnet the same loop is what the report says can be grown past the block gas limit. This run uses a smaller budget so the revert is visible in one call.
 
+## Fix
+
+**Cap delegatedValidators and the length of each pubkey in updateDelegation.** `updateDelegation`
+now always refuses a push once the list holds `MAX_DELEGATIONS` (3) entries, whatever `maxLen` the
+deployer passed, and refuses a `validatorPubkey` longer than `MAX_PUBKEY_LENGTH` (32 bytes). The two
+bounds are constants. `verifyDoubleSigning`, the storage layout and the interface are unchanged; the
+optional `maxLen` cap still applies on top.
+
+```diff
+     uint256 public constant SLASH_GAS = 130000;
+     uint96 public constant STAKE_N = uint96(1000 ether);
++    // FIX: bound the list and each key, so a full list of the longest keys still scans inside SLASH_GAS
++    uint256 public constant MAX_DELEGATIONS = 3;
++    uint256 public constant MAX_PUBKEY_LENGTH = 32;
+```
+
+```diff
+     function updateDelegation(string calldata validatorPubkey) external {
+         if (maxLen != 0) {
+             require(delegatedValidators.length < maxLen, "length cap");
+         }
++        require(delegatedValidators.length < MAX_DELEGATIONS, "length cap"); // FIX: the list cannot grow without bound
++        require(bytes(validatorPubkey).length <= MAX_PUBKEY_LENGTH, "pubkey length"); // FIX: nor can the cost of one compare
+         delegatedValidators.push(
+             Delegation({validatorPubkey: validatorPubkey, endTimestamp: type(uint256).max, stake: STAKE_N})
+         );
+```
+
+**Why it stops the exploit.** The attack needs `delegatedValidators` to hold more than a slash can
+scan. With the fix the scan has a ceiling: the longest list the manager accepts (3 keys of 32 bytes,
+each compared in full) is slashed with 126472 gas, inside the 130000 budget, and moves 1000 STAKE to
+the treasury. The attacker's first push carries a 320-byte key, so `updateDelegation` reverts with
+`pubkey length` and the whole `run()` unwinds: the list stays empty, no STAKE is minted to the
+offender and the treasury and offender both hold 0.
+
+**Provenance.** OtterSec's recommendation: enforce a length limit on the delegators array (their
+example is 100) and add a public method to clear it. The report states the issue was fixed in commit
+`6795911`, with a follow-up in `6120463` that stores the delegation as a percentage instead of an ether
+amount. The Ethos-Works/ethos repository is not public, so that code could not be read and the patch
+is the recommendation, not the shipped diff. Two deviations: the cap is sized to this model's 130000
+gas slash budget (3 entries) instead of the 30M block gas limit (100); and the report's bound assumes
+keys of a fixed size, while this PoC grows the scan with 320-byte strings, so the patch also bounds
+one key to 32 bytes (the size of an ed25519 pubkey). Without that second bound one long key would
+exceed the budget under any list cap. The clear method helps honest operators stay under the cap; it
+is not part of the root cause and is left out.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol](patch/src/test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf.sol);
+[test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf_patch.sol](test/47343-denial-of-slashing-ottersec-none-ethos-evm-pdf_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_griefedSlashRevertsAndStakeStays` (control, original code) | PASS: 6 delegations, the slash reverts with empty data, the offender keeps 1000 STAKE, the treasury gets 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `pubkey length`; 0 delegations, offender 0 STAKE, treasury 0, `slashedAmount` 0 |
+| `test_patched_fullListStillSlashedWithinBudget` (functionality) | PASS: 3 keys of 32 bytes are accepted, a 4th is refused with `length cap`; the slash needs 126472 of 130000 gas and moves 1000 STAKE to the treasury |
+| `test_patched_oneDelegationSlashesN` (functionality) | PASS: one normal delegation is slashed for 1000 STAKE |
+| `test_patched_longKeyRejected` (functionality) | PASS: a 33-byte key is refused on an empty list |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the key-length check in
+`updateDelegation` that refuses the first 320-byte delegation.
+
 ## How to reproduce
 
 ```bash

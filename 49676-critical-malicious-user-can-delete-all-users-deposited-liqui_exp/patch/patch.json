@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Let only the vault call onAfterRemoveLiquidity",
+  "summary": "The hook's `onlyVault` modifier now always requires `msg.sender == vault`, which is what the audit's recommended `onlyVault` on `onAfterRemoveLiquidity` does. An outside caller can no longer name a user in `userData` and pop that user's `FeeData` rows.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.md",
+    "note": "The CodeHawks QuantAMM finding (perseverance) recommends adding Balancer's onlyVault modifier to UpliftOnlyExample.onAfterRemoveLiquidity. No shipped fix was found: QuantAMMProtocol/QuantAMM-V1 main and its uplift-only-corrections branches (checked to October 2025) still declare the function with only onlySelfRouter(router). In this PoC's model the function already carries onlyVault, but the modifier checks the caller only when the deployment flag onlyFromVault is true, and the Exploit deploys the hook with false. The patch makes the check unconditional, as Balancer's onlyVault is; the flag, the constructor, the storage layout and the interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol",
+      "patched": "patch/src/test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui.sol"
+    }
+  ],
+  "test": "test/49676-critical-malicious-user-can-delete-all-users-deposited-liqui_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "wipe",
+    "label": "Reverts with wipe: the outsider's onAfterRemoveLiquidity call is rejected by onlyVault, so no FeeData row is deleted and no BPT is stuck"
+  },
+  "fix": {
+    "contract": "0x269f3cbc6a17b655205f7e5795024c13e56f5d19",
+    "line": 61,
+    "title": "Fix: onlyVault rejects the outside caller",
+    "text": "`onlyVault` now requires `msg.sender == vault` whatever `onlyFromVault` says. The caller is the attacker's contract, not the vault, so the call reverts with \"vault\" before `userData` is read and before any `FeeData` row is touched. Bob's five rows stay."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Same attack: Bob deposits 10,000 BPT five times",
+      "text": "run() starts exactly as before. Each deposit records a `FeeData` row for Bob and pulls the tokens into the hook."
+    },
+    {
+      "contract": "0x5d51c0c1583ee20084ccb8417ca15897b64bc135",
+      "line": 143,
+      "title": "addLiquidity is invoked as Bob",
+      "text": "Each deposit is recorded under Bob, not under the attacker."
+    },
+    {
+      "contract": "0x269f3cbc6a17b655205f7e5795024c13e56f5d19",
+      "line": 77,
+      "title": "The hook takes the BPT",
+      "text": "`transferFrom` moves 10,000 BPT from Bob on each deposit. After five calls the hook holds 50,000 BPT and Bob has five rows."
+    },
+    {
+      "contract": "exploit",
+      "line": 178,
+      "title": "onAfterRemoveLiquidity is called with Bob in userData",
+      "text": "The attacker calls the hook directly, as in the vulnerable run, with `bptAmountIn` of 50,000 and Bob's address packed into `userData`."
+    },
+    {
+      "contract": "0x269f3cbc6a17b655205f7e5795024c13e56f5d19",
+      "line": 61,
+      "title": "Fix: the caller is not the vault",
+      "text": "`onlyVault` checks `msg.sender == vault` unconditionally now. The attacker is not the vault, so the call reverts with \"vault\" and no row is popped. The low-level call returns false, `run()` then reverts with \"wipe\", and the whole transaction is rolled back: no `FeeData` row is deleted and no BPT is left stuck in the hook."
+    }
+  ]
+}

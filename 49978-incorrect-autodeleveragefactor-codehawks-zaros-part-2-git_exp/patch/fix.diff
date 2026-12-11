@@ -1,0 +1,22 @@
+--- a/test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol
++++ b/test/49978-incorrect-autodeleveragefactor-codehawks-zaros-part-2-git.sol
+@@ -160,8 +160,8 @@
+             autoDeleverageStartThresholdX18
+         ).div(autoDeleverageEndThresholdX18.sub(autoDeleverageStartThresholdX18));
+ 
+-        // x^z is 0 when the debt ratio equals the start threshold. viaIR inlines pow.
+-        autoDeleverageFactorX18 = unscaledDeleverageFactor.pow(autoDeleverageExponentZX18);
++        // FIX: (1 - x)^z is 1 at the start threshold and 0 at the end threshold. viaIR inlines pow.
++        autoDeleverageFactorX18 = UD60x18.wrap(UD60x18_UNIT).sub(unscaledDeleverageFactor).pow(autoDeleverageExponentZX18);
+     }
+ 
+     function settle(address trader) external returns (uint256 payout) {
+@@ -171,7 +171,7 @@
+         require(adl, "adl");
+         UD60x18 factor = getAutoDeleverageFactor(credit, totalDebt);
+         lastFactor = UD60x18.unwrap(factor);
+-        // @> VULN: x^z is 0 at the ADL start threshold, so the trader's profit is multiplied by zero
++        // The factor is now 1 at the ADL start threshold, so the trader's profit is paid in full
+         payout = pnl * lastFactor / 1e18;
+         paid = payout;
+         require(usd.transferFrom(msg.sender, address(this), pnl), "pull");

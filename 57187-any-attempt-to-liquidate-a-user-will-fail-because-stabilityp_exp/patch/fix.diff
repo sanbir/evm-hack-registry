@@ -1,0 +1,48 @@
+--- a/test/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp.sol
++++ b/test/57187-any-attempt-to-liquidate-a-user-will-fail-because-stabilityp.sol
+@@ -103,6 +103,7 @@
+         require(msg.sender == owner, "only owner");
+         crvUSDToken = MockCrvUSD(crvUSD_);
+         lendingPool = LendingPool(lendingPool_);
++        Reserve(lendingPool.reserveRTokenAddress()).setReservePool(); // FIX: SP is the pool that may draw on the reserve
+     }
+ 
+     function _update() internal {}
+@@ -120,9 +121,12 @@
+         uint256 userDebt = lendingPool.getUserDebt(userAddress);
+         uint256 scaledUserDebt = _rayMul(userDebt, lendingPool.getNormalizedDebt());
+         if (userDebt == 0) revert InvalidAmount();
+-        uint256 crvUSDBalance = crvUSDToken.balanceOf(address(this)); // @> VULN: SP never holds crvUSD
+-        if (crvUSDBalance < scaledUserDebt) revert InsufficientBalance(); // @> VULN: always reverts in lifecycle
+-        // FIX: pull scaledUserDebt from reserveRTokenAddress (or keep crvUSD here)
++        uint256 crvUSDBalance = crvUSDToken.balanceOf(address(this));
++        // FIX: own crvUSD first; the shortfall is pulled from reserveRTokenAddress, where deposits actually sit
++        uint256 shortfall = crvUSDBalance >= scaledUserDebt ? 0 : scaledUserDebt - crvUSDBalance;
++        address reserve = lendingPool.reserveRTokenAddress();
++        if (crvUSDToken.balanceOf(reserve) < shortfall) revert InsufficientBalance();
++        if (shortfall > 0) Reserve(reserve).transferAsset(crvUSDToken, address(this), shortfall);
+         bool approveSuccess = crvUSDToken.approve(address(lendingPool), scaledUserDebt);
+         if (!approveSuccess) revert ApprovalFailed();
+         lendingPool.updateState();
+@@ -132,7 +136,20 @@
+ 
+ /// @dev Holds the reserve where deposits actually land.
+ contract Reserve {
+-    // empty holder of crvUSD routed by LendingPool.deposit
++    // holder of crvUSD routed by LendingPool.deposit
++    address public reservePool; // FIX: the one pool allowed to move the reserve's crvUSD
++
++    /// @dev FIX: set once, by StabilityPool.initialize in the deployment transaction.
++    function setReservePool() external {
++        require(reservePool == address(0), "reserve pool already set");
++        reservePool = msg.sender;
++    }
++
++    /// @dev FIX: like RToken.transferAsset, only the reserve pool can move the underlying out.
++    function transferAsset(MockCrvUSD token, address to, uint256 amount) external {
++        require(msg.sender == reservePool, "only reserve pool");
++        token.transfer(to, amount);
++    }
+ }
+ 
+ contract Exploit {

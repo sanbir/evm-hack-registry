@@ -1,0 +1,30 @@
+--- a/contracts/StaxLPStaking.sol
++++ b/contracts/StaxLPStaking.sol
+@@ -32,6 +32,8 @@
+ 
+     /// @dev For use when migrating to a new staking contract.
+     address public migrator;
++    /// @dev FIX: the only staking contract stakes may be migrated from (set by the owner).
++    address public oldStakingContract;
+ 
+     struct Reward {
+         uint40 periodFinish;
+@@ -229,6 +231,10 @@
+         emit MigratorSet(_migrator);
+     }
+ 
++    function setOldStakingContract(address _oldStaking) external onlyOwner {
++        oldStakingContract = _oldStaking;
++    }
++
+     /**
+       * @notice For migrations to a new staking contract:
+       *         1. User/DApp checks if the user has a balance in the `oldStakingContract`
+@@ -239,6 +245,7 @@
+       * @param amount The amount to migrate - generally this would be the staker's balance
+       */
+     function migrateStake(address oldStaking, uint256 amount) external {
++        require(oldStaking != address(0) && oldStaking == oldStakingContract, "invalid oldStaking"); // FIX
+         StaxLPStaking(oldStaking).migrateWithdraw(msg.sender, amount);
+         _applyStake(msg.sender, amount);
+     }

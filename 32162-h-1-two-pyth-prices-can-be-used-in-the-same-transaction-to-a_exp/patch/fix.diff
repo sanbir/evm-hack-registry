@@ -1,0 +1,19 @@
+--- a/test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol
++++ b/test/32162-h-1-two-pyth-prices-can-be-used-in-the-same-transaction-to-a.sol
+@@ -41,6 +41,7 @@
+     uint256 public paid;
+ 
+     Asset public token;
++    uint256 public priceBlock; // FIX: block number of the stored price (appended, layout unchanged)
+ 
+     constructor(Asset token_) {
+         token = token_;
+@@ -50,6 +51,8 @@
+     function updatePrice(uint256 newPrice, uint256 publishTime) external {
+         require(block.timestamp >= publishTime, "future");
+         require(block.timestamp - publishTime <= MAX_AGE, "stale");
++        if (priceBlock == block.number) return; // FIX: the first price stored in a block holds for the whole block
++        priceBlock = block.number;
+         price = newPrice;
+     }
+ 

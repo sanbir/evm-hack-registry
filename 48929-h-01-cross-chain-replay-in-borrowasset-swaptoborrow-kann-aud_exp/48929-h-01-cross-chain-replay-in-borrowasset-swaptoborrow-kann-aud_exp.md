@@ -80,6 +80,60 @@ Lenders on chain B release 1,000 borrow tokens for a signature that was already 
 
 Add `block.chainid` to the `borrowAsset` and `swapToBorrow` hash, which is the change Kann recommended. A deadline field, from the same report's M-01, is a separate fix and is not what stops this replay.
 
+## Fix
+
+**Bind the borrow signature to the chain by hashing block.chainid.** `_draw()`, which both
+`borrowAsset()` and `swapToBorrow()` call, appends `block.chainid` after the nonce in the borrow
+hash. Nothing else changes: same storage layout, same external interface, same signature format
+(`r`, `s`, `v` over the eth-signed digest).
+
+```diff
+         uint256 nonce = nonceOf[borrower];
+-        // @> VULN: chain id is not in the borrow hash, so this signature is valid on every chain
+-        bytes32 borrowHash = keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce));
+-        // FIX: keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce, block.chainid))
++        // FIX: block.chainid is part of the borrow hash, so a signature is valid on one chain only
++        bytes32 borrowHash =
++            keccak256(abi.encode(collatId, borrowId, collatAmt, borrowAmt, borrower, nonce, block.chainid));
+         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", borrowHash));
+         require(ecrecover(digest, v, r, s) == borrower, "signer");
+```
+
+**Why it stops the exploit.** The attack replays one signature that was made over the six-field
+hash with no chain id. With the fix, every pool hashes its own chain id, so that signature no
+longer recovers the borrower: chain A's `borrowAsset` reverts with `signer` before any nonce,
+collateral or borrow token moves, and the replay on chain B is never reached. Both pools keep
+their 1,000 borrow tokens and the borrower receives 0 (vulnerable run: 2,000). A borrower who
+signs the new hash for one chain can borrow there, and the same signature is rejected on any
+other chain id, which is what the functionality test checks with `vm.chainId`.
+
+**Provenance.** This is Kann Audits' recommendation for H-01
+([report](https://github.com/Kann-Audits/Kann-Audits/blob/main/reports/md-format/RWA.md)): add
+`block.chainid` to the borrow hash. Neither the Kann report nor the Solodit copy has a fix log or
+a link to the protocol's code, so no shipped fix could be checked. The chain id separates chains
+only; two pools on the same chain with the same borrower and nonce would still accept the same
+signature, which the recommendation does not address (an EIP-712 domain with
+`verifyingContract` would).
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol](patch/src/test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud.sol);
+[test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud_patch.sol](test/48929-h-01-cross-chain-replay-in-borrowasset-swaptoborrow-kann-aud_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_one_signature_draws_both_chains` (control, original code) | PASS: borrower receives 2,000; chain A and chain B each drew 1,000 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `signer`; both pools keep 1,000, nothing drawn, no nonce used, the exploit keeps its 3,000 collateral |
+| `test_patched_chainBoundSignatureBorrowsOnlyOnItsChain` (functionality) | PASS: a chain-bound signature borrows 1,000 on its chain; on another chain id it reverts with `signer`, and a signature for that chain borrows there |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pools. "Go to the fix" stops on chain A's `signer` check, which now
+reverts.
+
 ## How to reproduce
 
 ```bash

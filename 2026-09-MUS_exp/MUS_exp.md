@@ -165,6 +165,115 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Book only the ETH paid as refundable deposit and lock the early-deposit bonus until the pack moves on.**
+`deposit()` no longer adds the early-deposit bonus (`bonusAmount`, the bonus tokens priced at the
+pack's sellout price) to the ETH it books as the caller's refundable deposit (`userAmtToStore` →
+`UserAmtDepositCurrentPackTRUE`) or to the first-deposit refund base (`UserFirstAmt`). It no longer
+pays bonus tokens out in ETH when the pack runs short of tokens, and it records the bonus tokens it
+grants as locked for the current pack. `withdraw()` cannot redeem locked bonus tokens until
+`CurrentPackNumber` moves on. The storage layout is unchanged (one mapping appended after the last
+state variable) and so is the external interface.
+
+```diff
+         if(d.bonus>0){
+             d.userTokenObtain=d.userTokenObtain.add(d.bonus);
+             if(d.userTokenObtain>d.availableTokens){
+-                d.userAmtOverloadToSend=d.currentPackTokenPriceSellout*(d.userTokenObtain-d.availableTokens);
+-                d.bonusAmountRefunded=d.userAmtOverloadToSend;
++                d.bonus=d.bonus.sub(d.userTokenObtain-d.availableTokens); // FIX: drop bonus tokens the pack no longer has; never pay them out in ETH
+                 d.userTokenObtain=d.availableTokens;
+-                d.amtToSend=d.amtToSend.add(d.userAmtOverloadToSend);
+-                d.bonus=0;
+-            }else{
+-                d.bonusAmount=d.bonus*d.currentPackTokenPriceSellout;
+             }
++            d.bonusAmount=d.bonus*d.currentPackTokenPriceSellout;
+         }
+         if(d.userBuyTokenPackNum==0){
+             d.userContinued=1;
+             d.userBuyFirstDate=now;
+-            d.userFirstAmt=d.userAmt.add(d.bonusAmount);
++            d.userFirstAmt=d.userAmt; // FIX: the bonus is tokens, not ETH paid in: keep it out of the first-deposit refund base
+ ...
+-        d.userAmtToStore=d.userAmt.add(d.bonusAmount);
++        d.userAmtToStore=d.userAmt; // FIX: book only the ETH actually paid as the refundable deposit
+ ...
+         user.UserAmtDepositCurrentPackTRUE=d.userAmtDepositCurrentPackTRUE;
++        UserBonusTokensCurrentPack[d.useraddress]=(d.userBuyTokenPackNum==d.currentPackNumber&&d.userBuyDate>=d.currentPackStartDate?UserBonusTokensCurrentPack[d.useraddress]:0).add(d.bonus); // FIX: bonus tokens stay locked until the pack moves on
+ ...
+     function withdraw(uint WithdrawAmount,uint WithdrawTokens,bool AllowToUseDisparity)public{
+         require(WithdrawTokens>0||WithdrawAmount>0);
+-        require(WithdrawTokens<=balances[msg.sender]);
++        require(WithdrawTokens<=balances[msg.sender].sub(lockedBonusTokens(msg.sender)),"MUS: bonus tokens locked until next pack"); // FIX
+ ...
+-        w.userAvailableAmount=(balances[w.useraddress]-(w.withdrawAmtToCurrentPack/w.currentPackTokenPriceSellout))*w.currentPackTokenPriceBuyout+w.withdrawAmtToCurrentPack;
++        w.userAvailableAmount=(balances[w.useraddress].sub(lockedBonusTokens(w.useraddress))-(w.withdrawAmtToCurrentPack/w.currentPackTokenPriceSellout))*w.currentPackTokenPriceBuyout+w.withdrawAmtToCurrentPack;
+ ...
++    // FIX: early-deposit bonus tokens granted in the current pack (appended state; layout unchanged)
++    mapping (address => uint) private UserBonusTokensCurrentPack;
++
++    function lockedBonusTokens(address _user)internal view returns(uint){
++        if(users[_user].UserBuyTokenPackNum==CurrentPackNumber&&users[_user].UserBuyDate>=CurrentPackStartDate){
++            return UserBonusTokensCurrentPack[_user];
++        }
++        return 0;
++    }
+```
+
+**Why it stops the exploit.** The verified `MUSystem` source shows where the 0.4 ETH comes from.
+Pack 22 started in the attack block, so a deposit in its first day earns a 0.75% bonus in tokens
+(`d.bonus=d.userTokenObtain*75/10000+1`). The original `deposit()` then booked that bonus as if it
+were ETH paid in: `bonusAmount` (0.400167773791578324 ETH, the third value of the `Deposit` event)
+was added to `UserFirstAmt` and to `UserAmtDepositCurrentPackTRUE`. The 60% first-deposit refund
+(R = 32.253522567601017211 ETH) is 60% of D + bonus, and the same-pack exit in `withdraw()` refunds
+the rest of `UserAmtDepositCurrentPackTRUE` at the sellout price (W = 21.502348378400678141 ETH), so
+R + W = D + `bonusAmount`. With the fix the books hold only the 53.355703172210117028 ETH actually
+paid, and the bonus tokens are locked. The exploit's `withdraw(0, minted, true)` asks for its whole
+balance, bonus included, so it reverts with `MUS: bonus tokens locked until next pack`. The revert
+unwinds the deposit and the flash loan, and MUS keeps its 13.854604425661360100 ETH. A depositor who
+redeems only the tokens it paid for gets its deposit back (10 ETH in, 10.000000000000006801 ETH out
+in the functionality test; the 6,801 wei is one token of the existing round-up in
+`userTokenObtain`, worth one token at the buyout price). The bonus tokens stay in its balance.
+
+**Provenance.** No post-mortem, fix commit or patched redeploy of MUSystem was found. SlowMist's
+alert ([x.com/SlowMist_Team](https://x.com/SlowMist_Team/status/2105167166639407447)) names the cause
+only as a deposit/withdraw flaw that let fresh addresses take out ETH without limits. The patch is
+ours, derived from the verified source. It removes the cause instead of capping this one cycle. It
+also fixes the "overload" branch of `deposit()`: when the pack has fewer tokens left than tokens plus
+bonus, the original refunded the missing bonus tokens in ETH (`bonusAmountRefunded`), which is the
+same bonus-as-ETH payout; the patch grants only the bonus tokens the pack still has. Corrections to
+the sections above: the victim is **not** unverified (Etherscan has the `MUSystem` source, solc
+0.6.4, and it recompiles to the deployed bytecode); the third `Deposit` value is `bonusAmount`, not
+a computed over-extraction (here they are equal because the profit is exactly the bonus); and the
+bonus is a time-based early-deposit bonus booked as paid-in ETH, not a separate first-deposit bonus
+paid twice. A missing caller gate is not the cause: `deposit()` and `withdraw()` are meant to be
+public. Fresh addresses avoid the 5% re-entry penalty (`d.p`, line 373) that `deposit()` applies to
+an address that already withdrew in the current pack.
+
+**Verified with Foundry.** The patched source ([patch/src/MUSystem.sol](patch/src/MUSystem.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live MUSystem at
+the fork state ([patch/runtime/](patch/runtime/0x9bdf81e6066d32764b7e75a1b5577237e06d9364.hex)).
+[test/MUS_patch.sol](test/MUS_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-09-MUS_exp --match-path test/MUS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_cycleDrainsPool` (control, original code) | PASS: attacker nets 0.400167773791578324 ETH; MUS loses the same amount |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `MUS: bonus tokens locked until next pack`; MUS keeps 13.854604425661360100 ETH; attacker keeps 0 ETH and 0 MUS |
+| `test_patched_samePackExitReturnsOnlyWhatWasPaid` (functionality) | PASS: a 10 ETH depositor still gets its bonus tokens and a 6 ETH first refund (60% of the ETH paid); redeeming its paid tokens returns 10.000000000000006801 ETH in total; the 5,901,794,145,421 bonus token units stay in its balance |
+| `test_patched_bonusUnlocksInNextPack` (functionality) | PASS: the same depositor's whole balance, bonus included, is redeemable once `CurrentPackNumber` moves on. A real pack sell-out cannot be replayed on this snapshot, because the prestate snapshot lacks storage slots the pack transition reads, so the test moves the pack counter directly |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `MUSystem`. "Go to the fix" jumps to the `withdraw()` check that
+refuses the locked bonus tokens.
+
+---
+
 ## How to reproduce
 
 Fully offline, from the committed `anvil_state.json` (anvil `--load-state`, no RPC):

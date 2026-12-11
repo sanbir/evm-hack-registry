@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Re-cap the paid-out supplyAmount_ when the raw withdraw amount is capped",
+  "summary": "When `withdrawAmountRaw_` exceeds the position's `tokenRawSupply_`, the withdraw branch now also recomputes `supplyAmount_` from the capped raw supply (the same rounded-down formula the withdraw-all branch uses). `LIQUIDITY.operate` therefore pays out at most the position's value instead of the full requested amount.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2026-01-fluid-dex-v2-judging/issues/610",
+    "note": "Sherlock Fluid DEX v2 H-1 (issue 610) recommends: if withdrawAmountRaw_ exceeds tokenRawSupply_, cap it and set supplyAmount_ = -int256(((tokenRawSupply_ * supplyExchangePrice_) - 1) / LC.EXCHANGE_PRICES_PRECISION - 1). No protocol fix could be found: the judging issue is not publicly readable (GitHub API 404), the published report mirrors carry no fix log, and the public Instadapp/fluid-contracts-public repo has no money-market module. The patch applies the recommendation verbatim; the capped line keeps the audited source's comment. As in the withdraw-all branch, a position with tokenRawSupply_ == 0 makes the expression underflow, so an empty position cannot withdraw anything."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol",
+      "patched": "patch/src/test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal.sol"
+    }
+  ],
+  "test": "test/65649-fluid-processnormalsupplyaction-permits-an-uncapped-withdrawal_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): only 999996 of the requested 1000e18 is paid out, the reserve grows by 4 wei, the exploit's drain bookkeeping underflows and the honest 2000e18 reserve stays intact"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 171,
+    "title": "Fix: supplyAmount_ is re-capped to the position's value",
+    "text": "The request of 1000e18 rounds up to a raw amount far above the position's 999998, so the branch caps withdrawAmountRaw_ and now also recomputes supplyAmount_ from the capped raw supply: (999998e12 - 1) / 1e12 - 1 = 999996. supplyAmount_ becomes -999996 instead of -1000e18."
+  },
+  "story": [
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 135,
+      "title": "Same attack: supply a dust amount",
+      "text": "The attacker supplies 1e6 via `supply()`, so the position's `tokenRawSupply_` becomes 999998, as before."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 148,
+      "title": "Enter withdraw() with -1000e18",
+      "text": "`withdraw(-1000e18, to_)` asks for about a million times more than was supplied."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 150,
+      "title": "Load tracked supply",
+      "text": "Reads `tokenRawSupply_` = 999998, the position's raw supply."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 165,
+      "title": "Raw withdraw amount from the request",
+      "text": "`withdrawAmountRaw_` is derived from 1000e18 (rounded up), far above the position's 999998, so the next line caps it to 999998 for the storage update, as in the vulnerable code."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 171,
+      "title": "Fix: supplyAmount_ re-capped",
+      "text": "When the raw amount is capped, `supplyAmount_` is now recomputed from the capped raw supply: (999998e12 - 1) / 1e12 - 1 = 999996, so it becomes -999996 instead of -1000e18."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 183,
+      "title": "LIQUIDITY.operate pays only 999996",
+      "text": "The payout is the position's value, 999996 for the 1e6 supplied, not 1000e18. The reserve ends 4 wei larger than before the attack, the exploit's `reserveBefore - reserveAfter` bookkeeping underflows (Panic 0x11) and the whole run is rolled back; the honest 2000e18 stays in the reserve."
+    }
+  ]
+}

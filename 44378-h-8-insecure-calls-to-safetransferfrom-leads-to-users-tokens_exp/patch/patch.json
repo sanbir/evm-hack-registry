@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pull the order's tokens from the caller, not from the recipient",
+  "summary": "`createOrder()` now passes `msg.sender` to `procureTokens()` instead of the caller-chosen `recipient`, as Oku shipped in PR #1. Whoever creates an order pays for it, so naming a victim as recipient no longer spends the victim's leftover allowance.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/gfx-labs/oku-custom-order-types/pull/1",
+    "note": "Sherlock issue #789 recommends funding the order from msg.sender. Oku's audit-fix PR #1 does exactly that in OracleLess.createOrder (procureTokens(tokenIn, amountIn, msg.sender, permit, permitPayload)). The patch applies only that one-line change; the PR's other changes (order fee, pause, nonReentrant, amountIn != 0) belong to other findings and are left out. modifyOrder keeps pulling from order.recipient, which is safe because it already requires msg.sender == order.recipient."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol",
+      "patched": "patch/src/test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens.sol"
+    }
+  ],
+  "test": "test/44378-h-8-insecure-calls-to-safetransferfrom-leads-to-users-tokens_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Panic(0x11)",
+    "label": "Reverts with an arithmetic underflow (Panic 0x11): the attacker has no VAL and no allowance, so no order is created and the victim keeps its 100 VAL"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 1717,
+    "title": "Fix: the order is funded by its creator",
+    "text": "createOrder() now passes msg.sender, here the attacker's contract, to procureTokens() as the address to pull tokenIn from. The victim is still named as the order's recipient, but its balance and its leftover allowance are no longer touched."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 2022,
+      "title": "Same attack: an order in the victim's name",
+      "text": "run() calls createOrder(VAL, WORTH, 100e18, minAmountOut = 1, recipient = victim, ...) exactly as before. The victim still holds 100 VAL and a leftover 100 VAL approval to OracleLess."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 1717,
+      "title": "Fix: the order is funded by its creator",
+      "text": "createOrder() hands msg.sender (the attacker's contract) to procureTokens() as the owner of the tokens. On the original code this argument was the recipient, the victim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 480,
+      "title": "transferFrom now runs against the attacker",
+      "text": "procureTokens() calls VAL.transferFrom(attacker, OracleLess, 100e18) through SafeERC20. The attacker's contract holds no VAL and never approved OracleLess."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 435,
+      "title": "The token call reverts and the revert bubbles up",
+      "text": "VAL's allowance check underflows (0 - 100e18) and reverts with Panic(0x11); SafeERC20 re-throws it. The whole run() is rolled back: no order exists, nothing is filled, and the victim keeps its 100 VAL and its approval."
+    }
+  ]
+}

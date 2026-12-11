@@ -1,0 +1,24 @@
+--- a/test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol
++++ b/test/47983-unbounded-gas-rebate-ottersec-none-switchboard-evm-pdf.sol
+@@ -19,7 +19,7 @@
+     uint256 public gasSpentWei;
+     uint256 public sink;
+     int256 public lastResult;
+-
++    uint256 public constant MAX_REBATE_GAS = 20_000; // FIX: constant bound on the gas a rebate counts
+     event Rebate(uint256 fullReward, uint256 gasUsed);
+ 
+     constructor() {
+@@ -55,9 +55,9 @@
+         /* computation intensive work */
+         _intensive();
+         uint256 price = _price();
+-        // @> VULN: uncapped gas delta times the builder gas price, paid from the pot
+-        uint256 fullReward = reward + (remainingGas - gasleft()) * price;
+-        // FIX: uint256 spent = remainingGas - gasleft(); if (spent > MAX) spent = MAX; fullReward = reward + spent * price;
++        uint256 spent = remainingGas - gasleft();
++        if (spent > MAX_REBATE_GAS) spent = MAX_REBATE_GAS; // FIX: cap the counted gas
++        uint256 fullReward = reward + spent * price;
+         gasUsed = (fullReward - reward) / price;
+         gasSpentWei = gasUsed * 1 gwei;
+         // remove funds from interval balance if we can (and if reward is not 0)

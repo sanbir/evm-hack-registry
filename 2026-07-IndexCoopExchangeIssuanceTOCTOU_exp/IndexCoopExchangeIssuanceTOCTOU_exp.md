@@ -253,6 +253,118 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Reject an issue that pulls more than ExchangeIssuance quoted.** Before it swaps, `ExchangeIssuance`
+records the component amounts its quote is based on (`unit × setIssueAmount`). It measures its own
+component balances around `basicIssuanceModule.issue()` and reverts with `SET_CHANGED_DURING_ISSUE`
+if the SetToken's component list changed or any component dropped by more than the quoted amount.
+Both issue paths (`issueSetForExactToken/ETH` and `issueExactSetFromToken/ETH`) go through the
+check. Nothing else changes: no new state, no new immutables, and the external interface is the same.
+
+```diff
+         require(setIssueAmount > _minSetReceive, "ExchangeIssuance: INSUFFICIENT_OUTPUT_AMOUNT");
+-        
++        uint256[] memory quotedAmounts = _getQuotedComponentAmounts(_setToken, components, setIssueAmount); // FIX: freeze the quote
+         for (uint256 i = 0; i < components.length; i++) {
+             _swapExactTokensForTokens(exchanges[i], WETH, components[i], amountEthIn[i]);
+         }
+         
+-        basicIssuanceModule.issue(_setToken, setIssueAmount, msg.sender);
++        _issueWithQuotedAmounts(_setToken, components, setIssueAmount, quotedAmounts); // FIX: pull no more than quoted
+         return setIssueAmount;
+     }
+ 
+     function _issueExactSetFromWETH(ISetToken _setToken, uint256 _amountSetToken, uint256 _maxEther) internal returns (uint256) {
+         ...
+-        basicIssuanceModule.issue(_setToken, _amountSetToken, msg.sender);
++        _issueWithQuotedAmounts(_setToken, components, _amountSetToken, amountComponents); // FIX: pull no more than quoted
+         return totalEth;
+     }
+ 
+     function _getRouter(Exchange _exchange) internal view returns(IUniswapV2Router02) { ... }
++
++    function _getQuotedComponentAmounts(ISetToken _setToken, address[] memory _components, uint256 _quantity)
++        internal
++        view
++        returns (uint256[] memory amounts)
++    {
++        amounts = new uint256[](_components.length);
++        for (uint256 i = 0; i < _components.length; i++) {
++            amounts[i] = uint256(_setToken.getDefaultPositionRealUnit(_components[i])).preciseMulCeil(_quantity);
++        }
++    }
++
++    function _issueWithQuotedAmounts(
++        ISetToken _setToken,
++        address[] memory _components,
++        uint256 _quantity,
++        uint256[] memory _quotedAmounts
++    )
++        internal
++    {
++        uint256[] memory balancesBefore = new uint256[](_components.length);
++        for (uint256 i = 0; i < _components.length; i++) {
++            balancesBefore[i] = IERC20(_components[i]).balanceOf(address(this));
++        }
++
++        basicIssuanceModule.issue(_setToken, _quantity, msg.sender);
++
++        address[] memory componentsAfter = _setToken.getComponents();
++        require(componentsAfter.length == _components.length, "ExchangeIssuance: SET_CHANGED_DURING_ISSUE");
++        for (uint256 i = 0; i < _components.length; i++) {
++            require(componentsAfter[i] == _components[i], "ExchangeIssuance: SET_CHANGED_DURING_ISSUE");
++            require(
++                IERC20(_components[i]).balanceOf(address(this)).add(_quotedAmounts[i]) >= balancesBefore[i],
++                "ExchangeIssuance: SET_CHANGED_DURING_ISSUE"
++            );
++        }
++    }
+```
+
+**Why it stops the exploit.** The attack pays 0.05 WETH for a quote of 0.8634 BHSET, which needs
+only 4.713 LINK, and `ExchangeIssuance` buys 4.714 LINK. The manager's pre-issue hook then raises
+`positionMultiplier` 93.66× and `BasicIssuanceModule` pulls 441.42 LINK (and 429.70 UNI, …) from
+`ExchangeIssuance`, almost all of it residual inventory. The hook and the pull still happen on the
+patched code, but when `issue()` returns the LINK balance has dropped by 441.42 against a quote of
+4.713, so `ExchangeIssuance` reverts with `SET_CHANGED_DURING_ISSUE`. The revert unwinds the pulls,
+the mint and the attacker's flash loan: `ExchangeIssuance` keeps its 436.70 LINK, 425.11 UNI and
+12.51 AAVE. Honest Sets, whose units do not move during `issue()`, pass the check: the pull equals
+the quote exactly, because both use `preciseMulCeil` on the same units.
+
+**Provenance.** Derived. No Index Coop fix or post-mortem was found: the SlowMist alert linked
+below could not be retrieved, and Index Coop's later `FlashMintDex.sol`
+([index-coop-smart-contracts](https://github.com/IndexCoop/index-coop-smart-contracts/blob/master/contracts/exchangeIssuance/FlashMintDex.sol))
+still calls `issue()` after buying components without comparing the pull to the quote. The patch
+implements remediation item 2 above (snapshot the quoted units, reject divergence after the hook)
+inside `ExchangeIssuance`, because `BasicIssuanceModule.issue()` cannot be given the quote. The
+component-list check covers the same hook adding a component (a NAV issue with a new reserve asset)
+that `BasicIssuanceModule` would also pull from `ExchangeIssuance`. An allowlist (item 1) would need
+an owner and new state, which this ownerless contract does not have.
+
+**Verified with Foundry.** The patched source ([patch/src/ExchangeIssuance.sol](patch/src/ExchangeIssuance.sol))
+is compiled with the on-chain contract's exact compiler settings (v0.6.10, 200 runs; it reproduces
+the on-chain bytecode), immutables carried over, and etched over the live `ExchangeIssuance` at the
+fork block ([patch/runtime/](patch/runtime/0xc8c85a3b4d03fb3451e7248ff94f780c92f884fd.hex)).
+[test/IndexCoopExchangeIssuanceTOCTOU_patch.sol](test/IndexCoopExchangeIssuanceTOCTOU_patch.sol)
+runs the same historical attack against both versions:
+
+```bash
+_shared/run_poc.sh 2026-07-IndexCoopExchangeIssuanceTOCTOU_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsResidualInventory` (control, original code) | PASS: EI LINK 436.703 → 0.000118, UNI 425.107 → 0.000070, AAVE 12.507 → 0.000011 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `ExchangeIssuance: SET_CHANGED_DURING_ISSUE`; EI LINK, UNI and AAVE unchanged |
+| `test_patched_honestIssueStillWorks` (functionality) | PASS: an honest LINK/UNI Set (no hook) issues 15.41 sets for 0.1 ETH and 1 more set via `issueExactSetFromETH` (0.4935 ETH refunded); EI's LINK/UNI inventory is not spent and redeeming returns 1 LINK + 1 UNI per set |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `ExchangeIssuance`. "Go to the fix" stops on the balance check that
+rejects the 441.42 LINK pull.
+
+---
+
 ## How to reproduce
 
 ```bash

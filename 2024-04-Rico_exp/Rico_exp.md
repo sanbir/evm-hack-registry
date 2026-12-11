@@ -353,6 +353,84 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Remove the arbitrary-call flash() from the Vat facet.** The patched `Vat` no longer has
+`flash(address code, bytes data)`, the only function in which the bank made a low-level `call` to a
+caller-chosen address with caller-chosen calldata. Nothing else in `vat.sol` changes: the storage
+layout (including the now-unused `flock` field in `bank.sol`) and every other function stay as
+they were. This is the fix Ricobank shipped after the incident
+([commit c2e2b04, "rm flash (#25)"](https://github.com/ricobank/ricobank/commit/c2e2b04408195e2a0c1e5f533c68c68b0b50c3bb)).
+
+```diff
+         vs.joy       = vs.joy + (all / RAY);
+         emit NewPalm0("joy", bytes32(vs.joy));
+-    }
+-
+-    // flash borrow
+-    // locked with itself to avoid flashing more than MINT
+-    function flash(address code, bytes calldata data)
+-      external payable returns (bytes memory result) {
+-        // lock->mint->call->burn->unlock
+-        VatStorage storage vs = getVatStorage();
+-        if (vs.flock == LOCKED) revert ErrLock();
+-        vs.flock = LOCKED;
+-
+-        getBankStorage().rico.mint(code, _MINT);
+-        bool ok;
+-        (ok, result) = code.call(data);
+-        if (!ok) bubble(result);
+-        getBankStorage().rico.burn(code, _MINT);
+-
+-        vs.flock = UNLOCKED;
+     }
+ 
+     function filk(bytes32 ilk, bytes32 key, bytes32 val)
+```
+
+(The diff tool aligns the closing braces differently from the commit; the result is the same: the
+whole `flash` function and its two comment lines are gone, `_drip` and `filk` are unchanged.)
+
+**Why it stops the exploit.** Every leg of the attack is a call to `BankDiamond.flash(token,
+transfer(attacker, bankBalance))`. The diamond still routes the `flash` selector to the Vat facet,
+but the patched Vat has no function with that selector and no fallback, so the delegatecall
+reverts with empty data before any RICO is minted or any token is called. The first call (USDC)
+reverts and takes the whole attack with it: the bank keeps its 10,375.584869 USDC,
+2,478.235540754361715555 ARB, LINK, wstETH, WETH and 300 USDC.e, and the attacker ends with 0 USDC
+instead of 15,068.068008.
+
+**Provenance.** Ricobank removed `flash()` in [commit c2e2b04](https://github.com/ricobank/ricobank/commit/c2e2b04408195e2a0c1e5f533c68c68b0b50c3bb)
+(2 May 2024), which deletes the function from `src/vat.sol`, drops its selector from the diamond
+setup in `ball.sol` and deletes the `flock` field from `VatStorage` in `bank.sol`. The patch
+applies the `vat.sol` part verbatim. It keeps `flock` so the storage struct is untouched (the field
+is the struct's last member and is simply no longer used), and it does not touch the diamond's
+selector table, because the deployed `BankDiamond` keeps routing `flash` to the same facet
+address. The protocol chose removal over the narrower options in the Remediation section above
+(calling back `msg.sender` through a fixed interface, or blocking token targets).
+
+**Verified with Foundry.** The patched source ([patch/src/src/vat.sol](patch/src/src/vat.sol)) is
+compiled with the on-chain contract's exact compiler settings and etched over the live `Vat` facet
+at the fork block ([patch/runtime/](patch/runtime/0xc6d7b37fe18a3dd007f9b1c3b339b8c6043b3ccf.hex)).
+[test/Rico_patch.sol](test/Rico_patch.sol) runs the same attack against both versions. The
+functionality test writes the diamond's selector routes, the owner and the global `ceil`/`par`
+with `vm.store`, because the offline fork state only holds the storage the PoC touched.
+
+```bash
+_shared/run_poc.sh 2024-04-Rico_exp --match-path test/Rico_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_flashDrainsBank` (control, original code) | PASS: bank USDC 10,375.584869 → 0, all six token balances drained, attacker ends with 15,068.068008 USDC |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with empty data on the first `flash()`; all six bank balances unchanged (10,375.584869 USDC, 2,478.235540754361715555 ARB, …), attacker 0 USDC |
+| `test_patched_cdpBorrowAndRepayStillWork` (Vat still works) | PASS: `init` + `filk` a test ilk, `frob` borrows 100 RICO, a 50 RICO paydown burns 50 RICO + 1 wei, `drip` runs; debt 50 RICO |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Vat`. "Go to the fix" stops in the Vat facet on the first
+`flash()` call, where the dispatcher finds no `flash` function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs

@@ -1,0 +1,13 @@
+--- a/test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol
++++ b/test/58378-h-9-outdated-exchange-rate-utilization-sherlock-lend-git.sol
+@@ -126,8 +126,8 @@
+         require(_amount > 0, "Zero supply amount");
+         require(token.transferFrom(msg.sender, address(this), _amount), "pull");
+         token.approve(address(lToken), _amount);
+-        // @> VULN: exchangeRateStored ignores pending interest, so mintTokens exceeds the lTokens mint() actually issues
+-        uint256 exchangeRateBefore = lToken.exchangeRateStored();
++        // FIX: accrue pending interest first, so mintTokens uses the same rate mint() issues shares at
++        uint256 exchangeRateBefore = lToken.exchangeRateCurrent();
+         require(lToken.mint(_amount) == 0, "Mint failed");
+         uint256 mintTokens = (_amount * 1e18) / exchangeRateBefore;
+         totalInvestment[msg.sender] += mintTokens;

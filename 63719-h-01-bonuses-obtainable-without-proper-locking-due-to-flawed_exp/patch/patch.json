@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pin the lock period of any existing stake, including lockPeriod 0",
+  "summary": "BobStaking.stake() now rejects a different `lockPeriod` whenever the receiver already has a stake (`amountStaked > 0`), so a lockPeriod-0 position can no longer be topped up with the 21-month lock that earns BonusWrapper's 200% bonus. A same-period top-up also restarts `unlockTimestamp`, so bonus-earning tokens are always locked for a full period.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/BOB-Staking-security-review_2025-10-18.md",
+    "note": "Pashov's H-01 recommendation: revert InconsistentLockPeriod also when amountStaked > 0 and the lock period differs (its condition is used verbatim), and update the unlockTimestamp when an existing staker adds more. BOB resolved the finding in fixes-review commit 44842c6 of bob-collective/bob-staking, but that repository is not public, so the shipped code could not be checked."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol",
+      "patched": "patch/src/test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed.sol"
+    }
+  ],
+  "test": "test/63719-h-01-bonuses-obtainable-without-proper-locking-due-to-flawed_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "InconsistentLockPeriod",
+    "maxProfitWei": "0",
+    "label": "Reverts with InconsistentLockPeriod: no 800 BOB bonus is paid and no stake is booked"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 95,
+    "occurrence": 2,
+    "title": "Fix: the lock-period switch is rejected",
+    "text": "The receiver already has 400 BOB staked with lockPeriod 0. The new second clause (amountStaked > 0 and a different lockPeriod) is true for the requested 21-month lock, so stake() reverts with InconsistentLockPeriod. The revert unwinds BonusWrapper's 800 BOB bonus pull and the whole run()."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 192,
+      "title": "Same attack: stake 400 with lockPeriod = 0",
+      "text": "run() starts exactly as before: 400 BOB go through BonusWrapper with no lock and no bonus."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 95,
+      "title": "First stake passes the lock check",
+      "text": "The receiver has no stake yet, so both clauses are false and the stake goes through. The fix only bites once a position exists."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 103,
+      "title": "lockPeriod 0 and an unlocked position are recorded",
+      "text": "The first stake stores lockPeriod = 0 and unlockTimestamp = now, the same as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 202,
+      "title": "Stake 400 again with the 21-month lock",
+      "text": "BonusWrapper pulls the 800 BOB max-lock bonus from the reward owner and forwards 1,200 BOB to BobStaking with lockPeriod = 21 * 30 days."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 95,
+      "occurrence": 2,
+      "title": "Fix: the lock-period switch reverts",
+      "text": "amountStaked is 400 BOB and the stored lockPeriod 0 differs from the requested 21 months, so stake() reverts with InconsistentLockPeriod. The bonus pull and both stakes are rolled back: the reward owner pays nothing."
+    }
+  ]
+}

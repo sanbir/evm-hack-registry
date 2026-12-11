@@ -275,6 +275,80 @@ HTS nuances are documented but not executed.
 
 ---
 
+## Fix
+
+**Reject an unregistered committee key and the identity signature before the BLS pairing check.**
+`requireHashVerified_V2()` now reverts when the committee's stored public key is all zeros (no key
+registered, which is also the G2 identity) or when the signature is the point at infinity `(0,0)`,
+before the pairing precompile is called. Two custom errors are added; the storage layout, the
+function signatures and the rest of the file (pull oracle, mini-lend, `BonzoLendExploit`) are unchanged.
+These are two of the three checks Supra lists in its
+[incident report](https://supra.com/news/security-incident-report-hedera-pull-oracle-verifier/)
+for the patched verifier.
+
+```diff
+     error BLSInvalidPublicKeyorSignaturePoints();
+     error BLSIncorrectInputMessaage();
++    error BLSCommitteeKeyNotRegistered(); // FIX
++    error BLSIdentitySignature(); // FIX
+ 
+-    /// @dev BUG: no zero-point rejection before pairing.
++    /// @dev FIX: reject an unregistered (all-zero) committee key and the identity signature before pairing.
+     function requireHashVerified_V2(
+         bytes32 message,
+         uint256[2] calldata signature,
+         uint256 committeeId
+     ) public view {
++        uint256[4] memory pk = committeePublicKey[committeeId];
++        if ((pk[0] | pk[1] | pk[2] | pk[3]) == 0) revert BLSCommitteeKeyNotRegistered(); // FIX: no default-zero key
++        if ((signature[0] | signature[1]) == 0) revert BLSIdentitySignature(); // FIX: no point-at-infinity signature
+         bool callSuccess;
+         bool checkSuccess;
+```
+
+**Why it stops the exploit.** The attack needs the verifier to accept `sigs=[0,0]` for committee 2,
+whose key lookup returns four zero coordinates; with both inputs at the identity the pairing
+product is 1 for any message. The patched verifier stops at the key-presence check and reverts with
+`BLSCommitteeKeyNotRegistered`, so `verifyOracleProofV2` reverts, pair 425 is never written at
+`1e30`, and the 6,634,528.202695 USDC borrow never runs: the attack transaction is rolled back and
+the 10M USDC pool keeps all its liquidity. If committee 2 did have a registered key, the zero
+signature would still be refused with `BLSIdentitySignature`. A registered committee's valid
+signature still verifies.
+
+**Provenance.** Supra's incident report names two gaps (the committee id was not checked before
+the key lookup, which returned zero coordinates; identity elements were accepted as key and
+signature) and three added checks: committee-range/key-presence validation, identity-element
+rejection, and on-curve/subgroup validation. Supra did not publish the fixed source, so the code is
+ours. This model stores keys in a mapping with no populated range, so key presence is the
+range check, and a present key cannot be the zero identity. On-curve and G2 subgroup validity are
+already enforced by the EVM pairing precompile (EIP-197 fails the call, which the verifier turns
+into `BLSInvalidPublicKeyorSignaturePoints`), and every on-curve BN254 G1 point is in the subgroup,
+so the third check needs no extra code here. Supra's report attributes the zero key to a committee
+id outside the populated range; the sections above describe committee 2's key as "the G2 identity",
+which is the same zero coordinates seen from the lookup side.
+
+**Verified with Foundry.** The patched copy of the Playground's synthetic file is
+[patch/src/test/2026-07-BonzoLend.sol](patch/src/test/2026-07-BonzoLend.sol);
+[test/BonzoLend_patch.sol](test/BonzoLend_patch.sol) runs the same `BonzoLendExploit` and the
+step-by-step flow of `test/BonzoLend_exp.sol` against it.
+
+```bash
+_shared/run_poc.sh 2026-07-BonzoLend_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `testExploit` (control, original code) | PASS: zero signature accepted, feed 1e30, attacker USDC profit 6,634,528.202695 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `attack()` reverts with `BLSCommitteeKeyNotRegistered`; attacker and exploit hold 0 USDC, nothing minted or borrowed |
+| `test_patched_forgedUpdateRejectedPoolIntact` (same steps, patched stack) | PASS: forged update reverts, feed stays 0, root not consumed, borrow refused; pool keeps 10,000,000 USDC; zero signature against a registered key reverts with `BLSIdentitySignature` |
+| `test_patched_validCommitteeSignatureStillAccepted` (functionality) | PASS: a registered key's valid signature verifies, a wrong one is still rejected, an honest price is stored and a user borrows 10 USDC against 250 SAUCE |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed verifier. "Go to the fix" stops on the `verifyOracleProofV2` call
+that now reverts.
+
+---
+
 ## How to reproduce
 
 ```bash

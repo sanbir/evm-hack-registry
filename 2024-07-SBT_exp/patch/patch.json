@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Value loans and stakes at the SBT price from before the block's first trade",
+  "summary": "A new `SBT_Price_Snap()` records `SBT_Price()` once per block, at the first buy or swap, before that trade moves the bank's balances. `Loan_Get()` sizes collateral and the stake functions size their USDT profit with that snapshot instead of the live balance ratio, so a buy earlier in the same transaction can no longer inflate the price a loan is valued at.",
+  "provenance": {
+    "type": "derived",
+    "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/past/2024/README.md",
+    "note": "No SmartBank post-mortem, fix commit or patched redeploy was found: the DeFiHackLabs 2024 index lists the incident (20240711 SBT, business logic flaw, ~56K) with its analysis link still 'Pending', and the web search budget ran out during this session, so the search went no further. The fix is the write-up's remediation item 4 (loans use a price snapshotted before any same-block trade), the same atomic-manipulation guard as the 2022-12 TIFI and MUMUG patches. It closes the flash-loan path only: SBT_Price() is still the bank's own reserve ratio, so an attacker who buys most of the bank's SBT and keeps it into a later block can still borrow at the price that buy set; only an external or time-weighted price (remediation item 1) closes that, and an etched contract cannot initialise one. Storage: two uint256 appended after the last state variable (`pay`). No constructor, immutable or external-interface change; the new function is private."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x2b45dd1d909c01aad96fa6b67108d691b432f351",
+      "chainId": 56,
+      "contractName": "Smart_Bank",
+      "files": [
+        "Smart_Bank.sol"
+      ]
+    }
+  ],
+  "test": "test/SBT_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": the loan now needs 53,299,624 SBT of collateral, the flash loan unwinds and the bank keeps its 57,455 USDT"
+  },
+  "fix": {
+    "contract": "0x2b45dd1d909c01aad96fa6b67108d691b432f351",
+    "file": "Smart_Bank.sol",
+    "line": 99,
+    "title": "Fix: the loan is valued at the price from before the buy",
+    "text": "Loan_Get() now divides by SBT_Price_Snap(), the price recorded when Buy_SBT ran earlier in this block: ~0.04797 USDT/SBT, not the ~1.967 the buy left behind. Borrowing 1,966,930 USDT therefore needs 53,299,624 SBT of collateral instead of 1,299,884. The attacker holds 20,000,000, so pulling the collateral fails and the whole transaction reverts."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 46,
+      "title": "Same attack: flash-loan 1,950,000 BUSD",
+      "text": "run() borrows 1,950,000 BUSD from the PancakeSwap V3 pool exactly as in the vulnerable run. The pool is not patched."
+    },
+    {
+      "contract": "exploit",
+      "line": 54,
+      "title": "Donate 950,000 USDT and start trading",
+      "text": "The callback donates 950,000 USDT and calls _Start(), as before. The donation lifts SBT_Price() from ~0.0027 to ~0.04797 USDT/SBT; the patch does not change _Start()."
+    },
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Buy 20,000,000 SBT",
+      "text": "Buy_SBT(20,000,000) still pays 959,484.79 USDT and still drains the bank's SBT to ~1.0M, pushing the live SBT_Price() to ~1.967."
+    },
+    {
+      "contract": "0x2b45dd1d909c01aad96fa6b67108d691b432f351",
+      "file": "Smart_Bank.sol",
+      "line": 293,
+      "title": "The block's price is recorded before the buy moves it",
+      "text": "Buy_Token() first calls SBT_Price_Snap(). This is the first trade of the block, so it stores the current price, ~0.04797 USDT/SBT, before any SBT leaves the bank. Loans and stakes in this block are valued at this number."
+    },
+    {
+      "contract": "exploit",
+      "line": 67,
+      "title": "Try to borrow 1,966,930 USDT",
+      "text": "The attacker asks for the same loan as in the vulnerable run, counting on the ~1.967 price its own buy just created."
+    },
+    {
+      "contract": "0x2b45dd1d909c01aad96fa6b67108d691b432f351",
+      "file": "Smart_Bank.sol",
+      "line": 99,
+      "title": "Fix: collateral is sized at the snapshot",
+      "text": "S8 = (1,966,930 / 0.04797) * 1.3 = 53,299,624 SBT. At this price the attacker's 20,000,000 SBT would cover a loan of at most ~738,000 USDT, less than the 959,485 USDT it paid for them."
+    },
+    {
+      "contract": "0x2b45dd1d909c01aad96fa6b67108d691b432f351",
+      "file": "Smart_Bank.sol",
+      "line": 101,
+      "title": "Pulling the collateral reverts",
+      "text": "safeTransferFrom asks the SBT token for 53,299,624 SBT from an account holding 20,000,000, and the token reverts with \"ERC20: transfer amount exceeds balance\". The revert unwinds the buy, the donation and the flash loan; the bank keeps its 57,455 USDT."
+    }
+  ]
+}

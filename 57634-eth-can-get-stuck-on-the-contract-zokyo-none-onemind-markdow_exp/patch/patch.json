@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Require the fee call to succeed in handleMintFee",
+  "summary": "`handleMintFee` now reverts with `fee transfer` when the `call()` that forwards `msg.value` to the fee receiver returns false. A rejected transfer reverts the whole mint, so the fee goes back to the caller instead of staying on FeePayer.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/solodit/solodit_content/blob/main/reports/Zokyo/2022-10-18-Onemind.md",
+    "note": "Zokyo recommends validating that the returned value of call() is true. The re-audit comment marks the finding resolved (\"The returned value of call() is checked now\"), but the report links no fix commit and Onemind's code is not public, so the patch implements the recommendation: one check on the success flag, `if (!ok) revert(\"fee transfer\")` (the same as `require(ok, \"fee transfer\")`; the if/revert form keeps its own line in the via-IR source map), placed in the slot of the removed VULN comment so the line numbers stay. The report's second case (msg.value kept when mintFeeInfo() fails, fixed by requiring msg.value == 0) is not part of this PoC's model. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57634-eth-can-get-stuck-on-the-contract-zokyo-none-onemind-markdow.sol",
+      "patched": "patch/src/test/57634-eth-can-get-stuck-on-the-contract-zokyo-none-onemind-markdow.sol"
+    }
+  ],
+  "test": "test/57634-eth-can-get-stuck-on-the-contract-zokyo-none-onemind-markdow_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "fee transfer",
+    "label": "Reverts with fee transfer: the mint is rolled back, FeePayer keeps 0 ETH and the 1 ETH goes back to the caller"
+  },
+  "fix": {
+    "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+    "line": 27,
+    "title": "Fix: the failed fee transfer reverts",
+    "text": "handleMintFee now checks ok right after the call. The fee receiver rejected the 1 ETH, so ok is false and if (!ok) revert(\"fee transfer\") fires. The mint counter is never incremented and the 1 ETH is returned with the revert instead of staying on FeePayer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 62,
+      "title": "Same run: 1 ETH mint fee",
+      "text": "run() starts as before with the 1 ETH mint fee. FeePayer's fee receiver is a contract that rejects ETH."
+    },
+    {
+      "contract": "exploit",
+      "line": 64,
+      "title": "Call handleMintFee with 1 ETH",
+      "text": "The fee is forwarded to the receiver exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 26,
+      "title": "The fee call still fails",
+      "text": "The receiver reverts with no eth inside the call, so call() returns ok = false. This part is unchanged."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 27,
+      "title": "Fix: the failed call reverts the mint",
+      "text": "ok is false, so the new check reverts with fee transfer. The revert unwinds handleMintFee and run(): mintCount stays 0, FeePayer holds 0 ETH and the caller keeps the 1 ETH."
+    }
+  ]
+}

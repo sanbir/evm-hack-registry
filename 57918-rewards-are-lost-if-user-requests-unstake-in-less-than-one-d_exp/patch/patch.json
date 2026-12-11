@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Accrue the staking reward by the second instead of by whole days",
+  "summary": "`getRewardForStakingStore` now computes `rate * passedSeconds * principal / (1 days * 10000)` instead of flooring `passedSeconds` to whole days first. A 12-hour window earns its 50 WDIA, so unstake pays it and nothing is stranded in the contract; whole-day windows pay exactly what they paid before.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/mixbytes/audits_public/blob/master/DIA/Lumina%20Staking/README.md#1-rewards-are-lost-if-user-requests-unstake-in-less-than-one-day",
+    "note": "MixBytes (High 1) recommends reward logic that accounts for the seconds passed, not only whole days (or, if the day floor stays, blocking requestUnstake before one day). DIA acknowledged the finding as intentional and shipped no fix for it, so the patch implements the per-second recommendation. Multiplying before dividing keeps whole-day results identical to the original; layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57918-rewards-are-lost-if-user-requests-unstake-in-less-than-one-d.sol",
+      "patched": "patch/src/test/57918-rewards-are-lost-if-user-requests-unstake-in-less-than-one-d.sol"
+    }
+  ],
+  "test": "test/57918-rewards-are-lost-if-user-requests-unstake-in-less-than-one-d_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "12 hours quotes 0",
+    "label": "Reverts with 12 hours quotes 0: the 12-hour window is now worth 50 WDIA, so the run's check that it pays 0 fails and nothing is stranded in the staking contract"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the reward is computed from the seconds, not whole days",
+    "text": "rate * passedSeconds * principal is 100 * 43200 * 10,000e18. Dividing by 86400 * 10000 gives 50 WDIA. The old code floored 43200 / 86400 to 0 days first and returned 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Same run: open a stake whose window is 12 hours",
+      "text": "run() starts as before. Start is 1, the request time is 1 plus 12 hours, principal 10,000, rate 100 bps per day."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Quote the reward",
+      "text": "The quote reads the same stored 12-hour window as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 61,
+      "title": "Fix: the 12 hours are paid pro rata",
+      "text": "The reward is rate * passedSeconds * principal / (86400 * 10000): 50 WDIA, half of a full day's 100. Nothing is floored away."
+    },
+    {
+      "contract": "exploit",
+      "line": 104,
+      "title": "Unstake pays the 50 WDIA",
+      "text": "The 50 WDIA delivered to the contract for this window go to the staker instead of staying behind."
+    },
+    {
+      "contract": "exploit",
+      "line": 105,
+      "title": "The zero quote never appears: the run reverts",
+      "text": "kept reads the contract balance, then the run's checks run. They require the quote to be 0; it was 50 WDIA, so require(quoted == 0) reverts with 12 hours quotes 0 and the whole run is rolled back: the staking contract holds 0 WDIA."
+    }
+  ]
+}

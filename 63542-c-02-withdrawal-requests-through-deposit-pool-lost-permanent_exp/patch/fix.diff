@@ -1,0 +1,57 @@
+--- a/test/63542-c-02-withdrawal-requests-through-deposit-pool-lost-permanent.sol
++++ b/test/63542-c-02-withdrawal-requests-through-deposit-pool-lost-permanent.sol
+@@ -116,6 +116,7 @@
+ 
+ interface IElytraUnstakingVault {
+     function requestWithdrawal(address asset, uint256 elyAssetAmount) external returns (uint256 requestId);
++    function requestWithdrawalForUser(address user, address asset, uint256 elyAssetAmount) external returns (uint256 requestId);
+ }
+ 
+ interface IElytraUnstakingVaultFixed {
+@@ -150,6 +151,23 @@
+     }
+ 
+     function requestWithdrawal(address asset, uint256 elyAssetAmount) external returns (uint256 requestId) {
++        requestId = _requestWithdrawal(msg.sender, asset, elyAssetAmount);
++    }
++
++    // FIX: the deposit pool calls this and names the real user as the request owner.
++    function requestWithdrawalForUser(
++        address user,
++        address asset,
++        uint256 elyAssetAmount
++    ) external returns (uint256 requestId) {
++        requestId = _requestWithdrawal(user, asset, elyAssetAmount);
++    }
++
++    function _requestWithdrawal(
++        address user,
++        address asset,
++        uint256 elyAssetAmount
++    ) internal returns (uint256 requestId) {
+         // Pull the pool-approved elyAsset and burn it (the user's receipt token is consumed).
+         elyAsset.transferFrom(msg.sender, address(this), elyAssetAmount);
+         MockERC20(address(elyAsset)).burn(address(this), elyAssetAmount);
+@@ -158,9 +176,9 @@
+ 
+         requestId = nextRequestId++;
+ 
+-        // ─── VERBATIM vulnerable assignment from the finding ───
++        // ─── the finding's assignment; the owner now comes from `user` ───
+         withdrawalRequests[requestId] = WithdrawalRequest({
+-            user: msg.sender, // @> records the CALLER (deposit pool), not the real user -> user can never complete
++            user: user, // FIX: records the user named by the caller (the real user when the pool forwards)
+             asset: asset,
+             elyAssetAmount: elyAssetAmount,
+             assetAmount: assetAmount,
+@@ -243,8 +261,8 @@
+         IERC20(elyAssetToken).approve(unstakingVault, elyAssetAmount);
+ 
+         // Request withdrawal through unstaking vault
+-        // @> forwards with msg.sender = this pool, so the vault records the POOL as owner, not the user
+-        requestId = IElytraUnstakingVault(unstakingVault).requestWithdrawal(asset, elyAssetAmount);
++        // FIX: name the real user (msg.sender here) as the request owner, not this pool
++        requestId = IElytraUnstakingVault(unstakingVault).requestWithdrawalForUser(msg.sender, asset, elyAssetAmount);
+     }
+ }
+ 

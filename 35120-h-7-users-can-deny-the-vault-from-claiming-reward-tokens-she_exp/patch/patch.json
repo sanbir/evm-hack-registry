@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Credit the vault's entire reward-token balance, not the claim's before/after delta",
+  "summary": "`_claimVaultRewards` now passes `balanceAfter`, the vault's whole reward-token balance, to `_accumulateSecondaryRewardViaClaim` instead of `balanceAfter - balancesBefore[i]`. Tokens a public `getReward` front-run delivered before the snapshot are credited too, so the claim records 1,000 AURA and `payDepositors` can pay it.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-06-leveraged-vaults-judging/issues/63",
+    "note": "Sherlock 2024-06 H-7 (xiaoming90, DenTonylifer) recommends using the entire balance instead of the before/after difference. Notional labelled the issue Won't Fix and shipped no change: VaultRewarderLib._claimVaultRewards in notional-finance/leveraged-vaults master still snapshots balancesBefore. The patch applies the recommendation at the credited argument; the balancesBefore snapshot loop is left in place (it no longer affects the credit) to keep the change to one expression. In this reduction accountedReward is overwritten with the claimed amount and paid out in full, so the whole balance is exactly what is owed. In the real library, which adds each claim into a per-share accumulator and pays it out lazily, the balance would have to be net of rewards already credited but not yet claimed."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35120-h-7-users-can-deny-the-vault-from-claiming-reward-tokens-she.sol",
+      "patched": "patch/src/test/35120-h-7-users-can-deny-the-vault-from-claiming-reward-tokens-she.sol"
+    }
+  ],
+  "test": "test/35120-h-7-users-can-deny-the-vault-from-claiming-reward-tokens-she_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "claim credited 0",
+    "label": "Reverts with claim credited 0: the claim after the front-run credits the 1,000 AURA, so the run's check that nothing was credited fails and nothing is left stuck"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 127,
+    "occurrence": 2,
+    "title": "Fix: the claim credits the vault's whole balance",
+    "text": "The credit call now receives balanceAfter (line 130), not balanceAfter - balancesBefore[i]. The 1,000 AURA the front-run delivered is part of that balance, so accountedReward is set to 1,000 AURA instead of 0. (The compiler attributes the inlined credit call to this line.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same run: Aura still owes the vault 1,000 AURA",
+      "text": "run() starts as before. earned() for the vault returns the full unpaid 1,000 AURA."
+    },
+    {
+      "contract": "exploit",
+      "line": 191,
+      "title": "Attacker calls getReward for the vault",
+      "text": "getReward is still permissionless. The attacker names the vault, so the pool pays the 1,000 AURA to the vault before its own claim."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 73,
+      "title": "The pool transfers 1,000 AURA to the vault (unchanged)",
+      "text": "The vault's earned balance is zeroed and the tokens move to the vault, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 118,
+      "title": "The before-balance snapshot is 1,000 (unchanged)",
+      "text": "balancesBefore still records the 1,000 AURA, and the second getReward adds nothing. The snapshot no longer decides what is credited."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 127,
+      "occurrence": 2,
+      "title": "Fix: the whole balance is credited",
+      "text": "The credit call gets balanceAfter, 1,000 AURA, as the claimed amount (line 130). accountedReward becomes 1,000 AURA instead of 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "occurrence": 4,
+      "title": "The claim credited 1,000, so the run reverts",
+      "text": "accountedAfter reads 1,000 AURA. The run requires it to be 0, so require reverts with claim credited 0 and the whole run is rolled back: the pool still owes the vault and no AURA is left stuck."
+    }
+  ]
+}

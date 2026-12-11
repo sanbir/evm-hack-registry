@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject dust limits and flag a node only when its weight changes",
+  "summary": "`forceUpdateNodes` now rejects a non-zero `limitStake` below one weight unit (1e12) and sets a node's pending flag only when the update changes its weight. A 1-wei call can no longer mark the nodes pending, so the 600 rebalance is not blocked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/suzaku-network/suzaku-core/pull/155/commits/ee2bdd544a2705e9f10bd250ad40555f115b11cb",
+    "note": "Cyfrin recommended skipping updates that leave the P-Chain weight unchanged and setting a minimum limitStake. Suzaku shipped both in commit ee2bdd5: forceUpdateNodes reverts with LimitStakeTooLow when 0 < limitStake < WEIGHT_SCALE_FACTOR, skips a node whose weight would not change, and sets the per-epoch rebalance flag only if some node was updated. The patch applies the two checks to this PoC's model (weight scale 1e12, per-node pending flag) as a require string and a weight-change condition. The model has no leftover-stake accounting, so the commit's early return for leftover below one weight unit and its NoMeaningfulUpdatesAvailable revert have no counterpart here."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/61229-dust-limit-attack-on-forceupdatenodes-allows-dos-of-rebalanc.sol",
+      "patched": "patch/src/test/61229-dust-limit-attack-on-forceupdatenodes-allows-dos-of-rebalanc.sol"
+    }
+  ],
+  "test": "test/61229-dust-limit-attack-on-forceupdatenodes-allows-dos-of-rebalanc_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "LimitStakeTooLow",
+    "label": "Reverts with LimitStakeTooLow: no node is marked pending and nothing is left stuck on the node"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 58,
+    "title": "Fix: a 1-wei limitStake is rejected",
+    "text": "forceUpdateNodes now requires limitStake to be 0 (no limit) or at least 1e12, one unit of weight. The attack passes 1 wei, so the call reverts with LimitStakeTooLow before any node is touched. Neither node is marked pending, so nothing can block the rebalance. The revert rolls back the whole run, including the 600 funding."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 101,
+      "title": "Same attack: 600 stake is funded onto the node",
+      "text": "run() starts as before. This is the amount a legitimate rebalance should move off the node."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 54,
+      "title": "The node balance becomes 600 (unchanged)",
+      "text": "stake.mint credits node 0. Weight is stake / 1e12, so a 1-wei update cannot change it."
+    },
+    {
+      "contract": "exploit",
+      "line": 102,
+      "title": "Dust forceUpdateNodes is called with limitStake 1",
+      "text": "On the vulnerable code this call marked both nodes pending without changing their weight."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 58,
+      "title": "Fix: the dust limit reverts",
+      "text": "1 is below the 1e12 minimum, so require fails with LimitStakeTooLow. The loop never runs and no pending flag is set. Even with an accepted limit, the patched loop sets pending only when beforeW != afterW. The revert unwinds the run: no rebalance is blocked and no stake is left stuck."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+--- a/test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol
++++ b/test/30896-h-1-creating-new-withdrawal-requests-in-conjunction-with-set.sol
+@@ -90,6 +90,7 @@
+         if (epochWithdrawals.sharesOwed == 0) revert NO_SHARES_OWED_IN_EPOCH();
+         if (epochWithdrawals.settled) revert EPOCH_ALREADY_SETTLED();
+         epochWithdrawals.aggregateRoot = aggregateRoot;
++        currentEpoch[asset] += 1; // FIX: later requests go to the next epoch
+     }
+ 
+     function settleEpochFromEigenLayer(uint256 epoch) external {

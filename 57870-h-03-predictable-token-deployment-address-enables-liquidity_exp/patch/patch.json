@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deploy the token with CREATE2 and a salt only the owner supplies",
+  "summary": "`DaosLive.finalize` now takes a `salt` from the owner and deploys the token with `new DaosToken{salt: salt}()`, as Shieldify recommended for H-03. The token address depends on a value nobody else knows before finalization, so an attacker can no longer precompute it from the deployer and a nonce and seed a pool for it in advance.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/DaosLive-Security-Review.md",
+    "note": "The report recommends CREATE2 with a salt the DaosLive owner controls; the team response is \"Fixed\" and the report names fixes-review commit f65c39d of ED3N-Ventures/daoslive-sc, but that repository is private (404), so the shipped code could not be checked. The patch implements the recommendation in the reduction: finalize(bytes32 salt) deploys the token with CREATE2, restricted to the deployer-owner because a salt any caller can pick is just as predictable. The reduction's finalize() had no access control; the owner check models the real contract's restricted finalizer. Because the patched DaosLive no longer has the no-salt finalize(), the patched Exploit reaches the old selector through a one-function interface (IDaosLiveV1) and sends the same calldata."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/57870-h-03-predictable-token-deployment-address-enables-liquidity.sol",
+      "patched": "patch/src/test/57870-h-03-predictable-token-deployment-address-enables-liquidity.sol"
+    }
+  ],
+  "test": "test/57870-h-03-predictable-token-deployment-address-enables-liquidity_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts on the no-salt finalize() call: no token address is produced, so the precomputed address is never confirmed"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 8,
+    "title": "Fix: finalize() without a salt no longer exists",
+    "text": "The exploit sends the same no-salt `finalize()` call as before, but the patched DaosLive only has `finalize(bytes32 salt)`, restricted to its owner, which deploys the token with CREATE2. No function matches the old selector and there is no fallback, so the call reverts with empty data and `run()` reverts with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 6,
+      "title": "Same attack: precompute the token address",
+      "text": "As in the vulnerable run, the exploit deploys DaosLive and computes the address it expects the token to get from the deployer and a fixed nonce, then marks the pool as seeded."
+    },
+    {
+      "contract": "exploit",
+      "line": 8,
+      "title": "Fix: the no-salt finalize() call reverts",
+      "text": "The patched DaosLive deploys the token only through `finalize(bytes32 salt)` with the owner's salt. The old selector matches no function, so the call reverts with empty data: no token appears at the precomputed address and `harmed` is never set."
+    }
+  ]
+}

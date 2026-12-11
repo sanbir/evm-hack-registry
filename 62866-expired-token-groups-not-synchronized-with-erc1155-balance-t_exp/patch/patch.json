@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Burn the expired tokens from the ERC1155 balance when pruning",
+  "summary": "`_pruneGroups` now calls `_burn(account, id, expiredAmount)` before emitting `ExpiredTokensBurned`, so the ERC1155 balance drops by exactly the amount pruned from the expiry ledger. Expired tokens no longer exist anywhere, and a transfer of them reverts with `ERC1155InsufficientBalance`.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/evmauth/evmauth-core/pull/39",
+    "note": "Trail of Bits (TOB-RADIUS-2) recommended calling the parent burn function from _pruneGroups. EVMAuth shipped exactly that in PR #39 (merge commit 54a99e3, the commit Trail of Bits' fix review marks as resolving the issue): pruneBalanceRecords calls a _burnPrunedTokens hook when expiredAmount > 0, and EVMAuth1155 implements it as super._update(account, address(0), ids, values), i.e. an ERC1155 burn. The PoC has one contract instead of a hook hierarchy, so the patch calls the same-semantics _burn directly at the same point, before the event. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62866-expired-token-groups-not-synchronized-with-erc1155-balance-t.sol",
+      "patched": "patch/src/test/62866-expired-token-groups-not-synchronized-with-erc1155-balance-t.sol"
+    }
+  ],
+  "test": "test/62866-expired-token-groups-not-synchronized-with-erc1155-balance-t_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC1155InsufficientBalance",
+    "label": "Reverts with ERC1155InsufficientBalance: the 100 expired tokens were burned by prune, so 0 of the 50 reach the sink"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 157,
+    "title": "Fix: prune burns the expired tokens",
+    "text": "After removing the expired group, `_pruneGroups` now calls `_burn(account, id, expiredAmount)`. The 100 expired tokens are taken out of the authoritative ERC1155 balance, so both ledgers read 0 instead of 0 and 100."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 286,
+      "title": "Same attack: 100 already-expired tokens",
+      "text": "run() starts as before: it mints 100 auth tokens to itself with `expiresAt == block.timestamp`, so they are expired from the start. Next it calls `prune` on its own balance."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 135,
+      "title": "Prune loads the expiry ledger (unchanged)",
+      "text": "`_pruneGroups` reads the attacker's `_group` records for token id 1: one group of 100 tokens whose expiry has passed."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 148,
+      "title": "The expired amount is summed (unchanged)",
+      "text": "The group is not valid any more, so its 100 tokens are added to `expiredAmount` and the group is popped from the array."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 157,
+      "title": "Fix: the 100 tokens are burned",
+      "text": "`_burn(account, id, 100)` removes the expired tokens from the ERC1155 balance too. The attacker's balance is now 0 on both ledgers, where the vulnerable code left 100 in the ERC1155 balance."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 74,
+      "title": "The 50-token transfer has nothing to move",
+      "text": "The attacker then calls `safeTransferFrom` for 50 tokens to the sink. The balance check sees 0 against 50 and reverts with `ERC1155InsufficientBalance`. The whole run is rolled back: the sink holds 0 tokens and 0 EXPIRED-AUTH."
+    }
+  ]
+}

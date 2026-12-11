@@ -181,6 +181,70 @@ sequenceDiagram
 +        short.updatedAt = LibOrders.getOffsetTime();
 ```
 
+## Fix
+
+**Refresh the Short Record's updatedAt when collateral is decreased.** `decreaseCollateral()`
+now ends with `sr.updatedAt = clock`, the same write `increaseCollateral()` already makes. This
+is the line DittoETH added to `ShortRecordFacet.decreaseCollateral()`
+(`short.updatedAt = LibOrders.getOffsetTime();`, see
+[ShortRecordFacet.sol#L105 in the 2024-07 audit code](https://github.com/code-423n4/2024-07-dittoeth/blob/ca3c5bf8e13d0df6a2c1f8a9c66ad95bbad35bce/contracts/facets/ShortRecordFacet.sol#L105)).
+Nothing else changes: no state variable, no interface, and the comment block around the line is
+rewritten in place so line numbers stay the same.
+
+```diff
+         if (_cr(sr, price) < INITIAL_CR) revert CRLowerThanMin();
+ 
+-        // ============ VULNERABLE OMISSION (matches ShortRecordFacet.sol#L81-L104) ============
+-        // @> VULN: unlike increaseCollateral(), decreaseCollateral() never writes
+-        //          `sr.updatedAt = clock`. The Short Record's last-modified
+-        //          timestamp is left stale even though its collateral (and thus its
+-        //          CR) just changed.
+-        // FIX: sr.updatedAt = clock; // (a.k.a. LibOrders.getOffsetTime())
++        // ============ FIX (DittoETH's shipped ShortRecordFacet.decreaseCollateral) ============
++        // A collateral decrease changes the Short Record's CR, so it refreshes
++        // `updatedAt` like increaseCollateral() does. disputeRedemption()'s buffer
++        // check then treats the lowered CR as new and rejects it as evidence
++        // against a proposal made before the change.
++        sr.updatedAt = clock; // FIX: short.updatedAt = LibOrders.getOffsetTime();
+         // =======================================================================================
+     }
+```
+
+**Why it stops the exploit.** The attack lowers the attacker's CR from 3.0 to 1.75 after the
+redeemer's proposal at t = 2h and relies on `updatedAt` still reading 0, so that
+`updatedAt + 1 hour <= timeProposed` (0 + 1h <= 2h) lets the dispute through. With the fix the
+decrease stamps `updatedAt = 2h`; 2h + 1h > 2h, so `disputeRedemption()` reverts with
+`InvalidRedemptionDispute` and no penalty moves. In the PoC's `run()` the revert comes one step
+earlier, from its own check that `updatedAt` stayed stale; either way the redeemer keeps its
+1000 ETH escrow and the attacker gets 0. The decrease itself still works, and a dispute based on
+a Short Record lowered more than an hour before the proposal still pays.
+
+**Provenance.** The finding recommends updating `updatedAt` in `decreaseCollateral()` (or
+refusing proposals of records above `initialCR`). DittoETH confirmed the issue; the findings
+thread links no fix PR, but the code submitted for the next code4rena audit (2024-07) contains
+the `updatedAt` write in `decreaseCollateral()`, which is what the patch applies. In this
+reduction `clock` stands in for `LibOrders.getOffsetTime()`.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol](patch/src/test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin.sol);
+[test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin_patch.sol](test/34177-h-07-valid-redemption-proposals-can-be-disputed-by-decreasin_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_decreaseCollateralGamesTheDisputeBuffer` (control, original code) | PASS: attacker escrow 0 → 100 ETH, redeemer 1000 → 900 ETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts; replayed step by step, `updatedAt` = 2h and the dispute reverts with `InvalidRedemptionDispute`; redeemer keeps 1000 ETH, attacker 0 |
+| `test_patched_decreaseCollateralStillWorks` (functionality) | PASS: 3000 → 2000 collateral, `updatedAt` set, `CRLowerThanMin` / `InsufficientCollateral` still enforced |
+| `test_patched_legitimateDisputeStillPays` (functionality) | PASS: a record lowered 2h before the proposal is valid evidence; the disputer receives the 100 ETH penalty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed code. "Go to the fix" stops on the new `updatedAt` write in
+`decreaseCollateral()`.
+
 ## How to reproduce
 
 ```bash

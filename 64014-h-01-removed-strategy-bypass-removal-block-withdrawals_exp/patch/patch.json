@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Skip removed (inactive) strategies in the withdrawal queue",
+  "summary": "`PrimeStrategy.withdraw` now reads the registry's `active` flag and returns 0 when it is false, before looking at `kind`. A deleted registry entry still reads as `SingleAsset`, but it is inactive, so the removed strategy is no longer called and the queue moves on.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/shieldify-security/audits-portfolio-md/blob/main/Prime-Vaults-Security-Review.md",
+    "note": "Shieldify's H-01 recommendation: read (kind, active) from the registry, return 0 for inactive strategies, keep the kind checks for active ones. The team marked it Fixed (fixes review commit ec4fef8 of prime-vaults/prime-vaults-strategy), but that repository is not public, so the shipped code could not be checked. The PoC's PrimeStrategy folds _withdrawSingle into withdraw, so the active check goes there, before the kind dispatch. The optional try/catch around strategy calls is not needed for this bug and is left out."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol",
+      "patched": "patch/src/test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals.sol"
+    }
+  ],
+  "test": "test/64014-h-01-removed-strategy-bypass-removal-block-withdrawals_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "removed strategy was skipped",
+    "label": "Reverts with removed strategy was skipped: the vault withdraws 0 from the removed strategy, which keeps its 100 units"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 78,
+    "title": "Fix: the vault skips the removed strategy",
+    "text": "vault.withdraw(100) now reads the registry entry's active flag. removeStrategy deleted the entry, so active is false and PrimeStrategy.withdraw returns 0 at the new check (line 55) without calling the removed strategy. The strategy keeps its 100 units."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 75,
+      "title": "Same run: strategy is registered",
+      "text": "run() starts as before: a single-asset strategy holding 100 units is added to the registry as active."
+    },
+    {
+      "contract": "exploit",
+      "line": 76,
+      "title": "It is the withdrawal priority",
+      "text": "The vault's withdrawal queue points at the strategy."
+    },
+    {
+      "contract": "exploit",
+      "line": 77,
+      "title": "Owner removes the strategy (unchanged)",
+      "text": "removeStrategy still deletes the entry: kind reads as SingleAsset (0) and active as false. The fix does not change removal; it changes how the vault reads the entry."
+    },
+    {
+      "contract": "exploit",
+      "line": 78,
+      "title": "Fix: the removed strategy is skipped",
+      "text": "PrimeStrategy.withdraw sees active == false and returns 0 before the kind dispatch. The removed strategy is never called and keeps its 100 units."
+    },
+    {
+      "contract": "exploit",
+      "line": 79,
+      "title": "The bypass never happens",
+      "text": "The run requires the removed strategy to have paid out 100. It got 0, so require reverts with removed strategy was skipped and the whole run is rolled back."
+    }
+  ]
+}

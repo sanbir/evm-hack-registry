@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Remove the accrued protocol fee from baseTokenSupply before redeem uses it",
+  "summary": "`_calculateMarketState` now subtracts the fee it accrues from `baseTokenSupply`, so a full redeem pays out `baseSupply - protocolFees` and the state update `baseSupply - amountOut - protocolFees` ends at 0 instead of underflowing. The last redeemer can withdraw and nothing stays locked.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2025-10-covenant/blob/main/src/lex/latentswap/libraries/LatentSwapLogic.sol#L865-L870",
+    "note": "Pashov Audit Group (H-01, marked Resolved, fixes review commit a4521cd in the private covenant-labs/covenant-core repo) recommended decreasing baseTokenSupply by the fee before later use. Covenant's code as later published for the Code4rena 2025-10 audit does exactly that in LatentSwapLogic._calculateMarketState: `marketState.baseTokenSupply -= vars.fee; // remove fee from baseTokenSupply for all calculations going fwd`. The patch applies that line to the PoC's reduced _calculateMarketState. Covenant also caps the fee at 12.5% of baseTokenSupply and subtracts in an unchecked block; this model's rate is set directly, so the subtraction stays checked. Comments that described the bug are updated; storage layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol",
+      "patched": "patch/src/test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper.sol"
+    }
+  ],
+  "test": "test/62822-h-01-not-excluding-accruedprotocolfee-from-state-update-oper_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "full redeem must underflow-revert when fees are on",
+    "label": "Reverts with the run's own check: the full redeem succeeds (990,000 paid, base supply 0), so no LOCKED-BASE is marked"
+  },
+  "fix": {
+    "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+    "line": 120,
+    "title": "Fix: the accrued fee leaves baseTokenSupply",
+    "text": "After accruing the 1% fee (10,000) into protocolFeeGrowth, _calculateMarketState subtracts it from the in-memory baseTokenSupply: 1,000,000 - 10,000 = 990,000. Everything downstream in redeem now works with the supply net of the fee."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 252,
+      "title": "Same run: protocol fees are turned on",
+      "text": "run() starts as before: governance sets the protocol fee rate to 100 bp (1%)."
+    },
+    {
+      "contract": "exploit",
+      "line": 253,
+      "title": "The market is seeded",
+      "text": "Market 1 gets a base supply of 1,000,000, with 400,000 zTokens and 600,000 aTokens outstanding."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 117,
+      "title": "The fee accrues (unchanged)",
+      "text": "The full redeem recomputes the market state: protocolFees = 1,000,000 * 100 / 10,000 = 10,000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 120,
+      "title": "Fix: the fee is removed from baseTokenSupply",
+      "text": "baseTokenSupply drops to 990,000 before the redeem amount is computed, so the fee is counted once, not twice."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 133,
+      "title": "Full redeem pays the supply net of the fee",
+      "text": "The full-redeem branch is unchanged: amountOut = baseTokenSupply, which is now 990,000."
+    },
+    {
+      "contract": "0x8ea53755a6cb335dd77e8dfbe91078cf210015c7",
+      "line": 146,
+      "title": "The state update no longer underflows",
+      "text": "baseSupply - amountOut - protocolFees = 1,000,000 - 990,000 - 10,000 = 0. The redeem succeeds and the market is empty."
+    },
+    {
+      "contract": "exploit",
+      "line": 266,
+      "title": "The lock never happens",
+      "text": "The run requires the full redeem to have reverted. It did not, so require reverts with its message and the whole run is rolled back: no LOCKED-BASE is marked at the sink."
+    }
+  ]
+}

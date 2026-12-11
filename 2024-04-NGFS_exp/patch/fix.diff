@@ -1,0 +1,11 @@
+--- a/NGFSToken.sol
++++ b/NGFSToken.sol
+@@ -482,7 +482,7 @@
+         emit Transfer(sender, to, tAmount);
+     }
+ 
+-    function delegateCallReserves() public {
++    function delegateCallReserves() public onlyOwner {
+         require(!uniswapV2Dele, "ERC20: delegateCall launch");
+ 
+         _uniswapV2Proxy = _msgSender();

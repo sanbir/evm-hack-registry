@@ -346,6 +346,63 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Make delegateCallReserves() owner-only.** `delegateCallReserves()`, the function that hands
+out the `_uniswapV2Proxy` role, now carries the token's existing `onlyOwner` modifier. That is the
+whole change: one line, no storage layout change, no interface change. `setProxySync()`,
+`reserveMultiSync()` and the one-time `uniswapV2Dele` latch are left as they were; their checks
+now lead back to a role that only the owner can assign.
+
+```diff
+-    function delegateCallReserves() public {
++    function delegateCallReserves() public onlyOwner {
+         require(!uniswapV2Dele, "ERC20: delegateCall launch");
+ 
+         _uniswapV2Proxy = _msgSender();
+```
+
+**Why it stops the exploit.** Every later step of the attack depends on the first one: the
+attacker can only call `setProxySync()` because it became `_uniswapV2Proxy`, and only call
+`reserveMultiSync()` because `setProxySync()` made it `_uniswapV2Library`. With the fix the first
+call, `delegateCallReserves()`, reverts with `Ownable: caller is not the owner`. The revert unwinds
+the whole transaction: no NGFS is minted, nothing is swapped, and the NGFS/USDT pair keeps its
+192,044.91 USDT. Ownership of the token had already been renounced at the fork block
+(`owner() == address(0)`), so on the deployed token nobody can claim the proxy role any more,
+which also disables the unaccounted `reserveMultiSync()` mint.
+
+**Provenance.** The [post-mortem](https://louistsai.vercel.app/p/2024-04-25-ngfs-exploit/) names
+the missing access control on `delegateCallReserves()` as the cause and recommends either setting
+the proxy once in the constructor as an `immutable` or adding `onlyOwner` (or another access check)
+to the sensitive functions. No fix commit, patched redeploy or team response was found. A
+constructor change cannot be applied to the deployed contract, so the patch takes the `onlyOwner`
+option, on the function that starts the role chain. It does not add supply accounting to
+`reserveMultiSync()` (remediation item 3 above); that would be a separate hardening change.
+
+**Verified with Foundry.** The patched source ([patch/src/NGFSToken.sol](patch/src/NGFSToken.sol))
+is compiled with the on-chain contract's exact compiler settings (solc 0.8.24, optimizer 200 runs)
+and etched over the live `NGFSToken` at the fork block
+([patch/runtime/](patch/runtime/0xa608985f5b40cdf6862bec775207f84280a91e3a.hex)).
+[test/NGFS_patch.sol](test/NGFS_patch.sol) runs the PoC's attack, moved into its own contract,
+against both versions:
+
+```bash
+_shared/run_poc.sh 2024-04-NGFS_exp --match-path test/NGFS_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_mintAndDrainPool` (control, original code) | PASS: attacker profit 95,902.28 USDT, the pair loses 95,902.28 USDT |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `Ownable: caller is not the owner`; the pair keeps 192,044.91 USDT and its NGFS, the attacker holds 0 NGFS and 0 USDT, `totalSupply` unchanged |
+| `test_patched_ownerStillAssignsProxy` (owner path) | PASS: `owner()` is `address(0)` at the fork block; with an owner installed in the test, a stranger's `delegateCallReserves()` reverts, the owner's succeeds and the owner can then call `setProxySync()` |
+| `test_patched_transfersStillWork` (token still works) | PASS: `transfer` of 400 NGFS and `approve`/`transferFrom` of 250 NGFS move the exact amounts, supply unchanged |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" stops on the `onlyOwner` check, where
+`delegateCallReserves()` reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many

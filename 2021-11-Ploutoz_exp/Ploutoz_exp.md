@@ -408,6 +408,73 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Refuse to price DOP from Twindex reserves that moved in the same block.** The DOP price feed
+(`PancakeOracle` at `0xA41BF8…`, verified source) already receives the Twindex pair's
+`blockTimestampLast` from `getReserves()` in `latestAnswer()`, but never used it. It now reverts
+if the pair's reserves were updated in the current block. Nothing else changes: same storage
+layout, no constructor change, same external interface, and in any block where the pair has not
+been traded the feed returns exactly the same spot price as before.
+
+```diff
+             uint112 _reserve1,
+             uint32 _blockTimestampLast
+         ) = IPancakePair(pairRef).getReserves();
++        require(_blockTimestampLast != uint32(block.timestamp % 2**32), "PancakeOracle: reserves changed in this block");
+ 
+         _price;
+         if (baseTokenIndex == 1) {
+```
+
+**Why it stops the exploit.** The attack needs the pools to value DOP at the price it has just
+manufactured: its 1,000,000 BUSD swap moves the Twindex DOP/BUSD reserves from 584,267 DOP /
+24,535 BUSD to 14,033 DOP / 1,024,535 BUSD, and the first borrow then asks the feed for a price
+(73.0 BUSD per DOP on the original code, which lets 50 DOP back an 85 CAKE loan). That swap ran in
+the same transaction, so the pair's `_update()` set `blockTimestampLast` to the current block's
+timestamp. The patched feed sees this and reverts with `PancakeOracle: reserves changed in this
+block` during the first borrow (pCAKE). The revert unwinds the borrow, the pump and the flash
+loan: the attacker ends with 0 BUSD, and all six pools keep their underlying (pCAKE 85.17 CAKE,
+pBUSD 91,269.91 BUSD, …).
+
+**Provenance.** [Fairyproof's analysis](https://fairyproof.substack.com/p/the-attackanalysis-on-ploutoz-finance-by-fairyproof-b3c7872e95f3)
+(and [PeckShield's alert](https://x.com/peckshield/status/1463113809111896065)) names the cause:
+`PancakeOracle.latestAnswer()` returned the instantaneous price of a pair the attacker had just
+moved. We found no Ploutoz post-mortem, fix commit or fixed redeploy, so the code change is ours.
+Fairyproof recommends Chainlink or a PancakeSwap TWAP (Remediation item 1 above); a TWAP needs
+stored price observations that the patched feed, placed over the deployed one, could not
+initialize. This patch implements Remediation item 4 instead: it removes the atomic (flash-loan)
+manipulation, but a price held across a block boundary is still read as spot, so it is weaker
+than a TWAP. The guard also makes the feed revert for an honest borrow (or a liquidation check)
+in the same block as any trade on the pair; the caller can retry in the next block. The other
+five feeds (CAKE, DOLLY, WETH, BTCB, USDT) are separate deployments of the same `PancakeOracle`
+code and would take the same one-line change; only the DOP feed the attack abuses is patched here.
+The vulnerable code section above shows the feed as an illustrative snippet; the verified
+`PancakeOracle` source matches it (`_reserve1 * 1e18 / _reserve0` for `baseTokenIndex == 1`).
+
+**Verified with Foundry.** The patched source ([patch/src/PancakeOracle.sol](patch/src/PancakeOracle.sol))
+is compiled with the on-chain contract's exact compiler settings (Solidity 0.8.4, optimizer 200
+runs; the builder reproduced the on-chain bytecode) and etched over the live DOP feed at the fork
+block ([patch/runtime/](patch/runtime/0xa41bf81be90fe9666cd566a80c85871f41529aed.hex)).
+[test/Ploutoz_patch.sol](test/Ploutoz_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-11-Ploutoz_exp --match-path test/Ploutoz_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPools` (control, original code) | PASS: attacker nets 330,710.465786434363679318 BUSD; pCAKE drops from 85.17 to 0.15 CAKE, pBUSD from 91,269.91 to 1,250.62 BUSD |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `PancakeOracle: reserves changed in this block`; attacker holds 0 BUSD; all six pools' underlying and the Twindex reserves unchanged |
+| `test_patched_honestBorrowStillWorks` (functionality) | PASS: in a later block the patched feed returns the same price as the original (0.041994 BUSD/DOP) and an honest borrow of 1 CAKE against 20,000 DOP goes through |
+| `test_patched_sameBlockSwapRejected` (functionality) | PASS: right after a 100 BUSD swap on the pair the feed reverts; one block later it prices DOP again |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed feed. "Go to the fix" jumps to the new `require` in
+`PancakeOracle.latestAnswer()`, where the first borrow reverts right after the DOP pump.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has

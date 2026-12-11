@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Deduct the bond when the withdrawal is finalized, not when it is requested",
+  "summary": "`executeWithdrawBond` now only checks `amount <= bonds[tokenId]` and records the request; `finalizeWithdrawalBond` subtracts the amount it actually pays. Replacing a pending request therefore drops nothing from `bonds`, so no deducted-but-unpaid bond can be left behind.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/hosyanwar/contracts/blob/9544c373b87de2ab11b58c9559b298c51a8855a0/contracts/bond-manager/BondManager.sol",
+    "note": "Quantstamp's update for this finding: the customer moved the deduction of funds from executeWithdrawBond() to finalizeWithdrawalBond(). The linked public copy of Pheasant Network's contracts (the official repository is not public) shows the shipped code: executeWithdrawBond only requires bonds >= amount ('Insufficient bond balance to withdraw') and overwrites bondWithdrawal; finalizeWithdrawalBond does bonds -= amount before paying. It does not reject a second request while one is pending (Quantstamp's recommendation 1); a new request just replaces the old one, which is harmless once nothing is deducted early. The patch applies that shipped change to the PoC's BondManager, including the revert message. BondManagerFixed, used by the PoC's control test, is left unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol",
+      "patched": "patch/src/test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network.sol"
+    }
+  ],
+  "test": "test/60331-relayers-bond-funds-can-be-lost-quantstamp-pheasant-network_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "after first",
+    "label": "Reverts with after first: the 100 request no longer reduces bonds (it stays 1000), so no bond is deducted without being paid and no STUCK-BOND is marked"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 62,
+    "title": "Fix: the request no longer reduces bonds",
+    "text": "executeWithdrawBond only checks that 100 <= bonds[1] (1000) and records the request. The deduction now happens in finalizeWithdrawalBond, for the amount it pays, so a later request that replaces this one cannot leave 100 deducted and unpaid."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 134,
+      "title": "Same run: mint the 1000 bond deposit",
+      "text": "run() starts exactly as before: it deploys the token, the patched BondManager and the marker, and mints 1000 bond tokens."
+    },
+    {
+      "contract": "exploit",
+      "line": 136,
+      "title": "Deposit 1000",
+      "text": "bonds[1] becomes 1000 and the tokens move into BondManager, as before."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 57,
+      "title": "The deposit pulls the bond tokens (unchanged)",
+      "text": "deposit is not touched by the fix. BondManager now holds 1000."
+    },
+    {
+      "contract": "exploit",
+      "line": 137,
+      "title": "Request a withdrawal of 100",
+      "text": "The first of the two requests that the run makes before finalizing."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 62,
+      "title": "Fix: check only, no deduction",
+      "text": "100 <= 1000 passes and bonds[1] stays 1000. Nothing leaves bonds until finalize pays it."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 63,
+      "title": "The request is recorded",
+      "text": "bondWithdrawal stores (timestamp, 1, 100). Replacing this record later would lose nothing, because no bond was taken for it."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "The early deduction never happens",
+      "text": "The run requires bonds to have dropped to 900 after the first request. It is still 1000, so require reverts with after first and the whole run is rolled back: no bond is deducted without being paid and the sink gets 0 STUCK-BOND."
+    }
+  ]
+}

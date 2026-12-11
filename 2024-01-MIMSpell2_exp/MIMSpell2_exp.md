@@ -407,6 +407,97 @@ cauldron's repay accounting.
 
 ---
 
+## Fix
+
+**Remove repayForAll, the only function that cuts totalBorrow.elastic without base.** The patched
+`CauldronV4` master no longer has `repayForAll()` or its `LogRepayForAll` event. Nothing else changes:
+same storage layout, same immutables, every other function and cook action as before. This is the
+change Abracadabra made to its own `CauldronV4` source
+([commit f257c00](https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/f257c00412cb762a4de4c9ec195fe7241006d31d)).
+
+```diff
+     event LogChangeBlacklistedCallee(address indexed account, bool blacklisted);
+-    event LogRepayForAll(uint256 amount, uint128 previousElastic, uint128 newElastic);
+```
+
+```diff
+         blacklistedCallees[callee] = blacklisted;
+         emit LogChangeBlacklistedCallee(callee, blacklisted);
+     }
+-
+-    /// @notice Used to auto repay everyone liabilities'.
+-    /// Transfer MIM deposit to DegenBox for this Cauldron and increase the totalBorrow base or skim
+-    /// all mim inside this contract
+-    function repayForAll(uint128 amount, bool skim) public returns(uint128) {
+-        accrue();
+-        
+-        if(skim) {
+-            // ignore amount and take every mim in this contract since it could be taken by anyone, the next block.
+-            amount = uint128(magicInternetMoney.balanceOf(address(this)));
+-            bentoBox.deposit(magicInternetMoney, address(this), address(this), amount, 0);
+-        } else {
+-            bentoBox.transfer(magicInternetMoney, msg.sender, address(this), bentoBox.toShare(magicInternetMoney, amount, true));
+-        }
+-
+-        uint128 previousElastic = totalBorrow.elastic;
+-
+-        require(previousElastic - amount > 1000 * 1e18, "Total Elastic too small");
+-
+-        totalBorrow.elastic = previousElastic - amount;
+-
+-        emit LogRepayForAll(amount, previousElastic, totalBorrow.elastic);
+-        return amount;
+-    }
+ }
+```
+
+**Why it stops the exploit.** The attack needs `totalBorrow` at `elastic = 0` with parts still
+outstanding; only then does the 1-wei borrow/repay loop inflate `base` and zero out the solvency check.
+`repayForAll(240,000 MIM)` was the step that got it there: it cut `elastic` while `base` stayed at
+232,357.69 parts, so one part was left backed by about 0.04 wei of debt; the per-user repays then
+cleared the debt, and the last three one-part repays, each rounded up to 1 wei, hit `elastic = 0` with 97
+parts left. With the function gone, the exploit's call at that step reverts (the clone's delegatecall matches no
+selector, empty revert data) and the whole flash-loan transaction unwinds: the cauldron keeps its
+4,751,196.71 MIM and its debt book (248,844.38 MIM over 232,357.69 parts). `repay()` and `borrow()` move
+`elastic` and `base` together; the only drift left is the 1-wei round-up of each repay, and at about 1.07 wei
+of debt per part that cannot realistically bring `elastic` to 0 while parts remain. The test below runs the
+attack's next steps without `repayForAll` (all 15 borrowers repaid, then the special user down to its last parts): 101 wei of debt remain for 97 parts, and
+the exploit's `require(elastic == 0)` cannot be met.
+
+**Provenance.** Abracadabra's response on 30 Jan 2024 was operational: the borrow limits of the affected
+cauldrons were set to zero. No later `CauldronV4` version adds a rebase guard. But `repayForAll()` had
+already been dropped from the `CauldronV4` source in October 2023 (commit f257c00, part of the GMX v2 work),
+and it has not come back. The exploited cauldron is an EIP-1167 clone of an older master
+(`0xc4113ae1…`) that still had it, so the patch applies that removal to the master's verified source. Only
+the `repayForAll` part of the commit is used; the rest of it is unrelated GMX code. The Remediation section's
+last paragraph says Abracadabra's post-incident fix "reintroduced the coupling between `elastic` and `base`";
+no such code change was found. The removal above predates the incident, and the cauldron code was not
+changed in response to it.
+
+**Verified with Foundry.** The patched source ([patch/src/src/cauldrons/CauldronV4.sol](patch/src/src/cauldrons/CauldronV4.sol))
+is compiled with the master's exact compiler settings, immutables carried over, and etched over the
+`CauldronV4` master at the fork block ([patch/runtime/](patch/runtime/0xc4113ae18e0d3213c6a06947a2ffc70ad3517c77.hex)).
+The cauldron clone `0x7259e1…` delegatecalls into it. [test/MIMSpell2_patch.sol](test/MIMSpell2_patch.sol)
+runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2024-01-MIMSpell2_exp --match-path test/MIMSpell2_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_cauldronDrained` (control, original code) | PASS: the cauldron's 4,751,196.71 MIM go to 0; the attacker ends with 1,807.68 WETH and 349,003.46 MIM |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: the attack reverts (empty data); the cauldron keeps 4,751,196.71 MIM, `totalBorrow` stays at 248,844.38 / 232,357.69; the attacker gets nothing |
+| `test_patched_repayForAllRemoved` | PASS: a direct `repayForAll(1, true)` reverts |
+| `test_patched_repayingEveryBorrowerLeavesDebtBacked` | PASS: repaying every borrower part by part leaves `elastic` 101 wei for `base` 97 parts, never 0 |
+| `test_patched_borrowAndRepayStillWork` (functionality) | PASS: a third party repays half a borrower's debt (13.69 MIM, `elastic` and `base` both drop); a new user posts 1.2753 yvCurve-3Crypto, borrows 500 MIM and repays it in full |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed master. "Go to the fix" stops on the exploit's `repayForAll` call, which now
+reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has many unrelated

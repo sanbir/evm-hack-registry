@@ -92,6 +92,56 @@ A 100 WETH zap cannot complete. The caller keeps **100 WETH** and receives **0 L
 
 Approve TokenizedLp for the WETH amount, or for the max, after the helper has taken the tokens and before `deposit`.
 
+## Fix
+
+**Approve TokenizedLp for the zapped WETH before calling deposit.** `zapWETH` gains one line,
+`weth.approve(address(tokenizedLpToken), amount)`, after it pulls the caller's WETH and before
+`deposit`. It replaces the VULN comment, so no line moves. The storage layout, the interface and
+the `onlyLockZap` access control are unchanged.
+
+```diff
+         IERC20(weth9Addr).safeTransferFrom(msg.sender, address(this), amount);
+         uint256 token0Amt = token0 == weth9Addr ? amount : 0;
+         uint256 token1Amt = token1 == weth9Addr ? amount : 0;
+-        // @> VULN: helper never approves tokenizedLpToken, so deposit's transferFrom reverts
++        weth.approve(address(tokenizedLpToken), amount); // FIX: let TokenizedLp pull the WETH the helper now holds
+         liquidity = tokenizedLpToken.deposit(token0Amt, token1Amt, msg.sender);
+         // FIX: weth.approve(address(tokenizedLpToken), amount) before deposit
+     }
+```
+
+**Why it stops the exploit.** The harm is a zap that can never complete: `deposit` pulls the WETH
+from the helper with `transferFrom`, and the helper's allowance to TokenizedLp was 0. With the fix
+the allowance is 100 WETH when `deposit` runs, the pull succeeds and the caller receives 100 LP for
+100 WETH. The PoC's `run()` requires the zap to have reverted, so on the patched code it reverts
+with `zap` and is rolled back. The same zap, called by the same LockZap role on the same contracts,
+mints 100 LP, leaves 100 WETH in TokenizedLp, 0 in the helper, and 0 allowance behind.
+
+**Provenance.** Pashov Audit Group's recommendation for C-01: give approvals from
+`UniV3PoolHelper` to `UniV3TokenizedLp`. The report lists a fixes-review commit
+(radiant-capital/v2-core `d64d0bb`), but that repository is not public, so the code Radiant shipped
+could not be checked; the patch implements the recommendation. It approves exactly the pulled
+amount right before `deposit` (the placement the PoC's own `HelperFixed` uses), so no standing
+allowance is left on the helper.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol](patch/src/test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.sol);
+[test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr_patch.sol](test/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_zap_reverts_and_weth_stays` (control, original code) | PASS: zap reverts; caller keeps 100 WETH, 0 LP minted, helper allowance to TokenizedLp 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `zap`; the same zap then mints 100 LP, TokenizedLp holds 100 WETH, helper holds 0 WETH and 0 allowance |
+| `test_patched_repeatedZapsDepositExactAmounts` (functionality) | PASS: zaps of 100 and 50 WETH mint 150 LP, no allowance left after each, a non-LockZap caller still reverts with `lock` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed helper. "Go to the fix" stops on the new approval in `zapWETH`.
+
 ## Sources
 
 - [AuditVault finding 36368](https://github.com/Auditware/AuditVault/blob/main/findings/36368-c-01-no-approvals-from-helper-to-tokenizedlp-pashov-audit-gr.md)

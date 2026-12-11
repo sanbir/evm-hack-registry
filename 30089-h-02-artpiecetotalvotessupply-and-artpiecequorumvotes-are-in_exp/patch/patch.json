@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Leave the NFTs held by the token minter out of the art piece's vote supply",
+  "summary": "`createPiece` now snapshots `erc721VotingToken.totalSupply() - erc721VotingToken.balanceOf(erc721VotingToken.minter())`. The NFT sitting in the AuctionHouse (the token minter) cannot vote, so it no longer counts toward `totalVotesSupply` or `quorumVotes`: the piece gets 1000e18 and 500e18 instead of 1100e18 and 550e18.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/collectivexyz/revolution-protocol/blob/0bfc57985bbe1d61b637747e9db06165bfb92b0d/packages/revolution/src/culture-index/CultureIndex.sol#L693-L732",
+    "note": "The finding (C4 2023-12 Revolution H-02, issue #168) was confirmed by the sponsor, and the judge notes the sponsor applied a fix distinct from the one for #409. Revolution's shipped CultureIndex (quorumVotesForPiece) subtracts the token votes held by votingPower.getTokenMinter() (the ERC721's minter(), i.e. the AuctionHouse) from the vote supply before applying quorumVotesBPS, with the comment 'no one can vote with those tokens'. The fix commit itself is not recoverable (the public repo's history was squashed in 2026); the link is the current code. The audit recommendation subtracts erc721VotingToken.balanceOf(auctionHouse) and needs a new auctionHouse field. The patch combines them: it subtracts in the same place the recommendation does (the ERC721 count of the snapshot, so totalVotesSupply and quorumVotes are both corrected) and finds the AuctionHouse the way the shipped code does, through the token's minter. The shipped code also moved the quorum to a vote-time view over past checkpoints (the #409 fix); that is not part of this bug and is not modelled. The PoC's MockERC721Votes stands in for VerbsToken but had no minter, so the patched mock gains VerbsToken's `minter` field and a setter, and the Exploit's constructor (the deployment setup) sets it to the AuctionHouse, as the protocol's deployment does. Deployment order and addresses are unchanged; run() is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol",
+      "patched": "patch/src/test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in.sol"
+    }
+  ],
+  "test": "test/30089-h-02-artpiecetotalvotessupply-and-artpiecequorumvotes-are-in_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inflated totalVotesSupply",
+    "label": "Reverts with inflated totalVotesSupply: the piece's vote supply is the accessible 1000e18, so its quorum is 500e18 and the honest 50% reaches it"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 88,
+    "title": "Fix: the AuctionHouse's NFT is left out of the vote supply",
+    "text": "createPiece subtracts erc721VotingToken.balanceOf(erc721VotingToken.minter()) from the ERC721 supply. The minter is the AuctionHouse, which holds the one NFT on auction, so the ERC721 count is 1 - 1 = 0 and totalVotesSupply is the 1000e18 that can actually vote."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Same run: art piece created while an NFT is on auction",
+      "text": "run() starts as before. Day-1 state: 1000e18 ERC20 supply, one NFT minted to the AuctionHouse, which is now also recorded as the token's minter."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 88,
+      "title": "Fix: the minter's NFT is subtracted",
+      "text": "totalSupply() is 1 and balanceOf(minter) is 1, so no ERC721 weight is added: totalVotesSupply = 1000e18, not 1100e18."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 92,
+      "title": "quorumVotes is 500e18",
+      "text": "50% of the 1000e18 that can vote. The vulnerable code asked for 550e18, an effective 55%."
+    },
+    {
+      "contract": "exploit",
+      "line": 155,
+      "title": "The inflated supply never appears",
+      "text": "The run requires totalVotesSupply to be the inflated 1100e18. It is 1000e18, so the require reverts with inflated totalVotesSupply and the run is rolled back. Replayed on the patched code, an honest 500e18 vote reaches the 500e18 quorum."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Restrict the downside-protection setter to the borrowing contract",
+  "summary": "`setDownside` (the model of CDS `updateDownsideProtected`) now carries CDS's own `onlyBorrowingContract` check. An outside caller can no longer inflate `downsideProtected`, so the subtraction in settlement cannot be pushed into an underflow.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/624",
+    "note": "The finding recommends access control on updateDownsideProtected(). Autonomint confirmed it and Sherlock links the fix to Autonomint/Blockchain PR #15, which is not public, so the shipped diff could not be checked. In the audited CDS.sol the only caller is the borrowing contract (BorrowLib, via borrowing.sol), and CDS already has an onlyBorrowingContract modifier reverting with CDS_OnlyBorrowCancall(); the patch applies that modifier. In this model the Exploit deploys the CDS stand-in, so an owner/admin set by the deployer would be the attacker; the borrowing contract is therefore a fixed address (BORROWING), standing for the protocol-wired borrowing contract."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45461-autonomint-downside-dos.sol",
+      "patched": "patch/src/test/45461-autonomint-downside-dos.sol"
+    }
+  ],
+  "test": "test/45461-autonomint-downside-dos_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "CDS_OnlyBorrowCancall()",
+    "label": "Reverts with CDS_OnlyBorrowCancall(): downsideProtected stays 0 and settlement keeps working"
+  },
+  "fix": {
+    "contract": "exploit",
+    "line": 23,
+    "title": "Fix: the attacker's setDownside call reverts",
+    "text": "The exploit calls `setDownside(type(uint256).max)` exactly as before. The patched setter first runs `onlyBorrowingContract`: the caller is the Exploit, not the borrowing contract, so it reverts with `CDS_OnlyBorrowCancall()`. `downsideProtected` stays 0 and `attack()` reverts before it can probe `settle`."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 22,
+      "title": "Same attack: attack() is called",
+      "text": "The untrusted caller starts the attack exactly as in the vulnerable run. The CDS stand-in has `downsideProtected = 0`."
+    },
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "The attacker tries to set downsideProtected to the maximum",
+      "text": "It calls `setDownside(type(uint256).max)`, the step that made every later `settle` underflow in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 23,
+      "title": "Fix: only the borrowing contract may book downside",
+      "text": "The new `onlyBorrowingContract` check rejects the Exploit with `CDS_OnlyBorrowCancall()`. Nothing is written, `settle` is never reached, and users can still settle (deposit and withdraw in the real CDS)."
+    }
+  ]
+}

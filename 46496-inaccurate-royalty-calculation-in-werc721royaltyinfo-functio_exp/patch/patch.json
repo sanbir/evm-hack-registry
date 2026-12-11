@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Use basis points for royalty percentages in both the bridge and the wrapper",
+  "summary": "`Bridge._getRoyaltyPercentage` now returns `100` (1% in basis points) instead of `0.001 ether`, and `WERC721.royaltyInfo` divides by `10_000` instead of `1 ether`. Both contracts read the percentage word in one unit, so a 1 ETH sale at the 1% default pays 0.01 ETH, not 0.001 ETH.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://cdn.cantina.xyz/reports/cantina_sweepnflip_bridge_november2024.pdf",
+    "note": "Cantina finding 3.2.2: Sweep n' Flip fixed it in snf-bridge-contracts-v1 PR 11, and Cantina verified that the constant for 1% is now 100 and that royaltyInfo calculates as expected. That repository is private, so the patch applies the fix as the report describes it: the bridge's 1% default (both the undefined-royalty and the catch branch) becomes 100, and royaltyInfo divides by 10_000, the divisor that makes 100 equal 1%. Basis points are also what the bridge's other branch already returns (royaltyInfo(0, 10000) of a collection with a 5% royalty is 500). Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio.sol",
+      "patched": "patch/src/test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio.sol"
+    }
+  ],
+  "test": "test/46496-inaccurate-royalty-calculation-in-werc721royaltyinfo-functio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "bridge 1% unit",
+    "label": "Reverts with bridge 1% unit: the bridge's 1% is now 100 basis points, so no sale pays the 0.001 ETH royalty and the receiver is not underpaid"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 37,
+    "title": "Fix: the bridge's 1% default is 100 basis points",
+    "text": "The collection reports no royalty, so the bridge substitutes its 1% default. That default is now 100, in basis points, instead of 0.001 ether. WERC721.royaltyInfo divides by 10_000 to match, so 100 is 1% of the sale price: 0.01 ETH on 1 ETH."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 108,
+      "title": "Same run: deploy the bridge, wrapper and sale",
+      "text": "run() starts as before. It deploys the patched Bridge, a collection with no royalty, the patched WERC721 and the Sale contract."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Read the bridge's 1% default",
+      "text": "The collection's royaltyInfo returns 0, so the bridge falls back to its own 1% constant, as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 37,
+      "title": "Fix: 1% is 100 basis points",
+      "text": "The undefined-royalty branch returns 100, not 0.001 ether. This is the unit WERC721.royaltyInfo now divides by (10_000), so the stored percentage would pay 0.01 ETH on a 1 ETH sale."
+    },
+    {
+      "contract": "exploit",
+      "line": 114,
+      "title": "The 0.001 ether unit is gone",
+      "text": "The run requires the bridge to return the mismatched 0.001 ether unit. It got 100, so require reverts with bridge 1% unit and the whole run is rolled back: no sale at 0.1%, the receiver is not underpaid and the 1 ETH returns to the caller."
+    }
+  ]
+}

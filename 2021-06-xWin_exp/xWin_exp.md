@@ -407,6 +407,76 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Cap the caller's slippage tolerance at 3% in the fund's swaps.** The `xWinFarm` fund's two swap
+helpers, `_swapBNBToTokens` (deposits) and `_swapTokenToBNB` (redemptions), now reject a
+`priceImpactTolerance` above `300` basis points before they compute the swap's minimum output.
+Nothing else changes: no storage, constructor, immutable or interface change, and `xWinDefi` is
+untouched.
+
+```diff
+             (uint reserveA,  uint reserveB) = PancakeLibrary.getReserves(pancakeSwapRouter.factory(), pancakeSwapRouter.WETH(), farmToken);
+             uint quote = PancakeLibrary.quote(amountIn, reserveA, reserveB);
++            require(priceImpactTolerance <= 300, "priceImpactTolerance too high"); // at most 3% below the spot quote
+             uint[] memory amounts = pancakeSwapRouter.swapExactETHForTokens{value: amountIn}(quote.sub(quote.mul(priceImpactTolerance).div(10000)), path, destAddress, deadline);
+```
+
+The same line goes into `_swapTokenToBNB`:
+
+```diff
+             (uint reserveA,  uint reserveB) = PancakeLibrary.getReserves(pancakeSwapRouter.factory(), farmToken, pancakeSwapRouter.WETH());
+             uint quote = PancakeLibrary.quote(amountIn, reserveA, reserveB);
++            require(priceImpactTolerance <= 300, "priceImpactTolerance too high"); // at most 3% below the spot quote
+             uint[] memory amounts = pancakeSwapRouter.swapExactTokensForETH(amountIn, quote.sub(quote.mul(priceImpactTolerance).div(10000)), path, destAddress, deadline);
+```
+
+**Why it stops the exploit.** The attack only pays because a 76,000-BNB "deposit" can be pushed
+through a pool holding 1.4 WBNB without reverting: with `priceImpactTolerance = 10000` the swap's
+`amountOutMin` is `quote − quote = 0`. With the cap, the attacker's first deposit (the 11-wei prime
+through `SimpleAccount`, which also passes `10000`) reverts with `priceImpactTolerance too high`,
+and the revert unwinds the flash loan and the whole transaction: no deposit is credited, no
+reward is booked, and `xWinDefi` keeps all 60,003,368.10 XWIN of its reward pool. Passing an
+allowed tolerance does not help either: with `300`, the 38,000-BNB half-swap into the thin pool
+returns far less than 97% of the spot quote and PancakeSwap reverts with
+`PancakeRouter: INSUFFICIENT_OUTPUT_AMOUNT`, so a deposit can no longer be booked at an amount the
+fund could not actually invest at a fair price.
+
+**Provenance.** PeckShield's analysis (linked below) names the cause as an invalid slippage
+control, exploited with a flash loan to obtain extra XWIN rewards. xWin's response was
+operational (it paused vault deposits and withdrawals, ended its referral program and other
+rewards, and compensated stakers); no fixed redeploy of this fund was found, so the code change
+is ours. It bounds the tolerance in both directions, using the 3% bound the Remediation section
+suggests. One correction to the sections above: the 303,998.83 XWIN that `account1` withdraws is
+the **referral** reward, booked by `_updateReferralReward` at 0.2 XWIN per claimed BNB
+(303,998.83 XWIN / 1,519,994.14 BNB claimed over the 20 deposits = 0.2), not the time-weighted
+`accBasetoken` reward of `_storeRewardQty`, which accrues nothing within a single block. It is
+still credited on the claimed `_tradeParams.amount`, so the mechanism described above holds.
+
+**Verified with Foundry.** The patched source
+([patch/src/xWinFarmVaultSingleFile.sol](patch/src/xWinFarmVaultSingleFile.sol)) is compiled with
+the on-chain contract's exact compiler settings (solc 0.6.12, optimizer 200 runs; the original
+reproduces the deployed bytecode) and etched over the live fund at the fork block
+([patch/runtime/](patch/runtime/0x8f52e0c41164169818c1fb04b263fdc7c1e56088.hex)).
+[test/xWin_patch.sol](test/xWin_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-06-xWin_exp --match-path test/xWin_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitMintsRewardAndProfits` (control, original code) | PASS: attacker nets 842.49 BNB; 303,998.83 XWIN leave `xWinDefi` |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `priceImpactTolerance too high`; attacker 0 BNB, 0 XWIN; reward pool, `rewardRemaining` and the thin pool's reserves unchanged |
+| `test_patched_allowedToleranceStillBlocksTheThinPoolDeposit` (attack with tolerance 300) | PASS: reverts with `PancakeRouter: INSUFFICIENT_OUTPUT_AMOUNT`; reward pool unchanged |
+| `test_patched_subscribeAndRedeemStillWork` (functionality) | PASS: a 0.01 BNB deposit with tolerance 300 mints fund units and redeems at a cost of 0.0000775 BNB; tolerance 301 is refused |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed fund. "Go to the fix" jumps to the new `require` in
+`_swapBNBToTokens`, where the attacker's first deposit reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

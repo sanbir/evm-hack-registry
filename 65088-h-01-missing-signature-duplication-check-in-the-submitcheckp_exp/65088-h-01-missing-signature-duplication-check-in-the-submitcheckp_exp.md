@@ -90,6 +90,72 @@ Require unique/sorted signatories (or a seen-set) before accumulating weight.
 
 ---
 
+## Fix
+
+**Require strictly ascending signatories before summing their weight.** `submitCheckpoint` now
+walks `signatories[]` first and reverts unless every address is greater than the one before it,
+so a validator can appear at most once. Storage layout and the external interface are unchanged.
+This is the fix IPC shipped in `validateActiveQuorumSignatures`, the function Recall's
+checkpointing facet inherits ([consensus-shipyard/ipc PR #1338](https://github.com/consensus-shipyard/ipc/pull/1338)).
+
+```diff
+     function submitCheckpoint(address[] memory signatories, bytes[] memory /*signatures*/) external {
+         uint256 n = signatories.length;
+         require(n > 0, "empty");
++        // FIX: signatories must be strictly ascending, so no validator can appear twice
++        for (uint256 i = 1; i < n; ) {
++            require(signatories[i] >= signatories[i - 1], "SignatureAddressesNotSorted");
++            require(signatories[i] != signatories[i - 1], "DuplicateValidatorSignaturesFound");
++            unchecked {
++                ++i;
++            }
++        }
+         // getTotalPowerOfValidators — reverts if any signatory not active
+ ...
+         for (uint256 i; i < n; ) {
+             // signature would be recovered to signatories[i] here
+-            weight = weight + weights[i]; // @> VULN: no dedup — same validator weight can be summed many times
+-            // FIX: require sorted unique signatories (or seen[signatory] set) before adding weight
++            weight = weight + weights[i]; // each validator counted once: duplicates rejected above
+             unchecked {
+```
+
+**Why it stops the exploit.** The attack lists the weight-6 validator `0xA11CE` nine times so the
+weight loop sums 6 × 9 = 54, above the 51 threshold. With the fix, the second entry equals the
+first, so the call reverts with `DuplicateValidatorSignaturesFound` before any weight is read.
+No checkpoint is accepted: `lastCheckpointAccepted` stays `false` and `acceptedWeight` stays 0.
+Honest signers only have to list their addresses in ascending order.
+
+**Provenance.** The Code4rena report recommends making sure each validator address appears only
+once in the signatories array; Recall confirmed the finding, but the report links no fix.
+IPC (the codebase Recall's subnet contracts come from) fixed the same check in PR #1338, merged
+2025-05-14: `validateActiveQuorumSignatures` reverts with `SignatureAddressesNotSorted` or
+`DuplicateValidatorSignaturesFound` unless the signatories are strictly ascending. The patch adds
+that loop to the PoC's reduced `submitCheckpoint`, which stands in for
+`validateActiveQuorumSignatures`; the custom errors become `require` strings to match the
+synthetic file.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol](patch/src/test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.sol);
+[test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp_patch.sol](test/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: one validator listed 9 times, checkpoint accepted with weight 54 ≥ 51 and 1 unique signer |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `DuplicateValidatorSignaturesFound`; no checkpoint accepted, accepted weight 0 |
+| `test_patched_honestMajorityAccepted` (functionality) | PASS: 5 distinct validators in ascending order are accepted with their true weight 54 |
+| `test_patched_rejectsUnsortedAndMinority` (functionality) | PASS: an unsorted list reverts with `SignatureAddressesNotSorted`; a lone validator (6) and a sorted minority (50) revert with `WeightsSumLessThanThreshold` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed contract. "Go to the fix" stops on the duplicate check that now reverts.
+
+---
+
 ## Sources
 
 - [AuditVault finding](https://github.com/Auditware/AuditVault/blob/main/findings/65088-h-01-missing-signature-duplication-check-in-the-submitcheckp.md)

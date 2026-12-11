@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Delete the recycled slot's queue accounting in deployWithdrawalQueue",
+  "summary": "`deployWithdrawalQueue` now deletes `_queueAccounting[lastQueueIndex]` next to the outstanding-value caches it already clears, as Gondi shipped for H-07. The queue slot that becomes the new pending queue starts with `thisQueueFraction` 0, so `queueClaimAll` skips it and the fresh queue is paid nothing from an older cohort's repayment.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/47",
+    "note": "Gondi's mitigation (florida-contracts PR #372, branch fix/48, 'Clear state vars') adds `delete _queueAccounting[lastQueueIndex];` between the two existing deletes in Pool.deployWithdrawalQueue; the Code4rena mitigation review (oakcobalt #47, also bin2chen #8 and minhquanym #56) quotes it and confirms it. It is also bin2chen's recommended mitigation. The patch inserts that line in the same position in the PoC's GondiPool and drops the placeholder `// FIX:` comment the reduction had there, so no other line moves; it also rewords the `VULN` marker comment in `_updatePendingWithdrawalWithQueue`, which no longer describes the patched code. Storage layout and interface are unchanged; the PoC's own GondiPoolFixed control contract is left as it was."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol",
+      "patched": "patch/src/test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas.sol"
+    }
+  ],
+  "test": "test/35209-h-07-deploywithdrawalqueue-need-to-clear-queueaccountinglas_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "unearned",
+    "label": "Reverts with unearned: the recycled queue is paid 0, the attacker withdraws 0 USDC"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 370,
+    "occurrence": 5,
+    "title": "Fix: the third deploy deletes index 0's stale accounting",
+    "text": "The third deployWithdrawalQueue wraps lastQueueIndex back to 0 and now runs delete _queueAccounting[0]. The 4e19 fraction left by the first cohort is gone before index 0 becomes the pending queue, so the new queue contract starts with thisQueueFraction 0."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 497,
+      "title": "Same attack: the pool is seeded with 100 USDC",
+      "text": "run() starts exactly as before. The first deposit mints 100 shares one-for-one."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 333,
+      "title": "Deploy stores thisQueueFraction 4e19 on index 0 (unchanged)",
+      "text": "40 of 100 shares is 4e19 / 1e20. The first cohort's accounting is recorded exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 509,
+      "title": "The third deploy recycles index 0",
+      "text": "With three slots, the third deployWithdrawalQueue sets lastQueueIndex back to 0 and deploys a fresh queue contract there."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 370,
+      "occurrence": 5,
+      "title": "Fix: the recycled slot's accounting is deleted",
+      "text": "delete _queueAccounting[0] runs next to the outstanding-value deletes. Index 0 now reads thisQueueFraction 0, like any new pending queue."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 190,
+      "title": "100 USDC of repayment is booked on queue 2",
+      "text": "noteRepayment credits getTotalReceived[2] as before. queueClaimAll gives queue 2 its 20 USDC slice and skips index 0, whose fraction is 0; the other 80 USDC stays with the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 525,
+      "title": "The attacker's withdrawal pays 0",
+      "text": "The recycled queue received nothing, so the 8-share receipt withdraws 0 USDC."
+    },
+    {
+      "contract": "exploit",
+      "line": 488,
+      "title": "The run reverts with unearned",
+      "text": "run() requires the attacker to have withdrawn 32 USDC. It got 0, so require(attackerGot == UNEARNED) reverts with unearned and the whole run is rolled back."
+    }
+  ]
+}

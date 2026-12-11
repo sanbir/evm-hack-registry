@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Authorize the precompile caller's own address, not the code address",
+  "summary": "`privilegedPull` now checks `allowed[msg.sender]`, the account actually calling the precompile, instead of the `callerCode` it is handed, as Kakarot did in PR #1567. A contract that delegatecalls listed code still calls the precompile from its own unlisted address, so the pull reverts and the 1000 units stay in custody.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/kkrt-labs/kakarot/pull/1567",
+    "note": "RadiantLabs recommended writing listed contracts to survive delegatecall and disabling delegatecall into custom precompiles. Kakarot's PR #1567 (merged 2024-11-15) removed the caller_code_address argument from exec_precompile and whitelists the caller's ADDRESS (caller_address, or the message address when the precompile itself is delegatecalled); it also added a noDelegateCall modifier to DualVmToken and L2KakarotMessaging. The patch applies the core of that change to the synthetic model: the Solidity Precompile stands in for the Cairo check, so its caller address is msg.sender. The now-unused callerCode parameter is kept so Whitelisted and the Exploit compile unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol",
+      "patched": "patch/src/test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat.sol"
+    }
+  ],
+  "test": "test/45168-h-01-unauthorized-contracts-can-bypass-precompile-authorizat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "delegatecall",
+    "label": "Reverts with delegatecall: the pull from the unlisted address fails, the precompile keeps all 1000 units"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 46,
+    "title": "Fix: the allowlist checks who is calling",
+    "text": "privilegedPull now requires allowed[msg.sender]. The listed bytecode is running, but under delegatecall it runs as the Exploit, so the precompile sees the Exploit's address as the caller. That address is not listed: the check fails with \"unauthorized\" and nothing is transferred."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Same attack: the listed code is on the allowlist",
+      "text": "run() starts as before. Only the Whitelisted contract's address is allowed to pull the precompile's 1000 units."
+    },
+    {
+      "contract": "exploit",
+      "line": 88,
+      "title": "This contract's own address is not listed",
+      "text": "The Exploit is not on the allowlist. On the vulnerable code that did not matter; now it is the address the precompile checks."
+    },
+    {
+      "contract": "exploit",
+      "line": 89,
+      "title": "Delegatecall into the whitelisted code",
+      "text": "The listed bytecode runs in the Exploit's context and still passes its own immutable as the code address, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 46,
+      "title": "Fix: the caller's address is not listed",
+      "text": "require(allowed[msg.sender]) sees the Exploit as the caller and reverts with \"unauthorized\"; the code address passed in is no longer trusted. The delegatecall returns false, require(ok, \"delegatecall\") reverts run(), and the precompile keeps all 1000 units."
+    }
+  ]
+}

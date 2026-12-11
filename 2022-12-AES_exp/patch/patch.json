@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make distributeFee() callable only by the owner",
+  "summary": "`distributeFee()` gets the contract's existing `onlyOwner` modifier. An outsider can no longer trigger the 6 × `swapFeeTotal` payout out of the pair's AES balance at a moment of their choosing, so the flash-loaned inflate, pay out, `sync()` and dump sequence reverts at the payout.",
+  "provenance": {
+    "type": "derived",
+    "note": "The incident analyses (BlockSec and PeckShield posts on X, linked from the DeFiHackLabs entry, which classifies the bug as a business-logic flaw) could not be retrieved, and no fixed redeploy or code fix of AEST was found. The patch applies the write-up's remediation item 2 using the Ownable modifier the contract already inherits and uses for addInitLiquidity() and setAutomatedMarketMakerPair(). It is one modifier on one line: no storage, constructor or interface change. It does not redesign the token's fee model (fees are still paid out of the pair, now only when the owner chooses)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xddc0cff76bcc0ee14c3e73af630c029fe020f907",
+      "chainId": 56,
+      "contractName": "AEST",
+      "files": ["AEST.sol"]
+    }
+  ],
+  "test": "test/AES_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": no payout, no profit, the pair keeps its 64,027 USDT"
+  },
+  "fix": {
+    "contract": "0xddc0cff76bcc0ee14c3e73af630c029fe020f907",
+    "file": "AEST.sol",
+    "line": 575,
+    "title": "Fix: only the owner may pay fees out of the pair",
+    "text": "distributeFee() now runs the onlyOwner check first. The caller is the attacker's contract, not the owner, so the call reverts before a single AES leaves the pair. The revert unwinds the whole flash-loan transaction: the buy, the donation and the 37 skims are rolled back and the pair keeps its USDT."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-borrow 100,000 USDT",
+      "text": "run() takes the same 100,000 USDT flash loan from the DODO DPPOracle as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Buy AES, seeding swapFeeTotal",
+      "text": "The buy still goes through and still adds 1% of the moved amount to swapFeeTotal. The fee accounting is unchanged by the fix."
+    },
+    {
+      "contract": "exploit",
+      "line": 68,
+      "title": "Donate + skim loop still inflates swapFeeTotal",
+      "text": "The 37 pair.skim(pair) calls run as before and pump swapFeeTotal up. On its own this only burns the attacker's donated AES; it pays off only if the attacker can then trigger the payout."
+    },
+    {
+      "contract": "exploit",
+      "line": 71,
+      "title": "The attacker calls distributeFee()",
+      "text": "In the vulnerable run this public call pulled 6 × swapFeeTotal ≈ 1,727,650 AES out of the pair's balance."
+    },
+    {
+      "contract": "0xddc0cff76bcc0ee14c3e73af630c029fe020f907",
+      "file": "AEST.sol",
+      "line": 575,
+      "title": "Fix: onlyOwner reverts",
+      "text": "The onlyOwner check fails: the caller is the attack contract. The revert propagates through the DODO flash loan, so no AES leaves the pair, there is no sync() of a gutted reserve and no dump: the pair keeps its 64,027 USDT and the attacker ends with nothing."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Charge the premium fee as commission when settling premium",
+  "summary": "When `settleBurn` is called with `shortAmount == longAmount == 0` (the settle-premium path) the commission is now the premium fee alone, not `min(premiumFee, notionalFee)` with a notional fee of 0. Settling premium before burning then costs the same 5000 commission as an honest burn.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/panoptic-labs/panoptic-v2-core/commit/5bff34b98471fed7258b14db8459a917284479d2",
+    "note": "Panoptic's mitigation of S-350 (listed in https://github.com/code-423n4/2026-02-panoptic-next-core-mitigation, mitigation confirmed by the C4 review) adds `if (shortAmount == 0 && longAmount == 0) commissionFee = commissionFeeP; else commissionFee = min(...)` inside settleBurn and keeps the `realizedPremium != 0` gate. The warden also suggested removing that gate; Panoptic did not, and it is not needed: a burn with no premium has no premium fee, so min(premiumFee, notionalFee) is 0 anyway. The patch adopts only the conditional; the commit's unchecked-block restructuring and its `tokenPaid` change are left out. The two PoC comments that described the warden's version are updated to match."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65027-h-03-commission-fees-can-always-be-bypassed-code4rena-panopt.sol",
+      "patched": "patch/src/test/65027-h-03-commission-fees-can-always-be-bypassed-code4rena-panopt.sol"
+    }
+  ],
+  "test": "test/65027-h-03-commission-fees-can-always-be-bypassed-code4rena-panopt_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "commission not bypassed",
+    "label": "Reverts with commission not bypassed: settling premium now costs the 5000 commission an honest burn pays"
+  },
+  "fix": {
+    "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+    "line": 111,
+    "title": "Fix: settling premium charges the premium fee",
+    "text": "settlePremium calls settleBurn with shortAmount = longAmount = 0, so the notional fee is 0. Instead of taking min(premiumFee, 0) = 0, the patched code charges the premium fee alone: 10% of the 50,000 premium, 5000. That is the same commission an honest one-step burn pays, so settling first no longer avoids it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 215,
+      "title": "Same attack: the honest fee is 5000",
+      "text": "run() starts as before. A one-step burn would pay min(premium fee 5000, notional fee 100000) = 5000."
+    },
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Settle premium first",
+      "text": "The attacker settles its 50,000 premium on its own. The pool calls settleBurn with long = short = 0, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 111,
+      "title": "Fix: the premium fee is the commission",
+      "text": "With no notional on this path, the patched settleBurn takes commissionFee = commissionFeeP = 5000 instead of min(5000, 0) = 0."
+    },
+    {
+      "contract": "0x97b0abf484ecbcc9c901f4cfd91c5842d7ddb623",
+      "line": 119,
+      "title": "5000 commission is booked",
+      "text": "The fee is debited from the attacker's balance and totalCommissionPaid becomes 5000."
+    },
+    {
+      "contract": "exploit",
+      "line": 220,
+      "occurrence": 2,
+      "title": "Burn after settle (unchanged)",
+      "text": "The burn passes realizedPremium = 0 and skips the fee block as before. That is correct now: the premium's commission was already paid when it was settled."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "The bypass check fails",
+      "text": "run() requires that no commission was paid. totalCommissionPaid is 5000, so it reverts with commission not bypassed and the whole run is rolled back."
+    }
+  ]
+}

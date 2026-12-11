@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bound the value a migration may lose by simulating a redeem of the minted V2 shares",
+  "summary": "After minting BathV2, `migrate()` values the shares it received at the current exchange rate and reverts with `migrate: SLIPPAGE` if they are worth less than 99% of the underlying withdrawn from BathV1. An inflated exchange rate that rounds the victim's mint down to 0 shares can no longer complete the migration.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://code4rena.com/reports/2023-04-rubicon",
+    "note": "The warden (0xNineDec, H-14) recommends simulating the underlying a user would get by redeeming the minted BathV2 right after migrating and checking it against a slippage bound. Rubicon acknowledged the issue without a fix (code-423n4/2023-04-rubicon-findings#497, label 'sponsor acknowledged'); V2Migrator.sol in RubiconDeFi/rubi-protocol-v2 master still has no bound. The recommendation lets the user pass the slippage; that would change the migrate(IBathToken) signature the PoC's victim calls, so the patch fixes the bound at 1% (MAX_SLIPPAGE_BPS = 100) and keeps the interface. A caller-supplied minimum is the same check with a caller-chosen value."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/48953-h-14-users-might-get-less-assets-than-expected-upon-migratio.sol",
+      "patched": "patch/src/test/48953-h-14-users-might-get-less-assets-than-expected-upon-migratio.sol"
+    }
+  ],
+  "test": "test/48953-h-14-users-might-get-less-assets-than-expected-upon-migratio_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "migrate: SLIPPAGE",
+    "label": "Reverts with migrate: SLIPPAGE: the victim keeps its 100 TEST in BathV1, the attacker gains nothing"
+  },
+  "fix": {
+    "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+    "line": 160,
+    "title": "Fix: the migration reverts when the minted shares are worth too little",
+    "text": "After the mint, migrate() computes what the migrator's BathV2 shares would redeem for at the current exchange rate. The inflated rate (about 100e18 TEST per share) rounded the victim's 100e18 deposit down to 0 shares, so they are worth 0, below the 99e18 floor (99% of what was withdrawn). require reverts with migrate: SLIPPAGE and the whole run, the attacker's inflation included, is rolled back."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 219,
+      "title": "Same attack: the attacker inflates the V2 exchange rate",
+      "text": "The attacker mints 1 wei of BathV2 shares and donates 100e18 TEST, so one share is now worth about 100e18 TEST. Nothing in the fix touches BathV2, so this works as before."
+    },
+    {
+      "contract": "exploit",
+      "line": 223,
+      "title": "The victim migrates its V1 position",
+      "text": "migrate() withdraws the victim's 100e18 TEST from BathV1 and approves BathV2, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 158,
+      "title": "The mint still rounds down to 0 shares",
+      "text": "BathV2.mint(100e18) divides by the inflated rate: 100e18 * 1e18 / ((100e18 + 1) * 1e18) = 0 shares. The deposit is in the pool, but the migrator got nothing for it."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 160,
+      "title": "Fix: the simulated redeem is checked",
+      "text": "0 shares redeem for 0 TEST, less than 99e18 (99% of the 100e18 withdrawn). migrate() reverts with migrate: SLIPPAGE; the revert unwinds the mint, the V1 withdrawal and the attacker's donation, so the victim keeps its V1 position and the attacker's drain never runs."
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+--- a/src/strategies/LidoLevV3.sol
++++ b/src/strategies/LidoLevV3.sol
+@@ -66,7 +66,7 @@
+     error onlyBalancerVault();
+ 
+     /// @notice Callback called by balancer vault after flashloan is initiated.
+-    function _flashLoan(uint256 amount, LoanType loan, address recipient) internal {
++    function _flashLoan(uint256 amount, LoanType loan, address recipient) internal nonReentrant {
+         ERC20[] memory tokens = new ERC20[](1);
+         tokens[0] = WETH;
+         uint256[] memory amounts = new uint256[](1);
+@@ -86,6 +86,7 @@
+         bytes memory userData
+     ) external override {
+         if (msg.sender != address(BALANCER)) revert onlyBalancerVault();
++        require(_reentrancyGuardEntered(), "LLV3: Invalid FL origin");
+ 
+         uint256 ethBorrowed = amounts[0];
+ 
+@@ -305,20 +306,12 @@
+      */
+     function upgradeTo(LidoLevV3 newStrategy) external onlyGovernance {
+         _checkIfStrategy(newStrategy);
+-        ERC20[] memory tokens = new ERC20[](1);
+-        tokens[0] = WETH;
+-        uint256[] memory amounts = new uint256[](1);
+-        amounts[0] = debtToken.balanceOf(address(this));
+-        BALANCER.flashLoan({
+-            recipient: IFlashLoanRecipient(address(this)),
+-            tokens: tokens,
+-            amounts: amounts,
+-            userData: abi.encode(LoanType.upgrade, address(newStrategy))
+-        });
++        _flashLoan(debtToken.balanceOf(address(this)), LoanType.upgrade, address(newStrategy));
+     }
+ 
+     /// @dev Pay debt and transfer collateral to new strategy.
+     function _payDebtAndTransferCollateral(LidoLevV3 newStrategy) internal {
++        _checkIfStrategy(newStrategy);
+         // Pay debt in aave.
+         uint256 debt = debtToken.balanceOf(address(this));
+         AAVE.repay(address(WETH), debt, 2, address(this));
+@@ -343,5 +336,30 @@
+     function _checkIfStrategy(Strategy strat) internal view {
+         (bool isActive,,) = vault.strategies(strat);
+         if (!isActive) revert NotAStrategy();
++    }
++
++    /*//////////////////////////////////////////////////////////////
++                            REENTRANCY GUARD
++    //////////////////////////////////////////////////////////////*/
++
++    // Affine's src/utils/ReentrancyGuard.sol (OpenZeppelin v5), inlined after `borrowBps` so the
++    // existing storage slots do not move. An unset `_status` (0) also counts as "not entered".
++    uint256 private constant NOT_ENTERED = 1;
++    uint256 private constant ENTERED = 2;
++
++    uint256 private _status;
++
++    error ReentrancyGuardReentrantCall();
++
++    modifier nonReentrant() {
++        if (_status == ENTERED) revert ReentrancyGuardReentrantCall();
++        _status = ENTERED;
++        _;
++        _status = NOT_ENTERED;
+     }
++
++    /// @dev True while a `nonReentrant` function (here: `_flashLoan`) is on the call stack.
++    function _reentrancyGuardEntered() internal view returns (bool) {
++        return _status == ENTERED;
++    }
+ }

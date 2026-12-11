@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Restrict the four ownerWithdraw* functions to the owner",
+  "summary": "`ownerWithdraw`, `ownerWithdrawTo`, `ownerWithdrawAll` and `ownerWithdrawAllTo` get the contract's existing `onlyOwner` modifier. A non-owner's call to `ownerWithdrawAllTo` now reverts with `Ownable: caller is not the owner`, so the bidders' escrowed ETH stays in the auction.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://twitter.com/bertcmiller/status/1544496577338826752",
+    "note": "The incident thread (the DeFiHackLabs reference) names the cause: a withdrawal function anyone can call drains all the contract's ETH. There was no code response: the contract was drained by MEV bots hours after launch and no fixed redeploy or fix commit was found (searched the web, DeFiHackLabs and Etherscan). The code fix is ours: the contract already inherits Ownable and uses onlyOwner on its admin setters, so the patch adds that same modifier to the four ownerWithdraw* functions. No storage, interface or line-number change."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+      "chainId": 1,
+      "contractName": "FlippazOne",
+      "files": ["FlippazOne.sol"]
+    }
+  ],
+  "test": "test/FlippazOne_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "ownerWithdrawAllTo reverts with \"Ownable: caller is not the owner\": alice gets nothing and the auction keeps its 3.15 ETH (1.15 ETH of earlier bids + the attacker's 2 ETH bid, still refundable)"
+  },
+  "fix": {
+    "contract": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+    "file": "FlippazOne.sol",
+    "line": 1083,
+    "title": "Fix: onlyOwner rejects the caller",
+    "text": "ownerWithdrawAllTo now carries onlyOwner, the same modifier the admin setters already use. Before the body can send address(this).balance anywhere, the modifier compares msg.sender with owner(). The attacker EOA is not the owner, so the call reverts with \"Ownable: caller is not the owner\" and no ETH moves."
+  },
+  "story": [
+    {
+      "contract": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+      "file": "FlippazOne.sol",
+      "line": 1248,
+      "title": "Same attack: the attacker bids 2 ETH",
+      "text": "The attacker EOA calls bid{value: 2 ETH}() exactly as before. bid() is unchanged and open to everyone, so the patched auction accepts it."
+    },
+    {
+      "contract": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+      "file": "FlippazOne.sol",
+      "line": 1257,
+      "title": "The bid is booked in escrow",
+      "text": "bids[attacker] += 2 ETH and the contract balance grows from 1.15 to 3.15 ETH. This is now an ordinary bid the attacker can get back through bidderWithdraw or refundBids once outbid or after the auction."
+    },
+    {
+      "contract": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+      "file": "FlippazOne.sol",
+      "line": 1359,
+      "title": "The drain call: ownerWithdrawAllTo(alice)",
+      "text": "The attacker sends ownerWithdrawAllTo(alice), as in the vulnerable run. The function now carries onlyOwner, which runs before the body."
+    },
+    {
+      "contract": "0xe85a08cf316f695ebe7c13736c8cc38a7cc3e944",
+      "file": "FlippazOne.sol",
+      "line": 1083,
+      "title": "Fix: the caller is not the owner",
+      "text": "onlyOwner requires owner() == msg.sender. The attacker EOA is not the owner, so the call reverts with \"Ownable: caller is not the owner\". The toAddress.call that sent 3.15 ETH to alice never runs: alice gets 0 and the auction keeps all 3.15 ETH."
+    }
+  ]
+}

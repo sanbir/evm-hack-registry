@@ -147,6 +147,87 @@ Restore the `onlyNewEpoch(_tokenId)` modifier on `poke()`, matching the guard us
 the other reward-accruing entry points, so accrual is capped to once per epoch no
 matter how many times `poke()` is called.
 
+## Fix
+
+**Gate poke() with onlyNewEpoch so FLUX accrues once per epoch.** `poke()` gets the
+`onlyNewEpoch(_tokenId)` modifier from Alchemix's own `Voter.sol`, and `_vote()` records
+`lastVoted[_tokenId] = block.timestamp` as the real `Voter._vote` does. The PoC's reduced
+`Voter` had neither, so the patch adds the `DURATION` constant (2 weeks, as in `Voter.sol`) and
+the `lastVoted` mapping after its only state variable. `FluxToken`, `VotingEscrow` and the
+`Exploit` are unchanged; the only new external function is the public `lastVoted` getter.
+
+```diff
+ contract Voter {
+     FluxToken public flux;
++    uint256 internal constant DURATION = 2 weeks; // FIX: epoch length, as in Voter.sol
++    mapping(uint256 => uint256) public lastVoted; // FIX: when each token last accrued
+ 
+     constructor(FluxToken _flux) {
+         flux = _flux;
+     }
+ 
+-    // @> VULN: missing `onlyNewEpoch(_tokenId)` — nothing stops this being
+-    //          called any number of times within a single transaction.
+-    function poke(uint256 _tokenId) public {
++    // FIX: Voter.sol's own modifier, verbatim: one accrual per token per epoch.
++    modifier onlyNewEpoch(uint256 _tokenId) {
++        // Ensure new epoch since last vote
++        require((block.timestamp / DURATION) * DURATION > lastVoted[_tokenId], "TOKEN_ALREADY_VOTED_THIS_EPOCH");
++        _;
++    }
++
++    function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) {
+         _vote(_tokenId);
+     }
+-    // FIX: function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId) { _vote(_tokenId); }
+ 
+     function _vote(uint256 _tokenId) internal {
+         flux.accrueFlux(_tokenId);
++        lastVoted[_tokenId] = block.timestamp; // FIX: as Voter._vote does
+     }
+ }
+```
+
+**Why it stops the exploit.** The attack needs several `poke()` calls for one token in the
+same epoch. The first call passes the check (`lastVoted` is 0), accrues 1 FLUX and stores the
+block timestamp in `lastVoted`. The second call, in the same transaction, finds that the
+current epoch did not start after `lastVoted` and reverts with
+`TOKEN_ALREADY_VOTED_THIS_EPOCH`. The revert unwinds `run()`, including the first accrual: the
+attacker accrues and mints 0 FLUX instead of 4. A position can still poke once per epoch and
+claim that epoch's FLUX.
+
+**Provenance.** The report ([Immunefi #30634](https://reports.immunefi.com/alchemix/30634-sc-critical-unauthorized-minting-of-unlimited-flux-in-tran...),
+Alchemix Boost, May 2024) names the missing `onlyNewEpoch(_tokenId)` modifier on `poke()` as the
+root cause. A duplicate report on the same bug ([#31196](https://reports.immunefi.com/alchemix/31196-sc-critical-voterpoke-does-not-check-lastvoted-resulting-in...))
+proposes exactly `function poke(uint256 _tokenId) public onlyNewEpoch(_tokenId)`. No public fix
+commit exists: the `main` branch of
+[alchemix-v2-dao](https://github.com/alchemix-finance/alchemix-v2-dao/blob/main/src/Voter.sol)
+(last push 2024-04-29, before the Boost) and its other branches still have an unguarded
+`poke()`. The modifier is copied verbatim from that file. Note: this write-up's metadata
+dates the finding 2023-11; the Immunefi report was submitted on 2 May 2024.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol](patch/src/test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu.sol);
+[test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu_patch.sol](test/38109-unauthorized-minting-of-unlimited-flux-in-1-transaction-immu_patch.sol)
+runs the same `Exploit` against it. It warps to the Playground's block timestamp
+(2024-01-24) first: at Forge's default timestamp of 1 the chain is still in epoch 0, where
+`onlyNewEpoch` refuses every token, as in the real `Voter`.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_repeatedPokeMintsInflatedFlux` (control, original code) | PASS: 4 pokes in one transaction, 4 FLUX minted (4x one epoch's 1 FLUX) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `TOKEN_ALREADY_VOTED_THIS_EPOCH`; 0 FLUX unclaimed, 0 FLUX minted |
+| `test_patched_onePokePerEpochAccruesOnce` (functionality) | PASS: first poke accrues 1 FLUX and sets `lastVoted`, a repeat reverts, 1 FLUX claimed |
+| `test_patched_pokeWorksAgainNextEpoch` (functionality) | PASS: one poke in each of two epochs accrues 2 FLUX, all claimed |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed `Voter`. "Go to the fix" stops on the `onlyNewEpoch` check that
+reverts the second `poke()`.
+
 ## How to reproduce
 
 ```bash

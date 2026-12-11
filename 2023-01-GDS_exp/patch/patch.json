@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Pay LP mining on LP staked in the token, not on the wallet balance read at settlement",
+  "summary": "`_settlementLpMining()` now sizes an account's LP-mining reward by `stakedLp[_from]` (LP escrowed through the new `stakeLp`/`unstakeLp`) instead of `IERC20(gdsUsdtPair).balanceOf(_from)` read at the moment of settlement. The same LP can no longer be passed from claimant to claimant, or flash-funded for one call, to collect a reward for every holder.",
+  "provenance": {
+    "type": "derived",
+    "note": "Root cause established from the verified GDSToken source and the PoC trace: every claimant's withdraw() triggers _settlementLpMining, which pays a type-4 Reward from lpPoolContract sized by the pair balance the claimant holds at that instant (~195K GDS per claimant in output.txt, after the attacker forwarded all of its flash-loan-funded LP to it). The PeckShield/BlockSec alerts cited by the write-up could not be fetched (X requires login; web search was unavailable), and no post-incident GDS code fix was found, so the fix is ours: escrow-based LP staking, the standard MasterChef pattern. Storage layout unchanged (one mapping appended after the last state variable); two functions added."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc1bb12560468fb255a8e8431bdf883cc4cb3d278",
+      "chainId": 56,
+      "contractName": "GDSToken",
+      "files": ["GDS.sol"]
+    }
+  ],
+  "test": "test/GDS_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BEP20: transfer amount exceeds balance",
+    "label": "Reverts with BEP20: transfer amount exceeds balance: the claimants earn no LP mining, so the attacker cannot repay the Saddle flash loan; profit 0"
+  },
+  "fix": {
+    "contract": "0xc1bb12560468fb255a8e8431bdf883cc4cb3d278",
+    "file": "GDS.sol",
+    "line": 417,
+    "occurrence": 211,
+    "title": "Fix: LP mining reads stakedLp, not the pair balance",
+    "text": "The first claimant's withdraw() sends 10,000 wei of GDS to dead, which settles its LP mining. It holds all of the attacker's LP at this moment, including the LP minted from flash-loaned USDT, but none of it is staked: `stakedLp[_from]` is 0, so no reward leaves lpPoolContract. On the original code this line read `balanceOf(_from)` and paid the claimant a share of every elapsed epoch's LP rewards."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 140,
+      "title": "Seed a GDS/USDT LP position",
+      "text": "As before, the attacker swaps 50 BNB into USDT and GDS and adds a small GDS/USDT liquidity position."
+    },
+    {
+      "contract": "exploit",
+      "line": 186,
+      "title": "Register 100 throwaway claimants",
+      "text": "Each new ClaimReward contract receives the attacker's whole LP balance and a slice of GDS, then burns GDS to dead. On the original code that registered it for LP mining on the LP it held for this one call; on the patched code wallet LP counts for nothing."
+    },
+    {
+      "contract": "exploit",
+      "line": 150,
+      "title": "Borrow USDT from Saddle",
+      "text": "The attacker flash-borrows the Saddle pool's entire USDT balance and, inside the callback, DODO's as well."
+    },
+    {
+      "contract": "exploit",
+      "line": 173,
+      "title": "Turn the borrowed USDT into LP",
+      "text": "After a 600,000 USDT buy, the rest of the borrowed USDT and the GDS go into the pair, minting the large LP position that the claimants pass around."
+    },
+    {
+      "contract": "exploit",
+      "line": 193,
+      "title": "Hand the LP to each claimant and withdraw",
+      "text": "Each claimant gets the whole LP position and calls withdraw(), which settles its LP mining and sells its GDS for USDT."
+    },
+    {
+      "contract": "0xc1bb12560468fb255a8e8431bdf883cc4cb3d278",
+      "file": "GDS.sol",
+      "line": 417,
+      "occurrence": 211,
+      "title": "No reward for LP that is only held",
+      "text": "The settlement reads `stakedLp[_from]`, which is 0 for every claimant, so lpPoolContract pays nothing. Each claimant can only sell whatever GDS it already holds."
+    },
+    {
+      "contract": "exploit",
+      "line": 162,
+      "title": "The Saddle repayment reverts",
+      "text": "Without the LP-mining GDS to sell, the attacker is short of USDT: repaying Saddle fails with BEP20: transfer amount exceeds balance and the whole attack reverts."
+    }
+  ]
+}

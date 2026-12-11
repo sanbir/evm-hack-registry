@@ -1,0 +1,32 @@
+--- a/test/29664-lack-of-contract-existence-checks-on-low-level-calls-trailof.sol
++++ b/test/29664-lack-of-contract-existence-checks-on-low-level-calls-trailof.sol
+@@ -41,9 +41,9 @@
+         token = _token;
+     }
+ 
+-    function functionDelegateCallUnverified(address target, bytes memory data) internal returns (bytes memory) {
+-        (bool success, bytes memory returndata) = target.delegatecall(data); // @> VULN: no extcodesize check; a codeless account returns success and runs nothing
+-        // FIX: require(target.code.length > 0, "no code");
++    function functionDelegateCall(address target, bytes memory data) internal returns (bytes memory) {
++        (bool success, bytes memory returndata) = target.delegatecall(data);
++        if (success && returndata.length == 0) require(target.code.length > 0, "Address: call to non-contract"); // FIX: verify the result against the target
+         if (success) {
+             return returndata;
+         }
+@@ -51,14 +51,14 @@
+     }
+ 
+     function execute(address target, bytes memory data) external {
+-        functionDelegateCallUnverified(target, data);
++        functionDelegateCall(target, data);
+         lastSuccess = true;
+     }
+ 
+     /// @notice Short-term fix from the report. Not used by run().
+     function executeChecked(address target, bytes memory data) external {
+         require(target.code.length > 0, "no code");
+-        functionDelegateCallUnverified(target, data);
++        functionDelegateCall(target, data);
+         lastSuccess = true;
+     }
+ 

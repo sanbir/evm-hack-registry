@@ -120,6 +120,78 @@ The attacker spends 5 ether of stETH plus 1 wei of WETH and receives 7.5 ether o
 
 Do not let a direct token transfer change the exchange rate. Track assets in storage. And mint a virtual supply, `assets * (supply + 1) / (totalAssets + 1)`, so a 1-wei supply cannot price a 10 ETH deposit as 1 share. The report also recommends minting dead shares at deployment. The control demonstrates the virtual-share rounding on this same sequence.
 
+## Fix
+
+**Lock 1000 dead shares on the first deposit.** On an empty adapter `previewDeposit` returns
+`assets - MIN_SHARES` (0 when `assets` is not above 1000), and `prefundedDeposit` mints the
+1000 `MIN_SHARES` to `0xdead` before minting the depositor's shares. This is the report's
+first recommendation, applied the way Uniswap V2 locks `MINIMUM_LIQUIDITY`. `MIN_SHARES` is a
+constant; the storage layout, `totalAssets()`, the redeem path and the external interface are
+unchanged.
+
+```diff
+     uint128 public withdrawalQueueEth;
+-
++    uint256 internal constant MIN_SHARES = 1e3; // FIX: dead shares locked by the first deposit
+     error ZeroShares();
+@@
+     function previewDeposit(uint256 assets) public view virtual returns (uint256) {
+         uint256 supply = totalSupply;
+-        if (supply == 0) return assets;
++        if (supply == 0) return assets > MIN_SHARES ? assets - MIN_SHARES : 0; // FIX: first depositor pays MIN_SHARES
+         // @> VULN: rounds down against donation-inflated totalAssets(), so 10 ETH mints 1 share
+         return assets * supply / totalAssets();
+     }
+@@
+         if (assets == 0) return (0, 0);
+         if (shares == 0) revert ZeroShares();
+-
++        if (totalSupply == 0) _mint(address(0xdead), MIN_SHARES); // FIX: lock dead shares (Uniswap V2 MINIMUM_LIQUIDITY)
+         _mint(msg.sender, shares);
+```
+
+**Why it stops the exploit.** The attack needs the attacker to own the entire supply with
+1 wei, so that a 5 stETH donation makes one share worth more than 5 ETH. With the fix the
+1-wei opening deposit mints 0 shares and `ZeroShares` reverts, so the same `run()` reverts
+and the victim keeps its 10 WETH. An attacker who adapts and deposits 1001 wei owns 1 share
+next to 1000 dead ones: after the same 5 stETH donation the victim's 10 WETH mints 2001
+shares (not 1), the attacker's share redeems 4996668887408394 wei (about 0.005 ETH for its
+5 ETH), and the victim's rounding loss is 1665556295802131 wei (about 0.0017 ETH, instead of
+2.5 ETH), which accrues to the dead shares rather than the attacker.
+
+**Provenance.** Napier did not change the code: the issue is labelled Won't Fix, and the
+sponsor answered that OpenZeppelin's virtual share (`decimalsOffset` 0) mitigates it and that
+they would deposit a small amount after deployment
+([issue 94](https://github.com/sherlock-audit/2024-01-napier-judging/issues/94)). The patch
+applies the report's dead-share recommendation inside the contract, on the first deposit
+rather than in the constructor, because a constructor mint needs assets the adapter is not
+given at deployment. The report's other suggestion, tracking assets in storage instead of
+`stETH.balanceOf`, is not used: the real `StEtherAdapter` reads the balance to follow stETH
+rebases. Note that the audited `BaseLSTAdapter` inherits OpenZeppelin 4.9.3 `ERC4626` and does
+not override `previewDeposit`, so the real contract already rounds with the virtual share,
+as this PoC's control does; the plain `assets * supply / totalAssets()` here follows the
+report's arithmetic.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol](patch/src/test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.sol);
+[test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc_patch.sol](test/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_roundingAndDonationStealTwoAndAHalfEth` (control, original code) | PASS: victim minted 1 share; attacker net 2499999999999999999, victim shortfall 2499999999999999999 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `ZeroShares()`; victim keeps 10 WETH, no shares minted, attacker still holds its 1 wei and 5 stETH |
+| `test_patched_adaptedDonationAttackLoses` (1001-wei variant) | PASS: victim minted 2001 shares; attacker recovers 4996668887408394 wei; victim shortfall 1665556295802131 wei |
+| `test_patched_depositAndRedeemStillWork` (functionality) | PASS: 10 WETH and 5 WETH deposits mint 10e18 - 1000 and 5e18 shares; both redeem, the first paying the one-time 1000 wei |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed adapter. "Go to the fix" stops in `previewDeposit`, where the
+empty adapter returns 0 shares for the attacker's 1 wei.
+
 ## Sources
 
 - AuditVault finding: https://github.com/Auditware/AuditVault/blob/main/findings/30578-h-4-victims-fund-can-be-stolen-due-to-rounding-error-and-exc.md

@@ -278,6 +278,70 @@ flowchart TD
 
 ---
 
+## Fix
+
+**Make CFToken._transfer internal.** One word changes: `_transfer(address from, address to,
+uint256 amount)` is declared `internal` instead of `public`. Its body, the storage layout and every
+other external function (`transfer`, `transferFrom`, `approve`, the owner setters) stay the same.
+
+```diff
+     function _transfer(
+         address from,
+         address to,
+         uint256 amount
+-    ) public {
++    ) internal {
+         require(from != address(0), "ERC20: transfer from the zero address");
+         require(amount > 0, "Transfer amount must be greater than zero");
+         if(useWhiteListSwith){
+```
+
+**Why it stops the exploit.** The attack is one direct external call, `_transfer(pair, attacker,
+1000e18)`. With `_transfer` internal, the compiler leaves its selector out of CFToken's function
+dispatcher, and CFToken has no fallback or receive function, so the call reverts with empty data
+before any storage is touched. The helper is then reachable only through `transfer` (which passes
+`msg.sender` as `from`) and `transferFrom` (which spends the caller's allowance from `from` and
+reverts without one). On the original code the attacker goes from 0 to 930 CF and the pair loses
+986 CF; on the patched code the call reverts, the attacker has 0 CF and the pair keeps all
+1,518,978.57 CF. A `transferFrom(pair, attacker, 1000e18)` attempt reverts with
+"ERC20: transfer amount exceeds allowance".
+
+**Provenance.** PeckShield's alert
+([tweet](https://twitter.com/peckshield/status/1513390068450308097), 11 April 2022) names the cause:
+the transfer helper is public and does not check the caller. No fix commit or fixed redeploy of CF
+was published (press reports say the project's social accounts were deleted after the drain), so
+the code change is ours: Remediation item 1 above, applied verbatim to the verified source. One
+correction to the sections above: at the fork block `useWhiteListSwith` is `false` (the patch test
+reads it), so the whitelist check inside `_transfer` does not run at all. The attack does not
+depend on the pair or the caller being whitelisted.
+
+**Verified with Foundry.** The patched source
+([patch/src/CFTokenSinglePool_merge.sol](patch/src/CFTokenSinglePool_merge.sol)) is compiled with
+the on-chain CFToken's settings (solc 0.6.12, optimizer 999 runs; the unmodified source reproduces
+the deployed bytecode exactly) and etched over CFToken at the PoC's fork block
+([patch/runtime/](patch/runtime/0x8b7218cf6ac641382d7c723de8aa173e98a80196.hex)).
+[test/cftoken_patch.sol](test/cftoken_patch.sol) sends the PoC's call from the same caller against
+both versions. The fork state only holds the slots the PoC touched, so the transfer test gives an
+honest holder CF by writing `_tOwned` directly and puts a one-byte stub at the buyback callback,
+whose code is not in the snapshot (a non-pair transfer calls its `swapAndLiquify()`).
+
+```bash
+_shared/run_poc.sh 2022-04-cftoken_exp -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_anyoneDrainsPair` (control, original code) | PASS: attacker 0 → 930 CF, pair loses 986 CF (1,000 debited, 14 CF LP reward refunded) |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `_transfer` reverts with empty data; attacker 0 CF; pair, foundation, callback balances and `buybackAmount` unchanged; `transferFrom(pair, …)` reverts "ERC20: transfer amount exceeds allowance" |
+| `test_patched_transferAndTransferFromStillWork` (functionality) | PASS: a holder's `transfer` works; `transferFrom` reverts without an allowance and works with one (bob ends with 65 CF, allowance spent) |
+| `test_patched_buyFromPairStillChargesFee` (functionality) | PASS: a 100 CF transfer out of the pair still pays the 7% buy fee (buyer gets 93 CF) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same call against the fixed CFToken. "Go to the fix" stops in CFToken's function dispatcher
+(`contract CFToken is IBEP20`), where the `_transfer` call finds no matching function and reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs fully offline via the shared harness, which serves the fork from the bundled `anvil_state.json` on a local anvil port. The test's `createSelectFork` points at `http://127.0.0.1:8546` ([cftoken_exp.sol:35](test/cftoken_exp.sol#L35)); no public RPC is used.

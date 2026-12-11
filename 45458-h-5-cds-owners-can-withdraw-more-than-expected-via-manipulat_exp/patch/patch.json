@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Bind the owner and deposit index into the signed withdraw payload",
+  "summary": "`_verify` now hashes `(msg.sender, index, excessProfitCumulativeValue, nonce)` instead of `(excessProfitCumulativeValue, nonce)`. An admin signature authorizes one owner's one deposit, so a smaller excess signed for someone else (or an older payload) no longer verifies and `withdraw` reverts with `NotAdmin`.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/sherlock-audit/2024-11-autonomint-judging/issues/469",
+    "note": "The Sherlock finding recommends that one signature can only be used for one CDS owner's specific deposit index. Sherlock records that Autonomint fixed it in https://github.com/Autonomint/Blockchain/pull/15, but that repository is private, so the shipped code could not be read. The patch applies the recommendation: the signed hash binds msg.sender and the deposit index. The write-up's suggested diff binds only the index; deposit indexes are per owner in the real CDS, so the owner is bound too."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol",
+      "patched": "patch/src/test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat.sol"
+    }
+  ],
+  "test": "test/45458-h-5-cds-owners-can-withdraw-more-than-expected-via-manipulat_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "",
+    "label": "Reverts with NotAdmin() (custom error, no reason string): the stale signature does not cover this owner and deposit, nothing is paid out"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 61,
+    "title": "Fix: the signed hash now includes the owner and the deposit index",
+    "text": "_verify hashes (msg.sender, index, excess, nonce). The replayed signature was made over (excess = 0, nonce = 1) alone, so ecrecover returns some other address, not the admin, and withdraw reverts with NotAdmin before any profit is computed."
+  },
+  "story": [
+    { "contract": "exploit", "line": 97, "title": "Same attack: a 1,000 USDA deposit is opened at index 1", "text": "valDiff is 2e11. The current excess of 1e11 would pay profit of 1,000, for a 2,000 withdrawal." },
+    { "contract": "exploit", "line": 98, "title": "The CDS holds 3,000 USDA", "text": "1,000 of that is this owner's principal, 1,000 is their honest profit, and 1,000 belongs to other owners." },
+    { "contract": "exploit", "line": 99, "title": "withdraw is called with excess 0 and the stale signature", "text": "Exactly as before: the signature was produced for (excess = 0, nonce = 1) and says nothing about who may use it or for which deposit." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 61, "title": "Fix: the hash now covers the owner and the deposit index", "text": "keccak(abi.encode(msg.sender, index, excess, nonce)) is not the digest the admin signed, so ecrecover does not return the admin." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 72, "title": "The recovered signer is not the admin", "text": "_verify returns false. No signature over this owner's deposit 1 with excess 0 exists, so no replay can pass." },
+    { "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d", "line": 52, "occurrence": 2, "title": "withdraw reverts with NotAdmin", "text": "The revert unwinds the whole run: no profit is computed, no USDA is transferred, and the 3,000 USDA payout never happens." }
+  ]
+}

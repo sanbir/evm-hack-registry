@@ -90,6 +90,63 @@ The beacon deposit contract holds 64 ETH after the two allocations. The operator
 
 Write `mstore(key+0x30, shr(128, part2))` before `mstore(key+0x20, part1)` for both keys, which is the change recommended on issue 84 and applied in Rio pull 2.
 
+## Fix
+
+**Write the shifted key tail before the first 32 bytes in swapValidatorDetails.** For both keys,
+`mstore(key+0x30, shr(128, part2))` now runs first and `mstore(key+0x20, part1)` second, so the
+later `part1` write covers the tail's 16 zero bytes. Nothing else changes: same storage layout,
+same functions. This is the order Rio shipped (see Provenance).
+
+```diff
+         assembly {
+-            mstore(add(key1, 0x20), part1a) // Store bytes 0..31
++            mstore(add(key1, 0x30), shr(128, part2a)) // Store bytes 16..47
+         }
+-        // @> VULN: shr(128, _part2) is written 16 bytes into part1, so bytes 16..31 of the 48-byte BLS key become zero
++        // FIX: store the shifted tail first, then part1, so part1 overwrites the tail's 16 zero bytes
+         assembly {
+-            mstore(add(key1, 0x30), shr(128, part2a)) // Store bytes 16..47
++            mstore(add(key1, 0x20), part1a) // Store bytes 0..31
+         }
+         assembly {
+-            mstore(add(key2, 0x20), part1b) // Store bytes 0..31
+             mstore(add(key2, 0x30), shr(128, part2b)) // Store bytes 16..47
++            mstore(add(key2, 0x20), part1b) // Store bytes 0..31
+         }
+```
+
+**Why it stops the exploit.** The lock needs pubkeys with bytes 16..31 zeroed. With the tail
+written first, `part1` restores `e472a2b5d0471addbe490b97ed99c6eb` in those bytes, so both
+swapped keys equal the 48 bytes in storage. The run's `require(middleZero, "middle")` then
+reverts before any deposit: the beacon deposit contract holds 0 ETH instead of 64 ETH. Keys
+swapped by the patched code deposit 64 ETH and withdraw all 64 ETH with the real keys.
+
+**Provenance.** Sherlock issue 84 recommends storing `_part2` before `_part1` for both keys, and
+Sherlock records the fix in `rio-org/rio-sherlock-audit` pull 2, which is not publicly readable.
+Rio's published `ValidatorDetails.sol`
+([rio-monorepo, lines 146-162](https://github.com/rio-org/rio-monorepo/blob/45f221184349f6858e1d70621f23ac91d2fb0668/packages/protocol/contracts/utils/ValidatorDetails.sol#L146-L162))
+has exactly that order for `key1` and `key2`. The patch applies it to the PoC's two keys.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol](patch/src/test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r.sol);
+[test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r_patch.sol](test/30900-h-5-swapvalidatordetails-incorrectly-writes-keys-to-memory-r_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_corrupted_bls_keys_lock_64_eth` (control, original code) | PASS: bytes 16..31 zero, 64 ETH locked, the real key withdraws 0 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `middle`; 0 ETH locked; a direct swap returns both keys intact (byte 16 = `0xe4`) |
+| `test_patched_swappedKeysDepositAndWithdraw` (functionality) | PASS: swapped keys take 64 ETH of deposits and the real keys withdraw all 64 ETH |
+| `test_patched_emptyKeyStillReverts` (functionality) | PASS: swapping with an empty key still reverts with `empty` |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed `ValidatorDetails`. "Go to the fix" stops on the `part1` write that now
+runs after the tail and restores bytes 16..31.
+
 ## How to reproduce
 
 ```bash

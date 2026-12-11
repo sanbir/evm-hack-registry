@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Check the caller against the stock's authority in settleAskTaker",
+  "summary": "The `AskSettling` branch of `settleAskTaker` now compares `_msgSender()` with `stockInfo.authority` instead of `offerInfo.authority`, as the function's own devdoc says. The stock owner can settle the stock it holds and the offer's maker can no longer settle it in its place.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/Auditware/AuditVault/blob/main/findings/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.md",
+    "note": "Codehawks Tadle 2024-08, H-05 (p0wd3r): the recommendation replaces offerInfo.authority with stockInfo.authority in the AskSettling check. No Tadle fix commit or patched redeploy was found: the contest repo Cyfrin/2024-08-tadle has only the contest snapshot. The patch is that one-line change; the comment lines under it are rewritten in place so line numbers stay the same. Layout and interface are unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol",
+      "patched": "patch/src/test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod.sol"
+    }
+  ],
+  "test": "test/38066-deliveryplacesettleasktaker-has-incorrect-access-control-cod_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "harm not demonstrated: rightful stock authority was NOT blocked",
+    "label": "Reverts: the stock owner's settlement goes through, so the run's check that it was blocked fails; the offer's maker never settles the stock"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 203,
+    "title": "Fix: the caller is checked against the stock's authority",
+    "text": "The AskSettling branch now compares the caller with stockInfo.authority, the owner of this settlement stock, as the devdoc says. The stock owner matches, so the check passes instead of reverting Unauthorized. The offer's maker, a different address, would now fail it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 280,
+      "title": "Same run: both actors approve the point token",
+      "text": "run() starts as before. The stock owner and the offer's maker each hold 10e18 point tokens and approve TokenManager."
+    },
+    {
+      "contract": "exploit",
+      "line": 285,
+      "title": "The stock owner settles its stock",
+      "text": "The stock owner calls settleAskTaker on the stock it holds, for all 1000 points."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 203,
+      "title": "Fix: checked against the stock's authority",
+      "text": "The caller is compared with stockInfo.authority. The stock owner matches, so there is no Unauthorized revert."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 221,
+      "title": "The stock owner delivers the points",
+      "text": "tillIn pulls 1000 points x 0.01 = 10e18 point tokens from the stock owner into TokenManager, and the offer's maker is credited with them."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 228,
+      "title": "The stock is settled by its owner",
+      "text": "The stock is marked Finished under the right caller."
+    },
+    {
+      "contract": "exploit",
+      "line": 286,
+      "title": "The lock-out never happens",
+      "text": "run() requires the stock owner to have been blocked. It was not, so the require reverts and the run is rolled back. The offer's maker never gets to settle the stock."
+    }
+  ]
+}

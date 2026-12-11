@@ -1,0 +1,32 @@
+--- a/test/58377-h-8-cross-chain-liquidations-will-be-blocked-due-to-incorrec.sol
++++ b/test/58377-h-8-cross-chain-liquidations-will-be-blocked-due-to-incorrec.sol
+@@ -96,13 +96,28 @@
+     {
+         uint256 currentBorrow = 0;
+ 
+-        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterest(borrower, lToken); // @> VULN: destination-chain borrows are absent from borrowWithInterest, so the cap is 0
++        currentBorrow += isSameChain ? borrowWithInterestSame(borrower, lToken) : borrowWithInterestDestination(borrower, lToken); // FIX: cross-chain cap counts the borrows whose destination is this chain
+ 
+         uint256 closeFactorMantissa = LendtrollerInterfaceV2(lendtroller).closeFactorMantissa();
+         uint256 maxRepay = (currentBorrow * closeFactorMantissa) / 1e18;
+         return maxRepay;
+     }
+ 
++    /// @dev FIX: sums the cross-chain borrows whose destination is this chain, the debt a liquidator repays here.
++    function borrowWithInterestDestination(address borrower, address _lToken) public view returns (uint256) {
++        address _token = lTokenToUnderlying[_lToken];
++        uint256 borrowedAmount;
++
++        Borrow[] memory collaterals = crossChainCollaterals[borrower][_token];
++        for (uint256 i = 0; i < collaterals.length; i++) {
++            if (collaterals[i].destEid == currentEid) {
++                borrowedAmount +=
++                    (collaterals[i].principle * LTokenInterface(_lToken).borrowIndex()) / collaterals[i].borrowIndex;
++            }
++        }
++        return borrowedAmount;
++    }
++
+     /// @dev Counts borrows whose destination is this chain. Not called by run().
+     function maxRepayCountingDestination(address borrower, address lToken) external view returns (uint256) {
+         address _token = lTokenToUnderlying[lToken];

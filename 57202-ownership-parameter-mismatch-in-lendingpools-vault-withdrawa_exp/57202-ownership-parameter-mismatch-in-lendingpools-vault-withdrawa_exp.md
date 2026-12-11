@@ -86,6 +86,55 @@ Pass `address(this)` as the vault `owner`, matching the deposit:
 curveVault.withdraw(amount, address(this), address(this), 0, new address[](0));
 ```
 
+## Fix
+
+**Withdraw the vault shares with the pool as owner.** `_withdrawFromVault` passes `address(this)`
+instead of `msg.sender` as the `owner` argument of `curveVault.withdraw`, the same account
+`_depositIntoVault` names when it deposits. That one argument (and the comment above it) is the
+only change: the storage layout, the interface and the receiver argument are as before.
+
+```diff
+     function _withdrawFromVault(uint256 amount) internal {
+-        // @> VULN: owner is msg.sender, but the vault shares were minted to address(this)
+-        curveVault.withdraw(amount, address(this), msg.sender, 0, new address[](0));
++        // FIX: owner is address(this), the account deposit minted the vault shares to
++        curveVault.withdraw(amount, address(this), address(this), 0, new address[](0));
+         totalVaultDeposits -= amount;
+     }
+```
+
+**Why it stops the exploit.** The harm is the reverted withdraw: the vault demanded
+`allowance[lender][pool]`, which is 0, so the 100 crvUSD stayed in the vault under the pool's
+shares. With the fix the pool is both the vault's `msg.sender` and the `owner`, so the allowance
+branch is skipped, `sharesOf[pool]` drops from 100 to 0 and the pool pays the lender 100 crvUSD.
+The run's check that the withdraw reverted (`require(withdrawReverted, "paid")`) now fails, so the
+run reverts with `paid` and nothing is left in the vault. The same deposit and withdraw done by a
+lender directly returns the full 100 crvUSD and leaves the vault empty.
+
+**Provenance.** The CodeHawks RAAC finding's recommendation (Cyfrin, February 2025): use
+`address(this)` as the `owner` when withdrawing from the vault. No RAAC fix commit or fix log for
+this finding was found; the contest repository is a frozen snapshot. The patch applies the
+recommended one-argument change in place.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol](patch/src/test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa.sol);
+[test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa_patch.sol](test/57202-ownership-parameter-mismatch-in-lendingpools-vault-withdrawa_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_msg_sender_owner_locks_vault_liquidity` (control, original code) | PASS: withdraw reverts, 100 crvUSD stuck in the vault, 100 shares still on the pool, lender holds 0 |
+| `test_patched_exploitBlocked` (same run, patched code) | PASS: `run()` reverts with `paid`; vault holds 0; a lender's deposit and withdraw of 100 crvUSD pays out 100, burns the pool's shares and clears `supplied` and `totalVaultDeposits` |
+| `test_patched_lendersWithdrawTheirOwnSupply` (functionality) | PASS: two lenders (100 and 50) withdraw 40, then 50, then 60; each gets exactly what they supplied, a 60 withdraw over a 50 supply reverts with `bal`, the vault ends empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same run against the fixed pool. "Go to the fix" stops on the vault withdraw that now names the
+pool as owner.
+
 ## How to reproduce
 
 ```bash

@@ -82,6 +82,64 @@ The protocol does not collect the 180 uplift fee. Alice receives 999.5 of a 1000
 
 On transfer, push the existing `FeeData` to the recipient and do not assign `lpTokenDepositValue` or `blockTimestampDeposit`. That is the change in the report and in `UpliftHookFixed`.
 
+## Fix
+
+**Move the LP position's fee record to the new owner unchanged on transfer.** `afterUpdate` no
+longer computes the current pool value and no longer rewrites `lpTokenDepositValue`,
+`blockTimestampDeposit` or `upliftFeeBps`. The recipient inherits the original deposit record.
+Nothing else changes: the `FeeData` layout, the storage and the external interface are the same.
+
+```diff
+     function afterUpdate(address _from, address _to, uint256 _tokenID) public {
+-        uint256 lpTokenDepositValueNow = NOW_VALUE;
+         FeeData memory row = feeOf[_from];
+         require(row.tokenID == _tokenID, "id");
+-        row.lpTokenDepositValue = lpTokenDepositValueNow;
+-        // @> VULN: the transfer resets the deposit record to the current pool value and discards the original deposit
+-        row.blockTimestampDeposit = uint32(block.number);
+-        row.upliftFeeBps = upliftFeeBps;
++        // FIX: a transfer is not a new deposit. The row keeps its original deposit value, deposit block and fee bps
+         feeOf[_to] = row;
+         delete feeOf[_from];
+     }
+```
+
+**Why it stops the exploit.** The attack depends on the transfer replacing the 100 deposit value
+with the pool's current 1000, so that `quote` sees no uplift and charges only the 5 bps floor.
+With the fix Alice's row still says 100. `quote(100)` charges 20% of the 900 uplift, 180, and
+Alice is paid 820 instead of 999.5. The exploit's own check `require(paid == 999.5 ether, "fee evaded")`
+then reverts, the run is rolled back, and the hook keeps its 1000.
+
+**Provenance.** This is the finding's Recommended Mitigation: delete the `lpTokenDepositValueNow`
+computation and the three assignments in `afterUpdate`, so the original deposit data survives the
+transfer. QuantAMM's post-audit branch did not adopt it. On
+[`uplift-only-corrections`](https://github.com/QuantAMMProtocol/QuantAMM-V1/tree/uplift-only-corrections)
+the hook stops resetting `upliftFeeBps`
+([commit 9d62582](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/9d6258263a4d), "M-13 retain
+original fee level on transfer") and the LP NFT refuses transfers to oneself
+([commit b698ec0](https://github.com/QuantAMMProtocol/QuantAMM-V1/commit/b698ec0c41de)). It still sets
+`lpTokenDepositValue` to the current pool value on transfer, so a transfer to a second address, as
+Bob makes in this PoC, would still evade the fee. The patch therefore follows the recommendation.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol](patch/src/test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh.sol).
+[test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh_patch.sol](test/49678-fee-evasion-via-lp-token-transfer-resets-deposit-value-codeh_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit_transfer_resets_uplift_fee` (control, original code) | PASS: fair quote 820, Alice receives 999.5 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `fee evaded`. Alice holds 0 and the hook keeps 1000. Replaying the transfer and removal by hand pays Alice 820 and leaves the 180 fee in the hook |
+| `test_patched_transferMovesRowAndFeesStillApply` (functionality) | PASS: a transfer moves the token id, the 100 deposit value, the deposit block and the 2000 bps to the new owner and clears the old row. The new owner is paid 820, and a position deposited at the pool value still pays only the 5 bps floor (999.5) |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed hook. "Go to the fix" stops in `afterUpdate`, where Bob's row is read
+and handed to Alice without being rewritten.
+
 ## How to reproduce
 
 ```bash

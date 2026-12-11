@@ -183,6 +183,59 @@ Subtract only the principal in `updateWithRepayWithCollateral`:
 `pool.depositData.totalAmount -= principalPaid;`. The interest is already inside
 `totalAmount` from the original deposit and must not be re-added.
 
+## Fix
+
+**Subtract only the principal from total deposits on repay-with-collateral.** In
+`updateWithRepayWithCollateral` the update `pool.depositData.totalAmount -= principalPaid - interestPaid;`
+becomes `pool.depositData.totalAmount -= principalPaid;`. That is the only change: the storage
+layout, the interface and the rest of the repay path (share burn, debt and borrow-total updates)
+are as before. This is the fix Folks Finance shipped
+([xchain-contracts commit 8db6321](https://github.com/Folks-Finance/xchain-contracts/commit/8db6321144dbba3b43e09acbe6a3e40c1b3ea2fe), PR #196).
+
+```diff
+         // ... other code ...
+-        pool.depositData.totalAmount -= principalPaid - interestPaid; // @> VULN: re-adds interest -> double-counts, inflating totalAmount beyond backing
++        pool.depositData.totalAmount -= principalPaid; // FIX: subtract only the principal; the paid interest stays with the depositors
+         // Recommended fix: pool.depositData.totalAmount -= principalPaid;   // subtract ONLY principal
+         // ... rest of the function
+```
+
+**Why it stops the exploit.** The attack needs total deposits to stay inflated after the
+repay-with-collateral (900 principal, 60 interest). With the fix `totalAmount` drops from 1000 to
+100, equal to the 100 tokens the pool holds with nothing borrowed, so there are no phantom deposits
+for the attacker's 40 leftover shares to redeem. The run's check that total deposits were inflated
+to 160 reverts with `totalDeposited not inflated to 160`, and the whole run is rolled back: the
+attacker keeps its own 1000 and gains nothing. Replaying the same steps without that check, Carol's
+100 buys 40 shares (not 25), the attacker redeems 100 (not 160) and ends at its starting 1000, and
+Carol redeems her full 100.
+
+**Provenance.** Folks Finance's own fix, commit
+[8db6321](https://github.com/Folks-Finance/xchain-contracts/commit/8db6321144dbba3b43e09acbe6a3e40c1b3ea2fe)
+("fix: don't increase total deposits by interest in repay with collateral"), which changes this one
+line and updates the unit tests to expect `depositTotalAmount - principalPaid`. It matches the
+finding's recommendation. In the real code the function lives in `HubPoolLogic.sol`, not
+`LoanManagerLogic.sol` as the finding and this write-up name it; the PoC's reduced library keeps the
+finding's name, and the patch applies the shipped line there.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol](patch/src/test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll.sol);
+[test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll_patch.sol](test/61090-incorrect-updates-to-pooldepositdatatotalamount-and-loancoll_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_exploit` (control, original code) | PASS: total deposits 160 vs 100 tokens; attacker 1000 → 1060; Carol owed 100, pool holds 40 |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `totalDeposited not inflated to 160`; attacker keeps 1000, pool untouched; step-by-step replay: total deposits 100 = pool balance, attacker redeems 100, Carol redeems her full 100 |
+| `test_patched_repayWithCollateralPaysInterestToDepositors` (functionality) | PASS: lender 1000 + borrower 1000, borrow 500, repay 500 + 50 interest with collateral: total deposits 1500 = pool balance; lender's claim grows to 1034 and redeems 1035, borrower redeems 465, pool left empty |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed pool. "Go to the fix" stops on the total-deposits update that now
+subtracts only the principal.
+
 ## How to reproduce
 
 ```bash

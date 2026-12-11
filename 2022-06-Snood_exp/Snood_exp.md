@@ -435,6 +435,72 @@ flowchart LR
 
 ---
 
+## Fix
+
+**Check the allowance against the amount actually transferred.** `SchnoodleV9Base._spendAllowance`
+passes the caller's `amount` to the OpenZeppelin ERC-777 base unchanged instead of dividing it by
+the reflect rate a second time. That is the whole change: one line, no storage layout change, no
+interface change.
+
+```diff
+     function _spendAllowance(address owner, address spender, uint256 amount) internal override {
+-        super._spendAllowance(owner, spender, _getStandardAmount(amount));
++        super._spendAllowance(owner, spender, amount);
+     }
+```
+
+`transferFrom` hands `_spendAllowance` a *standard* amount, the same unit the OZ base reads back
+through the overridden `allowance()` and writes through the overridden `_approve()`. The extra
+`_getStandardAmount` treated that standard amount as if it were reflected and divided it by the
+reflect rate, which is larger than any real balance, so the amount checked was always 0.
+
+**Why it stops the exploit.** The attack's first call is
+`SNOOD.transferFrom(pair, attacker, 32308960759206669952686933217)` with no approval from the
+pair. With the fix the OZ base compares `allowance(pair, attacker) = 0` with the full requested
+amount instead of `0`, and `require(currentAllowance >= amount)` reverts with
+`ERC777: insufficient allowance`. No SNOOD leaves the pair, so `sync()` and `swap()` never run: the
+attacker ends with 0 WETH and the pair keeps its 104.047009087796436865 WETH and
+32,308,960,759,206,669,952,686,933,218 SNOOD.
+
+**Provenance.** Schnoodle never shipped a fix: the SNOOD proxy still points at the SchnoodleV9
+implementation `0xeac2a2…` installed at block 14,982,558 (its last `Upgraded` event), about 1,100
+blocks before the exploit. Third-party post-mortems
+([kalzak](https://kalzak.github.io/2022/08/20/Post-Exploit-Analysis-Schoodle.html),
+[vishvesh-rao](https://vishvesh-rao.github.io/posts/Detailed-Postmortem-of-Uniswap-v2-Schnoodle-exploit))
+identify the extra conversion in the allowance check as the cause but give no code, so this patch
+is ours. It restores the invariant the previous implementation, SchnoodleV8 (`0xe3491845…`), had:
+its `transferFrom` override converted the amount to reflected units once and the OZ base compared
+it with the raw reflected allowance. Unlike Remediation item 1 above, the patch leaves the
+`allowance` and `_approve` overrides as they are: they already convert in the right direction, and
+only `_spendAllowance` mixed units.
+
+**Verified with Foundry.** The patched source
+([patch/src/contracts/imports/SchnoodleV9Base.sol](patch/src/contracts/imports/SchnoodleV9Base.sol))
+is compiled with the on-chain implementation's exact compiler settings (solc 0.8.15, 200 runs; the
+original source reproduces the deployed bytecode) and etched over the SchnoodleV9 implementation
+the proxy delegatecalls into
+([patch/runtime/](patch/runtime/0xeac2a259f3ebb8fd1097aeccaa62e73b6e43d5bf.hex)).
+[test/Snood_patch.sol](test/Snood_patch.sol) runs the same attack against both versions. Its
+`setUp()` clears the code of three EOAs (the fee recipients `0x6D25…`, `0x76D8…` and `0x8B4d…`)
+that `anvil_state.json` stores with code `0x00`; on mainnet they have no code, and without this the
+sell-fee payout reverts offline in the original `testExploit` too.
+
+```bash
+_shared/run_poc.sh 2022-06-Snood_exp --match-path test/Snood_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsPair` (control, original code) | PASS: attacker 0 → 104.047009087796436864 WETH, pair left with 1 wei WETH |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ERC777: insufficient allowance`; attacker 0 WETH, pair keeps 104.047009087796436865 WETH and all its SNOOD |
+| `test_patched_approvedTransferFromSpendsAllowance` (approvals still work) | PASS: an approved spender moves exactly its allowance, the allowance drops by the amount spent, overspending and unapproved spending revert |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed token. "Go to the fix" jumps to the `_spendAllowance` line, and the
+walkthrough follows the call into the OpenZeppelin allowance check where it reverts.
+
+---
+
 ## How to reproduce
 
 The PoC runs offline against a local Anvil snapshot (no public RPC needed):

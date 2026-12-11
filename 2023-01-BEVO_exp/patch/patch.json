@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Make deliver() owner-only",
+  "summary": "`deliver()` gets the token's own `onlyOwner` modifier. A stranger can no longer shrink `_rTotal` at will, so it cannot inflate the BEVO/WBNB pair's `balanceOf` above its cached reserve and has nothing to `skim()` or to pass off as swap input. BEVO's ownership is renounced, so on the live token this closes `deliver()` to everyone.",
+  "provenance": {
+    "type": "derived",
+    "note": "No BEVO team post-mortem, fix commit or patched redeploy was found; the incident reference is the QuillAudits alert (https://twitter.com/QuillAudits/status/1620377951836708865), which could not be read (X returns 402 to unauthenticated fetches). The fix is remediation item 2 of the write-up (gate deliver() with onlyOwner, or remove it): it adds the contract's existing onlyOwner modifier to deliver() and changes nothing else (no storage layout or interface change). Ownership is renounced at the fork block, so on the live token the gate disables deliver() for everyone, the same effect as removing it; a token with an owner keeps an owner-only deliver(), and that owner can already mint(). Remediation item 1 (excludeAccount(pair)) is an owner transaction on live state, not a code change, and is not part of this patch."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xc6cb12df4520b7bf83f64c79c585b8462e18b6aa",
+      "chainId": 56,
+      "contractName": "CoinToken",
+      "files": [
+        "CoinToken.sol"
+      ]
+    }
+  ],
+  "test": "test/BEVO_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Ownable: caller is not the owner",
+    "label": "Reverts with \"Ownable: caller is not the owner\": the flash swap unwinds, the BEVO/WBNB pair keeps its 145.72 WBNB"
+  },
+  "fix": {
+    "contract": "0xc6cb12df4520b7bf83f64c79c585b8462e18b6aa",
+    "file": "CoinToken.sol",
+    "line": 574,
+    "title": "Fix: only the owner can deliver()",
+    "text": "deliver() now runs the onlyOwner modifier first. The caller is the exploit contract, not the BEVO owner, so the call reverts with \"Ownable: caller is not the owner\" before _rTotal is touched. The pair's balanceOf never rises above its reserve, and the revert unwinds the BEVO buy and the WBNB flash swap."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 61,
+      "title": "Same attack: flash-borrow 192.5 WBNB",
+      "text": "run() calls swap() on the WBNB-USDC pair for 192.5 WBNB exactly as before; the pair calls pancakeCall() back on the exploit."
+    },
+    {
+      "contract": "exploit",
+      "line": 74,
+      "title": "Buy BEVO with the borrowed WBNB",
+      "text": "The 192.5 WBNB are swapped into BEVO through the router, unchanged: ordinary transfers are not affected by the patch."
+    },
+    {
+      "contract": "exploit",
+      "line": 81,
+      "title": "Try to deliver() the whole BEVO balance",
+      "text": "This is the call that, on the original code, shrinks _rTotal and makes the pair's BEVO balance jump above its cached reserve."
+    },
+    {
+      "contract": "0xc6cb12df4520b7bf83f64c79c585b8462e18b6aa",
+      "file": "CoinToken.sol",
+      "line": 574,
+      "title": "Fix: deliver() is owner-only",
+      "text": "The onlyOwner modifier checks _owner == msg.sender. The exploit contract is not the owner, so deliver() reverts with \"Ownable: caller is not the owner\". The revert unwinds pancakeCall() and the flash swap: no skim(), no 337 WBNB swap, and the BEVO/WBNB pair keeps its WBNB."
+    }
+  ]
+}

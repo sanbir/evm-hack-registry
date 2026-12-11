@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Report swaps to SwapMining only when they go through BabySwap's own factory",
+  "summary": "BabySmartRouter now calls `SwapMining.swap()` only for hops whose caller-supplied factory is the router's own `factory` (the same test `routerFee()` already uses). Volume priced by an attacker's factory is never reported, so no mining reward can be earned from fake reserves.",
+  "provenance": {
+    "type": "postmortem",
+    "url": "https://blocksec.com/blog/how-we-recover-the-stolen-funds-for-transit-swap-and-baby-swap",
+    "note": "BlockSec's post-mortem traces the attack to the controlled (caller-supplied) factories in BabySwap's smart router. BabySwap published no fix; on-chain, the router's swapMining is now address(0) and SwapMining.babyPerBlock is 0, i.e. swap mining was switched off. The code change that removes the named cause is ours: the router reports a hop to SwapMining only when factories[i] == factory, applied to both report sites (_swap and _swapSupportingFeeOnTransferTokens)."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32",
+      "chainId": 56,
+      "contractName": "BabySmartRouter",
+      "files": [
+        "contracts/router/BabySmartRouter.sol"
+      ]
+    }
+  ],
+  "test": "test/BabySwap_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "BabyLibrary: INSUFFICIENT_INPUT_AMOUNT",
+    "label": "Reverts at the cash-out: takerWithdraw() pays 0 BABY, so there is nothing to sell; SwapMining keeps its 1,024,193 BABY"
+  },
+  "fix": {
+    "contract": "0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32",
+    "file": "contracts/router/BabySmartRouter.sol",
+    "line": 74,
+    "title": "Fix: a hop through a foreign factory is not reported to SwapMining",
+    "text": "_swap() now reports a hop to SwapMining only if factories[i] is the router's own BabySwap factory. The attacker's FakeFactory is not, so the 9.999e27 `amountOut` computed from its fake reserves (1e28, 1) never reaches SwapMining.swap(). The swap itself still runs against the fake pair, but it earns no mining weight."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 73,
+      "title": "Same attack: deploy the FakeFactory",
+      "text": "run() deposits 20,000 wei into WBNB and deploys the FakeFactory whose getReserves() returns (1e28, 1), exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 87,
+      "title": "Fake swap #1: WBNB → USDT through the FakeFactory",
+      "text": "The router still prices the hop from the fake reserves and computes amountOut = 9.999e27, as before."
+    },
+    {
+      "contract": "0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32",
+      "file": "contracts/router/BabySmartRouter.sol",
+      "line": 74,
+      "title": "Fix: the forged amount is not reported",
+      "text": "factories[0] is the FakeFactory, not BabySwap's factory, so the router skips SwapMining.swap(). The attacker's mining position stays at 0. Fake swap #2 (WBNB → BABY) is skipped the same way."
+    },
+    {
+      "contract": "0x5c9f1a9ced41ccc5dcecda5afc317b72f1e49636",
+      "file": "contracts/farm/SwapMining.sol",
+      "line": 310,
+      "title": "takerWithdraw() has nothing to pay",
+      "text": "The attacker has no quantity in any pool, so userSub is 0 and takerWithdraw() returns without transferring BABY. The reward budget stays in SwapMining."
+    },
+    {
+      "contract": "exploit",
+      "line": 116,
+      "title": "The cash-out has 0 BABY to sell",
+      "text": "_babyToUsdt() tries to swap the exploit's whole BABY balance, which is 0."
+    },
+    {
+      "contract": "0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32",
+      "file": "contracts/libraries/BabyLibrarySmartRouter.sol",
+      "line": 53,
+      "occurrence": 3,
+      "title": "The attack reverts: no BABY, no USDT",
+      "text": "getAmountOutWithFee() requires amountIn > 0 and reverts with BabyLibrary: INSUFFICIENT_INPUT_AMOUNT. The whole run is rolled back: no BABY left SwapMining and the exploit ends with 0 USDT."
+    }
+  ]
+}

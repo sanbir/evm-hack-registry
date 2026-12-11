@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Split the transfer fee by its own parts so the payer is never charged more than the amount",
+  "summary": "`_transfer()` now divides each fee share by the live sum of the three shares (`LPSellFees + marketSellFees + burnSellFees`, and the buy equivalents) instead of the cached `sellFeeRate` / `buyFeeRate`, which `SetSellValues()` / `SetBuyValues()` never update. The three fee transfers then always add up to `_fee`, so a transfer from the pair (a `skim` payout, a swap output) costs the pair exactly the amount sent and the skim/sync loop can no longer shrink its Starlink reserve.",
+  "provenance": {
+    "type": "derived",
+    "note": "No public post-mortem with a code-level cause, fix commit or patched redeploy of StarlinkCoin was found: DeFiHackLabs lists the incident as a business-logic flaw (~$12k) and points to two X posts (NumenAlert, bbbb) that are not readable without login. The cause was read from the verified source and the attack trace: the owner had set the shares to 0/100/0 with SetSellValues/SetBuyValues while the cached rates stayed at 10 and 8, so every taxed transfer paid fee shares worth 100% of the amount on top of the 90-92% it delivered. The patch keeps the declared 10% sell / 8% buy rates and treats the setters' values as weights of that fee. It changes six expressions in _transfer() and nothing else: no storage layout change, no interface change, no line shift."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0x518281f34dbf5b76e6cdd3908a6972e8ec49e345",
+      "chainId": 56,
+      "contractName": "StarlinkCoin",
+      "files": [
+        "StarlinkCoin.sol"
+      ]
+    }
+  ],
+  "test": "test/Starlink_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "ERC20: transfer amount exceeds balance",
+    "label": "Reverts with \"ERC20: transfer amount exceeds balance\": the pair's Starlink reserve no longer shrinks, it keeps its 38.36 WBNB"
+  },
+  "fix": {
+    "contract": "0x518281f34dbf5b76e6cdd3908a6972e8ec49e345",
+    "file": "StarlinkCoin.sol",
+    "line": 1205,
+    "occurrence": 1,
+    "title": "Fix: the pair pays the 8% fee out of the amount, not on top of it",
+    "text": "The seed swap sends 29.13e18 Starlink out of the pair. The marketing share is now `_fee * 100 / 100` (the live sum of the weights 0/100/0), i.e. the 8% fee itself, not `_fee * 100 / 8` (the whole amount again). The pair is debited exactly the 29.13e18 it sends: its balance drops to 27.99e18, not to 1.19e18 as in the vulnerable run."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 95,
+      "title": "Same attack: flash-loan WBNB from DODO pool #1",
+      "text": "run() borrows all of DODO pool #1's WBNB, exactly as in the vulnerable run."
+    },
+    {
+      "contract": "exploit",
+      "line": 113,
+      "title": "Nest the third flash loan",
+      "text": "The callbacks stack loans from pools #2 and #3, so the contract again holds 2,177.83 WBNB."
+    },
+    {
+      "contract": "exploit",
+      "line": 138,
+      "title": "Seed swap: dump the WBNB, take 51% of the Starlink",
+      "text": "The 2,177.83 WBNB goes into the pair and `Pair.swap` asks for 51% of its Starlink. The attacker still receives 92% of that after the buy fee."
+    },
+    {
+      "contract": "0x518281f34dbf5b76e6cdd3908a6972e8ec49e345",
+      "file": "StarlinkCoin.sol",
+      "line": 1205,
+      "occurrence": 1,
+      "title": "Fix: the fee comes out of the amount",
+      "text": "The marketing share is divided by the live sum of the weights (100), so it is the 8% fee, not the whole amount a second time. The pair pays only what it sends and keeps 27.99e18 Starlink instead of 1.19e18."
+    },
+    {
+      "contract": "exploit",
+      "line": 121,
+      "title": "The drain loop starts as before",
+      "text": "The attacker tries to send the pair's whole Starlink balance (27.99e18) back to it. It only holds 26.80e18, because the pair's balance was not cut by an oversized fee this time."
+    },
+    {
+      "contract": "0x518281f34dbf5b76e6cdd3908a6972e8ec49e345",
+      "file": "StarlinkCoin.sol",
+      "line": 1212,
+      "title": "The transfer into the pair reverts",
+      "text": "After the 10% sell fee, the remaining 90% no longer fits in the attacker's balance: \"ERC20: transfer amount exceeds balance\". The flash loans unwind and the pair keeps its 38.36 WBNB. Even with enough Starlink, each skim would now return exactly the excess and leave the reserve where it was.",
+      "occurrence": 4
+    }
+  ]
+}

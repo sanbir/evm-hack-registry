@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Make RootValidator.onInstall a set-once self-binding",
+  "summary": "`onInstall` now rejects a payload shorter than 20 bytes, requires the bound address to be `msg.sender` and reverts with `AlreadyInitialized` if the caller already has a binding, as Molecule shipped in commit 33db38b. An executor-routed call from the account can no longer replace the account's binding with the attacker's `FakeSigner`, so `execute` keeps checking the real owner.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/moleculeprotocol/onchainlabs/commit/33db38b",
+    "note": "Molecule's fix commit 33db38b (\"seal RootValidator binding against rebinding\", verified by Cyfrin) adds exactly the three checks Cyfrin recommended to RootValidator.onInstall: a length check (InvalidInstallData), self-binding (InstallSenderMismatch) and a set-once guard (AlreadyInitialized). The patch copies those lines verbatim; the PoC's RootValidator does not inherit IModule, so AlreadyInitialized(address) is declared next to the two new errors. The commit's other changes (gas snapshots, determinism manifest, tests) are not part of the contract fix."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/65952-rootvalidatoroninstall-permissionless-and-lacks-self-binding.sol",
+      "patched": "patch/src/test/65952-rootvalidatoroninstall-permissionless-and-lacks-self-binding.sol"
+    }
+  ],
+  "test": "test/65952-rootvalidatoroninstall-permissionless-and-lacks-self-binding_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "inner",
+    "label": "Reverts with inner: the rebind is refused, the binding stays on the account and it keeps its 5 ETH"
+  },
+  "fix": {
+    "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+    "line": 66,
+    "title": "Fix: onInstall refuses a binding that is not the caller",
+    "text": "The account is `msg.sender`, but the payload names the attacker's `FakeSigner`. `onchainlab != msg.sender`, so `onInstall` reverts with `InstallSenderMismatch` before it touches `ecdsaValidatorStorage`. (Had the payload named the account itself, the set-once check on the next line would still refuse it: the account bound itself at deployment.)"
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 172,
+      "title": "Same attack: a direct execute is refused first",
+      "text": "run() starts as before. `execute()` recovers the signer from the current binding, which is the account itself, whose `signer()` is the original owner, so the call reverts and the 5 ETH stays put."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "title": "The permissive executor is told to call onInstall",
+      "text": "`sudoDoExec` asks the account to call `RootValidator.onInstall(abi.encodePacked(FakeSigner))`, the same calldata as in the vulnerable run."
+    },
+    {
+      "contract": "0xe3a787a4e4d21c593625713f44f859d64d7ccfce",
+      "line": 148,
+      "title": "The executor routes the call through the account",
+      "text": "`executeFromExecutor` only checks that the caller is the installed executor, then makes the external call. Nothing here changed."
+    },
+    {
+      "contract": "0xbd4fd5a3ceb32da8db79559a1c535578c0f8e57d",
+      "line": 134,
+      "title": "The account calls RootValidator, so msg.sender is the account",
+      "text": "The validator sees the OnChainLab as `msg.sender`, exactly as before. The difference is what `onInstall` now does with the payload."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 66,
+      "title": "Fix: the rebind reverts with InstallSenderMismatch",
+      "text": "The payload names `FakeSigner`, not the caller. `onInstall` reverts before the storage write, so `ecdsaValidatorStorage[account].onchainlab` stays the account."
+    },
+    {
+      "contract": "exploit",
+      "line": 177,
+      "occurrence": 5,
+      "title": "The rebind fails and run() unwinds",
+      "text": "The account's `require(ok, \"inner\")` turns the validator's revert into `inner`, and `sudoDoExec` reverts back into `run()`. The attacker never reaches `execute` as a new signer: the binding is still the account and it keeps its 5 ETH."
+    }
+  ]
+}

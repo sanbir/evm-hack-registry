@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "kind": "etch",
+  "title": "Verify distributions against a signer stored by the distributor, not one named by the caller's source",
+  "summary": "`_distribute()` no longer asks `distribution.source` for the signer: it checks the signature against `signer`, a new field at the end of the ERC-7201 storage struct that the admin sets once through `reinitialize(address)`. A caller-supplied `source` can still pass the ERC-165 check, but it can no longer name itself as the signer and approve its own transfer via ERC-1271.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://etherscan.io/address/0xc35c629d68ea3ba30ce5d0842a3b6d34362c7cd8#code",
+    "note": "Mure's post-incident MureDistribution implementation 0xc35c629d…7cd8 (verified, solc 0.8.33), installed on the proxy on 26 May 2026 by upgradeToAndCall(0xc35c…, reinitialize(0x999071f1…c2d1)) in tx 0x81e103b6e0c72467fa3d90fac1ad9c9c86260744cf24ed51b88ecb90707b413f (block 25,179,281). Its source differs from the exploited one in exactly three places for this bug, applied verbatim here: the `address signer; // added with patch` struct field, `reinitialize(address) reinitializer(2)`, and `_verifySignature(..., $.signer, ...)` instead of `source.poolState(...).signer`. Left out: the pragma bump to ^0.8.30 and a new `NoAdmin` error / `DEFAULT_ADMIN_ROLE` constant that this code does not use. No public post-mortem was found."
+  },
+  "targets": [
+    {
+      "kind": "etch",
+      "address": "0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137",
+      "chainId": 1,
+      "contractName": "MureDistribution",
+      "files": ["src/MureDistribution.sol"]
+    }
+  ],
+  "test": "test/MureDistribution_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "Unauthorized",
+    "maxProfitWei": "0",
+    "label": "Reverts with Unauthorized(): no QUEST leaves the victim, the attacker gains 0 ETH"
+  },
+  "fix": {
+    "contract": "0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137",
+    "file": "src/MureDistribution.sol",
+    "line": 175,
+    "title": "Fix: the signer comes from the distributor's own storage",
+    "text": "`_distribute()` passes `$.signer`, the address the admin stored with `reinitialize()`, to `_verifySignature()`. It never calls `source.poolState()`, so the attacker contract cannot name itself as the signer. The empty signature recovers no address and the stored signer does not approve it, so `_verifySignature()` reverts with `Unauthorized()`. In this replay the upgrade's `reinitialize()` has not run at the fork block, so `$.signer` is still zero, which approves nothing either; the Foundry test also sets Mure's real signer and gets the same revert."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 65,
+      "title": "Same attack: distribute() with itself as source and signer",
+      "text": "`attack()` calls `distribute()` exactly as in the vulnerable run: `source` is the attacker contract, `repository` is the victim with a standing QUEST approval, `to` is the attacker, and the signature is empty."
+    },
+    {
+      "contract": "0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137",
+      "file": "src/MureDistribution.sol",
+      "line": 65,
+      "title": "The ERC-165 check still passes (unchanged)",
+      "text": "The `distributable` modifier still accepts the attacker's self-declared `PoolMetadata` support. The fix does not depend on this check: `source` no longer has any say over who signs."
+    },
+    {
+      "contract": "0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137",
+      "file": "src/MureDistribution.sol",
+      "line": 175,
+      "title": "Fix: the signer is read from storage",
+      "text": "`_verifySignature()` gets `$.signer`, set by the admin, instead of `source.poolState(...).signer`. The attacker's `poolState()` and `isValidSignature()` are never called."
+    },
+    {
+      "contract": "0xec9c8e3b9cbe8888d9095dbc97b22c0da6cc4137",
+      "file": "src/MureDistribution.sol",
+      "line": 236,
+      "title": "No valid signature: revert Unauthorized()",
+      "text": "The empty signature recovers no address, and the stored signer (zero in this replay, Mure's EOA on mainnet) does not approve it via ERC-1271. `distribute()` reverts before `transferFrom`, so the victim keeps all 4,848,683.803036 QUEST and the attacker gets nothing."
+    }
+  ]
+}

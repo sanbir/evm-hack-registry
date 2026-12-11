@@ -112,6 +112,68 @@ sequenceDiagram
   // plus executor-side max gas so failures remain storable
 ```
 
+## Fix
+
+**Enforce a minimum destination gas before packing the LayerZero adapter params.**
+`_getCallParams` now requires `_dstGasForCall >= MIN_DST_GAS_FOR_CALL` (200_000) before it adds
+`GAS_FOR_RELAY`, so every message carries at least 300_000 gas to the destination. The router
+gains one constant at the end of the contract; no state variable, function or signature changes.
+
+```diff
+         uint256 GAS_FOR_RELAY = 100000;
+-        gasAmount = GAS_FOR_RELAY + _dstGasForCall; // @> VULN: no minimum on _dstGasForCall — user can underfund destination gas
+-        // FIX: require(_dstGasForCall >= MIN_DST_GAS); and/or cap executor gas
++        require(_dstGasForCall >= MIN_DST_GAS_FOR_CALL, "dst gas too low"); // FIX: floor on the user-supplied destination gas
++        gasAmount = GAS_FOR_RELAY + _dstGasForCall; // now always >= 300_000
+         adapterParams = abi.encodePacked(PT_SEND_AND_CALL, gasAmount);
+     }
+@@
+         uint256 GAS_FOR_RELAY = 100000;
+         return GAS_FOR_RELAY + _dstGasForCall;
+     }
++
++    uint256 public constant MIN_DST_GAS_FOR_CALL = 200_000; // FIX: LayerZero's 200k default, on top of GAS_FOR_RELAY
+ }
+```
+
+**Why it stops the exploit.** The attack sends a message with `_dstGasForCall = 1000`, 101_000 gas
+in total, which the destination cannot execute, so the endpoint marks the path STORED and the
+honest 200_000 follow-up is refused. With the fix the bridge call reverts on the source with
+`dst gas too low` before anything reaches the endpoint: `storedCount` stays 0, the path is not
+blocked, and the same honest follow-up is delivered and executes (`executions` = 1).
+
+**Provenance.** The fix is the judge's recommendation on the finding
+([comment](https://github.com/code-423n4/2024-01-decent-findings/issues/525#issuecomment-1923713863)):
+a minimum enforced at the source transaction, combined with a cap on the gas the executor's
+arbitrary call may use. Decent acknowledged the finding and said it does not apply to LayerZero
+v2, which they moved to; the public `decent-bridge` branches still pack `GAS_FOR_RELAY +
+_dstGasForCall` with no floor, so there is no code fix to adopt. This PoC's destination is a fixed
+app with no arbitrary call, so the patch implements only the source-side minimum; in the real
+router the executor cap is still needed. The floor is LayerZero's 200k default destination gas
+from its integration checklist, added on top of the 100k `GAS_FOR_RELAY`: the PoC's destination
+app uses about 222k gas, so a 200k total would still fail here. The reporter's recommendation
+(compare `_dstGasForCall` with `nativeFee + zroFee`) compares a gas amount with fees in wei and
+was not used.
+
+**Verified with Foundry.** The patched copy of the PoC's contracts is
+[patch/src/test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol](patch/src/test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay.sol);
+[test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay_patch.sol](test/30560-h-02-due-to-missing-checks-on-minimum-gas-passed-through-lay_patch.sol)
+runs the same `Exploit` against it.
+
+```bash
+forge test --offline -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_underfunded_gas_blocks_channel` (control, original code) | PASS: path STORED, `storedCount` 1, honest message blocked, 0 executions |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: `run()` reverts with `dst gas too low`; path not STORED, `storedCount` 0; the honest 200_000 message is then delivered (1 execution) |
+| `test_patched_bridgeAtMinimumGasStillWorks` (functionality) | PASS: 200_000 (300_000 total) and 500_000 are delivered; 199_999 reverts at the source and leaves the path open |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed router. "Go to the fix" stops on the minimum-gas check that now
+reverts.
+
 ## How to reproduce
 
 ```bash

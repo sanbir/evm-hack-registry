@@ -1,0 +1,11 @@
+--- a/test/63977-h-02-the-finalizesettlement-can-be-dossed-leading-to-refund.sol
++++ b/test/63977-h-02-the-finalizesettlement-can-be-dossed-leading-to-refund.sol
+@@ -125,7 +125,7 @@
+         uint256 curBalance = purchaseToken.balanceOf(address(this));
+         uint256 safetyBuffer = 1000;
+         uint256 totalRefund = totalCommitted - totalAccepted;
+-        require(curBalance + safetyBuffer == totalRefund, "Settlement: total refund not matched"); // @> strict equality on the LIVE token balance: any unsolicited dust transfer to the contract makes curBalance != totalRefund - safetyBuffer, so settlement reverts forever
++        require(curBalance + safetyBuffer >= totalRefund, "Settlement: total refund not matched"); // FIX: require at least the refund pool (less the buffer), not an exact match: unsolicited dust can no longer break settlement
+     }
+     // ============================================================================
+ 

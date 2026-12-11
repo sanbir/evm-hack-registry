@@ -1,0 +1,24 @@
+--- a/test/45235-h-01-createpoold650e2d0-will-not-work-due-to-mismatch-in-sol.sol
++++ b/test/45235-h-01-createpoold650e2d0-will-not-work-due-to-mismatch-in-sol.sol
+@@ -71,14 +71,14 @@
+     }
+ 
+     function createPoolD650E2D0(
+-        address /* token */,
+-        uint256 /* sqrtPriceX96 */,
+-        uint32 /* fee */,
+-        uint8 /* tickSpacing */,
+-        uint128 /* maxLiquidityPerTick */
++        address pool,
++        uint256 sqrtPriceX96,
++        uint32 fee
+     ) external {
+-        // @> VULN: five-argument selector; Stylus create_pool_D650_E2_D0 takes pool, price, fee
+-        (bool ok, bytes memory ret) = address(stylus).call(msg.data);
++        // FIX: three arguments, the same as the Stylus create_pool_D650_E2_D0(pool, price, fee)
++        (bool ok, bytes memory ret) = address(stylus).call(
++            abi.encodeCall(StylusPool.create_pool_D650_E2_D0, (pool, sqrtPriceX96, fee))
++        );
+         if (!ok) {
+             assembly {
+                 revert(add(ret, 0x20), mload(ret))

@@ -406,6 +406,62 @@ stateDiagram-v2
 
 ---
 
+## Fix
+
+**Burn the caller's vault shares in `emergencyBurn()`.** The emergency exit now calls
+`_burn(msg.sender, balan)` before it pays out `balan` LP, the same burn `withdraw()` performs
+(remediation item 1 above). It is one added line: no storage layout change, no interface change,
+and `emergencyBurn()` still skips `claim()`, so it keeps forfeiting pending rewards as before.
+
+```diff
+     function emergencyBurn() public {
+         uint balan = balanceOf(msg.sender);
++        _burn(msg.sender, balan); // FIX: burn the shares being paid out, as withdraw() does
+         uint avai = available();
+         if(avai<balan) IMasterMind(mastermind).withdraw(nrvPid, (balan.sub(avai)));
+         token.safeTransfer(msg.sender, balan);
+```
+
+**Why it stops the exploit.** The attack redeems the same 411,515 vault shares twice: once
+through `emergencyBurn()`, which paid out the LP and kept the shares, then again through
+`withdrawAll()`. With the fix, `emergencyBurn()` returns the attacker's 411,515 LP and burns its
+411,515 shares, so `withdrawAll()` redeems 0 shares and pays 0 LP. The attack's
+`removeLiquidity` of 823,030 LP (twice its position) then fails with `ds-math-sub-underflow`, and
+the whole transaction, flash loan included, reverts. The attacker gets 0 BUSD and the vault's
+MasterMind stake stays at 419,649 LP. On the original code the same attack nets 647,573.87 BUSD
+and the stake drops to 8,134 LP.
+
+**Provenance.** PeckShield's root-cause analysis
+(<https://peckshield.medium.com/eleven-finance-incident-root-cause-analysis-123b5675fa76>, also
+[rekt.news](https://rekt.news/11-rekt)) names the cause: `emergencyBurn()` paid out the deposit
+without burning the vault shares. No Eleven Finance fix commit, patched redeploy or official
+post-mortem describing a code fix was found, so the one-line `_burn` that removes that cause is
+ours. It mirrors `withdraw()`, which already burns before paying.
+
+**Verified with Foundry.** The patched source
+([patch/src/ElevenNeverSellVault.sol](patch/src/ElevenNeverSellVault.sol)) is compiled with the
+on-chain contract's exact settings (the unpatched source reproduces the deployed bytecode; solc
+0.6.12, optimizer off) and etched over the live vault at the fork block
+([patch/runtime/](patch/runtime/0x27dd6e51bf715cfc0e2fe96af26fc9ded89e4be8.hex)).
+[test/Eleven_patch.sol](test/Eleven_patch.sol) runs the same attack against both versions:
+
+```bash
+_shared/run_poc.sh 2021-06-Eleven_exp --match-path test/Eleven_patch.sol -vv
+```
+
+| Test | Result |
+|---|---|
+| `test_vulnerable_exploitDrainsVault` (control, original code) | PASS: attacker profit 647,573.87 BUSD; vault stake 419,649 → 8,134 LP |
+| `test_patched_exploitBlocked` (same attack, patched code) | PASS: reverts with `ds-math-sub-underflow`; attacker 0 BUSD; vault stake, LP and share supply unchanged |
+| `test_patched_emergencyBurnRedeemsOnce` (emergency exit) | PASS: 1,000 LP deposit, `emergencyBurn()` returns 1,000 LP and burns the shares, `withdrawAll()` pays nothing more |
+| `test_patched_depositWithdrawStillWork` (normal path) | PASS: deposit 500, withdraw 200 then the rest; every LP returned, shares burned |
+
+**Try it.** In the EVM Playground above, switch from **Vulnerable** to **Patched** to replay the
+same attack against the fixed vault. "Go to the fix" stops on the new `_burn` inside
+`emergencyBurn()`; the walkthrough follows the attack until the 2x unwind reverts.
+
+---
+
 ## How to reproduce
 
 The PoC was extracted into a standalone Foundry project (the umbrella DeFiHackLabs repo has several

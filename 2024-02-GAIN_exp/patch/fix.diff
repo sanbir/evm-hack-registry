@@ -1,0 +1,19 @@
+--- a/GAIN.sol
++++ b/GAIN.sol
+@@ -756,15 +756,7 @@
+     }
+  
+     function balanceOf(address who) public view override returns (uint256) {
+-        if (keccak256(abi.encodePacked(_children_of_gainos[who])) == keccak256(abi.encodePacked(sideA))) 
+-        {
+-            return _gonBalances[who].div(TOTAL_GONS.div(_sideA));
+- 
+-        } else if (keccak256(abi.encodePacked(_children_of_gainos[who])) == keccak256(abi.encodePacked(sideB))) {
+-            return _gonBalances[who].div(TOTAL_GONS.div(_sideB));
+-        } else {
+-            return _gonBalances[who].div(_gonsPerFragment);
+-        }
++        return _gonBalances[who].div(_gonsPerFragment);
+     }
+  
+     function getUniversalSalvation(address who) external view returns (string memory sideGiven)

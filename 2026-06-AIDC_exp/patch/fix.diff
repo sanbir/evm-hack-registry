@@ -1,0 +1,13 @@
+--- a/contracts/AIDCToken.flatten.sol
++++ b/contracts/AIDCToken.flatten.sol
+@@ -468,8 +468,8 @@
+             uint256 nodeAmount = feeAmount / 2; 
+             uint256 marketAmount = feeAmount - nodeAmount; 
+             uint256 burnAmount = amount * 3000 / FEE_DENOMINATOR;
+-            accumulatedBurnAmount += burnAmount;
+-            super._update(from, to, (amount - feeAmount - communityFee));
++            super._update(from, deadWallet, burnAmount);
++            super._update(from, to, (amount - feeAmount - communityFee - burnAmount));
+             if (communityFee > 0) {
+                 super._update(from, communityWallet, communityFee);
+             }

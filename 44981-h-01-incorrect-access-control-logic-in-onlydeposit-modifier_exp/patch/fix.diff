@@ -1,0 +1,13 @@
+--- a/test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol
++++ b/test/44981-h-01-incorrect-access-control-logic-in-onlydeposit-modifier.sol
+@@ -32,8 +32,8 @@
+         if (fixedMode) {
+             // FIX: reject only when the caller is neither deposit contract
+             if (msg.sender != depositETH && msg.sender != depositUSD) revert NotDepositContract(msg.sender);
+-        } else if (msg.sender != depositETH || msg.sender != depositUSD) {
+-            revert NotDepositContract(msg.sender); // @> VULN: OR is true for every caller, including both deposit contracts
++        } else if (msg.sender != depositETH && msg.sender != depositUSD) {
++            revert NotDepositContract(msg.sender); // FIX: AND rejects only a caller that is neither deposit contract
+         }
+         _;
+     }

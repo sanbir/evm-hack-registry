@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Pay each sale only from the ETH its own token brought in",
+  "summary": "IPSeed now keeps a per-token `reserves` balance: `mint` adds the curve's buy price to it and `burn` reverts with `exceeds token reserve` when the curve's sell quote is larger. A curve that buys at 0 and sells at the contract balance can no longer pay out ETH other tokens' buyers deposited.",
+  "provenance": {
+    "type": "audit-recommendation",
+    "url": "https://github.com/pashov/audits/blob/master/team/md/Catalyst-security-review.md",
+    "note": "Pashov Audit Group (C-02) recommends allowing only whitelisted IIPSeedCurve implementations. The report lists a fixes-review commit (0dc2ee3) in moleculeprotocol/desci-ecosystem, but that repository is not public, so the shipped change could not be checked. In this synthetic model the Exploit contract deploys IPSeed and both curves, so a deployer-curated whitelist would make the attacker the curator and could not admit the published curve without editing the exploit. The patch therefore applies the second half of the write-up's remediation, which holds in this model: every token's sales are capped at the ETH that token brought in, so an untrusted curve cannot reach other tokens' deposits. It does not stop a creator's curve from mispricing its own token for its own buyers; the recommended whitelist covers that too and belongs on top of this in a real deployment."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol",
+      "patched": "patch/src/test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious.sol"
+    }
+  ],
+  "test": "test/31586-c-02-attacker-can-drain-all-eth-from-ipseed-due-to-malicious_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "exceeds token reserve",
+    "label": "Reverts with exceeds token reserve: the attacker gets 0 ETH and the buyer keeps their 10 ETH"
+  },
+  "fix": {
+    "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+    "line": 134,
+    "title": "Fix: the sale is capped at the evil token's own reserve",
+    "text": "The malicious curve still quotes the whole 10 ETH balance, but `burn` now compares that quote with `reserves[evilTokenId]`. The evil token was minted for 0 ETH, so its reserve is 0 and the burn reverts with `exceeds token reserve`. The revert unwinds the whole run: no ETH leaves IPSeed and the honest buyer's purchase is rolled back with it."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 188,
+      "title": "Same attack: the honest lab buys one token",
+      "text": "run() starts exactly as before. The buyer spawns a lab token on the published curve and pays 10 ETH for one token."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 123,
+      "title": "The 10 ETH is booked to the lab token's reserve",
+      "text": "The patched mint adds the curve's buy price to `reserves[tokenId]`. The lab token's reserve is now 10 ETH, matching the pool."
+    },
+    {
+      "contract": "exploit",
+      "line": 194,
+      "title": "Attacker mints one evil token for free",
+      "text": "The second spawn still accepts the attacker's curve, and its buy price is still 0. The mint succeeds and the evil token's reserve stays 0."
+    },
+    {
+      "contract": "exploit",
+      "line": 198,
+      "title": "Attacker burns the evil token",
+      "text": "The attacker asks IPSeed to buy the token back, as in the vulnerable run."
+    },
+    {
+      "contract": "0x5f3afa681bcca1ad2f1be81e10b9e1cb754dc3c4",
+      "line": 34,
+      "title": "The evil curve still quotes the whole pool",
+      "text": "getSellPrice returns msg.sender.balance, the buyer's 10 ETH. The patch does not trust or change the curve."
+    },
+    {
+      "contract": "0x38f38379fbde8656b3a5871de3596013ebea73b2",
+      "line": 134,
+      "title": "Fix: the quote exceeds the evil token's reserve",
+      "text": "10 ETH is more than the 0 ETH the evil token brought in, so burn reverts with `exceeds token reserve`. The attacker gets nothing and the buyer's 10 ETH is never touched."
+    }
+  ]
+}

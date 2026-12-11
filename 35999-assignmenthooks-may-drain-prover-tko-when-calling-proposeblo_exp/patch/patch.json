@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "kind": "synthetic",
+  "title": "Reject a repeated hook and require exactly one liveness bond",
+  "summary": "`proposeBlock` now requires the hook addresses to be strictly ascending, so the same assignment hook cannot run twice, and requires TaikoL1's TKO balance to rise by exactly `livenessBond` instead of at least that much. The second copy of the hook reverts with `L1_INVALID_HOOK`, which rolls back the first pull too.",
+  "provenance": {
+    "type": "protocol-fix",
+    "url": "https://github.com/taikoxyz/taiko-mono/pull/15492",
+    "note": "Taiko shipped the fix in two PRs, both cited in Sigma Prime's resolution: taiko-mono#15492 (strictly ascending hook addresses, L1_INVALID_HOOK) and taiko-mono#15486 (strict == on the TKO balance check, https://github.com/taikoxyz/taiko-mono/pull/15486). The patch applies both to this PoC's TaikoL1.proposeBlock. The report's third suggestion, a nonce in the prover signature, was not part of Taiko's fix and is not applied; the AssignmentHook is unchanged."
+  },
+  "targets": [
+    {
+      "kind": "synthetic",
+      "file": "test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol",
+      "patched": "patch/src/test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo.sol"
+    }
+  ],
+  "test": "test/35999-assignmenthooks-may-drain-prover-tko-when-calling-proposeblo_patch.sol",
+  "outcome": {
+    "type": "revert",
+    "revertReason": "L1_INVALID_HOOK()",
+    "label": "Reverts with L1_INVALID_HOOK on the second copy of the hook: the prover keeps all 500 TKO and TaikoL1 receives nothing"
+  },
+  "fix": {
+    "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+    "line": 91,
+    "title": "Fix: the second copy of the hook is rejected",
+    "text": "On the second pass prevHook already holds the hook's address, so uint160(prevHook) >= uint160(params[i].hook) is true and proposeBlock reverts with L1_INVALID_HOOK. The revert also undoes the first pass: the 100 TKO bond goes back to the prover and the 1 TKO fee back to the proposer."
+  },
+  "story": [
+    {
+      "contract": "exploit",
+      "line": 123,
+      "title": "Same attack: the prover holds 500 TKO",
+      "text": "run() starts as before. The prover holds five liveness bonds of 100 TKO and the hook is approved to pull all of them."
+    },
+    {
+      "contract": "exploit",
+      "line": 130,
+      "title": "The proposer lists the same hook five times",
+      "text": "The hook list is unchanged: five entries, all the same AssignmentHook address, with one prover signature."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 93,
+      "title": "The first hook call still runs",
+      "text": "prevHook starts at address(0), so the first entry passes the ascending check and onBlockProposed is called with the prover's signature."
+    },
+    {
+      "contract": "0x671d353a77015fa0b747f24eb2a50b0e3340bd1d",
+      "line": 64,
+      "title": "One bond moves, as intended",
+      "text": "The hook accepts the signature and pulls 100 TKO from the prover to TaikoL1, then the proposer pays the 1 TKO fee. The hook itself is unchanged. This is the single pull a proposal should make."
+    },
+    {
+      "contract": "0xce01759b82fd6cbf9da468ae79fdcacc4605a5c5",
+      "line": 91,
+      "title": "Fix: the second copy of the hook reverts",
+      "text": "prevHook now equals the next hook address, so the strictly-ascending check fails and proposeBlock reverts with L1_INVALID_HOOK. The whole call unwinds: the prover keeps 500 TKO, the proposer keeps 5 TKO, TaikoL1 holds 0."
+    }
+  ]
+}

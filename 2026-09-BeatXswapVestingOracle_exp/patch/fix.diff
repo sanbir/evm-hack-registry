@@ -1,0 +1,84 @@
+--- a/project/contracts/LiquidityVestingConvert.sol
++++ b/project/contracts/LiquidityVestingConvert.sol
+@@ -27,6 +27,7 @@
+     function tickSpacing() external view returns (int24);
+     function fee() external view returns (uint24);
+     function token0() external view returns (address);
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
+ }
+ 
+ // =============================================================
+@@ -51,6 +52,8 @@
+     uint256 public vestingDuration = 15552000;
+ 
+     int24 public constant TICK_RANGE_WIDTH = 6000;
++    uint32 internal constant TWAP_WINDOW = 1800; // 30 min
++    int56 internal constant MAX_TWAP_DEVIATION_TICKS = 100; // ~1%
+ 
+     address public treasuryWallet = 0xaA2EA785744b123B1e8a1679c8E7aB9B255AAD94;
+ 
+@@ -128,6 +131,7 @@
+     error StillLocked();
+     error AlreadyWithdrawn();
+     error InvalidAddress();
++    error PriceDeviatesFromTwap();
+ 
+     constructor() Ownable(msg.sender) {}
+ 
+@@ -345,7 +349,13 @@
+     }
+ 
+     function _calculateQuote(uint256 usdtAmountIn) internal view returns (uint256 btxAmountOut) {
+-        (uint160 sqrtPriceX96, , , , , , ) = IUniswapV3Pool(TARGET_POOL).slot0();
++        (uint160 sqrtPriceX96, int24 spotTick, , , , , ) = IUniswapV3Pool(TARGET_POOL).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = IUniswapV3Pool(TARGET_POOL).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        int56 deviation = int56(spotTick) - twapTick;
++        if (deviation > MAX_TWAP_DEVIATION_TICKS || deviation < -MAX_TWAP_DEVIATION_TICKS) revert PriceDeviatesFromTwap();
+         uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+         address token0 = IUniswapV3Pool(TARGET_POOL).token0();
+ 
+--- a/project/contracts/LiquidityVestingConvertOnce.sol
++++ b/project/contracts/LiquidityVestingConvertOnce.sol
+@@ -27,6 +27,7 @@
+     function tickSpacing() external view returns (int24);
+     function fee() external view returns (uint24);
+     function token0() external view returns (address);
++    function observe(uint32[] calldata secondsAgos) external view returns (int56[] memory tickCumulatives, uint160[] memory secondsPerLiquidityCumulativeX128s);
+ }
+ 
+ // =============================================================
+@@ -52,6 +53,8 @@
+     uint256 public vestingDuration = 15552000;
+ 
+     int24 public constant TICK_RANGE_WIDTH = 6000; 
++    uint32 internal constant TWAP_WINDOW = 1800; // 30 min
++    int56 internal constant MAX_TWAP_DEVIATION_TICKS = 100; // ~1%
+ 
+     address public treasuryWallet = 0xaA2EA785744b123B1e8a1679c8E7aB9B255AAD94;
+ 
+@@ -128,6 +131,7 @@
+     error InvalidDepositAmount();
+     error NoDepositFound();
+     error InsufficientReserveBTX();
++    error PriceDeviatesFromTwap();
+     error InsufficientRewardBalance();
+     error NotVestingOwner();
+     error StillLocked();
+@@ -335,7 +339,13 @@
+     }
+ 
+     function _calculateQuote(uint256 usdtAmountIn) internal view returns (uint256 btxAmountOut) {
+-        (uint160 sqrtPriceX96,,,,,,) = IUniswapV3Pool(TARGET_POOL).slot0();
++        (uint160 sqrtPriceX96, int24 spotTick,,,,,) = IUniswapV3Pool(TARGET_POOL).slot0();
++        uint32[] memory secondsAgos = new uint32[](2);
++        secondsAgos[0] = TWAP_WINDOW;
++        (int56[] memory tickCumulatives, ) = IUniswapV3Pool(TARGET_POOL).observe(secondsAgos);
++        int56 twapTick = (tickCumulatives[1] - tickCumulatives[0]) / int56(uint56(TWAP_WINDOW));
++        int56 deviation = int56(spotTick) - twapTick;
++        if (deviation > MAX_TWAP_DEVIATION_TICKS || deviation < -MAX_TWAP_DEVIATION_TICKS) revert PriceDeviatesFromTwap();
+         uint256 ratioX192 = uint256(sqrtPriceX96) * uint256(sqrtPriceX96);
+         address token0 = IUniswapV3Pool(TARGET_POOL).token0();
+         
